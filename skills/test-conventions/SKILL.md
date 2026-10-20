@@ -8,7 +8,7 @@ description: Shared conventions for rstsr-core tests. Read before authoring any 
 Reference for every core-test authoring task. The other `core-*` skills point here
 instead of repeating this. See also skill `cargo-inst` for compile/test commands,
 `rstsr-core/tests/CONTEXT.md` for the glossary, and `adr/` of rstsr-agents for design
-rationale (e.g. ADR-0002, the entry-binary test matrix).
+rationale (e.g. ADR-0012, the entry-binary test matrix).
 
 ## 1. Folder taxonomy
 
@@ -21,8 +21,8 @@ rstsr-core/tests/
 ├── test_issues/         # issue regression tests (one file per issue)
 ├── tracking/            # numpy_coverage.csv + numpy_differences.md
 ├── entry_row_cpu.rs     # type DeviceType = DeviceCpuSerial; RowMajor  (wired now)
-├── entry_row_faer.rs    # type DeviceType = DeviceFaer;       RowMajor (planned - see ADR-0002)
-├── entry_col_cpu.rs     # #![cfg(feature="col_major")]; CpuSerial      (planned - see ADR-0002)
+├── entry_row_faer.rs    # type DeviceType = DeviceFaer;       RowMajor (planned - see ADR-0012)
+├── entry_col_cpu.rs     # #![cfg(feature="col_major")]; CpuSerial      (planned - see ADR-0012)
 └── tensor_sum.rs        # standalone integration test (not part of the entry matrix)
 ```
 
@@ -37,8 +37,8 @@ rstsr-core/tests/
 
 Each `entry_<order>_<device>.rs` is one cargo test binary. It defines `type DeviceType`
 and `static TESTCFG`, then `mod core_func; mod doc_draft; mod test_issues;`. The shared
-body is **not** duplicated - the matrix is formed by binaries. See ADR-0002
-(`adr/adr-0002-entry-binary-test-matrix.md` of rstsr-agents).
+body is **not** duplicated - the matrix is formed by binaries. See ADR-0012
+(`adr/adr-0012-entry-binary-test-matrix.md` of rstsr-agents).
 
 ```rust
 // entry_row_cpu.rs
@@ -64,12 +64,12 @@ pub static TESTCFG: LazyLock<TestCfg<DeviceType>> = LazyLock::new(|| {
 - `entry_col_cpu.rs` (planned) starts with `#![cfg(feature = "col_major")]` and `mod col_major;`
   instead of `core_func` (col-major body is separate - it is **not** NumPy parity).
 - Only `entry_row_cpu.rs` is wired in the repo today; `entry_row_faer.rs` /
-  `entry_col_cpu.rs` are part of the ADR-0002 design but not yet present.
+  `entry_col_cpu.rs` are part of the ADR-0012 design but not yet present.
 - Gate with `[[test]]` `required-features` in `rstsr-core/Cargo.toml` so row/col
   binaries cannot collide (col_major is compile-time mutually exclusive with
   row_major).
 - **Device scope now:** only `DeviceCpuSerial` (row-major) is wired in the repo.
-  `DeviceFaer` and col-major entry binaries are part of the ADR-0002 design but not yet
+  `DeviceFaer` and col-major entry binaries are part of the ADR-0012 design but not yet
   present. The structure is future-ready for device crates (OpenBLAS, MKL, ...) which
   symlink `test_utils/` + `core_func/` + `doc_draft/` and write their own
   `entry_<device>.rs`. BLAS-backend devices use a *different* testing strategy and are

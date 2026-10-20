@@ -63,7 +63,8 @@ true. When reality shifts, append a dated **Amendment** rather than rewriting
 the decision text, or supersede the record with a new ADR that names what it
 replaces. Avoid silent rewrites that erase the original reasoning. A record
 so heavily amended that it no longer states one rule is two records; split
-it.
+it. Superseded records move to `adr/deprecated/`, carrying a dated deprecation
+notice that points at the successor; the successor stays in `adr/`.
 
 ## Discipline
 

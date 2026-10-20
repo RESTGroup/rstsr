@@ -17,7 +17,8 @@ rstsr-agents/
 ├── rules/                     # reference material agents read on demand
 │   └── code-concepts.md       #   rstsr-core types & naming conventions
 ├── adr/                       # architectural decision records (canonical home)
-│   └── adr-NNNN-*.md          #   transferred from rstsr-book/dev/adr/
+│   ├── adr-NNNN-*.md          #   transferred from rstsr-book/dev/adr/
+│   └── deprecated/            #   superseded records (kept for their original rationale)
 └── skills/                    # task-dependent instructions (SKILL.md each)
     ├── agent-setup/           #   bootstrap the symlinks (scripts/link.sh) - see "Setup"
     ├── cargo-inst/            #   build / test / doc / fmt / clippy commands

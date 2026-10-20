@@ -29,7 +29,7 @@ Reference checkouts (NumPy/SciPy/array-api clones used by the test skills) live 
 - **Setup** (new checkout or broken/dangling links): skill `agent-setup` bootstraps the `.claude` / `.agents` / `CLAUDE.md` / `AGENTS.md` symlinks - run `skills/agent-setup/scripts/link.sh` of this repository (auto-detects the sibling checkout; see its SKILL.md and this repository's README.md).
 - **Skills** (operational how-to): `skills/` of this repository, reached from any repo through your `.claude` (Claude Code) or `.agents` symlink. The full index (one line per skill) is the tree in `README.md`; each `SKILL.md` frontmatter description states when to load it. Load the matching skill before a recurring task - build/test, test authoring, API docstrings, commit/PR writing, release, FFI updates.
 - **Rules** (reference material): `rules/code-concepts.md` - core types and naming conventions; `rules/api-doc-conventions.md` - router to skill `api-doc-conventions`, the rstsr-core docstring policy (terminology in `CONTEXT.md` at this repository's root).
-- **ADRs** (architectural decisions, the "why"): `adr/` of this repository (`adr/adr-0002-entry-binary-test-matrix.md`, ...) - transferred 2026-10-20 from `rstsr-book/dev/adr/` (0000-0011), which is pending removal in the book. Other dev docs remain in `rstsr-book/dev/` (online: https://restgroup.github.io/rstsr-book/).
+- **ADRs** (architectural decisions, the "why"): `adr/` of this repository (`adr/adr-0012-entry-binary-test-matrix.md`, ...) - transferred 2026-10-20 from `rstsr-book/dev/adr/` (0000-0011), which is pending removal in the book. Superseded records move to `adr/deprecated/`. Other dev docs remain in `rstsr-book/dev/` (online: https://restgroup.github.io/rstsr-book/).
 
 ## Notices to human developers
 

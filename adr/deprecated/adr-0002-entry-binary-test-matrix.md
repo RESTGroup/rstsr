@@ -7,6 +7,11 @@ rstsr_meta:
 
 # ADR 0002 - All tests run on all devices via per-(order, device) entry binaries
 
+> **Deprecated (2026-10-20)** - superseded by
+> [ADR-0012](../adr-0012-entry-binary-test-matrix.md). The decision text below
+> is kept for its original rationale; where it conflicts with ADR-0012,
+> ADR-0012 governs.
+
 ## Context
 
 rstsr-core's test body must run across an order × device matrix (row/col

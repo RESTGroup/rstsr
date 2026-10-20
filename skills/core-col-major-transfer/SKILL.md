@@ -6,7 +6,7 @@ description: STUB - reserved for col-major rstsr-correctness tests (tests/col_ma
 # core-col-major-transfer: STUB (deferred)
 
 This skill is a **placeholder**. The col-major test track is intentionally deferred -
-see ADR-0002 and `test-conventions` §1.
+see ADR-0012 and `test-conventions` §1.
 
 ## Why it is separate
 
