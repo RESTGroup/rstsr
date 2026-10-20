@@ -7,6 +7,8 @@ rstsr_meta:
 
 # ADR 0004 - `creation_from_tensor` test category + tracking-scope broadening
 
+## Context
+
 rstsr implements the array-joining / construction-from-tensor functions
 (`concat`/`concatenate`, `stack`, `hstack`, `vstack`, `diag`, `meshgrid`,
 `unstack`) in `rstsr-core/src/tensor/creation_from_tensor.rs`. The prior

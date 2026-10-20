@@ -7,9 +7,20 @@ rstsr_meta:
 
 # ADR 0001 - Ecosystem-wide agent config via symlink to rstsr-agents
 
-All repos in the rstsr ecosystem (rstsr, rstsr-book, rstsr-ffi, device crates) share one agent configuration by symlinking `.agents/`, `.claude/`, and `AGENTS.md` to the single `rstsr-agents` repo. No repo keeps local agent config, skills, or rules.
+## Context
 
-Chosen over copying (drifts out of sync) or a workspace-include (agent runtimes do not resolve Cargo-style paths): a relative `../` symlink is the one mechanism every agent runtime follows, and skills are auto-discovered through `.claude/skills/`.
+The rstsr ecosystem is many repos (rstsr, rstsr-book, rstsr-ffi, device
+crates) that all need the same agent configuration - instructions, skills,
+rules. Per-repo copies drift out of sync; there is no Cargo-style workspace
+include, because agent runtimes do not resolve such paths.
+
+## Decision
+
+All repos share one agent configuration by symlinking `.agents/`, `.claude/`,
+and `AGENTS.md` to the single `rstsr-agents` repo. No repo keeps local agent
+config, skills, or rules. A relative `../` symlink is the one mechanism every
+agent runtime follows, and skills are auto-discovered through
+`.claude/skills/`.
 
 ## Considered
 
@@ -18,7 +29,8 @@ Chosen over copying (drifts out of sync) or a workspace-include (agent runtimes 
 
 ## Consequences
 
-A broken upstream `rstsr-agents` breaks every repo at once. Accepted for simplicity.
+A broken upstream `rstsr-agents` breaks every repo at once. Accepted for
+simplicity.
 
 ## Amendment (2026-09-06)
 
