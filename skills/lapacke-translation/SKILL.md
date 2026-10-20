@@ -8,7 +8,7 @@ description: Translate a LAPACK routine into the rstsr BLAS device driver layer 
 Operational recipe for translating a LAPACK routine into the
 `rstsr-blas-traits` driver layer, or retrofitting an existing translation to
 the settled policy. Two ADRs carry the "why": **ADR-0009**
-(`rstsr-book/dev/adr/`) for the LAPACKE translation layer
+(`adr/` of rstsr-agents) for the LAPACKE translation layer
 (`driver_impl/lapack/**`, the raw-Fortran driver files), and **ADR-0010** for
 the LAPACK interface layer (`src/lapack_*/`, the builders). This skill
 carries the "how" only; each section below names the layer it belongs to. The

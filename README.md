@@ -4,7 +4,7 @@ Shared AI code-agent workflow for the RSTSR ecosystem: one repository holding th
 agent instructions (`AGENTS.md`), operational skills (`skills/`), and reference
 rules (`rules/`), consumed by every rstsr repository through symlinks.
 
-Rationale: see ADR-0001 in `rstsr-book/dev/adr/` (symlink to a single source
+Rationale: see ADR-0001 in `adr/` (symlink to a single source
 instead of per-repo copies that drift).
 
 ## Repository layout
@@ -16,6 +16,8 @@ rstsr-agents/
 ├── settings.json              # committed Claude Code baseline (permissions)
 ├── rules/                     # reference material agents read on demand
 │   └── code-concepts.md       #   rstsr-core types & naming conventions
+├── adr/                       # architectural decision records (canonical home)
+│   └── adr-NNNN-*.md          #   transferred from rstsr-book/dev/adr/
 └── skills/                    # task-dependent instructions (SKILL.md each)
     ├── agent-setup/           #   bootstrap the symlinks (scripts/link.sh) - see "Setup"
     ├── cargo-inst/            #   build / test / doc / fmt / clippy commands

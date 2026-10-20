@@ -7,8 +7,8 @@ description: Shared conventions for rstsr-core tests. Read before authoring any 
 
 Reference for every core-test authoring task. The other `core-*` skills point here
 instead of repeating this. See also skill `cargo-inst` for compile/test commands,
-`rstsr-core/tests/CONTEXT.md` for the glossary, and `rstsr-book/dev/` for design
-rationale and ADRs (e.g. ADR-0002, the entry-binary test matrix).
+`rstsr-core/tests/CONTEXT.md` for the glossary, and `adr/` of rstsr-agents for design
+rationale (e.g. ADR-0002, the entry-binary test matrix).
 
 ## 1. Folder taxonomy
 
@@ -38,7 +38,7 @@ rstsr-core/tests/
 Each `entry_<order>_<device>.rs` is one cargo test binary. It defines `type DeviceType`
 and `static TESTCFG`, then `mod core_func; mod doc_draft; mod test_issues;`. The shared
 body is **not** duplicated - the matrix is formed by binaries. See ADR-0002
-(`rstsr-book/dev/adr/adr-0002-entry-binary-test-matrix.mdx`).
+(`adr/adr-0002-entry-binary-test-matrix.md` of rstsr-agents).
 
 ```rust
 // entry_row_cpu.rs

@@ -9,8 +9,8 @@ This file is shared across the rstsr repositories by symlink to the `rstsr-agent
 - `rstsr` - the core workspace: `rstsr-core` (tensor types, storage, device traits, naive and faer reference devices), `rstsr-common` (errors, dimension types), `rstsr-dtype-traits`, `rstsr-blas-traits`, `rstsr-linalg-traits`, `rstsr-sci-traits`, `rstsr-native-impl` (rayon reference impl), `crates-device/` (OpenBLAS, MKL, BLIS, AOCL, KML backends), `crates-plugin/rstsr-tblis` (einsum plugin).
 - `rstsr-ffi` (sibling repo) - FFI bindings to C BLAS/LAPACK libraries (`rstsr-openblas-ffi`, `rstsr-mkl-ffi`, `rstsr-lapack-ffi`, ...).
 - `dlpack-ffi` (sibling repo) - standalone DLPack (dmlc/dlpack) FFI bindings: a types-only crate generated from its vendored `header/dlpack.h` by `scripts/bindgen.py` (hand-written additions: the test suite), kept free of references to the other repos here. Updated via skill `update-ffi-dlpack`.
-- `rstsr-book` (sibling repo) - documentation project; developer docs and ADRs under `rstsr-book/dev/` (online: https://restgroup.github.io/rstsr-book/).
-- `rstsr-agents` (sibling repo) - this repository: shared agent instructions, skills, and rules.
+- `rstsr-book` (sibling repo) - documentation project; developer docs under `rstsr-book/dev/` (online: https://restgroup.github.io/rstsr-book/).
+- `rstsr-agents` (sibling repo) - this repository: shared agent instructions, skills, rules, and ADRs (`adr/`).
 
 Reference checkouts (NumPy/SciPy/array-api clones used by the test skills) live at a per-developer location, not a fixed one: record yours in `AGENTS.local.md` (e.g. `Reference checkouts: /path/to/dir`); if a skill needs one and it is neither recorded nor resolvable, ask the user. `../other-repos/` is only the maintainer's example. Other cross-repo paths (e.g. `../rstsr-book/`) assume the standard pack layout (all repos siblings in one folder); in a standalone checkout, adjust accordingly.
 
@@ -29,7 +29,7 @@ Reference checkouts (NumPy/SciPy/array-api clones used by the test skills) live 
 - **Setup** (new checkout or broken/dangling links): skill `agent-setup` bootstraps the `.claude` / `.agents` / `CLAUDE.md` / `AGENTS.md` symlinks - run `skills/agent-setup/scripts/link.sh` of this repository (auto-detects the sibling checkout; see its SKILL.md and this repository's README.md).
 - **Skills** (operational how-to): `skills/` of this repository, reached from any repo through your `.claude` (Claude Code) or `.agents` symlink. The full index (one line per skill) is the tree in `README.md`; each `SKILL.md` frontmatter description states when to load it. Load the matching skill before a recurring task - build/test, test authoring, API docstrings, commit/PR writing, release, FFI updates.
 - **Rules** (reference material): `rules/code-concepts.md` - core types and naming conventions; `rules/api-doc-conventions.md` - router to skill `api-doc-conventions`, the rstsr-core docstring policy (terminology in `CONTEXT.md` at this repository's root).
-- **Dev docs & ADRs** (design rationale, the "why"): `rstsr-book/dev/` (online: https://restgroup.github.io/rstsr-book/) - e.g. ADR-0002 (entry-binary test matrix).
+- **ADRs** (architectural decisions, the "why"): `adr/` of this repository (`adr/adr-0002-entry-binary-test-matrix.md`, ...) - transferred 2026-10-20 from `rstsr-book/dev/adr/` (0000-0011), which is pending removal in the book. Other dev docs remain in `rstsr-book/dev/` (online: https://restgroup.github.io/rstsr-book/).
 
 ## Notices to human developers
 
