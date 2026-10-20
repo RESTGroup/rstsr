@@ -1,20 +1,23 @@
 ---
-name: core-issue-regression
-description: Write a regression test for a reported rstsr-core issue, in tests/test_issues/. Mirrors NumPy's test_regression.py pattern - one test per ticket, citing the issue number.
+name: test-core-issues
+description: Write a regression test for a reported rstsr-core issue, in tests/test_issues/. Mirrors NumPy's test_regression.py pattern - one test per ticket, citing the issue number. Policy (regression mandate) in rules/testing.md.
 ---
 
-# core-issue-regression: tests for reported issues
+# test-core-issues: tests for reported issues
 
 Add a regression test when a bug is reported against rstsr-core, so it cannot silently
 return. Mirrors NumPy's `test_regression.py` convention: one test per ticket, the
-ticket number in the test name/comment, grouped in one place.
+ticket number in the test name/comment, grouped in one place. This is the
+regression mandate of `rules/testing.md`; authoring conventions (gating, device
+cloning idioms) are skill `test-core`'s `conventions.md`.
 
 ## Location & structure
 
 - One file per issue: `rstsr-core/tests/test_issues/issue_<n>.rs`, declared in
   `test_issues/mod.rs`.
 - A test module per issue, included by every entry binary via `mod test_issues;`
-  (see `test-conventions` §1-2).
+  (see `test-core/conventions.md` §1-2). The body is symlinked into device
+  crates, so a core regression test runs on every backend automatically.
 
 ```rust
 // issue_77.rs
@@ -45,8 +48,13 @@ mod issue_77 {
   bug. No sprawling fixtures.
 - **Cite the issue number** in the module name (`issue_<n>`), `FUNC`, and a leading
   comment.
-- **Run on the device matrix** (`entry_row_cpu`, `entry_row_faer`) - a regression that
-  only manifests on one device is still a regression.
+- **Run on the device matrix** (`entry_row_cpu`, `entry_row_faer` at minimum) - a
+  regression that only manifests on one device is still a regression. A backend-only
+  bug belongs in that device crate's own `tests/issues/` instead (skill
+  `test-device`).
+- **Per-device skips are exceptional**: if the reproducer genuinely cannot run on some
+  device, skip it via `TESTCFG`'s skip list in that device's entry and say why in a
+  comment - do not weaken the test itself.
 - If the issue is layout/order-specific, note it; otherwise the test should be
   order-agnostic (it runs in the row-major entries; col-major gets its own if needed).
 - Do **not** mark `not-applicable` NumPy rows for these - issue tests are rstsr-internal

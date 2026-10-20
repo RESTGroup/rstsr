@@ -1,12 +1,15 @@
 ---
-name: core-test
-description: Author a rstsr-core function's parity test (core_func/), doc test (doc_draft/), and API docstring. Rstsr-core only - BLAS-backend devices use a different strategy. Follows skill test-conventions.
+name: test-core
+description: Author a rstsr-core function's parity test (core_func/), doc test (doc_draft/), and API docstring. Rstsr-core only - BLAS-backend devices use a different strategy (skill test-device). Policy in rules/testing.md.
 ---
 
-# core-test: author parity test, doc test, and docstring
+# test-core: author parity test, doc test, and docstring
 
-Refers to skill `test-conventions` for folder layout, entry binaries, `specify_test!`,
-provenance format, tensor creation, and tracking hygiene. Read it first. Refers to
+Refers to `rules/testing.md` (this repository) for the policy - what test
+categories exist, where each lives, the regression mandate, CI tiers. This
+skill carries the authoring mechanics: folder layout, entry binaries,
+`specify_test!`, provenance format, tensor creation, and tracking hygiene
+(§1-7 below, absorbed from the former `test-conventions` skill). Refers to
 `cargo-inst` for compile/test commands.
 
 **Scope:** rstsr-core functions only. **Not** for BLAS-backend device crates - they
@@ -28,7 +31,7 @@ have their own testing strategy and their own (future) skills.
    entry); if it is not recorded there, ask the user. Then look in
    `numpy/_core/tests` or `numpy/lib/tests` of that checkout. Identify the test
    function(s) covering this function.
-2. **Translate** following `test-conventions` §4 (provenance header + commented-Python
+2. **Translate** following `conventions.md` §4 (provenance header + commented-Python
    pairing). Module `numpy_<func>`, `FUNC = "numpy_<func>"`.
 3. **If NumPy has no test** for this function, write a `custom_<func>` module with 2-10
    cases hitting the 1-3 edge cases that matter. `FUNC = "custom_<func>"`.
@@ -38,7 +41,7 @@ have their own testing strategy and their own (future) skills.
    note it in `tracking/numpy_differences.md`.
 5. **Run** on the device matrix (`cargo-inst`): at minimum `entry_row_cpu`, then
    `entry_row_faer`. Use `--nocapture` to inspect output.
-6. **Update tracking** (`test-conventions` §6): add the row to `numpy_coverage.csv`
+6. **Update tracking** (`conventions.md` §6): add the row to `numpy_coverage.csv`
    (status, `rstsr_test`, `numpy_source_hash`) and any divergence to
    `numpy_differences.md`.
 
@@ -62,7 +65,7 @@ mod numpy_transpose {
 
         let mut device = TESTCFG.device.clone();
         device.set_default_order(RowMajor);
-        // ... commented NumPy + rstsr equivalent, per test-conventions §4
+        // ... commented NumPy + rstsr equivalent, per conventions.md §4
     }
 }
 ```
@@ -141,3 +144,12 @@ Workflow essentials (details in the policy):
 - [ ] Docstring complies with skill `api-doc-conventions`.
 - [ ] `numpy_coverage.csv` row added/refreshed (incl. `numpy_source_hash`).
 - [ ] Any divergence recorded in `numpy_differences.md` (tagged).
+
+## Conventions reference
+
+The authoring conventions absorbed from the former `test-conventions` skill
+live in [`conventions.md`](conventions.md) next to this file: §1 folder
+taxonomy, §2 entry binaries & the device matrix, §3 `specify_test!`/`TestCfg`
+runtime gating, §4 provenance convention, §5 tensor creation & comparison,
+§6 tracking hygiene, §7 fixtures. Read the section you need; the policy-level
+"why" is `rules/testing.md`.

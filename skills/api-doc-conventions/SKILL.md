@@ -275,7 +275,7 @@ even for the first example):
   preserving the printed layout.
 - **Hidden verification lines** (`# let expected = ...; # assert!(...)`)
   SHOULD follow value-printing examples. Mind the `allclose` broadcast gotcha
-  (`tests/CONTEXT.md`): prefer shape-checked assertions.
+  (the "allclose broadcast gotcha" in `CONTEXT.md` testing section): prefer shape-checked assertions.
 - **Determinism**: examples MUST be deterministic. Prefer integer dtypes to
   avoid float-format noise; avoid random data (use `rt::arange` /
   `tensor_from_nested!`).
@@ -297,7 +297,7 @@ even for the first example):
 
 Every docstring example MUST originate from a runnable `doc_draft` test
 (`rstsr-core/tests/doc_draft/<category>/test_<func>.rs`, `mod doc_<func>`;
-see skills `core-test` + `test-conventions`). Direction of truth:
+see skill `test-core` (mechanics: its `conventions.md`)). Direction of truth:
 **doc_draft first, docstring second** - never the reverse.
 
 1. Write/extend the `doc_<func>` test with the example; `println!` the results.
@@ -396,7 +396,7 @@ as `&[T]`"). The `# Overload List` is its example/enumeration view.
    function (stable anchors), entries tagged `intentional` / `bug` /
    `col-major-transfer`. This is the layer AI agents read when porting NumPy
    code to rstsr. A divergence is either a bug (fix it) or an intentional
-   difference (record it) - never only a code comment (skill `test-conventions`
+   difference (record it) - never only a code comment (skill `test-core`
    §6).
 2. **Docstring (self-contained)**: the difference is stated fully inline in
    `# Notes of API accordance`. No dead-end links: a docs.rs reader gets the
@@ -442,7 +442,7 @@ as `&[T]`"). The `# Overload List` is its example/enumeration view.
 
 ## 11. Enforcement and tracking
 
-- **CI**: `cargo test -p rstsr-core --doc` runs in `rstsr-core-test.yml`
+- **CI**: `cargo test -p rstsr-core --doc` runs in `tier1-core.yml`
   (doctests job). All docstring examples MUST pass it. Baseline at adoption:
   90 passed / 0 failed / 2 ignored.
 - **Tracking**: `rstsr-core/tests/tracking/doc_coverage.csv` - module-level

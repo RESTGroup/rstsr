@@ -1,15 +1,3 @@
----
-name: test-conventions
-description: Shared conventions for rstsr-core tests. Read before authoring any core test; the core-test / core-numpy-sync / core-issue-regression skills all assume this.
----
-
-# Test Conventions (rstsr-core)
-
-Reference for every core-test authoring task. The other `core-*` skills point here
-instead of repeating this. See also skill `cargo-inst` for compile/test commands,
-`rstsr-core/tests/CONTEXT.md` for the glossary, and `adr/` of rstsr-agents for design
-rationale (e.g. ADR-0012, the entry-binary test matrix).
-
 ## 1. Folder taxonomy
 
 ```
@@ -17,7 +5,7 @@ rstsr-core/tests/
 ├── test_utils/          # TestCfg, assert_equal, specify_test!, tensor_from_nested
 ├── core_func/           # parity tests: mod numpy_<func> (transferred) / mod custom_<func>
 ├── doc_draft/           # doc tests: mod doc_<func> (examples destined for docstrings)
-├── col_major/           # (planned) col-major rstsr-correctness, NOT NumPy parity
+├── col_func/            # (planned) col-major rstsr-correctness body, NOT NumPy parity
 ├── test_issues/         # issue regression tests (one file per issue)
 ├── tracking/            # numpy_coverage.csv + numpy_differences.md
 ├── entry_row_cpu.rs     # type DeviceType = DeviceCpuSerial; RowMajor  (wired now)
@@ -60,20 +48,17 @@ pub static TESTCFG: LazyLock<TestCfg<DeviceType>> = LazyLock::new(|| {
 });
 ```
 
-- `entry_row_faer.rs` (planned) swaps `DeviceFaer as DeviceType`.
-- `entry_col_cpu.rs` (planned) starts with `#![cfg(feature = "col_major")]` and `mod col_major;`
-  instead of `core_func` (col-major body is separate - it is **not** NumPy parity).
-- Only `entry_row_cpu.rs` is wired in the repo today; `entry_row_faer.rs` /
-  `entry_col_cpu.rs` are part of the ADR-0012 design but not yet present.
+- `entry_row_faer.rs` (wired) swaps `DeviceFaer as DeviceType` - currently with an
+  empty skip list; add skips there (not `cfg`) when a faer divergence appears.
+- `entry_col_cpu.rs` (planned) starts with `#![cfg(feature = "col_major")]` and a
+  `col_func`-style body instead of `core_func` (col-major track is separate - it is
+  **not** NumPy parity; see `rules/testing.md` "Order entry").
+- Wired today: `entry_row_cpu.rs` + `entry_row_faer.rs` (row cpu and row faer).
+  Device crates (OpenBLAS, MKL, ...) run the same `core_func`/`test_issues`/`test_utils`
+  bodies through their own `entry_row_<device>.rs` - see skill `test-device`.
 - Gate with `[[test]]` `required-features` in `rstsr-core/Cargo.toml` so row/col
-  binaries cannot collide (col_major is compile-time mutually exclusive with
+  configurations stay separate (col_major is compile-time mutually exclusive with
   row_major).
-- **Device scope now:** only `DeviceCpuSerial` (row-major) is wired in the repo.
-  `DeviceFaer` and col-major entry binaries are part of the ADR-0012 design but not yet
-  present. The structure is future-ready for device crates (OpenBLAS, MKL, ...) which
-  symlink `test_utils/` + `core_func/` + `doc_draft/` and write their own
-  `entry_<device>.rs`. BLAS-backend devices use a *different* testing strategy and are
-  out of scope for `core-*` skills.
 
 ## 3. `specify_test!` / `TestCfg` (runtime gating)
 

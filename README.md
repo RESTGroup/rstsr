@@ -22,14 +22,13 @@ rstsr-agents/
 └── skills/                    # task-dependent instructions (SKILL.md each)
     ├── agent-setup/           #   bootstrap the symlinks (scripts/link.sh) - see "Setup"
     ├── cargo-inst/            #   build / test / doc / fmt / clippy commands
-    ├── test-conventions/      #   rstsr-core test conventions (read before core-test)
     ├── prelude-conventions/   #   how items reach the prelude / rt:: (member-crate wiring, deviations)
-    ├── core-test/             #   author parity test + doc test + docstring
-    ├── core-issue-regression/ #   regression test for a reported issue
-    ├── core-numpy-sync/       #   NumPy test-surface drift detection
+    ├── test-core/             #   author parity test + doc test + docstring (+ conventions.md mechanics)
+    ├── test-core-issues/      #   regression test for a reported issue (test_issues/)
+    ├── test-core-numpy-sync/  #   NumPy test-surface drift detection
+    ├── test-device/           #   device-crate testing (entries, symlinks, BLAS conformance bodies)
     ├── api-cheatsheet-conventions/ # RSTSR<->NumPy/SciPy cheat-sheet pages, parity tests, spec-page refresh
     ├── rstsr-faer-py-tests/   #   grade rstsr-faer-py (rstsr_faer.api) against array-api-tests (self-contained scripts/)
-    ├── core-col-major-transfer/ # (stub, deferred)
     ├── crate-publish/         #   rstsr release via release-plz
     ├── update-ffi-blas/       #   rstsr-ffi binding updates (references/lapack.md, openblas.md, mkl.md, aocl.md + checker)
     ├── lapacke-translation/  #   translate/retrofit LAPACK drivers in rstsr-blas-traits (policy: ADR-0009)
@@ -139,8 +138,9 @@ Anything else personal (notes, scratch configs) follows the same rule: suffix
    ---
    ```
 2. Add its line to the skills tree under "Repository layout". Keep skills
-   single-purpose and reference each other (`test-conventions` is the shared
-   reference for the `core-*` skills) instead of duplicating.
+   single-purpose and reference each other (`rules/testing.md` is the shared
+   policy; `test-core`'s `conventions.md` the shared authoring mechanics)
+   instead of duplicating.
 3. If the skill ships a script that encodes a registry (e.g. `coauthor.sh`), keep
    the SKILL.md table in sync with the script - the script is authoritative.
 

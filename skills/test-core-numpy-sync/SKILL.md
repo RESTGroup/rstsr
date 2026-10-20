@@ -1,9 +1,9 @@
 ---
-name: core-numpy-sync
+name: test-core-numpy-sync
 description: Semi-automatically detect when NumPy's test surface changes and flag rstsr-core parity tests for re-translation. Run when bumping the pinned NumPy version. Agent-driven, not a bare script.
 ---
 
-# core-numpy-sync: detect NumPy test-surface drift
+# test-core-numpy-sync: detect NumPy test-surface drift
 
 Run when the pinned NumPy version (in the header of
 `rstsr-core/tests/tracking/numpy_coverage.csv` and `numpy_differences.md`) is bumped.
@@ -39,7 +39,7 @@ judgment to re-translate. No auto-translation of Python to Rust happens here.
 4. **Produce a drift report** (stdout or a gitignored temp file):
    new / removed / renamed / drifted, with the NumPy diff context. This is the input
    to the human/AI re-translation pass.
-5. **Hand off.** A human or the `core-test` skill then:
+5. **Hand off.** A human or the `test-core` skill then:
    - re-translates drifted `transferred` rows (updating the rstsr test + provenance
      line + `numpy_source_hash`),
    - decides `not-applicable` vs `todo` for new functions,
@@ -56,5 +56,5 @@ agent orchestrates it and interprets the output - the script does not edit tests
 
 ## What this does not do
 
-- Translate Python tests to Rust (that is `core-test`'s job).
+- Translate Python tests to Rust (that is `test-core`'s job).
 - Run as CI. NumPy bumps are rare and need review; run manually on version bump.
