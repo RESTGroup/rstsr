@@ -21,9 +21,9 @@ rstsr-core/tests/
 ├── test_issues/         # issue regression tests (one file per issue)
 ├── tracking/            # numpy_coverage.csv + numpy_differences.md
 ├── entry_row_cpu.rs     # type DeviceType = DeviceCpuSerial; RowMajor  (wired now)
-├── entry_row_faer.rs    # type DeviceType = DeviceFaer;       RowMajor (planned - see ADR-0012)
+├── entry_row_faer.rs    # type DeviceType = DeviceFaer;       RowMajor (wired - see ADR-0012)
 ├── entry_col_cpu.rs     # #![cfg(feature="col_major")]; CpuSerial      (planned - see ADR-0012)
-└── tensor_sum.rs        # standalone integration test (not part of the entry matrix)
+└── allocatable/         # core-only body: allocatable-dtype soundness guard (ADR-0008)
 ```
 
 - `core_func/` and `doc_draft/` mirror the same category tree (`manipulation/`,
