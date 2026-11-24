@@ -35,6 +35,7 @@ agent_canonical() {
     "codex")       echo "Codex" ;;
     "opencode")    echo "OpenCode" ;;
     "zcode")       echo "ZCode" ;;
+    "deepseek harness") echo "DeepSeek Harness" ;;
     *)             echo "$1" ;;
   esac
 }
@@ -47,6 +48,7 @@ agent_email() {
     "codex")       echo "noreply@openai.com" ;;
     "opencode")    echo "support@open-code.ai" ;;
     "zcode")       echo "service@zhipuai.cn" ;;
+    "deepseek harness") echo "service@deepseek.com" ;;
     *)             echo "" ;;
   esac
 }
