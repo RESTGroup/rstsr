@@ -1,6 +1,6 @@
 ---
 name: lapacke-translation
-description: Translate a LAPACK routine into the rstsr BLAS device driver layer (rstsr-blas-traits driver_impl + src/lapack_* builders), or retrofit an existing translation to the settled policy. Load before any new LAPACK driver translation, SVD/solve/eigh driver edit, or workspace/bridge/error-mapping change in rstsr-blas-traits.
+description: Translate a LAPACK routine into the rstsr BLAS device driver layer (rstsr-blas-traits driver_impl + src/lapack_* builders), or retrofit an existing translation to the settled policy. Load before any new LAPACK driver translation, a solve/eigh/SVD/QR/eig driver edit, or a workspace/bridge/error-mapping change in rstsr-blas-traits.
 ---
 
 # LAPACKE Translation (rstsr BLAS device drivers)
@@ -24,12 +24,12 @@ recorded in `rstsr-improve-trajectory/2026-10-11-lapacke-layer/FINDINGS.md`.
 
 ```
 rstsr-blas-traits/
-├── src/{lapack_solve,lapack_eigh,lapack_svd}/   # LAPACK interface layer (ADR-0010)
+├── src/{lapack_solve,lapack_eigh,lapack_svd,lapack_qr,lapack_eig}/   # LAPACK interface layer (ADR-0010)
 │     XxxDriverAPI<T> trait + builder struct XX_<'a,B,T> (+ aliases S/D/C/ZXX)
 ├── driver_impl/lapack/                          # LAPACKE translation layer (ADR-0009, PRIMARY)
 │     <family>/<routine>.rs                      # shared by vendor crates via symlinks
 ├── driver_impl/lapacke/                         # LAPACKE translation layer, passthrough (openblas+mkl only)
-└── src/util/{util_tensor.rs,util_layout.rs}     # overwritable_convert, get_output_order, ...
+└── src/util/{util_tensor.rs,util_layout.rs,util_eig.rs}   # overwritable_convert, get_output_order, eig assembly
 ```
 
 The `XxxDriverAPI` trait (defined in `src/lapack_*`) is the seam between the
@@ -50,6 +50,18 @@ two layers: the builders call it, the `driver_impl/` trees implement it.
   header must stay non-generic (`impl SYSVDriverAPI<T, HERMI>`) — a
   `const HERMI: bool` generic there would receive the literal and fail
   (E0207/E0425). The real block keeps its own table and generic impl.
+- Complex-output routines (eig): the trait's output slots are complex
+  (`*mut Complex<T::Real>`) for either input dtype. A real input writes
+  LAPACK's split arrays (`wr`/`wi`, `alphar`/`alphai`) and the packed real
+  eigenvector blocks into temporaries in the call order; `src/util/util_eig.rs`
+  assembles them into the slots for both orders (spectrum pack, conjugate-pair
+  unpack of `vr`/`vl`). C/ZGGEV return a complex `beta`: `beta: *mut T` end to
+  end.
+- Two-step factorizations (QR): `GEQRF_` returns the factorized buffer and
+  `tau`; `ORGQR_` takes that buffer and `tau`, and returns `Q` through the
+  buffer. Composition (reduced / complete mode, the `ORGQR` completion with
+  `k = min(m, n)` on an `(m, m)` buffer) belongs to the linalg tier
+  (`ref_impl_blas.rs`), not to the builders.
 - `blas_int` is `i32` (or `i64` under feature `ilp64`) — keep every FFI-side
   integer as `blas_int`; never hard-code `as i32` casts on info/ld values.
 
@@ -136,6 +148,11 @@ unsafe fn driver_dgesvd(..) -> blas_int { ... }
 
 - Query call and compute call are **textually separate statements**, both
   routed through `xxx_work`.
+- The trait impl **returns the thunk's return value** of each call (`let
+  info_query = xxx_work(..)`, `let info = xxx_work(..)`), never the `info`
+  out-parameter alone: a RowMajor bridge failure returns `-1010`/`-1011`
+  without writing `info`, and an ignored query return reads an untouched
+  `work_query`.
 - Workspace ownership + clamps + query read-back hardening live in the
   **trait impl** (the wrapper above), NOT in the thunk and NOT in
   `src/lapack_*/` generic code — the generic builder carries only policy
@@ -159,6 +176,9 @@ LAPACKE exposes no query.
 | syevd, sygvd | **double query** (lwork+liwork in one call) | (queried) | complex: query |
 | gesvd | query | — | complex: formula `MAX(1, 5·min(m,n))` |
 | gesdd | query | formula `MAX(1, 8·min(m,n))` **before** the work query | complex: formula (`jobz='N'`: `7·minmn` safe-upper; else `minmn·MAX(5·minmn+7, 2·maxmn+2·minmn+1)`) |
+| geqrf, orgqr | query | — | — |
+| geev | query | — | complex: formula `MAX(1, 2n)` **before** the query |
+| ggev | query | — | complex: formula `MAX(1, 8n)` **before** the query |
 
 Hardening (mandatory, all O(1) budget):
 
@@ -200,10 +220,13 @@ tier; higher layers may discard it.
 
 ## 4. Test matrix (per routine)
 
-Small sizes only (≤ 20 per side). Required dimensions:
+Parameter, layout and relation tests use small sizes only (≤ 20 per side); a
+SciPy/NumPy fingerprint test runs one large solve (256 or 1024) per routine
+and dtype. Required dimensions:
 
 1. **Dtype**: f64 always; c64 wherever the routine touches complex-specific
-   paths (rwork/superb/conj) — gesvd/gesdd minimum.
+   paths (rwork/superb/conj, or the real→complex assembly of geev/ggev) —
+   gesvd/gesdd/geev/ggev minimum.
 2. **Layout × input**: for EACH matrix input, run at least: f-contig,
    f-prefer with `ld > dim` (e.g. 5×3 in a 5×6 buffer), c-contig,
    c-prefer with `ld > dim`, fully non-contiguous (slice both dims).
@@ -219,6 +242,8 @@ Small sizes only (≤ 20 per side). Required dimensions:
 6. Per-vendor overrides live in the vendor crate (e.g. KML's
    `tests/driver_impl/f64/gesvd.rs` local override) — adjust only when
    compilation breaks; do not delete.
+7. **Optional outputs**: a routine with job flags (geev/ggev `jobvl`/`jobvr`)
+   runs every flag combination and asserts which outputs are filled.
 
 ## 5. Step-by-step: translating a new routine
 
@@ -231,7 +256,8 @@ Small sizes only (≤ 20 per side). Required dimensions:
    (Section 2), output policy (Section 2a), error mapping (Section 3b),
    zero-size synthesis.
 4. Write the vendor file (Section 3): `xxx_work` thunk + thin trait impl.
-   Two `duplicate_item` blocks (real/complex).
+   Two `duplicate_item` blocks (real/complex); a complex-output routine's
+   real block assembles through `util_eig.rs` (Section 1).
 5. Register the new builder in `BlasDriverTraitList` and per-vendor
    `LapackDriverAPI` impls if required.
 6. Write tests per Section 4. Run:
@@ -253,5 +279,7 @@ Small sizes only (≤ 20 per side). Required dimensions:
 - Zero-size short-circuit synthesizes results (never calls the driver).
 - lapack + lapacke both exist, mutually exclusive; `lapack` is primary.
 - No batching (2-D only) at the driver tier.
+- eig means GEEV/GGEV only: no `?GEEVX`/`?GGEVX` (balancing, condition
+  numbers) and no Schur/QZ family.
 - Bridge-copy threading is **undecided** (ADR-0009) — do not add threading
   knobs, and do not "fix" the serial `orderchange_out_*_cpu_serial` calls.
