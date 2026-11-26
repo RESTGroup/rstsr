@@ -76,10 +76,10 @@ Classify each 2-D tensor input, then apply:
 | **fully non-contiguous** | neither (e.g. sliced both dims, broadcast) | **clone** into the call order (rstsr extension — LAPACKE cannot express this) |
 
 - Routines that **overwrite** their input (factorizations gesv/getrf/potrf/
-  sysv, in-place solves): clone-or-consume **regardless of contiguity**
-  (use `overwritable_convert[_with_order]`; only genuinely-owned buffers
-  are written through). A view-only f-prefer input to a destructive call
-  must be materialized first.
+  sysv, the `a` of gelsd, in-place solves): clone-or-consume **regardless of
+  contiguity** (use `overwritable_convert[_with_order]`; only
+  genuinely-owned buffers are written through). A view-only f-prefer input
+  to a destructive call must be materialized first.
 - 1-D arguments (w, s, ipiv, tau, b-vector): order is irrelevant; require
   or force contiguity (`.into_contig_f()` on views) before pointerizing.
 - **One order rule per call**: the builder picks one order for the whole
@@ -103,8 +103,10 @@ Values stay numpy-parity; only strides differ for minority-layout inputs.
   of the output policy.
 - Zero-size (`min(m,n) == 0`): synthesize the LAPACK result in the builder
   without calling the driver — identity sub-blocks (jobz='A' ⇒ U=I_m,
-  VT=I_n; 'S' ⇒ zero-width), empty `s`/`w` — **in the call order**, same as
-  fresh outputs. Never exercise the driver at m==0/n==0.
+  VT=I_n; 'S' ⇒ zero-width), empty `s`/`w`; least squares (gelsd): zero
+  `x`, empty `s`, `rank = 0`, residuals = column sums of |b|² only when
+  `N == 0 < M` — **in the call order**, same as fresh outputs. Never
+  exercise the driver at m==0/n==0.
 
 ## 2b. Bridge copies
 
@@ -153,6 +155,17 @@ unsafe fn driver_dgesvd(..) -> blas_int { ... }
   out-parameter alone: a RowMajor bridge failure returns `-1010`/`-1011`
   without writing `info`, and an ignored query return reads an untouched
   `work_query`.
+- The RowMajor output write-back (back-transposes of the destroyed input
+  and of the outputs) runs only when the compute call returns `info == 0`;
+  a failed call returns its raw `info` first. LAPACKE writes back
+  unconditionally — **allowed divergence** (maintainer decision,
+  2026-11-26): the builder maps any nonzero `info` to an `Err`, so nothing
+  of a failed call is observed.
+- Least-squares drivers (gelsd): LAPACK uses `MAX(M, N)` rows of `B` (the
+  length-`N` solution when `M < N`), so the bridge sizes both transposes of
+  `b` by `MAX(M, N)` — copying `M` rows back silently truncates `x`.
+  `nrhs = 0` never reaches the driver: the builder pads one zero column
+  (`DLALSD` returns `info = -4` for it).
 - Workspace ownership + clamps + query read-back hardening live in the
   **trait impl** (the wrapper above), NOT in the thunk and NOT in
   `src/lapack_*/` generic code — the generic builder carries only policy
@@ -176,6 +189,7 @@ LAPACKE exposes no query.
 | syevd, sygvd | **double query** (lwork+liwork in one call) | (queried) | complex: query |
 | gesvd | query | — | complex: formula `MAX(1, 5·min(m,n))` |
 | gesdd | query | formula `MAX(1, 8·min(m,n))` **before** the work query | complex: formula (`jobz='N'`: `7·minmn` safe-upper; else `minmn·MAX(5·minmn+7, 2·maxmn+2·minmn+1)`) |
+| gelsd | **double query** (lwork+liwork in one call) | (queried) | complex: (queried; **triple** query with lrwork) |
 | geqrf, orgqr | query | — | — |
 | geev | query | — | complex: formula `MAX(1, 2n)` **before** the query |
 | ggev | query | — | complex: formula `MAX(1, 8n)` **before** the query |
@@ -212,6 +226,13 @@ tier; higher layers may discard it.
     (internal bug, please report)";
   - `info > 0` → per-routine semantic message (e.g. "SVD did not converge",
     "matrix is singular / not positive definite");
+  - a NaN/Inf in `A` can arrive as a **negative** info, because nothing
+    pre-checks (Section 6): unreleased netlib master (`3d90a787f`, after
+    3.12.1) reports it in `?GELSD` as `info = -4`, LAPACKE numbering `-5`.
+    Map such codes to an `InvalidValue` NaN/Inf error (see
+    `map_gelsd_info`), not to the "internal bug" message. Libraries without
+    the check may fail to converge instead (`info > 0`), so the test asserts
+    only "no solution is returned".
   - `-1010`/`-1011` (tier-internal allocation/bridge sentinels, same values
     as LAPACKE's `LAPACK_WORK_MEMORY_ERROR`/`LAPACK_TRANSPOSE_MEMORY_ERROR`;
     real info magnitudes never reach 1010) → `MemoryError`.
@@ -283,3 +304,5 @@ and dtype. Required dimensions:
   numbers) and no Schur/QZ family.
 - Bridge-copy threading is **undecided** (ADR-0009) — do not add threading
   knobs, and do not "fix" the serial `orderchange_out_*_cpu_serial` calls.
+- A failed RowMajor call skips the output write-back (Section 3); LAPACKE
+  back-transposes unconditionally. Do not "fix" this.
