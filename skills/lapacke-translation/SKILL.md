@@ -233,6 +233,10 @@ tier; higher layers may discard it.
     `map_gelsd_info`), not to the "internal bug" message. Libraries without
     the check may fail to converge instead (`info > 0`), so the test asserts
     only "no solution is returned".
+  - `GESDD` with `jobz = 'N'` passes `ldvt = 1`; LAPACKE ≤ 3.12.1 (MKL
+    2026.1) checks `ldvt >= n` in its RowMajor branch even then and
+    returns `-11` ("argument 11"), so `svdvals` fails under MKL
+    `lapacke`. Netlib `88f65d66b` relaxed the check (unreleased).
   - `-1010`/`-1011` (tier-internal allocation/bridge sentinels, same values
     as LAPACKE's `LAPACK_WORK_MEMORY_ERROR`/`LAPACK_TRANSPOSE_MEMORY_ERROR`;
     real info magnitudes never reach 1010) → `MemoryError`.
