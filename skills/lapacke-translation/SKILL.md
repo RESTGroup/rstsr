@@ -161,6 +161,10 @@ unsafe fn driver_dgesvd(..) -> blas_int { ... }
   unconditionally — **allowed divergence** (maintainer decision,
   2026-11-26): the builder maps any nonzero `info` to an `Err`, so nothing
   of a failed call is observed.
+- Exception: a routine whose `info > 0` is a **valid result** writes back
+  for `info >= 0` (`getrf`: the factorization completed with an exactly-zero
+  pivot; the factors are handed out by `lu` / `lu_factor`). Only `info < 0`
+  skips the write-back there.
 - Least-squares drivers (gelsd): LAPACK uses `MAX(M, N)` rows of `B` (the
   length-`N` solution when `M < N`), so the bridge sizes both transposes of
   `b` by `MAX(M, N)` — copying `M` rows back silently truncates `x`.
