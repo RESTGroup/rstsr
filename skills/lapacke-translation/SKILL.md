@@ -118,6 +118,10 @@ Values stay numpy-parity; only strides differ for minority-layout inputs.
 - **Full-matrix copies** for every bridged matrix. No triangle-only
   (`dsy_trans`-style) variants in this campaign — uniform kernel inventory;
   triangle-only is a sanctioned future optimization (see ADR-0009).
+- A Hermitian factorization whose output is one triangle (`potrf`) needs no
+  bridge: a c-prefer buffer is factored through its transposed view with
+  `uplo` flipped, which places the factor in the requested triangle of the
+  buffer (real and complex).
 - Bridge failures must surface as `Err` — never `.unwrap()` a bridge result.
 
 ## 3. Vendor file shape — translation layer, ADR-0009 (driver_impl/lapack/<family>/<routine>.rs)

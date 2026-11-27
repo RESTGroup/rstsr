@@ -153,3 +153,25 @@ handles, and differ only in the places listed above.
   those copies is not decided here and is the likeliest point of refactor.
 - A routine whose real and complex Fortran signatures are not parallel cannot
   share an implementation and needs an explicit decision.
+
+## Amendment - 2026-11-27
+
+The POTRF builder in the interface layer
+(`rstsr-blas-traits/src/lapack_solve/potrf.rs`) calls the driver
+**column-major in both storage orders**: a c-prefer buffer is handed to the
+driver through its transposed view with `uplo` flipped, which places the
+factor in the requested triangle of the buffer with no bridge copy. For a
+Hermitian matrix the transposed view is Hermitian too (`Aᵀ = Ā`), and
+`?POTRF` on it with the flipped `uplo` writes the factor of `A` itself
+(`L_A = U_Bᵀ`, a plain transpose also in the complex case); the
+non-positive-definite `info` is the leading-minor index either way. On
+OpenBLAS the row-major `cholesky` of a 1024² `f64` matrix dropped from about
+7.2 ms to 2.2 ms at 8 threads.
+
+This narrows the third bullet under *Considered* without reversing it: the
+driver tree (`driver_impl/lapack/**`, `driver_impl/lapacke/**`) keeps
+full-matrix bridges only, §7 is unchanged, and the POTRF thunks still carry
+their RowMajor branch. The zero-copy call is an interface-layer decision,
+admissible for a routine whose input is Hermitian or symmetric and whose
+output is a single triangle; it is recorded in skill `lapacke-translation`
+§2b.
