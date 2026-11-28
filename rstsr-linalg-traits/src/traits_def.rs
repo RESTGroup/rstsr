@@ -26,6 +26,7 @@ use rstsr_core::prelude_dev::*;
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
    [PinvAPI           ] [pinv            ] [pinv_f            ];
    [QrAPI             ] [qr              ] [qr_f              ];
+   [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
@@ -66,6 +67,7 @@ pub trait LinalgAPI<Inp> {
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
    [PinvAPI           ] [pinv            ] [pinv_f            ];
    [QrAPI             ] [qr              ] [qr_f              ];
+   [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
@@ -102,6 +104,7 @@ where
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
    [PinvAPI           ] [pinv            ] [pinv_f            ];
    [QrAPI             ] [qr              ] [qr_f              ];
+   [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
@@ -755,6 +758,53 @@ impl FromStr for QrMode {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self> {
         Self::try_from(s)
+    }
+}
+
+/* #endregion */
+
+/* #region schur */
+
+/// Schur decomposition result: the Schur form `t` and the Schur vectors
+/// `z`, with `A = z t zᴴ` (or `A = z t zᵀ` for a real input's real form).
+///
+/// For a real input the form is the real Schur form: `t` is upper
+/// quasi-triangular with standardized 2x2 blocks for the complex-conjugate
+/// pairs, and `z` is real orthogonal; for a complex input `t` is upper
+/// triangular and `z` unitary. `sdim` is `None` unless eigenvalues are
+/// sorted (no current form sorts).
+///
+/// The fields are public; `(T, Z)` converts both ways (`sdim` is dropped /
+/// set to `None`), as does `(T, Z, Sdim)`.
+///
+/// See also [`schur`].
+pub struct SchurResult<T, Z, Sdim> {
+    pub t: T,
+    pub z: Z,
+    pub sdim: Sdim,
+}
+
+impl<T, Z, Sdim> From<(T, Z, Sdim)> for SchurResult<T, Z, Sdim> {
+    fn from((t, z, sdim): (T, Z, Sdim)) -> Self {
+        Self { t, z, sdim }
+    }
+}
+
+impl<T, Z, Sdim> From<SchurResult<T, Z, Sdim>> for (T, Z, Sdim) {
+    fn from(schur_result: SchurResult<T, Z, Sdim>) -> Self {
+        (schur_result.t, schur_result.z, schur_result.sdim)
+    }
+}
+
+impl<T, Z> From<(T, Z)> for SchurResult<T, Z, Option<usize>> {
+    fn from((t, z): (T, Z)) -> Self {
+        Self { t, z, sdim: None }
+    }
+}
+
+impl<T, Z, Sdim> From<SchurResult<T, Z, Sdim>> for (T, Z) {
+    fn from(schur_result: SchurResult<T, Z, Sdim>) -> Self {
+        (schur_result.t, schur_result.z)
     }
 }
 

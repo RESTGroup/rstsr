@@ -592,6 +592,38 @@ where
 
 /* #endregion */
 
+/* #region schur */
+
+/// Schur decomposition of a single 2-D matrix: the Schur form `T` (in a fresh
+/// tensor) and the Schur vectors `Z` (`A = Z T Zᴴ`); the input is consumed as
+/// scratch (destroyed by `GEES`).
+///
+/// The spectrum stays in the builder's result and is discarded here; it sits
+/// on the diagonal of `T` (1x1 blocks and, for a real input, the
+/// standardized 2x2 blocks of conjugate pairs).
+pub fn ref_impl_schur_simple_f<T, B>(
+    a: TensorReference<'_, T, B, Ix2>,
+) -> Result<(Tensor<T, B, Ix2>, Tensor<T, B, Ix2>)>
+where
+    T: BlasFloat,
+    B: LapackDriverAPI<T>,
+{
+    let device = a.device().clone();
+    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    device.with_blas_num_threads(nthreads, || -> Result<(Tensor<T, B, Ix2>, Tensor<T, B, Ix2>)> {
+        let (t_buf, _w, vs) = GEES::default().a(a).build()?.run()?;
+        let z: Tensor<T, B, Ix2> = match vs {
+            Some(z) => z.into_owned(),
+            None => rstsr_invalid!("schur: the Schur vectors are required")?,
+        };
+        let mut t: Tensor<T, B, Ix2> = zeros_f((*t_buf.view().shape(), &device))?.into_dim::<Ix2>();
+        t.assign_f(t_buf.view())?;
+        Ok((t, z))
+    })
+}
+
+/* #endregion */
+
 /* #region inv */
 
 pub fn ref_impl_inv_f<T, B>(a: TensorReference<T, B, Ix2>) -> Result<TensorMutable<T, B, Ix2>>
