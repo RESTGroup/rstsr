@@ -1157,6 +1157,27 @@ where
                 let r = back_transform_f(r, prep.z.as_ref())?;
                 let q = integer_power_slice_f(a_orig, a_int, device)?;
                 return Ok((Some(matmul_f(q.view(), r.view())?), None));
+            } else if is_complex_input {
+                // the Schur form is already complex (no rsf2csf stage)
+                let raw = prep.t.raw();
+                let tc: &[Complex<T::Real>] =
+                    unsafe { core::slice::from_raw_parts(raw.as_ptr() as *const Complex<T::Real>, raw.len()) };
+                let u = matfun_kernel::remainder_matrix_power_triu(tc, n, n, b_frac, device)?;
+                let u = tensor_from_col_major_f(u, n, device)?;
+                // T == Complex<T::Real> here (the identity `From` impl); the
+                // prepared z is already the column-major complex factor
+                let z = prep.z.as_ref().map(|z| {
+                    let nn = *z.shape().first().unwrap();
+                    let data: Vec<Complex<T::Real>> =
+                        z.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
+                    tensor_from_col_major_f(data, nn, device).unwrap()
+                });
+                let r = back_transform_f(u, z.as_ref())?;
+                let q = integer_power_slice_f(a_orig, a_int, device)?;
+                let q_c: Vec<Complex<T::Real>> =
+                    q.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
+                let q_c = tensor_from_col_major_f(q_c, n, device)?;
+                return Ok((None, Some(matmul_f(q_c.view(), r.view())?)));
             } else {
                 let z_raw = prep.z.as_ref().map(|z| z.raw().as_slice());
                 let (tc, zc) = complexify_real_schur_f(prep.t.raw(), z_raw, n, prep.has_2x2);
