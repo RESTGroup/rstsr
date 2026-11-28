@@ -68,7 +68,7 @@ where
 /// The eigenvalues of a complex 2x2 block `[a b; c d]`: the two roots of
 /// `x^2 - 2 m x + (a d - b c)` with `m = (a + d) / 2`; the `+` root first,
 /// matching the order the conjugate pairs are reported in.
-pub(crate) fn eigenvalues_of_complex_2x2<F>(
+pub fn eigenvalues_of_complex_2x2<F>(
     a: Complex<F>,
     b: Complex<F>,
     c: Complex<F>,

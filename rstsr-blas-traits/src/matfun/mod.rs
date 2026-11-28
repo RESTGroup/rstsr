@@ -18,7 +18,6 @@ pub mod logm;
 pub mod rsf2csf;
 pub mod sqrtm;
 pub mod sqrtm_triu;
-pub mod triangular;
 
 pub use fracpow::{
     fractional_power_pade, fractional_power_pade_constant, fractional_power_superdiag_entry,
@@ -28,12 +27,13 @@ pub use funm::{maybe_real, parlett_recurrence};
 pub use gauss_legendre::gauss_legendre_nodes;
 pub use inv_ssq::{briggs_helper, inverse_squaring_helper};
 pub use logm::{logm_superdiag_entry, logm_triu, unwindk};
-pub use rsf2csf::rsf2csf;
-pub use sqrtm::{real_schur_to_complex, sqrtm_recursion};
+pub use rsf2csf::{eigenvalues_of_complex_2x2, rsf2csf};
+pub use sqrtm::{real_schur_to_complex, sqrtm_2x2_complex, sqrtm_2x2_real, sqrtm_recursion, sqrtm_recursion_complex};
 pub use sqrtm_triu::sqrtm_triu;
 pub use triangular::{
     has_2x2_blocks, is_quasi_upper_triangular, is_upper_triangular, spectrum_of_real_quasi_triangular,
 };
+pub mod triangular;
 
 /* #region raw-buffer helpers shared by the kernels */
 

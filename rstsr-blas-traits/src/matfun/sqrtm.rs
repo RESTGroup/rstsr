@@ -14,41 +14,50 @@ use super::{at, at_mut, trsyl_block};
 /// `[theta, -mu; mu, theta]`, written by the closed form of [Higham 1987]).
 pub fn sqrtm_2x2_real<T>(t: &mut [T], ld: usize)
 where
-    T: num::Float + num::FromPrimitive,
+    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T::Real: num::Float,
 {
+    let zero = <T as num::Zero>::zero();
+    let two = <T as num::One>::one() + <T as num::One>::one();
     let a = *at(t, ld, 0, 0);
     let c = *at(t, ld, 1, 0);
     let b = *at(t, ld, 0, 1);
     let d = *at(t, ld, 1, 1);
-    if c == T::zero() {
+    if c == zero {
         // triangular 2x2 block
-        if a == T::zero() && d == T::zero() && b == T::zero() {
+        if a == zero && d == zero && b == zero {
             return;
         }
-        if a == T::zero() && d == T::zero() {
-            *at_mut(t, ld, 0, 1) = <T as num::Float>::infinity();
+        if a == zero && d == zero {
+            *at_mut(t, ld, 0, 1) = <T as num::One>::one() * <T::Real as num::Float>::infinity();
             return;
         }
-        let sa = <T as num::Float>::sqrt(a);
-        let sd = <T as num::Float>::sqrt(d);
+        let sa = <T as num::complex::ComplexFloat>::sqrt(a);
+        let sd = <T as num::complex::ComplexFloat>::sqrt(d);
         *at_mut(t, ld, 0, 0) = sa;
         *at_mut(t, ld, 1, 1) = sd;
         *at_mut(t, ld, 0, 1) = b / (sa + sd);
     } else {
         // complex eigenvalues (the standardized block: a == d, b * c < 0)
         let theta = a;
-        let mu = <T as num::Float>::sqrt(-b * c);
-        if theta == T::zero() && mu == T::zero() {
+        let mu = <T as num::complex::ComplexFloat>::sqrt(zero - b * c);
+        if theta == zero && mu == zero {
             return;
         }
-        let alpha = if theta > T::zero() {
-            <T as num::Float>::sqrt((theta + <T as num::Float>::hypot(theta, mu)) / T::from_f64(2.0).unwrap())
+        // hypot(theta, mu) by the direct form (the block values are bounded
+        // by the eigenvalue scale, so the squares do not overflow)
+        let hyp = (theta * theta + mu * mu).sqrt();
+        // the sign of theta through `re` (the identity on a real storage)
+        let alpha = if <T::Real as num::Float>::signum(<T as num::complex::ComplexFloat>::re(theta))
+            > <T::Real as num::Zero>::zero()
+        {
+            ((theta + hyp) / two).sqrt()
         } else {
-            mu / <T as num::Float>::sqrt(T::from_f64(2.0).unwrap() * (-theta + <T as num::Float>::hypot(theta, mu)))
+            mu / ((zero - theta + hyp) * two).sqrt()
         };
         *at_mut(t, ld, 0, 0) = alpha;
-        *at_mut(t, ld, 0, 1) = b / (T::from_f64(2.0).unwrap() * alpha);
-        *at_mut(t, ld, 1, 0) = c / (T::from_f64(2.0).unwrap() * alpha);
+        *at_mut(t, ld, 0, 1) = b / (two * alpha);
+        *at_mut(t, ld, 1, 0) = c / (two * alpha);
         *at_mut(t, ld, 1, 1) = alpha;
     }
 }
@@ -56,19 +65,19 @@ where
 /// The complex triangular 2x2 case of the Schur square root (the complex
 /// Schur form has no 2x2 blocks): principal square roots on the diagonal,
 /// the off-diagonal divided by their sum.
-pub fn sqrtm_2x2_complex<F>(t: &mut [Complex<F>], ld: usize)
+pub fn sqrtm_2x2_complex<T>(t: &mut [T], ld: usize)
 where
-    F: num::Float,
+    T: num::complex::ComplexFloat + Copy,
 {
     let a = *at(t, ld, 0, 0);
     let c = *at(t, ld, 1, 0);
     let b = *at(t, ld, 0, 1);
     let d = *at(t, ld, 1, 1);
-    if a.norm() == F::zero() && d.norm() == F::zero() && c.norm() == F::zero() {
+    if a == <T as num::Zero>::zero() && d == <T as num::Zero>::zero() && c == <T as num::Zero>::zero() {
         return;
     }
-    let sa = a.sqrt();
-    let sd = d.sqrt();
+    let sa = <T as num::complex::ComplexFloat>::sqrt(a);
+    let sd = <T as num::complex::ComplexFloat>::sqrt(d);
     *at_mut(t, ld, 0, 0) = sa;
     *at_mut(t, ld, 1, 1) = sd;
     *at_mut(t, ld, 0, 1) = b / (sa + sd);
@@ -84,11 +93,12 @@ where
 /// ill-conditioned flag).
 pub fn sqrtm_recursion<T, B>(t: &mut [T], ld: usize, n: usize, device: &B) -> Result<bool>
 where
-    T: BlasFloat + num::Float + num::FromPrimitive,
+    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T::Real: num::Float,
     B: LapackDriverAPI<T>,
 {
     if n == 1 {
-        *at_mut(t, ld, 0, 0) = <T as num::Float>::sqrt(*at(t, ld, 0, 0));
+        *at_mut(t, ld, 0, 0) = <T as num::complex::ComplexFloat>::sqrt(*at(t, ld, 0, 0));
         return Ok(false);
     } else if n == 2 {
         sqrtm_2x2_real(t, ld);
@@ -97,7 +107,7 @@ where
 
     // recursion: never cut a 2x2 block
     let mut halfn = n / 2;
-    if *at(t, ld, halfn - 1, halfn) != T::zero() {
+    if *at(t, ld, halfn - 1, halfn) != <T as num::Zero>::zero() {
         halfn += 1;
     }
     let otherhalfn = n - halfn;
@@ -111,17 +121,15 @@ where
     let sylvester12 = n == 3 && halfn == 1;
     let sylvester21 = n == 3 && halfn == 2;
     let info;
-    if sylvester12 && *at(t, ld, 0, 0) == T::zero() && (*at(t, ld, 1, 1) == T::zero() || *at(t, ld, 2, 2) == T::zero())
-    {
-        *at_mut(t, ld, 0, 1) = <T as num::Float>::infinity();
-        *at_mut(t, ld, 0, 2) = <T as num::Float>::infinity();
+    let inf_t = <T as num::One>::one() * <T::Real as num::Float>::infinity();
+    let zero = <T as num::Zero>::zero();
+    if sylvester12 && *at(t, ld, 0, 0) == zero && (*at(t, ld, 1, 1) == zero || *at(t, ld, 2, 2) == zero) {
+        *at_mut(t, ld, 0, 1) = inf_t;
+        *at_mut(t, ld, 0, 2) = inf_t;
         info = true;
-    } else if sylvester21
-        && *at(t, ld, 2, 2) == T::zero()
-        && (*at(t, ld, 0, 0) == T::zero() || *at(t, ld, 1, 1) == T::zero())
-    {
-        *at_mut(t, ld, 0, 2) = <T as num::Float>::infinity();
-        *at_mut(t, ld, 1, 2) = <T as num::Float>::infinity();
+    } else if sylvester21 && *at(t, ld, 2, 2) == zero && (*at(t, ld, 0, 0) == zero || *at(t, ld, 1, 1) == zero) {
+        *at_mut(t, ld, 0, 2) = inf_t;
+        *at_mut(t, ld, 1, 2) = inf_t;
         info = true;
     } else {
         // solve R11 X + X R22 = T12 through the builder on owned copies
@@ -139,15 +147,15 @@ where
 /// The recursive square root of a complex upper-triangular Schur form
 /// (column-major buffer): the complex counterpart of [`sqrtm_recursion`]
 /// (the complex Schur form has no 2x2 blocks, so the split never meets one).
-pub fn sqrtm_recursion_complex<F, B>(t: &mut [Complex<F>], ld: usize, n: usize, device: &B) -> Result<bool>
+pub fn sqrtm_recursion_complex<T, B>(t: &mut [T], ld: usize, n: usize, device: &B) -> Result<bool>
 where
-    F: num::Float,
-    Complex<F>: BlasFloat,
-    B: LapackDriverAPI<Complex<F>>,
+    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T::Real: num::Float + num::Zero + num::FromPrimitive,
+    B: LapackDriverAPI<T>,
 {
-    let inf = Complex::new(F::infinity(), F::zero());
+    let inf_t = <T as num::One>::one() * <T::Real as num::Float>::infinity();
     if n == 1 {
-        *at_mut(t, ld, 0, 0) = (*at(t, ld, 0, 0)).sqrt();
+        *at_mut(t, ld, 0, 0) = num::complex::ComplexFloat::sqrt(*at(t, ld, 0, 0));
         return Ok(false);
     } else if n == 2 {
         sqrtm_2x2_complex(t, ld);
@@ -165,9 +173,13 @@ where
     let t11 = *at(t, ld, 0, 0);
     let t22_mid = *at(t, ld, 1, 1);
     let t22 = *at(t, ld, 2, 2);
-    if n == 3 && t11.norm() == F::zero() && (t22.norm() == F::zero() || t22_mid.norm() == F::zero()) {
-        *at_mut(t, ld, 0, 1) = inf;
-        *at_mut(t, ld, 0, 2) = inf;
+    if n == 3
+        && <T as num::complex::ComplexFloat>::abs(t11) == <T::Real as num::Zero>::zero()
+        && (<T as num::complex::ComplexFloat>::abs(t22) == <T::Real as num::Zero>::zero()
+            || <T as num::complex::ComplexFloat>::abs(t22_mid) == <T::Real as num::Zero>::zero())
+    {
+        *at_mut(t, ld, 0, 1) = inf_t;
+        *at_mut(t, ld, 0, 2) = inf_t;
         info = true;
     } else {
         let (x, scale, info_trsyl) = sylvester_of_blocks(t, ld, halfn, otherhalfn, device)?;

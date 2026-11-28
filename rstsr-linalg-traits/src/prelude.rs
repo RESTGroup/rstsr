@@ -1,9 +1,9 @@
 pub mod rstsr_traits {
     pub use crate::traits_def::{
-        ChoFactorAPI, ChoSolveAPI, CholeskyAPI, DetAPI, EigAPI, EighAPI, EigvalsAPI, EigvalshAPI, InvAPI, LdlAPI,
-        LstsqAPI, LuAPI, LuFactorAPI, LuSolveAPI, MatrixNormAPI, MatrixPowerAPI, MatrixRankAPI, PinvAPI, QrAPI,
-        SLogDetAPI, SVDvalsAPI, SchurAPI, SolveGeneralAPI, SolveSymmetricAPI, SolveTriangularAPI, VectorNormAPI,
-        SVDAPI,
+        ChoFactorAPI, ChoSolveAPI, CholeskyAPI, DetAPI, EigAPI, EighAPI, EigvalsAPI, EigvalshAPI,
+        FractionalMatrixPowerAPI, FunmAPI, InvAPI, LdlAPI, LogmAPI, LstsqAPI, LuAPI, LuFactorAPI, LuSolveAPI,
+        MatrixNormAPI, MatrixPowerAPI, MatrixRankAPI, PinvAPI, QrAPI, SLogDetAPI, SVDvalsAPI, SchurAPI,
+        SolveGeneralAPI, SolveSymmetricAPI, SolveTriangularAPI, SqrtmAPI, VectorNormAPI, SVDAPI,
     };
 }
 
@@ -21,7 +21,7 @@ pub mod rstsr_funcs {
 pub mod rstsr_structs {
     pub use crate::traits_def::{
         ChoFactorResult, EigResult, EigSide, EighArgs, EighArgs_, EighArgs_Builder, EighResult, Homogeneous, LdlResult,
-        LstsqResult, LuFactorResult, LuResult, MatrixNormArgs, MatrixRankRtol, NormOrd, PinvRtol, QrMode, QrResult,
-        SLogDetResult, SVDArgs, SVDArgs_, SVDArgs_Builder, SVDResult, SchurResult, VectorNormArgs,
+        LstsqResult, LuFactorResult, LuResult, MatrixFunctionResult, MatrixNormArgs, MatrixRankRtol, NormOrd, PinvRtol,
+        QrMode, QrResult, SLogDetResult, SVDArgs, SVDArgs_, SVDArgs_Builder, SVDResult, SchurResult, VectorNormArgs,
     };
 }

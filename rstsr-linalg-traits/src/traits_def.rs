@@ -1,5 +1,6 @@
 use core::str::FromStr;
 use derive_builder::Builder;
+use num::Complex;
 use rstsr_blas_traits::prelude::BlasFloat;
 use rstsr_core::prelude_dev::*;
 
@@ -15,8 +16,11 @@ use rstsr_core::prelude_dev::*;
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
+   [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
    [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LogmAPI           ] [logm            ] [logm_f            ];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
    [LuAPI             ] [lu              ] [lu_f             ];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
@@ -31,6 +35,7 @@ use rstsr_core::prelude_dev::*;
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
@@ -56,8 +61,11 @@ pub trait LinalgAPI<Inp> {
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
+   [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
    [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LogmAPI           ] [logm            ] [logm_f            ];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
    [LuAPI             ] [lu              ] [lu_f             ];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
@@ -72,6 +80,7 @@ pub trait LinalgAPI<Inp> {
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
@@ -93,8 +102,11 @@ where
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
+   [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
    [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LogmAPI           ] [logm            ] [logm_f            ];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
    [LuAPI             ] [lu              ] [lu_f             ];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
@@ -109,6 +121,7 @@ where
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
@@ -805,6 +818,72 @@ impl<T, Z> From<(T, Z)> for SchurResult<T, Z, Option<usize>> {
 impl<T, Z, Sdim> From<SchurResult<T, Z, Sdim>> for (T, Z) {
     fn from(schur_result: SchurResult<T, Z, Sdim>) -> Self {
         (schur_result.t, schur_result.z)
+    }
+}
+
+/* #endregion */
+
+/* #region matfun */
+
+/// Matrix function result: real or complex by the spectrum of the input.
+///
+/// The four matrix functions [`sqrtm`], [`logm`],
+/// [`fractional_matrix_power`] and [`funm`] return this enum for a **real**
+/// input: the real branch runs whenever the real Schur form admits a real
+/// value (no negative real eigenvalue for [`sqrtm`]; no negative real
+/// eigenvalue and no 2x2 block for [`logm`] and [`fractional_matrix_power`];
+/// an everywhere-negligible imaginary part for [`funm`]), and the complex
+/// branch otherwise — the data-dependent rule of SciPy, not the
+/// always-complex `eig` rule. A complex input has no real alternative and
+/// returns the plain tensor.
+///
+/// The variant is decided for the whole stack: a batch where one slice
+/// needs the complex branch gives `Complex` for every slice.
+///
+/// Destructure the variants directly, or convert with
+/// [`MatrixFunctionResult::into_complex`] (always valid; the `Real` arm
+/// becomes `re = x, im = 0`) and [`MatrixFunctionResult::into_real`] (an
+/// error for the `Complex` arm).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub enum MatrixFunctionResult<R, C> {
+    /// The real-valued result of the real branch.
+    Real(R),
+    /// The complex-valued result of the complex branch.
+    Complex(C),
+}
+
+impl<T, B, D> MatrixFunctionResult<Tensor<T, B, D>, Tensor<Complex<T>, B, D>>
+where
+    T: num::complex::ComplexFloat<Real = T> + num::Float + num::Zero,
+    B: DeviceAPI<T, Raw = Vec<T>> + DeviceAPI<Complex<T>, Raw = Vec<Complex<T>>> + DeviceCreationAnyAPI<Complex<T>>,
+    D: DimAPI,
+{
+    /// The complex form of the result: the `Complex` arm passes through, the
+    /// `Real` arm writes `re = x, im = 0` into a fresh complex tensor (the
+    /// same layout as the real one).
+    pub fn into_complex(self) -> Tensor<Complex<T>, B, D> {
+        match self {
+            MatrixFunctionResult::Real(x) => {
+                let device = x.device().clone();
+                let data: Vec<Complex<T>> = x.raw().iter().map(|&v| Complex::new(v, T::zero())).collect();
+                let storage = device.outof_cpu_vec(data).unwrap();
+                Tensor::new_f(storage, x.layout().clone().into_dim().unwrap()).unwrap()
+            },
+            MatrixFunctionResult::Complex(z) => z,
+        }
+    }
+
+    /// The real form of the result: the `Real` arm passes through; the
+    /// `Complex` arm is an error (the matrix function is complex for this
+    /// input, and dropping the imaginary part would change the value).
+    pub fn into_real(self) -> Result<Tensor<T, B, D>> {
+        match self {
+            MatrixFunctionResult::Real(x) => Ok(x),
+            MatrixFunctionResult::Complex(_) => {
+                rstsr_invalid!("the matrix function is complex for this input; no real form exists")
+            },
+        }
     }
 }
 
