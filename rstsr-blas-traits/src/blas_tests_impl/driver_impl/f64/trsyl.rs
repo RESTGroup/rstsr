@@ -1,5 +1,6 @@
 //! Driver tests of `?TRSYL` (the Sylvester equation solver): layouts, the
-//! in-place solution identity, zero-size, the singular-pair `info`, and the
+//! in-place solution identity, the transposition / sign flags, zero-size, the
+//! singular-pair `info`, the raw driver's leading-dimension checks, and the
 //! Sylvester residual at 1024 (the solution itself is not portable across
 //! LAPACK builds — it is fed by build-dependent Schur forms, like the `?GEES`
 //! factors it is built on).
@@ -8,6 +9,7 @@ use super::geev::{assert_destroyed_in_place, data_c64, data_f64, make_case};
 use super::*;
 use duplicate::duplicate_item;
 use num::complex::ComplexFloat;
+use rstsr_blas_traits::blas_int;
 use rstsr_blas_traits::lapack_eig::*;
 
 #[allow(non_camel_case_types)]
@@ -124,6 +126,105 @@ fn test_ztrsyl_residual() {
         "the complex Sylvester residual {max_resid:.3e} exceeds 1e-10 x max|C| = {:.3e}",
         1e-10 * c_absmax
     );
+}
+
+/// The transposition forms exercised by the flag test: `T` for the real
+/// driver (`C` coincides with it); `C` for the complex driver, whose LAPACK
+/// routine accepts no `T` (`illegal argument 1`).
+const TRANS_REAL: [FlagTrans; 1] = [FlagTrans::T];
+const TRANS_COMPLEX: [FlagTrans; 1] = [FlagTrans::C];
+
+/// The `trana` / `tranb` / `isgn` knobs: `op(A) X + isgn X op(B) = scale C`
+/// for every transposition form and both signs, the residual relative to
+/// the largest term; an unsupported `FlagTrans` is rejected before any call.
+#[duplicate_item(
+    name                 driver  data_fn  trans_flags   elem  ;
+    [test_dtrsyl_flags ] [DTRSYL] [data_f64] [TRANS_REAL  ] [f64];
+    [test_ztrsyl_flags ] [ZTRSYL] [data_c64] [TRANS_COMPLEX] [c64];
+)]
+// the real row's `elem::from` is the identity
+#[allow(clippy::useless_conversion)]
+#[test]
+fn name() {
+    let device = DeviceBLAS::default();
+    let (m, n) = (4usize, 3usize);
+    let mut a = rt::asarray((data_fn(m, m), [m, m].c(), &device)).into_dim::<Ix2>().into_owned();
+    let mut b = rt::asarray((data_fn(n, n), [n, n].c(), &device)).into_dim::<Ix2>().into_owned();
+    make_triangular(&mut a);
+    make_triangular(&mut b);
+    // both operands come from the same data pool: shift the spectrum of `B`
+    // (its diagonal) so no eigenvalue pair `(a, b)` coincides, which would
+    // make the `isgn = -1` equation singular
+    for i in 0..n {
+        b[[i, i]] += elem::from(7.0);
+    }
+    // the dense `op(t)` for the residual
+    let op = |t: &Tensor<elem, DeviceBLAS, Ix2>, f: FlagTrans| {
+        let (r, c) = (t.nrow(), t.ncol());
+        let v: Vec<_> = (0..r)
+            .flat_map(|i| (0..c).map(move |j| (i, j)))
+            .map(|(i, j)| match f {
+                FlagTrans::N => t[[i, j]],
+                FlagTrans::T => t[[j, i]],
+                _ => t[[j, i]].conj(),
+            })
+            .collect();
+        rt::asarray((v, [r, c].c(), &device)).into_dim::<Ix2>().into_owned()
+    };
+
+    for &trana in &trans_flags {
+        for &tranb in &trans_flags {
+            for &isgn in &[1 as blas_int, -1] {
+                let what = format!("trana {trana:?}, tranb {tranb:?}, isgn {isgn}");
+                let mut c = rt::asarray((data_fn(m, n), [m, n].c(), &device)).into_dim::<Ix2>().into_owned();
+                let c0 = c.raw().clone();
+                let (x_buf, scale, info) = driver::default()
+                    .a(a.view())
+                    .b(b.view())
+                    .c(c.view_mut())
+                    .trana(trana)
+                    .tranb(tranb)
+                    .isgn(isgn)
+                    .build()
+                    .unwrap()
+                    .run_with_info()
+                    .unwrap();
+                let x = x_buf.into_owned();
+                assert_eq!(info, 0, "{what}");
+
+                let (oa, ob) = (op(&a, trana), op(&b, tranb));
+                let p = rt::matmul(oa.view(), x.view()).into_owned();
+                let q = rt::matmul(x.view(), ob.view()).into_owned();
+                let (mut max_resid, mut terms) = (0.0f64, 0.0f64);
+                for i in 0..m {
+                    for j in 0..n {
+                        let rhs = c0[i * n + j] * elem::from(scale);
+                        let (pv, qv) = (p[[i, j]], q[[i, j]]);
+                        let sgn = if isgn > 0 { <elem as num::One>::one() } else { -<elem as num::One>::one() };
+                        max_resid = max_resid.max((pv + sgn * qv - rhs).abs());
+                        terms = terms.max(pv.abs()).max(qv.abs()).max(rhs.abs());
+                    }
+                }
+                assert!(max_resid <= 1e-10 * terms, "{what}: residual {max_resid:.3e} vs terms {terms:.3e}");
+            }
+        }
+    }
+
+    // an unsupported flag is rejected before any driver call
+    let mut c = rt::asarray((data_fn(m, n), [m, n].c(), &device)).into_dim::<Ix2>().into_owned();
+    let err = match driver::default()
+        .a(a.view())
+        .b(b.view())
+        .c(c.view_mut())
+        .trana(FlagTrans::CN)
+        .build()
+        .unwrap()
+        .run_with_info()
+    {
+        Err(err) => err,
+        Ok(_) => panic!("FlagTrans::CN must be rejected"),
+    };
+    assert!(format!("{err}").contains("trana must be"), "error: {err}");
 }
 
 /// The layout matrix (skill `lapacke-translation` §4): every layout case ×
@@ -246,6 +347,50 @@ fn test_dtrsyl_singular_info() {
         Ok(_) => panic!("a singular pair must error through `run`"),
     };
     assert!(format!("{err}").contains("TRSYL"), "error: {err}");
+}
+
+/// The user-side leading-dimension checks of the RowMajor path (`lda < m`,
+/// `ldb < n`, `ldc < n`), called on the raw driver: the builder tightens
+/// every operand before `testify_ld`, so these are unreachable through it.
+/// The translation layer reports the Fortran argument indices (`-7` / `-9` /
+/// `-11`), the LAPACKE passthrough its own 1-based positions (`-8` / `-10` /
+/// `-12`).
+// devices without the `lapacke` feature still compile this `cfg`
+#[allow(unexpected_cfgs)]
+#[test]
+fn test_dtrsyl_driver_ld_checks() {
+    let device = DeviceBLAS::default();
+    let (m, n) = (3usize, 2usize);
+    let a = rt::asarray((data_f64(m, m), [m, m].c(), &device)).into_dim::<Ix2>().into_owned();
+    let b = rt::asarray((data_f64(n, n), [n, n].c(), &device)).into_dim::<Ix2>().into_owned();
+    let mut c = rt::asarray((data_f64(m, n), [m, n].c(), &device)).into_dim::<Ix2>().into_owned();
+    let mut scale = 0.0f64;
+    // safe: a bad leading dimension is rejected before any operand is read
+    let mut run = |lda: usize, ldb: usize, ldc: usize| unsafe {
+        DeviceBLAS::driver_trsyl(
+            RowMajor,
+            'N',
+            'N',
+            1,
+            m,
+            n,
+            a.as_ptr(),
+            lda,
+            b.as_ptr(),
+            ldb,
+            c.as_mut_ptr(),
+            ldc,
+            &mut scale,
+        )
+    };
+    #[cfg(not(feature = "lapacke"))]
+    let (bad_a, bad_b, bad_c) = (-7, -9, -11);
+    #[cfg(feature = "lapacke")]
+    let (bad_a, bad_b, bad_c) = (-8, -10, -12);
+    assert_eq!(run(m - 1, n, n), bad_a, "lda < m");
+    assert_eq!(run(m, n - 1, n), bad_b, "ldb < n");
+    assert_eq!(run(m, n, n - 1), bad_c, "ldc < n");
+    assert_eq!(run(m, n, n), 0, "the tight leading dimensions pass the checks");
 }
 
 #[test]
