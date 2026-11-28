@@ -5,7 +5,10 @@ use num::Complex;
 use rstsr::prelude::linalg::*;
 use rstsr_core::prelude_dev::RSTSRError;
 
-fn fp_real(result: MatrixFunctionResult<Tensor<f64, DeviceBLAS, Ix2>, Tensor<Complex<f64>, DeviceBLAS, Ix2>>) -> f64 {
+/// The result of a real-input matrix function on this device.
+type MatFunResultF64 = MatrixFunctionResult<Tensor<f64, DeviceBLAS, Ix2>, Tensor<Complex<f64>, DeviceBLAS, Ix2>>;
+
+fn fp_real(result: MatFunResultF64) -> f64 {
     let x = match result {
         MatrixFunctionResult::Real(x) => x,
         MatrixFunctionResult::Complex(_) => panic!("expected the real branch"),

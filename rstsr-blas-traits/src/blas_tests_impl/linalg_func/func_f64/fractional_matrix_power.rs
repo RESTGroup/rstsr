@@ -6,7 +6,10 @@ use num::Complex;
 use rstsr::prelude::linalg::*;
 use rstsr_core::prelude_dev::RSTSRError;
 
-fn fp_real(result: MatrixFunctionResult<Tensor<f64, DeviceBLAS, Ix2>, Tensor<Complex<f64>, DeviceBLAS, Ix2>>) -> f64 {
+/// The result of a real-input matrix function on this device.
+type MatFunResultF64 = MatrixFunctionResult<Tensor<f64, DeviceBLAS, Ix2>, Tensor<Complex<f64>, DeviceBLAS, Ix2>>;
+
+fn fp_real(result: MatFunResultF64) -> f64 {
     let x = match result {
         MatrixFunctionResult::Real(x) => x,
         MatrixFunctionResult::Complex(_) => panic!("expected the real branch"),
@@ -59,7 +62,7 @@ fn test_fractional_matrix_power_relations() {
         MatrixFunctionResult::Real(x) => x,
         _ => panic!("real"),
     };
-    let expected = [[0.7559289460184545, 1.1338934190276817], [0.3779644730092272, 1.8898223650461361]];
+    let expected = [[0.7559289460184545, 1.133893419027682], [0.3779644730092272, 1.889822365046136]];
     for i in 0..2 {
         for j in 0..2 {
             let v: f64 = x[[i, j]];
