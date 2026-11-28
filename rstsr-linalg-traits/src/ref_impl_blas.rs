@@ -692,13 +692,13 @@ where
     // can work on it as such: strictly triangular, or a standardized real
     // quasi-triangular form (a real-eigenvalue 2x2 block still takes ?GEES)
     // the shortcut takes the buffer as its own Schur form only where the
-    // kernels can work on it as such: a strictly triangular form always
-    // (every kernel evaluates it directly, `z = I` implicitly); the
-    // standardized quasi-triangular form only for the kernels that recurse
-    // over the quasi blocks themselves (`sqrtm` - the Parlett-based `funm`
-    // and the Schur-Pade `fractional_matrix_power` need the Schur vectors)
-    let shortcut = matfun_kernel::is_upper_triangular(a.raw(), n, n)
-        || (allow_quasi_shortcut && matfun_kernel::is_schur_form(a.raw(), n, n));
+    // kernels can work on it as such without the Schur vectors: `sqrtm`'s
+    // recursion and `logm`'s inverse squaring evaluate a triangular (or
+    // standardized quasi-triangular) form directly. The Parlett-based
+    // `funm` and the Schur-Pade `fractional_matrix_power` always take
+    // `?GEES`: the recurrence needs the similarity
+    let shortcut = allow_quasi_shortcut
+        && (matfun_kernel::is_schur_form(a.raw(), n, n) || matfun_kernel::is_upper_triangular(a.raw(), n, n));
     if shortcut {
         let mut t: Tensor<T, B, Ix2> = zeros_f(([n, n].f(), &device))?.into_dim::<Ix2>();
         t.assign_f(a)?;
@@ -1176,6 +1176,9 @@ where
     let (maybe_real, f) = ref_impl_matfun_funm_slice_f(prep, &func_powf, device)?;
     let q = integer_power_slice_f(a_orig, a_int, device)?;
     if maybe_real && !is_complex_input {
+        // the imaginary parts are negligible: keep the real part. `f` is a
+        // column-major kernel result (tensor_from_col_major_f), so the ravel
+        // below rebuilds it as-is
         let f_re: Vec<T> = f.raw().iter().map(|v| <T as From<T::Real>>::from(v.re)).collect();
         let f_re = tensor_from_col_major_f(f_re, n, device)?;
         return Ok((Some(matmul_f(q.view(), f_re.view())?), None));
@@ -1473,11 +1476,15 @@ where
         let (maybe_real, x) = ref_impl_matfun_funm_slice_f(prep, func, device)?;
         if maybe_real {
             // SciPy's funm returns the real part when the imaginary part is
-            // everywhere negligible
+            // everywhere negligible; the ravel keeps the layout of `x`
             let data: Vec<T> = x.raw().iter().map(|v| <T as From<T::Real>>::from(v.re)).collect();
             let n = *x.shape().first().unwrap();
             let device = x.device().clone();
-            let x = tensor_from_col_major_f(data, n, &device)?;
+            let x = if x.f_prefer() {
+                tensor_from_col_major_f(data, n, &device)?
+            } else {
+                asarray_f((data, [n, n].c(), &device))?.into_dim::<Ix2>()
+            };
             Ok((Some(x), None))
         } else {
             Ok((None, Some(x)))

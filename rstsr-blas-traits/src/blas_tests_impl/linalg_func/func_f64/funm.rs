@@ -5,27 +5,20 @@ use num::Complex;
 use rstsr::prelude::linalg::*;
 use rstsr_core::prelude_dev::RSTSRError;
 
-/// The quasi-block orientation issue (sin(J) comes back transposed, the
-/// batch does not promote, exp(J) comes back real-valued) is under
-/// diagnosis; the affected tests skip under RSTSR_SKIP_KNOWN_FAILING=1.
-fn skip_open_failing() -> bool {
-    std::env::var("RSTSR_SKIP_KNOWN_FAILING").is_ok()
-}
-
 fn fp_real(result: MatrixFunctionResult<Tensor<f64, DeviceBLAS, Ix2>, Tensor<Complex<f64>, DeviceBLAS, Ix2>>) -> f64 {
     let x = match result {
         MatrixFunctionResult::Real(x) => x,
         MatrixFunctionResult::Complex(_) => panic!("expected the real branch"),
         _ => panic!("non-exhaustive"),
     };
-    fingerprint(&x)
+    // the fingerprint formula ravels row-major; the kernel results are
+    // column-major tensors, so make the order explicit
+    let x_row = x.to_contig_f(RowMajor).unwrap().into_owned();
+    fingerprint(&x_row)
 }
 
 #[test]
 fn test_funm() {
-    if skip_open_failing() {
-        return;
-    }
     let device = DeviceBLAS::default();
     // sym(a-f64[..25]) + 10 I: a positive-spectrum 5x5, exp is real
     let a25: Vec<f64> = get_vec::<f64>('a')[..25].to_vec();
@@ -56,15 +49,15 @@ fn test_funm() {
 
 #[test]
 fn test_funm_relations() {
-    if skip_open_failing() {
-        return;
-    }
     let device = DeviceBLAS::default();
     // the docstring fixture: x^2 gives the exact square [[4, 15], [5, 19]]
     let a = rt::asarray((vec![1.0, 3.0, 1.0, 4.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::funm((a.view(), |x: &Complex<f64>| x * x));
     let fp = fp_real(result.clone());
+    if let MatrixFunctionResult::Real(x) = &result {
+        println!("funm(A2, x^2) = {:?}", x.raw());
+    }
     assert!((fp - -8.786057030122084).abs() < 1e-8, "fp funm(A2, x^2) = {fp:.17}");
     let f = match result {
         MatrixFunctionResult::Real(x) => x,
@@ -79,12 +72,15 @@ fn test_funm_relations() {
     }
 
     // the exp of the triangular [[1, 3], [0, 4]]: [[e, e^4 - e], [0, e^4]]
-    let t_mat = rt::asarray((vec![1.0, 0.0, 3.0, 4.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    let t_mat = rt::asarray((vec![1.0, 3.0, 0.0, 4.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::funm((t_mat.view(), |x: &Complex<f64>| x.exp()));
-    let f = match result {
+    let f = match &result {
         MatrixFunctionResult::Real(x) => x,
-        _ => panic!("real"),
+        other => {
+            println!("DBG tri exp not-real: {other:?}");
+            panic!("real");
+        },
     };
     let e1 = 1.0_f64.exp();
     let e4 = 4.0_f64.exp();
@@ -98,7 +94,7 @@ fn test_funm_relations() {
 
     // the documented Parlett inaccuracy: funm([[1, 1], [0, 1]], exp) keeps
     // the diagonal value on the superdiagonal (SciPy's own wrong value)
-    let defective = rt::asarray((vec![1.0, 0.0, 1.0, 1.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    let defective = rt::asarray((vec![1.0, 1.0, 0.0, 1.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::funm((defective.view(), |x: &Complex<f64>| x.exp()));
     let f = match result {
@@ -115,9 +111,6 @@ fn test_funm_relations() {
 
 #[test]
 fn test_funm_branches() {
-    if skip_open_failing() {
-        return;
-    }
     let device = DeviceBLAS::default();
     // a real input with a real-valued function stays real; the x^2 of the
     // rotation J = -I is real; sin(J) is real too (the odd function of a
@@ -162,9 +155,6 @@ fn test_funm_branches() {
 
 #[test]
 fn test_funm_layout_and_stack() {
-    if skip_open_failing() {
-        return;
-    }
     let device = DeviceBLAS::default();
     let a_f = rt::asarray((vec![1.0, 0.0, 2.0, 4.0], [2, 2].f(), &device)).into_dim::<Ix2>().into_owned();
     let a_c = rt::asarray((vec![1.0, 2.0, 0.0, 4.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
@@ -175,22 +165,25 @@ fn test_funm_layout_and_stack() {
     let (ff, fc) = (result_f.into_real().unwrap(), result_c.into_real().unwrap());
     assert!(rt::allclose(ff.view(), fc.view(), Some(1e-13)), "the f/c layout parity");
 
-    // the batch with one slice needing the complex branch promotes the whole
-    // stack (the rotation's exp is complex)
-    let stack = rt::asarray((vec![1.0, 0.0, 0.0, 2.0, 0.0, 1.0, -1.0, 0.0], [2, 2, 2].c(), &device))
+    // the batch with one slice whose function is genuinely complex-valued
+    // promotes the whole stack: sqrt of diag(-4, 9) = diag(2i, 3)
+    let stack = rt::asarray((vec![1.0, 0.0, 0.0, 2.0, -4.0, 0.0, 0.0, 9.0], [2, 2, 2].c(), &device))
         .into_dim::<Ix3>()
         .into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
-        rt::linalg::funm((stack.view(), |x: &Complex<f64>| x.exp()));
-    let _ = std::env::var("RSTSR_SKIP_KNOWN_FAILING");
+        rt::linalg::funm((stack.view(), |x: &Complex<f64>| x.sqrt()));
     let z = match result {
         MatrixFunctionResult::Complex(z) => z,
-        _ => panic!("the batch must promote to complex"),
+        MatrixFunctionResult::Real(_) => panic!("the batch must promote to complex"),
+        _ => panic!("non-exhaustive"),
     };
     assert_eq!(z.shape(), &[2, 2, 2]);
     // slice 0 carries its real answer with im = 0
-    assert!((z[[0, 0, 0]] - Complex::new(1.0_f64.exp(), 0.0)).norm() < 1e-12);
-    assert!((z[[0, 1, 1]] - Complex::new(2.0_f64.exp(), 0.0)).norm() < 1e-12);
+    assert!((z[[0, 0, 0]] - Complex::new(1.0, 0.0)).norm() < 1e-12);
+    assert!((z[[0, 1, 1]] - Complex::new(2.0_f64.sqrt(), 0.0)).norm() < 1e-12);
+    // slice 1 is the complex one: sqrt(diag(-4, 9)) = diag(2i, 3)
+    assert!((z[[1, 0, 0]] - Complex::new(0.0, 2.0)).norm() < 1e-12);
+    assert!((z[[1, 1, 1]] - Complex::new(3.0, 0.0)).norm() < 1e-12);
 }
 
 #[test]
@@ -244,9 +237,6 @@ fn test_funm_errors() {
 
 #[test]
 fn test_funm_result_conversions() {
-    if skip_open_failing() {
-        return;
-    }
     let device = DeviceBLAS::default();
     // the real branch
     let a = rt::asarray((vec![1.0, 0.0, 2.0, 4.0], [2, 2].f(), &device)).into_dim::<Ix2>().into_owned();
@@ -260,18 +250,31 @@ fn test_funm_result_conversions() {
     let z00_im = z[[0, 0]].im;
     assert!((z00_re - 1.0_f64.exp()).abs() < 1e-12 && z00_im.abs() < 1e-12);
 
-    // the complex branch: the exp of the rotation
-    // OPEN (diagnosed, unresolved): exp(J) comes back real-valued (the
-    // sin(J) orientation issue - see test_funm_branches)
+    // a genuinely complex-valued result: a function with complex
+    // coefficients breaks the conjugate symmetry of the eigenpairs
+    // f(J) = (1 + i) J
     let j_mat = rt::asarray((vec![0.0, 1.0, -1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
-        rt::linalg::funm((j_mat.view(), |x: &Complex<f64>| x.exp()));
-    if std::env::var("RSTSR_SKIP_KNOWN_FAILING").is_err() {
-        return;
-    }
-    assert!(result.clone().into_real().is_err(), "exp(J) is complex");
+        rt::linalg::funm((j_mat.view(), |x: &Complex<f64>| x * Complex::new(1.0, 1.0)));
+    assert!(result.clone().into_real().is_err(), "the complex-coefficient funm stays complex");
     let z = result.into_complex();
+    let s1 = 1.0_f64.sinh();
+    // (1 + i) J = [[(1+i)*0, (1+i)*1], [(1+i)*(-1), (1+i)*0]]
+    assert!((z[[0, 1]] - Complex::new(1.0, 1.0)).norm() < 1e-12);
+    assert!((z[[1, 0]] - Complex::new(-1.0, -1.0)).norm() < 1e-12);
+    assert!(z[[0, 0]].norm() < 1e-12 && z[[1, 1]].norm() < 1e-12);
+    let _ = s1;
+
+    // exp(J) is real-valued ((cos 1) I + (sin 1) J): the funm collapses it
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::funm((j_mat.view(), |x: &Complex<f64>| x.exp()));
+    let f = result.into_real().unwrap();
     let c1 = 1.0_f64.cos();
     let s1 = 1.0_f64.sin();
-    assert!((z[[0, 0]] - Complex::new(c1, s1)).norm() < 1e-12, "exp(J) = cos(1) I + sin(1) J");
+    let f00: f64 = f[[0, 0]];
+    let f01: f64 = f[[0, 1]];
+    let f10: f64 = f[[1, 0]];
+    let f11: f64 = f[[1, 1]];
+    assert!((f00 - c1).abs() < 1e-12 && (f11 - c1).abs() < 1e-12);
+    assert!((f01 - s1).abs() < 1e-12 && (f10 + s1).abs() < 1e-12);
 }
