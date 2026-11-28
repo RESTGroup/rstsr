@@ -320,3 +320,20 @@ assert np.isclose(fingerprint(np.sort(np.abs(wc))), -31.210756124388425)
 assert np.isclose(fingerprint(np.sort(wc.real)), -53.51484095090815)
 assert np.isclose(fingerprint(np.sort(wc.imag)), -50.617189909624344)
 fingerprint(np.sort(np.abs(wc))), fingerprint(np.sort(wc.real)), fingerprint(np.sort(wc.imag))
+
+# ### trsyl
+# the ?TRSYL solution is not build-portable (it is fed by build-dependent
+# Schur forms), so no fingerprint is pinned here. This section validates the
+# same quantity the Rust test asserts: the Sylvester residual of the 1024
+# case (A, B the Schur forms of the two manifest matrices, C built from
+# both), through SciPy's own solve_sylvester.
+
+a = a_raw.copy().reshape(1024, 1024)
+b = b_raw.copy().reshape(1024, 1024)
+T1 = scipy.linalg.schur(a, check_finite=False)[0]
+T2 = scipy.linalg.schur(b, check_finite=False)[0]
+c = 0.5 * a + 0.25 * b
+x = scipy.linalg.solve_sylvester(T1, T2, c)
+resid = np.abs(T1 @ x + x @ T2 - c).max()
+assert resid < 1e-10 * np.abs(c).max()
+resid

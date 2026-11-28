@@ -182,6 +182,40 @@ fn gees_empty() {
     assert_eq!(vs.unwrap().into_owned().shape(), &[0, 0]);
 }
 
+#[test]
+fn trsyl_empty() {
+    // m == 0: A is 0 x 0, C is 0 x n; no driver call, scale = 1, info = 0
+    let a: Tensor<f64, DeviceOpenBLAS, Ix2> = rt::zeros(([0usize, 0].f(), &device())).into_dim::<Ix2>();
+    let b: Tensor<f64, DeviceOpenBLAS, Ix2> = rt::zeros(([3usize, 3].f(), &device())).into_dim::<Ix2>();
+    let mut c: Tensor<f64, DeviceOpenBLAS, Ix2> = rt::zeros(([0usize, 3].f(), &device())).into_dim::<Ix2>();
+    let (c_sol, scale, info) =
+        DTRSYL::default().a(a.view()).b(b.view()).c(c.view_mut()).build().unwrap().run_with_info().unwrap();
+    assert_eq!(c_sol.into_owned().shape(), &[0, 3]);
+    assert_eq!(scale, 1.0);
+    assert_eq!(info, 0);
+
+    // n == 0: B is 0 x 0, C is m x 0
+    let a: Tensor<f64, DeviceOpenBLAS, Ix2> = rt::zeros(([3usize, 3].f(), &device())).into_dim::<Ix2>();
+    let b: Tensor<f64, DeviceOpenBLAS, Ix2> = rt::zeros(([0usize, 0].f(), &device())).into_dim::<Ix2>();
+    let mut c: Tensor<f64, DeviceOpenBLAS, Ix2> = rt::zeros(([3usize, 0].f(), &device())).into_dim::<Ix2>();
+    let (c_sol, scale, info) =
+        DTRSYL::default().a(a.view()).b(b.view()).c(c.view_mut()).build().unwrap().run_with_info().unwrap();
+    assert_eq!(c_sol.into_owned().shape(), &[3, 0]);
+    assert_eq!(scale, 1.0);
+    assert_eq!(info, 0);
+
+    // the complex path
+    let a: Tensor<num::Complex<f64>, DeviceOpenBLAS, Ix2> = rt::zeros(([0usize, 0].f(), &device())).into_dim::<Ix2>();
+    let b: Tensor<num::Complex<f64>, DeviceOpenBLAS, Ix2> = rt::zeros(([3usize, 3].f(), &device())).into_dim::<Ix2>();
+    let mut c: Tensor<num::Complex<f64>, DeviceOpenBLAS, Ix2> =
+        rt::zeros(([0usize, 3].f(), &device())).into_dim::<Ix2>();
+    let (c_sol, scale, info) =
+        ZTRSYL::default().a(a.view()).b(b.view()).c(c.view_mut()).build().unwrap().run_with_info().unwrap();
+    assert_eq!(c_sol.into_owned().shape(), &[0, 3]);
+    assert_eq!(scale, 1.0);
+    assert_eq!(info, 0);
+}
+
 /* #endregion */
 
 /* #region EIGH */

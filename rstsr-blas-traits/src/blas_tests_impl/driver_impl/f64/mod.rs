@@ -22,6 +22,7 @@ mod sygv;
 mod sygvd;
 mod sysv;
 mod sytrf;
+mod trsyl;
 
 // layout tests
 mod svd_layout;
