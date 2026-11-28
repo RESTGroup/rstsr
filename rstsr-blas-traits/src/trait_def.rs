@@ -100,6 +100,7 @@ pub trait LapackDriverAPI<T>:
     // lapack_eig
     + GEEVDriverAPI<T>
     + GGEVDriverAPI<T>
+    + GEESDriverAPI<T>
     // lapack_qr
     + GEQRFDriverAPI<T>
     + ORGQRDriverAPI<T>
