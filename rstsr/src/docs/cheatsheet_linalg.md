@@ -172,5 +172,16 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
   generalized eigenvectors are rescaled to unit 2-norm (as SciPy does). On the
   BLAS devices the inputs are consumed as scratch: an in-order owned or
   mutable input is destroyed when its batch needs no broadcast.
+- **`schur`** (SciPy `schur` with its default `output` and no `sort`, LAPACK
+  `GEES`) is **BLAS-only**: there is no `DeviceFaer` entry. `schur(&a)` returns
+  `SchurResult { t, z, sdim }` with `A = z t zᴴ` (real input: the real Schur
+  form, `t` upper quasi-triangular with standardized 2×2 blocks and `z`
+  orthogonal; complex input: `t` upper triangular and `z` unitary), and
+  destructures as `(t, z)`; `sdim` is always `None` (sorting is not
+  implemented). The eigenvalues are not returned — they sit on the diagonal
+  of `t`. The Schur factors are build-dependent (not reproducible across
+  LAPACK libraries, like eigenvectors). An in-order owned or mutable input is
+  consumed and destroyed (SciPy `overwrite_a = true`); pass `a.view()` to
+  keep it.
 - The builder structs (`EighArgs`, `SVDArgs`) are BLAS-only. On faer, use the
   tuple overloads shown above.
