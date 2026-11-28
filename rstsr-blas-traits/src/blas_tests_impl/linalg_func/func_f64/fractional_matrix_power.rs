@@ -20,13 +20,6 @@ fn fp_real(result: MatrixFunctionResult<Tensor<f64, DeviceBLAS, Ix2>, Tensor<Com
 
 #[test]
 fn test_fractional_matrix_power() {
-    // OPEN: the fractional-remainder pipeline (Schur-Pade) produces
-    // astronomically wrong values at 1024 (the integer dispatch, the branch
-    // cells, and every small non-fractional fixture pass). Skipped by
-    // default; set RSTSR_FORCE_OPEN_FAILING=1 to run it.
-    if std::env::var("RSTSR_FORCE_OPEN_FAILING").is_err() {
-        return;
-    }
     let device = DeviceBLAS::default();
     // b-f64 made SPD: the 0.5 power matches sqrtm; the 0.3 power self-checks
     let b: Vec<f64> = get_vec::<f64>('b')[..1024 * 1024].to_vec();
@@ -56,13 +49,6 @@ fn test_fractional_matrix_power() {
 
 #[test]
 fn test_fractional_matrix_power_relations() {
-    // OPEN: the fractional 0.5 power of the docstring fixture returns
-    // garbage (22.3 at [0,0] instead of 0.756); the integer 2.0 dispatch in
-    // the same test passes. Skipped by default; set RSTSR_FORCE_OPEN_FAILING=1
-    // to run it.
-    if std::env::var("RSTSR_FORCE_OPEN_FAILING").is_err() {
-        return;
-    }
     let device = DeviceBLAS::default();
     // the docstring fixture: A^0.5 = sqrtm(A) entry-wise; A^2.0 = the integer
     // power (the matrix_power dispatch)

@@ -97,8 +97,9 @@ where
             .run()?;
         y = b_t.into_owned().raw().clone();
     }
-    for v in y.iter_mut() {
-        *v = *v + T::one();
+    // U = I + Y (the diagonal only)
+    for d in 0..n {
+        *at_mut(&mut y, n, d, d) = *at(&y, n, d, d) + T::one();
     }
     Ok(y)
 }
