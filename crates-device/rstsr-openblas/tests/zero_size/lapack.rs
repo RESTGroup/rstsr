@@ -166,6 +166,22 @@ fn sytrf_empty() {
     assert_eq!(ipiv.size(), 0);
 }
 
+#[test]
+fn gees_empty() {
+    let a: Tensor<f64, DeviceOpenBLAS, Ix2> = rt::zeros(([0usize, 0].f(), &device())).into_dim::<Ix2>();
+    let (a, w, vs) = DGEES::default().a(a.view()).build().unwrap().run().unwrap();
+    let a = a.into_owned();
+    assert_eq!(a.shape(), &[0, 0]);
+    assert_eq!(w.shape(), &[0]);
+    assert_eq!(vs.unwrap().into_owned().shape(), &[0, 0]);
+    let a: Tensor<num::Complex<f64>, DeviceOpenBLAS, Ix2> = rt::zeros(([0usize, 0].f(), &device())).into_dim::<Ix2>();
+    let (a, w, vs) = ZGEES::default().a(a.view()).build().unwrap().run().unwrap();
+    let a = a.into_owned();
+    assert_eq!(a.shape(), &[0, 0]);
+    assert_eq!(w.shape(), &[0]);
+    assert_eq!(vs.unwrap().into_owned().shape(), &[0, 0]);
+}
+
 /* #endregion */
 
 /* #region EIGH */

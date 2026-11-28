@@ -640,3 +640,13 @@ print("c64 matrix_power 1024 n=2 ", fingerprint(p))
 p = np.linalg.inv(a)
 assert np.isclose(fingerprint(p), (-11.836382515155854+8.250167298349126j))
 print("c64 matrix_power 1024 n=-1", fingerprint(p))
+
+# ### schur
+
+ac = a_raw[:1024*1024].copy().reshape(1024, 1024)
+T, Z = scipy.linalg.schur(ac, check_finite=False)
+w = np.diag(T)
+assert np.isclose(fingerprint(np.sort(np.abs(w))), -31.210756124388425)
+assert np.isclose(fingerprint(np.sort(w.real)), -53.51484095090815)
+assert np.isclose(fingerprint(np.sort(w.imag)), -50.617189909624344)
+fingerprint(np.sort(np.abs(w))), fingerprint(np.sort(w.real)), fingerprint(np.sort(w.imag))

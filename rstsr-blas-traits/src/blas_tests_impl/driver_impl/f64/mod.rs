@@ -4,6 +4,7 @@ pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
+mod gees;
 pub mod geev;
 mod gelsd;
 mod geqrf;

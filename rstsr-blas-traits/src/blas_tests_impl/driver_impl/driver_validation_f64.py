@@ -292,3 +292,31 @@ assert np.isclose(fingerprint(s), 46.463897960241695)
 assert np.isnan(residuals).all()
 assert rank == 511
 fingerprint(x), fingerprint(s), rank, fingerprint(residuals)
+
+# ### gees
+
+a = a_raw.copy().reshape(1024, 1024)
+T, Z = scipy.linalg.schur(a, check_finite=False)
+n = T.shape[0]
+w = []
+j = 0
+while j < n:
+    if j == n - 1 or T[j + 1, j] == 0.0:
+        w.append(T[j, j])
+        j += 1
+    else:
+        a_, b_, c_ = T[j, j], T[j, j + 1], T[j + 1, j]
+        w += [a_ + np.sqrt(-b_ * c_) * 1j, a_ - np.sqrt(-b_ * c_) * 1j]
+        j += 2
+w = np.array(w)
+assert np.isclose(fingerprint(np.sort(w.real)), -36.38065213199079)
+assert np.isclose(fingerprint(np.sort(np.abs(w.imag))), -19.62391280169458)
+fingerprint(np.sort(w.real)), fingerprint(np.sort(np.abs(w.imag)))
+
+ac = np.load(f"{root}/a-c64.npy").copy().reshape(1024, 1024)
+Tc, _ = scipy.linalg.schur(ac, check_finite=False)
+wc = np.diag(Tc)
+assert np.isclose(fingerprint(np.sort(np.abs(wc))), -31.210756124388425)
+assert np.isclose(fingerprint(np.sort(wc.real)), -53.51484095090815)
+assert np.isclose(fingerprint(np.sort(wc.imag)), -50.617189909624344)
+fingerprint(np.sort(np.abs(wc))), fingerprint(np.sort(wc.real)), fingerprint(np.sort(wc.imag))

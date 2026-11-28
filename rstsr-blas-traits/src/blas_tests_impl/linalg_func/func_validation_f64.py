@@ -576,3 +576,33 @@ print("matrix_power 1024 n=2 ", fingerprint(p))
 p = np.linalg.inv(a)
 assert np.isclose(fingerprint(p), 143.3900557703829)
 print("matrix_power 1024 n=-1", fingerprint(p))
+
+# ### schur
+
+a = a_raw.copy().reshape(1024, 1024)
+T, Z = scipy.linalg.schur(a, check_finite=False)
+# the Schur factors are build-dependent; the spectrum read from T ports.
+# T is quasi-triangular: 1x1 blocks, and standardized 2x2 blocks [a b; c a]
+# (b*c < 0) whose eigenvalues are a +/- sqrt(-b*c) i
+n = T.shape[0]
+w = []
+j = 0
+while j < n:
+    if j == n - 1 or T[j + 1, j] == 0.0:
+        w.append(T[j, j])
+        j += 1
+    else:
+        a_, b_, c_ = T[j, j], T[j, j + 1], T[j + 1, j]
+        w += [a_ + np.sqrt(-b_ * c_) * 1j, a_ - np.sqrt(-b_ * c_) * 1j]
+        j += 2
+w = np.array(w)
+assert np.isclose(fingerprint(np.sort(w.real)), -36.38065213199079)
+assert np.isclose(fingerprint(np.sort(np.abs(w.imag))), -19.62391280169458)
+fingerprint(np.sort(w.real)), fingerprint(np.sort(np.abs(w.imag)))
+
+# the SciPy docstring 3x3 example: the only fingerprint of the factors
+A3 = np.array([[0, 2, 2], [0, 1, 2], [1, 0, 1]], dtype=np.float64)
+T3, Z3 = scipy.linalg.schur(A3)
+assert np.isclose(fingerprint(T3), 5.3445529165032655)
+assert np.isclose(fingerprint(Z3), -0.11951807934842779)
+fingerprint(T3), fingerprint(Z3)

@@ -36,6 +36,7 @@ mod matrix_rank;
 mod norm;
 mod pinv;
 mod qr;
+mod schur;
 mod slogdet;
 mod solve_general;
 mod solve_symmetric;
