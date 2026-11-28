@@ -183,5 +183,22 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
   LAPACK libraries, like eigenvectors). An in-order owned or mutable input is
   consumed and destroyed (SciPy `overwrite_a = true`); pass `a.view()` to
   keep it.
+- **`sqrtm` / `logm` / `funm` / `fractional_matrix_power`** (SciPy
+  `sqrtm`, `logm`, `funm`, `fractional_matrix_power`) are **BLAS-only**:
+  there is no `DeviceFaer` entry. `sqrtm(&a)` and `logm(&a)` take the
+  matrix; `funm((a, f))` takes an analytic closure on complex scalars
+  (SciPy's `funm`); `fractional_matrix_power((a, p))` takes any float
+  power. All four return `MatrixFunctionResult<R, C>` — `Real(x)` when
+  the imaginary parts are everywhere negligible (SciPy's `_maybe_real`
+  rule), `Complex(z)` otherwise — and destructure as `(real, complex)`;
+  `into_real()` / `into_complex()` convert (dropping a non-negligible
+  imaginary part is an error). The composition goes through the real or
+  complex Schur form; the Schur factors are build-dependent, and so are
+  these results (SciPy's own accuracy depends on the eigenvalue
+  ordering). A singular matrix is an `InvalidValue` error for `logm` and
+  for the negative powers of `fractional_matrix_power`; `sqrtm` follows
+  the SciPy singular-PSD rule (a zero diagonal stays zero, a nilpotent
+  block fills `inf`). An in-order owned or mutable input may be consumed
+  as scratch.
 - The builder structs (`EighArgs`, `SVDArgs`) are BLAS-only. On faer, use the
   tuple overloads shown above.
