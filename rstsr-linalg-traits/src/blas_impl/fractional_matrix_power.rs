@@ -67,14 +67,23 @@ where
         + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
 {
     if p == num::Float::floor(p) {
-        // the integer powers: matrix_power is dtype-preserving, so the
-        // result sits on the real arm of the enum (the complex arm for a
-        // complex input)
+        // the integer powers: matrix_power is dtype-preserving; the arm
+        // follows the input's dtype
         let n_int: isize = num::ToPrimitive::to_isize(&num::Float::floor(p)).unwrap();
         let v = a.view();
         let view = v.to_dyn();
-        let x = blas_impl_matrix_power_f(view.into(), n_int)?;
-        return Ok((Some(x.into_owned()), None));
+        let x = blas_impl_matrix_power_f(view.into(), n_int)?.into_owned();
+        let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
+        if !is_complex_input {
+            return Ok((Some(x), None));
+        }
+        // T == Complex<T::Real> here (the identity `From` impl applies);
+        // rebuild the same buffer on the complex slot
+        let shape = x.shape().to_vec();
+        let data: Vec<Complex<T::Real>> = x.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
+        let device = x.device().clone();
+        let z: Tensor<Complex<T::Real>, DeviceBLAS, IxD> = asarray_f((data, shape.c(), &device))?;
+        return Ok((None, Some(z)));
     }
     ref_impl_matfun_fmp_f(a, p)
 }

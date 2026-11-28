@@ -650,3 +650,51 @@ assert np.isclose(fingerprint(np.sort(np.abs(w))), -31.210756124388425)
 assert np.isclose(fingerprint(np.sort(w.real)), -53.51484095090815)
 assert np.isclose(fingerprint(np.sort(w.imag)), -50.617189909624344)
 fingerprint(np.sort(np.abs(w))), fingerprint(np.sort(w.real)), fingerprint(np.sort(w.imag))
+
+# ### sqrtm
+
+import warnings
+
+warnings.simplefilter("ignore")
+
+a = a_raw.copy().reshape(1024, 1024)
+s = scipy.linalg.sqrtm(a)
+assert np.isclose(fingerprint(s), 56.186398698750224 - 310.4350579856976j)
+print("sqrtm a-c64 1024      ", fingerprint(s))
+assert np.allclose(s @ s, a, atol=1e-8)
+
+A = np.array([[1 + 1j, 3 + 2j], [1 - 1j, 4 - 1j]])
+s2 = scipy.linalg.sqrtm(A)
+assert np.isclose(fingerprint(s2), -0.3851195851734789 + 1.2993495036755054j)
+print("sqrtm docstring 2x2   ", fingerprint(s2))
+
+# ### logm
+
+l = scipy.linalg.logm(a)
+assert np.isclose(fingerprint(l), 80.04527596449307 - 213.45771536075338j)
+print("logm a-c64 1024       ", fingerprint(l))
+from scipy.linalg import expm
+
+assert np.allclose(expm(l), a, atol=1e-9)
+
+l2 = scipy.linalg.logm(A)
+assert np.isclose(fingerprint(l2), 0.045459307467442416 + 1.921977744036815j)
+print("logm docstring 2x2    ", fingerprint(l2))
+
+# ### fractional_matrix_power
+
+f = scipy.linalg.fractional_matrix_power(a, 0.5)
+assert np.isclose(fingerprint(f), 56.1863986987571 - 310.4350579856897j)
+print("fmp a-c64 0.5 1024    ", fingerprint(f))
+f2 = scipy.linalg.fractional_matrix_power(A, 2.0)
+assert np.allclose(f2, A @ A)
+print("fmp A 2.0             ", "ok")
+
+# ### funm
+
+e = scipy.linalg.expm(a)
+assert np.isclose(fingerprint(e), -8.897557030162163e19 - 1.1657372172970023e20j)
+print("expm a-c64 1024       ", fingerprint(e))
+x2 = scipy.linalg.funm(A, lambda x: x * x)
+assert np.allclose(x2, A @ A)
+print("funm x^2 A            ", "ok")

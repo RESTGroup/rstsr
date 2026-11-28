@@ -606,3 +606,90 @@ T3, Z3 = scipy.linalg.schur(A3)
 assert np.isclose(fingerprint(T3), 5.3445529165032655)
 assert np.isclose(fingerprint(Z3), -0.11951807934842779)
 fingerprint(T3), fingerprint(Z3)
+
+# ### sqrtm
+
+import warnings
+
+warnings.simplefilter("ignore")
+
+a = a_raw.copy().reshape(1024, 1024)
+# b-f64 made SPD: diag|diag| + triu + triu.T
+b = b_raw.copy().reshape(1024, 1024)
+spd = b.copy()
+for j in range(1024):
+    spd[j, j] = abs(b[j, j])
+    for i in range(j):
+        spd[i, j] = b[i, j]
+        spd[j, i] = b[i, j]
+
+s = scipy.linalg.sqrtm(spd)
+assert np.isclose(fingerprint(s), -4.459635448230198)
+print("sqrtm b-spd 1024      ", fingerprint(s))
+assert np.allclose(s @ s, spd, atol=1e-8)
+
+A2 = np.array([[1, 3], [1, 4]], dtype=np.float64)
+s2 = np.asarray(scipy.linalg.sqrtm(A2).real)
+assert np.isclose(fingerprint(s2), -0.659624506145561)
+print("sqrtm docstring 2x2   ", fingerprint(s2))
+
+J = np.array([[0, 1], [-1, 0]], dtype=np.float64)
+sj = scipy.linalg.sqrtm(J)
+assert sj.dtype == np.float64
+assert np.isclose(fingerprint(sj), 0.6833880479784764)
+print("sqrtm J (real)        ", fingerprint(sj))
+
+dneg = np.diag([1.0, -2.0, 3.0])
+sd = scipy.linalg.sqrtm(dneg)
+assert sd.dtype == np.complex128
+assert np.allclose(np.diag(sd), np.asarray([1.0, 1.4142135623730951j, 1.7320508075688772]))
+print("sqrtm diag(1,-2,3)    ", "complex ok")
+
+# ### logm
+
+l = scipy.linalg.logm(spd)
+assert np.isclose(fingerprint(l.real), -3.1371817220735885)
+print("logm b-spd 1024 (re)  ", fingerprint(l.real))
+
+l2 = np.asarray(scipy.linalg.logm(A2).real)
+assert np.isclose(fingerprint(l2), -1.217333263132545)
+print("logm docstring 2x2    ", fingerprint(l2))
+
+lj = scipy.linalg.logm(J)
+assert lj.dtype == np.float64
+assert np.isclose(fingerprint(lj), 1.502386799672054)
+print("logm J (real)         ", fingerprint(lj))
+
+ltri = scipy.linalg.logm(np.array([[1, 1], [0, -1]], dtype=np.float64))
+assert ltri.dtype == np.complex128
+assert np.allclose(ltri, np.array([[0, -1.5707963267948966j], [0, 3.141592653589793j]]))
+print("logm triangular       ", "complex ok")
+
+# ### fractional_matrix_power
+
+f = scipy.linalg.fractional_matrix_power(spd, 0.5)
+assert np.isclose(fingerprint(f.real), -4.45963544823039)
+print("fmp b-spd 0.5 1024    ", fingerprint(f.real))
+f03 = scipy.linalg.fractional_matrix_power(spd, 0.3)
+assert np.isclose(fingerprint(f03.real), -1.4424924621186839)
+print("fmp b-spd 0.3 1024    ", fingerprint(f03.real))
+f2 = scipy.linalg.fractional_matrix_power(A2, 2.0)
+assert np.allclose(f2, A2 @ A2)
+assert np.isclose(fingerprint(f2), -8.786057030122084)
+print("fmp A2 2.0            ", fingerprint(f2))
+fj = scipy.linalg.fractional_matrix_power(J, 0.5)
+assert fj.dtype == np.complex128
+assert np.isclose(fingerprint(fj.real), 0.6833880479784764)
+print("fmp J 0.5 (complex)   ", fingerprint(fj.real))
+
+# ### funm
+
+# the 5x5 fixture: sym(a[:25]) + 10 I (the well-separated spectrum)
+a5 = a_raw.copy().reshape(-1)[:25].reshape(5, 5)
+m5 = np.asarray(a5 + a5.T) * 0.5 + 10.0 * np.eye(5)
+e = scipy.linalg.funm(m5, np.exp)
+assert np.isclose(fingerprint(e.real), 242475.25420343573)
+print("funm exp m5           ", fingerprint(e.real))
+x2 = scipy.linalg.funm(A2, lambda x: x * x)
+assert np.allclose(x2, A2 @ A2)
+print("funm x^2 A2           ", "ok")

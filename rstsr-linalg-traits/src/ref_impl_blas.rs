@@ -1135,7 +1135,15 @@ where
         // the remainder `A^b` on the Schur form; `None` when the form is
         // singular (the inverse scaling and squaring diverges)
         // a singular form: some block (1x1 or 2x2) has a zero determinant
-        let singular = if keep_real {
+        let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
+        let singular = if is_complex_input {
+            // the Schur form is already complex: T stores Complex<T::Real>
+            // values directly; the raw bytes reinterpret as the complex slice
+            let raw = prep.t.raw();
+            let tc: &[Complex<T::Real>] =
+                unsafe { core::slice::from_raw_parts(raw.as_ptr() as *const Complex<T::Real>, raw.len()) };
+            schur_is_singular_complex(tc, n)
+        } else if keep_real {
             schur_is_singular_real(prep.t.raw(), n)
         } else {
             let (tc, _zc) = complexify_real_schur_f(prep.t.raw(), None, n, prep.has_2x2);
@@ -1233,9 +1241,17 @@ where
     let n = inner[0];
     let n_batch = stack.len();
     if n == 0 || n_batch == 0 {
-        // D9: the empty result carries the batch shape, no driver call
-        let out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
-        return Ok((Some(out), None));
+        // D9: the empty result carries the batch shape, no driver call; the
+        // arm follows the input's dtype (a complex input stays complex)
+        let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
+        if is_complex_input {
+            let out: Tensor<Complex<T::Real>, B, IxD> =
+                zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
+            return Ok((None, Some(out)));
+        } else {
+            let out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
+            return Ok((Some(out), None));
+        }
     }
 
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
@@ -1395,8 +1411,16 @@ where
     let n = inner[0];
     let n_batch = stack.len();
     if n == 0 || n_batch == 0 {
-        let out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
-        return Ok((Some(out), None));
+        // the arm follows the input's dtype
+        let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
+        if is_complex_input {
+            let out: Tensor<Complex<T::Real>, B, IxD> =
+                zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
+            return Ok((None, Some(out)));
+        } else {
+            let out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
+            return Ok((Some(out), None));
+        }
     }
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)> {
