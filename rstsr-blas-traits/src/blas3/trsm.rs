@@ -123,9 +123,9 @@ where
             Right => rstsr_assert_eq!(a.shape(), &[n, n], InvalidLayout)?,
         };
 
-        // empty B: nothing to solve
+        // empty B: nothing to solve (same `Mut` result variant as the main path)
         if m == 0 || n == 0 {
-            return overwritable_convert_with_order(b, ColMajor);
+            return overwritable_convert_with_order(b, ColMajor).map(|b| b.clone_to_mut());
         }
 
         rstsr_assert!(a.f_prefer(), RuntimeError)?;
