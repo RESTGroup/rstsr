@@ -4,6 +4,7 @@ use num::complex::ComplexFloat;
 use num::Complex;
 
 use super::at;
+use crate::blas_scalar::BlasFloat;
 
 /// Whether every entry below the first subdiagonal is exactly zero (the
 /// real Schur form's shape; the diagonal may carry 2x2 blocks).
@@ -73,6 +74,47 @@ where
         }
     }
     spectrum
+}
+
+/// Whether the buffer can stand in as its own Schur form for the
+/// matrix-function shortcut (D8): strictly triangular for a complex form;
+/// strictly triangular or quasi-triangular with every 2x2 block
+/// standardized (equal diagonals, `b c < 0` — the complex-pair form `?GEES`
+/// returns) for a real one. A quasi-triangular input with real-eigenvalue
+/// blocks still takes `?GEES`: the kernels' 2x2 closed forms assume the
+/// standardized block.
+pub fn is_schur_form<T>(t: &[T], n: usize, ld: usize) -> bool
+where
+    T: BlasFloat,
+    T::Real: num::Float,
+    Complex<T::Real>: From<T>,
+{
+    let real_form = core::mem::size_of::<T>() == core::mem::size_of::<T::Real>();
+    if !is_quasi_upper_triangular(t, n, ld) {
+        return false;
+    }
+    let zero = <T as num::Zero>::zero();
+    let zero_r = <T::Real as num::Zero>::zero();
+    let mut j = 0;
+    while j < n {
+        if j == n - 1 || *at(t, ld, j + 1, j) == zero {
+            j += 1;
+        } else if !real_form {
+            // a complex Schur form is strictly triangular
+            return false;
+        } else {
+            // the block must be standardized: a == d, b c < 0
+            let a = <Complex<T::Real> as From<T>>::from(*at(t, ld, j, j));
+            let d = <Complex<T::Real> as From<T>>::from(*at(t, ld, j + 1, j + 1));
+            let bc = <Complex<T::Real> as From<T>>::from(*at(t, ld, j, j + 1))
+                * <Complex<T::Real> as From<T>>::from(*at(t, ld, j + 1, j));
+            if a != d || bc.re == zero_r || bc.re > zero_r {
+                return false;
+            }
+            j += 2;
+        }
+    }
+    true
 }
 
 /// The eigenvalues of a real 2x2 block `[a b; c d]`: `m ± sqrt(m^2 - a d + b

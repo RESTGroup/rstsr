@@ -138,7 +138,7 @@ where
         return Ok(u);
     }
 
-    let (r, s, m) = inverse_squaring_helper(t, ld, n, &m_to_theta, device)?;
+    let (r, s, m) = inverse_squaring_helper(t, ld, n, &m_to_theta, device, true)?;
 
     // the Padé approximation expects the *negative* of R
     let mut neg_r = r.clone();

@@ -67,13 +67,16 @@ where
 /// the off-diagonal divided by their sum.
 pub fn sqrtm_2x2_complex<T>(t: &mut [T], ld: usize)
 where
-    T: num::complex::ComplexFloat + Copy,
+    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T::Real: num::Float,
 {
     let a = *at(t, ld, 0, 0);
     let c = *at(t, ld, 1, 0);
     let b = *at(t, ld, 0, 1);
     let d = *at(t, ld, 1, 1);
+    // the both-singular block: the (0, 1) entry has no root (SciPy fills inf)
     if a == <T as num::Zero>::zero() && d == <T as num::Zero>::zero() && c == <T as num::Zero>::zero() {
+        *at_mut(t, ld, 0, 1) = <T as num::One>::one() * <T::Real as num::Float>::infinity();
         return;
     }
     let sa = <T as num::complex::ComplexFloat>::sqrt(a);
@@ -137,7 +140,7 @@ where
         info = info_trsyl != 0;
         for j in 0..otherhalfn {
             for i in 0..halfn {
-                *at_mut(t, ld, halfn + i, j) = x[i + j * halfn] * scale;
+                *at_mut(t, ld, i, halfn + j) = x[i + j * halfn] * scale;
             }
         }
     }
@@ -186,7 +189,7 @@ where
         info = info_trsyl != 0;
         for j in 0..otherhalfn {
             for i in 0..halfn {
-                *at_mut(t, ld, halfn + i, j) = x[i + j * halfn] * scale;
+                *at_mut(t, ld, i, halfn + j) = x[i + j * halfn] * scale;
             }
         }
     }
@@ -316,10 +319,16 @@ mod test {
         assert!((rr00 - i).norm() < 1e-15);
         assert!((rr01 - Complex::new(2.0_f64, 0.0_f64)).norm() < 1e-14);
         assert!((rr11 + i).norm() < 1e-15);
-        // the all-zero block stays zero
+        // the both-singular block: the (0, 1) entry gets inf (SciPy's rule)
         let mut t = vec![Complex::new(0.0_f64, 0.0_f64); 4];
         sqrtm_2x2_complex(&mut t, 2);
-        assert!(t.iter().all(|z| z.norm() == 0.0_f64));
+        // t is col-major 2x2: the (0, 1) entry sits at index 2
+        assert!(
+            t[0] == Complex::new(0.0_f64, 0.0_f64)
+                && t[3] == Complex::new(0.0_f64, 0.0_f64)
+                && t[1] == Complex::new(0.0_f64, 0.0_f64)
+        );
+        assert!(t[2].re.is_infinite());
     }
 
     #[test]

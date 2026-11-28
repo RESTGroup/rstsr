@@ -5,7 +5,7 @@ use num::{Complex, Float, FromPrimitive, One, Zero};
 use rstsr_core::prelude_dev::*;
 
 use super::fracpow::fractional_power_superdiag_entry;
-use super::sqrtm_triu::sqrtm_triu;
+use super::sqrtm::{sqrtm_recursion, sqrtm_recursion_complex};
 use super::{at, at_mut, matmul_tight, ScalarOfComplex};
 
 /// `r = a^(1 / 2^k) - 1` in Al-Mohy's Briggs form (algorithm (2) of his
@@ -55,18 +55,59 @@ pub fn inverse_squaring_helper<T, B>(
     n: usize,
     theta: &[T::Real],
     device: &B,
+    fractional_power_replacement: bool,
 ) -> Result<(Vec<T>, usize, usize)>
 where
     T: BlasFloat + ScalarOfComplex,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T> + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {
-    // s0: the smallest s with max |diag^(1/2^s) - 1| <= theta[7]
+    // s0: the smallest s with max |lambda^(1/2^s) - 1| <= theta[7], where the
+    // per-position eigenvalue estimate is the 1x1 diagonal or, under a 2x2
+    // block, the pair modulus sqrt(|det|) (a zero diagonal of a quasi block
+    // is not singular). A truly singular form errors (D10).
     let mut s0 = 0usize;
-    let mut tmp_diag: Vec<Complex<T::Real>> =
-        (0..n).map(|j| Complex::new(at(t0, ld, j, j).re(), at(t0, ld, j, j).im())).collect();
-    if tmp_diag.iter().any(|x| *x == Complex::zero()) {
-        return rstsr_invalid!("inverse squaring: the diagonal entries of T must be nonzero");
+    let mut tmp_diag: Vec<Complex<T::Real>> = Vec::with_capacity(n);
+    {
+        let mut j = 0;
+        while j < n {
+            let a = Complex::new(at(t0, ld, j, j).re(), at(t0, ld, j, j).im());
+            let sub = if j + 1 < n {
+                let v = at(t0, ld, j + 1, j);
+                Complex::new(v.re(), v.im())
+            } else {
+                Complex::zero()
+            };
+            if j + 1 < n && sub != Complex::zero() {
+                let d = Complex::new(at(t0, ld, j + 1, j + 1).re(), at(t0, ld, j + 1, j + 1).im());
+                let b = Complex::new(at(t0, ld, j, j + 1).re(), at(t0, ld, j, j + 1).im());
+                let det = a * d - b * sub;
+                if det == Complex::zero() {
+                    return rstsr_invalid!("inverse squaring: a 2x2 block of T is singular");
+                }
+                // the block eigenvalues: a +- i sqrt(-b c) for the
+                // standardized complex pair (b c < 0), otherwise the real
+                // pair a +- sqrt(b c)
+                let bc = b * sub;
+                let mu = (bc.neg()).sqrt();
+                let (l1, l2) = if bc.re < T::Real::zero() {
+                    // the standardized pair: a +- i mu
+                    let i_mu = Complex::new(mu.im, mu.norm());
+                    (a + i_mu, a - i_mu)
+                } else {
+                    (a + bc.sqrt(), a - bc.sqrt())
+                };
+                tmp_diag.push(l1);
+                tmp_diag.push(l2);
+                j += 2;
+            } else {
+                if a == Complex::zero() {
+                    return rstsr_invalid!("inverse squaring: the diagonal entries of T must be nonzero");
+                }
+                tmp_diag.push(a);
+                j += 1;
+            }
+        }
     }
     let seven = theta[7];
     let mut max_dev = tmp_diag.iter().map(|x| (*x - Complex::one()).norm()).fold(T::Real::zero(), T::Real::max);
@@ -78,10 +119,23 @@ where
         max_dev = tmp_diag.iter().map(|x| (*x - Complex::one()).norm()).fold(T::Real::zero(), T::Real::max);
     }
 
-    // the s0 square roots of the whole matrix
+    // the s0 square roots of the whole matrix; the real recursion (the 2x2
+    // closed forms) so a quasi block with a zero diagonal survives
+    let real_form = core::mem::size_of::<T>() == core::mem::size_of::<T::Real>();
+    let tri_sqrt = |t: &Vec<T>, device: &B| -> Result<Vec<T>> {
+        if real_form {
+            let mut buf = t.clone();
+            sqrtm_recursion(buf.as_mut_slice(), n, n, device)?;
+            Ok(buf)
+        } else {
+            let mut buf = t.clone();
+            sqrtm_recursion_complex(buf.as_mut_slice(), n, n, device)?;
+            Ok(buf)
+        }
+    };
     let mut t: Vec<T> = t0.to_vec();
     for _ in 0..s0 {
-        t = sqrtm_triu(&t, n, n, device)?;
+        t = tri_sqrt(&t, device)?;
     }
 
     // the degree selection on the exact 1-norms of the powers of T - I
@@ -130,7 +184,7 @@ where
                 _ => {
                     if a3 / T::Real::from_f64(2.0).unwrap() <= theta[5] && k < 2 {
                         k += 1;
-                        t = sqrtm_triu(&t, n, n, device)?;
+                        t = tri_sqrt(&t, device)?;
                         s += 1;
                         m_minus_i = subtract_identity(&t);
                         continue;
@@ -145,7 +199,7 @@ where
         if m.is_some() {
             break;
         }
-        t = sqrtm_triu(&t, n, n, device)?;
+        t = tri_sqrt(&t, device)?;
         s += 1;
         m_minus_i = subtract_identity(&t);
     }
@@ -158,10 +212,11 @@ where
     }
 
     // the Briggs diagonal and the fractional-power superdiagonal replacement
-    // (skipped when the principal branch does not exist at T0: a negative
-    // diagonal entry with zero imaginary part)
-    let has_principal_branch =
-        (0..n).all(|j| at(t0, ld, j, j).re() > T::Real::zero() || at(t0, ld, j, j).im() != T::Real::zero());
+    // (the fractional-matrix-power caller only; skipped when the principal
+    // branch does not exist at T0: a negative diagonal entry with zero
+    // imaginary part)
+    let has_principal_branch = fractional_power_replacement
+        && (0..n).all(|j| at(t0, ld, j, j).re() > T::Real::zero() || at(t0, ld, j, j).im() != T::Real::zero());
     if has_principal_branch {
         for j in 0..n {
             let a = at(t0, ld, j, j);

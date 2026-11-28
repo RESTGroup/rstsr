@@ -665,7 +665,10 @@ where
 /// The Schur form of one slice: a dtype-generic wrapper over the real and
 /// complex prepares (the shortcut checks the strict triangularity for a
 /// complex form and the quasi-triangularity for a real one).
-pub(crate) fn schur_prepare_f<T, B>(a: TensorView<'_, T, B, Ix2>) -> Result<SchurPrepF<T, B>>
+pub(crate) fn schur_prepare_f<T, B>(
+    a: TensorView<'_, T, B, Ix2>,
+    allow_quasi_shortcut: bool,
+) -> Result<SchurPrepF<T, B>>
 where
     T: BlasFloat,
     Complex<T::Real>: From<T>,
@@ -674,11 +677,28 @@ where
     let device = a.device().clone();
     let n = *a.shape().first().unwrap();
     let real_form = core::mem::size_of::<T>() == core::mem::size_of::<T::Real>();
-    let shortcut = if real_form {
-        matfun_kernel::is_quasi_upper_triangular(a.raw(), n, n)
+    // every raw-buffer read below assumes a column-major buffer: make the
+    // slice column-major first (one copy for a row-major slice; the `?GEES`
+    // bridge would copy it anyway)
+    let a_owned;
+    let a_view = if a.f_prefer() {
+        a
     } else {
-        matfun_kernel::is_upper_triangular(a.raw(), n, n)
+        a_owned = a.to_contig_f(ColMajor)?.into_owned();
+        a_owned.view()
     };
+    let a = a_view;
+    // the shortcut takes the buffer as the Schur form only when the kernels
+    // can work on it as such: strictly triangular, or a standardized real
+    // quasi-triangular form (a real-eigenvalue 2x2 block still takes ?GEES)
+    // the shortcut takes the buffer as its own Schur form only where the
+    // kernels can work on it as such: a strictly triangular form always
+    // (every kernel evaluates it directly, `z = I` implicitly); the
+    // standardized quasi-triangular form only for the kernels that recurse
+    // over the quasi blocks themselves (`sqrtm` - the Parlett-based `funm`
+    // and the Schur-Pade `fractional_matrix_power` need the Schur vectors)
+    let shortcut = matfun_kernel::is_upper_triangular(a.raw(), n, n)
+        || (allow_quasi_shortcut && matfun_kernel::is_schur_form(a.raw(), n, n));
     if shortcut {
         let mut t: Tensor<T, B, Ix2> = zeros_f(([n, n].f(), &device))?.into_dim::<Ix2>();
         t.assign_f(a)?;
@@ -711,16 +731,29 @@ where
         Ok(SchurPrepF { t, w, z: None, has_2x2, strictly_tri, shortcut: true })
     } else {
         let (t, w, vs) = GEES::default().a(a).build()?.run()?;
-        let has_2x2 = real_form && matfun_kernel::has_2x2_blocks(t.view().raw(), n, n);
-        let strictly_tri = matfun_kernel::is_upper_triangular(t.view().raw(), n, n);
-        Ok(SchurPrepF {
-            t: t.into_owned(),
-            w: w.raw().to_vec(),
-            z: vs.map(|z| z.into_owned()),
-            has_2x2,
-            strictly_tri,
-            shortcut: false,
-        })
+        // the driver may hand the factors back in the input's (row-major)
+        // order; the kernel reads and the back transform need col-major
+        let t_owned = if t.view().f_prefer() {
+            t.into_owned()
+        } else {
+            let mut tc: Tensor<T, B, Ix2> = zeros_f(([n, n].f(), &device))?.into_dim::<Ix2>();
+            tc.assign_f(t.view())?;
+            tc
+        };
+        let z_owned = vs
+            .map(|z| -> Result<Tensor<T, B, Ix2>> {
+                if z.view().f_prefer() {
+                    Ok(z.into_owned())
+                } else {
+                    let mut zc: Tensor<T, B, Ix2> = zeros_f(([n, n].f(), &device))?.into_dim::<Ix2>();
+                    zc.assign_f(z.view())?;
+                    Ok(zc)
+                }
+            })
+            .transpose()?;
+        let has_2x2 = real_form && matfun_kernel::has_2x2_blocks(t_owned.raw(), n, n);
+        let strictly_tri = matfun_kernel::is_upper_triangular(t_owned.raw(), n, n);
+        Ok(SchurPrepF { t: t_owned, w: w.raw().to_vec(), z: z_owned, has_2x2, strictly_tri, shortcut: false })
     }
 }
 
@@ -793,10 +826,74 @@ where
     !w.iter().any(|lam| lam.im == num::Zero::zero() && lam.re < num::Zero::zero())
 }
 
-/// The branch rule of `logm` and of the fractional `fractional_matrix_power`
-/// (D5): the real branch runs unless a real eigenvalue is negative or the
-/// form carries 2x2 blocks.
-fn logm_keep_real<T>(w: &[Complex<T>], has_2x2: bool) -> bool
+/// Whether a complex Schur form is singular: some block (1x1 or 2x2) has a
+/// zero determinant (D10). A zero diagonal entry alone is not singular: a
+/// standardized 2x2 block carries the repeated diagonal `a`, which may be
+/// zero while the block determinant `a^2 + b c > 0` (the rotation blocks).
+fn schur_is_singular_complex<T>(tc: &[Complex<T>], n: usize) -> bool
+where
+    T: num::Float + PartialOrd + Copy,
+{
+    let mut j = 0;
+    while j < n {
+        let a = tc[j + j * n];
+        if j == n - 1 || tc[(j + 1) + j * n].re == num::Zero::zero() && tc[(j + 1) + j * n].im == num::Zero::zero() {
+            if a.re == num::Zero::zero() && a.im == num::Zero::zero() {
+                return true;
+            }
+            j += 1;
+        } else {
+            let d = tc[(j + 1) + (j + 1) * n];
+            let b = tc[j + (j + 1) * n];
+            let c = tc[(j + 1) + j * n];
+            if (a * d - b * c) == num::Complex::new(num::Zero::zero(), num::Zero::zero()) {
+                return true;
+            }
+            j += 2;
+        }
+    }
+    false
+}
+
+/// The real-form variant of [`schur_is_singular_complex`].
+fn schur_is_singular_real<T>(t: &[T], n: usize) -> bool
+where
+    T: num::Zero + num::Num + Copy,
+{
+    let mut j = 0;
+    while j < n {
+        let a = t[j + j * n];
+        if j == n - 1 || t[(j + 1) + j * n] == num::Zero::zero() {
+            if a == num::Zero::zero() {
+                return true;
+            }
+            j += 1;
+        } else {
+            let d = t[(j + 1) + (j + 1) * n];
+            let b = t[j + (j + 1) * n];
+            let c = t[(j + 1) + j * n];
+            if a * d - b * c == num::Zero::zero() {
+                return true;
+            }
+            j += 2;
+        }
+    }
+    false
+}
+
+/// The branch rule of `logm` (D5): the real branch runs unless a real
+/// eigenvalue is negative; complex-pair 2x2 blocks stay real.
+fn logm_keep_real<T>(w: &[Complex<T>]) -> bool
+where
+    T: num::Float + PartialOrd + Copy,
+{
+    !w.iter().any(|lam| lam.im == num::Zero::zero() && lam.re < num::Zero::zero())
+}
+
+/// The branch rule of the fractional `fractional_matrix_power` (D5): the
+/// real branch runs unless a real eigenvalue is negative or the Schur form
+/// carries a 2x2 block (SciPy's `rsf2csf` on any non-triangular form).
+fn fmp_keep_real<T>(w: &[Complex<T>], has_2x2: bool) -> bool
 where
     T: num::Float + PartialOrd + Copy,
 {
@@ -858,7 +955,7 @@ pub(crate) fn ref_impl_matfun_logm_slice_f<T, B>(
     device: &B,
 ) -> Result<MatrixFunctionResult<Tensor<T, B, Ix2>, Tensor<Complex<T::Real>, B, Ix2>>>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex,
+    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
     B: LapackDriverAPI<T>
@@ -868,10 +965,10 @@ where
 {
     let n = *prep.t.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
-    if is_complex_input || !logm_keep_real(&prep.w, prep.has_2x2) {
+    if is_complex_input || !logm_keep_real(&prep.w) {
         let z_raw = prep.z.as_ref().map(|z| z.raw().as_slice());
         let (tc, zc) = complexify_real_schur_f(prep.t.raw(), z_raw, n, prep.has_2x2);
-        if tc.iter().any(|v| v.re == num::Zero::zero()) {
+        if schur_is_singular_complex(&tc, n) {
             rstsr_invalid!("logm: the matrix is singular; no logarithm exists")?;
         }
         let u = matfun_kernel::logm_triu(&tc, n, n, device)?;
@@ -879,9 +976,12 @@ where
         let z = if prep.z.is_some() { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
         Ok(MatrixFunctionResult::Complex(back_transform_f(u, z.as_ref())?))
     } else {
-        if prep.t.raw().iter().step_by(n + 1).any(|&v| v == num::Zero::zero()) {
+        if schur_is_singular_real(prep.t.raw(), n) {
             rstsr_invalid!("logm: the matrix is singular; no logarithm exists")?;
         }
+        // the real quadrature handles a quasi form with 2x2 blocks (a
+        // rotation's log is real): the solves go through `?GESV` when the
+        // R of the inverse squaring is not upper triangular
         let u = matfun_kernel::logm_triu(prep.t.raw(), n, n, device)?;
         let u = tensor_from_col_major_f(u, n, device)?;
         Ok(MatrixFunctionResult::Real(back_transform_f(u, prep.z.as_ref())?))
@@ -955,6 +1055,7 @@ where
 {
     let n = *prep.t.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
+
     if is_complex_input {
         // the complex Schur form goes through the recurrence directly
         let mut f: Vec<Complex<T::Real>> =
@@ -1014,7 +1115,7 @@ where
 {
     let n = *a_orig.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
-    let keep_real = !is_complex_input && logm_keep_real(&prep.w, prep.has_2x2);
+    let keep_real = !is_complex_input && fmp_keep_real(&prep.w, prep.has_2x2);
 
     // the floor/ceil choice by the condition estimate (SciPy's
     // _fractional_matrix_power); s is descending by `svdvals`
@@ -1033,11 +1134,12 @@ where
         };
         // the remainder `A^b` on the Schur form; `None` when the form is
         // singular (the inverse scaling and squaring diverges)
+        // a singular form: some block (1x1 or 2x2) has a zero determinant
         let singular = if keep_real {
-            prep.t.raw().iter().step_by(n + 1).any(|&v| v == num::Zero::zero())
+            schur_is_singular_real(prep.t.raw(), n)
         } else {
             let (tc, _zc) = complexify_real_schur_f(prep.t.raw(), None, n, prep.has_2x2);
-            tc.iter().any(|v| v.re == num::Zero::zero())
+            schur_is_singular_complex(&tc, n)
         };
         if !singular {
             let a_int = num::ToPrimitive::to_i64(&a_int).unwrap();
@@ -1094,6 +1196,7 @@ where
 pub(crate) fn ref_impl_matfun_stack_f<T, B, Run>(
     a: TensorReference<'_, T, B, IxD>,
     entry: &'static str,
+    allow_quasi_shortcut: bool,
     run: Run,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
@@ -1134,16 +1237,19 @@ where
 
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)> {
-        // one column-major conversion of the whole stack (D13); the
-        // in-order owned input is consumed as the scratch (D7)
-        let converted = overwritable_convert_with_order(a, ColMajor)?;
-        let converted_stack = StackLayout::new(converted.view().layout(), 2, ColMajor)?;
+        // one conversion of the whole stack to the device order (D13: the
+        // matrix slices become contiguous for the `?GEES` bridges); the
+        // in-order owned input is consumed as the scratch (D7). The
+        // conversion keeps the logical axis order, so the split follows the
+        // device order too.
+        let converted = overwritable_convert_with_order(a, order)?;
+        let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
 
         // pass 1: the Schur forms
         let mut preps = Vec::with_capacity(n_batch);
         for i in 0..n_batch {
             let slice = stack_slice_at(converted.view(), &converted_stack, i)?.into_dim::<Ix2>();
-            preps.push(schur_prepare_f(slice.view())?);
+            preps.push(schur_prepare_f(slice.view(), allow_quasi_shortcut)?);
         }
 
         // pass 2: the per-slice values
@@ -1211,7 +1317,7 @@ where
         + DeviceRawAPI<MaybeUninit<T>>
         + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
 {
-    ref_impl_matfun_stack_f(a, "sqrtm", |prep, device| {
+    ref_impl_matfun_stack_f(a, "sqrtm", true, |prep, device| {
         let result = ref_impl_matfun_sqrtm_slice_f(prep, device)?;
         Ok(match result {
             MatrixFunctionResult::Real(x) => (Some(x), None),
@@ -1226,7 +1332,7 @@ pub fn ref_impl_matfun_logm_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex,
+    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
     B: LapackDriverAPI<T>
@@ -1240,7 +1346,7 @@ where
         + DeviceRawAPI<MaybeUninit<T>>
         + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
 {
-    ref_impl_matfun_stack_f(a, "logm", |prep, device| {
+    ref_impl_matfun_stack_f(a, "logm", false, |prep, device| {
         let result = ref_impl_matfun_logm_slice_f(prep, device)?;
         Ok(match result {
             MatrixFunctionResult::Real(x) => (Some(x), None),
@@ -1291,13 +1397,15 @@ where
     }
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)> {
-        let converted = overwritable_convert_with_order(a, ColMajor)?;
-        let converted_stack = StackLayout::new(converted.view().layout(), 2, ColMajor)?;
+        // the device-order conversion and split (the slices then come out
+        // contiguous for the `?GEES` bridges; the logical axes stay put)
+        let converted = overwritable_convert_with_order(a, order)?;
+        let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
         let mut real_arms: Vec<Option<Tensor<T, B, Ix2>>> = Vec::with_capacity(n_batch);
         let mut complex_arms: Vec<Option<Tensor<Complex<T::Real>, B, Ix2>>> = Vec::with_capacity(n_batch);
         for i in 0..n_batch {
             let slice = stack_slice_at(converted.view(), &converted_stack, i)?.into_dim::<Ix2>();
-            let prep = schur_prepare_f(slice.view())?;
+            let prep = schur_prepare_f(slice.view(), false)?;
             let mut a_owned: Tensor<T, B, Ix2> = zeros_f(([n, n], &device))?.into_dim::<Ix2>();
             a_owned.assign_f(slice.view())?;
             let (r, c) = ref_impl_matfun_fmp_slice_f(a_owned, p, prep, &device)?;
@@ -1361,7 +1469,7 @@ where
         + DeviceRawAPI<MaybeUninit<T>>
         + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
 {
-    ref_impl_matfun_stack_f(a, "funm", |prep, device| {
+    ref_impl_matfun_stack_f(a, "funm", false, |prep, device| {
         let (maybe_real, x) = ref_impl_matfun_funm_slice_f(prep, func, device)?;
         if maybe_real {
             // SciPy's funm returns the real part when the imaginary part is

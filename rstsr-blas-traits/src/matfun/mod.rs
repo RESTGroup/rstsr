@@ -31,7 +31,7 @@ pub use rsf2csf::{eigenvalues_of_complex_2x2, rsf2csf};
 pub use sqrtm::{real_schur_to_complex, sqrtm_2x2_complex, sqrtm_2x2_real, sqrtm_recursion, sqrtm_recursion_complex};
 pub use sqrtm_triu::sqrtm_triu;
 pub use triangular::{
-    has_2x2_blocks, is_quasi_upper_triangular, is_upper_triangular, spectrum_of_real_quasi_triangular,
+    has_2x2_blocks, is_quasi_upper_triangular, is_schur_form, is_upper_triangular, spectrum_of_real_quasi_triangular,
 };
 pub mod triangular;
 

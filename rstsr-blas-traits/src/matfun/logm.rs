@@ -8,6 +8,7 @@ use rstsr_core::prelude_dev::*;
 use super::gauss_legendre::gauss_legendre_nodes;
 use super::inv_ssq::inverse_squaring_helper;
 use super::{at, at_mut, ScalarOfComplex};
+use crate::lapack_solve::gesv::GESV;
 
 /// The scalar unwinding number: `ceil((imag(z) - pi) / (2 pi))` (the sign
 /// convention of Higham & Lin 2011).
@@ -87,34 +88,43 @@ where
         T::Real::from_f64(7.49e-1).unwrap(),
     ];
 
-    let (r, s, m) = inverse_squaring_helper(t, ld, n, &theta, device)?;
+    let (r, s, m) = inverse_squaring_helper(t, ld, n, &theta, device, false)?;
 
     // U = 2^s r_m(T - I) by the partial fraction expansion over the
-    // Gauss-Legendre nodes on [0, 1]
-    let (nodes, weights) = gauss_legendre_nodes(m);
+    // Gauss-Legendre nodes, mapped from [-1, 1] to [0, 1] (SciPy's
+    // `nodes = 0.5 + 0.5 * nodes; weights = 0.5 * weights`)
+    let (nodes_raw, weights_raw) = gauss_legendre_nodes(m);
+    let nodes: Vec<f64> = nodes_raw.iter().map(|x| 0.5 + 0.5 * x).collect();
+    let weights: Vec<f64> = weights_raw.iter().map(|w| 0.5 * w).collect();
     let mut u: Vec<T> = vec![T::zero(); n * n];
     for (alpha, beta) in weights.iter().zip(nodes.iter()) {
-        // the solve (I + beta R) x = alpha R in place of alpha R
-        let mut i_plus_beta_r: Vec<T> = r.clone();
+        // the solve (I + beta R) x = alpha R in place of alpha R; a real
+        // quasi form (a 2x2 block of a rotation, say) carries a non-zero
+        // subdiagonal, so the solve is a general one there
         let beta_t = T::scalar_from_complex(Complex::new(T::Real::from_f64(*beta).unwrap(), T::Real::zero()));
+        let mut i_plus_beta_r: Vec<T> = r.iter().map(|v| *v * beta_t).collect();
         for d in 0..n {
-            let diag = *at(&i_plus_beta_r, n, d, d) * beta_t + T::one();
-            *at_mut(&mut i_plus_beta_r, n, d, d) = diag;
+            *at_mut(&mut i_plus_beta_r, n, d, d) = *at(&i_plus_beta_r, n, d, d) + T::one();
         }
         let alpha_t = T::scalar_from_complex(Complex::new(T::Real::from_f64(*alpha).unwrap(), T::Real::zero()));
         let rhs: Vec<T> = r.iter().map(|&v| v * alpha_t).collect();
         let a_t = asarray_f((i_plus_beta_r, [n, n].f(), device))?.into_dim::<Ix2>();
         let mut b_t = asarray_f((rhs, [n, n].f(), device))?.into_dim::<Ix2>();
-        TRSM::default()
-            .a(a_t.view())
-            .b(b_t.view_mut())
-            .uplo(FlagUpLo::U)
-            .side(FlagSide::L)
-            .transa(FlagTrans::N)
-            .diag(FlagDiag::N)
-            .alpha(T::one())
-            .build()?
-            .run()?;
+        let r_triangular = (0..n).all(|j| (0..n).all(|i| i > j || *at(&r, n, i, j) == T::zero()));
+        if r_triangular {
+            TRSM::default()
+                .a(a_t.view())
+                .b(b_t.view_mut())
+                .uplo(FlagUpLo::U)
+                .side(FlagSide::L)
+                .transa(FlagTrans::N)
+                .diag(FlagDiag::N)
+                .alpha(T::one())
+                .build()?
+                .run()?;
+        } else {
+            GESV::default().a(a_t.view()).b(b_t.view_mut()).build()?.run()?;
+        }
         let term = b_t.into_owned();
         for (v, w) in u.iter_mut().zip(term.raw().iter()) {
             *v = *v + *w;
