@@ -148,6 +148,28 @@ fn test_funm_branches() {
 }
 
 #[test]
+fn test_funm_shortcut() {
+    let device = DeviceBLAS::default();
+    // a strictly triangular input skips ?GEES (T = A, no back transform);
+    // SciPy 1.18.1: funm([[4, 2], [0, 9]], exp)
+    let a = rt::asarray((vec![4.0, 2.0, 0.0, 9.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::funm((a.view(), |x: &Complex<f64>| x.exp()));
+    let f = match result {
+        MatrixFunctionResult::Real(f) => f,
+        _ => panic!("real"),
+    };
+    let f00: f64 = f[[0, 0]];
+    let f01: f64 = f[[0, 1]];
+    let f11: f64 = f[[1, 1]];
+    assert!((f00 - 54.598150033144236).abs() < 1e-9, "f00 = {f00}");
+    assert!((f01 - 3219.3943110168957).abs() < 1e-7, "f01 = {f01}");
+    assert!((f11 - 8103.083927575384).abs() < 1e-8, "f11 = {f11}");
+    let f10: f64 = f[[1, 0]];
+    assert!(f10.abs() < 1e-9, "f10 = {f10}");
+}
+
+#[test]
 fn test_funm_layout_and_stack() {
     let device = DeviceBLAS::default();
     let a_f = rt::asarray((vec![1.0, 0.0, 2.0, 4.0], [2, 2].f(), &device)).into_dim::<Ix2>().into_owned();

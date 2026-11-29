@@ -693,3 +693,74 @@ print("funm exp m5           ", fingerprint(e.real))
 x2 = scipy.linalg.funm(A2, lambda x: x * x)
 assert np.allclose(x2, A2 @ A2)
 print("funm x^2 A2           ", "ok")
+
+# ### matfun regression cells (the review fixes)
+
+# a quasi-triangular 3x3 whose 2x2 block sits under the recursion cut
+A3 = np.array([[1, 1, 0], [0, 0, 1], [0, -1, 0]], dtype=np.float64)
+s3 = np.asarray(scipy.linalg.sqrtm(A3))
+assert s3.dtype == np.float64
+assert np.isclose(fingerprint(s3), fingerprint(np.array([[1, 0.5, 0.5 - 2 ** -0.5], [0, 2 ** -0.5, 2 ** -0.5], [0, -(2 ** -0.5), 2 ** -0.5]])))
+print("sqrtm A3 (block)      ", fingerprint(s3))
+l3 = np.asarray(scipy.linalg.logm(A3))
+assert l3.dtype == np.float64
+assert np.allclose(l3, [[0, np.pi / 4, -np.pi / 4], [0, 0, np.pi / 2], [0, -np.pi / 2, 0]], atol=1e-13)
+print("logm A3 (block)       ", fingerprint(l3))
+
+# a general 4x4 with two complex-pair blocks: Q diag(R, R) Q^T
+_Q, _ = np.linalg.qr(np.random.default_rng(3).standard_normal((4, 4)))
+_R = np.array([[0.3, 1.0], [-1.0, 0.3]])
+G = _Q @ np.block([[_R, np.zeros((2, 2))], [np.zeros((2, 2)), _R]]) @ _Q.T
+sg = np.asarray(scipy.linalg.sqrtm(G))
+assert sg.dtype == np.float64
+assert np.allclose(sg @ sg, G, atol=1e-12)
+print("sqrtm G (two pairs)   ", fingerprint(sg))
+lg = np.asarray(scipy.linalg.logm(G))
+assert lg.dtype == np.float64
+print("logm G (two pairs)    ", fingerprint(lg))
+
+# the sqrtm shortcut: a standardized block next to a negative eigenvalue
+# (SciPy 1.18.1 does not return a square root here; the Rust cell checks X @ X = A)
+A5 = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, -4]], dtype=np.float64)
+print("sqrtm A5 SciPy resid  ", np.abs(scipy.linalg.sqrtm(A5) @ scipy.linalg.sqrtm(A5) - A5).max())
+
+# the batch promotion of a NON-symmetric real slice next to a complex one
+stack = np.stack([A2, np.diag([-4.0, 9.0])])
+sb = scipy.linalg.sqrtm(stack)
+# SciPy promotes the whole batch to complex too (the rstsr batch rule)
+assert sb.dtype == np.complex128
+assert np.allclose(sb[0], scipy.linalg.sqrtm(A2).real)
+print("sqrtm promoted batch  ", fingerprint(sb[0].real), fingerprint(sb[1].real))
+lb0 = scipy.linalg.logm(A2).real
+fb = scipy.linalg.fractional_matrix_power(A2, 0.5)
+assert np.allclose(fb, scipy.linalg.sqrtm(A2).real)
+print("fmp promoted batch    ", fingerprint(fb))
+print("funm sqrt promoted    ", fingerprint(scipy.linalg.funm(A2, np.sqrt).real))
+
+# the fmp fallback on a NON-symmetric singular matrix
+S = np.array([[1, 2], [1, 2]], dtype=np.float64)
+fs = scipy.linalg.fractional_matrix_power(S, 0.5)
+assert fs.dtype == np.float64
+assert np.allclose(fs, S / np.sqrt(3), atol=1e-12)
+assert np.allclose(fs @ fs, S, atol=1e-12)
+print("fmp fallback S 0.5    ", fingerprint(fs))
+
+# the triangular shortcut of funm / fractional_matrix_power
+T = np.array([[4, 2], [0, 9]], dtype=np.float64)
+ft = scipy.linalg.fractional_matrix_power(T, 0.5)
+assert np.allclose(ft, [[2, 0.4], [0, 3]], atol=1e-12)
+print("fmp shortcut T 0.5    ", fingerprint(ft))
+et = scipy.linalg.funm(T, np.exp)
+assert np.allclose(et, [[np.exp(4), 2 * (np.exp(9) - np.exp(4)) / 5], [0, np.exp(9)]], rtol=1e-12)
+print("funm exp shortcut T   ", fingerprint(et))
+
+# sin / cos of the rotation J: J^2 = -I, so sin(J) = sinh(1) J, cos(J) = cosh(1) I
+assert np.allclose(scipy.linalg.funm(J, np.sin), np.sinh(1) * J)
+assert np.allclose(scipy.linalg.funm(J, np.cos), np.cosh(1) * np.eye(2))
+print("funm sin/cos J        ", "ok")
+
+# the a-f64 manifest at 1024 on the complex branch: X @ X = A only (no portable fingerprint)
+sa = scipy.linalg.sqrtm(a)
+assert sa.dtype == np.complex128
+assert np.allclose(sa @ sa, a, atol=1e-8)
+print("sqrtm a 1024 resid    ", np.abs(sa @ sa - a).max())

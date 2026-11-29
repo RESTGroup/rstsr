@@ -169,6 +169,44 @@ fn test_fractional_matrix_power_layout_and_stack() {
     let b00: f64 = xb[[0, 0, 0]];
     let b11: f64 = xb[[1, 1, 1]];
     assert!((b00 - 2.0).abs() < 1e-12 && (b11 - 2.0).abs() < 1e-12);
+
+    // a NON-symmetric real slice next to a complex one: the promoted slice 0
+    // keeps its own entries (fmp 0.5 of [[1, 3], [1, 4]] is its sqrtm)
+    let stack = rt::asarray((vec![1.0, 3.0, 1.0, 4.0, -4.0, 0.0, 0.0, 9.0], [2, 2, 2].c(), &device))
+        .into_dim::<Ix3>()
+        .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::fractional_matrix_power((stack.view(), 0.5));
+    let z = match result {
+        MatrixFunctionResult::Complex(z) => z,
+        _ => panic!("the batch must promote to complex"),
+    };
+    let expected = [[0.755928946018455, 1.133893419027682], [0.377964473009227, 1.889822365046138]];
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((z[[0, i, j]] - expected[i][j]).norm() < 1e-10, "promoted slice 0 [{i},{j}] = {}", z[[0, i, j]]);
+        }
+    }
+}
+
+#[test]
+fn test_fractional_matrix_power_shortcut() {
+    let device = DeviceBLAS::default();
+    // a strictly triangular input skips ?GEES (T = A, no back transform);
+    // SciPy 1.18.1: fmp([[4, 2], [0, 9]], 0.5) = [[2, 0.4], [0, 3]]
+    let a = rt::asarray((vec![4.0, 2.0, 0.0, 9.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::fractional_matrix_power((a.view(), 0.5));
+    let x = match result {
+        MatrixFunctionResult::Real(x) => x,
+        _ => panic!("real"),
+    };
+    let (x00, x11): (f64, f64) = (x[[0, 0]], x[[1, 1]]);
+    assert!((x00 - 2.0).abs() < 1e-10 && (x11 - 3.0).abs() < 1e-10);
+    let x01: f64 = x[[0, 1]];
+    assert!((x01 - 0.4).abs() < 1e-10, "fmp shortcut [0,1] = {x01}");
+    let x10: f64 = x[[1, 0]];
+    assert!(x10.abs() < 1e-14);
 }
 
 #[test]
@@ -220,6 +258,13 @@ fn test_fractional_matrix_power_errors() {
     let a = rt::asarray((vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3].c(), &device)).into_dim::<Ix2>().into_owned();
     let err = rt::linalg::fractional_matrix_power_f((a.view(), 0.5)).unwrap_err();
     assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err}");
+
+    // a NaN power: an error, not a panic (SciPy raises too)
+    let a = rt::asarray((vec![4.0, 1.0, 1.0, 9.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    let err = rt::linalg::fractional_matrix_power_f((a.view(), f64::NAN)).unwrap_err();
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err}");
+    let err = rt::linalg::fractional_matrix_power_f((a.view(), 1e300)).unwrap_err();
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err}");
 }
 
 #[test]
