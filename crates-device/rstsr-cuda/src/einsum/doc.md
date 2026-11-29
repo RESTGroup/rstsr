@@ -275,8 +275,9 @@ the trace line. An error is returned only when the strict descriptor is declined
 
 - [`CudaRuntimeFlags::trace_einsum`]: one line to stderr per step and per retry, with the family,
   the dtype, the resolved descriptor, the operand shapes, the planning time (or `hit`), the
-  workspace the plan requires and the step's total time. The line of a multi-step contraction
-  appears once per step; the engine prints nothing on success otherwise.
+  workspace the plan requires and the step's total time (a failed step's line ends with the
+  error instead). The line of a multi-step contraction appears once per step; the engine prints
+  nothing on success otherwise.
 - [`CudaRuntimeFlags::cutensor_workspace_bytes`]: the workspace budget the plans are created
   within, per stream (the default is 128 MiB, allocated on the first cuTENSOR call of a stream
   and shared with `cutensor_wrap`). A plan that needs more than the budget runs a slower

@@ -233,17 +233,20 @@ where
         },
         Family::Permute => plan.permute(dev, ops[0].0.view(), d_view, one, ws),
     };
-    if executed.is_ok() && trace {
+    if trace {
         let inputs: Vec<&[usize]> = ops.iter().map(|(v, _)| v.shape().as_slice()).collect();
         let planning = if hit { "hit".to_string() } else { format!("planned in {:?}", t_plan.elapsed()) };
+        let outcome = match &executed {
+            Ok(()) => format!("ok in {:?}", t0.elapsed()),
+            Err(e) => format!("failed after {:?}: {e}", t0.elapsed()),
+        };
         eprintln!(
-            "cuda einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] {planning}, ws {} B, ok in {:?}",
+            "cuda einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] {planning}, ws {} B, {outcome}",
             core::any::type_name::<T>(),
             descriptor_name(compute),
             inputs,
             d_shape,
-            plan.required_workspace(),
-            t0.elapsed()
+            plan.required_workspace()
         );
     }
     executed
