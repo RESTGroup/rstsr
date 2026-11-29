@@ -20,9 +20,7 @@ The entry points are the ones every rstsr device implements, so a program moves 
 devices and `DeviceCuda` by changing the device its tensors live on. Two things differ, both
 consequences of the device being asynchronous: a call returns as soon as the product is enqueued,
 and the host waits only where it reads a result back (`Display`, `to_scalar`, `to_device` to a CPU
-device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). A CUDA tensor prints in place:
-`Display` gathers exactly the elements it shows (one device-to-host copy, so the host waits
-there), never the whole tensor. The examples below skip on a
+device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). The examples below skip on a
 machine without a CUDA device, on which [`DeviceCuda::new`](crate::device::DeviceCuda::new)
 panics; the probe is wrapped in `catch_unwind` because `is_available` panics too when `libcuda`
 itself is missing.

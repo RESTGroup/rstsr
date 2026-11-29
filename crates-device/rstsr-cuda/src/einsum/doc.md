@@ -18,9 +18,7 @@ flags, the plan cache, the resources the engine keeps, and the numerics.
 
 The entries are those of `rt::tblis`, on the CUDA device. A call returns as soon as the steps are
 enqueued; the host waits where it reads a result back (`Display`, `to_scalar`, `to_device` to a
-CPU device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). A CUDA tensor prints in
-place: `Display` gathers exactly the elements it shows (one device-to-host copy, so the host
-waits there), never the whole tensor. The examples skip on a
+CPU device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). The examples skip on a
 machine without a CUDA device, where [`DeviceCuda::new`](crate::device::DeviceCuda::new) panics;
 the probe is wrapped in `catch_unwind` because `is_available` panics too when `libcuda` is
 missing. The examples also need `libcutensor` on the loader's path; without it `einsum_f` returns
