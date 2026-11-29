@@ -16,6 +16,7 @@ use rstsr_core::prelude_dev::*;
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [ExpmAPI           ] [expm            ] [expm_f            ];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
    [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
@@ -61,6 +62,7 @@ pub trait LinalgAPI<Inp> {
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [ExpmAPI           ] [expm            ] [expm_f            ];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
    [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
@@ -102,6 +104,7 @@ where
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [ExpmAPI           ] [expm            ] [expm_f            ];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
    [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];

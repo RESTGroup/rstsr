@@ -5,6 +5,7 @@ pub mod det;
 pub mod eig;
 pub mod eigh;
 pub mod eigvals;
+pub mod expm;
 pub mod fractional_matrix_power;
 pub mod funm;
 pub mod inv;

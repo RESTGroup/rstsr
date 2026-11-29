@@ -10,12 +10,12 @@ pub mod rstsr_traits {
 pub mod rstsr_funcs {
     pub use crate::traits_def::{
         cho_factor, cho_factor_f, cho_solve, cho_solve_f, cholesky, cholesky_f, det, det_f, eig, eig_f, eigh, eigh_f,
-        eigvals, eigvals_f, eigvalsh, eigvalsh_f, fractional_matrix_power, fractional_matrix_power_f, funm, funm_f,
-        inv, inv_f, ldl, ldl_f, logm, logm_f, lstsq, lstsq_f, lu, lu_f, lu_factor, lu_factor_f, lu_solve, lu_solve_f,
-        matrix_norm, matrix_norm_f, matrix_power, matrix_power_f, matrix_rank, matrix_rank_f, pinv, pinv_f, qr, qr_f,
-        schur, schur_f, slogdet, slogdet_f, solve_general, solve_general_f, solve_symmetric, solve_symmetric_f,
-        solve_triangular, solve_triangular_f, sqrtm, sqrtm_f, svd, svd_f, svdvals, svdvals_f, vector_norm,
-        vector_norm_f,
+        eigvals, eigvals_f, eigvalsh, eigvalsh_f, expm, expm_f, fractional_matrix_power, fractional_matrix_power_f,
+        funm, funm_f, inv, inv_f, ldl, ldl_f, logm, logm_f, lstsq, lstsq_f, lu, lu_f, lu_factor, lu_factor_f, lu_solve,
+        lu_solve_f, matrix_norm, matrix_norm_f, matrix_power, matrix_power_f, matrix_rank, matrix_rank_f, pinv, pinv_f,
+        qr, qr_f, schur, schur_f, slogdet, slogdet_f, solve_general, solve_general_f, solve_symmetric,
+        solve_symmetric_f, solve_triangular, solve_triangular_f, sqrtm, sqrtm_f, svd, svd_f, svdvals, svdvals_f,
+        vector_norm, vector_norm_f,
     };
 }
 
