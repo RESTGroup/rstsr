@@ -40,6 +40,15 @@
 //!     a.view(), &[1, 0], ident, None, d.view_mut(), &[], one, zero, desc, None)
 //! ```
 //!
+//! # Plan reuse
+//!
+//! Every step runs through the per-ordinal **plan cache** ([`cache`]): a
+//! step's plan depends only on its family, dtype, operand facts, modes,
+//! descriptor and workspace budget, so repeated shapes execute the cached
+//! plan (~2 us) instead of re-planning (20-50 us). Descriptors are declared
+//! at the element-size alignment, so one plan serves every buffer of a
+//! shape.
+//!
 //! # Flags
 //!
 //! [`CudaRuntimeFlags`](crate::flags::CudaRuntimeFlags) carries the standalone cuTENSOR switches
@@ -59,6 +68,7 @@
 //! precision descriptors (`TF32`, ...) lower the per-step accuracy per the
 //! descriptor. Results match the CPU within the dtype's summation error.
 
+pub mod cache;
 pub mod engine;
 pub mod flags;
 pub mod parse;

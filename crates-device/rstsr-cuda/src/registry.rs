@@ -32,6 +32,9 @@ pub struct CudaOrdinalObj {
     /// The cuTENSOR handle, or a cached "not available".
     #[cfg(cutensor_bindings)]
     pub(crate) cutensor_slot: OnceLock<Option<Arc<crate::cutensor_wrap::handle::CutensorHandle>>>,
+    /// The einsum engine's plan cache (created on first use).
+    #[cfg(cutensor_bindings)]
+    pub(crate) einsum_plan_cache_slot: OnceLock<crate::einsum::cache::PlanCache>,
 }
 
 impl CudaOrdinalObj {
@@ -49,6 +52,8 @@ impl CudaOrdinalObj {
             cublaslt_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
             cutensor_slot: OnceLock::new(),
+            #[cfg(cutensor_bindings)]
+            einsum_plan_cache_slot: OnceLock::new(),
         })
     }
 
@@ -102,6 +107,12 @@ impl CudaOrdinalObj {
                 made.ok().and_then(|r| r.ok()).map(Arc::new)
             })
             .as_ref()
+    }
+
+    /// The einsum engine's plan cache of this ordinal (created on first use).
+    #[cfg(cutensor_bindings)]
+    pub(crate) fn einsum_plan_cache(&self) -> &crate::einsum::cache::PlanCache {
+        self.einsum_plan_cache_slot.get_or_init(crate::einsum::cache::PlanCache::new)
     }
 
     /// `(free, total)` device memory in bytes. Panics through the error

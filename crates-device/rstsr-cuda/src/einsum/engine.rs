@@ -16,7 +16,8 @@
 //! rejects it at the descriptor). Bounded at three attempts; a decline that
 //! survives them is returned.
 
-use crate::cutensor_wrap::{self, CutensorDType};
+use crate::cutensor_wrap::CutensorDType;
+use crate::einsum::cache;
 use crate::einsum::flags::CutensorComputeMode;
 use crate::einsum::parse::{OperandPlan, Problem};
 use crate::einsum::path;
@@ -216,7 +217,8 @@ pub(crate) fn materialize<T: CutensorDType>(
     Ok(temp)
 }
 
-/// One attempt of a step (the family's wrap one-shot; overwrite form).
+/// One attempt of a step: the cached plan execute (created on a miss),
+/// overwrite form.
 fn attempt<T>(
     dev: &DeviceCuda,
     family: Family,
@@ -231,51 +233,7 @@ where
     T: CutensorDType,
     T::Scalar: num::One,
 {
-    let ident = sys::cutensorOperator_t::CUTENSOR_OP_IDENTITY;
-    let one = <T::Scalar as num::One>::one();
-    match family {
-        Family::Contract => {
-            let (b, pb) = b.expect("a contract step has two operands");
-            let zero = <T::Scalar as num::Zero>::zero();
-            cutensor_wrap::contract::<T, T, T>(
-                dev,
-                a,
-                &pa.modes,
-                ident,
-                b,
-                &pb.modes,
-                ident,
-                None::<TensorView<'_, T, DeviceCuda, IxD>>,
-                d.view_mut(),
-                modes_d,
-                one,
-                zero,
-                compute,
-                None,
-            )
-        },
-        Family::Reduce => {
-            let add = sys::cutensorOperator_t::CUTENSOR_OP_ADD;
-            let zero = <T::Scalar as num::Zero>::zero();
-            cutensor_wrap::reduce::<T>(
-                dev,
-                a,
-                &pa.modes,
-                ident,
-                None::<TensorView<'_, T, DeviceCuda, IxD>>,
-                d.view_mut(),
-                modes_d,
-                add,
-                one,
-                zero,
-                compute,
-                None,
-            )
-        },
-        Family::Permute => {
-            cutensor_wrap::permute::<T>(dev, a, &pa.modes, ident, d.view_mut(), modes_d, one, compute, None)
-        },
-    }
+    cache::execute::<T>(dev, family, a, pa, b, d, modes_d, compute)
 }
 
 /// Run one step with the retry ladder.

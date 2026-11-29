@@ -67,6 +67,10 @@ name = "bench_cutensor"
 harness = false
 
 [[bench]]
+name = "bench_einsum"
+harness = false
+
+[[bench]]
 name = "bench_elementwise"
 harness = false
 

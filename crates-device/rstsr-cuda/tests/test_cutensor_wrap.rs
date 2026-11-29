@@ -14,7 +14,10 @@
 use num::Complex;
 use rstsr::prelude::*;
 use rstsr_core::prelude_dev::{Error, RSTSRError, RSTSRResultAPI};
-use rstsr_cuda::cutensor_wrap::{self, CutensorDType, CutensorWorkspace};
+use std::sync::Arc;
+
+use rstsr_cuda::cutensor_wrap::plan::{Plan, PlanPreference};
+use rstsr_cuda::cutensor_wrap::{self, CutensorDType, CutensorWorkspace, OperationDescriptor, TensorDescriptor};
 use rstsr_cuda::prelude_dev::*;
 
 /// The device to run on, or `None` (with the reason printed) when the hardware is missing.
@@ -997,6 +1000,82 @@ fn cross_stream_execute() {
 }
 
 /// The unlocked execute path in practice: several threads drive the same per-ordinal handle at
+/// One `Plan` executing from four threads on one handle: the plan is shared
+/// as an `Arc` (the einsum plan cache's shape). The descriptors declare the
+/// element-size alignment so every thread's own buffers serve the same plan.
+#[test]
+fn plan_execute_from_four_threads() {
+    let Some(dev) = device_or_skip() else { return };
+    let (m, k, n) = (32usize, 48usize, 40usize);
+    let av = data(m * k, 120);
+    let bv = data(k * n, 121);
+    let want = cpu_matmul(&av, &bv, m, k, n);
+    let handle = Arc::new(dev.ordinal_obj().cutensor().expect("libcutensor loadable").clone());
+    let a0 = rt::asarray((av.clone(), &dev)).into_shape([m, k]).into_dim::<IxD>();
+    let b0 = rt::asarray((bv.clone(), &dev)).into_shape([k, n]).into_dim::<IxD>();
+    let d0 = rt::zeros(([m, n], &dev));
+    let alignment = core::mem::size_of::<f64>() as u32;
+    let desc_a = TensorDescriptor::with_alignment::<f64>(&handle, &a0.view(), alignment).expect("desc A");
+    let desc_b = TensorDescriptor::with_alignment::<f64>(&handle, &b0.view(), alignment).expect("desc B");
+    let desc_d = TensorDescriptor::with_alignment::<f64>(&handle, &d0.view(), alignment).expect("desc D");
+    let op = OperationDescriptor::new_contraction::<f64>(
+        &handle,
+        &desc_a,
+        &[0, 1],
+        ident(),
+        &desc_b,
+        &[1, 2],
+        ident(),
+        &desc_d,
+        &[0, 2],
+        &desc_d,
+        &[0, 2],
+        cutensor_wrap::compute_desc::desc_64f().unwrap(),
+    )
+    .expect("operation");
+    let pref = PlanPreference::new(
+        &handle,
+        cudarc::cutensor::sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
+        cudarc::cutensor::sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
+    )
+    .expect("preference");
+    let plan = Arc::new(Plan::new(&handle, op, &pref, 1 << 24).expect("plan"));
+
+    let workers: Vec<_> = (0..4usize)
+        .map(|seed| {
+            let dev = dev.clone();
+            let plan = plan.clone();
+            let av = av.clone();
+            let bv = bv.clone();
+            std::thread::spawn(move || {
+                let dev2 = dev.new_stream_f().expect("stream");
+                let a = rt::asarray((av, &dev2)).into_shape([m, k]).into_dim::<IxD>();
+                let b = rt::asarray((bv, &dev2)).into_shape([k, n]).into_dim::<IxD>();
+                let mut d = rt::asarray((vec![seed as f64; m * n], &dev2)).into_shape([m, n]).into_dim::<IxD>();
+                for _ in 0..8 {
+                    plan.contract(
+                        &dev2,
+                        a.view(),
+                        b.view(),
+                        None::<TensorView<'_, f64, DeviceCuda, IxD>>,
+                        d.view_mut(),
+                        1.0f64,
+                        0.0f64,
+                        None,
+                    )
+                    .expect("shared-plan contraction");
+                }
+                dev2.synchronize_f().expect("sync stream");
+                d
+            })
+        })
+        .collect();
+    for worker in workers {
+        let d = worker.join().expect("worker thread");
+        assert_close(&to_cpu_f64(&d), &want, "shared plan from four threads");
+    }
+}
+
 /// once, each on its own stream with its own operands, and every result must match the oracle.
 #[test]
 fn concurrent_execute_on_one_handle() {

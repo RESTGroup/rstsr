@@ -704,6 +704,16 @@ fn view_facts<T: CutensorDType>(raw: &CudaBuffer<T>, layout: &Layout<IxD>) -> Op
     }
 }
 
+// The plan is read-only after creation (`cutensorContract` and friends take
+// `&self`; the header documents the execute entries thread-safe), and every
+// field it touches is either immutable or handle-owned state — so a plan can
+// execute from several threads at once (the einsum plan cache shares it as
+// `Arc<Plan>`).
+// SAFETY: as above; no interior mutability, and cuTENSOR's execute entries
+// take an immutable plan and handle.
+unsafe impl Send for Plan {}
+unsafe impl Sync for Plan {}
+
 impl Drop for Plan {
     fn drop(&mut self) {
         // SAFETY: created by `cutensorCreatePlan`, destroyed exactly once (thread-safe per the

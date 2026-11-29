@@ -18,7 +18,7 @@ use std::sync::Arc;
 /// argument if given, else the stream slot; a flag-driven slot that failed to allocate is a
 /// `MemoryError`, not a silent no-workspace run). The `CutensorWorkspace` return is the slot
 /// allocation (or a clone of the argument); keep it alive for the duration of the call.
-fn entry(
+pub(crate) fn entry(
     device: &DeviceCuda,
     workspace: Option<&CutensorWorkspace>,
 ) -> rstsr_core::prelude_dev::Result<(Arc<CutensorHandle>, Option<CutensorWorkspace>)> {

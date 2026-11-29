@@ -1,0 +1,162 @@
+//! The per-ordinal plan cache of the einsum engine: keyed [`Plan`] objects,
+//! built on the wrapper's object layer, executed against new buffers.
+//!
+//! A step's plan depends only on (family, dtype, operand extent / stride /
+//! mode facts, output modes, compute descriptor, workspace budget) — not on
+//! the buffers — so one plan serves every buffer of a shape. Descriptors are
+//! declared at `size_of::<T>()` alignment (the element size floor), which the
+//! wrapper's execute-time re-validation honors for any buffer offset. A key
+//! that collides with a different problem is impossible by construction: the
+//! facts *are* the planned problem.
+//!
+//! The cache holds up to `CAP` (256) plans per ordinal; on overflow it
+//! is cleared (plans held elsewhere keep executing through their `Arc`).
+//! Planning costs 20-50 us per new problem and a hit is the ~2 us execute.
+
+use crate::cutensor_wrap::dtype::CutensorDType;
+use crate::cutensor_wrap::one_shot;
+use crate::cutensor_wrap::operation::OperationDescriptor;
+use crate::cutensor_wrap::plan::{Plan, PlanPreference};
+use crate::cutensor_wrap::TensorDescriptor;
+use crate::einsum::engine::Family;
+use crate::einsum::parse::OperandPlan;
+use crate::prelude_dev::*;
+use cudarc::cutensor::sys;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+/// The cache key of one step's plan: everything the planner sees.
+#[derive(Hash, PartialEq, Eq, Clone, Debug)]
+struct PlanKey {
+    family: u8,
+    dtype: sys::cudaDataType_t,
+    /// Per operand, in order: (extent, stride, modes); the output's facts
+    /// last.
+    operands: Vec<(Vec<usize>, Vec<isize>, Vec<i32>)>,
+    /// The compute descriptor's identity (the address of the library's
+    /// exported constant, stable per process).
+    compute: usize,
+    workspace_limit: u64,
+}
+
+/// The per-ordinal plan cache.
+pub(crate) struct PlanCache {
+    map: Mutex<HashMap<PlanKey, Arc<Plan>>>,
+}
+
+impl PlanCache {
+    pub(crate) fn new() -> Self {
+        Self { map: Mutex::new(HashMap::new()) }
+    }
+
+    fn get_or_create(&self, key: PlanKey, create: impl FnOnce() -> Result<Arc<Plan>>) -> Result<Arc<Plan>> {
+        let mut map = self.map.lock().expect("plan cache lock");
+        if let Some(plan) = map.get(&key) {
+            return Ok(plan.clone());
+        }
+        let plan = create()?;
+        if map.len() >= CAP {
+            map.clear();
+        }
+        map.insert(key, plan.clone());
+        Ok(plan)
+    }
+}
+
+impl Default for PlanCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The cache holds this many plans per ordinal before a clear.
+const CAP: usize = 256;
+
+/// Execute one step through the cached plan: a hit is the execute only; a
+/// miss builds the descriptors (declared at the element-size alignment), the
+/// operation, the preference and the plan, and inserts it.
+///
+/// The signatures follow the wrap's one-shots (the engine's constants: the
+/// operators are `IDENTITY` / `ADD`, `alpha = 1`, `beta = 0`, `c = None`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn execute<T>(
+    dev: &DeviceCuda,
+    family: Family,
+    a: &TensorView<'_, T, DeviceCuda, IxD>,
+    pa: &OperandPlan,
+    b: Option<(&TensorView<'_, T, DeviceCuda, IxD>, &OperandPlan)>,
+    d: &mut TensorViewMut<'_, T, DeviceCuda, IxD>,
+    modes_d: &[i32],
+    compute: sys::cutensorComputeDescriptor_t,
+) -> Result<()>
+where
+    T: CutensorDType,
+    T::Scalar: num::One,
+{
+    let (handle, ws_slot) = one_shot::entry(dev, None)?;
+    let ws = ws_slot.as_ref();
+    let ws_limit = ws.map_or(0, |w| w.len() as u64);
+    let ident = sys::cutensorOperator_t::CUTENSOR_OP_IDENTITY;
+    let mut key = PlanKey {
+        family: match family {
+            Family::Contract => 0,
+            Family::Reduce => 1,
+            Family::Permute => 2,
+        },
+        dtype: T::DATA_TYPE,
+        operands: Vec::with_capacity(3),
+        compute: compute as usize,
+        workspace_limit: ws_limit,
+    };
+    key.operands.push((pa.layout.shape().to_vec(), pa.layout.stride().to_vec(), pa.modes.clone()));
+    if let Some((_, pb)) = b {
+        key.operands.push((pb.layout.shape().to_vec(), pb.layout.stride().to_vec(), pb.modes.clone()));
+    }
+    key.operands.push((d.shape().to_vec(), d.stride().to_vec(), modes_d.to_vec()));
+
+    let cache = dev.ordinal_obj().einsum_plan_cache();
+    let plan = cache.get_or_create(key, || {
+        let d_view = d.view();
+        let alignment = core::mem::size_of::<T>() as u32;
+        let desc_d = TensorDescriptor::with_alignment::<T>(&handle, &d_view, alignment)?;
+        let desc_a = TensorDescriptor::with_alignment::<T>(&handle, a, alignment)?;
+        let pref = PlanPreference::new(
+            &handle,
+            sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
+            sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
+        )?;
+        let op = match family {
+            Family::Contract => {
+                let (bv, pb) = b.expect("a contract step has two operands");
+                let desc_b = TensorDescriptor::with_alignment::<T>(&handle, bv, alignment)?;
+                OperationDescriptor::new_contraction::<T>(
+                    &handle, &desc_a, &pa.modes, ident, &desc_b, &pb.modes, ident, &desc_d, modes_d, &desc_d, modes_d,
+                    compute,
+                )?
+            },
+            Family::Reduce => {
+                let add = sys::cutensorOperator_t::CUTENSOR_OP_ADD;
+                OperationDescriptor::new_reduction::<T>(
+                    &handle, &desc_a, &pa.modes, ident, &desc_d, modes_d, &desc_d, modes_d, add, compute,
+                )?
+            },
+            Family::Permute => OperationDescriptor::new_permutation::<T>(
+                &handle, &desc_a, &pa.modes, ident, &desc_d, modes_d, compute,
+            )?,
+        };
+        Ok(Arc::new(Plan::new(&handle, op, &pref, ws_limit)?))
+    })?;
+    let one = <T::Scalar as num::One>::one();
+    match family {
+        Family::Contract => {
+            let (bv, _) = b.expect("a contract step has two operands");
+            let zero = <T::Scalar as num::Zero>::zero();
+            plan.contract(dev, a, bv, None::<TensorView<'_, T, DeviceCuda, IxD>>, d.view_mut(), one, zero, ws)
+        },
+        Family::Reduce => {
+            let zero = <T::Scalar as num::Zero>::zero();
+            plan.reduce(dev, a, None::<TensorView<'_, T, DeviceCuda, IxD>>, d.view_mut(), one, zero, ws)
+        },
+        Family::Permute => plan.permute(dev, a, d.view_mut(), one, ws),
+    }
+}
