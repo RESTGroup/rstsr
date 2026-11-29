@@ -833,3 +833,78 @@ assert np.allclose(scipy.linalg.funm(A2, np.exp), e2, rtol=1e-10)
 assert np.allclose(scipy.linalg.expm(np.array([[2.0]])), [[np.exp(2)]])
 assert np.allclose(scipy.linalg.expm(np.diag([2.0, -1.5])), np.diag([np.exp(2), np.exp(-1.5)]))
 print("expm identities       ", "ok")
+
+# ### cosm / sinm / tanm / coshm / sinhm / tanhm
+
+a = a_raw.copy().reshape(1024, 1024)
+
+# the 1024 fingerprints (tanm / tanhm have no 1024 cell: tan(A) at this
+# norm is pole-ill-conditioned, SciPy warns rcond ~ 1e-19 and a 1e-15 input
+# perturbation moves the value by ~100%, so it is not portable)
+for name, ref in (("cosm", 97770753711322.94), ("sinm", 167867125092951.2),
+                  ("coshm", 153034160739957.03), ("sinhm", -133207676670794.84)):
+    v = getattr(scipy.linalg, name)(a)
+    assert np.isclose(fingerprint(v), ref, rtol=1e-10), name
+    print(f"{name:8s} a-f64 1024     ", fingerprint(v))
+
+# the SciPy docstring fixture [[1, 3], [1, 4]]
+a2 = np.array([[1.0, 3.0], [1.0, 4.0]])
+cosm_refs = {
+    "cosm": [[0.8229822452075919, -0.5888488876833866], [-0.1962829625611288, 0.23413335752420542]],
+    "sinm": [[-0.0007137323240958162, -0.7882614613513468], [-0.26275382045044887, -0.7889751936754424]],
+    "tanm": [[-2.008769928460253, -8.41880635967569], [-2.806268786558563, -10.42757628813594]],
+    "coshm": [[11.245922328477421, 38.762364924592205], [12.9207883081974, 50.008287253069646]],
+    "sinhm": [[10.573006528262576, 39.288265938593526], [13.09608864619784, 49.861272466856114]],
+    "tanhm": [[0.3428582020052009, 0.5198792564822895], [0.17329308549409497, 0.8627374584874848]],
+}
+for name, ref in cosm_refs.items():
+    v = getattr(scipy.linalg, name)(a2)
+    assert np.allclose(v, ref, rtol=1e-9), name
+    print(f"{name:8s} docstring 2x2  ", fingerprint(v))
+
+# the rotation by 0.7 (the real branch extracts the parts of expm(iA))
+c7, s7 = np.cos(0.7), np.sin(0.7)
+rot = np.array([[c7, -s7], [s7, c7]])
+rot_refs = {
+    "cosm": [[0.8764571085989388, 0.4775723391725123], [-0.4775723391725122, 0.8764571085989388]],
+    "sinm": [[0.8411451439160644, -0.4976212186035516], [0.4976212186035515, 0.8411451439160644]],
+    "tanm": [[0.5014567695663738, -0.8410030494447731], [0.8410030494447729, 0.5014567695663736]],
+    "coshm": [[1.0450628313735013, -0.5054567090910689], [0.5054567090910687, 1.045062831373501]],
+    "sinhm": [[0.6729371295784043, -0.7849678615153595], [0.7849678615153595, 0.6729371295784043]],
+    "tanhm": [[0.8162614372802152, -0.3563259839414074], [0.35632598394140763, 0.8162614372802152]],
+}
+for name, ref in rot_refs.items():
+    v = getattr(scipy.linalg, name)(rot)
+    assert np.allclose(v, ref, rtol=1e-12), name
+print("trig rotation 2x2     ", "closed ok")
+
+# the nilpotent 3-chain closed forms: cos(N) = I - N^2/2, the rest = N
+N = np.zeros((3, 3))
+N[0, 1] = 1.0
+N[1, 2] = 1.0
+closed = {
+    "cosm": np.eye(3) - 0.5 * N @ N,
+    "sinm": N,
+    "tanm": N,
+    "coshm": np.eye(3) + 0.5 * N @ N,
+    "sinhm": N,
+    "tanhm": N,
+}
+for name, ref in closed.items():
+    v = getattr(scipy.linalg, name)(N)
+    assert np.allclose(v, ref, atol=1e-13), name
+print("trig nilpotent chain  ", "closed ok")
+
+# the identities on a general 5x5
+a5 = a_raw[:25].reshape(5, 5)
+eye5 = np.eye(5)
+c, s = scipy.linalg.cosm(a5), scipy.linalg.sinm(a5)
+assert np.allclose(c @ c + s @ s, eye5, atol=1e-12)
+ch, sh = scipy.linalg.coshm(a5), scipy.linalg.sinhm(a5)
+assert np.allclose(ch @ ch - sh @ sh, eye5, atol=1e-10)
+t, th = scipy.linalg.tanm(a5), scipy.linalg.tanhm(a5)
+assert np.allclose(t, s @ np.linalg.inv(c), atol=1e-11)
+assert np.allclose(th, sh @ np.linalg.inv(ch), atol=1e-11)
+assert np.allclose(scipy.linalg.sinm(-a5), -s, atol=1e-12)
+assert np.allclose(scipy.linalg.sinhm(-a5), -sh, atol=1e-10)
+print("trig identities       ", "ok")

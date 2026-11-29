@@ -752,3 +752,70 @@ c5 = c5 + c5.conj().T + 3 * np.eye(5)
 ec5 = scipy.linalg.expm(c5)
 assert np.isclose(fingerprint(ec5), 1664.32199229723 - 141.29882571826863j, rtol=1e-10)
 print("expm c5 fp            ", fingerprint(ec5))
+
+# ### cosm / sinm / tanm / coshm / sinhm / tanhm
+
+a = a_raw.copy().reshape(1024, 1024)
+
+# the 1024 fingerprints (tanm / tanhm have no 1024 cell: pole-ill-conditioned
+# at this norm, see the f64 validator)
+c64_refs_1024 = {
+    "cosm": -2.1172204129725227e+19 - 4.75032170518892e+18j,
+    "sinm": -1.4618506685476678e+19 + 1.4827648900159836e+19j,
+    "coshm": 3.3131918692327875e+19 - 9.387825480067645e+19j,
+    "sinhm": -1.2210748899396528e+20 - 2.2695466929008714e+19j,
+}
+for name, ref in c64_refs_1024.items():
+    v = getattr(scipy.linalg, name)(a)
+    assert np.isclose(fingerprint(v), ref, rtol=1e-10), name
+    print(f"{name:8s} a-c64 1024     ", fingerprint(v))
+
+# the 1 x 1 entry-wise table
+z = np.array([[2.0 + 1.0j]])
+c64_refs_1x1 = {
+    "cosm": -0.64214812471552 - 1.0686074213827783j,
+    "sinm": 1.4031192506220405 - 0.48905625904129363j,
+    "tanm": -0.24345820118572528 + 1.16673625724092j,
+    "coshm": 2.0327230070196656 + 3.0518977991517997j,
+    "sinhm": 1.959601041421606 + 3.165778513216168j,
+    "tanhm": 1.0147936161466338 + 0.03381282607989677j,
+}
+for name, ref in c64_refs_1x1.items():
+    v = getattr(scipy.linalg, name)(z)[0, 0]
+    assert np.isclose(v, ref, rtol=1e-12), name
+    print(f"{name:8s} 1x1            ", v)
+
+# the Hermitian + 3I fixture from the manifest entries
+av = a_raw[:9]
+sym3 = np.zeros((3, 3), dtype=complex)
+for j in range(3):
+    for i in range(3):
+        sym3[i, j] = av[i * 3 + j] + np.conj(av[j * 3 + i])
+for k in range(3):
+    sym3[k, k] += 3.0
+c64_refs_sym3 = {
+    "cosm": 1.2328158344765785 - 0.0006069762511756605j,
+    "sinm": -0.48836207523119896 + 0.0024585858772152164j,
+    "tanm": 1.776090864282688 + 0.0019796176064958764j,
+    "coshm": 240.3486013551706 + 4.278686675822071j,
+    "sinhm": 240.23165373682448 + 4.290736985133234j,
+    "tanhm": 0.012066095386311903 + 0.012068436012735438j,
+}
+for name, ref in c64_refs_sym3.items():
+    v = getattr(scipy.linalg, name)(sym3)
+    assert np.isclose(fingerprint(v), ref, rtol=1e-9), name
+    print(f"{name:8s} sym3           ", fingerprint(v))
+
+# the identities on a general 5x5
+a5 = a_raw[:25].reshape(5, 5)
+eye5 = np.eye(5, dtype=complex)
+i_unit = 1.0j
+c, s = scipy.linalg.cosm(a5), scipy.linalg.sinm(a5)
+assert np.allclose(c @ c + s @ s, eye5, atol=1e-12)
+assert np.allclose(scipy.linalg.expm(i_unit * a5), c + i_unit * s, atol=1e-11)
+ch, sh = scipy.linalg.coshm(a5), scipy.linalg.sinhm(a5)
+assert np.allclose(ch @ ch - sh @ sh, eye5, atol=1e-10)
+assert np.allclose(scipy.linalg.tanm(a5), s @ np.linalg.inv(c), atol=1e-11)
+assert np.allclose(scipy.linalg.tanhm(a5), sh @ np.linalg.inv(ch), atol=1e-11)
+assert np.allclose(scipy.linalg.sinhm(-a5), -sh, atol=1e-10)
+print("trig c64 identities   ", "ok")
