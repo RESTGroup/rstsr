@@ -576,3 +576,335 @@ print("matrix_power 1024 n=2 ", fingerprint(p))
 p = np.linalg.inv(a)
 assert np.isclose(fingerprint(p), 143.3900557703829)
 print("matrix_power 1024 n=-1", fingerprint(p))
+
+# ### schur
+
+a = a_raw.copy().reshape(1024, 1024)
+T, Z = scipy.linalg.schur(a, check_finite=False)
+# the Schur factors are build-dependent; the spectrum read from T ports.
+# T is quasi-triangular: 1x1 blocks, and standardized 2x2 blocks [a b; c a]
+# (b*c < 0) whose eigenvalues are a +/- sqrt(-b*c) i
+n = T.shape[0]
+w = []
+j = 0
+while j < n:
+    if j == n - 1 or T[j + 1, j] == 0.0:
+        w.append(T[j, j])
+        j += 1
+    else:
+        a_, b_, c_ = T[j, j], T[j, j + 1], T[j + 1, j]
+        w += [a_ + np.sqrt(-b_ * c_) * 1j, a_ - np.sqrt(-b_ * c_) * 1j]
+        j += 2
+w = np.array(w)
+assert np.isclose(fingerprint(np.sort(w.real)), -36.38065213199079)
+assert np.isclose(fingerprint(np.sort(np.abs(w.imag))), -19.62391280169458)
+fingerprint(np.sort(w.real)), fingerprint(np.sort(np.abs(w.imag)))
+
+# the SciPy docstring 3x3 example: the only fingerprint of the factors
+A3 = np.array([[0, 2, 2], [0, 1, 2], [1, 0, 1]], dtype=np.float64)
+T3, Z3 = scipy.linalg.schur(A3)
+assert np.isclose(fingerprint(T3), 5.3445529165032655)
+assert np.isclose(fingerprint(Z3), -0.11951807934842779)
+fingerprint(T3), fingerprint(Z3)
+
+# ### sqrtm
+
+import warnings
+
+warnings.simplefilter("ignore")
+
+a = a_raw.copy().reshape(1024, 1024)
+# b-f64 made SPD: diag|diag| + triu + triu.T
+b = b_raw.copy().reshape(1024, 1024)
+spd = b.copy()
+for j in range(1024):
+    spd[j, j] = abs(b[j, j])
+    for i in range(j):
+        spd[i, j] = b[i, j]
+        spd[j, i] = b[i, j]
+
+s = scipy.linalg.sqrtm(spd)
+assert np.isclose(fingerprint(s), -4.459635448230198)
+print("sqrtm b-spd 1024      ", fingerprint(s))
+assert np.allclose(s @ s, spd, atol=1e-8)
+
+A2 = np.array([[1, 3], [1, 4]], dtype=np.float64)
+s2 = np.asarray(scipy.linalg.sqrtm(A2).real)
+assert np.isclose(fingerprint(s2), -0.659624506145561)
+print("sqrtm docstring 2x2   ", fingerprint(s2))
+
+J = np.array([[0, 1], [-1, 0]], dtype=np.float64)
+sj = scipy.linalg.sqrtm(J)
+assert sj.dtype == np.float64
+assert np.isclose(fingerprint(sj), 0.6833880479784764)
+print("sqrtm J (real)        ", fingerprint(sj))
+
+dneg = np.diag([1.0, -2.0, 3.0])
+sd = scipy.linalg.sqrtm(dneg)
+assert sd.dtype == np.complex128
+assert np.allclose(np.diag(sd), np.asarray([1.0, 1.4142135623730951j, 1.7320508075688772]))
+print("sqrtm diag(1,-2,3)    ", "complex ok")
+
+# ### logm
+
+l = scipy.linalg.logm(spd)
+assert np.isclose(fingerprint(l.real), -3.1371817220735885)
+print("logm b-spd 1024 (re)  ", fingerprint(l.real))
+
+l2 = np.asarray(scipy.linalg.logm(A2).real)
+assert np.isclose(fingerprint(l2), -1.217333263132545)
+print("logm docstring 2x2    ", fingerprint(l2))
+
+lj = scipy.linalg.logm(J)
+assert lj.dtype == np.float64
+assert np.isclose(fingerprint(lj), 1.502386799672054)
+print("logm J (real)         ", fingerprint(lj))
+
+ltri = scipy.linalg.logm(np.array([[1, 1], [0, -1]], dtype=np.float64))
+assert ltri.dtype == np.complex128
+assert np.allclose(ltri, np.array([[0, -1.5707963267948966j], [0, 3.141592653589793j]]))
+print("logm triangular       ", "complex ok")
+
+# ### fractional_matrix_power
+
+f = scipy.linalg.fractional_matrix_power(spd, 0.5)
+assert np.isclose(fingerprint(f.real), -4.45963544823039)
+print("fmp b-spd 0.5 1024    ", fingerprint(f.real))
+f03 = scipy.linalg.fractional_matrix_power(spd, 0.3)
+assert np.isclose(fingerprint(f03.real), -1.4424924621186839)
+print("fmp b-spd 0.3 1024    ", fingerprint(f03.real))
+f2 = scipy.linalg.fractional_matrix_power(A2, 2.0)
+assert np.allclose(f2, A2 @ A2)
+assert np.isclose(fingerprint(f2), -8.786057030122084)
+print("fmp A2 2.0            ", fingerprint(f2))
+fj = scipy.linalg.fractional_matrix_power(J, 0.5)
+assert fj.dtype == np.complex128
+assert np.isclose(fingerprint(fj.real), 0.6833880479784764)
+print("fmp J 0.5 (complex)   ", fingerprint(fj.real))
+
+# ### funm
+
+# the 5x5 fixture: sym(a[:25]) + 10 I (the well-separated spectrum)
+a5 = a_raw.copy().reshape(-1)[:25].reshape(5, 5)
+m5 = np.asarray(a5 + a5.T) * 0.5 + 10.0 * np.eye(5)
+e = scipy.linalg.funm(m5, np.exp)
+assert np.isclose(fingerprint(e.real), 242475.25420343573)
+print("funm exp m5           ", fingerprint(e.real))
+x2 = scipy.linalg.funm(A2, lambda x: x * x)
+assert np.allclose(x2, A2 @ A2)
+print("funm x^2 A2           ", "ok")
+
+# ### matfun regression cells (the review fixes)
+
+# a quasi-triangular 3x3 whose 2x2 block sits under the recursion cut
+A3 = np.array([[1, 1, 0], [0, 0, 1], [0, -1, 0]], dtype=np.float64)
+s3 = np.asarray(scipy.linalg.sqrtm(A3))
+assert s3.dtype == np.float64
+assert np.isclose(fingerprint(s3), fingerprint(np.array([[1, 0.5, 0.5 - 2 ** -0.5], [0, 2 ** -0.5, 2 ** -0.5], [0, -(2 ** -0.5), 2 ** -0.5]])))
+print("sqrtm A3 (block)      ", fingerprint(s3))
+l3 = np.asarray(scipy.linalg.logm(A3))
+assert l3.dtype == np.float64
+assert np.allclose(l3, [[0, np.pi / 4, -np.pi / 4], [0, 0, np.pi / 2], [0, -np.pi / 2, 0]], atol=1e-13)
+print("logm A3 (block)       ", fingerprint(l3))
+
+# a general 4x4 with two complex-pair blocks: Q diag(R, R) Q^T
+_Q, _ = np.linalg.qr(np.random.default_rng(3).standard_normal((4, 4)))
+_R = np.array([[0.3, 1.0], [-1.0, 0.3]])
+G = _Q @ np.block([[_R, np.zeros((2, 2))], [np.zeros((2, 2)), _R]]) @ _Q.T
+sg = np.asarray(scipy.linalg.sqrtm(G))
+assert sg.dtype == np.float64
+assert np.allclose(sg @ sg, G, atol=1e-12)
+print("sqrtm G (two pairs)   ", fingerprint(sg))
+lg = np.asarray(scipy.linalg.logm(G))
+assert lg.dtype == np.float64
+print("logm G (two pairs)    ", fingerprint(lg))
+
+# the sqrtm shortcut: a standardized block next to a negative eigenvalue
+# (SciPy 1.18.1 does not return a square root here; the Rust cell checks X @ X = A)
+A5 = np.array([[0, 1, 0], [-1, 0, 0], [0, 0, -4]], dtype=np.float64)
+print("sqrtm A5 SciPy resid  ", np.abs(scipy.linalg.sqrtm(A5) @ scipy.linalg.sqrtm(A5) - A5).max())
+
+# the batch promotion of a NON-symmetric real slice next to a complex one
+stack = np.stack([A2, np.diag([-4.0, 9.0])])
+sb = scipy.linalg.sqrtm(stack)
+# SciPy promotes the whole batch to complex too (the rstsr batch rule)
+assert sb.dtype == np.complex128
+assert np.allclose(sb[0], scipy.linalg.sqrtm(A2).real)
+print("sqrtm promoted batch  ", fingerprint(sb[0].real), fingerprint(sb[1].real))
+lb0 = scipy.linalg.logm(A2).real
+fb = scipy.linalg.fractional_matrix_power(A2, 0.5)
+assert np.allclose(fb, scipy.linalg.sqrtm(A2).real)
+print("fmp promoted batch    ", fingerprint(fb))
+print("funm sqrt promoted    ", fingerprint(scipy.linalg.funm(A2, np.sqrt).real))
+
+# the fmp fallback on a NON-symmetric singular matrix
+S = np.array([[1, 2], [1, 2]], dtype=np.float64)
+fs = scipy.linalg.fractional_matrix_power(S, 0.5)
+assert fs.dtype == np.float64
+assert np.allclose(fs, S / np.sqrt(3), atol=1e-12)
+assert np.allclose(fs @ fs, S, atol=1e-12)
+print("fmp fallback S 0.5    ", fingerprint(fs))
+
+# the triangular shortcut of funm / fractional_matrix_power
+T = np.array([[4, 2], [0, 9]], dtype=np.float64)
+ft = scipy.linalg.fractional_matrix_power(T, 0.5)
+assert np.allclose(ft, [[2, 0.4], [0, 3]], atol=1e-12)
+print("fmp shortcut T 0.5    ", fingerprint(ft))
+et = scipy.linalg.funm(T, np.exp)
+assert np.allclose(et, [[np.exp(4), 2 * (np.exp(9) - np.exp(4)) / 5], [0, np.exp(9)]], rtol=1e-12)
+print("funm exp shortcut T   ", fingerprint(et))
+
+# sin / cos of the rotation J: J^2 = -I, so sin(J) = sinh(1) J, cos(J) = cosh(1) I
+assert np.allclose(scipy.linalg.funm(J, np.sin), np.sinh(1) * J)
+assert np.allclose(scipy.linalg.funm(J, np.cos), np.cosh(1) * np.eye(2))
+print("funm sin/cos J        ", "ok")
+
+# the a-f64 manifest at 1024 on the complex branch: X @ X = A only (no portable fingerprint)
+sa = scipy.linalg.sqrtm(a)
+assert sa.dtype == np.complex128
+assert np.allclose(sa @ sa, a, atol=1e-8)
+print("sqrtm a 1024 resid    ", np.abs(sa @ sa - a).max())
+
+# ### expm
+
+e_spd = scipy.linalg.expm(spd)
+assert np.isclose(fingerprint(e_spd.real), -1.5974377075178114e+27, rtol=1e-10)
+print("expm b-spd 1024 (re)  ", fingerprint(e_spd.real))
+
+e2 = scipy.linalg.expm(A2)
+assert np.isclose(fingerprint(e2), -45.70709111634217)
+assert np.allclose(e2, [[21.818928856739998, 78.05063086318573], [26.01687695439524, 99.86955971992576]], rtol=1e-10)
+print("expm docstring 2x2    ", fingerprint(e2))
+
+ea = scipy.linalg.expm(a)
+assert np.isclose(fingerprint(ea), 19826484069161.39, rtol=1e-10)
+print("expm a-f64 1024       ", fingerprint(ea))
+
+# the triangular refresh (Fragment 2.1): the exact diagonal and first
+# off-diagonal for upper and lower inputs
+T4 = np.triu(np.array([[1.0, 2.0, 0.5, 0.0], [0, 1.0, 3.0, 0.25], [0, 0, 1.0, 4.0], [0, 0, 0, -2.0]]))
+et4 = scipy.linalg.expm(T4)
+assert np.isclose(fingerprint(et4), 6.298987294522673)
+assert np.allclose(np.diag(et4), np.exp([1.0, 1.0, 1.0, -2.0]), rtol=1e-14)
+assert np.allclose(np.diag(et4, 1), [2 * np.exp(1), 3 * np.exp(1), 4 * (np.exp(-2) - np.exp(1)) / (-3)], rtol=1e-12)
+L4 = np.tril(T4.T)
+el4 = scipy.linalg.expm(L4)
+assert np.isclose(fingerprint(el4), 2.4475297338399136)
+assert np.allclose(np.diag(el4, -1), [2 * np.exp(1), 3 * np.exp(1), 4 * (np.exp(-2) - np.exp(1)) / (-3)], rtol=1e-12)
+print("expm T4/L4 refresh    ", "closed forms ok")
+
+# the nilpotent 26-chain: the exact finite series at 32 and 400 (SciPy's
+# estimator boundary; the scaling is estimator-driven there)
+for n in (32, 400):
+    M = np.zeros((n, n))
+    for i in range(26):
+        M[i, i + 1] = 2.0**20
+    R = np.eye(n)
+    Tk = np.eye(n)
+    for k in range(1, 27):
+        Tk = Tk @ M / k
+        R = R + Tk
+    got = scipy.linalg.expm(M)
+    assert np.abs(got - R).max() / np.abs(R).max() < 1e-13
+print("expm nilpotent 32/400 ", "series ok")
+
+# the theta-driven scaling on a dense 5x5 with +-60 eigenvalues
+big = np.array([
+    [3.38156585979727353e+00, -1.76778885853655972e+01, -3.04787222342377504e+01, 1.31730999195473988e+01, 1.72904300762033714e+01],
+    [-1.76778885853655972e+01, 8.26566527786484073e+00, -1.34557609398338363e+00, 5.71578595027091296e-01, 1.00149313689599939e+01],
+    [-3.04787222342377504e+01, -1.34557609398338363e+00, -1.47737699067118307e+01, 2.83575228373607358e+00, -1.42101382831829071e+00],
+    [1.31730999195473988e+01, 5.71578595027091185e-01, 2.83575228373607358e+00, 4.61457538446479703e+01, 2.00048264396079034e+01],
+    [1.72904300762033714e+01, 1.00149313689599939e+01, -1.42101382831828982e+00, 2.00048264396079034e+01, -7.01921507559827518e+00],
+])
+eb = scipy.linalg.expm(big)
+assert np.isclose(fingerprint(eb), 3.568781449300351e+25, rtol=1e-10)
+print("expm big-norm 5x5     ", fingerprint(eb))
+
+# the degree arms on the funm fixture: the full norm and a small norm
+av = a_raw[:25].reshape(5, 5)
+sym5 = av + av.T + 10 * np.eye(5)
+assert np.isclose(fingerprint(scipy.linalg.expm(sym5)), 1276399.0449210564, rtol=1e-9)
+assert np.isclose(fingerprint(scipy.linalg.expm(sym5 * 1e-3)), 3.92841459921127)
+print("expm sym5 / small5    ", fingerprint(scipy.linalg.expm(sym5)), fingerprint(scipy.linalg.expm(sym5 * 1e-3)))
+
+# the carried identities
+assert np.allclose(scipy.linalg.expm(scipy.linalg.logm(A2)), A2, atol=1e-12)
+assert np.allclose(scipy.linalg.funm(A2, np.exp), e2, rtol=1e-10)
+assert np.allclose(scipy.linalg.expm(np.array([[2.0]])), [[np.exp(2)]])
+assert np.allclose(scipy.linalg.expm(np.diag([2.0, -1.5])), np.diag([np.exp(2), np.exp(-1.5)]))
+print("expm identities       ", "ok")
+
+# ### cosm / sinm / tanm / coshm / sinhm / tanhm
+
+a = a_raw.copy().reshape(1024, 1024)
+
+# the 1024 fingerprints (tanm / tanhm have no 1024 cell: tan(A) at this
+# norm is pole-ill-conditioned, SciPy warns rcond ~ 1e-19 and a 1e-15 input
+# perturbation moves the value by ~100%, so it is not portable)
+for name, ref in (("cosm", 97770753711322.94), ("sinm", 167867125092951.2),
+                  ("coshm", 153034160739957.03), ("sinhm", -133207676670794.84)):
+    v = getattr(scipy.linalg, name)(a)
+    assert np.isclose(fingerprint(v), ref, rtol=1e-10), name
+    print(f"{name:8s} a-f64 1024     ", fingerprint(v))
+
+# the SciPy docstring fixture [[1, 3], [1, 4]]
+a2 = np.array([[1.0, 3.0], [1.0, 4.0]])
+cosm_refs = {
+    "cosm": [[0.8229822452075919, -0.5888488876833866], [-0.1962829625611288, 0.23413335752420542]],
+    "sinm": [[-0.0007137323240958162, -0.7882614613513468], [-0.26275382045044887, -0.7889751936754424]],
+    "tanm": [[-2.008769928460253, -8.41880635967569], [-2.806268786558563, -10.42757628813594]],
+    "coshm": [[11.245922328477421, 38.762364924592205], [12.9207883081974, 50.008287253069646]],
+    "sinhm": [[10.573006528262576, 39.288265938593526], [13.09608864619784, 49.861272466856114]],
+    "tanhm": [[0.3428582020052009, 0.5198792564822895], [0.17329308549409497, 0.8627374584874848]],
+}
+for name, ref in cosm_refs.items():
+    v = getattr(scipy.linalg, name)(a2)
+    assert np.allclose(v, ref, rtol=1e-9), name
+    print(f"{name:8s} docstring 2x2  ", fingerprint(v))
+
+# the rotation by 0.7 (the real branch extracts the parts of expm(iA))
+c7, s7 = np.cos(0.7), np.sin(0.7)
+rot = np.array([[c7, -s7], [s7, c7]])
+rot_refs = {
+    "cosm": [[0.8764571085989388, 0.4775723391725123], [-0.4775723391725122, 0.8764571085989388]],
+    "sinm": [[0.8411451439160644, -0.4976212186035516], [0.4976212186035515, 0.8411451439160644]],
+    "tanm": [[0.5014567695663738, -0.8410030494447731], [0.8410030494447729, 0.5014567695663736]],
+    "coshm": [[1.0450628313735013, -0.5054567090910689], [0.5054567090910687, 1.045062831373501]],
+    "sinhm": [[0.6729371295784043, -0.7849678615153595], [0.7849678615153595, 0.6729371295784043]],
+    "tanhm": [[0.8162614372802152, -0.3563259839414074], [0.35632598394140763, 0.8162614372802152]],
+}
+for name, ref in rot_refs.items():
+    v = getattr(scipy.linalg, name)(rot)
+    assert np.allclose(v, ref, rtol=1e-12), name
+print("trig rotation 2x2     ", "closed ok")
+
+# the nilpotent 3-chain closed forms: cos(N) = I - N^2/2, the rest = N
+N = np.zeros((3, 3))
+N[0, 1] = 1.0
+N[1, 2] = 1.0
+closed = {
+    "cosm": np.eye(3) - 0.5 * N @ N,
+    "sinm": N,
+    "tanm": N,
+    "coshm": np.eye(3) + 0.5 * N @ N,
+    "sinhm": N,
+    "tanhm": N,
+}
+for name, ref in closed.items():
+    v = getattr(scipy.linalg, name)(N)
+    assert np.allclose(v, ref, atol=1e-13), name
+print("trig nilpotent chain  ", "closed ok")
+
+# the identities on a general 5x5
+a5 = a_raw[:25].reshape(5, 5)
+eye5 = np.eye(5)
+c, s = scipy.linalg.cosm(a5), scipy.linalg.sinm(a5)
+assert np.allclose(c @ c + s @ s, eye5, atol=1e-12)
+ch, sh = scipy.linalg.coshm(a5), scipy.linalg.sinhm(a5)
+assert np.allclose(ch @ ch - sh @ sh, eye5, atol=1e-10)
+t, th = scipy.linalg.tanm(a5), scipy.linalg.tanhm(a5)
+assert np.allclose(t, s @ np.linalg.inv(c), atol=1e-11)
+assert np.allclose(th, sh @ np.linalg.inv(ch), atol=1e-11)
+assert np.allclose(scipy.linalg.sinm(-a5), -s, atol=1e-12)
+assert np.allclose(scipy.linalg.sinhm(-a5), -sh, atol=1e-10)
+print("trig identities       ", "ok")

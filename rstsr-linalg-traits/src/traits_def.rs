@@ -1,5 +1,6 @@
 use core::str::FromStr;
 use derive_builder::Builder;
+use num::Complex;
 use rstsr_blas_traits::prelude::BlasFloat;
 use rstsr_core::prelude_dev::*;
 
@@ -10,13 +11,19 @@ use rstsr_core::prelude_dev::*;
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
+   [CosmAPI           ] [cosm            ] [cosm_f            ];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [ExpmAPI           ] [expm            ] [expm_f            ];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
+   [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
    [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LogmAPI           ] [logm            ] [logm_f            ];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
    [LuAPI             ] [lu              ] [lu_f             ];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
@@ -26,12 +33,18 @@ use rstsr_core::prelude_dev::*;
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
    [PinvAPI           ] [pinv            ] [pinv_f            ];
    [QrAPI             ] [qr              ] [qr_f              ];
+   [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
+   [SinmAPI           ] [sinm            ] [sinm_f            ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
+   [TanmAPI           ] [tanm            ] [tanm_f            ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
 )]
 pub trait LinalgAPI<Inp> {
@@ -50,13 +63,19 @@ pub trait LinalgAPI<Inp> {
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
+   [CosmAPI           ] [cosm            ] [cosm_f            ];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [ExpmAPI           ] [expm            ] [expm_f            ];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
+   [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
    [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LogmAPI           ] [logm            ] [logm_f            ];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
    [LuAPI             ] [lu              ] [lu_f             ];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
@@ -66,12 +85,18 @@ pub trait LinalgAPI<Inp> {
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
    [PinvAPI           ] [pinv            ] [pinv_f            ];
    [QrAPI             ] [qr              ] [qr_f              ];
+   [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
+   [SinmAPI           ] [sinm            ] [sinm_f            ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
+   [TanmAPI           ] [tanm            ] [tanm_f            ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
 )]
 pub fn func_f<Args, Inp>(args: Args) -> Result<<Args as LinalgAPI<Inp>>::Out>
@@ -86,13 +111,19 @@ where
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
+   [CosmAPI           ] [cosm            ] [cosm_f            ];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
    [EighAPI           ] [eigh            ] [eigh_f            ];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
+   [ExpmAPI           ] [expm            ] [expm_f            ];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
+   [FunmAPI           ] [funm            ] [funm_f            ];
    [InvAPI            ] [inv             ] [inv_f             ];
    [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LogmAPI           ] [logm            ] [logm_f            ];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
    [LuAPI             ] [lu              ] [lu_f             ];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
@@ -102,12 +133,18 @@ where
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
    [PinvAPI           ] [pinv            ] [pinv_f            ];
    [QrAPI             ] [qr              ] [qr_f              ];
+   [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
+   [SinmAPI           ] [sinm            ] [sinm_f            ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
+   [TanmAPI           ] [tanm            ] [tanm_f            ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
 )]
 pub fn func<Args, Inp>(args: Args) -> <Args as LinalgAPI<Inp>>::Out
@@ -755,6 +792,119 @@ impl FromStr for QrMode {
     type Err = Error;
     fn from_str(s: &str) -> Result<Self> {
         Self::try_from(s)
+    }
+}
+
+/* #endregion */
+
+/* #region schur */
+
+/// Schur decomposition result: the Schur form `t` and the Schur vectors
+/// `z`, with `A = z t zᴴ` (or `A = z t zᵀ` for a real input's real form).
+///
+/// For a real input the form is the real Schur form: `t` is upper
+/// quasi-triangular with standardized 2x2 blocks for the complex-conjugate
+/// pairs, and `z` is real orthogonal; for a complex input `t` is upper
+/// triangular and `z` unitary. `sdim` is `None` unless eigenvalues are
+/// sorted (no current form sorts).
+///
+/// The fields are public; `(T, Z)` converts both ways (`sdim` is dropped /
+/// set to `None`), as does `(T, Z, Sdim)`.
+///
+/// See also [`schur`].
+pub struct SchurResult<T, Z, Sdim> {
+    pub t: T,
+    pub z: Z,
+    pub sdim: Sdim,
+}
+
+impl<T, Z, Sdim> From<(T, Z, Sdim)> for SchurResult<T, Z, Sdim> {
+    fn from((t, z, sdim): (T, Z, Sdim)) -> Self {
+        Self { t, z, sdim }
+    }
+}
+
+impl<T, Z, Sdim> From<SchurResult<T, Z, Sdim>> for (T, Z, Sdim) {
+    fn from(schur_result: SchurResult<T, Z, Sdim>) -> Self {
+        (schur_result.t, schur_result.z, schur_result.sdim)
+    }
+}
+
+impl<T, Z> From<(T, Z)> for SchurResult<T, Z, Option<usize>> {
+    fn from((t, z): (T, Z)) -> Self {
+        Self { t, z, sdim: None }
+    }
+}
+
+impl<T, Z, Sdim> From<SchurResult<T, Z, Sdim>> for (T, Z) {
+    fn from(schur_result: SchurResult<T, Z, Sdim>) -> Self {
+        (schur_result.t, schur_result.z)
+    }
+}
+
+/* #endregion */
+
+/* #region matfun */
+
+/// Matrix function result: real or complex by the spectrum of the input.
+///
+/// The four matrix functions [`sqrtm`], [`logm`],
+/// [`fractional_matrix_power`] and [`funm`] return this enum for a **real**
+/// input: the real branch runs whenever the real Schur form admits a real
+/// value (no negative real eigenvalue for [`sqrtm`]; no negative real
+/// eigenvalue and no 2x2 block for [`logm`] and [`fractional_matrix_power`];
+/// an everywhere-negligible imaginary part for [`funm`]), and the complex
+/// branch otherwise — the data-dependent rule of SciPy, not the
+/// always-complex `eig` rule. A complex input has no real alternative: it
+/// also returns the enum, with the `Real` arm unreachable.
+///
+/// The variant is decided for the whole stack: a batch where one slice
+/// needs the complex branch gives `Complex` for every slice.
+///
+/// Destructure the variants directly, or convert with
+/// [`MatrixFunctionResult::into_complex`] (always valid; the `Real` arm
+/// becomes `re = x, im = 0`) and [`MatrixFunctionResult::into_real`] (an
+/// error for the `Complex` arm).
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq)]
+pub enum MatrixFunctionResult<R, C> {
+    /// The real-valued result of the real branch.
+    Real(R),
+    /// The complex-valued result of the complex branch.
+    Complex(C),
+}
+
+impl<T, B, D> MatrixFunctionResult<Tensor<T, B, D>, Tensor<Complex<T>, B, D>>
+where
+    T: num::complex::ComplexFloat<Real = T> + num::Float + num::Zero,
+    B: DeviceAPI<T, Raw = Vec<T>> + DeviceAPI<Complex<T>, Raw = Vec<Complex<T>>> + DeviceCreationAnyAPI<Complex<T>>,
+    D: DimAPI,
+{
+    /// The complex form of the result: the `Complex` arm passes through, the
+    /// `Real` arm writes `re = x, im = 0` into a fresh complex tensor (the
+    /// same layout as the real one).
+    pub fn into_complex(self) -> Tensor<Complex<T>, B, D> {
+        match self {
+            MatrixFunctionResult::Real(x) => {
+                let device = x.device().clone();
+                let data: Vec<Complex<T>> = x.raw().iter().map(|&v| Complex::new(v, T::zero())).collect();
+                let storage = device.outof_cpu_vec(data).rstsr_unwrap();
+                Tensor::new_f(storage, x.layout().clone().into_dim().rstsr_unwrap()).rstsr_unwrap()
+            },
+            MatrixFunctionResult::Complex(z) => z,
+        }
+    }
+
+    /// The real form of the result: the `Real` arm passes through; the
+    /// `Complex` arm is an error (the matrix function is complex for this
+    /// input, and dropping the imaginary part would change the value).
+    pub fn into_real(self) -> Result<Tensor<T, B, D>> {
+        match self {
+            MatrixFunctionResult::Real(x) => Ok(x),
+            MatrixFunctionResult::Complex(_) => {
+                rstsr_invalid!("the matrix function is complex for this input; no real form exists")
+            },
+        }
     }
 }
 
