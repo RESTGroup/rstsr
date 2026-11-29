@@ -209,11 +209,10 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
 - **`cosm` / `sinm` / `tanm` / `coshm` / `sinhm` / `tanhm`** (SciPy
   `cosm`, `sinm`, `tanm`, `coshm`, `sinhm`, `tanhm`) are **BLAS-only** and
   compose over `expm` exactly as SciPy does (`tanm = solve(cosm, sinm)`
-  and `tanhm = solve(coshm, sinhm)`). A real input yields a real result
-  for all six (SciPy's `.real` / `.imag` extraction); a complex input
-  yields a complex result — SciPy may collapse a complex result to real
-  when the imaginary part is negligible, which a fixed dtype cannot
-  express, so rstsr keeps it complex. A singular cosine raises
-  (`InvalidValue`) where SciPy's `solve` raises.
+  and `tanhm = solve(coshm, sinhm)`). The result is a plain tensor of the
+  input dtype, as in SciPy (real in, real out; complex in, complex out). A
+  singular cosine raises (`InvalidValue`) where SciPy's `solve` raises. An
+  in-order owned or mutable input may be consumed as the stack-conversion
+  scratch.
 - The builder structs (`EighArgs`, `SVDArgs`) are BLAS-only. On faer, use the
   tuple overloads shown above.

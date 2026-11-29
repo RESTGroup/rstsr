@@ -1,18 +1,20 @@
 //! n-dim `tanm` on the BLAS device: the matrix tangent of every matrix
 //! slice of the stack, `solve(cosm, sinm)` through `?GESV` (SciPy's
-//! `tanm`). The dtype never changes (real in, real out; complex in,
-//! complex out).
+//! `tanm`).
+//!
+//! Matrix slices: the two matrix axes are the last two shape axes under a
+//! row-major device and the first two under a column-major one; the rest is
+//! the batch. The result is a plain tensor: the dtype never changes (real
+//! in, real out; complex in, complex out), as in SciPy.
 //!
 //! A singular cosine raises through the standard LAPACK error mapping
-//! (SciPy: `LinAlgError: Singular matrix`). SciPy may collapse a complex
-//! input's result to real when the imaginary part is everywhere negligible
-//! (`_maybe_real`); that decision is data-dependent, so rstsr keeps a
-//! complex result for a complex input.
+//! (SciPy: `LinAlgError: A singular matrix detected`).
 //!
-//! The input is not consumed (read-only); the output is always fresh.
-//! Zero-size slices return empty outputs without a driver call. An input
-//! with fewer than two axes or a non-square slice is an `InvalidLayout`
-//! error.
+//! The input is consumed as scratch only as far as the stack conversion
+//! goes (each slice is copied into the kernel's own buffers); the output is
+//! always fresh. Zero-size slices return empty outputs without a driver
+//! call. An input with fewer than two axes or a non-square slice is an
+//! `InvalidLayout` error.
 //!
 //! Overloads: `tanm(a)`, where `a` is `&TensorAny`, `TensorView`, `Tensor`
 //! or `TensorMut`.
