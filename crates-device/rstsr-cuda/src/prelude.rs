@@ -17,6 +17,8 @@
 //! The `rstsr` facade crate forwards these namespaces under its `cuda` feature.
 
 pub mod rstsr_traits {
+    #[cfg(cutensor_bindings)]
+    pub use crate::einsum::TensorCudaEinsumFromAPI;
     pub use crate::matmul::TensorCudaMatMulAPI;
     pub use crate::pinned::{TensorPinnedHostViewAPI, TensorPinnedHostViewMutAPI};
     pub use crate::sync::CudaSyncAPI;
@@ -41,7 +43,10 @@ pub mod rstsr_structs {
 pub mod rstsr_funcs {
     pub use crate::device::{device, device_f, memory_info, memory_info_f};
     #[cfg(cutensor_bindings)]
-    pub use crate::einsum::{tensordot, tensordot_f, tensordot_with_output, tensordot_with_output_f};
+    pub use crate::einsum::{
+        einsum, einsum_f, einsum_with_output, einsum_with_output_f, tensordot, tensordot_f, tensordot_with_output,
+        tensordot_with_output_f,
+    };
     pub use crate::flags::{default_flags, set_default_flags};
     pub use crate::registry::{device_count, is_available};
     pub use crate::sync::{synchronize, synchronize_f, synchronize_tensor, synchronize_tensor_f};

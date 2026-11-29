@@ -125,6 +125,10 @@ fn test_cuda_prelude() {
     {
         let _ = rt::cuda::cutensor_wrap::compute_desc::desc_32f();
         let _ = cuda::cutensor_wrap::compute_desc::desc_64f();
+        // the einsum/tensordot entries surface as `rt::cuda::*` (resolved on `f64`)
+        let _ = rt::cuda::einsum::<f64>;
+        let _ = rt::cuda::tensordot::<f64, IxD, IxD>;
+        let _: fn(&rt::cuda::DeviceCuda) = rt::cuda::synchronize;
     }
 
     // the CUDA backend is surfaced through the prelude namespace `rt::cuda`
@@ -139,7 +143,7 @@ fn test_cuda_prelude() {
     let b = rt::sin_f(&a).unwrap();
     rt::cuda::synchronize(&device);
     let host = b.to_device_f(&device_cpu).unwrap();
-    let expected = rt::sin_f(&rt::arange_f((0.0, 5.0, 1.0, &device_cpu)).unwrap()).unwrap();
+    let expected = rt::sin_f(rt::arange_f((0.0, 5.0, 1.0, &device_cpu)).unwrap()).unwrap();
     // GPU transcendentals differ from libm in the last ulp; compare with a tolerance
     assert!(rt::allclose_f(&expected, &host, None).unwrap());
 

@@ -2,8 +2,8 @@
 //!
 //! The high-level contraction layer over [`cutensor_wrap`](crate::cutensor_wrap): subscript
 //! parsing ([`parse`]), the `opt-einsum-path` contraction path, the step executor
-//! ([`engine`]) and the entries (`tensordot`; the einsum entries join in the
-//! next batch).
+//! ([`engine`]), the `opt-einsum-path` step planning ([`path`]) and the user
+//! entries ([`tensor`], `tensordot`).
 //! `tensordot` runs the engine's two-operand step only — there is no
 //! view-GEMM or packed fallback on CUDA — so both entries need `libcutensor`
 //! (dlopened at first use) and decline by name when it is not loadable.
@@ -13,7 +13,7 @@
 //! Free functions (through the prelude they are `rt::cuda::einsum` and
 //! `rt::cuda::tensordot` and their twins): `einsum[_f]` allocates the output,
 //! `einsum_with_output[_f]` writes a user view, `einsum_from[_f]`
-//! (`TensorCudaEinsumFromAPI`, next batch) overwrites `self`; `tensordot[_f]` /
+//! ([`TensorCudaEinsumFromAPI`]) overwrites `self`; `tensordot[_f]` /
 //! `tensordot_with_output[_f]` take the two operands and the axes. Everything
 //! is the overwrite form (`beta = 0`): no accumulation entry.
 //!
@@ -62,7 +62,10 @@
 pub mod engine;
 pub mod flags;
 pub mod parse;
+pub mod path;
+pub mod tensor;
 pub mod tensordot;
 
 pub use flags::{CutensorCompute32F, CutensorCompute64F, CutensorComputeMode};
+pub use tensor::{einsum, einsum_f, einsum_with_output, einsum_with_output_f, TensorCudaEinsumFromAPI};
 pub use tensordot::{tensordot, tensordot_f, tensordot_with_output, tensordot_with_output_f};

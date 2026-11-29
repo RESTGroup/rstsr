@@ -13,7 +13,7 @@
 
 use crate::cutensor_wrap::CutensorDType;
 use crate::dtype::CudaDType;
-use crate::einsum::engine::{alloc_contig, contig_layout, contract_step};
+use crate::einsum::engine::{alloc_contig, contig_layout, run_step, Family};
 use crate::einsum::flags::CutensorComputeMode;
 use crate::einsum::parse::{self, Problem, ZeroCase};
 use crate::prelude_dev::*;
@@ -80,12 +80,12 @@ where
     let a_pre = view_with_layout(a, pa.layout.clone())?;
     let b_pre = view_with_layout(b, pb.layout.clone())?;
 
-    contract_step::<T>(
+    run_step::<T>(
         dev,
+        Family::Contract,
         &a_pre,
         &pa,
-        &b_pre,
-        &pb,
+        Some((&b_pre, &pb)),
         &mut out,
         &modes_d,
         &format!("{:?}", <T as CutensorComputeMode>::cutensor_mode(&flags)),

@@ -12,6 +12,7 @@ use num::Complex;
 use rstsr::prelude::*;
 use rstsr_core::prelude_dev::{RSTSRError, RSTSRResultAPI};
 use rstsr_cuda::dtype::CudaDType;
+use rstsr_cuda::einsum::TensorCudaEinsumFromAPI;
 use rstsr_cuda::prelude_dev::*;
 
 /// The device to run on, or `None` (with the reason printed) when the
@@ -428,3 +429,391 @@ fn flags_exercise() {
         "fp32-accumulated contraction within budget"
     );
 }
+
+/* #region einsum */
+
+/// A test-local naive einsum on host data (the oracle): letters only (no
+/// `...`), implicit output = the labels occurring once, diagonal and
+/// extent-1 broadcast per NumPy. Generic over the arithmetic type.
+fn naive_einsum<T>(subscripts: &str, operands: &[(&[T], Vec<usize>)]) -> Vec<T>
+where
+    T: Copy + num::Zero + num::One + core::ops::Add<Output = T> + core::ops::Mul<Output = T> + Send + Sync,
+{
+    let (ins, out): (Vec<&str>, String) = match subscripts.split_once("->") {
+        Some((i, o)) => (i.split(',').collect(), o.trim().to_string()),
+        None => {
+            // implicit output: labels occurring exactly once, sorted
+            let joined: String = subscripts.split(',').collect();
+            let mut once: Vec<char> = vec![];
+            for c in joined.chars() {
+                if joined.matches(c).count() == 1 && !once.contains(&c) {
+                    once.push(c);
+                }
+            }
+            once.sort();
+            (subscripts.split(',').collect(), once.into_iter().collect())
+        },
+    };
+    let terms: Vec<Vec<char>> = ins.iter().map(|t| t.trim().chars().collect()).collect();
+    let out_labels: Vec<char> = out.chars().collect();
+
+    // global sizes (broadcasting: an extent yields to a larger one)
+    let mut sizes: std::collections::BTreeMap<char, usize> = std::collections::BTreeMap::new();
+    for (term, (_, shape)) in terms.iter().zip(operands.iter()) {
+        for (&c, &e) in term.iter().zip(shape.iter()) {
+            let slot = sizes.entry(c).or_insert(e);
+            if *slot == 1 {
+                *slot = e;
+            }
+        }
+    }
+
+    // the iteration space: output labels first, then the summed labels
+    let summed: Vec<char> = sizes.keys().filter(|c| !out_labels.contains(c)).copied().collect();
+    let iter_labels: Vec<char> = out_labels.iter().chain(summed.iter()).copied().collect();
+    let iter_extents: Vec<usize> = iter_labels.iter().map(|c| sizes[c]).collect();
+
+    // per-operand strides (row-major contiguous over the operand's shape)
+    let op_strides: Vec<Vec<isize>> = operands
+        .iter()
+        .map(|(_, shape)| {
+            let mut st = vec![1_isize; shape.len()];
+            for i in (0..shape.len().saturating_sub(1)).rev() {
+                st[i] = st[i + 1] * shape[i + 1] as isize;
+            }
+            st
+        })
+        .collect();
+
+    let total: usize = iter_extents.iter().product::<usize>().max(1);
+    let out_total: usize = out_labels.iter().map(|c| sizes[c]).product::<usize>().max(1);
+    let mut idx = vec![0_usize; iter_labels.len()];
+    let mut got = vec![<T as num::Zero>::zero(); out_total];
+    let mut k_out = 0_usize;
+    for _ in 0..total {
+        // accumulate the product over the operands at this index
+        let mut acc = <T as num::One>::one();
+        for (opi, (data, shape)) in operands.iter().enumerate() {
+            let mut off = 0_usize;
+            for (li, &c) in iter_labels.iter().enumerate() {
+                // every position of the label contributes its stride (the
+                // diagonal); broadcast: an extent-1 axis always indexes 0
+                for (pos, &x) in terms[opi].iter().enumerate() {
+                    if x == c {
+                        off += idx[li].min(shape[pos] - 1) * op_strides[opi][pos] as usize;
+                    }
+                }
+            }
+            acc = acc * data[off];
+        }
+        got[k_out] = got[k_out] + acc;
+        // odometer increment; the summed labels are the suffix, so they wrap
+        // into the next output element
+        for li in (0..idx.len()).rev() {
+            idx[li] += 1;
+            if idx[li] < iter_extents[li] {
+                break;
+            }
+            idx[li] = 0;
+        }
+        if idx[out_labels.len()..].iter().all(|&x| x == 0) {
+            k_out += 1;
+        }
+    }
+    got
+}
+
+/// `einsum` against the naive oracle: the shapes and features matrix on
+/// `f64`.
+#[test]
+fn einsum_matches_oracle_f64() {
+    let Some(dev) = device_or_skip() else { return };
+    let t = |v: Vec<f64>, shape: &[usize]| rt::asarray((v, &dev)).into_shape(shape.to_vec()).into_dim::<IxD>();
+
+    // pairwise (through the same engine as tensordot)
+    let a = t(data(3 * 4, 61), &[3, 4]);
+    let b = t(data(4 * 5, 62), &[4, 5]);
+    let got = rt::cuda::einsum("ij,jk->ik", (&a, &b), true, None);
+    let want = naive_einsum("ij,jk->ik", &[(&data(3 * 4, 61), vec![3, 4]), (&data(4 * 5, 62), vec![4, 5])]);
+    assert_eq!(got.shape(), &[3, 5]);
+    assert_close(&to_host(&got), &want, "einsum ij,jk->ik");
+
+    // implicit output
+    let got = rt::cuda::einsum("ij,jk", (&a, &b), true, None);
+    let want = naive_einsum("ij,jk", &[(&data(3 * 4, 61), vec![3, 4]), (&data(4 * 5, 62), vec![4, 5])]);
+    assert_close(&to_host(&got), &want, "einsum implicit");
+
+    // Hadamard and outer
+    let got = rt::cuda::einsum("ij,ij->ij", (&a, &a), true, None);
+    let want = naive_einsum("ij,ij->ij", &[(&data(3 * 4, 61), vec![3, 4]), (&data(3 * 4, 61), vec![3, 4])]);
+    assert_close(&to_host(&got), &want, "Hadamard");
+    let c = t(data(3, 63), &[3]);
+    let d = t(data(5, 64), &[5]);
+    let got = rt::cuda::einsum("i,j->ij", (&c, &d), true, None);
+    let want = naive_einsum("i,j->ij", &[(&data(3, 63), vec![3]), (&data(5, 64), vec![5])]);
+    assert_close(&to_host(&got), &want, "outer");
+
+    // reduction single-operand families
+    let want = naive_einsum("ij->j", &[(&data(3 * 4, 61), vec![3, 4])]);
+    let got = rt::cuda::einsum("ij->j", (&a,), true, None);
+    assert_close(&to_host(&got), &want, "reduce ij->j");
+    let got = rt::cuda::einsum("ij->", (&a,), true, None);
+    let want = naive_einsum("ij->", &[(&data(3 * 4, 61), vec![3, 4])]);
+    assert_eq!(got.shape(), &[] as &[usize], "scalar output is rank 0");
+    assert_close(&to_host(&got), &want, "reduce ij->");
+    let got = rt::cuda::einsum("ij->ji", (&a,), true, None);
+    let want = naive_einsum("ij->ji", &[(&data(3 * 4, 61), vec![3, 4])]);
+    assert_eq!(got.shape(), &[4, 3]);
+    assert_close(&to_host(&got), &want, "permute ij->ji");
+    let got = rt::cuda::einsum("ij->ij", (&a,), true, None);
+    assert_close(&to_host(&got), &to_host(&a), "identity permute copies");
+
+    // diagonal: trace, and the probe-2 C2/C4 forms
+    let sq = t(data(5 * 5, 65), &[5, 5]);
+    let got = rt::cuda::einsum("ii->i", (&sq,), true, None);
+    let want = naive_einsum("ii->i", &[(&data(5 * 5, 65), vec![5, 5])]);
+    assert_close(&to_host(&got), &want, "diagonal ii->i");
+    let got = rt::cuda::einsum("ii", (&sq,), true, None);
+    let want = naive_einsum("ii", &[(&data(5 * 5, 65), vec![5, 5])]);
+    assert_close(&to_host(&got), &want, "implicit trace");
+
+    // three-operand path and a five-operand path (the tblis docstring shape)
+    let f = t(data(5 * 6, 67), &[5, 6]);
+    let got = rt::cuda::einsum("ij,jk,kl->il", (&a, &b, &f), true, None);
+    let w1 = naive_einsum("ij,jk->ik", &[(&data(3 * 4, 61), vec![3, 4]), (&data(4 * 5, 62), vec![4, 5])]);
+    let w2 = naive_einsum("ik,kl->il", &[(&w1, vec![3, 5]), (&data(5 * 6, 67), vec![5, 6])]);
+    assert_eq!(got.shape(), &[3, 6]);
+    assert_close(&to_host(&got), &w2, "three-operand path");
+
+    let (nao, nmo) = (2usize, 2usize);
+    let c = t(data(nao * nmo, 68), &[nao, nmo]);
+    let e4 = t(data(nao.pow(2) * nao.pow(2), 69), &[nao, nao, nao, nao]);
+    let g = rt::cuda::einsum("μi,νa,μνκλ,κj,λb->iajb", (&c, &c, &e4, &c, &c), true, None);
+    assert_eq!(g.shape(), &[nmo, nao, nmo, nao]);
+    // the oracle on the same contraction
+    let cc = data(nao * nmo, 68);
+    let c4 = data(nao * nao * nao * nao, 69);
+    let want = naive_einsum("μi,νa,μνκλ,κj,λb->iajb", &[
+        (&cc, vec![nao, nmo]),
+        (&cc, vec![nao, nmo]),
+        (&c4, vec![nao, nao, nao, nao]),
+        (&cc, vec![nao, nmo]),
+        (&cc, vec![nao, nmo]),
+    ]);
+    assert_close(&to_host(&g), &want, "five-operand path (the tblis docstring)");
+}
+
+/// `einsum` on the other served dtypes (the step machinery is shared with
+/// tensordot, so one dtype matrix here and the layouts below).
+macro_rules! einsum_dtype_case {
+    ($name:ident, $t:ty, $cast:expr, $atol:expr, $rtol:expr) => {
+        #[test]
+        fn $name() {
+            let Some(dev) = device_or_skip() else { return };
+            let a = gpu_from::<$t>(&dev, &data(3 * 4, 61), &[3, 4]);
+            let b = gpu_from::<$t>(&dev, &data(4 * 5, 62), &[4, 5]);
+            let got = rt::cuda::einsum("ij,jk->ik", (&a, &b), true, None);
+            let avq: Vec<f64> = to_host(&a).into_iter().map($cast).collect();
+            let bvq: Vec<f64> = to_host(&b).into_iter().map($cast).collect();
+            let want = naive_einsum("ij,jk->ik", &[(&avq, vec![3, 4]), (&bvq, vec![4, 5])]);
+            let got_f64: Vec<f64> = to_host(&got).into_iter().map($cast).collect();
+            assert_close_tol(&got_f64, &want, $atol, $rtol, &format!("{} einsum", stringify!($t)));
+        }
+    };
+}
+
+einsum_dtype_case!(einsum_f32, f32, |x: f32| x as f64, 1e-6, 1e-6);
+einsum_dtype_case!(einsum_f16, half::f16, |x: half::f16| x.to_f64(), 1e-3, 1e-2);
+einsum_dtype_case!(einsum_bf16, half::bf16, |x: half::bf16| x.to_f64(), 1e-3, 2e-2);
+
+/// `einsum` on the complex dtypes.
+#[test]
+fn einsum_complex() {
+    let Some(dev) = device_or_skip() else { return };
+    let mk = |dev: &DeviceCuda, shape: [usize; 2], seed: u64| {
+        let n: usize = shape.iter().product();
+        let v: Vec<Complex<f64>> =
+            data(n, seed).into_iter().zip(data(n, seed + 100)).map(|(r, i)| Complex::new(r, i)).collect();
+        rt::asarray((v, dev)).into_shape(shape).into_dim::<IxD>()
+    };
+    let a = mk(&dev, [3, 4], 71);
+    let b = mk(&dev, [4, 5], 72);
+    let got = rt::cuda::einsum("ij,jk->ik", (&a, &b), true, None);
+    let av: Vec<Complex<f64>> = to_host(&a);
+    let bv: Vec<Complex<f64>> = to_host(&b);
+    let want = naive_einsum("ij,jk->ik", &[(&av, vec![3, 4]), (&bv, vec![4, 5])]);
+    assert_close_c64(&to_host(&got), &want, "c64 einsum");
+
+    let a32: Tensor<Complex<f32>, DeviceCuda, IxD> = a.astype::<Complex<f32>>().into_owned();
+    let b32: Tensor<Complex<f32>, DeviceCuda, IxD> = b.astype::<Complex<f32>>().into_owned();
+    let got = rt::cuda::einsum("ij,jk->ik", (&a32, &b32), true, None);
+    let av32: Vec<Complex<f64>> = to_host(&a32).iter().map(|&z| Complex::new(z.re as f64, z.im as f64)).collect();
+    let bv32: Vec<Complex<f64>> = to_host(&b32).iter().map(|&z| Complex::new(z.re as f64, z.im as f64)).collect();
+    let want = naive_einsum("ij,jk->ik", &[(&av32, vec![3, 4]), (&bv32, vec![4, 5])]);
+    let got64: Vec<Complex<f64>> = to_host(&got).iter().map(|&z| Complex::new(z.re as f64, z.im as f64)).collect();
+    assert_close_tol_c64(&got64, &want, 1e-5, 1e-5, "c32 einsum");
+}
+
+fn assert_close_tol_c64(got: &[Complex<f64>], want: &[Complex<f64>], atol: f64, rtol: f64, ctx: &str) {
+    assert_eq!(got.len(), want.len(), "{ctx}: length mismatch");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        let err = (g - w).norm();
+        assert!(err <= atol + rtol * w.norm(), "{ctx}: exceeds tolerance at index {i} (got {g}, want {w})");
+    }
+}
+
+/// Operand layouts through einsum: strided, transposed, offset views, and an
+/// extent-1 broadcast operand (stride-0 input view).
+#[test]
+fn einsum_operand_layouts() {
+    let Some(dev) = device_or_skip() else { return };
+    let (m, k, n) = (7usize, 13usize, 5usize);
+    let av = data(m * k, 75);
+    let bv = data(k * n, 76);
+    let a_cpu = rt::asarray((av.clone(), &cpu())).into_shape([m, k]);
+    let b_cpu = rt::asarray((bv.clone(), &cpu())).into_shape([k, n]);
+    let a = rt::asarray((av.clone(), &dev)).into_shape([m, k]);
+    let b = rt::asarray((bv.clone(), &dev)).into_shape([k, n]);
+
+    // B through a transposed view: contract A with B^T as "ij,kj->ik"
+    let want: Vec<f64> = DeviceToCpuAPI::<f64>::to_cpu_vec(
+        rt::tensordot(&a_cpu, b_cpu.view().transpose([1, 0]), (vec![1usize], vec![1usize]))
+            .to_contig(RowMajor)
+            .storage(),
+    )
+    .rstsr_unwrap();
+    let got = rt::cuda::einsum("ij,kj->ik", (&a, b.view().transpose([1, 0])), true, None);
+    assert_close(&to_host(&got), &want, "transposed B view");
+
+    // strided B (every second row of a (2k, n) tensor)
+    let bv_big = data(2 * k * n, 77);
+    let b_cpu_big = rt::asarray((bv_big.clone(), &cpu())).into_shape([2 * k, n]);
+    let b_cpu_view = b_cpu_big.view();
+    let b_cpu_strided = b_cpu_view.i((slice!(None, None, 2), ..));
+    let want: Vec<f64> =
+        DeviceToCpuAPI::<f64>::to_cpu_vec(rt::tensordot(&a_cpu, &b_cpu_strided, 1).to_contig(RowMajor).storage())
+            .rstsr_unwrap();
+    let b_big = rt::asarray((bv_big, &dev)).into_shape([2 * k, n]);
+    let b_big_view = b_big.view();
+    let b_strided = b_big_view.i((slice!(None, None, 2), ..));
+    let got = rt::cuda::einsum("ij,jk->ik", (&a, b_strided), true, None);
+    assert_close(&to_host(&got), &want, "strided B view");
+
+    // broadcast operand: a (5, 1) tensor against the 13-wide summed axis
+    // ("ia,ja->ij": the extent-1 axis of W broadcasts to 13)
+    let wv = data(5, 78);
+    let w = rt::asarray((wv.clone(), &dev)).into_shape([5, 1]).into_dim::<IxD>();
+    let want = naive_einsum("ia,ja->ij", &[(&av, vec![m, k]), (&wv, vec![5, 1])]);
+    let got = rt::cuda::einsum("ia,ja->ij", (&a, &w), true, None);
+    assert_eq!(got.shape(), &[m, 5]);
+    assert_close(&to_host(&got), &want, "extent-1 broadcast operand");
+}
+
+/// Output forms of einsum: `with_output` contiguous and strided, `einsum_from`
+/// (overwrite), and the refusals (broadcast output, shape mismatch, an output
+/// label in no input).
+#[test]
+fn einsum_output_forms_and_refusals() {
+    let Some(dev) = device_or_skip() else { return };
+    let (m, k, n) = (6usize, 9usize, 4usize);
+    let av = data(m * k, 81);
+    let bv = data(k * n, 82);
+    let want = naive_einsum("ij,jk->ik", &[(&av, vec![m, k]), (&bv, vec![k, n])]);
+    let a = rt::asarray((av, &dev)).into_shape([m, k]);
+    let b = rt::asarray((bv, &dev)).into_shape([k, n]);
+
+    // contiguous with_output
+    let mut d = rt::zeros(([m, n], &dev));
+    rt::cuda::einsum_with_output("ij,jk->ik", (&a, &b), true, None, d.view_mut());
+    assert_close(&to_host(&d), &want, "with_output contiguous");
+
+    // strided with_output: every second row of a (2m, n) output
+    let mut d_big = rt::zeros(([2 * m, n], &dev));
+    let mut d_big_view = d_big.view_mut();
+    let d_strided = d_big_view.i_mut((slice!(None, None, 2), ..));
+    rt::cuda::einsum_with_output("ij,jk->ik", (&a, &b), true, None, d_strided);
+    let host_big: Vec<f64> = to_host(&d_big);
+    for i in 0..m {
+        assert_close(&host_big[i * 2 * n..i * 2 * n + n], &want[i * n..(i + 1) * n], &format!("strided row {i}"));
+    }
+
+    // einsum_from overwrites garbage
+    let mut d2: Tensor<f64, DeviceCuda, IxD> =
+        rt::asarray((vec![-1.0; m * n], &dev)).into_shape([m, n]).into_dim::<IxD>();
+    d2.einsum_from("ij,jk->ik", (&a, &b), true, None);
+    assert_close(&to_host(&d2), &want, "einsum_from overwrite");
+
+    // refusals
+    let small: Tensor<f64, DeviceCuda, _> = rt::zeros(([n], &dev));
+    let (storage, _) = small.into_raw_parts();
+    let layout = Layout::<IxD>::new(vec![m, n], vec![0, 1], 0).expect("broadcast layout");
+    let mut broadcast_out = TensorBase::new_f(storage, layout).expect("layout fits");
+    let err = rt::cuda::einsum_with_output_f("ij,jk->ik", (&a, &b), true, None, broadcast_out.view_mut())
+        .expect_err("broadcast output refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+
+    let mut wrong = rt::zeros(([n, m], &dev));
+    let err = rt::cuda::einsum_with_output_f("ij,jk->ik", (&a, &b), true, None, wrong.view_mut())
+        .expect_err("shape mismatch refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+
+    let err = rt::cuda::einsum_f("i->ij", (&a,), true, None).expect_err("output label in no input");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+
+    let err = rt::cuda::einsum_f("ij,jk->ik", (&a,), true, None).expect_err("operand count");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+
+    let wrong_b = rt::asarray((data(5 * 6, 83), &dev)).into_shape([5, 6]).into_dim::<IxD>();
+    let err = rt::cuda::einsum_f("ij,jk->ik", (&a, &wrong_b), true, None).expect_err("extent mismatch");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+}
+
+/// Ellipsis forms: the broadcast dims of the inputs, kept or summed, and
+/// self-consistency with the expanded subscripts.
+#[test]
+fn einsum_ellipsis() {
+    let Some(dev) = device_or_skip() else { return };
+    let a = rt::asarray((data(2 * 3 * 4, 85), &dev)).into_shape([2, 3, 4]).into_dim::<IxD>();
+    let b = rt::asarray((data(2 * 3 * 4, 86), &dev)).into_shape([2, 3, 4]).into_dim::<IxD>();
+
+    // "...a,...a->...a": the shared ellipsis expansion of a (2,3,4) operand
+    // is "cda", so this is a Hadamard over all three axes
+    let got = rt::cuda::einsum("...a,...a->...a", (&a, &b), true, None);
+    assert_eq!(got.shape(), &[2, 3, 4]);
+    let want =
+        naive_einsum("cda,cda->cda", &[(&data(2 * 3 * 4, 85), vec![2, 3, 4]), (&data(2 * 3 * 4, 86), vec![2, 3, 4])]);
+    assert_close(&to_host(&got), &want, "ellipsis Hadamard");
+
+    // implicit output with ellipsis: "...a,...a" keeps the ellipsis dims and
+    // sums the shared letter
+    let got = rt::cuda::einsum("...a,...a", (&a, &b), true, None);
+    assert_eq!(got.shape(), &[2, 3], "implicit output keeps the ellipsis dims");
+    let want =
+        naive_einsum("cda,cda->cd", &[(&data(2 * 3 * 4, 85), vec![2, 3, 4]), (&data(2 * 3 * 4, 86), vec![2, 3, 4])]);
+    assert_close(&to_host(&got), &want, "ellipsis implicit");
+
+    // mixed ellipsis ranks: (3,5) x (3,5,6) -> "...b,bc->...c"
+    let c = rt::asarray((data(3 * 5, 87), &dev)).into_shape([3, 5]).into_dim::<IxD>();
+    let d = rt::asarray((data(3 * 5 * 6, 88), &dev)).into_shape([3, 5, 6]).into_dim::<IxD>();
+    let got = rt::cuda::einsum("...b,...bc->...c", (&c, &d), true, None);
+    assert_eq!(got.shape(), &[3, 6]);
+    let want = naive_einsum("db,dbc->dc", &[(&data(3 * 5, 87), vec![3, 5]), (&data(3 * 5 * 6, 88), vec![3, 5, 6])]);
+    assert_close(&to_host(&got), &want, "mixed ellipsis ranks");
+}
+
+/// Zero extents through einsum: an empty output and a summed empty label.
+#[test]
+fn einsum_zero_extents() {
+    let Some(dev) = device_or_skip() else { return };
+    let a: Tensor<f64, DeviceCuda, _> = rt::zeros(([0, 3], &dev));
+    let b: Tensor<f64, DeviceCuda, _> = rt::zeros(([3, 4], &dev));
+    let got = rt::cuda::einsum_f("ij,jk->ik", [&a, &b], true, None).unwrap();
+    assert_eq!(got.shape(), &[0, 4]);
+    let a: Tensor<f64, DeviceCuda, _> = rt::zeros(([3, 0], &dev));
+    let b: Tensor<f64, DeviceCuda, _> = rt::zeros(([0, 4], &dev));
+    let got = rt::cuda::einsum_f("ij,jk->k", [&a, &b], true, None).unwrap();
+    assert_eq!(got.shape(), &[4]);
+    assert!(to_host(&got).iter().all(|&x: &f64| x == 0.0), "empty sum is zeros");
+}
+
+/* #endregion */
