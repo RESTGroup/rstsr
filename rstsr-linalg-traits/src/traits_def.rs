@@ -867,8 +867,8 @@ where
             MatrixFunctionResult::Real(x) => {
                 let device = x.device().clone();
                 let data: Vec<Complex<T>> = x.raw().iter().map(|&v| Complex::new(v, T::zero())).collect();
-                let storage = device.outof_cpu_vec(data).unwrap();
-                Tensor::new_f(storage, x.layout().clone().into_dim().unwrap()).unwrap()
+                let storage = device.outof_cpu_vec(data).rstsr_unwrap();
+                Tensor::new_f(storage, x.layout().clone().into_dim().rstsr_unwrap()).rstsr_unwrap()
             },
             MatrixFunctionResult::Complex(z) => z,
         }

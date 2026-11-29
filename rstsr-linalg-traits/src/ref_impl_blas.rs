@@ -674,7 +674,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let n = *a.shape().first().unwrap();
+    let n = a.shape()[0];
     let real_form = core::mem::size_of::<T>() == core::mem::size_of::<T::Real>();
     // every raw-buffer read below assumes a column-major buffer: make the
     // slice column-major first (one copy for a row-major slice; the `?GEES`
@@ -687,15 +687,12 @@ where
         a_owned.view()
     };
     let a = a_view;
-    // the shortcut takes the buffer as the Schur form only when the kernels
-    // can work on it as such: strictly triangular, or a standardized real
-    // quasi-triangular form (a real-eigenvalue 2x2 block still takes ?GEES)
     // the shortcut takes the buffer as its own Schur form only where the
-    // kernels can work on it as such without the Schur vectors: `sqrtm`'s
-    // recursion and `logm`'s inverse squaring evaluate a triangular (or
-    // standardized quasi-triangular) form directly. The Parlett-based
-    // `funm` and the Schur-Pade `fractional_matrix_power` always take
-    // `?GEES`: the recurrence needs the similarity
+    // kernel evaluates a triangular (or standardized quasi-triangular)
+    // form directly and needs no Schur vectors: `sqrtm`'s recursion and
+    // `logm`'s inverse squaring. The Parlett-based `funm` and the
+    // Schur-Pade `fractional_matrix_power` always take `?GEES`. A
+    // real-eigenvalue (non-standardized) 2x2 block still takes `?GEES`.
     let shortcut = allow_quasi_shortcut
         && (matfun_kernel::is_schur_form(a.raw(), n, n) || matfun_kernel::is_upper_triangular(a.raw(), n, n));
     if shortcut {
@@ -768,7 +765,7 @@ where
         + DeviceRawAPI<MaybeUninit<T>>,
 {
     let Some(z) = z else { return Ok(u) };
-    let n = *z.shape().first().unwrap();
+    let n = z.shape()[0];
     // Zᴴ = conj(Z)ᵀ through the scalar `conj` (the identity on a real dtype)
     let z_raw = z.raw();
     let conj = num::complex::ComplexFloat::conj;
@@ -944,7 +941,7 @@ where
     Complex<T::Real>: BlasFloat + From<T>,
     B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
-    let n = *prep.t.shape().first().unwrap();
+    let n = prep.t.shape()[0];
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
     if is_complex_input {
         // a complex input runs entirely in its own dtype; the enum payload
@@ -992,7 +989,7 @@ where
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
-    let n = *prep.t.shape().first().unwrap();
+    let n = prep.t.shape()[0];
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
     if is_complex_input || !logm_keep_real(&prep.w, prep.has_2x2) {
         let z_raw = prep.z.as_ref().map(|z| z.raw().as_slice());
@@ -1002,7 +999,7 @@ where
         }
         let u = matfun_kernel::logm_triu(&tc, n, n, device)?;
         let u = tensor_from_col_major_f(u, n, device)?;
-        let z = if prep.z.is_some() { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
+        let z = if prep.z.is_some() || prep.has_2x2 { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
         let x = back_transform_f(u, z.as_ref())?;
         if is_complex_input {
             return Ok(MatrixFunctionResult::Complex(x));
@@ -1035,7 +1032,7 @@ where
     T: BlasFloat,
     B: LapackDriverAPI<T> + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {
-    let n = *a.shape().first().unwrap();
+    let n = a.shape()[0];
     let (base, e) = if e < 0 {
         let inv = ref_impl_inv_f(a.view().into())?;
         (inv.into_owned(), -e)
@@ -1090,7 +1087,7 @@ where
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
     B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
-    let n = *prep.t.shape().first().unwrap();
+    let n = prep.t.shape()[0];
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
 
     if is_complex_input {
@@ -1121,7 +1118,7 @@ where
         let mut f: Vec<Complex<T::Real>> = vec![<Complex<T::Real> as num::Zero>::zero(); n * n];
         matfun_kernel::parlett_recurrence(&mut f, &tc, n, n, n, func);
         let u = tensor_from_col_major_f(f, n, device)?;
-        let z = if prep.z.is_some() { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
+        let z = if prep.z.is_some() || prep.has_2x2 { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
         let x = back_transform_f(u, z.as_ref())?;
         let im_max =
             x.raw().iter().fold(<T::Real as num::Zero>::zero(), |acc, v| <T::Real as num::Float>::max(acc, v.im.abs()));
@@ -1147,7 +1144,7 @@ where
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
-    let n = *a_orig.shape().first().unwrap();
+    let n = a_orig.shape()[0];
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
     let keep_real = !is_complex_input && fmp_keep_real(&prep.w, prep.has_2x2);
 
@@ -1197,12 +1194,7 @@ where
                 let u = tensor_from_col_major_f(u, n, device)?;
                 // T == Complex<T::Real> here (the identity `From` impl); the
                 // prepared z is already the column-major complex factor
-                let z = prep.z.as_ref().map(|z| {
-                    let nn = *z.shape().first().unwrap();
-                    let data: Vec<Complex<T::Real>> =
-                        z.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
-                    tensor_from_col_major_f(data, nn, device).unwrap()
-                });
+                let z = prep.z.as_ref().map(to_complex_tensor_f).transpose()?;
                 let r = back_transform_f(u, z.as_ref())?;
                 let q = integer_power_slice_f(a_orig, a_int, device)?;
                 let q_c: Vec<Complex<T::Real>> =
@@ -1214,7 +1206,8 @@ where
                 let (tc, zc) = complexify_real_schur_f(prep.t.raw(), z_raw, n, prep.has_2x2);
                 let u = matfun_kernel::remainder_matrix_power_triu(&tc, n, n, b_frac, device)?;
                 let u = tensor_from_col_major_f(u, n, device)?;
-                let z = if prep.z.is_some() { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
+                let z =
+                    if prep.z.is_some() || prep.has_2x2 { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
                 let r = back_transform_f(u, z.as_ref())?;
                 let q = integer_power_slice_f(a_orig, a_int, device)?;
                 let q_c: Vec<Complex<T::Real>> =
@@ -1385,7 +1378,7 @@ where
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
-    ref_impl_matfun_stack_f(a, "logm", false, |prep, device| {
+    ref_impl_matfun_stack_f(a, "logm", true, |prep, device| {
         let result = ref_impl_matfun_logm_slice_f(prep, device)?;
         Ok(match result {
             MatrixFunctionResult::Real(x) => (Some(x), None),
