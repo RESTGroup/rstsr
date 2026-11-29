@@ -42,7 +42,7 @@ where
 /// `s0` diagonal-halving roots, then the degree selection loop on the 1-norms
 /// of the powers of `T - I` — the **exact** norms formed by `GEMM` on the
 /// buffer (SciPy's `_onenormest` block estimator is a speed device for its
-/// scalar loops; D14) — then the Briggs diagonal and the fractional-power
+/// scalar loops) — then the Briggs diagonal and the fractional-power
 /// superdiagonal replacement of `R = T^(1/2^s) - I`.
 ///
 /// `theta` is indexed `1..=7` (`theta[0]` unused). Returns `(R, s, m)`: the
@@ -65,7 +65,7 @@ where
     // s0: the smallest s with max |lambda^(1/2^s) - 1| <= theta[7], where the
     // per-position eigenvalue estimate is the 1x1 diagonal or, under a 2x2
     // block, the pair modulus sqrt(|det|) (a zero diagonal of a quasi block
-    // is not singular). A truly singular form errors (D10).
+    // is not singular). A truly singular form errors.
     let mut s0 = 0usize;
     let mut tmp_diag: Vec<Complex<T::Real>> = Vec::with_capacity(n);
     {

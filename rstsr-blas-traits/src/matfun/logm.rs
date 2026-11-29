@@ -60,7 +60,7 @@ where
 /// The buffer dtype carries the branch: the caller complexifies a real
 /// form that has a negative diagonal or 2x2 blocks (SciPy's `keep_it_real`
 /// lives with its callers here). Returns the tight column-major logarithm.
-/// A zero diagonal is an error (`logm` of a singular matrix, D10).
+/// A zero diagonal is an error (`logm` of a singular matrix).
 pub fn logm_triu<T, B>(t: &[T], ld: usize, n: usize, device: &B) -> Result<Vec<T>>
 where
     T: BlasFloat + From<T::Real>,

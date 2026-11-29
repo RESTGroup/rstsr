@@ -6,7 +6,7 @@
 /// The values agree with `scipy.special.p_roots(m)` to `5e-15`.
 pub fn gauss_legendre_nodes(m: usize) -> (Vec<f64>, Vec<f64>) {
     assert!(m >= 1, "gauss_legendre: the degree must be positive");
-    assert!(m <= 32, "gauss_legendre: the degree is bounded at 32");
+    assert!(m <= 16, "gauss_legendre: the degree is bounded at 16");
     let mut nodes = Vec::with_capacity(m);
     let mut weights = Vec::with_capacity(m);
     // iterate only the positive half (x > 0) and mirror it

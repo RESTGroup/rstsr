@@ -49,7 +49,7 @@ where
 /// the 1x1 blocks, and the closed form of each 2x2 block — the general real
 /// 2x2 eigenvalues `m ± i sqrt(-p)` with `m = (a + d) / 2`,
 /// `p = ((a - d) / 2)^2 + b c` (the same values `?LANV2` returns, reduced to
-/// the standardized block `a ± sqrt(-b c) i` when `a == d`, D17; real roots
+/// the standardized block `a ± sqrt(-b c) i` when `a == d`; real roots
 /// `m ± sqrt(p)` when `p >= 0`). The pair is reported as
 /// `(m - im, m + im)` — `?LANV2`'s order.
 pub fn spectrum_of_real_quasi_triangular<T>(t: &[T], n: usize, ld: usize) -> Vec<Complex<T>>
@@ -77,7 +77,7 @@ where
 }
 
 /// Whether the buffer can stand in as its own Schur form for the
-/// matrix-function shortcut (D8): strictly triangular for a complex form;
+/// matrix-function shortcut: strictly triangular for a complex form;
 /// strictly triangular or quasi-triangular with every 2x2 block
 /// standardized (equal diagonals, `b c < 0` — the complex-pair form `?GEES`
 /// returns) for a real one. A quasi-triangular input with real-eigenvalue

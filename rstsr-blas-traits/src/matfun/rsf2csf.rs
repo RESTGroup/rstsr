@@ -13,7 +13,7 @@ use num::Complex;
 /// left and to `t[:m+1, m-1:m+1]` and `z[:, m-1:m+1]` from the right.
 ///
 /// Both buffers are contiguous column-major with their own leading
-/// dimensions (the kernel contract, D13: the caller passes the raw buffers
+/// dimensions (the kernel contract: the caller passes the raw buffers
 /// of the `GEES_` result in the call order).
 pub fn rsf2csf<F>(t: &mut [Complex<F>], z: &mut [Complex<F>], n: usize, ld_t: usize, ld_z: usize)
 where

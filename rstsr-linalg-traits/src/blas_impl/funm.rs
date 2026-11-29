@@ -4,7 +4,7 @@
 //! Matrix slices: the two matrix axes are the last two shape axes under a
 //! row-major device and the first two under a column-major one; the rest is
 //! the batch. The callable is applied to **complex scalars** in both dtype
-//! branches (D6): a real input takes its Schur form, converts it by
+//! branches: a real input takes its Schur form, converts it by
 //! `rsf2csf`, evaluates the Parlett recurrence over the complex triangular
 //! form and back-transforms; a complex input runs the recurrence directly.
 //! For a real input the result is real iff the imaginary part is everywhere
@@ -23,7 +23,7 @@
 //! vanishing denominator and the entry keeps its pre-division value —
 //! SciPy's silent inaccuracy (`funm([[1, 1], [0, 1]], exp)` returns
 //! `[[e, 0], [0, e]]` where the exact value is `[[e, e], [0, e]]`).
-//! Documented, no estimate (D12): `(f(a) - a) @ (f(a) - a)` is the
+//! Documented, no estimate: `(f(a) - a) @ (f(a) - a)` is the
 //! caller's check.
 //!
 //! The input is consumed as scratch on the Schur path (`?GEES` overwrites
@@ -32,8 +32,8 @@
 //! than two axes or a non-square slice is an `InvalidLayout` error.
 //!
 //! Overloads: `funm((a, f))`, where `a` is `&TensorAny`, `TensorView`,
-//! `Tensor` or `TensorMut` and `f: Fn(&Complex<f64>) -> Complex<f64>`
-//! (`+ Send + Sync`); with an `f32` input the closure is over
+//! `Tensor` or `TensorMut` and `f: Fn(&Complex<f64>) -> Complex<f64>`;
+//! with an `f32` input the closure is over
 //! `Complex<f32>`.
 
 use crate::DeviceBLAS;

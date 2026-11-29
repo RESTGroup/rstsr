@@ -18,7 +18,9 @@
 //! semidefinite matrix exist (`sqrtm(diag(1, 0, 0))` is itself), a zero
 //! 2x2 block root raises the diagonal entries that have no root to `inf`
 //! (`sqrtm([[0, 1], [0, 0]])` is `[[0, inf], [0, 0]]`), and the accuracy
-//! channel is silent (`X @ X` vs `a` is the caller's check).
+//! channel is silent (`X @ X` vs `a` is the caller's check). A triangular
+//! input with a 2x2 block and a negative eigenvalue keeps its root
+//! (`X @ X = a`; SciPy 1.18.1 returns a wrong value there).
 //!
 //! The input is consumed as scratch on the Schur path (`?GEES` overwrites
 //! an in-order owned or mutable input); the outputs are fresh. Zero-size

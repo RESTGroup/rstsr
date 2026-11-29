@@ -10,7 +10,7 @@ use super::{at, at_mut};
 /// divided difference `f[i, j] = (t[i, j] (F[j, j] - F[i, i]) + row-column
 /// products) / (t[j, j] - t[i, i])`; the division is **skipped** when the
 /// denominator is zero (a defective diagonal — the entry keeps its
-/// pre-division value, SciPy's silent inaccuracy, D10).
+/// pre-division value, SciPy's silent inaccuracy).
 pub fn parlett_recurrence<F, Func>(
     f: &mut [Complex<F>],
     t: &[Complex<F>],
@@ -48,7 +48,7 @@ pub fn parlett_recurrence<F, Func>(
 /// The realness test of SciPy's `_maybe_real`: a complex result with every
 /// imaginary part within `tol` of zero is reported as real. The tolerance is
 /// SciPy's `eps * 1e6` for double and `feps * 1e3` for single (`feps`
-/// double here, the single precision epsilon; D5).
+/// double here, the single precision epsilon).
 pub fn maybe_real<F>(im_max: F, is_double: bool) -> bool
 where
     F: Float + num::FromPrimitive,

@@ -625,12 +625,12 @@ where
 /* #region matfun */
 
 /* The four matrix functions share this composition: the stack is converted
-to the column-major call order once (D13), each slice takes its Schur form
-through the triangular shortcut (D8) or `?GEES`, the real-vs-complex
+to the column-major call order once, each slice takes its Schur form
+through the triangular shortcut or `?GEES`, the real-vs-complex
 branch is decided per slice from the spectrum and applied to the batch as
-a whole (D5, D3), the kernels of `rstsr_blas_traits::matfun` run on the
+a whole, the kernels of `rstsr_blas_traits::matfun` run on the
 raw buffers, and the back transform `Z U Zᴴ` closes the slice. The
-outputs are fresh (D7). The real-input compositions are generic over the
+outputs are fresh. The real-input compositions are generic over the
 real scalar (the complexified slices go through `Complex<R>`, which the
 device drivers serve), the complex-input ones over the complex scalar. */
 
@@ -848,7 +848,7 @@ where
     (tc, zc)
 }
 
-/// The branch rule of `sqrtm` (D5): the real branch runs unless a real
+/// The branch rule of `sqrtm`: the real branch runs unless a real
 /// eigenvalue is negative.
 fn sqrtm_keep_real<T>(w: &[Complex<T>]) -> bool
 where
@@ -858,7 +858,7 @@ where
 }
 
 /// Whether a complex Schur form is singular: some block (1x1 or 2x2) has a
-/// zero determinant (D10). A zero diagonal entry alone is not singular: a
+/// zero determinant. A zero diagonal entry alone is not singular: a
 /// standardized 2x2 block carries the repeated diagonal `a`, which may be
 /// zero while the block determinant `a^2 + b c > 0` (the rotation blocks).
 fn schur_is_singular_complex<T>(tc: &[Complex<T>], n: usize) -> bool
@@ -923,7 +923,7 @@ where
     !has_2x2 && !w.iter().any(|lam| lam.im == num::Zero::zero() && lam.re < num::Zero::zero())
 }
 
-/// The branch rule of the fractional `fractional_matrix_power` (D5): the
+/// The branch rule of the fractional `fractional_matrix_power`: the
 /// real branch runs unless a real eigenvalue is negative or the Schur form
 /// carries a 2x2 block (SciPy's `rsf2csf` on any non-triangular form).
 fn fmp_keep_real<T>(w: &[Complex<T>], has_2x2: bool) -> bool
@@ -981,7 +981,7 @@ where
     }
 }
 
-/// The `logm` value of one slice; a zero diagonal is an error (D10).
+/// The `logm` value of one slice; a zero diagonal is an error.
 pub(crate) fn ref_impl_matfun_logm_slice_f<T, B>(
     prep: SchurPrepF<T, B>,
     device: &B,
@@ -1075,7 +1075,7 @@ where
 }
 
 /// The `funm` value of one slice: the Schur-Parlett evaluation with the
-/// function applied to complex scalars in both dtype branches (D6); the
+/// function applied to complex scalars in both dtype branches; the
 /// real-input result is real iff the imaginary part is everywhere
 /// negligible (`_maybe_real`, the batch-wide variant decided outside).
 pub(crate) fn ref_impl_matfun_funm_slice_f<T, B, Func>(
@@ -1133,8 +1133,8 @@ where
 /// The fractional `fractional_matrix_power` value of one slice: the
 /// Schur-Pade remainder `A^a · A^b` (`a + b = p`, `|b| <= 1/2`, the choice
 /// by the `svdvals` condition estimate of SciPy), with the `funm` fallback
-/// for a singular matrix (D11) and the error for a negative power of one
-/// (D10). One arm of the pair is set per slice.
+/// for a singular matrix and the error for a negative power of one. One
+/// arm of the pair is set per slice.
 pub(crate) fn ref_impl_matfun_fmp_slice_f<T, B>(
     a_orig: Tensor<T, B, Ix2>,
     p: T::Real,
@@ -1171,12 +1171,10 @@ where
         // a singular form: some block (1x1 or 2x2) has a zero determinant
         let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
         let singular = if is_complex_input {
-            // the Schur form is already complex: T stores Complex<T::Real>
-            // values directly; the raw bytes reinterpret as the complex slice
-            let raw = prep.t.raw();
-            let tc: &[Complex<T::Real>] =
-                unsafe { core::slice::from_raw_parts(raw.as_ptr() as *const Complex<T::Real>, raw.len()) };
-            schur_is_singular_complex(tc, n)
+            // T == Complex<T::Real> here (the identity `From` impl applies)
+            let tc: Vec<Complex<T::Real>> =
+                prep.t.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
+            schur_is_singular_complex(&tc, n)
         } else if keep_real {
             schur_is_singular_real(prep.t.raw(), n)
         } else {
@@ -1193,10 +1191,9 @@ where
                 return Ok((Some(matmul_f(q.view(), r.view())?), None));
             } else if is_complex_input {
                 // the Schur form is already complex (no rsf2csf stage)
-                let raw = prep.t.raw();
-                let tc: &[Complex<T::Real>] =
-                    unsafe { core::slice::from_raw_parts(raw.as_ptr() as *const Complex<T::Real>, raw.len()) };
-                let u = matfun_kernel::remainder_matrix_power_triu(tc, n, n, b_frac, device)?;
+                let tc: Vec<Complex<T::Real>> =
+                    prep.t.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
+                let u = matfun_kernel::remainder_matrix_power_triu(&tc, n, n, b_frac, device)?;
                 let u = tensor_from_col_major_f(u, n, device)?;
                 // T == Complex<T::Real> here (the identity `From` impl); the
                 // prepared z is already the column-major complex factor
@@ -1231,7 +1228,7 @@ where
     if p < zero_r {
         rstsr_invalid!("fractional_matrix_power: the matrix is singular and the power is negative; no value exists")?;
     }
-    // the funm fallback (D11): A^floor(p) . funm(A, x^(p - floor(p)))
+    // the funm fallback: A^floor(p) . funm(A, x^(p - floor(p)))
     let b = p - p.floor();
     let a_int = num::ToPrimitive::to_i64(&p.floor()).unwrap();
     let func_powf =
@@ -1252,11 +1249,11 @@ where
 /* #endregion *//* #endregion */
 
 /// The stack plumbing shared by the four matrix functions: the batch
-/// layout, the one column-major conversion of the whole stack (D13), the
-/// per-slice Schur preparation kept across the two passes (D3), the
-/// batch-wide real-vs-complex variant (D5: complex as soon as one slice's
+/// layout, the one column-major conversion of the whole stack, the
+/// per-slice Schur preparation kept across the two passes, the
+/// batch-wide real-vs-complex variant (complex as soon as one slice's
 /// runner produced the complex arm), and the fresh output stacks in the
-/// device order (D7). Zero size (D9) makes no driver call.
+/// device order. Zero size makes no driver call.
 pub(crate) fn ref_impl_matfun_stack_f<T, B, Run>(
     a: TensorReference<'_, T, B, IxD>,
     entry: &'static str,
@@ -1285,7 +1282,7 @@ where
     let n = inner[0];
     let n_batch = stack.len();
     if n == 0 || n_batch == 0 {
-        // D9: the empty result carries the batch shape, no driver call; the
+        // the empty result carries the batch shape, no driver call; the
         // arm follows the input's dtype (a complex input stays complex)
         let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
         if is_complex_input {
@@ -1300,9 +1297,9 @@ where
 
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)> {
-        // one conversion of the whole stack to the device order (D13: the
+        // one conversion of the whole stack to the device order (the
         // matrix slices become contiguous for the `?GEES` bridges); the
-        // in-order owned input is consumed as the scratch (D7). The
+        // in-order owned input is consumed as the scratch. The
         // conversion keeps the logical axis order, so the split follows the
         // device order too.
         let converted = overwritable_convert_with_order(a, order)?;
@@ -1378,7 +1375,7 @@ where
 }
 
 /// `logm` of a stack: the principal logarithm per matrix slice; a singular
-/// matrix is an error (D10).
+/// matrix is an error.
 pub fn ref_impl_matfun_logm_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
@@ -1398,7 +1395,7 @@ where
 }
 
 /// `fractional_matrix_power` of a stack for a fractional `p`; the integer
-/// case is `matrix_power` and lives on the entry level (D6).
+/// case is `matrix_power` and lives on the entry level.
 pub fn ref_impl_matfun_fmp_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
     p: T::Real,
@@ -1489,7 +1486,7 @@ where
 }
 
 /// `funm` of a stack: the Schur-Parlett evaluation with the function seeing
-/// complex scalars (D6); the batch variant follows `_maybe_real` (D5).
+/// complex scalars; the batch variant follows `_maybe_real`.
 pub fn ref_impl_matfun_funm_f<T, B, Func>(
     a: TensorReference<'_, T, B, IxD>,
     func: &Func,
