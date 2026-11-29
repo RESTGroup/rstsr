@@ -142,8 +142,10 @@ where
 /// implicit output of the labels occurring once); the operands enter as a
 /// same-dtype list — a tuple, a slice, an array of tensors or references
 /// ([`TensorViewListAPI`]). `optimize` picks the contraction-path optimizer
-/// (see `opt_einsum_path`; `true` is the usual choice) and `memory_limit`
-/// bounds the largest intermediate it may plan (`None` for no bound).
+/// (see `opt_einsum_path`; `true` is the usual choice; `false` is one step of
+/// all the operands: a contraction for two, a cuTENSOR trinary contraction for
+/// three, refused for four or more) and `memory_limit` bounds the largest
+/// intermediate it may plan (`None` for no bound).
 ///
 /// This entry needs `libcutensor` (dlopened at first use) and declines by
 /// name when it is not loadable. Conjugation is not a parameter; it is a

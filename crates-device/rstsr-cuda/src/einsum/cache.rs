@@ -81,14 +81,12 @@ const CAP: usize = 256;
 ///
 /// The signatures follow the wrap's one-shots (the engine's constants: the
 /// operators are `IDENTITY` / `ADD`, `alpha = 1`, `beta = 0`, `c = None`).
-#[allow(clippy::too_many_arguments)]
+/// `ops` carries the step's one, two or three prepared operands.
 pub(crate) fn execute<T>(
     dev: &DeviceCuda,
     family: Family,
     subscripts: &str,
-    a: &TensorView<'_, T, DeviceCuda, IxD>,
-    pa: &OperandPlan,
-    b: Option<(&TensorView<'_, T, DeviceCuda, IxD>, &OperandPlan)>,
+    ops: &[(&TensorView<'_, T, DeviceCuda, IxD>, &OperandPlan)],
     d: &mut TensorViewMut<'_, T, DeviceCuda, IxD>,
     modes_d: &[i32],
     compute: sys::cutensorComputeDescriptor_t,
@@ -106,17 +104,17 @@ where
     let mut key = PlanKey {
         family: match family {
             Family::Contract => 0,
+            Family::Trinary => 3,
             Family::Reduce => 1,
             Family::Permute => 2,
         },
         dtype: T::DATA_TYPE,
-        operands: Vec::with_capacity(3),
+        operands: Vec::with_capacity(4),
         compute: compute as usize,
         workspace_limit: ws_limit,
     };
-    key.operands.push((pa.layout.shape().to_vec(), pa.layout.stride().to_vec(), pa.modes.clone()));
-    if let Some((_, pb)) = b {
-        key.operands.push((pb.layout.shape().to_vec(), pb.layout.stride().to_vec(), pb.modes.clone()));
+    for (_, p) in ops {
+        key.operands.push((p.layout.shape().to_vec(), p.layout.stride().to_vec(), p.modes.clone()));
     }
     key.operands.push((d.shape().to_vec(), d.stride().to_vec(), modes_d.to_vec()));
 
@@ -126,57 +124,124 @@ where
         let d_view = d.view();
         let alignment = core::mem::size_of::<T>() as u32;
         let desc_d = TensorDescriptor::with_alignment::<T>(&handle, &d_view, alignment)?;
-        let desc_a = TensorDescriptor::with_alignment::<T>(&handle, a, alignment)?;
+        let desc_a = TensorDescriptor::with_alignment::<T>(&handle, ops[0].0, alignment)?;
         let pref = PlanPreference::new(
             &handle,
             sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
             sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
         )?;
-        let op = match family {
-            Family::Contract => {
-                let (bv, pb) = b.expect("a contract step has two operands");
-                let desc_b = TensorDescriptor::with_alignment::<T>(&handle, bv, alignment)?;
+        let op = match (family, ops.len()) {
+            (Family::Contract, 2) => {
+                let desc_b = TensorDescriptor::with_alignment::<T>(&handle, ops[1].0, alignment)?;
                 OperationDescriptor::new_contraction::<T>(
-                    &handle, &desc_a, &pa.modes, ident, &desc_b, &pb.modes, ident, &desc_d, modes_d, &desc_d, modes_d,
+                    &handle,
+                    &desc_a,
+                    &ops[0].1.modes,
+                    ident,
+                    &desc_b,
+                    &ops[1].1.modes,
+                    ident,
+                    &desc_d,
+                    modes_d,
+                    &desc_d,
+                    modes_d,
                     compute,
                 )?
             },
-            Family::Reduce => {
-                let add = sys::cutensorOperator_t::CUTENSOR_OP_ADD;
-                OperationDescriptor::new_reduction::<T>(
-                    &handle, &desc_a, &pa.modes, ident, &desc_d, modes_d, &desc_d, modes_d, add, compute,
+            (Family::Trinary, 3) => {
+                let desc_b = TensorDescriptor::with_alignment::<T>(&handle, ops[1].0, alignment)?;
+                let desc_c = TensorDescriptor::with_alignment::<T>(&handle, ops[2].0, alignment)?;
+                OperationDescriptor::new_contraction_trinary::<T>(
+                    &handle,
+                    &desc_a,
+                    &ops[0].1.modes,
+                    ident,
+                    &desc_b,
+                    &ops[1].1.modes,
+                    ident,
+                    &desc_c,
+                    &ops[2].1.modes,
+                    ident,
+                    &desc_d,
+                    modes_d,
+                    &desc_d,
+                    modes_d,
+                    compute,
                 )?
             },
-            Family::Permute => OperationDescriptor::new_permutation::<T>(
-                &handle, &desc_a, &pa.modes, ident, &desc_d, modes_d, compute,
+            (Family::Reduce, 1) => {
+                let add = sys::cutensorOperator_t::CUTENSOR_OP_ADD;
+                OperationDescriptor::new_reduction::<T>(
+                    &handle,
+                    &desc_a,
+                    &ops[0].1.modes,
+                    ident,
+                    &desc_d,
+                    modes_d,
+                    &desc_d,
+                    modes_d,
+                    add,
+                    compute,
+                )?
+            },
+            (Family::Permute, 1) => OperationDescriptor::new_permutation::<T>(
+                &handle,
+                &desc_a,
+                &ops[0].1.modes,
+                ident,
+                &desc_d,
+                modes_d,
+                compute,
             )?,
+            (family, n) => {
+                return Err(rstsr_error!(
+                    RuntimeError,
+                    "cutensor: a {family:?} step with {n} operands is not servable"
+                ));
+            },
         };
         Ok(Arc::new(Plan::new(&handle, op, &pref, ws_limit)?))
     })?;
     let one = <T::Scalar as num::One>::one();
+    let zero = <T::Scalar as num::Zero>::zero();
+    let d_shape = d.shape().to_vec();
+    let d_view = d.view_mut();
     let executed = match family {
-        Family::Contract => {
-            let (bv, _) = b.expect("a contract step has two operands");
-            let zero = <T::Scalar as num::Zero>::zero();
-            plan.contract(dev, a, bv, None::<TensorView<'_, T, DeviceCuda, IxD>>, d.view_mut(), one, zero, ws)
-        },
+        Family::Contract => plan.contract(
+            dev,
+            ops[0].0.view(),
+            ops[1].0.view(),
+            None::<TensorView<'_, T, DeviceCuda, IxD>>,
+            d_view,
+            one,
+            zero,
+            ws,
+        ),
+        Family::Trinary => plan.contract_trinary(
+            dev,
+            ops[0].0.view(),
+            ops[1].0.view(),
+            ops[2].0.view(),
+            None::<TensorView<'_, T, DeviceCuda, IxD>>,
+            d_view,
+            one,
+            zero,
+            ws,
+        ),
         Family::Reduce => {
-            let zero = <T::Scalar as num::Zero>::zero();
-            plan.reduce(dev, a, None::<TensorView<'_, T, DeviceCuda, IxD>>, d.view_mut(), one, zero, ws)
+            plan.reduce(dev, ops[0].0.view(), None::<TensorView<'_, T, DeviceCuda, IxD>>, d_view, one, zero, ws)
         },
-        Family::Permute => plan.permute(dev, a, d.view_mut(), one, ws),
+        Family::Permute => plan.permute(dev, ops[0].0.view(), d_view, one, ws),
     };
     if executed.is_ok() && trace {
-        let (ash, bsh) = match b {
-            Some((bv, _)) => (a.shape().as_slice(), bv.shape().as_slice()),
-            None => (a.shape().as_slice(), &[] as &[usize]),
-        };
+        let inputs: Vec<&[usize]> = ops.iter().map(|(v, _)| v.shape().as_slice()).collect();
         let planning = if hit { "hit".to_string() } else { format!("planned in {:?}", t_plan.elapsed()) };
         eprintln!(
-            "cuda einsum: step {subscripts} [{family:?} {} {} {ash:?} x {bsh:?} -> {:?}] {planning}, ws {} B, ok in {:?}",
+            "cuda einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] {planning}, ws {} B, ok in {:?}",
             core::any::type_name::<T>(),
             descriptor_name(compute),
-            d.shape().as_slice(),
+            inputs,
+            d_shape,
             plan.required_workspace(),
             t0.elapsed()
         );

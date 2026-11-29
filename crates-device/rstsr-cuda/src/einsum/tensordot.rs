@@ -83,9 +83,7 @@ where
     run_step::<T>(
         dev,
         Family::Contract,
-        &a_pre,
-        &pa,
-        Some((&b_pre, &pb)),
+        &vec![(&a_pre, &pa), (&b_pre, &pb)],
         &mut out,
         &modes_d,
         &format!("{:?}", <T as CutensorComputeMode>::cutensor_mode(&flags)),

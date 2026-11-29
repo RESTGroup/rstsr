@@ -5,8 +5,8 @@ the tensor-level contraction entries of `rstsr-core` on this device: [`rt::tenso
 [`DeviceTensordotAPI`] impl run here, the former view-GEMM implementation having been substituted.
 
 There is **one engine**. A contraction is parsed (`opt-einsum-path`'s parser), planned into
-pairwise steps by `opt-einsum-path`, and every step is one cuTENSOR call: a contraction, a
-reduction or a permutation, according to what the step's subscripts say. Nothing falls back to
+steps by `opt-einsum-path`, and every step is one cuTENSOR call: a contraction (two or three
+operands), a reduction or a permutation, according to what the step's subscripts say. Nothing falls back to
 the matmul chain or to a kernel; without a loadable `libcutensor` (dlopened at first use) both
 entries decline by name.
 
@@ -44,7 +44,8 @@ println!("{c}");
 # assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
-`true` is the path optimizer (`opt-einsum-path`'s `auto-hq`; `false` contracts left to right) and
+`true` is the path optimizer (`opt-einsum-path`'s `auto-hq`; `false` is one step of all the
+operands: a contraction for two, a trinary contraction for three, refused for four or more) and
 `None` is the memory limit (no limit), see [the contraction path](#the-contraction-path). The
 result is a fresh contiguous tensor of the operands' dtype. Operands may be owned tensors or
 views (a tuple, an array or a slice of them); the list is same-dtype, see
@@ -100,9 +101,10 @@ or when `libcutensor` is not loadable.
 
 ## A multi-operand contraction
 
-Three or more operands are contracted as a chain of pairwise steps, in the order
-`opt-einsum-path` chooses; the intermediates are fresh contiguous tensors and the last step writes
-the output directly, at any strides:
+With the path optimizer, three or more operands are contracted as a chain of pairwise steps, in
+the order `opt-einsum-path` chooses; the intermediates are fresh contiguous tensors and the last
+step writes the output directly, at any strides. (`optimize = false` instead runs three operands as
+one cuTENSOR trinary contraction, see [the contraction path](#the-contraction-path).)
 
 ```rust
 # use rstsr::prelude::*;
@@ -170,7 +172,7 @@ one-shots of their own family; nothing is routed to the matmul chain.
 # The contraction path
 
 `optimize` is an `opt_einsum_path::paths::PathOptimizer`, so any of these is accepted: a `bool`
-(`true` is `auto-hq`, `false` contracts left to right), the names `opt-einsum-path` knows (`&str`:
+(`true` is `auto-hq`; `false` is one step of all the operands, see below), the names `opt-einsum-path` knows (`&str`:
 `"opt-einsum"`, `"greedy"`, `"auto"`, `"auto-hq"`, `"dp"`, ...), or a `Greedy`, `RandomGreedy` or
 `DynamicProgramming` value. `memory_limit` is `Into<SizeLimitType>`: `None` (no limit), `true`
 (the size of the largest input) or a byte count (`f64` or `usize`).
@@ -181,6 +183,14 @@ subscript is the two inputs' labels minus the summed ones; the last step's outpu
 subscript, written into the output directly (allocated or given, at any strides). Intermediates
 are of the operand dtype and contiguous in the step's subscript order. The path decides the
 *order* only; how each step runs is the engine's.
+
+`optimize = false` is `opt-einsum-path`'s `NoOptimize`: one step holding every operand, no
+intermediate. Two operands run as a contraction and three as one cuTENSOR **trinary contraction**
+(`cutensorContractTrinary`, `libcutensor` >= 2.1.1; the labels absent from the output are summed
+pairwise or singly, so `"ij,jk,kl->il"`, `"ij,jk,l->ijl"` and `"ij,jk,kl->jl"` are all one call).
+Four or more operands in one step are not servable by cuTENSOR and are refused (`RuntimeError`;
+`rt::tblis::einsum` contracts that case left to right instead). This differs from tblis only in
+that refusal; a pairwise path (`true` or any named optimizer) serves any operand count.
 
 # Compute modes
 
@@ -281,10 +291,12 @@ heuristic choice. No environment variable is read.
 
 # The step engine
 
-Each step of the path is one cuTENSOR call of one of three families, classified by the step's
-subscripts: a **contraction** when the step has two operands (the summed labels are cuTENSOR's
-contracted modes), a **reduction** when one operand loses labels (`OP_ADD` over the reduced
-modes), a **permutation** when one operand keeps every label (reordered, or copied). Every call
+Each step of the path is one cuTENSOR call of one of four families, classified by the step's
+operand count and subscripts: a **contraction** when the step has two operands (the summed labels
+are cuTENSOR's contracted modes), a **trinary contraction** when it has three (one
+`cutensorContractTrinary`; only `optimize = false` gives such a step), a **reduction** when one
+operand loses labels (`OP_ADD` over the reduced modes), a **permutation** when one operand keeps
+every label (reordered, or copied). Every call
 is the overwrite form, `alpha = 1`, `beta = 0`, and cuTENSOR's `C` is the output pointer itself
 (the library's own "C is D" form), so the previous contents are never read.
 

@@ -1,13 +1,19 @@
 //! The step executor: run one contraction step through the `cutensor_wrap`
 //! one-shots, with the retry ladder and the trace line.
 //!
-//! Three families, chosen by the step's label sets:
+//! Four families, chosen by the step's operand count and label sets:
 //! - **contract** — two operands; every input label absent from the step output is summed (Hadamard
 //!   = none summed, outer = no shared label, A-only labels = contracted);
+//! - **trinary** — three operands in one cuTENSOR call (`cutensorContractTrinary`, libcutensor >=
+//!   2.1.1); the labels absent from the step output are summed, pairwise or singly;
 //! - **reduce** — one operand whose label set has the output's as a subset (`OP_ADD` over the
 //!   dropped labels);
 //! - **permute** — one operand with the output's label set (a reorder, an identity copy, or a
 //!   broadcast-up through extent-1 axes).
+//!
+//! A pairwise path (`opt-einsum-path`'s optimizers) never gives a trinary step; `optimize =
+//! false` (`NoOptimize`) gives one step of all operands, served as a contraction (two), a
+//! trinary (three) or refused (four or more).
 //!
 //! Every step is the overwrite form (`beta = 0`, `c = None`). The retry
 //! ladder is shared: the resolved descriptor, then the strict one when they
@@ -25,6 +31,9 @@ use crate::einsum::tensordot::view_with_layout;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
 use std::collections::BTreeSet;
+
+/// One step's prepared operands: the view over the prepared layout, paired with its plan.
+type Operands<'v, 'p, T> = Vec<(&'v TensorView<'v, T, DeviceCuda, IxD>, &'p OperandPlan)>;
 
 /// Run a whole contraction path: the steps in order, each through
 /// [`run_step`], with fresh contiguous intermediates in the step's subscript
@@ -76,9 +85,13 @@ where
             step.inputs.len(),
             n
         )?;
-        // opt-einsum-path emits pairwise steps (and at most one single-operand
-        // finish); anything wider would be silently served from views[0].
-        rstsr_assert!(n <= 2, RuntimeError, "cuda einsum: a step with {n} operands is not servable")?;
+        // One, two or three operands per step (a pairwise path, or the
+        // trinary of a `NoOptimize` path); a wider step is refused.
+        rstsr_assert!(
+            n <= 3,
+            RuntimeError,
+            "cuda einsum: a step with {n} operands is not servable (at most three: a pairwise step or one trinary contraction)"
+        )?;
 
         // Views over the taken slots (they live while the step runs).
         let raw_views: Vec<TensorView<'_, T, DeviceCuda, IxD>> = taken
@@ -103,90 +116,50 @@ where
             .zip(plans.iter())
             .map(|(v, p)| view_with_layout(v, p.layout.clone()))
             .collect::<Result<Vec<_>>>()?;
+        let ops: Operands<'_, '_, T> = views.iter().zip(plans.iter()).collect();
 
+        let family = family_of(n, &step.inputs[0], &step.output)?;
         if last {
-            let family = if n == 2 {
-                Family::Contract
-            } else {
-                let in_set: BTreeSet<char> = step.inputs[0].chars().collect();
-                let out_set: BTreeSet<char> = step.output.chars().collect();
-                rstsr_assert!(
-                    out_set.is_subset(&in_set),
-                    InvalidValue,
-                    "cuda einsum: step '{}' output has labels absent from its operand",
-                    step.inputs[0]
-                )?;
-                if in_set == out_set {
-                    Family::Permute
-                } else {
-                    Family::Reduce
-                }
-            };
-            match family {
-                Family::Contract => run_step::<T>(
-                    dev,
-                    family,
-                    &views[0],
-                    &plans[0],
-                    Some((&views[1], &plans[1])),
-                    &mut out,
-                    &modes_d,
-                    &mode_name,
-                    desc,
-                    strict,
-                )?,
-                _ => run_step::<T>(
-                    dev, family, &views[0], &plans[0], None, &mut out, &modes_d, &mode_name, desc, strict,
-                )?,
-            }
+            run_step::<T>(dev, family, &ops, &mut out, &modes_d, &mode_name, desc, strict)?;
             return Ok(());
         }
 
         // An intermediate: fresh and contiguous in the step's subscript order.
         let mut temp = alloc_contig::<T>(dev, &target_shape)?;
-        {
-            let mut target = temp.view_mut();
-            if n == 2 {
-                run_step::<T>(
-                    dev,
-                    Family::Contract,
-                    &views[0],
-                    &plans[0],
-                    Some((&views[1], &plans[1])),
-                    &mut target,
-                    &modes_d,
-                    &mode_name,
-                    desc,
-                    strict,
-                )?;
-            } else {
-                let in_set: BTreeSet<char> = step.inputs[0].chars().collect();
-                let out_set: BTreeSet<char> = step.output.chars().collect();
-                let family = if in_set == out_set { Family::Permute } else { Family::Reduce };
-                run_step::<T>(
-                    dev,
-                    family,
-                    &views[0],
-                    &plans[0],
-                    None,
-                    &mut target,
-                    &modes_d,
-                    &mode_name,
-                    desc,
-                    strict,
-                )?;
-            }
-        }
+        run_step::<T>(dev, family, &ops, &mut temp.view_mut(), &modes_d, &mode_name, desc, strict)?;
         slots.push(Slot::Temp(temp));
     }
     // The last step returns; a path with only intermediate steps cannot exist.
     unreachable!("cuda einsum: the path's last step writes the output")
 }
 
+/// The family of one step: by its operand count, and for one operand by its label sets.
+fn family_of(n: usize, input: &str, output: &str) -> Result<Family> {
+    match n {
+        2 => Ok(Family::Contract),
+        3 => Ok(Family::Trinary),
+        1 => {
+            let in_set: BTreeSet<char> = input.chars().collect();
+            let out_set: BTreeSet<char> = output.chars().collect();
+            rstsr_assert!(
+                out_set.is_subset(&in_set),
+                InvalidValue,
+                "cuda einsum: step '{input}->{output}' has output labels absent from its operand"
+            )?;
+            Ok(if in_set == out_set { Family::Permute } else { Family::Reduce })
+        },
+        _ => Err(rstsr_error!(
+            RuntimeError,
+            "cuda einsum: a step with {n} operands is not servable (at most three: a pairwise step or one trinary contraction)"
+        )),
+    }
+}
+
 /// The family of one step.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Family {
     Contract,
+    Trinary,
     Reduce,
     Permute,
 }
@@ -227,9 +200,7 @@ fn attempt<T>(
     dev: &DeviceCuda,
     family: Family,
     subscripts: &str,
-    a: &TensorView<'_, T, DeviceCuda, IxD>,
-    pa: &OperandPlan,
-    b: Option<(&TensorView<'_, T, DeviceCuda, IxD>, &OperandPlan)>,
+    ops: &Operands<'_, '_, T>,
     d: &mut TensorViewMut<'_, T, DeviceCuda, IxD>,
     modes_d: &[i32],
     compute: sys::cutensorComputeDescriptor_t,
@@ -238,7 +209,7 @@ where
     T: CutensorDType,
     T::Scalar: num::One,
 {
-    cache::execute::<T>(dev, family, subscripts, a, pa, b, d, modes_d, compute)
+    cache::execute::<T>(dev, family, subscripts, ops, d, modes_d, compute)
 }
 
 /// Run one step with the retry ladder.
@@ -246,9 +217,7 @@ where
 pub(crate) fn run_step<T>(
     dev: &DeviceCuda,
     family: Family,
-    a: &TensorView<'_, T, DeviceCuda, IxD>,
-    pa: &OperandPlan,
-    b: Option<(&TensorView<'_, T, DeviceCuda, IxD>, &OperandPlan)>,
+    ops: &Operands<'_, '_, T>,
     d: &mut TensorViewMut<'_, T, DeviceCuda, IxD>,
     modes_d: &[i32],
     mode_name: &str,
@@ -261,20 +230,20 @@ where
 {
     let trace = dev.flags().trace_einsum;
     // The trace speaks in the modes the plan saw (the cache's key facts).
-    let subscripts = match b {
-        Some((_, pb)) => format!("{:?} x {:?} -> {:?}", pa.modes, pb.modes, modes_d),
-        None => format!("{:?} -> {:?}", pa.modes, modes_d),
-    };
+    let subscripts = format!(
+        "{} -> {:?}",
+        ops.iter().map(|(_, p)| format!("{:?}", p.modes)).collect::<Vec<_>>().join(" x "),
+        modes_d
+    );
 
-    let mut err = attempt::<T>(dev, family, &subscripts, a, pa, b, d, modes_d, desc);
+    let mut err = attempt::<T>(dev, family, &subscripts, ops, d, modes_d, desc);
     if err.is_err() && cutensor_wrap::is_decline(err.as_ref().unwrap_err()) && desc != strict_desc {
         if trace {
             eprintln!("cuda einsum: step {subscripts} ({mode_name}) declined, retrying the strict descriptor");
         }
-        err = attempt::<T>(dev, family, &subscripts, a, pa, b, d, modes_d, strict_desc);
+        err = attempt::<T>(dev, family, &subscripts, ops, d, modes_d, strict_desc);
     }
-    let has_stride0 = pa.has_stride0 || b.is_some_and(|(_, pb)| pb.has_stride0);
-    if err.is_err() && cutensor_wrap::is_decline(err.as_ref().unwrap_err()) && has_stride0 {
+    if err.is_err() && cutensor_wrap::is_decline(err.as_ref().unwrap_err()) && ops.iter().any(|(_, p)| p.has_stride0) {
         if trace {
             eprintln!("cuda einsum: step {subscripts} declined, materializing the broadcast operands");
         }
@@ -282,29 +251,16 @@ where
         // differs, covering a problem that needs both (a hardware-declined
         // mode and an old cuTENSOR's stride-0 refusal).
         let desc3 = if desc != strict_desc { strict_desc } else { desc };
-        let a2 = materialize::<T>(dev, a)?;
-        let pa2 = OperandPlan { layout: a2.layout().clone(), modes: pa.modes.clone(), has_stride0: false };
-        match b {
-            Some((bv, pb)) => {
-                let b2 = materialize::<T>(dev, bv)?;
-                let pb2 = OperandPlan { layout: b2.layout().clone(), modes: pb.modes.clone(), has_stride0: false };
-                // The temporaries keep the buffers alive across the call.
-                err = attempt::<T>(
-                    dev,
-                    family,
-                    &subscripts,
-                    &a2.view(),
-                    &pa2,
-                    Some((&b2.view(), &pb2)),
-                    d,
-                    modes_d,
-                    desc3,
-                );
-            },
-            None => {
-                err = attempt::<T>(dev, family, &subscripts, &a2.view(), &pa2, None, d, modes_d, desc3);
-            },
-        }
+        let temps: Vec<Tensor<T, DeviceCuda, IxD>> =
+            ops.iter().map(|(v, _)| materialize::<T>(dev, v)).collect::<Result<_>>()?;
+        let plans2: Vec<OperandPlan> = ops
+            .iter()
+            .zip(temps.iter())
+            .map(|((_, p), t)| OperandPlan { layout: t.layout().clone(), modes: p.modes.clone(), has_stride0: false })
+            .collect();
+        let views2: Vec<TensorView<'_, T, DeviceCuda, IxD>> = temps.iter().map(|t| t.view()).collect();
+        let ops2: Operands<'_, '_, T> = views2.iter().zip(plans2.iter()).collect();
+        err = attempt::<T>(dev, family, &subscripts, &ops2, d, modes_d, desc3);
     }
     let _ = mode_name;
     err?;

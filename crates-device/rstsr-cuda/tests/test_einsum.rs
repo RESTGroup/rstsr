@@ -656,6 +656,76 @@ fn einsum_matches_oracle_f64() {
     assert_close(&to_host(&g), &want, "five-operand path (the tblis docstring)");
 }
 
+/// `optimize = false` is one step of all the operands (`NoOptimize`): two run as
+/// a contraction, three as one cuTENSOR trinary contraction, four or more are
+/// refused (a panic for `einsum`, an error for `einsum_f`).
+#[test]
+fn einsum_no_optimize_trinary() {
+    let Some(dev) = device_or_skip() else { return };
+    let t = |v: Vec<f64>, shape: &[usize]| rt::asarray((v, &dev)).into_shape(shape.to_vec()).into_dim::<IxD>();
+
+    // ij,jk,kl->il : every pair shares one contracted label
+    let (a, b, c) = (t(data(3 * 4, 91), &[3, 4]), t(data(4 * 5, 92), &[4, 5]), t(data(5 * 6, 93), &[5, 6]));
+    let (av, bv, cv) = (data(3 * 4, 91), data(4 * 5, 92), data(5 * 6, 93));
+    let inputs = &[(&av[..], vec![3, 4]), (&bv[..], vec![4, 5]), (&cv[..], vec![5, 6])];
+    let want = naive_einsum("ij,jk,kl->il", inputs);
+    let got = rt::cuda::einsum("ij,jk,kl->il", (&a, &b, &c), false, None);
+    assert_eq!(got.shape(), &[3, 6]);
+    assert_close(&to_host(&got), &want, "trinary ij,jk,kl->il");
+    // the implicit output and an outer operand
+    let got = rt::cuda::einsum("ij,jk,kl", (&a, &b, &c), false, None);
+    assert_close(&to_host(&got), &want, "trinary implicit output");
+    let got = rt::cuda::einsum("ij,jk,l->ijl", (&a, &b, t(data(6, 94), &[6])), false, None);
+    let want = naive_einsum("ij,jk,l->ijl", &[
+        (&data(3 * 4, 91), vec![3, 4]),
+        (&data(4 * 5, 92), vec![4, 5]),
+        (&data(6, 94), vec![6]),
+    ]);
+    assert_close(&to_host(&got), &want, "trinary with an outer operand");
+    // a label reduced in one operand only (i of A, absent from E)
+    let got = rt::cuda::einsum("ij,jk,kl->jl", (&a, &b, &c), false, None);
+    let want = naive_einsum("ij,jk,kl->jl", inputs);
+    assert_close(&to_host(&got), &want, "trinary with a singly-reduced label");
+    // a transposed operand view and an extent-1 broadcast operand
+    // (c as a (6, 5) storage, read as its (5, 6) transpose)
+    let d = t(data(6 * 5, 95), &[6, 5]);
+    let dv = data(6 * 5, 95);
+    let mut d_t = vec![0.0; 5 * 6];
+    for k in 0..5 {
+        for l in 0..6 {
+            d_t[k * 6 + l] = dv[l * 5 + k];
+        }
+    }
+    let got = rt::cuda::einsum("ij,jk,kl->il", (&a, &b, &d.view().transpose([1, 0])), false, None);
+    let want = naive_einsum("ij,jk,kl->il", &[
+        (&data(3 * 4, 91), vec![3, 4]),
+        (&data(4 * 5, 92), vec![4, 5]),
+        (&d_t, vec![5, 6]),
+    ]);
+    assert_close(&to_host(&got), &want, "trinary with a transposed operand");
+    let one = t(data(4, 96), &[1, 4]);
+    let got = rt::cuda::einsum("ij,jk,kl->il", (&one, &b, &c), false, None);
+    let want = naive_einsum("ij,jk,kl->il", &[
+        (&data(4, 96), vec![1, 4]),
+        (&data(4 * 5, 92), vec![4, 5]),
+        (&data(5 * 6, 93), vec![5, 6]),
+    ]);
+    assert_close(&to_host(&got), &want, "trinary with a broadcast operand");
+    // `einsum_from` form
+    let mut out: Tensor<f64, DeviceCuda, IxD> = rt::zeros(([3, 6], &dev)).into_dim::<IxD>();
+    out.einsum_from("ij,jk,kl->il", (&a, &b, &c), false, None);
+    assert_close(&to_host(&out), &naive_einsum("ij,jk,kl->il", inputs), "trinary einsum_from");
+
+    // four operands: refused (an error for `_f`, the same error as a panic for `einsum`)
+    let err = rt::cuda::einsum_f("ij,jk,kl,lm->im", (&a, &b, &c, &t(data(6 * 4, 97), &[6, 4])), false, None)
+        .expect_err("four operands in one step are not servable");
+    assert!(matches!(err.inner, RSTSRError::RuntimeError(_)), "{err}");
+    assert!(err.to_string().contains("4 operands"), "{err}");
+    // a pairwise path of the same four operands still runs
+    let got = rt::cuda::einsum("ij,jk,kl,lm->im", (&a, &b, &c, &t(data(6 * 4, 97), &[6, 4])), true, None);
+    assert_eq!(got.shape(), &[3, 4]);
+}
+
 /// `einsum` on the other served dtypes (the step machinery is shared with
 /// tensordot, so one dtype matrix here and the layouts below).
 macro_rules! einsum_dtype_case {
