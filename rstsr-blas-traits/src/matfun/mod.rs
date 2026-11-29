@@ -10,6 +10,7 @@ use rstsr_core::prelude_dev::*;
 
 pub use crate::blas_int;
 
+pub mod expm;
 pub mod fracpow;
 pub mod funm;
 pub mod gauss_legendre;
@@ -19,6 +20,7 @@ pub mod rsf2csf;
 pub mod sqrtm;
 pub mod sqrtm_triu;
 
+pub use expm::expm_kernel;
 pub use fracpow::{
     fractional_power_pade, fractional_power_pade_constant, fractional_power_superdiag_entry,
     remainder_matrix_power_triu,
