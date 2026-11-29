@@ -247,7 +247,7 @@ mod tests {
     use super::*;
 
     fn layout(shape: &[usize], strides: &[isize]) -> Layout<IxD> {
-        Layout::<IxD>::new(shape.to_vec().into(), strides.to_vec().into(), 0).unwrap()
+        Layout::<IxD>::new(shape.to_vec(), strides.to_vec(), 0).unwrap()
     }
 
     fn problem(subscripts: &str, shapes: &[Vec<usize>]) -> Problem {
@@ -365,7 +365,7 @@ mod tests {
     #[test]
     fn plan_offset_kept() {
         let p = problem("ij,jk->ik", &[vec![3, 4], vec![4, 5]]);
-        let lay = Layout::<IxD>::new(vec![3, 4].into(), vec![4, 1].into(), 2).unwrap();
+        let lay = Layout::<IxD>::new(vec![3, 4], vec![4, 1], 2).unwrap();
         let plan = plan_operand("ij", &lay, &p).unwrap();
         assert_eq!(plan.layout.offset(), 2);
     }

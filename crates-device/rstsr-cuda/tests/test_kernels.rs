@@ -1489,30 +1489,23 @@ fn tensordot_col_major_vs_cpu() {
     assert_eq!(got, host_nd(&rt::tensordot(&a_cpu, &b_cpu, ([2], [0]))), "col-major tensordot");
 }
 
-/// The boundary, pinned rather than discovered later: a `K` that is not one stride declines.
-///
-/// Contracting `a`'s axes `[0, 2]` of `(2, 3, 4)` leaves the two contracted axes with a hole
-/// between them in memory (strides `24` and `1`), so no single leading dimension spans `K`. That is
-/// the only kind of case tier 0 refuses: an *orientation* is not a problem — a block with unit
-/// stride on `M` instead of `N` is handed to cuBLAS as `OP_T`, which is why the leading-axis form
-/// in [`tensordot_views_only_vs_cpu`] works.
-///
-/// The verdict is a property of shape and strides alone, so it reproduces without a GPU; the
-/// companion audit in `probe/geomprobe` (bin `tensordot`) walks both sides of it.
+/// The former boundary case, now served: a `K` that is not one stride used to
+/// be refused by the view-GEMM tier (contracting `a`'s axes `[0, 2]` of
+/// `(2, 3, 4)` leaves the contracted axes with a hole between them in
+/// memory), and the cuTENSOR engine computes it against the CPU oracle.
 #[test]
-fn tensordot_refuses_a_contraction_that_needs_a_pack() {
+fn tensordot_computes_a_contraction_the_gemm_tier_refused() {
     require_cuda!();
     let d = DeviceCuda::new(0);
-    let a: Tensor<f64, _, _> = rt::asarray((exact_data(2 * 3 * 4, 80), &d)).into_shape([2, 3, 4]);
-    let b: Tensor<f64, _, _> = rt::asarray((exact_data(2 * 4 * 5, 81), &d)).into_shape([2, 4, 5]);
+    let a_cpu: Tensor<f64, _, _> =
+        rt::asarray((exact_data(2 * 3 * 4, 80), &DeviceCpuSerial::default())).into_shape([2, 3, 4]);
+    let b_cpu: Tensor<f64, _, _> =
+        rt::asarray((exact_data(2 * 4 * 5, 81), &DeviceCpuSerial::default())).into_shape([2, 4, 5]);
+    let a = a_cpu.to_device(&d);
+    let b = b_cpu.to_device(&d);
 
-    match rt::tensordot_f(&a, &b, ([0, 2], [0, 1])) {
-        Ok(_) => panic!("a K with a hole should be refused, but it computed a result"),
-        Err(e) => {
-            let msg = format!("{e}");
-            assert!(msg.contains("packing pass"), "expected the pack reason, got: {msg}");
-        },
-    }
+    let got = host_nd(&rt::tensordot(&a, &b, ([0, 2], [0, 1])));
+    assert_eq!(got, host_nd(&rt::tensordot(&a_cpu, &b_cpu, ([0, 2], [0, 1]))), "K with a hole matches CPU");
 }
 
 /* #endregion */

@@ -95,8 +95,7 @@ impl CutensorCompute64F {
 }
 
 /// An output type with a cuTENSOR compute-mode family: [`Self::Mode`] is the
-/// enum the flags carry for it (the matmul [`CudaMatMulMode`][crate::matmul::CudaMatMulMode]
-/// shape).
+/// enum the flags carry for it (the matmul `CudaMatMulMode` shape).
 pub trait CutensorComputeMode: CutensorDType {
     /// The compute-mode enum of this output type's family.
     type Mode: Copy + core::fmt::Debug;
@@ -107,6 +106,10 @@ pub trait CutensorComputeMode: CutensorDType {
     /// The cuTENSOR compute descriptor of `mode` (the accuracy floor this
     /// call runs at).
     fn cutensor_descriptor(mode: Self::Mode) -> Result<sys::cutensorComputeDescriptor_t>;
+
+    /// The strict descriptor of this output family (the executor's fallback
+    /// when the resolved mode is declined by the hardware at plan time).
+    fn cutensor_strict() -> Result<sys::cutensorComputeDescriptor_t>;
 }
 
 impl CutensorComputeMode for f32 {
@@ -118,6 +121,10 @@ impl CutensorComputeMode for f32 {
 
     fn cutensor_descriptor(mode: Self::Mode) -> Result<sys::cutensorComputeDescriptor_t> {
         mode.descriptor_real()
+    }
+
+    fn cutensor_strict() -> Result<sys::cutensorComputeDescriptor_t> {
+        compute_desc::desc_32f()
     }
 }
 
@@ -131,6 +138,10 @@ impl CutensorComputeMode for Complex<f32> {
     fn cutensor_descriptor(mode: Self::Mode) -> Result<sys::cutensorComputeDescriptor_t> {
         mode.descriptor_complex()
     }
+
+    fn cutensor_strict() -> Result<sys::cutensorComputeDescriptor_t> {
+        compute_desc::desc_32f()
+    }
 }
 
 impl CutensorComputeMode for f64 {
@@ -142,6 +153,10 @@ impl CutensorComputeMode for f64 {
 
     fn cutensor_descriptor(mode: Self::Mode) -> Result<sys::cutensorComputeDescriptor_t> {
         mode.descriptor()
+    }
+
+    fn cutensor_strict() -> Result<sys::cutensorComputeDescriptor_t> {
+        compute_desc::desc_64f()
     }
 }
 
@@ -155,6 +170,10 @@ impl CutensorComputeMode for Complex<f64> {
     fn cutensor_descriptor(mode: Self::Mode) -> Result<sys::cutensorComputeDescriptor_t> {
         mode.descriptor()
     }
+
+    fn cutensor_strict() -> Result<sys::cutensorComputeDescriptor_t> {
+        compute_desc::desc_64f()
+    }
 }
 
 impl CutensorComputeMode for half::f16 {
@@ -166,6 +185,10 @@ impl CutensorComputeMode for half::f16 {
         // The only descriptor the library's table lists for half storage.
         compute_desc::desc_32f()
     }
+
+    fn cutensor_strict() -> Result<sys::cutensorComputeDescriptor_t> {
+        compute_desc::desc_32f()
+    }
 }
 
 impl CutensorComputeMode for half::bf16 {
@@ -174,6 +197,10 @@ impl CutensorComputeMode for half::bf16 {
     fn cutensor_mode(_flags: &CudaRuntimeFlags) -> Self::Mode {}
 
     fn cutensor_descriptor((): Self::Mode) -> Result<sys::cutensorComputeDescriptor_t> {
+        compute_desc::desc_32f()
+    }
+
+    fn cutensor_strict() -> Result<sys::cutensorComputeDescriptor_t> {
         compute_desc::desc_32f()
     }
 }

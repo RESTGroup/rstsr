@@ -40,6 +40,8 @@ pub mod rstsr_structs {
 
 pub mod rstsr_funcs {
     pub use crate::device::{device, device_f, memory_info, memory_info_f};
+    #[cfg(cutensor_bindings)]
+    pub use crate::einsum::{tensordot, tensordot_f, tensordot_with_output, tensordot_with_output_f};
     pub use crate::flags::{default_flags, set_default_flags};
     pub use crate::registry::{device_count, is_available};
     pub use crate::sync::{synchronize, synchronize_f, synchronize_tensor, synchronize_tensor_f};
