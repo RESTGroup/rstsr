@@ -1,0 +1,64 @@
+//! n-dim `cosm` on the BLAS device: the matrix cosine of every matrix slice
+//! of the stack, composed over `expm` (SciPy's `cosm`). A real input takes
+//! the real part of one `expm(i A)` call; a complex input evaluates
+//! `0.5 (expm(i A) + expm(-i A))`. The dtype never changes (real in, real
+//! out; complex in, complex out).
+//!
+//! SciPy may collapse a complex input's result to real when the imaginary
+//! part is everywhere negligible (`_maybe_real`); that decision is
+//! data-dependent, so rstsr keeps a complex result for a complex input.
+//!
+//! The input is not consumed (read-only); the output is always fresh.
+//! Zero-size slices return empty outputs without a driver call. An input
+//! with fewer than two axes or a non-square slice is an `InvalidLayout`
+//! error.
+//!
+//! Overloads: `cosm(a)`, where `a` is `&TensorAny`, `TensorView`, `Tensor`
+//! or `TensorMut`.
+
+use crate::DeviceBLAS;
+use num::Complex;
+use rstsr_blas_traits::prelude::*;
+use rstsr_core::prelude_dev::*;
+use rstsr_linalg_traits::prelude_dev::*;
+use rstsr_linalg_traits::ref_impl_blas::ref_impl_matfun_cosm_f;
+
+/// Device-facing entry of the n-dim `cosm`; see the module documentation.
+pub fn blas_impl_cosm_f<T>(a: TensorReference<'_, T, DeviceBLAS, IxD>) -> Result<Tensor<T, DeviceBLAS, IxD>>
+where
+    T: BlasFloat + From<T::Real>,
+    T::Real: num::Float + num::FromPrimitive,
+    Complex<T::Real>: BlasFloat + From<T>,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+{
+    ref_impl_matfun_cosm_f(a)
+}
+
+/* #region full-args */
+
+#[duplicate_item(
+    ImplType                              ToRef                                    Tr                                 ;
+   [T, D, R: DataAPI<Data = Vec<T>>] [a.view().to_dyn().into()              ] [&TensorAny<R, T, DeviceBLAS, D>   ];
+   ['a, T, D                       ] [a.to_dyn().into()                     ] [TensorView<'a, T, DeviceBLAS, D>  ];
+   [    T, D                       ] [a.view_mut().into_dim::<IxD>().into() ] [Tensor<T, DeviceBLAS, D>         ];
+   ['a, T, D                       ] [a.view_mut().into_dim::<IxD>().into() ] [TensorMut<'a, T, DeviceBLAS, D>  ];
+)]
+impl<ImplType> CosmAPI<DeviceBLAS> for Tr
+where
+    T: BlasFloat + From<T::Real>,
+    T::Real: num::Float + num::FromPrimitive,
+    Complex<T::Real>: BlasFloat + From<T>,
+    D: DimAPI,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+{
+    type Out = Tensor<T, DeviceBLAS, D>;
+    // the owned row never mutates `a`
+    #[allow(unused_mut)]
+    fn cosm_f(self) -> Result<Self::Out> {
+        let mut a = self;
+        let x = blas_impl_cosm_f(ToRef)?;
+        Ok(x.into_dim::<D>())
+    }
+}
+
+/* #endregion */

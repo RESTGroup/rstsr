@@ -11,6 +11,8 @@ use rstsr_core::prelude_dev::*;
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
+   [CosmAPI           ] [cosm            ] [cosm_f            ];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
    [EighAPI           ] [eigh            ] [eigh_f            ];
@@ -33,12 +35,16 @@ use rstsr_core::prelude_dev::*;
    [QrAPI             ] [qr              ] [qr_f              ];
    [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
+   [SinmAPI           ] [sinm            ] [sinm_f            ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
+   [TanmAPI           ] [tanm            ] [tanm_f            ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
 )]
 pub trait LinalgAPI<Inp> {
@@ -57,6 +63,8 @@ pub trait LinalgAPI<Inp> {
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
+   [CosmAPI           ] [cosm            ] [cosm_f            ];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
    [EighAPI           ] [eigh            ] [eigh_f            ];
@@ -79,12 +87,16 @@ pub trait LinalgAPI<Inp> {
    [QrAPI             ] [qr              ] [qr_f              ];
    [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
+   [SinmAPI           ] [sinm            ] [sinm_f            ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
+   [TanmAPI           ] [tanm            ] [tanm_f            ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
 )]
 pub fn func_f<Args, Inp>(args: Args) -> Result<<Args as LinalgAPI<Inp>>::Out>
@@ -99,6 +111,8 @@ where
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
+   [CosmAPI           ] [cosm            ] [cosm_f            ];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
    [EighAPI           ] [eigh            ] [eigh_f            ];
@@ -121,12 +135,16 @@ where
    [QrAPI             ] [qr              ] [qr_f              ];
    [SchurAPI          ] [schur           ] [schur_f           ];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
+   [SinmAPI           ] [sinm            ] [sinm_f            ];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
    [SVDAPI            ] [svd             ] [svd_f             ];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
+   [TanmAPI           ] [tanm            ] [tanm_f            ];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
 )]
 pub fn func<Args, Inp>(args: Args) -> <Args as LinalgAPI<Inp>>::Out
