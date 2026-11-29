@@ -56,18 +56,29 @@ impl DeviceCudaPinned {
     }
 
     /// Allocate `len` uninitialized pinned elements (`cudaHostAllocDefault`).
-    pub fn alloc_f<T: Copy>(&self, len: usize) -> Result<PinnedBuffer<T>> {
-        PinnedBuffer::new_f(self.context(), len)
+    ///
+    /// # Safety
+    ///
+    /// Every element must be initialized before it is read. Use [`Self::zeros_f`],
+    /// [`Self::full_f`], or [`Self::from_vec_f`] for a safe initialized allocation.
+    pub unsafe fn alloc_f<T: Copy>(&self, len: usize) -> Result<PinnedBuffer<T>> {
+        // SAFETY: the caller of `alloc_f` upholds `PinnedBuffer::new_f`'s contract.
+        unsafe { PinnedBuffer::new_f(self.context(), len) }
     }
 
     /// Panicking form of [`Self::alloc_f`].
-    pub fn alloc<T: Copy>(&self, len: usize) -> PinnedBuffer<T> {
-        self.alloc_f(len).rstsr_unwrap()
+    ///
+    /// # Safety
+    ///
+    /// See [`Self::alloc_f`].
+    pub unsafe fn alloc<T: Copy>(&self, len: usize) -> PinnedBuffer<T> {
+        unsafe { self.alloc_f(len) }.rstsr_unwrap()
     }
 
     /// Allocate `len` zeroed pinned elements (host memset).
     pub fn zeros_f<T: Copy + ValidAsZeroBits>(&self, len: usize) -> Result<PinnedBuffer<T>> {
-        let mut buf = self.alloc_f::<T>(len)?;
+        // SAFETY: every byte is initialized by the fill below before the buffer is returned.
+        let mut buf = unsafe { self.alloc_f::<T>(len)? };
         buf.uninit_bytes_mut().fill(MaybeUninit::new(0));
         Ok(buf)
     }
@@ -79,7 +90,8 @@ impl DeviceCudaPinned {
 
     /// Allocate `len` pinned elements set to `value` (host fill).
     pub fn full_f<T: Copy>(&self, len: usize, value: T) -> Result<PinnedBuffer<T>> {
-        let mut buf = self.alloc_f::<T>(len)?;
+        // SAFETY: `fill_host` writes every element before the buffer is returned.
+        let mut buf = unsafe { self.alloc_f::<T>(len)? };
         fill_host(&mut buf, &value);
         Ok(buf)
     }
@@ -91,7 +103,8 @@ impl DeviceCudaPinned {
 
     /// Copy a host `Vec` into a new pinned buffer (host memcpy).
     pub fn from_vec_f<T: Copy>(&self, vec: Vec<T>) -> Result<PinnedBuffer<T>> {
-        let mut buf = self.alloc_f::<T>(vec.len())?;
+        // SAFETY: `copy_vec_into` writes every element before the buffer is returned.
+        let mut buf = unsafe { self.alloc_f::<T>(vec.len())? };
         copy_vec_into(&mut buf, &vec)?;
         Ok(buf)
     }

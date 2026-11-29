@@ -81,7 +81,8 @@ where
         let (storage, layout) = tensor.into_raw_parts();
         let (data, dev) = storage.into_raw_parts();
         let src = data.into_owned().into_raw();
-        let mut dst = PinnedBuffer::<T>::new_f(device.context(), src.len())?;
+        // SAFETY: `d2h_pinned_async` writes every element before `dst` is read.
+        let mut dst = unsafe { PinnedBuffer::<T>::new_f(device.context(), src.len())? };
         transfer::d2h_pinned_async(&dev, &src, &mut dst)?;
         drop(src);
         Ok(TensorAny::new_f(Storage::new(DataOwned::from(dst), device.clone()), layout).rstsr_unwrap())
@@ -98,7 +99,8 @@ where
         tensor: &'l TensorAny<R, T, Self, D>,
         device: &DeviceCudaPinned,
     ) -> Result<TensorAny<Self::ReprTo, T, DeviceCudaPinned, D>> {
-        let mut dst = PinnedBuffer::<T>::new_f(device.context(), tensor.raw().len())?;
+        // SAFETY: `d2h_pinned_async` writes every element before `dst` is read.
+        let mut dst = unsafe { PinnedBuffer::<T>::new_f(device.context(), tensor.raw().len())? };
         transfer::d2h_pinned_async(tensor.storage().device(), tensor.raw(), &mut dst)?;
         let layout = tensor.layout().clone();
         Ok(TensorAny::new_f(Storage::new(DataOwned::from(dst), device.clone()), layout).rstsr_unwrap())
@@ -158,7 +160,8 @@ where
         let (storage, layout) = tensor.into_raw_parts();
         let (data, _) = storage.into_raw_parts();
         let vec = data.into_owned().into_raw();
-        let mut buf = PinnedBuffer::<T>::new_f(device.context(), vec.len())?;
+        // SAFETY: `copy_vec_into` writes every element before `buf` is read.
+        let mut buf = unsafe { PinnedBuffer::<T>::new_f(device.context(), vec.len())? };
         copy_vec_into(&mut buf, &vec)?;
         Ok(TensorAny::new_f(Storage::new(DataOwned::from(buf), device.clone()), layout).rstsr_unwrap())
     }
@@ -201,7 +204,8 @@ mod faer_impls {
             let (storage, layout) = tensor.into_raw_parts();
             let (data, _) = storage.into_raw_parts();
             let vec = data.into_owned().into_raw();
-            let mut buf = PinnedBuffer::<T>::new_f(device.context(), vec.len())?;
+            // SAFETY: `copy_vec_into` writes every element before `buf` is read.
+            let mut buf = unsafe { PinnedBuffer::<T>::new_f(device.context(), vec.len())? };
             copy_vec_into(&mut buf, &vec)?;
             Ok(TensorAny::new_f(Storage::new(DataOwned::from(buf), device.clone()), layout).rstsr_unwrap())
         }

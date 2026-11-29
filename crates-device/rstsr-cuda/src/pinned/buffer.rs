@@ -42,8 +42,17 @@ pub struct PinnedBuffer<T> {
 
 impl<T> PinnedBuffer<T> {
     /// Allocate `len` uninitialized elements with `cudaHostAllocDefault`.
-    pub fn new_f(ctx: &Arc<CudaContext>, len: usize) -> Result<Self> {
-        Self::with_flags_f(ctx, len, pinned_flags::DEFAULT)
+    ///
+    /// # Safety
+    ///
+    /// Every element must be initialized before it is read as a `T`. Prefer
+    /// [`DeviceCudaPinned::zeros_f`](crate::pinned::DeviceCudaPinned::zeros_f),
+    /// [`full_f`](crate::pinned::DeviceCudaPinned::full_f), or
+    /// [`from_vec_f`](crate::pinned::DeviceCudaPinned::from_vec_f) when the buffer is
+    /// initialized immediately.
+    pub unsafe fn new_f(ctx: &Arc<CudaContext>, len: usize) -> Result<Self> {
+        // SAFETY: the caller of `new_f` upholds the same initialization contract.
+        unsafe { Self::with_flags_f(ctx, len, pinned_flags::DEFAULT) }
     }
 
     /// Allocate `len` uninitialized elements with explicit `cuMemHostAlloc` flags (see
@@ -51,8 +60,9 @@ impl<T> PinnedBuffer<T> {
     ///
     /// # Safety
     ///
-    /// The caller must initialize every element before it is read (as a `T` or by a copy).
-    pub fn with_flags_f(ctx: &Arc<CudaContext>, len: usize, flags: u32) -> Result<Self> {
+    /// The caller must initialize every element before it is read as `T` (or by a copy that
+    /// writes every byte before any read).
+    pub unsafe fn with_flags_f(ctx: &Arc<CudaContext>, len: usize, flags: u32) -> Result<Self> {
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
             .ok_or_else(|| rstsr_error!(MemoryError, "pinned buffer length overflow: {len} elements"))?;
@@ -212,7 +222,8 @@ impl<T: Copy> Clone for PinnedBuffer<T> {
 impl<T: Copy> PinnedBuffer<T> {
     /// Fallible deep copy.
     pub fn clone_f(&self) -> Result<Self> {
-        let out = Self::new_f(self.context(), self.len)?;
+        // SAFETY: `out` is fully initialized by the copy below before it is read.
+        let out = unsafe { Self::new_f(self.context(), self.len)? };
         let src = self.as_slice_f()?;
         // SAFETY: `src` and the destination are non-overlapping; the destination is written
         // before it is read.

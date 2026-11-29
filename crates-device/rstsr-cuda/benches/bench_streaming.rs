@@ -244,7 +244,10 @@ fn main() {
     // host reads) vs the default cached pages
     let mut wc_out: Vec<PinnedChunk> = (0..chunks)
         .map(|_| {
-            let buf = PinnedBuffer::<f64>::with_flags_f(pinned.context(), ELEMS, pinned_flags::WRITE_COMBINED).unwrap();
+            // SAFETY: every chunk is filled by `d2h_pinned_async` before it is read.
+            let buf = unsafe {
+                PinnedBuffer::<f64>::with_flags_f(pinned.context(), ELEMS, pinned_flags::WRITE_COMBINED).unwrap()
+            };
             pinned.tensor_f(buf, [ELEMS]).unwrap()
         })
         .collect();

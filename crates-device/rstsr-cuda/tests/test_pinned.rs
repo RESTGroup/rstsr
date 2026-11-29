@@ -78,7 +78,7 @@ fn pinned_host_views_read_write_and_cpu_ops() {
 
     // a CPU op on the views: c = a + b written straight into pinned memory
     let a = dev.tensor_f(dev.from_vec_f(vec.clone()).unwrap(), [3, 4]).unwrap();
-    let mut c = dev.tensor_f(dev.alloc_f::<f64>(12).unwrap(), [3, 4]).unwrap();
+    let mut c = dev.tensor_f(dev.zeros_f::<f64>(12).unwrap(), [3, 4]).unwrap();
     {
         let va = a.host_view();
         let mut vc = c.host_view_mut();
@@ -190,7 +190,7 @@ fn empty_pinned_buffer() {
     require_cuda!();
     let pinned = DeviceCudaPinned::new(0);
     let dev = DeviceCuda::new(0);
-    let buf = pinned.alloc_f::<f64>(0).unwrap();
+    let buf = pinned.zeros_f::<f64>(0).unwrap();
     assert!(buf.is_empty());
     let t = pinned.tensor_f(buf, [0]).unwrap();
     let g = t.to_device(&dev);
@@ -208,7 +208,8 @@ fn drop_with_in_flight_d2h_is_safe() {
     let dev = DeviceCuda::new(0);
     let n = 1 << 24;
     let g = pinned.tensor_f(pinned.from_vec_f(vec![7.0f64; n]).unwrap(), [n]).unwrap().to_device(&dev);
-    let mut out = pinned.alloc_f::<f64>(n).unwrap();
+    // SAFETY: `d2h_pinned_async` fills every element before `out` is read.
+    let mut out = unsafe { pinned.alloc_f::<f64>(n).unwrap() };
     transfer::d2h_pinned_async(&dev, g.raw(), &mut out).unwrap();
     drop(out);
     // allocate again immediately: the freed pages may come back
@@ -253,7 +254,8 @@ fn event_orders_copy_behind_foreign_kernel() {
     let s = rt::add(&src, &src); // kernel on B
     let ev = CudaEvent::new_f(&dev_b).unwrap();
     ev.record(dev_b.stream());
-    let mut out = pinned.alloc_f::<f64>(n).unwrap();
+    // SAFETY: `d2h_pinned_async` fills every element before `out` is read.
+    let mut out = unsafe { pinned.alloc_f::<f64>(n).unwrap() };
     ev.wait(dev_a.stream());
     transfer::d2h_pinned_async(&dev_a, s.raw(), &mut out).unwrap();
     assert_eq!(out.into_vec_f().unwrap(), vec![2.0; n]);
@@ -308,8 +310,13 @@ fn pipeline_three_streams_bitwise_equals_serial() {
     // pipeline
     let pin_in: Vec<_> =
         host_in.iter().map(|v| pinned.tensor_f(pinned.from_vec_f(v.clone()).unwrap(), [n]).unwrap()).collect();
-    let mut pin_out: Vec<_> =
-        (0..chunks).map(|_| pinned.tensor_f(pinned.alloc_f::<f64>(n).unwrap(), [n]).unwrap()).collect();
+    let mut pin_out: Vec<_> = (0..chunks)
+        .map(|_| {
+            // SAFETY: each chunk is filled by `d2h_pinned_async` before it is read.
+            let buf = unsafe { pinned.alloc_f::<f64>(n).unwrap() };
+            pinned.tensor_f(buf, [n]).unwrap()
+        })
+        .collect();
     // pipeline: per-chunk issue; every intermediate drops at the end of the
     // iteration, and the drop-time read events order the frees behind the
     // foreign-stream consumers (the pre-fix version of this test had to keep
@@ -333,6 +340,7 @@ fn pipeline_three_streams_bitwise_equals_serial() {
         assert_eq!(out.raw().to_vec_f().unwrap(), serial[c]);
     }
     // write-combined pages transfer the same bytes
-    let wc = PinnedBuffer::<f64>::with_flags_f(pinned.context(), n, pinned_flags::WRITE_COMBINED).unwrap();
+    // SAFETY: the write-combined buffer is never read; only `byte_len` is checked.
+    let wc = unsafe { PinnedBuffer::<f64>::with_flags_f(pinned.context(), n, pinned_flags::WRITE_COMBINED).unwrap() };
     assert_eq!(wc.byte_len(), n * 8);
 }
