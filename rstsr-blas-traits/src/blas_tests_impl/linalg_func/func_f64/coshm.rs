@@ -43,7 +43,7 @@ fn test_coshm() {
         );
     }
 
-    // the rotation by 0.7 (the re/im extraction on a non-trivial real result)
+    // the rotation by 0.7 (the expm pair on a non-symmetric input)
     let (c7, s7) = (0.7_f64.cos(), 0.7_f64.sin());
     let rot = rt::asarray((vec![c7, -s7, s7, c7], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let got = rt::linalg::coshm(rot.view());

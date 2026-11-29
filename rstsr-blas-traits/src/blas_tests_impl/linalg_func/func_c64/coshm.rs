@@ -1,9 +1,7 @@
 //! n-dim `coshm` conformance on the BLAS device for the complex dtype: the
 //! SciPy 1.18.1 fixtures (the 1x1 entry-wise table, the Hermitian 3x3), the
 //! 1024 fingerprint, the closed forms and identities, the batch / layout
-//! parity and the zero-size cells. A complex input stays complex (SciPy's
-//! `_maybe_real` collapse is data-dependent and not reproduced; see the
-//! module documentation of the entry).
+//! parity and the zero-size cells. A complex input stays complex, as in SciPy.
 
 use super::*;
 
@@ -90,19 +88,50 @@ fn test_coshm_relations() {
 #[test]
 fn test_coshm_batch_and_layout() {
     let device = DeviceBLAS::default();
-    // the logical matrix [[4, 1], [1.5, 3]] in both memory orders
-    let a_f = rt::asarray((vec![4.0, 1.5, 1.0, 3.0], [2, 2].f(), &device)).into_dim::<Ix2>().into_owned();
-    let a_c = rt::asarray((vec![4.0, 1.0, 1.5, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    // the logical matrix [[4+i, 1-i], [1+0.5i, 3+2i]] in both memory orders
+    let a_f = rt::asarray((
+        vec![c64::new(4.0, 1.0), c64::new(1.0, 0.5), c64::new(1.0, -1.0), c64::new(3.0, 2.0)],
+        [2, 2].f(),
+        &device,
+    ))
+    .into_dim::<Ix2>()
+    .into_owned();
+    let a_c = rt::asarray((
+        vec![c64::new(4.0, 1.0), c64::new(1.0, -1.0), c64::new(1.0, 0.5), c64::new(3.0, 2.0)],
+        [2, 2].c(),
+        &device,
+    ))
+    .into_dim::<Ix2>()
+    .into_owned();
     let af = rt::linalg::coshm(a_f.view());
     let ac = rt::linalg::coshm(a_c.view());
     assert!(rt::allclose(af.view(), ac.view(), Some(1e-13)), "the f/c layout parity");
 
     // a batch of two against the single-slice values
-    let stack = rt::asarray((vec![4.0, 9.0, 1.0, 16.0, 1.0, 25.0, 1.0, 36.0], [2, 2, 2].c(), &device))
-        .into_dim::<Ix3>()
-        .into_owned();
+    let stack = rt::asarray((
+        vec![
+            c64::new(4.0, 1.0),
+            c64::new(9.0, 0.0),
+            c64::new(1.0, 0.0),
+            c64::new(16.0, -2.0),
+            c64::new(1.0, 0.0),
+            c64::new(25.0, 1.0),
+            c64::new(1.0, 1.0),
+            c64::new(36.0, 0.0),
+        ],
+        [2, 2, 2].c(),
+        &device,
+    ))
+    .into_dim::<Ix3>()
+    .into_owned();
     let eb = rt::linalg::coshm(stack.view()).into_owned();
-    let slice0 = rt::asarray((vec![4.0, 9.0, 1.0, 16.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    let slice0 = rt::asarray((
+        vec![c64::new(4.0, 1.0), c64::new(9.0, 0.0), c64::new(1.0, 0.0), c64::new(16.0, -2.0)],
+        [2, 2].c(),
+        &device,
+    ))
+    .into_dim::<Ix2>()
+    .into_owned();
     let es = rt::linalg::coshm(slice0.view());
     assert!(
         rt::allclose(eb.i((0, .., ..)).into_dim::<Ix2>().view(), es.view(), Some(1e-13)),
