@@ -24,6 +24,9 @@ fn prefix_axis_visited(n: usize, max_print: usize, min_print: usize) -> Vec<usiz
             } else {
                 None
             }
+        } else if min_print == 0 {
+            // no tail to jump to: the walker prints `...` and ends the axis
+            None
         } else {
             Some(n - min_print)
         };
@@ -114,6 +117,18 @@ mod tests {
         let idxs = touched_element_indices(&layout, 8, 3);
         assert_eq!(idxs.len(), (3 + 3) * (3 + 3));
         assert!(idxs.iter().all(|&i| i >= 5));
+    }
+
+    #[test]
+    fn prefix_axis_matches_walker_advance() {
+        // a truncated axis (9 >= max_print 8): row 0 always, then the last `min_print`
+        // rows; at `min_print = 0` the walker prints `...` only (never index 9)
+        assert_eq!(prefix_axis_visited(9, 8, 0), vec![0]);
+        assert_eq!(prefix_axis_visited(9, 8, 1), vec![0, 8]);
+        assert_eq!(prefix_axis_visited(9, 8, 2), vec![0, 1, 7, 8]);
+        assert_eq!(prefix_axis_visited(9, 8, 3), vec![0, 1, 2, 6, 7, 8]);
+        // a short axis is not truncated
+        assert_eq!(prefix_axis_visited(7, 8, 0), (0..7).collect::<Vec<_>>());
     }
 
     #[test]
