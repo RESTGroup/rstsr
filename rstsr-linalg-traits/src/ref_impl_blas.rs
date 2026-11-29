@@ -1444,6 +1444,73 @@ where
     })
 }
 
+/// The `expm` value of one slice: a tight col-major buffer through the
+/// scaling-and-squaring kernel, rebuilt as an owned column-major tensor.
+pub(crate) fn ref_impl_matfun_expm_slice_f<T, B>(a: TensorView<'_, T, B, Ix2>, device: &B) -> Result<Tensor<T, B, Ix2>>
+where
+    T: BlasFloat + num::FromPrimitive,
+    T::Real: num::Float,
+    B: LapackDriverAPI<T>,
+{
+    let n = a.shape()[0];
+    let a_owned;
+    let a_view = if a.f_prefer() {
+        a
+    } else {
+        a_owned = a.to_contig_f(ColMajor)?.into_owned();
+        a_owned.view()
+    };
+    let data = matfun_kernel::expm_kernel(a_view.raw(), n, device)?;
+    tensor_from_col_major_f(data, n, device)
+}
+
+/// `expm` of a stack: the matrix exponential per matrix slice; the dtype
+/// never changes, so the result is a plain tensor.
+pub fn ref_impl_matfun_expm_f<T, B>(a: TensorReference<'_, T, B, IxD>) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat + num::FromPrimitive,
+    T::Real: num::Float,
+    B: LapackDriverAPI<T>,
+{
+    let device = a.device().clone();
+    let order = device.default_order();
+    let stack = StackLayout::new(a.layout(), 2, order)?;
+    let inner = stack.inner_shape();
+    rstsr_assert_eq!(
+        inner[0],
+        inner[1],
+        InvalidLayout,
+        "expm: matrix a must be square, got {}x{}",
+        inner[0],
+        inner[1]
+    )?;
+    let n = inner[0];
+    let n_batch = stack.len();
+    if n == 0 || n_batch == 0 {
+        // the empty result carries the batch shape and the input dtype, no
+        // driver call
+        return zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device));
+    }
+
+    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let task = || -> Result<Tensor<T, B, IxD>> {
+        // one conversion of the whole stack to the device order (the slices
+        // become contiguous); the in-order owned input is consumed
+        let converted = overwritable_convert_with_order(a, order)?;
+        let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+        let mut out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
+        let out_stack = StackLayout::new(out.view().layout(), 2, order)?;
+        for i in 0..n_batch {
+            let slice = stack_slice_at(converted.view(), &converted_stack, i)?.into_dim::<Ix2>();
+            let x = ref_impl_matfun_expm_slice_f(slice.view(), &device)?;
+            let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?.into_dim::<Ix2>();
+            out_slice.assign_f(x.view())?;
+        }
+        Ok(out)
+    };
+    device.with_blas_num_threads(nthreads, task)
+}
+
 /* #endregion */
 
 /* #region inv */
