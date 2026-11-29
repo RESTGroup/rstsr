@@ -54,7 +54,7 @@ where
     T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
-    DeviceBLAS: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     if p == num::Float::floor(p) {
         // the integer powers: matrix_power is dtype-preserving; the arm
@@ -93,7 +93,7 @@ where
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     D: DimAPI,
-    DeviceBLAS: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     type Out = MatrixFunctionResult<Tensor<T, DeviceBLAS, D>, Tensor<Complex<T::Real>, DeviceBLAS, D>>;
     // the owned row never mutates `a`

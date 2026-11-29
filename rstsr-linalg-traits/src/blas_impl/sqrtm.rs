@@ -44,7 +44,7 @@ where
     T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive,
     T::Real: num::Float,
     Complex<T::Real>: BlasFloat + From<T>,
-    DeviceBLAS: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_sqrtm_f(a)
 }
@@ -64,7 +64,7 @@ where
     T::Real: num::Float,
     Complex<T::Real>: BlasFloat + From<T>,
     D: DimAPI,
-    DeviceBLAS: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     type Out = MatrixFunctionResult<Tensor<T, DeviceBLAS, D>, Tensor<Complex<T::Real>, DeviceBLAS, D>>;
     // the owned row never mutates `a`

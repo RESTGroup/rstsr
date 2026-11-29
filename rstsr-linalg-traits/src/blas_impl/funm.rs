@@ -54,7 +54,7 @@ where
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
-    DeviceBLAS: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_funm_f(a, func)
 }
@@ -75,7 +75,7 @@ where
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
     D: DimAPI,
-    DeviceBLAS: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+    DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     type Out = MatrixFunctionResult<Tensor<T, DeviceBLAS, D>, Tensor<Complex<T::Real>, DeviceBLAS, D>>;
     // the owned row never mutates `a`
