@@ -6,7 +6,7 @@ use rstsr_core::prelude_dev::*;
 
 use super::fracpow::fractional_power_superdiag_entry;
 use super::sqrtm::{sqrtm_recursion, sqrtm_recursion_complex};
-use super::{at, at_mut, matmul_tight};
+use super::{at, at_mut, into_scalar_keep_real, matmul_tight};
 
 /// `r = a^(1 / 2^k) - 1` in Al-Mohy's Briggs form (algorithm (2) of his
 /// 2012 paper), avoiding subtractive cancellation. `k >= 0`.
@@ -221,7 +221,7 @@ where
         for j in 0..n {
             let a = at(t0, ld, j, j);
             let r_jj = briggs_helper(Complex::new(a.re(), a.im()), s as i32);
-            *at_mut(&mut r, n, j, j) = T::into_scalar_keep_real(r_jj);
+            *at_mut(&mut r, n, j, j) = into_scalar_keep_real(r_jj);
         }
         let p = T::Real::from_f64(2.0).unwrap().powi(-(s as i32));
         for j in 0..n.saturating_sub(1) {
@@ -234,7 +234,7 @@ where
                 Complex::new(t12.re(), t12.im()),
                 p,
             );
-            *at_mut(&mut r, n, j, j + 1) = T::into_scalar_keep_real(f12);
+            *at_mut(&mut r, n, j, j + 1) = into_scalar_keep_real(f12);
         }
     }
     Ok((r, s, m))

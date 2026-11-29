@@ -7,7 +7,7 @@ use rstsr_core::prelude_dev::*;
 
 use super::gauss_legendre::gauss_legendre_nodes;
 use super::inv_ssq::inverse_squaring_helper;
-use super::{at, at_mut};
+use super::{at, at_mut, into_scalar_keep_real};
 use crate::lapack_solve::gesv::GESV;
 
 /// The scalar unwinding number: `ceil((imag(z) - pi) / (2 pi))` (the sign
@@ -143,7 +143,7 @@ where
         for j in 0..n {
             let d = at(t, ld, j, j);
             let log_d = Complex::new(d.re(), d.im()).ln();
-            *at_mut(&mut u, n, j, j) = T::into_scalar_keep_real(log_d);
+            *at_mut(&mut u, n, j, j) = into_scalar_keep_real(log_d);
         }
         for j in 0..n.saturating_sub(1) {
             let l1 = at(t, ld, j, j);
@@ -154,7 +154,7 @@ where
                 Complex::new(l2.re(), l2.im()),
                 Complex::new(t12.re(), t12.im()),
             );
-            *at_mut(&mut u, n, j, j + 1) = T::into_scalar_keep_real(f12);
+            *at_mut(&mut u, n, j, j + 1) = into_scalar_keep_real(f12);
         }
     }
     Ok(u)

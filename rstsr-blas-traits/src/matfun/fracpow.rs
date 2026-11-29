@@ -7,7 +7,7 @@ use rstsr_core::prelude_dev::*;
 
 use super::inv_ssq::inverse_squaring_helper;
 use super::logm::unwindk;
-use super::{at, at_mut, matmul_tight};
+use super::{at, at_mut, into_scalar_keep_real, matmul_tight};
 
 /// The superdiagonal entry of a fractional matrix power (Eq. (5.6) of Higham
 /// & Lin 2011).
@@ -134,7 +134,7 @@ where
         for j in 0..n {
             let d = at(t, ld, j, j);
             let dp = Complex::new(d.re(), d.im()).powf(p);
-            *at_mut(&mut u, n, j, j) = T::into_scalar_keep_real(dp);
+            *at_mut(&mut u, n, j, j) = into_scalar_keep_real(dp);
         }
         return Ok(u);
     }
@@ -161,7 +161,7 @@ where
             for j in 0..n {
                 let d = at(t, ld, j, j);
                 let dp = Complex::new(d.re(), d.im()).powf(p_i);
-                *at_mut(&mut u, n, j, j) = T::into_scalar_keep_real(dp);
+                *at_mut(&mut u, n, j, j) = into_scalar_keep_real(dp);
             }
             for j in 0..n.saturating_sub(1) {
                 let l1 = at(t, ld, j, j);
@@ -173,7 +173,7 @@ where
                     Complex::new(t12.re(), t12.im()),
                     p_i,
                 );
-                *at_mut(&mut u, n, j, j + 1) = T::into_scalar_keep_real(f12);
+                *at_mut(&mut u, n, j, j + 1) = into_scalar_keep_real(f12);
             }
         }
     }

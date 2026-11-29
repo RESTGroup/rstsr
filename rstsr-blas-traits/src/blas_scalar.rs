@@ -52,40 +52,10 @@ pub trait BlasFloat:
     + Mul<Self::Real, Output = Self>
     + ExtNum<AbsOut = Self::Real>
 {
-    /// Store a value computed in complex arithmetic into this scalar dtype.
-    /// Identity for the complex dtypes (the imaginary part is meaningful);
-    /// the real-part projection for the real ones, where the caller
-    /// guarantees the value is exactly real (SciPy's keep-it-real branch).
-    fn into_scalar_keep_real(z: Complex<Self::Real>) -> Self;
 }
-
-impl BlasFloat for f32 {
-    fn into_scalar_keep_real(z: Complex<f32>) -> Self {
-        z.re
-    }
-}
-impl BlasFloat for f64 {
-    fn into_scalar_keep_real(z: Complex<f64>) -> Self {
-        z.re
-    }
-}
-impl BlasFloat for Complex<f32> {
-    fn into_scalar_keep_real(z: Complex<f32>) -> Self {
-        z
-    }
-}
-impl BlasFloat for Complex<f64> {
-    fn into_scalar_keep_real(z: Complex<f64>) -> Self {
-        z
-    }
-}
-impl BlasFloat for f16 {
-    fn into_scalar_keep_real(z: Complex<f16>) -> Self {
-        z.re
-    }
-}
-impl BlasFloat for bf16 {
-    fn into_scalar_keep_real(z: Complex<bf16>) -> Self {
-        z.re
-    }
-}
+impl BlasFloat for f32 {}
+impl BlasFloat for f64 {}
+impl BlasFloat for Complex<f32> {}
+impl BlasFloat for Complex<f64> {}
+impl BlasFloat for f16 {}
+impl BlasFloat for bf16 {}

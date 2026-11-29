@@ -4,6 +4,7 @@
 use crate::blas_scalar::BlasFloat;
 use crate::lapack_eig::TRSYL;
 use crate::trait_def::LapackDriverAPI;
+use num::Complex;
 use rstsr_core::prelude::*;
 use rstsr_core::prelude_dev::*;
 
@@ -69,6 +70,19 @@ pub(crate) fn at<T>(buf: &[T], ld: usize, i: usize, j: usize) -> &T {
 pub(crate) fn at_mut<T>(buf: &mut [T], ld: usize, i: usize, j: usize) -> &mut T {
     &mut buf[i + j * ld]
 }
+/// Store a value computed in complex arithmetic into the scalar dtype `T`:
+/// the whole value for a complex `T` (the imaginary part is meaningful);
+/// the real part for a real `T`, where the caller guarantees the value is
+/// exactly real (SciPy's keep-it-real branch).
+///
+/// `Complex` is `#[repr(C)]` with `re` first, so reading the leading
+/// `size_of::<T>()` bytes of the value is the whole value for a complex
+/// dtype and the real part for a real one.
+#[inline]
+pub fn into_scalar_keep_real<T: BlasFloat>(z: Complex<T::Real>) -> T {
+    unsafe { core::ptr::read(core::ptr::addr_of!(z).cast::<T>()) }
+}
+
 /// The tight column-major product of two tight column-major buffers.
 pub(crate) fn matmul_tight<T, B>(a: &[T], ma: usize, na: usize, b: &[T], nb: usize, device: &B) -> Result<Vec<T>>
 where
