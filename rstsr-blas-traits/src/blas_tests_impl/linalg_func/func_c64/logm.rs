@@ -1,7 +1,7 @@
 //! n-dim `logm` conformance on the BLAS device for the complex dtype
-//! (D19-D21): the 1024 fingerprint + identity, the small fixtures against
+//!: the 1024 fingerprint + identity, the small fixtures against
 //! SciPy 1.18.1, the singular error, the batch promotion, the layout
-//! parity, the owned-input rule, the zero-size cells, the D10 error cells
+//! parity, the owned-input rule, the zero-size cells, the error cells
 //! and the result conversions.
 
 use super::*;
@@ -87,7 +87,7 @@ fn test_logm_scalar_and_singular() {
     let v: c64 = x[[0, 0]];
     assert!((v - c64::new(0.0, core::f64::consts::PI)).norm() < 1e-12, "log(-1) = i*pi");
 
-    // a zero eigenvalue: logm errors (D10 InvalidValue)
+    // a zero eigenvalue: logm errors (InvalidValue)
     let a = rt::asarray((
         vec![c64::new(1.0, 0.0), c64::new(0.0, 0.0), c64::new(0.0, 0.0), c64::new(0.0, 0.0)],
         [2, 2].c(),

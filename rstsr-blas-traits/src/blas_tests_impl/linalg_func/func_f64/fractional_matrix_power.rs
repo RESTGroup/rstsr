@@ -1,5 +1,4 @@
-//! n-dim `fractional_matrix_power` conformance on the BLAS device
-//! (D19-D21).
+//! n-dim `fractional_matrix_power` conformance on the BLAS device.
 
 use super::*;
 use num::Complex;
@@ -89,7 +88,7 @@ fn test_fractional_matrix_power_relations() {
 fn test_fractional_matrix_power_branches() {
     let device = DeviceBLAS::default();
     // the rotation [[0, 1], [-1, 0]]: the 0.5 power goes through rsf2csf and
-    // is complex (D5), with the same fp as sqrtm's
+    // is complex, with the same fp as sqrtm's
     let j_mat = rt::asarray((vec![0.0, 1.0, -1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::fractional_matrix_power((j_mat.view(), 0.5));
@@ -101,7 +100,7 @@ fn test_fractional_matrix_power_branches() {
     assert!((fp.re - 0.6833880479784764_f64).abs() < 1e-8, "fp fmp(J, 0.5) = {}", fp.re);
 
     // the singular diag(1, 0, 2) with p = 0.5: the funm fallback keeps the
-    // value diag(1, 0, sqrt(2)) (D10)
+    // value diag(1, 0, sqrt(2))
     let a = rt::asarray((vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0], [3, 3].c(), &device))
         .into_dim::<Ix2>()
         .into_owned();
@@ -116,6 +115,24 @@ fn test_fractional_matrix_power_branches() {
     let x22: f64 = x[[2, 2]];
     assert!((x00 - 1.0).abs() < 1e-12 && x11.abs() < 1e-12);
     assert!((x22 - 2.0_f64.sqrt()).abs() < 1e-12, "the funm fallback: {x22}");
+
+    // the fallback on a NON-symmetric singular matrix (SciPy 1.18.1):
+    // fmp([[1, 2], [1, 2]], 0.5) = [[1, 2], [1, 2]] / sqrt(3)
+    let a2 = rt::asarray((vec![1.0, 2.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::fractional_matrix_power((a2.view(), 0.5));
+    let x = match result {
+        MatrixFunctionResult::Real(x) => x,
+        _ => panic!("real"),
+    };
+    let s = 1.0 / 3.0_f64.sqrt();
+    for i in 0..2 {
+        for j in 0..2 {
+            let v: f64 = x[[i, j]];
+            let e = [1.0, 2.0][j] * s;
+            assert!((v - e).abs() < 1e-10, "the fallback on [[1, 2], [1, 2]]: [{i},{j}] = {v}, exp {e}");
+        }
+    }
 
     // p = 2.0 on the singular base: the integer dispatch is exact
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
@@ -192,7 +209,7 @@ fn test_fractional_matrix_power_zero_size() {
 #[test]
 fn test_fractional_matrix_power_errors() {
     let device = DeviceBLAS::default();
-    // the singular base with a negative power: no value exists (D10)
+    // the singular base with a negative power: no value exists
     let a = rt::asarray((vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0], [3, 3].c(), &device))
         .into_dim::<Ix2>()
         .into_owned();

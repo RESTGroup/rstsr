@@ -1,7 +1,7 @@
-//! n-dim `sqrtm` conformance on the BLAS device (D19-D21): the 1024
+//! n-dim `sqrtm` conformance on the BLAS device: the 1024
 //! fingerprint + identity, the small fixtures against SciPy 1.18.1, the
 //! real/complex branch cells, the triangular shortcut, the batch and
-//! layout parity, the owned-input rule, the zero-size cells, the D10 error
+//! layout parity, the owned-input rule, the zero-size cells, the error
 //! cells and the result conversions.
 
 use super::*;
@@ -64,6 +64,26 @@ fn test_sqrtm() {
 }
 
 #[test]
+fn test_sqrtm_complex_branch_1024() {
+    let device = DeviceBLAS::default();
+    // the a-f64 manifest (13 negative real eigenvalues): the complex branch
+    // at 1024, self-validated by X @ X = A (no portable fingerprint)
+    let a: Vec<f64> = get_vec::<f64>('a')[..1024 * 1024].to_vec();
+    let a = rt::asarray((a, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a_c: Tensor<Complex<f64>, DeviceBLAS, Ix2> =
+        rt::asarray((a.raw().iter().map(|&v| Complex::new(v, 0.0)).collect::<Vec<_>>(), [1024, 1024].c(), &device))
+            .into_dim::<Ix2>()
+            .into_owned();
+    let result: MatFunResultF64 = rt::linalg::sqrtm(a.view());
+    let x = match result {
+        MatrixFunctionResult::Complex(x) => x,
+        _ => panic!("the negative spectrum must promote to complex"),
+    };
+    let xx = rt::matmul(x.view(), x.view());
+    assert!(rt::allclose(xx.view(), a_c.view(), Some(1e-8)), "the complex-branch 1024 sqrtm identity");
+}
+
+#[test]
 fn test_sqrtm_relations() {
     let device = DeviceBLAS::default();
     // the SciPy docstring fixture [[1, 3], [1, 4]]
@@ -87,6 +107,72 @@ fn test_sqrtm_relations() {
     }
     assert_sqrt_identity(&a, &x, "docstring");
 
+    // a quasi-triangular 3x3 whose 2x2 block sits under the recursion cut
+    // (SciPy 1.18.1): the shortcut, the real recursion, a real result
+    let a3 = rt::asarray((vec![1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0], [3, 3].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(a3.view());
+    let x = match result {
+        MatrixFunctionResult::Real(x) => x,
+        _ => panic!("real"),
+    };
+    // the block root is the rotation by pi / 4 scaled by 1 / sqrt(2)
+    let r = core::f64::consts::FRAC_1_SQRT_2;
+    let expected = [[1.0, 0.5, 0.5 - r], [0.0, r, r], [0.0, -r, r]];
+    for i in 0..3 {
+        for j in 0..3 {
+            let v: f64 = x[[i, j]];
+            assert!((v - expected[i][j]).abs() < 1e-9, "sqrtm A3 [{i},{j}] = {v}");
+        }
+    }
+    assert_sqrt_identity(&a3, &x, "A3");
+
+    // a general 4x4 with two complex-pair blocks (Q diag(R, R) Q^T): the
+    // real recursion through ?GEES must never cut a block (SciPy values)
+    let g = rt::asarray((
+        vec![
+            0.3,
+            0.5414430421965029,
+            -0.8379676178272085,
+            0.0681887346266898,
+            -0.5414430421965027,
+            0.3,
+            -0.0681887346266899,
+            -0.8379676178272086,
+            0.8379676178272085,
+            0.0681887346266901,
+            0.3,
+            -0.541443042196503,
+            -0.0681887346266898,
+            0.8379676178272086,
+            0.5414430421965031,
+            0.3,
+        ],
+        [4, 4].c(),
+        &device,
+    ))
+    .into_dim::<Ix2>()
+    .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(g.view());
+    let x = match result {
+        MatrixFunctionResult::Real(x) => x,
+        _ => panic!("real"),
+    };
+    let expected = [
+        [0.819765408788, 0.330242674546, -0.511102084111, 0.041590395188],
+        [-0.330242674546, 0.819765408788, -0.041590395188, -0.511102084111],
+        [0.511102084111, 0.041590395188, 0.819765408788, -0.330242674546],
+        [-0.041590395188, 0.511102084111, 0.330242674546, 0.819765408788],
+    ];
+    for i in 0..4 {
+        for j in 0..4 {
+            let v: f64 = x[[i, j]];
+            assert!((v - expected[i][j]).abs() < 1e-8, "sqrtm G [{i},{j}] = {v}");
+        }
+    }
+    assert_sqrt_identity(&g, &x, "G");
+
     // the singular-PSD rule: sqrtm(diag(1, 0, 0)) = diag(1, 0, 0), no error
     let a = rt::asarray((vec![1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], [3, 3].c(), &device))
         .into_dim::<Ix2>()
@@ -109,7 +195,7 @@ fn test_sqrtm_relations() {
     let x = result.into_real().unwrap();
     assert_eq!(x[[0, 0]], 0.0, "sqrtm(0) = 0");
 
-    // the both-singular 2x2 guard: inf entries, no error (D10)
+    // the both-singular 2x2 guard: inf entries, no error
     let a = rt::asarray((vec![0.0, 1.0, 0.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(a.view());
     let x = result.into_real().unwrap();
@@ -159,6 +245,23 @@ fn test_sqrtm_branches() {
     assert!((z[[0, 1, 1]].re - 2.0_f64).abs() < 1e-12 && z[[0, 1, 1]].im.abs() < 1e-12);
     // slice 1 is the complex one: sqrt(diag(-4, 9)) = diag(2i, 3)
     assert!((z[[1, 0, 0]] - Complex::new(0.0, 2.0)).norm() < 1e-12);
+    // a NON-symmetric real slice next to a complex one: the promoted slice 0
+    // keeps its own entries (not the transpose): sqrtm([[1, 3], [1, 4]])
+    let stack = rt::asarray((vec![1.0, 3.0, 1.0, 4.0, -4.0, 0.0, 0.0, 9.0], [2, 2, 2].c(), &device))
+        .into_dim::<Ix3>()
+        .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::sqrtm(stack.view());
+    let z = match result {
+        MatrixFunctionResult::Complex(z) => z,
+        _ => panic!("the batch must promote to complex"),
+    };
+    let expected = [[0.7559289460184545, 1.133893419027682], [0.3779644730092272, 1.889822365046136]];
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((z[[0, i, j]] - expected[i][j]).norm() < 1e-10, "promoted slice 0 [{i},{j}] = {}", z[[0, i, j]]);
+        }
+    }
 }
 
 #[test]
@@ -184,6 +287,23 @@ fn test_sqrtm_shortcut() {
         _ => panic!("non-exhaustive"),
     };
     assert_sqrt_identity(&a, &x, "the quasi non-standardized block");
+    // a standardized block next to a negative eigenvalue: the shortcut
+    // complexifies, and the rotations must survive the absent Z
+    // (X @ X = A; SciPy 1.18.1 returns a wrong value on this input)
+    let a5 = rt::asarray((vec![0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, -4.0], [3, 3].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(a5.view());
+    let z = match result {
+        MatrixFunctionResult::Complex(z) => z,
+        _ => panic!("complex"),
+    };
+    let a5_c: Tensor<Complex<f64>, DeviceBLAS, Ix2> =
+        rt::asarray((a5.raw().iter().map(|&v| Complex::new(v, 0.0)).collect::<Vec<_>>(), [3, 3].c(), &device))
+            .into_dim::<Ix2>()
+            .into_owned();
+    let zz = rt::matmul(z.view(), z.view());
+    assert!(rt::allclose(zz.view(), a5_c.view(), Some(1e-10)), "the shortcut block + negative eigenvalue");
 }
 
 #[test]

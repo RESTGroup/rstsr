@@ -1,7 +1,7 @@
 //! n-dim `funm` conformance on the BLAS device for the complex dtype
-//! (D19-D21): the 1024 fingerprint + identity, the small fixtures against
+//!: the 1024 fingerprint + identity, the small fixtures against
 //! SciPy 1.18.1, the batch promotion, the layout parity, the owned-input
-//! rule, the zero-size cells, the D10 error cells and the result
+//! rule, the zero-size cells, the error cells and the result
 //! conversions.
 
 use super::*;

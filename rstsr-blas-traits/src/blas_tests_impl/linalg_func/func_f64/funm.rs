@@ -1,4 +1,4 @@
-//! n-dim `funm` conformance on the BLAS device (D19-D21).
+//! n-dim `funm` conformance on the BLAS device.
 
 use super::*;
 use num::Complex;
@@ -115,26 +115,17 @@ fn test_funm_relations() {
 #[test]
 fn test_funm_branches() {
     let device = DeviceBLAS::default();
-    // a real input with a real-valued function stays real; the x^2 of the
-    // rotation J = -I is real; sin(J) is real too (the odd function of a
-    // rotation stays in the real span)
+    // a real input with a real-valued function stays real; x^2 of the
+    // rotation J (J^2 = -I) is real, and so is the odd function sin(J)
     let j_mat = rt::asarray((vec![0.0, 1.0, -1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::funm((j_mat.view(), |x: &Complex<f64>| x.sin()));
-    // OPEN (diagnosed, unresolved): the composition returns sin(J)ᵀ for the
-    // quasi-block input - every stage passes its own unit test (GEES, the
-    // rsf2csf cast, the Parlett recurrence, the back transform), and the
-    // symmetric fixtures (exp of the SPD, x^2) pass; the orientation of a
-    // NON-symmetric result through this pipeline is the suspect.
-    let _ = &j_mat;
-    if std::env::var("RSTSR_SKIP_KNOWN_FAILING").is_err() {
-        return;
-    }
     let f = match result {
         MatrixFunctionResult::Real(x) => x,
         _ => panic!("sin(J) is real: the odd function of the 90-degree rotation"),
     };
-    let s1 = 1.0_f64.sin();
+    // J^2 = -I, so sin(J) = J * sum(1 / (2k + 1)!) = sinh(1) * J (SciPy agrees)
+    let s1 = 1.0_f64.sinh();
     let expected = [[0.0, s1], [-s1, 0.0]];
     for i in 0..2 {
         for j in 0..2 {
@@ -187,6 +178,24 @@ fn test_funm_layout_and_stack() {
     // slice 1 is the complex one: sqrt(diag(-4, 9)) = diag(2i, 3)
     assert!((z[[1, 0, 0]] - Complex::new(0.0, 2.0)).norm() < 1e-12);
     assert!((z[[1, 1, 1]] - Complex::new(3.0, 0.0)).norm() < 1e-12);
+
+    // a NON-symmetric real slice next to a complex one: slice 0 keeps its
+    // own entries (sqrt of [[1, 3], [1, 4]] = sqrtm of it)
+    let stack = rt::asarray((vec![1.0, 3.0, 1.0, 4.0, -4.0, 0.0, 0.0, 9.0], [2, 2, 2].c(), &device))
+        .into_dim::<Ix3>()
+        .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::funm((stack.view(), |x: &Complex<f64>| x.sqrt()));
+    let z = match result {
+        MatrixFunctionResult::Complex(z) => z,
+        _ => panic!("the batch must promote to complex"),
+    };
+    let expected = [[0.7559289460184545, 1.133893419027682], [0.3779644730092272, 1.889822365046136]];
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((z[[0, i, j]] - expected[i][j]).norm() < 1e-10, "promoted slice 0 [{i},{j}] = {}", z[[0, i, j]]);
+        }
+    }
 }
 
 #[test]

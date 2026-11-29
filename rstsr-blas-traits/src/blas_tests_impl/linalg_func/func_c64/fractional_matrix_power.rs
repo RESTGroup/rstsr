@@ -1,8 +1,8 @@
 //! n-dim `fractional_matrix_power` conformance on the BLAS device for the
-//! complex dtype (D19-D21): the 1024 fingerprint self-check against
+//! complex dtype: the 1024 fingerprint self-check against
 //! `sqrtm`, the small fixtures against SciPy 1.18.1, the integer dispatch,
 //! the batch promotion, the layout parity, the owned-input rule, the
-//! zero-size cells, the D10 error cells and the result conversions.
+//! zero-size cells, the error cells and the result conversions.
 
 use super::*;
 use rstsr_core::prelude_dev::RSTSRError;
@@ -20,13 +20,13 @@ fn test_fractional_matrix_power() {
         MatrixFunctionResult::Real(_) => panic!("a complex input stays complex"),
         _ => panic!("non-exhaustive"),
     };
-    // The 1024 fractional power has NO portable fingerprint cell (D20, and
+    // The 1024 fractional power has NO portable fingerprint cell (and
     // deeper: the Schur-Pade algorithm's accuracy depends on the GEES
     // eigenvalue ordering itself - the same library with a different valid
     // ordering moves the fp by hundreds; scipy's own chain on our T
     // reproduces our fp bit-for-bit). The portable cell is the identity
     // X @ X = A; the absolute references live in the Python validator.
-    // X @ X = A at 1e-8. D20 record: the cell passes on OpenBLAS/MKL but
+    // X @ X = A at 1e-8. The cell passes on OpenBLAS/MKL but
     // not AOCL, whose GEES returns an eigenvalue ordering under which the
     // Schur-Pade chain (scipy's own algorithm, verified bit-identical on
     // our T) loses conditioning for this spectrum. The fix belongs at the
@@ -83,7 +83,7 @@ fn test_fractional_matrix_power_docstring() {
 #[test]
 fn test_fractional_matrix_power_singular_error() {
     let device = DeviceBLAS::default();
-    // a negative fractional power of a singular matrix errors (D10)
+    // a negative fractional power of a singular matrix errors
     let a = rt::asarray((
         vec![c64::new(1.0, 0.0), c64::new(0.0, 0.0), c64::new(0.0, 0.0), c64::new(0.0, 0.0)],
         [2, 2].c(),

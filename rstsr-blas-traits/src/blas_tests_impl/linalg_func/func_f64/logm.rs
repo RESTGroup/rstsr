@@ -1,4 +1,4 @@
-//! n-dim `logm` conformance on the BLAS device (D19-D21).
+//! n-dim `logm` conformance on the BLAS device.
 
 use super::*;
 use num::Complex;
@@ -68,6 +68,70 @@ fn test_logm_relations() {
     println!("logm(J) variant is_real = {}", matches!(result, MatrixFunctionResult::Real(_)));
     let fp = fp_real(result);
     assert!((fp - 1.502386799672054).abs() < 1e-8, "fp logm(J) = {fp:.17}");
+
+    // a quasi-triangular 3x3 with a 2x2 block (SciPy 1.18.1): real through
+    // the complex kernel, the imaginary part collapses
+    let a3 = rt::asarray((vec![1.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0], [3, 3].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::logm(a3.view());
+    let x = match result {
+        MatrixFunctionResult::Real(x) => x,
+        _ => panic!("real"),
+    };
+    // log of the rotation block [[0, 1], [-1, 0]] is (pi / 2) * itself
+    let (q, h) = (core::f64::consts::FRAC_PI_4, core::f64::consts::FRAC_PI_2);
+    let expected = [[0.0, q, -q], [0.0, 0.0, h], [0.0, -h, 0.0]];
+    for i in 0..3 {
+        for j in 0..3 {
+            let v: f64 = x[[i, j]];
+            assert!((v - expected[i][j]).abs() < 1e-9, "logm A3 [{i},{j}] = {v}");
+        }
+    }
+
+    // a general 4x4 with two complex-pair blocks: the block diagonal is
+    // non-zero here, so the block entries must come from the complex kernel
+    let g = rt::asarray((
+        vec![
+            0.3,
+            0.5414430421965029,
+            -0.8379676178272085,
+            0.0681887346266898,
+            -0.5414430421965027,
+            0.3,
+            -0.0681887346266899,
+            -0.8379676178272086,
+            0.8379676178272085,
+            0.0681887346266901,
+            0.3,
+            -0.541443042196503,
+            -0.0681887346266898,
+            0.8379676178272086,
+            0.5414430421965031,
+            0.3,
+        ],
+        [4, 4].c(),
+        &device,
+    ))
+    .into_dim::<Ix2>()
+    .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::logm(g.view());
+    let x = match result {
+        MatrixFunctionResult::Real(x) => x,
+        _ => panic!("real"),
+    };
+    let expected = [
+        [0.043088848121, 0.69268948838, -1.072045100288, 0.087236543867],
+        [-0.69268948838, 0.043088848121, -0.087236543867, -1.072045100288],
+        [1.072045100288, 0.087236543867, 0.043088848121, -0.69268948838],
+        [-0.087236543867, 1.072045100288, 0.69268948838, 0.043088848121],
+    ];
+    for i in 0..4 {
+        for j in 0..4 {
+            let v: f64 = x[[i, j]];
+            assert!((v - expected[i][j]).abs() < 1e-8, "logm G [{i},{j}] = {v}");
+        }
+    }
 }
 
 #[test]
@@ -89,6 +153,25 @@ fn test_logm_branches() {
     let z00_im = z[[0, 0]].im;
     assert!(z00_re.abs() < 1e-12 && z00_im.abs() < 1e-12);
     assert!((z[[2, 2]] - Complex::new(ln3, 0.0)).norm() < 1e-12);
+
+    // the batch promotion: a real slice next to a complex one
+    // a NON-symmetric real slice next to a complex one: the promoted slice 0
+    // keeps its own entries: logm([[1, 3], [1, 4]])
+    let stack = rt::asarray((vec![1.0, 3.0, 1.0, 4.0, -1.0, 0.0, 0.0, 1.0], [2, 2, 2].c(), &device))
+        .into_dim::<Ix3>()
+        .into_owned();
+    let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
+        rt::linalg::logm(stack.view());
+    let z = match result {
+        MatrixFunctionResult::Complex(z) => z,
+        _ => panic!("the batch must promote to complex"),
+    };
+    let expected = [[-1.02571087, 2.05142174], [0.68380725, 1.02571087]];
+    for i in 0..2 {
+        for j in 0..2 {
+            assert!((z[[0, i, j]] - expected[i][j]).norm() < 1e-7, "promoted slice 0 [{i},{j}] = {}", z[[0, i, j]]);
+        }
+    }
 
     // the batch promotion: a real slice next to a complex one
     let stack = rt::asarray((vec![4.0, 0.0, 0.0, 9.0, 1.0, 0.0, 0.0, -2.0], [2, 2, 2].c(), &device))
@@ -189,7 +272,7 @@ fn test_logm_zero_size() {
 #[test]
 fn test_logm_errors() {
     let device = DeviceBLAS::default();
-    // a singular matrix: no logarithm exists (D10)
+    // a singular matrix: no logarithm exists
     let a = rt::asarray((vec![1.0, 0.0, 1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let err = rt::linalg::logm_f(a.view()).unwrap_err();
     assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err}");

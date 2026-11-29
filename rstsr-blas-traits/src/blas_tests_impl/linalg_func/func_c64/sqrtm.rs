@@ -1,7 +1,7 @@
 //! n-dim `sqrtm` conformance on the BLAS device for the complex dtype
-//! (D19-D21): the 1024 fingerprint + identity, the small fixtures against
+//!: the 1024 fingerprint + identity, the small fixtures against
 //! SciPy 1.18.1, the batch promotion, the layout parity, the owned-input
-//! rule, the zero-size cells, the D10 error cells and the result
+//! rule, the zero-size cells, the error cells and the result
 //! conversions.
 
 use super::*;
@@ -203,7 +203,7 @@ fn test_sqrtm_zero_size() {
 fn test_sqrtm_errors() {
     let device = DeviceBLAS::default();
     // a stack with mismatched inner dimensions is rejected by the layout
-    // rules before any computation (D10: InvalidLayout)
+    // rules before any computation (InvalidLayout)
     let bad = rt::asarray((vec![c64::new(1.0, 0.0); 12], [2, 2, 3].c(), &device)).into_dim::<Ix3>().into_owned();
     let err = rt::linalg::sqrtm_f(bad.view()).unwrap_err();
     assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "the stack layout must be square");
