@@ -63,6 +63,11 @@
 - `rt::linalg::expm` (SciPy `expm`, the matrix exponential by
   scaling-and-squaring) is an RSTSR extension beyond the Array API and
   NumPy; it is implemented by the BLAS devices only.
+- `rt::linalg::cosm` / `sinm` / `tanm` / `coshm` / `sinhm` / `tanhm` (SciPy
+  `cosm` / `sinm` / `tanm` / `coshm` / `sinhm` / `tanhm`, the
+  trigonometric and hyperbolic matrix functions composed over `expm`) are
+  RSTSR extensions beyond the Array API and NumPy; they are implemented by
+  the BLAS devices only.
 - `rt::linalg::cho_factor` / `rt::linalg::cho_solve` (SciPy `cho_factor` /
   `cho_solve`, the packed Cholesky factor and its triangular solves) are
   RSTSR extensions beyond the Array API and NumPy; they are implemented by
