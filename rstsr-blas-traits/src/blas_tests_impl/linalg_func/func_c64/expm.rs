@@ -1,8 +1,9 @@
 //! n-dim `expm` conformance on the BLAS device for the complex dtype: the
 //! 1024 fingerprint, the small fixtures against SciPy 1.18.1, the complex
 //! triangular refresh closed forms, the nilpotent series cell, the carried
-//! identities (`expm(logm(A))`, `funm(A, exp)`), the batch and layout
-//! parity, the owned-input rule, the zero-size cells and the error cells.
+//! identities (`expm(logm(A))`, `funm(A, exp)`), the degree arms (`(m, s)`
+//! against SciPy's `pick_pade_structure`), the batch and layout parity, the
+//! owned-input rule, the zero-size cells and the error cells.
 
 use super::*;
 use rstsr::prelude::linalg::*;
@@ -22,7 +23,7 @@ fn test_expm() {
     let e = rt::linalg::expm(a.view());
     let fp = fp_expm(&e);
     let ref_fp = c64::new(-8.897557030163795e+19_f64, -1.1657372172968477e+20_f64);
-    assert!((fp - ref_fp).norm() < 1e-6 * ref_fp.norm(), "fp expm a-c64 = {fp:?}");
+    assert!((fp - ref_fp).norm() < 1e-10 * ref_fp.norm(), "fp expm a-c64 = {fp:?}");
 
     // a small dense complex fixture (Hermitian + 3I)
     let av: Vec<c64> = get_vec::<c64>('a')[..25].to_vec();
@@ -130,6 +131,58 @@ fn test_expm_relations() {
         _ => panic!("non-exhaustive"),
     };
     assert!(rt::allclose(f.view(), e.view(), Some(1e-9)), "funm(T4c, exp) != expm(T4c)");
+}
+
+#[test]
+fn test_expm_degree_arms() {
+    // `(m, s)` of a row-major buffer, SciPy 1.18.1 `pick_pade_structure_z`
+    let device = DeviceBLAS::default();
+    let pick = |a: &[c64], n: usize| {
+        let col: Vec<c64> = (0..n).flat_map(|j| (0..n).map(move |i| a[i * n + j])).collect();
+        let prep = rstsr_blas_traits::matfun::expm::pick_pade_structure(&col, n, &device).unwrap();
+        (prep.m, prep.s)
+    };
+    // the f64 `BIG` fixture made complex (imaginary part = re / 10)
+    let big_re: [f64; 25] = [
+        3.3815658597972735,
+        -17.677888585365597,
+        -30.47872223423775,
+        13.173099919547399,
+        17.29043007620337,
+        -17.677888585365597,
+        8.26566527786484,
+        -1.3455760939833836,
+        0.5715785950270913,
+        10.014931368959994,
+        -30.47872223423775,
+        -1.3455760939833836,
+        -14.77376990671183,
+        2.8357522837360736,
+        -1.4210138283182907,
+        13.173099919547399,
+        0.5715785950270912,
+        2.8357522837360736,
+        46.14575384464797,
+        20.004826439607903,
+        17.29043007620337,
+        10.014931368959994,
+        -1.4210138283182898,
+        20.004826439607903,
+        -7.019215075598275,
+    ];
+    let big: Vec<c64> = big_re.iter().map(|&v| c64::new(v, v / 10.0)).collect();
+    let scaled = |f: f64| big.iter().map(|v| v * f).collect::<Vec<_>>();
+    assert_eq!(pick(&scaled(1e-5), 5), (3, 0));
+    assert_eq!(pick(&scaled(1e-3), 5), (5, 0));
+    assert_eq!(pick(&scaled(1e-2), 5), (7, 0));
+    assert_eq!(pick(&scaled(2.5e-2), 5), (9, 0));
+    assert_eq!(pick(&big, 5), (13, 4));
+    // the l-chain drive on the complex nilpotent block
+    let mut chain = vec![c64::new(0.0, 0.0); 32 * 32];
+    for i in 0..26 {
+        chain[i * 32 + i + 1] = c64::new(2.0_f64.powi(20), 0.0);
+    }
+    assert_eq!(pick(&chain, 32), (13, 18));
 }
 
 #[test]

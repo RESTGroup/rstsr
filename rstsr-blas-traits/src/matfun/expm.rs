@@ -81,12 +81,13 @@ where
     }
 }
 
-/// `k` more multiplications of the running vector by `|A|`.
+/// `2k` more multiplications of the running vector by `|A|` (SciPy's loop
+/// of `k` iterations, two matvecs each).
 fn spin_chain<R>(abs_a: &[R], w: &mut [R], tmp: &mut [R], k: usize, n: usize)
 where
     R: num::Float,
 {
-    for _ in 0..k {
+    for _ in 0..2 * k {
         abs_matvec(abs_a, w, tmp, n);
         w.swap_with_slice(tmp);
     }
@@ -100,13 +101,13 @@ where
     w.iter().fold(R::zero(), |m, &v| m.max(v))
 }
 
-/// `ceil(log2(x))` clamped to `[0, cap]`: the estimator's `lm`, where the
+/// `ceil(log2(x) / div)` clamped to `[0, cap]`: the estimator's `lm`, where the
 /// over- and underflow infinities mean "no extra scaling" (zero).
-fn usize_ceil_log2<R>(x: R, cap: usize) -> usize
+fn usize_ceil_log2<R>(x: R, div: usize, cap: usize) -> usize
 where
     R: num::Float,
 {
-    let c = x.log2().ceil();
+    let c = (x.log2() / R::from(div).unwrap()).ceil();
     if !c.is_finite() || c <= R::zero() {
         0
     } else {
@@ -156,7 +157,7 @@ where
 /* #region degree selection */
 
 /// The Padé degree `m`, the scaling `s` and the (scaled) powers of one slice.
-pub(crate) struct ExpmPrep<T> {
+pub struct ExpmPrep<T> {
     pub m: usize,
     pub s: usize,
     pub a: Vec<T>,
@@ -168,7 +169,7 @@ pub(crate) struct ExpmPrep<T> {
 }
 
 /// SciPy's `pick_pade_structure` with the exact `A^8` / `A^10` norms.
-pub(crate) fn pick_pade_structure<T, B>(a: &[T], n: usize, device: &B) -> Result<ExpmPrep<T>>
+pub fn pick_pade_structure<T, B>(a: &[T], n: usize, device: &B) -> Result<ExpmPrep<T>>
 where
     T: BlasFloat + num::FromPrimitive,
     T::Real: num::Float,
@@ -186,13 +187,24 @@ where
         c(2.097847961257068e+000),
         c(4.25),
     ];
-    let coeff = [
-        c(1.1191048088221578e-11),
-        c(1.1167770708198077e-06),
-        c(4.982612431049347e-1),
-        c(6.56628625e5),
-        c(1.2573361865339437e+19),
-    ];
+    // SciPy's single-precision paths carry their own `coeff` table
+    let coeff = if core::mem::size_of::<T::Real>() == 4 {
+        [
+            c(6.008148193359375e-3),
+            c(5.995651245117188e2),
+            c(2.67501968e8),
+            c(3.52524808749056e14),
+            c(6.750272251550805e27),
+        ]
+    } else {
+        [
+            c(1.1191048088221578e-11),
+            c(1.1167770708198077e-06),
+            c(4.982612431049347e-1),
+            c(6.56628625e5),
+            c(1.2573361865339437e+19),
+        ]
+    };
 
     let mut abs_a: Vec<T::Real> = a.iter().map(|&v| v.abs()).collect();
     let mut w = vec![T::Real::one(); n];
@@ -211,14 +223,14 @@ where
 
     // m = 3: the 1-norm estimate of |A|^7 (6 spins after the first)
     spin_chain(&abs_a, &mut w, &mut tmp, 3, n);
-    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[0], 1024);
+    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[0], 6, 1024);
     if eta0 < theta[0] && lm == 0 {
         return Ok(ExpmPrep { m: 3, s: 0, a: a.to_vec(), a2, a4, a6, a8: Vec::new() });
     }
 
     // m = 5: the 1-norm estimate of |A|^11
     spin_chain(&abs_a, &mut w, &mut tmp, 2, n);
-    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[1], 1024);
+    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[1], 10, 1024);
     if eta1 < theta[1] && lm == 0 {
         return Ok(ExpmPrep { m: 5, s: 0, a: a.to_vec(), a2, a4, a6, a8: Vec::new() });
     }
@@ -228,14 +240,14 @@ where
     let d8 = <T::Real as Float>::powf(norm1(&a8, n), c(0.125));
     let eta2 = d6.max(d8);
     spin_chain(&abs_a, &mut w, &mut tmp, 2, n);
-    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[2], 1024);
+    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[2], 14, 1024);
     if eta2 < theta[2] && lm == 0 {
         return Ok(ExpmPrep { m: 7, s: 0, a: a.to_vec(), a2, a4, a6, a8 });
     }
 
     // m = 9
     spin_chain(&abs_a, &mut w, &mut tmp, 2, n);
-    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[3], 1024);
+    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[3], 18, 1024);
     if eta2 < theta[3] && lm == 0 {
         return Ok(ExpmPrep { m: 9, s: 0, a: a.to_vec(), a2, a4, a6, a8 });
     }
@@ -245,7 +257,7 @@ where
     let d10 = <T::Real as Float>::powf(norm1(&a10, n), c(0.1));
     let eta3 = d8.max(d10);
     let eta4 = eta2.min(eta3);
-    let mut s = usize_ceil_log2(eta4 / theta[4], 1024);
+    let mut s = usize_ceil_log2(eta4 / theta[4], 1, 1024);
     if s != 0 {
         // the spin vector holds |A|^19 x 1 after 19 matvecs; the abs matrix
         // and the norm are rescaled to `A / 2^s`
@@ -260,7 +272,7 @@ where
         norm_a = norm_a * p;
     }
     spin_chain(&abs_a, &mut w, &mut tmp, 4, n);
-    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[4], 1024);
+    let lm = usize_ceil_log2(spin_max(&w) / norm_a / coeff[4], 26, 1024);
     s += lm;
 
     let prep = if s != 0 {
@@ -460,6 +472,9 @@ where
         + DeviceRawAPI<MaybeUninit<T>, Raw = Vec<MaybeUninit<T>>>
         + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {
+    if n == 0 {
+        return Ok(Vec::new());
+    }
     if n == 1 {
         return Ok(vec![a[0].exp()]);
     }
@@ -527,13 +542,16 @@ mod test {
 
     #[test]
     fn test_usize_ceil_log2() {
-        assert_eq!(usize_ceil_log2(4.0_f64, 1024), 2);
-        assert_eq!(usize_ceil_log2(4.1_f64, 1024), 3);
-        assert_eq!(usize_ceil_log2(1.0_f64, 1024), 0);
-        assert_eq!(usize_ceil_log2(0.5_f64, 1024), 0);
-        assert_eq!(usize_ceil_log2(0.0_f64, 1024), 0);
-        assert_eq!(usize_ceil_log2(f64::INFINITY, 1024), 0);
-        assert_eq!(usize_ceil_log2(f64::NAN, 1024), 0);
+        assert_eq!(usize_ceil_log2(4.0_f64, 1, 1024), 2);
+        assert_eq!(usize_ceil_log2(4.1_f64, 1, 1024), 3);
+        assert_eq!(usize_ceil_log2(1.0_f64, 1, 1024), 0);
+        assert_eq!(usize_ceil_log2(0.5_f64, 1, 1024), 0);
+        assert_eq!(usize_ceil_log2(0.0_f64, 1, 1024), 0);
+        // the estimator's divisor: 2^27 through / 26 is two extra scalings
+        assert_eq!(usize_ceil_log2(2.0_f64.powi(27), 26, 1024), 2);
+        assert_eq!(usize_ceil_log2(2.0_f64.powi(26), 26, 1024), 1);
+        assert_eq!(usize_ceil_log2(f64::INFINITY, 26, 1024), 0);
+        assert_eq!(usize_ceil_log2(f64::NAN, 26, 1024), 0);
     }
 
     #[test]

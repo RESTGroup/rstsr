@@ -768,7 +768,7 @@ print("sqrtm a 1024 resid    ", np.abs(sa @ sa - a).max())
 # ### expm
 
 e_spd = scipy.linalg.expm(spd)
-assert np.isclose(fingerprint(e_spd.real), -1.5974377075178114e+27, rtol=1e-7)
+assert np.isclose(fingerprint(e_spd.real), -1.5974377075178114e+27, rtol=1e-10)
 print("expm b-spd 1024 (re)  ", fingerprint(e_spd.real))
 
 e2 = scipy.linalg.expm(A2)
@@ -777,7 +777,7 @@ assert np.allclose(e2, [[21.818928856739998, 78.05063086318573], [26.01687695439
 print("expm docstring 2x2    ", fingerprint(e2))
 
 ea = scipy.linalg.expm(a)
-assert np.isclose(fingerprint(ea), 19826484069161.39, rtol=1e-7)
+assert np.isclose(fingerprint(ea), 19826484069161.39, rtol=1e-10)
 print("expm a-f64 1024       ", fingerprint(ea))
 
 # the triangular refresh (Fragment 2.1): the exact diagonal and first
@@ -817,7 +817,7 @@ big = np.array([
     [1.72904300762033714e+01, 1.00149313689599939e+01, -1.42101382831828982e+00, 2.00048264396079034e+01, -7.01921507559827518e+00],
 ])
 eb = scipy.linalg.expm(big)
-assert np.isclose(fingerprint(eb), 3.568781449300351e+25, rtol=1e-7)
+assert np.isclose(fingerprint(eb), 3.568781449300351e+25, rtol=1e-10)
 print("expm big-norm 5x5     ", fingerprint(eb))
 
 # the degree arms on the funm fixture: the full norm and a small norm

@@ -1,7 +1,8 @@
 //! n-dim `expm` conformance on the BLAS device: the 1024 fingerprints, the
 //! small fixtures against SciPy 1.18.1, the triangular refresh closed
 //! forms, the nilpotent series cells (the estimator boundary at `n = 400`),
-//! the carried identities (`expm(logm(A))`, `funm(A, exp)`), the batch and
+//! the carried identities (`expm(logm(A))`, `funm(A, exp)`), the degree
+//! arms (`(m, s)` against SciPy's `pick_pade_structure`), the batch and
 //! layout parity, the owned-input rule, the zero-size cells and the error
 //! cells.
 
@@ -14,6 +15,36 @@ use rstsr_core::prelude_dev::RSTSRError;
 fn fp_expm(x: &Tensor<f64, DeviceBLAS, Ix2>) -> f64 {
     fingerprint(&x.to_contig_f(RowMajor).unwrap().into_owned())
 }
+
+/// A dense symmetric 5x5 with eigenvalues near +-60 (the degree-arm and
+/// the theta-driven scaling fixture; row-major).
+const BIG: [f64; 25] = [
+    3.3815658597972735,
+    -17.677888585365597,
+    -30.47872223423775,
+    13.173099919547399,
+    17.29043007620337,
+    -17.677888585365597,
+    8.26566527786484,
+    -1.3455760939833836,
+    0.5715785950270913,
+    10.014931368959994,
+    -30.47872223423775,
+    -1.3455760939833836,
+    -14.77376990671183,
+    2.8357522837360736,
+    -1.4210138283182907,
+    13.173099919547399,
+    0.5715785950270912,
+    2.8357522837360736,
+    46.14575384464797,
+    20.004826439607903,
+    17.29043007620337,
+    10.014931368959994,
+    -1.4210138283182898,
+    20.004826439607903,
+    -7.019215075598275,
+];
 
 #[test]
 fn test_expm() {
@@ -34,7 +65,7 @@ fn test_expm() {
     let e = rt::linalg::expm(spd.view());
     let fp = fp_expm(&e);
     let ref_fp = -1.5974377075178114e+27_f64;
-    assert!((fp - ref_fp).abs() < 1e-6 * ref_fp.abs(), "fp expm b-spd = {fp:.10e}");
+    assert!((fp - ref_fp).abs() < 1e-10 * ref_fp.abs(), "fp expm b-spd = {fp:.10e}");
 
     // the a-f64 manifest at 1024 (a large-norm Gaussian)
     let a: Vec<f64> = get_vec::<f64>('a')[..1024 * 1024].to_vec();
@@ -42,7 +73,7 @@ fn test_expm() {
     let e = rt::linalg::expm(a.view());
     let fp = fp_expm(&e);
     let ref_fp = 19826484069161.39_f64;
-    assert!((fp - ref_fp).abs() < 1e-6 * ref_fp.abs(), "fp expm a-f64 = {fp:.10e}");
+    assert!((fp - ref_fp).abs() < 1e-10 * ref_fp.abs(), "fp expm a-f64 = {fp:.10e}");
 
     // the SciPy docstring fixture [[1, 3], [1, 4]]
     let a2 = rt::asarray((vec![1.0, 3.0, 1.0, 4.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
@@ -111,43 +142,41 @@ fn test_expm_relations() {
     assert!((fp - 3.92841459921127).abs() < 1e-8, "fp expm small5 = {fp:.17}");
 
     // the theta-driven scaling on a dense 5x5 with +-60 eigenvalues
-    let big = rt::asarray((
-        vec![
-            3.3815658597972735,
-            -17.677888585365597,
-            -30.47872223423775,
-            13.173099919547399,
-            17.29043007620337,
-            -17.677888585365597,
-            8.26566527786484,
-            -1.3455760939833836,
-            0.5715785950270913,
-            10.014931368959994,
-            -30.47872223423775,
-            -1.3455760939833836,
-            -14.77376990671183,
-            2.8357522837360736,
-            -1.4210138283182907,
-            13.173099919547399,
-            0.5715785950270912,
-            2.8357522837360736,
-            46.14575384464797,
-            20.004826439607903,
-            17.29043007620337,
-            10.014931368959994,
-            -1.4210138283182898,
-            20.004826439607903,
-            -7.019215075598275,
-        ],
-        [5, 5].c(),
-        &device,
-    ))
-    .into_dim::<Ix2>()
-    .into_owned();
+    let big = rt::asarray((BIG.to_vec(), [5, 5].c(), &device)).into_dim::<Ix2>().into_owned();
+
     let e = rt::linalg::expm(big.view());
     let fp = fp_expm(&e);
     let ref_fp = 3.568781449300351e+25_f64;
-    assert!((fp - ref_fp).abs() < 1e-6 * ref_fp.abs(), "fp expm big-norm = {fp:.10e}");
+    assert!((fp - ref_fp).abs() < 1e-10 * ref_fp.abs(), "fp expm big-norm = {fp:.17e}");
+}
+
+#[test]
+fn test_expm_degree_arms() {
+    // `(m, s)` of a row-major buffer, SciPy 1.18.1 `pick_pade_structure`
+    let pick = |a: &[f64], n: usize| {
+        let device = DeviceBLAS::default();
+        let col: Vec<f64> = (0..n).flat_map(|j| (0..n).map(move |i| a[i * n + j])).collect();
+        let prep = rstsr_blas_traits::matfun::expm::pick_pade_structure(&col, n, &device).unwrap();
+        (prep.m, prep.s)
+    };
+    let scaled = |f: f64| BIG.iter().map(|v| v * f).collect::<Vec<_>>();
+    // the five degrees on `BIG` and its scalings
+    assert_eq!(pick(&scaled(1e-5), 5), (3, 0));
+    assert_eq!(pick(&scaled(1e-3), 5), (5, 0));
+    assert_eq!(pick(&scaled(1e-2), 5), (7, 0));
+    assert_eq!(pick(&scaled(2.5e-2), 5), (9, 0));
+    // the theta-driven scaling (eta4 / theta13 = 2^3.9)
+    assert_eq!(pick(&BIG, 5), (13, 4));
+    // the nilpotent 26-chain at 2^20: eta4 = 2^20 drives s = 18, the
+    // |A|^27 estimate vanishes (n = 400 crosses SciPy's estimator boundary;
+    // the exact norms give the same choice)
+    for n in [32usize, 400] {
+        let mut chain = vec![0.0_f64; n * n];
+        for i in 0..26 {
+            chain[i * n + i + 1] = 2.0_f64.powi(20);
+        }
+        assert_eq!(pick(&chain, n), (13, 18), "n = {n}");
+    }
 }
 
 #[test]
