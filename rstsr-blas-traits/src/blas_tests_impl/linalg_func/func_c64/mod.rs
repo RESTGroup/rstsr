@@ -19,8 +19,8 @@ macro_rules! c64 {
 mod cho_factor;
 mod cho_solve;
 mod cholesky;
-mod cosm;
 mod coshm;
+mod cosm;
 mod det;
 mod eig;
 mod eigh;

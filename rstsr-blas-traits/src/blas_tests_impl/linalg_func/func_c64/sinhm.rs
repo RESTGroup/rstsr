@@ -7,7 +7,6 @@
 
 use super::*;
 
-
 /// The fingerprint of a row-major ravel of the result.
 fn fp_sinhm(x: &Tensor<c64, DeviceBLAS, Ix2>) -> c64 {
     fingerprint(&x.to_contig_f(RowMajor).unwrap().into_owned())
@@ -15,9 +14,7 @@ fn fp_sinhm(x: &Tensor<c64, DeviceBLAS, Ix2>) -> c64 {
 
 /// The general 5x5 fixture (the manifest `a` entries) and the identity.
 fn fixture_5x5(device: &DeviceBLAS) -> (Tensor<c64, DeviceBLAS, Ix2>, Tensor<c64, DeviceBLAS, Ix2>) {
-    let a = rt::asarray((get_vec::<c64>('a')[..25].to_vec(), [5, 5].c(), device))
-        .into_dim::<Ix2>()
-        .into_owned();
+    let a = rt::asarray((get_vec::<c64>('a')[..25].to_vec(), [5, 5].c(), device)).into_dim::<Ix2>().into_owned();
     let mut eye = rt::zeros(([5, 5], device)).into_dim::<Ix2>().into_owned();
     {
         let mut e = eye.view_mut();
@@ -32,9 +29,7 @@ fn fixture_5x5(device: &DeviceBLAS) -> (Tensor<c64, DeviceBLAS, Ix2>, Tensor<c64
 fn test_sinhm() {
     let device = DeviceBLAS::default();
     // the 1 x 1 entry-wise table (the scalar branch)
-    let z = rt::asarray((vec![c64::new(2.0, 1.0)], [1, 1].c(), &device))
-        .into_dim::<Ix2>()
-        .into_owned();
+    let z = rt::asarray((vec![c64::new(2.0, 1.0)], [1, 1].c(), &device)).into_dim::<Ix2>().into_owned();
     let got = rt::linalg::sinhm(z.view());
     let want = c64::new(1.959601041421606, 3.165778513216168);
     assert!((got[[0, 0]] - want).norm() < 1e-13, "1x1 = {}", got[[0, 0]]);
@@ -57,42 +52,35 @@ fn test_sinhm() {
     assert!((fp - ref_fp).norm() < 1e-6 * ref_fp.norm(), "fp sinhm sym3 = {fp:?}");
 
     // the a-c64 manifest at 1024 (the assert is relative)
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device))
-        .into_dim::<Ix2>()
-        .into_owned();
+    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
     let got = rt::linalg::sinhm(a.view());
     let fp = fp_sinhm(&got);
     let ref_fp = c64::new(-1.2210748899396528e+20, -2.2695466929008714e+19);
     assert!((fp - ref_fp).norm() < 1e-10 * ref_fp.norm(), "fp sinhm a-c64 = {fp:?}");
-
 }
 
 #[test]
 fn test_sinhm_relations() {
     let device = DeviceBLAS::default();
     let (a5, _eye5) = fixture_5x5(&device);
-        // nilpotent 3-chain: sinh(N) = N
-        let n3: Tensor<c64, DeviceBLAS, Ix2> = rt::zeros(([3, 3], &device)).into_dim::<Ix2>().into_owned();
-        let s = rt::linalg::sinhm(n3.view());
-        assert!(rt::allclose(s.view(), n3.view(), Some(1e-13)), "sinh(N) = N");
+    // nilpotent 3-chain: sinh(N) = N
+    let n3: Tensor<c64, DeviceBLAS, Ix2> = rt::zeros(([3, 3], &device)).into_dim::<Ix2>().into_owned();
+    let s = rt::linalg::sinhm(n3.view());
+    assert!(rt::allclose(s.view(), n3.view(), Some(1e-13)), "sinh(N) = N");
 
-        // the odd identity sinh(-A) = -sinh(A)
-        let s1 = rt::linalg::sinhm(a5.view()).into_owned();
-        let s2 = rt::linalg::sinhm((-&a5).view()).into_owned();
-        let resid = (&s1 + &s2).abs().max_all();
-        assert!(resid < 1e-10, "sinh(-A) + sinh(A) = {resid}");
+    // the odd identity sinh(-A) = -sinh(A)
+    let s1 = rt::linalg::sinhm(a5.view()).into_owned();
+    let s2 = rt::linalg::sinhm((-&a5).view()).into_owned();
+    let resid = (&s1 + &s2).abs().max_all();
+    assert!(resid < 1e-10, "sinh(-A) + sinh(A) = {resid}");
 }
 
 #[test]
 fn test_sinhm_batch_and_layout() {
     let device = DeviceBLAS::default();
     // the logical matrix [[4, 1], [1.5, 3]] in both memory orders
-    let a_f = rt::asarray((vec![4.0, 1.5, 1.0, 3.0], [2, 2].f(), &device))
-        .into_dim::<Ix2>()
-        .into_owned();
-    let a_c = rt::asarray((vec![4.0, 1.0, 1.5, 3.0], [2, 2].c(), &device))
-        .into_dim::<Ix2>()
-        .into_owned();
+    let a_f = rt::asarray((vec![4.0, 1.5, 1.0, 3.0], [2, 2].f(), &device)).into_dim::<Ix2>().into_owned();
+    let a_c = rt::asarray((vec![4.0, 1.0, 1.5, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let af = rt::linalg::sinhm(a_f.view());
     let ac = rt::linalg::sinhm(a_c.view());
     assert!(rt::allclose(af.view(), ac.view(), Some(1e-13)), "the f/c layout parity");
@@ -102,9 +90,7 @@ fn test_sinhm_batch_and_layout() {
         .into_dim::<Ix3>()
         .into_owned();
     let eb = rt::linalg::sinhm(stack.view()).into_owned();
-    let slice0 = rt::asarray((vec![4.0, 9.0, 1.0, 16.0], [2, 2].c(), &device))
-        .into_dim::<Ix2>()
-        .into_owned();
+    let slice0 = rt::asarray((vec![4.0, 9.0, 1.0, 16.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_owned();
     let es = rt::linalg::sinhm(slice0.view());
     assert!(
         rt::allclose(eb.i((0, .., ..)).into_dim::<Ix2>().view(), es.view(), Some(1e-13)),
@@ -119,8 +105,7 @@ fn test_sinhm_zero_size() {
     let e = rt::linalg::sinhm(empty.view());
     assert_eq!(e.shape(), &[0, 0], "the (0, 0) cell");
 
-    let empty_batch: Tensor<c64, DeviceBLAS, Ix3> =
-        rt::zeros(([2usize, 0, 0], &device)).into_dim::<Ix3>().into_owned();
+    let empty_batch: Tensor<c64, DeviceBLAS, Ix3> = rt::zeros(([2usize, 0, 0], &device)).into_dim::<Ix3>().into_owned();
     let e = rt::linalg::sinhm(empty_batch.view()).into_owned();
     assert_eq!(e.shape(), &[2, 0, 0], "the (2, 0, 0) cell");
 }

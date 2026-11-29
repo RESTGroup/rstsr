@@ -1693,9 +1693,7 @@ where
     B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_trig_stack_f(a, "cosm", |v, device| {
-        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
-            Ok(ref_impl_matfun_cos_sin_raw_f(raw, n, device)?.0)
-        })
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| Ok(ref_impl_matfun_cos_sin_raw_f(raw, n, device)?.0))
     })
 }
 
@@ -1710,9 +1708,7 @@ where
     B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_trig_stack_f(a, "sinm", |v, device| {
-        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
-            Ok(ref_impl_matfun_cos_sin_raw_f(raw, n, device)?.1)
-        })
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| Ok(ref_impl_matfun_cos_sin_raw_f(raw, n, device)?.1))
     })
 }
 

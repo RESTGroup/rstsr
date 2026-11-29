@@ -1,8 +1,8 @@
 pub mod cho_factor;
 pub mod cho_solve;
 pub mod cholesky;
-pub mod cosm;
 pub mod coshm;
+pub mod cosm;
 pub mod det;
 pub mod eig;
 pub mod eigh;
@@ -32,5 +32,5 @@ pub mod solve_triangular;
 pub mod sqrtm;
 pub mod svd;
 pub mod svdvals;
-pub mod tanm;
 pub mod tanhm;
+pub mod tanm;

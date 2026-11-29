@@ -1,6 +1,6 @@
 pub mod rstsr_traits {
     pub use crate::traits_def::{
-        ChoFactorAPI, ChoSolveAPI, CholeskyAPI, CosmAPI, CoshmAPI, DetAPI, EigAPI, EighAPI, EigvalsAPI, EigvalshAPI,
+        ChoFactorAPI, ChoSolveAPI, CholeskyAPI, CoshmAPI, CosmAPI, DetAPI, EigAPI, EighAPI, EigvalsAPI, EigvalshAPI,
         FractionalMatrixPowerAPI, FunmAPI, InvAPI, LdlAPI, LogmAPI, LstsqAPI, LuAPI, LuFactorAPI, LuSolveAPI,
         MatrixNormAPI, MatrixPowerAPI, MatrixRankAPI, PinvAPI, QrAPI, SLogDetAPI, SVDvalsAPI, SchurAPI, SinhmAPI,
         SinmAPI, SolveGeneralAPI, SolveSymmetricAPI, SolveTriangularAPI, SqrtmAPI, TanhmAPI, TanmAPI, VectorNormAPI,
@@ -10,7 +10,7 @@ pub mod rstsr_traits {
 
 pub mod rstsr_funcs {
     pub use crate::traits_def::{
-        cho_factor, cho_factor_f, cho_solve, cho_solve_f, cholesky, cholesky_f, cosm, cosm_f, coshm, coshm_f, det,
+        cho_factor, cho_factor_f, cho_solve, cho_solve_f, cholesky, cholesky_f, coshm, coshm_f, cosm, cosm_f, det,
         det_f, eig, eig_f, eigh, eigh_f, eigvals, eigvals_f, eigvalsh, eigvalsh_f, expm, expm_f,
         fractional_matrix_power, fractional_matrix_power_f, funm, funm_f, inv, inv_f, ldl, ldl_f, logm, logm_f, lstsq,
         lstsq_f, lu, lu_f, lu_factor, lu_factor_f, lu_solve, lu_solve_f, matrix_norm, matrix_norm_f, matrix_power,
