@@ -125,10 +125,8 @@ fn test_cuda_prelude() {
     {
         let _ = rt::cuda::cutensor_wrap::compute_desc::desc_32f();
         let _ = cuda::cutensor_wrap::compute_desc::desc_64f();
-        // the einsum/tensordot entries surface as `rt::cuda::*`; the paths are checked
-        // without instantiation (their operand lists are `impl Trait` generics)
-        let _ = rt::cuda::einsum;
-        let _ = rt::cuda::tensordot;
+        // the einsum/tensordot entries surface as `rt::cuda::*`; they are generic over
+        // `impl Trait` operand lists, so their path check is the real call below (GPU branch)
         let _: fn(&rt::cuda::DeviceCuda) = rt::cuda::synchronize;
     }
 
@@ -147,6 +145,18 @@ fn test_cuda_prelude() {
     let expected = rt::sin_f(rt::arange_f((0.0, 5.0, 1.0, &device_cpu)).unwrap()).unwrap();
     // GPU transcendentals differ from libm in the last ulp; compare with a tolerance
     assert!(rt::allclose_f(&expected, &host, None).unwrap());
+
+    // the einsum/tensordot entries, called through the facade namespace (a 2x2
+    // contraction with exact integer values)
+    let ea = rt::arange_f((0.0, 4.0, 1.0, &device)).unwrap().into_shape([2, 2]).into_dim::<IxD>();
+    let eb = rt::arange_f((4.0, 8.0, 1.0, &device)).unwrap().into_shape([2, 2]).into_dim::<IxD>();
+    let got = rt::cuda::einsum("ij,jk->ik", (&ea, &eb), true, None);
+    assert_eq!(got[[0, 0]], 6.0);
+    assert_eq!(got[[0, 1]], 7.0);
+    assert_eq!(got[[1, 0]], 26.0);
+    assert_eq!(got[[1, 1]], 31.0);
+    let got = rt::cuda::tensordot(ea.view(), eb.view(), 1);
+    assert_eq!(got[[1, 1]], 31.0);
 
     // a second function of the namespace, pinned by signature
     let _: fn(&rt::cuda::DeviceCuda) = rt::cuda::synchronize;
