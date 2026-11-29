@@ -7,7 +7,7 @@ use rstsr_core::prelude_dev::*;
 
 use super::inv_ssq::inverse_squaring_helper;
 use super::logm::unwindk;
-use super::{at, at_mut, matmul_tight, ScalarOfComplex};
+use super::{at, at_mut, matmul_tight};
 
 /// The superdiagonal entry of a fractional matrix power (Eq. (5.6) of Higham
 /// & Lin 2011).
@@ -66,7 +66,7 @@ where
 /// non-unit diagonal).
 pub fn fractional_power_pade<T, B>(r: &[T], n: usize, t: T::Real, m: usize, device: &B) -> Result<Vec<T>>
 where
-    T: BlasFloat + ScalarOfComplex,
+    T: BlasFloat,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T>,
 {
@@ -111,7 +111,7 @@ where
 /// superdiagonal replacement with `t * 2^(-i)` before squaring back up.
 pub fn remainder_matrix_power_triu<T, B>(t: &[T], ld: usize, n: usize, p: T::Real, device: &B) -> Result<Vec<T>>
 where
-    T: BlasFloat + ScalarOfComplex,
+    T: BlasFloat,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T> + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {

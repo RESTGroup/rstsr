@@ -38,7 +38,6 @@
 
 use crate::DeviceBLAS;
 use num::Complex;
-use rstsr_blas_traits::matfun::ScalarOfComplex;
 use rstsr_blas_traits::prelude::*;
 use rstsr_core::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::*;
@@ -51,9 +50,9 @@ pub fn blas_impl_funm_f<T, Func>(
     func: &Func,
 ) -> Result<(Option<Tensor<T, DeviceBLAS, IxD>>, Option<Tensor<Complex<T::Real>, DeviceBLAS, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + num::complex::ComplexFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
     DeviceBLAS: LapackDriverAPI<T>
         + LapackDriverAPI<Complex<T::Real>>
@@ -80,9 +79,9 @@ where
 )]
 impl<ImplType> FunmAPI<DeviceBLAS> for (Tr, Func)
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + num::complex::ComplexFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
     D: DimAPI,
     DeviceBLAS: LapackDriverAPI<T>

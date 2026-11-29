@@ -4,7 +4,6 @@
 use crate::blas_scalar::BlasFloat;
 use crate::lapack_eig::TRSYL;
 use crate::trait_def::LapackDriverAPI;
-use num::Complex;
 use rstsr_core::prelude::*;
 use rstsr_core::prelude_dev::*;
 
@@ -70,38 +69,6 @@ pub(crate) fn at<T>(buf: &[T], ld: usize, i: usize, j: usize) -> &T {
 pub(crate) fn at_mut<T>(buf: &mut [T], ld: usize, i: usize, j: usize) -> &mut T {
     &mut buf[i + j * ld]
 }
-
-/// Build a kernel scalar from a complex value (the real dtypes take the
-/// real part — the kernels only produce exactly-real values for the real
-/// dtypes' keep-it-real branches).
-pub trait ScalarOfComplex: BlasFloat {
-    fn scalar_from_complex(z: Complex<Self::Real>) -> Self;
-}
-
-impl ScalarOfComplex for f32 {
-    fn scalar_from_complex(z: Complex<f32>) -> Self {
-        z.re
-    }
-}
-
-impl ScalarOfComplex for f64 {
-    fn scalar_from_complex(z: Complex<f64>) -> Self {
-        z.re
-    }
-}
-
-impl ScalarOfComplex for Complex<f32> {
-    fn scalar_from_complex(z: Complex<f32>) -> Self {
-        z
-    }
-}
-
-impl ScalarOfComplex for Complex<f64> {
-    fn scalar_from_complex(z: Complex<f64>) -> Self {
-        z
-    }
-}
-
 /// The tight column-major product of two tight column-major buffers.
 pub(crate) fn matmul_tight<T, B>(a: &[T], ma: usize, na: usize, b: &[T], nb: usize, device: &B) -> Result<Vec<T>>
 where

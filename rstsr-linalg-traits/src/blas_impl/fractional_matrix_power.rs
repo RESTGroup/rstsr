@@ -35,7 +35,6 @@
 
 use crate::DeviceBLAS;
 use num::Complex;
-use rstsr_blas_traits::matfun::ScalarOfComplex;
 use rstsr_blas_traits::prelude::*;
 use rstsr_core::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::*;
@@ -52,9 +51,9 @@ pub fn blas_impl_fractional_matrix_power_f<T>(
     p: T::Real,
 ) -> Result<(Option<Tensor<T, DeviceBLAS, IxD>>, Option<Tensor<Complex<T::Real>, DeviceBLAS, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + num::FromPrimitive + From<T::Real>,
+    T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     DeviceBLAS: LapackDriverAPI<T>
         + LapackDriverAPI<Complex<T::Real>>
         + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
@@ -99,9 +98,9 @@ where
 )]
 impl<ImplType> FractionalMatrixPowerAPI<DeviceBLAS> for (Tr, T::Real)
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + num::FromPrimitive + From<T::Real>,
+    T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     D: DimAPI,
     DeviceBLAS: LapackDriverAPI<T>
         + LapackDriverAPI<Complex<T::Real>>

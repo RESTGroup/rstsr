@@ -31,7 +31,6 @@
 
 use crate::DeviceBLAS;
 use num::Complex;
-use rstsr_blas_traits::matfun::ScalarOfComplex;
 use rstsr_blas_traits::prelude::*;
 use rstsr_core::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::*;
@@ -43,9 +42,9 @@ pub fn blas_impl_logm_f<T>(
     a: TensorReference<'_, T, DeviceBLAS, IxD>,
 ) -> Result<(Option<Tensor<T, DeviceBLAS, IxD>>, Option<Tensor<Complex<T::Real>, DeviceBLAS, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + num::FromPrimitive + From<T::Real>,
+    T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive + From<T::Real>,
     T::Real: num::Float,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
+    Complex<T::Real>: BlasFloat + From<T>,
     DeviceBLAS: LapackDriverAPI<T>
         + LapackDriverAPI<Complex<T::Real>>
         + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
@@ -71,9 +70,9 @@ where
 )]
 impl<ImplType> LogmAPI<DeviceBLAS> for Tr
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + num::FromPrimitive + From<T::Real>,
+    T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive + From<T::Real>,
     T::Real: num::Float,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
+    Complex<T::Real>: BlasFloat + From<T>,
     D: DimAPI,
     DeviceBLAS: LapackDriverAPI<T>
         + LapackDriverAPI<Complex<T::Real>>

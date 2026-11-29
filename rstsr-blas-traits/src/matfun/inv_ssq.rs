@@ -6,7 +6,7 @@ use rstsr_core::prelude_dev::*;
 
 use super::fracpow::fractional_power_superdiag_entry;
 use super::sqrtm::{sqrtm_recursion, sqrtm_recursion_complex};
-use super::{at, at_mut, matmul_tight, ScalarOfComplex};
+use super::{at, at_mut, matmul_tight};
 
 /// `r = a^(1 / 2^k) - 1` in Al-Mohy's Briggs form (algorithm (2) of his
 /// 2012 paper), avoiding subtractive cancellation. `k >= 0`.
@@ -58,7 +58,7 @@ pub fn inverse_squaring_helper<T, B>(
     fractional_power_replacement: bool,
 ) -> Result<(Vec<T>, usize, usize)>
 where
-    T: BlasFloat + ScalarOfComplex,
+    T: BlasFloat,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T> + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {

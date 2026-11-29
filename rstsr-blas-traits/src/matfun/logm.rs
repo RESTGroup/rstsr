@@ -7,7 +7,7 @@ use rstsr_core::prelude_dev::*;
 
 use super::gauss_legendre::gauss_legendre_nodes;
 use super::inv_ssq::inverse_squaring_helper;
-use super::{at, at_mut, ScalarOfComplex};
+use super::{at, at_mut};
 use crate::lapack_solve::gesv::GESV;
 
 /// The scalar unwinding number: `ceil((imag(z) - pi) / (2 pi))` (the sign
@@ -63,7 +63,7 @@ where
 /// diagonal is an error (`logm` of a singular matrix, D10).
 pub fn logm_triu<T, B>(t: &[T], ld: usize, n: usize, device: &B) -> Result<Vec<T>>
 where
-    T: BlasFloat + ScalarOfComplex,
+    T: BlasFloat,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T> + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {

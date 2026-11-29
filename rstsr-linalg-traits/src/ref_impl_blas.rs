@@ -635,7 +635,6 @@ real scalar (the complexified slices go through `Complex<R>`, which the
 device drivers serve), the complex-input ones over the complex scalar. */
 
 use rstsr_blas_traits::matfun as matfun_kernel;
-use rstsr_blas_traits::matfun::ScalarOfComplex;
 
 /// Per-slice Schur preparation shared by the matrix functions.
 pub(crate) struct SchurPrepF<T, B>
@@ -906,9 +905,9 @@ pub(crate) fn ref_impl_matfun_sqrtm_slice_f<T, B>(
     device: &B,
 ) -> Result<MatrixFunctionResult<Tensor<T, B, Ix2>, Tensor<Complex<T::Real>, B, Ix2>>>
 where
-    T: BlasFloat + ScalarOfComplex,
+    T: BlasFloat,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
+    Complex<T::Real>: BlasFloat + From<T>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *prep.t.shape().first().unwrap();
@@ -952,9 +951,9 @@ pub(crate) fn ref_impl_matfun_logm_slice_f<T, B>(
     device: &B,
 ) -> Result<MatrixFunctionResult<Tensor<T, B, Ix2>, Tensor<Complex<T::Real>, B, Ix2>>>
 where
-    T: BlasFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
+    Complex<T::Real>: BlasFloat + From<T>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *prep.t.shape().first().unwrap();
@@ -1038,9 +1037,9 @@ pub(crate) fn ref_impl_matfun_funm_slice_f<T, B, Func>(
     device: &B,
 ) -> Result<(bool, Tensor<Complex<T::Real>, B, Ix2>)>
 where
-    T: BlasFloat + ScalarOfComplex,
+    T: BlasFloat,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
+    Complex<T::Real>: BlasFloat + From<T>,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
@@ -1096,9 +1095,9 @@ pub(crate) fn ref_impl_matfun_fmp_slice_f<T, B>(
     device: &B,
 ) -> Result<(Option<Tensor<T, B, Ix2>>, Option<Tensor<Complex<T::Real>, B, Ix2>>)>
 where
-    T: BlasFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *a_orig.shape().first().unwrap();
@@ -1322,9 +1321,9 @@ pub fn ref_impl_matfun_sqrtm_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + ScalarOfComplex,
+    T: BlasFloat,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
+    Complex<T::Real>: BlasFloat + From<T>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_stack_f(a, "sqrtm", true, |prep, device| {
@@ -1342,9 +1341,9 @@ pub fn ref_impl_matfun_logm_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
+    Complex<T::Real>: BlasFloat + From<T>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_stack_f(a, "logm", false, |prep, device| {
@@ -1363,9 +1362,9 @@ pub fn ref_impl_matfun_fmp_f<T, B>(
     p: T::Real,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let entry = "fractional_matrix_power";
@@ -1454,9 +1453,9 @@ pub fn ref_impl_matfun_funm_f<T, B, Func>(
     func: &Func,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
+    Complex<T::Real>: BlasFloat + From<T>,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
