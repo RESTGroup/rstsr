@@ -125,9 +125,10 @@ fn test_cuda_prelude() {
     {
         let _ = rt::cuda::cutensor_wrap::compute_desc::desc_32f();
         let _ = cuda::cutensor_wrap::compute_desc::desc_64f();
-        // the einsum/tensordot entries surface as `rt::cuda::*` (resolved on `f64`)
-        let _ = rt::cuda::einsum::<f64>;
-        let _ = rt::cuda::tensordot::<f64, IxD, IxD>;
+        // the einsum/tensordot entries surface as `rt::cuda::*`; the paths are checked
+        // without instantiation (their operand lists are `impl Trait` generics)
+        let _ = rt::cuda::einsum;
+        let _ = rt::cuda::tensordot;
         let _: fn(&rt::cuda::DeviceCuda) = rt::cuda::synchronize;
     }
 
