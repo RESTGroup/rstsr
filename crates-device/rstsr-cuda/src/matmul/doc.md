@@ -43,7 +43,6 @@ println!("{c}"); // `Display` gathers the printed elements; the host waits here
 // [[ 3 2]
 //  [ 7 4]]
 # assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
-# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
 The shape rules are those of [`rt::matmul`] on every device: the last two axes of each operand are
@@ -86,7 +85,6 @@ println!("{big}");
 //  [ 0 7 4 0]
 //  [ 0 0 0 0]]
 # assert_eq!(format!("{big}"), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
-# assert_eq!(format!("{big}"), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
 ```
 
 ## The compute mode of one call: `matmul_from_mode`
@@ -119,7 +117,6 @@ let c: Tensor<f32, DeviceCuda> = a16.matmul_with_mode(&b16, ComputeType32F::Peda
 println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
-# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 # assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 

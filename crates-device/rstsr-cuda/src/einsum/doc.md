@@ -41,7 +41,6 @@ println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
 # assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
-# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
 `true` is the path optimizer (`opt-einsum-path`'s `auto-hq`; `false` is one step of all the
@@ -63,7 +62,6 @@ let a = rt::arange((12., &device)).into_shape([3, 4]);
 let b = rt::arange((20., &device)).into_shape([4, 5]);
 let c = rt::cuda::tensordot(&a, &b, 1); // axis 1 of `a` with axis 0 of `b`: "ij,jk->ik"
 let d = rt::tensordot(&a, &b, 1); // the rstsr-core entry, the same engine
-# assert_eq!(c.shape(), &[3, 5]);
 # assert_eq!(c.shape(), &[3, 5]);
 ```
 
@@ -92,7 +90,6 @@ println!("{big}");
 let mut c: Tensor<f64, DeviceCuda> = rt::full(([2, 2], -1.0, &device));
 c.einsum_from("ij,jk->ik", [&a, &b], true, None); // `c` is the output, overwritten
 # assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
-# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
 Every entry has a fallible `_f` twin; the infallible ones panic with the same error on a malformed
@@ -118,7 +115,6 @@ let e = rt::cuda::einsum("ij,jk,kl->il", [&a, &b, &d], true, None);
 println!("{e}");
 // [[ 8 2]
 //  [ 18 4]]
-# assert_eq!(format!("{e}"), "[[ 8 2]\n [ 18 4]]");
 # assert_eq!(format!("{e}"), "[[ 8 2]\n [ 18 4]]");
 ```
 
@@ -175,7 +171,7 @@ one-shots of their own family; nothing is routed to the matmul chain.
 (`true` is `auto-hq`; `false` is one step of all the operands, see below), the names `opt-einsum-path` knows (`&str`:
 `"opt-einsum"`, `"greedy"`, `"auto"`, `"auto-hq"`, `"dp"`, ...), or a `Greedy`, `RandomGreedy` or
 `DynamicProgramming` value. `memory_limit` is `Into<SizeLimitType>`: `None` (no limit), `true`
-(the size of the largest input) or a byte count (`f64` or `usize`).
+(the size of the largest input) or a byte count (`f64`).
 
 One or two operands give one step. Three or more give a chain of **pairwise** steps, each
 contracting two operands of the shrinking list into a fresh contiguous intermediate, whose
@@ -214,8 +210,9 @@ and a contraction on one device may use different precisions.
 - `F16BF`, `F16F`, `FourX16F`, `NineX16BF`: down-conversion to `bf16` or `f16`, the last two with
   multi-pass compensation; `EightXInt8` (64F): an 8-bit fixed-point emulation. Available from
   cuTENSOR 2.x on, see [resolution](#resolution-and-fallback).
-- `Complex<f32>` keeps `TF32` and `ThreeXTF32` and silently resolves the half-width modes to
-  `F32`: the library has no complex half contraction descriptor.
+- `Complex<f32>` keeps `TF32`, `ThreeXTF32` and `NineX16BF`, and silently resolves the
+  `f16` / `bf16` product modes (`F16BF`, `F16F`, `FourX16F`) to `F32`: the library has no complex
+  half contraction descriptor.
 
 ## Setting a mode
 

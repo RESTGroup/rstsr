@@ -49,46 +49,8 @@ where
     let problem = parse::parse(subscripts, &shapes)?;
     let out_shape = problem.output_shape();
 
-    match problem.zero_case() {
-        ZeroCase::None => {},
-        // An empty output: nothing to write; a summed empty label: zeros.
-        ZeroCase::OutputEmpty => {
-            if let Some(out) = output {
-                rstsr_assert!(
-                    !out.layout().is_broadcasted(),
-                    InvalidLayout,
-                    "cuda einsum: the output must not be a broadcast view (stride 0 with extent > 1)"
-                )?;
-                rstsr_assert_eq!(
-                    out.shape().as_slice(),
-                    out_shape.as_slice(),
-                    InvalidLayout,
-                    "cuda einsum: the output's shape does not match the contraction"
-                )?;
-                return Ok(None);
-            }
-            return Ok(Some(alloc_contig::<T>(&dev, &out_shape)?));
-        },
-        ZeroCase::Zerofill => {
-            if let Some(out) = output {
-                rstsr_assert!(
-                    !out.layout().is_broadcasted(),
-                    InvalidLayout,
-                    "cuda einsum: the output must not be a broadcast view (stride 0 with extent > 1)"
-                )?;
-                rstsr_assert_eq!(
-                    out.shape().as_slice(),
-                    out_shape.as_slice(),
-                    InvalidLayout,
-                    "cuda einsum: the output's shape does not match the contraction"
-                )?;
-                crate::einsum::tensordot::fill_zeros(&dev, out)?;
-                return Ok(None);
-            }
-            return Ok(Some(zeros_tensor::<T>(&dev, &out_shape)?));
-        },
-    }
-    if let Some(out) = output {
+    // A user output: any strides, not a broadcast view, of the contraction's shape.
+    if let Some(out) = output.as_ref() {
         rstsr_assert!(
             !out.layout().is_broadcasted(),
             InvalidLayout,
@@ -100,6 +62,28 @@ where
             InvalidLayout,
             "cuda einsum: the output's shape does not match the contraction"
         )?;
+    }
+
+    match problem.zero_case() {
+        ZeroCase::None => {},
+        // An empty output: nothing to write; a summed empty label: zeros.
+        ZeroCase::OutputEmpty => {
+            return match output {
+                Some(_) => Ok(None),
+                None => Ok(Some(alloc_contig::<T>(&dev, &out_shape)?)),
+            };
+        },
+        ZeroCase::Zerofill => {
+            return match output {
+                Some(out) => {
+                    crate::einsum::tensordot::fill_zeros(&dev, out)?;
+                    Ok(None)
+                },
+                None => Ok(Some(zeros_tensor::<T>(&dev, &out_shape)?)),
+            };
+        },
+    }
+    if let Some(out) = output {
         einsum_into(&dev, &problem, subscripts, &shapes, &views, optimize, memory_limit, out)?;
         return Ok(None);
     }
