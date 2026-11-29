@@ -201,5 +201,10 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
   the SciPy singular-PSD rule (a zero diagonal stays zero, a nilpotent
   block fills `inf`). An in-order owned or mutable input may be consumed
   as scratch.
+- **`expm`** (SciPy `expm`) is **BLAS-only**: `expm(&a)` returns a plain
+  tensor of the input dtype (real in, real out; complex in, complex out) —
+  SciPy's scaling-and-squaring Padé, with the exact diagonal refresh on a
+  triangular input. An in-order owned or mutable input may be consumed as
+  the stack-conversion scratch.
 - The builder structs (`EighArgs`, `SVDArgs`) are BLAS-only. On faer, use the
   tuple overloads shown above.

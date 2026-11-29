@@ -60,6 +60,9 @@
   `sqrtm` / `logm` / `funm` / `fractional_matrix_power`, the matrix
   functions through the Schur form) are RSTSR extensions beyond the Array
   API and NumPy; they are implemented by the BLAS devices only.
+- `rt::linalg::expm` (SciPy `expm`, the matrix exponential by
+  scaling-and-squaring) is an RSTSR extension beyond the Array API and
+  NumPy; it is implemented by the BLAS devices only.
 - `rt::linalg::cho_factor` / `rt::linalg::cho_solve` (SciPy `cho_factor` /
   `cho_solve`, the packed Cholesky factor and its triangular solves) are
   RSTSR extensions beyond the Array API and NumPy; they are implemented by
