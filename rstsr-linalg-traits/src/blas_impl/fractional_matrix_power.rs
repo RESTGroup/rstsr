@@ -17,8 +17,8 @@
 //! The result is [`MatrixFunctionResult`] for a real input: destructures as
 //! `MatrixFunctionResult::Real(x)` / `::Complex(z)`, or convert with
 //! `into_complex` (always valid) / `into_real` (an error when the function
-//! is complex for this input). A complex input has no real alternative and
-//! returns the plain tensor.
+//! is complex for this input). A complex input also returns the enum, with
+//! the `Real` arm unreachable (`into_complex()` hands out the tensor).
 //!
 //! A singular matrix with `p < 0` is an `InvalidValue` error (no value
 //! exists; SciPy fills with NaN); with `p > 0` the `funm` fallback
@@ -38,7 +38,7 @@ use num::Complex;
 use rstsr_blas_traits::prelude::*;
 use rstsr_core::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::*;
-use rstsr_linalg_traits::ref_impl_blas::ref_impl_matfun_fmp_f;
+use rstsr_linalg_traits::ref_impl_blas::{map_entries_f, ref_impl_matfun_fmp_f};
 
 use super::matrix_power::blas_impl_matrix_power_f;
 
@@ -68,11 +68,9 @@ where
             return Ok((Some(x), None));
         }
         // T == Complex<T::Real> here (the identity `From` impl applies);
-        // rebuild the same buffer on the complex slot
-        let shape = x.shape().to_vec();
-        let data: Vec<Complex<T::Real>> = x.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
-        let device = x.device().clone();
-        let z: Tensor<Complex<T::Real>, DeviceBLAS, IxD> = asarray_f((data, shape.c(), &device))?;
+        // the same buffer on the complex slot, in the layout of `x`
+        let z: Tensor<Complex<T::Real>, DeviceBLAS, IxD> =
+            map_entries_f(&x, |v| <Complex<T::Real> as From<T>>::from(*v))?;
         return Ok((None, Some(z)));
     }
     ref_impl_matfun_fmp_f(a, p)

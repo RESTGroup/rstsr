@@ -789,6 +789,31 @@ where
     Ok(t)
 }
 
+/// Re-wrap a tensor's entries through a closure, keeping its exact layout
+/// (a `matmul` output is in the device order, a kernel result
+/// column-major; the raw buffer is only meaningful under that layout).
+pub fn map_entries_f<U, V, B, D>(x: &Tensor<U, B, D>, f: impl FnMut(&U) -> V) -> Result<Tensor<V, B, D>>
+where
+    D: DimAPI,
+    B: DeviceAPI<U, Raw = Vec<U>> + DeviceAPI<V> + DeviceCreationAnyAPI<V, Raw = Vec<V>>,
+{
+    let data: Vec<V> = x.raw().iter().map(f).collect();
+    let storage = x.device().outof_cpu_vec(data)?;
+    Tensor::new_f(storage, x.layout().clone())
+}
+
+/// The complex counterpart of a real slice result (`re = x, im = 0`).
+pub fn to_complex_tensor_f<T, B>(x: &Tensor<T, B, Ix2>) -> Result<Tensor<Complex<T::Real>, B, Ix2>>
+where
+    T: BlasFloat,
+    Complex<T::Real>: BlasFloat + From<T>,
+    B: DeviceAPI<T, Raw = Vec<T>>
+        + DeviceAPI<Complex<T::Real>>
+        + DeviceCreationAnyAPI<Complex<T::Real>, Raw = Vec<Complex<T::Real>>>,
+{
+    map_entries_f::<T, Complex<T::Real>, B, Ix2>(x, |v| <Complex<T::Real> as From<T>>::from(*v))
+}
+
 /// The dtype bounds shared by the matrix-function compositions: the four
 /// LAPACK-backed dtypes only (`T::Real: num::Float` holds for each of them),
 /// the complex counterpart usable as a storage in its own right, and the
@@ -807,9 +832,16 @@ where
     Complex<T::Real>: BlasFloat + From<T>,
 {
     let mut tc: Vec<Complex<T::Real>> = t.iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
-    let mut zc: Vec<Complex<T::Real>> = z
-        .map(|z| z.iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect())
-        .unwrap_or_else(|| vec![<Complex<T::Real> as num::Zero>::zero(); n * n]);
+    // without Schur vectors (the triangular shortcut, `Z = I`) the identity
+    // stands in, so the rotations accumulate into the back-transform factor
+    let mut zc: Vec<Complex<T::Real>> =
+        z.map(|z| z.iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect()).unwrap_or_else(|| {
+            let mut eye = vec![<Complex<T::Real> as num::Zero>::zero(); n * n];
+            for i in 0..n {
+                eye[i + i * n] = <Complex<T::Real> as num::One>::one();
+            }
+            eye
+        });
     if has_2x2 {
         matfun_kernel::rsf2csf(&mut tc, &mut zc, n, n, n);
     }
@@ -880,13 +912,15 @@ where
     false
 }
 
-/// The branch rule of `logm` (D5): the real branch runs unless a real
-/// eigenvalue is negative; complex-pair 2x2 blocks stay real.
-fn logm_keep_real<T>(w: &[Complex<T>]) -> bool
+/// The branch rule of `logm`: the real kernel runs only on a strictly
+/// triangular real form without a negative real eigenvalue. A form with 2x2
+/// blocks takes the complex kernel (`rsf2csf`, SciPy's `_logm`); the result
+/// is then real iff its imaginary part is everywhere negligible.
+fn logm_keep_real<T>(w: &[Complex<T>], has_2x2: bool) -> bool
 where
     T: num::Float + PartialOrd + Copy,
 {
-    !w.iter().any(|lam| lam.im == num::Zero::zero() && lam.re < num::Zero::zero())
+    !has_2x2 && !w.iter().any(|lam| lam.im == num::Zero::zero() && lam.re < num::Zero::zero())
 }
 
 /// The branch rule of the fractional `fractional_matrix_power` (D5): the
@@ -940,7 +974,9 @@ where
         let (mut tc, zc) = complexify_real_schur_f(prep.t.raw(), z_raw, n, prep.has_2x2);
         matfun_kernel::sqrtm_recursion_complex(&mut tc, n, n, device)?;
         let u = tensor_from_col_major_f(tc, n, device)?;
-        let z = if prep.z.is_some() { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
+        // the shortcut with 2x2 blocks: the rotations turned the identity
+        // stand-in into the back-transform factor
+        let z = if prep.z.is_some() || prep.has_2x2 { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
         Ok(MatrixFunctionResult::Complex(back_transform_f(u, z.as_ref())?))
     }
 }
@@ -958,7 +994,7 @@ where
 {
     let n = *prep.t.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
-    if is_complex_input || !logm_keep_real(&prep.w) {
+    if is_complex_input || !logm_keep_real(&prep.w, prep.has_2x2) {
         let z_raw = prep.z.as_ref().map(|z| z.raw().as_slice());
         let (tc, zc) = complexify_real_schur_f(prep.t.raw(), z_raw, n, prep.has_2x2);
         if schur_is_singular_complex(&tc, n) {
@@ -967,14 +1003,25 @@ where
         let u = matfun_kernel::logm_triu(&tc, n, n, device)?;
         let u = tensor_from_col_major_f(u, n, device)?;
         let z = if prep.z.is_some() { Some(tensor_from_col_major_f(zc, n, device)?) } else { None };
-        Ok(MatrixFunctionResult::Complex(back_transform_f(u, z.as_ref())?))
+        let x = back_transform_f(u, z.as_ref())?;
+        if is_complex_input {
+            return Ok(MatrixFunctionResult::Complex(x));
+        }
+        // a real input keeps the real arm when the imaginary part is
+        // everywhere negligible (SciPy's `_maybe_real`: the log of a rotation)
+        let im_max =
+            x.raw().iter().fold(<T::Real as num::Zero>::zero(), |acc, v| <T::Real as num::Float>::max(acc, v.im.abs()));
+        let is_double = core::mem::size_of::<T::Real>() == 8;
+        if matfun_kernel::maybe_real(im_max, is_double) {
+            let x_re = map_entries_f(&x, |v| <T as From<T::Real>>::from(v.re))?;
+            return Ok(MatrixFunctionResult::Real(x_re));
+        }
+        Ok(MatrixFunctionResult::Complex(x))
     } else {
         if schur_is_singular_real(prep.t.raw(), n) {
             rstsr_invalid!("logm: the matrix is singular; no logarithm exists")?;
         }
-        // the real quadrature handles a quasi form with 2x2 blocks (a
-        // rotation's log is real): the solves go through `?GESV` when the
-        // R of the inverse squaring is not upper triangular
+        // the form is strictly triangular: the solves are triangular
         let u = matfun_kernel::logm_triu(prep.t.raw(), n, n, device)?;
         let u = tensor_from_col_major_f(u, n, device)?;
         Ok(MatrixFunctionResult::Real(back_transform_f(u, prep.z.as_ref())?))
@@ -1192,11 +1239,9 @@ where
     let (maybe_real, f) = ref_impl_matfun_funm_slice_f(prep, &func_powf, device)?;
     let q = integer_power_slice_f(a_orig, a_int, device)?;
     if maybe_real && !is_complex_input {
-        // the imaginary parts are negligible: keep the real part. `f` is a
-        // column-major kernel result (tensor_from_col_major_f), so the ravel
-        // below rebuilds it as-is
-        let f_re: Vec<T> = f.raw().iter().map(|v| <T as From<T::Real>>::from(v.re)).collect();
-        let f_re = tensor_from_col_major_f(f_re, n, device)?;
+        // the imaginary parts are negligible: keep the real part in the
+        // layout of `f` (a back-transform output, in the device order)
+        let f_re = map_entries_f(&f, |v| <T as From<T::Real>>::from(v.re))?;
         return Ok((Some(matmul_f(q.view(), f_re.view())?), None));
     }
     let q_c: Vec<Complex<T::Real>> = q.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
@@ -1291,11 +1336,8 @@ where
                     (Some(x), _) => slice.assign_f(x.view())?,
                     (None, Some(x)) => {
                         // the slice stayed real while the batch went complex:
-                        // re = x, im = 0 (D3)
-                        let x_c: Vec<Complex<T::Real>> =
-                            x.raw().iter().map(|&v| <Complex<T::Real> as From<T>>::from(v)).collect();
-                        let x_c = tensor_from_col_major_f(x_c, n, &device)?;
-                        slice.assign_f(x_c.view())?;
+                        // re = x, im = 0, in the slice's own layout
+                        slice.assign_f(to_complex_tensor_f(x)?.view())?
                     },
                     (None, None) => {},
                 }
@@ -1463,15 +1505,8 @@ where
         let (maybe_real, x) = ref_impl_matfun_funm_slice_f(prep, func, device)?;
         if maybe_real {
             // SciPy's funm returns the real part when the imaginary part is
-            // everywhere negligible; the ravel keeps the layout of `x`
-            let data: Vec<T> = x.raw().iter().map(|v| <T as From<T::Real>>::from(v.re)).collect();
-            let n = *x.shape().first().unwrap();
-            let device = x.device().clone();
-            let x = if x.f_prefer() {
-                tensor_from_col_major_f(data, n, &device)?
-            } else {
-                asarray_f((data, [n, n].c(), &device))?.into_dim::<Ix2>()
-            };
+            // everywhere negligible, in the layout of the back-transform output
+            let x = map_entries_f(&x, |v| <T as From<T::Real>>::from(v.re))?;
             Ok((Some(x), None))
         } else {
             Ok((None, Some(x)))

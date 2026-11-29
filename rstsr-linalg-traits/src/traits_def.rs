@@ -834,8 +834,8 @@ impl<T, Z, Sdim> From<SchurResult<T, Z, Sdim>> for (T, Z) {
 /// eigenvalue and no 2x2 block for [`logm`] and [`fractional_matrix_power`];
 /// an everywhere-negligible imaginary part for [`funm`]), and the complex
 /// branch otherwise — the data-dependent rule of SciPy, not the
-/// always-complex `eig` rule. A complex input has no real alternative and
-/// returns the plain tensor.
+/// always-complex `eig` rule. A complex input has no real alternative: it
+/// also returns the enum, with the `Real` arm unreachable.
 ///
 /// The variant is decided for the whole stack: a batch where one slice
 /// needs the complex branch gives `Complex` for every slice.

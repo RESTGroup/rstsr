@@ -15,8 +15,8 @@
 //! The result is [`MatrixFunctionResult`] for a real input: destructures as
 //! `MatrixFunctionResult::Real(x)` / `::Complex(z)`, or convert with
 //! `into_complex` (always valid) / `into_real` (an error when the function
-//! is complex for this input). A complex input has no real alternative and
-//! returns the plain tensor.
+//! is complex for this input). A complex input also returns the enum, with
+//! the `Real` arm unreachable (`into_complex()` hands out the tensor).
 //!
 //! A defective matrix (a repeated eigenvalue with an off-diagonal
 //! coupling) is **not** an error: the recurrence skips the division on a
