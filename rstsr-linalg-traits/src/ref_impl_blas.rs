@@ -1,6 +1,7 @@
 use crate::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
 use crate::traits_def::{EigSide, EighArgs_, MatrixFunctionResult, PinvResult, QrMode, SVDArgs_};
 use num::{Complex, Float, FromPrimitive, One, Zero};
+use rstsr_blas_traits::lapack_solve::GESV;
 use rstsr_blas_traits::prelude::*;
 use rstsr_blas_traits::util::util_layout::get_output_order;
 use rstsr_core::prelude::rt;
@@ -1510,6 +1511,280 @@ where
     };
     device.with_blas_num_threads(nthreads, task)
 }
+
+/* #region matfun trig / hyperbolic */
+
+/// The `expm` evaluations the hyperbolic functions share: `expm(A)` and
+/// `expm(-A)` as tight column-major buffers.
+pub(crate) fn ref_impl_matfun_hyper_expm_pair_raw_f<T, B>(a: &[T], n: usize, device: &B) -> Result<(Vec<T>, Vec<T>)>
+where
+    T: BlasFloat + num::FromPrimitive,
+    T::Real: num::Float,
+    B: LapackDriverAPI<T>,
+{
+    let ea = matfun_kernel::expm_kernel(a, n, device)?;
+    let na: Vec<T> = a.iter().map(|&v| -v).collect();
+    let ema = matfun_kernel::expm_kernel(&na, n, device)?;
+    Ok((ea, ema))
+}
+
+/// The `expm` evaluations the trigonometric functions share: `expm(i A)`
+/// always; also `expm(-i A)` when the input dtype is complex (SciPy's
+/// `cosm`/`sinm` extract the parts of one call for a real input). The
+/// `i A` buffer is a component swap of the input, no dtype change.
+pub(crate) fn ref_impl_matfun_trig_expm_pair_raw_f<T, B>(
+    a: &[T],
+    n: usize,
+    device: &B,
+) -> Result<(Vec<Complex<T::Real>>, Option<Vec<Complex<T::Real>>>)>
+where
+    T: BlasFloat,
+    T::Real: num::Float + num::FromPrimitive,
+    Complex<T::Real>: BlasFloat + From<T>,
+    B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+{
+    let ai: Vec<Complex<T::Real>> = a
+        .iter()
+        .map(|&v| {
+            let z = <Complex<T::Real> as From<T>>::from(v);
+            Complex::new(-z.im, z.re)
+        })
+        .collect();
+    let eia = matfun_kernel::expm_kernel::<Complex<T::Real>, B>(&ai, n, device)?;
+    if is_complex_dtype::<T>() {
+        let nai: Vec<Complex<T::Real>> = ai.iter().map(|&z| -z).collect();
+        let emia = matfun_kernel::expm_kernel::<Complex<T::Real>, B>(&nai, n, device)?;
+        Ok((eia, Some(emia)))
+    } else {
+        Ok((eia, None))
+    }
+}
+
+/// The matrix cosine and sine of one slice from one `expm(i A)` pair: the
+/// real parts of the single call for a real input (SciPy's `.real` /
+/// `.imag`), the half sums for a complex input.
+pub(crate) fn ref_impl_matfun_cos_sin_raw_f<T, B>(a: &[T], n: usize, device: &B) -> Result<(Vec<T>, Vec<T>)>
+where
+    T: BlasFloat + From<T::Real>,
+    T::Real: num::Float + num::FromPrimitive,
+    Complex<T::Real>: BlasFloat + From<T>,
+    B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+{
+    let (eia, emia) = ref_impl_matfun_trig_expm_pair_raw_f(a, n, device)?;
+    let mut cos = Vec::with_capacity(n * n);
+    let mut sin = Vec::with_capacity(n * n);
+    match emia {
+        Some(emia) => {
+            let half = <T::Real as num::FromPrimitive>::from_f64(0.5).unwrap();
+            for (&x, &y) in eia.iter().zip(&emia) {
+                let (s, d) = (x + y, x - y);
+                cos.push(matfun_kernel::into_scalar_keep_real::<T>(Complex::new(half * s.re, half * s.im)));
+                sin.push(matfun_kernel::into_scalar_keep_real::<T>(Complex::new(half * d.im, -half * d.re)));
+            }
+        },
+        None => {
+            for &z in &eia {
+                cos.push(<T as From<T::Real>>::from(z.re));
+                sin.push(<T as From<T::Real>>::from(z.im));
+            }
+        },
+    }
+    Ok((cos, sin))
+}
+
+/// `X = M^-1 B` of one slice through `?GESV` (SciPy composes `tanm` /
+/// `tanhm` over its `solve`); a singular `M` raises through the standard
+/// LAPACK error mapping.
+pub(crate) fn ref_impl_matfun_trig_solve_raw_f<T, B>(m: &[T], b: &[T], n: usize, device: &B) -> Result<Vec<T>>
+where
+    T: BlasFloat,
+    B: LapackDriverAPI<T>,
+{
+    let m_t = asarray_f((m.to_vec(), [n, n].f(), device))?.into_dim::<Ix2>();
+    let mut b_t = asarray_f((b.to_vec(), [n, n].f(), device))?.into_dim::<Ix2>();
+    let (_lu, _piv, x) = GESV::default().a(m_t.view()).b(b_t.view_mut()).build()?.run()?;
+    Ok(x.into_owned().raw().clone())
+}
+
+/// One trig / hyperbolic slice: a tight col-major buffer through the raw
+/// body, rebuilt as an owned column-major tensor.
+pub(crate) fn ref_impl_matfun_trig_slice_f<T, B, F>(
+    a: TensorView<'_, T, B, Ix2>,
+    device: &B,
+    kernel: F,
+) -> Result<Tensor<T, B, Ix2>>
+where
+    T: BlasFloat,
+    B: LapackDriverAPI<T>,
+    F: FnOnce(&[T], usize, &B) -> Result<Vec<T>>,
+{
+    let n = a.shape()[0];
+    let a_owned;
+    let a_view = if a.f_prefer() {
+        a
+    } else {
+        a_owned = a.to_contig_f(ColMajor)?.into_owned();
+        a_owned.view()
+    };
+    let data = kernel(a_view.raw(), n, device)?;
+    tensor_from_col_major_f(data, n, device)
+}
+
+/// The shared stack walk of the trigonometric / hyperbolic entries (the
+/// `expm` walk with the per-slice step parameterized); `name` appears in
+/// the square-shape error.
+pub fn ref_impl_matfun_trig_stack_f<T, B, F>(
+    a: TensorReference<'_, T, B, IxD>,
+    name: &str,
+    slice_fn: F,
+) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat,
+    B: LapackDriverAPI<T>,
+    F: Fn(TensorView<'_, T, B, Ix2>, &B) -> Result<Tensor<T, B, Ix2>>,
+{
+    let device = a.device().clone();
+    let order = device.default_order();
+    let stack = StackLayout::new(a.layout(), 2, order)?;
+    let inner = stack.inner_shape();
+    rstsr_assert_eq!(
+        inner[0],
+        inner[1],
+        InvalidLayout,
+        "{}: matrix a must be square, got {}x{}",
+        name,
+        inner[0],
+        inner[1]
+    )?;
+    let n = inner[0];
+    let n_batch = stack.len();
+    if n == 0 || n_batch == 0 {
+        // the empty result carries the batch shape and the input dtype, no
+        // driver call
+        return zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device));
+    }
+
+    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let task = || -> Result<Tensor<T, B, IxD>> {
+        // one conversion of the whole stack to the device order (the slices
+        // become contiguous); the in-order owned input is consumed
+        let converted = overwritable_convert_with_order(a, order)?;
+        let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+        let mut out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
+        let out_stack = StackLayout::new(out.view().layout(), 2, order)?;
+        for i in 0..n_batch {
+            let slice = stack_slice_at(converted.view(), &converted_stack, i)?.into_dim::<Ix2>();
+            let x = slice_fn(slice.view(), &device)?;
+            let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?.into_dim::<Ix2>();
+            out_slice.assign_f(x.view())?;
+        }
+        Ok(out)
+    };
+    device.with_blas_num_threads(nthreads, task)
+}
+
+/// `cosm` of a stack: the matrix cosine per matrix slice (SciPy composes
+/// over `expm`; a real input takes the real part of one `expm(i A)` call).
+pub fn ref_impl_matfun_cosm_f<T, B>(a: TensorReference<'_, T, B, IxD>) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat + From<T::Real>,
+    T::Real: num::Float + num::FromPrimitive,
+    Complex<T::Real>: BlasFloat + From<T>,
+    B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+{
+    ref_impl_matfun_trig_stack_f(a, "cosm", |v, device| {
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
+            Ok(ref_impl_matfun_cos_sin_raw_f(raw, n, device)?.0)
+        })
+    })
+}
+
+/// `sinm` of a stack: the matrix sine per matrix slice (SciPy composes
+/// over `expm`; a real input takes the imaginary part of one `expm(i A)`
+/// call).
+pub fn ref_impl_matfun_sinm_f<T, B>(a: TensorReference<'_, T, B, IxD>) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat + From<T::Real>,
+    T::Real: num::Float + num::FromPrimitive,
+    Complex<T::Real>: BlasFloat + From<T>,
+    B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+{
+    ref_impl_matfun_trig_stack_f(a, "sinm", |v, device| {
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
+            Ok(ref_impl_matfun_cos_sin_raw_f(raw, n, device)?.1)
+        })
+    })
+}
+
+/// `tanm` of a stack: `solve(cosm, sinm)` per matrix slice; a singular
+/// cosine raises through the standard LAPACK error mapping.
+pub fn ref_impl_matfun_tanm_f<T, B>(a: TensorReference<'_, T, B, IxD>) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat + From<T::Real>,
+    T::Real: num::Float + num::FromPrimitive,
+    Complex<T::Real>: BlasFloat + From<T>,
+    B: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
+{
+    ref_impl_matfun_trig_stack_f(a, "tanm", |v, device| {
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
+            let (cos, sin) = ref_impl_matfun_cos_sin_raw_f(raw, n, device)?;
+            ref_impl_matfun_trig_solve_raw_f(&cos, &sin, n, device)
+        })
+    })
+}
+
+/// `coshm` of a stack: `0.5 (expm(A) + expm(-A))` per matrix slice.
+pub fn ref_impl_matfun_coshm_f<T, B>(a: TensorReference<'_, T, B, IxD>) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat + num::FromPrimitive,
+    T::Real: num::Float,
+    B: LapackDriverAPI<T>,
+{
+    ref_impl_matfun_trig_stack_f(a, "coshm", |v, device| {
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
+            let (ea, ema) = ref_impl_matfun_hyper_expm_pair_raw_f(raw, n, device)?;
+            let half = <T as num::FromPrimitive>::from_f64(0.5).unwrap();
+            Ok(ea.iter().zip(&ema).map(|(&x, &y)| (x + y) * half).collect())
+        })
+    })
+}
+
+/// `sinhm` of a stack: `0.5 (expm(A) - expm(-A))` per matrix slice.
+pub fn ref_impl_matfun_sinhm_f<T, B>(a: TensorReference<'_, T, B, IxD>) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat + num::FromPrimitive,
+    T::Real: num::Float,
+    B: LapackDriverAPI<T>,
+{
+    ref_impl_matfun_trig_stack_f(a, "sinhm", |v, device| {
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
+            let (ea, ema) = ref_impl_matfun_hyper_expm_pair_raw_f(raw, n, device)?;
+            let half = <T as num::FromPrimitive>::from_f64(0.5).unwrap();
+            Ok(ea.iter().zip(&ema).map(|(&x, &y)| (x - y) * half).collect())
+        })
+    })
+}
+
+/// `tanhm` of a stack: `solve(coshm, sinhm)` per matrix slice; a singular
+/// hyperbolic cosine raises through the standard LAPACK error mapping.
+pub fn ref_impl_matfun_tanhm_f<T, B>(a: TensorReference<'_, T, B, IxD>) -> Result<Tensor<T, B, IxD>>
+where
+    T: BlasFloat + num::FromPrimitive,
+    T::Real: num::Float,
+    B: LapackDriverAPI<T>,
+{
+    ref_impl_matfun_trig_stack_f(a, "tanhm", |v, device| {
+        ref_impl_matfun_trig_slice_f(v, device, |raw, n, device| {
+            let (ea, ema) = ref_impl_matfun_hyper_expm_pair_raw_f(raw, n, device)?;
+            let half = <T as num::FromPrimitive>::from_f64(0.5).unwrap();
+            let ch: Vec<T> = ea.iter().zip(&ema).map(|(&x, &y)| (x + y) * half).collect();
+            let sh: Vec<T> = ea.iter().zip(&ema).map(|(&x, &y)| (x - y) * half).collect();
+            ref_impl_matfun_trig_solve_raw_f(&ch, &sh, n, device)
+        })
+    })
+}
+
+/* #endregion */
 
 /* #endregion */
 
