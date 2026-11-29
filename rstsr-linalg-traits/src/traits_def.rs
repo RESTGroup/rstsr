@@ -7,6 +7,8 @@ use rstsr_core::prelude_dev::*;
 
 #[duplicate_item(
     LinalgAPI            func               func_f             ;
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
@@ -14,6 +16,11 @@ use rstsr_core::prelude_dev::*;
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
    [InvAPI            ] [inv             ] [inv_f             ];
+   [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
+   [LuAPI             ] [lu              ] [lu_f             ];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ];
    [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ];
    [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ];
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
@@ -40,6 +47,8 @@ pub trait LinalgAPI<Inp> {
 
 #[duplicate_item(
     LinalgAPI            func               func_f             ;
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
@@ -47,6 +56,11 @@ pub trait LinalgAPI<Inp> {
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
    [InvAPI            ] [inv             ] [inv_f             ];
+   [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
+   [LuAPI             ] [lu              ] [lu_f             ];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ];
    [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ];
    [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ];
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
@@ -69,6 +83,8 @@ where
 
 #[duplicate_item(
     LinalgAPI            func               func_f             ;
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
    [DetAPI            ] [det             ] [det_f             ];
    [EigAPI            ] [eig             ] [eig_f             ];
@@ -76,6 +92,11 @@ where
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
    [InvAPI            ] [inv             ] [inv_f             ];
+   [LdlAPI            ] [ldl             ] [ldl_f             ];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
+   [LuAPI             ] [lu              ] [lu_f             ];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ];
    [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ];
    [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ];
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
@@ -100,22 +121,158 @@ where
 
 /* #region eig */
 
-pub struct EigResult<W, V> {
+/// Result of a general (non-Hermitian) eigenproblem: the eigenvalues `W` and
+/// the left (`VL`) and right (`VR`) eigenvector blocks of the requested sides.
+///
+/// One type describes every form of [`eig`]: `W` is the spectrum (the
+/// homogeneous form carries `(alpha, beta)` instead), and `VL`/`VR` are
+/// whatever the form returns. `left` is `None` on the faer device (right
+/// eigenvectors only), and every side that was not requested is `None`. The fields are
+/// public, and the conversions below destructure the common shapes:
+///
+/// - `(W, VL, VR)` — always available, type-preserving.
+/// - `(W, T)` — from `EigResult<W, Option<T>, Option<T>>` when exactly one side is present (the
+///   default form gives `(w, vr)`); panics otherwise.
+/// - `(W, T, T)` — from `EigResult<W, Option<T>, Option<T>>` when both sides are present; panics
+///   otherwise.
+///
+/// See also [`eig`], [`eigvals`], [`EigSide`].
+pub struct EigResult<W, VL, VR> {
     pub eigenvalues: W,
-    pub eigenvectors: V,
+    pub left: VL,
+    pub right: VR,
 }
 
-impl<W, V> From<(W, V)> for EigResult<W, V> {
-    fn from((vals, vecs): (W, V)) -> Self {
-        Self { eigenvalues: vals, eigenvectors: vecs }
+impl<W, VL, VR> From<(W, VL, VR)> for EigResult<W, VL, VR> {
+    fn from((eigenvalues, left, right): (W, VL, VR)) -> Self {
+        Self { eigenvalues, left, right }
     }
 }
 
-impl<W, V> From<EigResult<W, V>> for (W, V) {
-    fn from(eig_result: EigResult<W, V>) -> Self {
-        (eig_result.eigenvalues, eig_result.eigenvectors)
+impl<W, VL, VR> From<EigResult<W, VL, VR>> for (W, VL, VR) {
+    fn from(eig_result: EigResult<W, VL, VR>) -> Self {
+        (eig_result.eigenvalues, eig_result.left, eig_result.right)
     }
 }
+
+impl<W, T> From<EigResult<W, Option<T>, Option<T>>> for (W, T) {
+    /// Destructures a one-sided result into `(eigenvalues, eigenvectors)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when both sides are present (use the `(W, T, T)` conversion) or
+    /// neither is (the spectrum is still available as `.eigenvalues`).
+    fn from(eig_result: EigResult<W, Option<T>, Option<T>>) -> Self {
+        let EigResult { eigenvalues, left, right } = eig_result;
+        match (left, right) {
+            (Some(v), None) => (eigenvalues, v),
+            (None, Some(v)) => (eigenvalues, v),
+            (Some(_), Some(_)) => panic!("EigResult: both eigenvector sides are present; convert to (W, T, T) instead"),
+            (None, None) => panic!("EigResult: no eigenvector side is present; read `eigenvalues` directly"),
+        }
+    }
+}
+
+impl<W, T> From<EigResult<W, Option<T>, Option<T>>> for (W, T, T) {
+    /// Destructures a two-sided result into `(eigenvalues, left, right)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics unless both sides are present.
+    fn from(eig_result: EigResult<W, Option<T>, Option<T>>) -> Self {
+        let EigResult { eigenvalues, left, right } = eig_result;
+        match (left, right) {
+            (Some(vl), Some(vr)) => (eigenvalues, vl, vr),
+            (Some(_), None) => panic!("EigResult: only the left eigenvectors are present; convert to (W, T) instead"),
+            (None, Some(_)) => panic!("EigResult: only the right eigenvectors are present; convert to (W, T) instead"),
+            (None, None) => panic!("EigResult: no eigenvector side is present; read `eigenvalues` directly"),
+        }
+    }
+}
+
+/// Which eigenvector blocks [`eig`] returns.
+///
+/// The default is [`EigSide::Right`] (the NumPy `eig` convention
+/// `A v = λ v`). [`EigSide::Left`] returns `u` with
+/// `uᴴ A = λ uᴴ` (the SciPy `left=True, right=False` form),
+/// [`EigSide::Both`] returns the two blocks, and [`EigSide::None`] returns the
+/// spectrum alone. On the BLAS devices [`eig`] accepts the enum, the
+/// `"none"`/`"left"`/`"right"`/`"both"` strings, and [`FlagSide::L`]/
+/// [`FlagSide::R`] in the side slot; the faer device takes the bare `eig(a)`
+/// (right eigenvectors) only.
+///
+/// `#[non_exhaustive]`: further sides (if any) can be added without a
+/// breaking change.
+///
+/// See also [`eig`], [`eigvals`].
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EigSide {
+    /// Neither block: the eigenvalues only.
+    None,
+    /// Left eigenvectors only: `u(j)ᴴ A = λ(j) u(j)ᴴ`.
+    Left,
+    /// Right eigenvectors only: `A v(j) = λ(j) v(j)` (the default).
+    #[default]
+    Right,
+    /// Both the left and the right eigenvectors.
+    Both,
+}
+
+impl EigSide {
+    /// Whether the left eigenvector block is requested.
+    pub fn wants_left(self) -> bool {
+        matches!(self, EigSide::Left | EigSide::Both)
+    }
+
+    /// Whether the right eigenvector block is requested.
+    pub fn wants_right(self) -> bool {
+        matches!(self, EigSide::Right | EigSide::Both)
+    }
+}
+
+impl TryFrom<&str> for EigSide {
+    type Error = Error;
+    fn try_from(s: &str) -> Result<Self> {
+        match s {
+            "none" => Ok(EigSide::None),
+            "left" => Ok(EigSide::Left),
+            "right" => Ok(EigSide::Right),
+            "both" => Ok(EigSide::Both),
+            _ => Err(rstsr_error!(InvalidValue, "invalid eig side '{s}'")),
+        }
+    }
+}
+
+impl FromStr for EigSide {
+    type Err = Error;
+    fn from_str(s: &str) -> Result<Self> {
+        Self::try_from(s)
+    }
+}
+
+impl From<FlagSide> for EigSide {
+    fn from(side: FlagSide) -> Self {
+        match side {
+            FlagSide::L => EigSide::Left,
+            FlagSide::R => EigSide::Right,
+        }
+    }
+}
+
+/// Marker for the SciPy `homogeneous_eigvals=True` form of [`eig`] and
+/// [`eigvals`] (BLAS devices only): the eigenvalues come as the `(alpha,
+/// beta)` pair stacked on a new second-to-last axis (shape `(..., 2, M)`,
+/// `(2, M, ...)` under a column-major device), so that
+/// `lambda = alpha / beta` is never divided out.
+///
+/// For the standard problem `beta` is identically `1`; for the generalized
+/// problem `A v = lambda B v` the pair is the LAPACK `(alpha, beta)`
+/// representation (a singular `B` gives `beta(j) = 0` for some `j`, without an `inf` appearing).
+///
+/// See also [`eig`], [`eigvals`], [`EigResult`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Homogeneous;
 
 /* #endregion */
 
@@ -280,6 +437,214 @@ where
 
 /* #endregion */
 
+/* #region lstsq */
+
+/// Result of a least-squares solve: the solution `x`, the residual
+/// sum-of-squares per right-hand side, the numerical rank and the singular
+/// values.
+///
+/// The shapes follow SciPy. With a matrix right-hand side `b` of shape
+/// `(..., M, K)` the solution is `(..., N, K)`, `s` is `(..., min(M, N))`,
+/// `rank` is `(...)` and `residuals` is `(..., K)`; a vector `b` of shape
+/// `(..., M)` squeezes the last axis of `x`, and its `residuals` take the
+/// batch shape (0-d when unbatched).
+///
+/// `residuals` are real even for complex inputs (the NumPy dtype rule). They
+/// are the column sums of squares of `b - a x` only for a tall full-rank
+/// slice (`M > N` and `rank == N`): a slice with `rank < N` gives `NaN`, a
+/// slice with `M <= N` an empty array (the SciPy rule; NumPy gives an empty
+/// array in both cases).
+///
+/// See also [`lstsq`], [`LstsqAPI`].
+pub struct LstsqResult<X, Res, Rank, S> {
+    pub x: X,
+    pub residuals: Res,
+    pub rank: Rank,
+    pub s: S,
+}
+
+impl<X, Res, Rank, S> From<(X, Res, Rank, S)> for LstsqResult<X, Res, Rank, S> {
+    fn from((x, residuals, rank, s): (X, Res, Rank, S)) -> Self {
+        Self { x, residuals, rank, s }
+    }
+}
+
+impl<X, Res, Rank, S> From<LstsqResult<X, Res, Rank, S>> for (X, Res, Rank, S) {
+    fn from(lstsq_result: LstsqResult<X, Res, Rank, S>) -> Self {
+        (lstsq_result.x, lstsq_result.residuals, lstsq_result.rank, lstsq_result.s)
+    }
+}
+
+/* #endregion */
+
+/* #region ldl */
+
+/// Result of an LDL factorization: the permuted unit triangular outer factor
+/// `lu`, the block diagonal `d` and the row permutation `perm`.
+///
+/// The SciPy `ldl` convention: `A = lu @ d @ luᴴ` (or `lu @ d @ luᵀ` for a
+/// complex symmetric input, `hermitian = false`) and `lu[perm, :]` is unit
+/// lower (or upper) triangular. With `N` the matrix size, `lu` and `d` have
+/// shape `(..., N, N)` and `perm` `(..., N)`, 0-based; under a column-major
+/// device the matrix axes lead. `d` carries 1x1 and 2x2 blocks (Hermitian,
+/// or symmetric for `hermitian = false`) in factored order. A slice whose
+/// `D` has an exactly-zero pivot factors completely: the result is
+/// singular, not an error.
+///
+/// The fields are public; `(LU, D, Perm)` converts both ways.
+///
+/// See also [`ldl`], [`solve_symmetric`].
+pub struct LdlResult<LU, D, Perm> {
+    pub lu: LU,
+    pub d: D,
+    pub perm: Perm,
+}
+
+impl<LU, D, Perm> From<(LU, D, Perm)> for LdlResult<LU, D, Perm> {
+    fn from((lu, d, perm): (LU, D, Perm)) -> Self {
+        Self { lu, d, perm }
+    }
+}
+
+impl<LU, D, Perm> From<LdlResult<LU, D, Perm>> for (LU, D, Perm) {
+    fn from(ldl_result: LdlResult<LU, D, Perm>) -> Self {
+        (ldl_result.lu, ldl_result.d, ldl_result.perm)
+    }
+}
+
+/* #endregion */
+
+/* #region lu */
+
+/// Result of an LU decomposition: the row permutation, the unit lower
+/// trapezoidal factor `L` and the upper trapezoidal `U`.
+///
+/// `A = L[P] @ U`, equivalently `A = Π L U` where `Π` is the permutation
+/// matrix with `Π[i, p[i]] = 1` (the SciPy `lu(a, p_indices=True)`
+/// convention). With `K = min(M, N)`, `p` has shape `(..., M)`, `l` `(..., M,
+/// K)` and `u` `(..., K, N)` under a row-major device; under a column-major
+/// device the matrix axes lead.
+///
+/// One type describes every form of [`lu`]: `p` is `None` for the `permute_l`
+/// form, whose `l` is the already permuted `Π L`, so that `A = L @ U`. The
+/// fields are public; the struct converts into `(P, L, U)` when `p` is
+/// present and into `(L, U)` when it is `None` (each panics on the other
+/// input).
+///
+/// See also [`lu`], [`LuFactorResult`], [`lu_solve`].
+pub struct LuResult<P, L, U> {
+    pub p: P,
+    pub l: L,
+    pub u: U,
+}
+
+impl<P, L, U> From<(P, L, U)> for LuResult<P, L, U> {
+    fn from((p, l, u): (P, L, U)) -> Self {
+        Self { p, l, u }
+    }
+}
+
+impl<P, L, U> From<LuResult<P, L, U>> for (P, L, U) {
+    fn from(lu_result: LuResult<P, L, U>) -> Self {
+        (lu_result.p, lu_result.l, lu_result.u)
+    }
+}
+
+impl<P, L, U> From<LuResult<Option<P>, L, U>> for (P, L, U) {
+    /// Destructures an unpermuted result into `(p, l, u)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `p` is `None` (the `permute_l` form); convert to `(L, U)`
+    /// instead.
+    fn from(lu_result: LuResult<Option<P>, L, U>) -> Self {
+        let LuResult { p, l, u } = lu_result;
+        match p {
+            Some(p) => (p, l, u),
+            None => panic!("LuResult: the factors are permuted (permute_l); convert to (L, U) instead"),
+        }
+    }
+}
+
+impl<P, L, U> From<LuResult<Option<P>, L, U>> for (L, U) {
+    /// Destructures a permuted result into `(pl, u)`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when `p` is present: the 2-tuple would drop the permutation.
+    /// Convert to `(P, L, U)` instead.
+    fn from(lu_result: LuResult<Option<P>, L, U>) -> Self {
+        let LuResult { p, l, u } = lu_result;
+        match p {
+            None => (l, u),
+            Some(_) => panic!("LuResult: the factors are not permuted; convert to (P, L, U) instead"),
+        }
+    }
+}
+
+/// Result of a packed LU factorization: the factors `lu` in one matrix and the pivot indices `piv`.
+///
+/// The SciPy `lu_factor` convention. `lu` has shape `(..., M, N)` and holds
+/// `U` in its upper triangle (diagonal included) and the multipliers of the
+/// unit lower trapezoidal `L` below it. `piv` has shape `(..., min(M, N))`
+/// and lists, 0-based, the row that was interchanged with row `i` at step
+/// `i`. Together they are the packed factor form that [`lu_solve`] takes.
+///
+/// The fields are public; `(LU, Piv)` converts both ways.
+///
+/// See also [`lu_factor`], [`lu_solve`], [`LuResult`].
+pub struct LuFactorResult<LU, Piv> {
+    pub lu: LU,
+    pub piv: Piv,
+}
+
+impl<LU, Piv> From<(LU, Piv)> for LuFactorResult<LU, Piv> {
+    fn from((lu, piv): (LU, Piv)) -> Self {
+        Self { lu, piv }
+    }
+}
+
+impl<LU, Piv> From<LuFactorResult<LU, Piv>> for (LU, Piv) {
+    fn from(lu_factor_result: LuFactorResult<LU, Piv>) -> Self {
+        (lu_factor_result.lu, lu_factor_result.piv)
+    }
+}
+
+/* #endregion */
+
+/* #region cholesky_factor */
+
+/// The packed result of [`cho_factor`], the SciPy `cho_factor` object.
+///
+/// `c` has shape `(..., N, N)` (row-major device) or `(N, N, ...)`
+/// (column-major device); the Cholesky factor of each square slice sits in
+/// its `uplo` triangle, and `uplo` says which. The other triangle is zero for
+/// an immutable input (the SciPy default), and keeps the input's values when
+/// an owned or mutable input was factored in place. [`cho_solve`] reads only
+/// the `uplo` triangle of `c`.
+///
+/// The fields are public; `(C, FlagUpLo)` converts both ways.
+///
+/// See also [`cho_factor`], [`cho_solve`].
+pub struct ChoFactorResult<C> {
+    pub c: C,
+    pub uplo: FlagUpLo,
+}
+
+impl<C> From<(C, FlagUpLo)> for ChoFactorResult<C> {
+    fn from((c, uplo): (C, FlagUpLo)) -> Self {
+        Self { c, uplo }
+    }
+}
+
+impl<C> From<ChoFactorResult<C>> for (C, FlagUpLo) {
+    fn from(cho_factor_result: ChoFactorResult<C>) -> Self {
+        (cho_factor_result.c, cho_factor_result.uplo)
+    }
+}
+
+/* #endregion */
+
 /* #region slogdet */
 
 pub struct SLogDetResult<S, L> {
@@ -360,7 +725,8 @@ impl<Q, R> From<QrResult<Q, R>> for (Q, R) {
 }
 
 /// The [`qr`] factorization mode, named by the array-API string `'reduced'`
-/// (default) or `'complete'`.
+/// (default) or `'complete'`. Both the faer device and the BLAS devices
+/// implement these two modes.
 ///
 /// `#[non_exhaustive]`: only these two modes exist today, but further modes can
 /// be added without a breaking change.
@@ -667,12 +1033,12 @@ impl FromStr for VectorNormArgs {
 /// representation, and the array's device is checked against the input's before
 /// the rank is computed. `None` selects the default `max(M, N) * eps`.
 ///
-/// **Order notice.** The input's two matrix axes are its *leading* axes under a
-/// row-major device but its *trailing* axes under a column-major one; the batch
+/// **Order notice.** The input's two matrix axes are its *trailing* axes under a
+/// row-major device but its *leading* axes under a column-major one; the batch
 /// is whatever remains, and an [`Array`](MatrixRankRtol::Array) tolerance is
 /// broadcast against the batch in that same device order. On a row-major device
 /// this is NumPy's trailing alignment against `shape(x)[:-2]`; on a
-/// column-major device the matrix axes are the right-most and the tolerance
+/// column-major device the matrix axes are the left-most and the tolerance
 /// aligns from the opposite end.
 ///
 /// `TR` is the input's real scalar type (`T::Real`) and `B` its device. `From`

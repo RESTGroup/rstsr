@@ -88,6 +88,67 @@ w = np.linalg.eigvals(a)
 assert np.isclose(fingerprint(np.sort(w)), -36.380652131982586-116.87071686473277j)
 fingerprint(np.sort(w))
 
+# ### eig (left / both)
+
+a = a_raw.copy().reshape(1024, 1024)
+w, vl = scipy.linalg.eig(a, left=True, right=False)
+order = np.argsort(w)
+assert np.isclose(fingerprint(np.sort(w)), -36.380652131982586-116.87071686473277j)
+assert np.isclose(fingerprint(np.abs(vl[:, order])), -15.906522814903258)
+fingerprint(np.sort(w)), fingerprint(np.abs(vl[:, order]))
+
+a = a_raw.copy().reshape(1024, 1024)
+w, vl, vr = scipy.linalg.eig(a, left=True, right=True)
+order = np.argsort(w)
+assert np.isclose(fingerprint(np.abs(vl[:, order])), -15.906522814903258)
+assert np.isclose(fingerprint(np.abs(vr[:, order])), -12.000277853410061)
+fingerprint(np.abs(vl[:, order])), fingerprint(np.abs(vr[:, order]))
+
+
+# ### eig (generalized A v = lambda B v; SciPy rescales the vectors to unit 2-norm)
+# 256 x 256 leading blocks of the manifest arrays: a full-size QZ solve is
+# far costlier than GEEV (the standard problem above keeps 1024 x 1024)
+
+# the sorted complex order is not robust when distinct eigenvalues share a real
+# part, so the spectrum is fingerprinted as the independently sorted real and
+# imaginary parts, and the eigenvector block as the sorted per-column
+# fingerprints of |v| (both order-invariant)
+def _fp_spectrum(w):
+    return fingerprint(np.sort(w.real)), fingerprint(np.sort(w.imag))
+
+
+def _fp_vecs(v):
+    fp = np.array([fingerprint(np.abs(v[:, j])) for j in range(v.shape[1])])
+    return fingerprint(np.sort(fp))
+
+
+a = a_raw[:256*256].copy().reshape(256, 256)
+b = b_raw[:256*256].reshape(256, 256) @ b_raw[:256*256].reshape(256, 256).T + 256 * np.eye(256)  # SPD, a well-conditioned pencil
+
+w, vr = scipy.linalg.eig(a, b)
+assert np.isclose(_fp_spectrum(w)[0], -0.08043969532621999)
+assert np.isclose(_fp_spectrum(w)[1], -0.07080695445332981)
+assert np.isclose(_fp_vecs(vr), -1.5688154447109144)
+_fp_spectrum(w), _fp_vecs(vr)
+
+a = a_raw[:256*256].copy().reshape(256, 256)
+b = b_raw[:256*256].reshape(256, 256) @ b_raw[:256*256].reshape(256, 256).T + 256 * np.eye(256)  # SPD, a well-conditioned pencil
+
+w, vl, vr = scipy.linalg.eig(a, b, left=True, right=True)
+assert np.isclose(_fp_vecs(vl), -1.2719566873337649)
+assert np.isclose(_fp_vecs(vr), -1.5688154447109144)
+_fp_vecs(vl), _fp_vecs(vr)
+
+# ### eigvals (generalized)
+
+a = a_raw[:256*256].copy().reshape(256, 256)
+b = b_raw[:256*256].reshape(256, 256) @ b_raw[:256*256].reshape(256, 256).T + 256 * np.eye(256)  # SPD, a well-conditioned pencil
+
+w = scipy.linalg.eigvals(a, b)
+assert np.isclose(_fp_spectrum(w)[0], -0.08043969532621999)
+assert np.isclose(_fp_spectrum(w)[1], -0.07080695445332981)
+_fp_spectrum(w)
+
 # ### inv
 
 a = a_raw.copy().reshape(1024, 1024)
@@ -244,4 +305,274 @@ fingerprint(np.abs(q[:, :512]))
 assert np.isclose(fingerprint(r), 405.0109813743518)
 fingerprint(r)
 
+a = a_raw[:1024*512].copy().reshape(512, 1024)
+q, r = np.linalg.qr(a, mode="complete")
+q, r = _qr_canon(q, r)
+assert np.isclose(fingerprint(np.abs(q[:, :512])), -0.9769304656721726)
+fingerprint(np.abs(q[:, :512]))
+assert np.isclose(fingerprint(r), 405.0109813743518)
+fingerprint(r)
 
+# ### lstsq
+
+# the entry default rcond is eps * max(m, n); a vector right-hand side gives a
+# scalar residual (the driver returns none when rank < min(m, n))
+eps = np.finfo(np.float64).eps
+
+a = a_raw[:1024*512].copy().reshape(1024, 512)
+b = b_raw[:1024].copy().reshape(1024)
+x, residuals, rank, s = scipy.linalg.lstsq(a, b, cond=eps*1024, lapack_driver="gelsd", check_finite=False)
+assert np.isclose(fingerprint(x), 0.6714195293796388)
+assert np.isclose(fingerprint(s), 33.96933907104208)
+assert np.isclose(fingerprint(residuals), 495.06381572902126)
+assert rank == 512
+fingerprint(x), fingerprint(s), fingerprint(residuals), rank
+
+a = a_raw[:1024*512].copy().reshape(1024, 512)
+b = b_raw[:1024*3].copy().reshape(1024, 3)
+x, residuals, rank, s = scipy.linalg.lstsq(a, b, cond=eps*1024, lapack_driver="gelsd", check_finite=False)
+assert np.isclose(fingerprint(x), -2.417996890572109)
+assert np.isclose(fingerprint(s), 33.96933907104208)
+assert np.isclose(fingerprint(residuals), 544.9834618414125)
+assert rank == 512
+fingerprint(x), fingerprint(s), fingerprint(residuals), rank
+
+a = a_raw[:512*1024].copy().reshape(512, 1024)
+b = b_raw[:512].copy().reshape(512)
+x, residuals, rank, s = scipy.linalg.lstsq(a, b, cond=eps*1024, lapack_driver="gelsd", check_finite=False)
+assert np.isclose(fingerprint(x), 0.1316952775202293)
+assert np.isclose(fingerprint(s), 32.27742168207754)
+assert residuals.size == 0
+assert rank == 512
+fingerprint(x), fingerprint(s), fingerprint(residuals), rank
+
+a = a_raw[:1024*512].copy().reshape(1024, 512)
+a[:, 2] = a[:, 0] + a[:, 1]
+b = b_raw[:1024].copy().reshape(1024)
+x, residuals, rank, s = scipy.linalg.lstsq(a, b, cond=eps*1024, lapack_driver="gelsd", check_finite=False)
+assert np.isclose(fingerprint(x), 0.6203201140848792)
+assert np.isclose(fingerprint(s), 46.463897960241695)
+assert np.isnan(residuals)
+assert rank == 511
+fingerprint(x), fingerprint(s), rank
+
+# matrix b with a rank-deficient a: every residual column is NaN
+
+a = a_raw[:1024*512].copy().reshape(1024, 512)
+a[:, 2] = a[:, 0] + a[:, 1]
+b = b_raw[:1024*3].copy().reshape(1024, 3)
+x, residuals, rank, s = scipy.linalg.lstsq(a, b, cond=eps*1024, lapack_driver="gelsd", check_finite=False)
+assert np.isclose(fingerprint(x), -2.475933070459636)
+assert np.isclose(fingerprint(s), 46.463897960241695)
+assert np.isnan(residuals).all()
+assert rank == 511
+fingerprint(x), fingerprint(s), rank, residuals
+
+# ### lu
+
+# p_indices=True: A = L[P] @ U, P a vector of row indices (0-based)
+
+a = a_raw[:1024*1024].copy().reshape(1024, 1024)
+p, l, u = scipy.linalg.lu(a, p_indices=True, check_finite=False)
+assert np.isclose(fingerprint(p), -10740.895650398168)
+assert np.isclose(fingerprint(l), 57.86561443958445)
+assert np.isclose(fingerprint(u), 5339.538409894577)
+fingerprint(p), fingerprint(l), fingerprint(u)
+
+a = a_raw[:1024*512].copy().reshape(1024, 512)
+p, l, u = scipy.linalg.lu(a, p_indices=True, check_finite=False)
+assert np.isclose(fingerprint(p), 7700.11297530026)
+assert np.isclose(fingerprint(l), -34.02884676033965)
+assert np.isclose(fingerprint(u), -697.3808817705896)
+fingerprint(p), fingerprint(l), fingerprint(u)
+
+a = a_raw[:512*1024].copy().reshape(512, 1024)
+p, l, u = scipy.linalg.lu(a, p_indices=True, check_finite=False)
+assert np.isclose(fingerprint(p), -1288.6783832588026)
+assert np.isclose(fingerprint(l), -49.97322299293718)
+assert np.isclose(fingerprint(u), -2688.4884623865323)
+fingerprint(p), fingerprint(l), fingerprint(u)
+
+# permute_l=True: (P L, U) without P
+
+a = a_raw[:1024*1024].copy().reshape(1024, 1024)
+pl, u = scipy.linalg.lu(a, permute_l=True, check_finite=False)
+assert np.isclose(fingerprint(pl), -171.8956779075001)
+assert np.isclose(fingerprint(u), 5339.538409894577)
+fingerprint(pl), fingerprint(u)
+
+# ### lu_factor
+
+a = a_raw[:1024*1024].copy().reshape(1024, 1024)
+lu, piv = scipy.linalg.lu_factor(a, check_finite=False)
+assert np.isclose(fingerprint(lu), 5397.198541468439)
+assert np.isclose(fingerprint(piv.astype(np.float64)), -14.694714160748731)
+fingerprint(lu), fingerprint(piv.astype(np.float64))
+
+a = a_raw[:1024*512].copy().reshape(1024, 512)
+lu, piv = scipy.linalg.lu_factor(a, check_finite=False)
+assert np.isclose(fingerprint(lu), -731.4085927481875)
+assert np.isclose(fingerprint(piv.astype(np.float64)), -1903.892619915529)
+fingerprint(lu), fingerprint(piv.astype(np.float64))
+
+# ### lu_solve
+
+lu, piv = scipy.linalg.lu_factor(a_raw[:1024*1024].copy().reshape(1024, 1024), check_finite=False)
+
+b = b_raw[:1024].copy()
+x = scipy.linalg.lu_solve((lu, piv), b, trans=0, check_finite=False)
+assert np.isclose(fingerprint(x), -9.120066438822086)
+fingerprint(x)
+
+b = b_raw[:1024*3].copy().reshape(1024, 3)
+x = scipy.linalg.lu_solve((lu, piv), b, trans=0, check_finite=False)
+assert np.isclose(fingerprint(x), 105.25988778050078)
+fingerprint(x)
+
+b = b_raw[:1024].copy()
+x = scipy.linalg.lu_solve((lu, piv), b, trans=1, check_finite=False)
+assert np.isclose(fingerprint(x), 11.360947052714014)
+fingerprint(x)
+
+# ### ldl
+
+a = a_raw[:1024*1024].copy().reshape(1024, 1024)
+a = a + a.T
+lu, d, perm = scipy.linalg.ldl(a, check_finite=False)
+assert np.isclose(fingerprint(lu), 278.035031382680529)
+assert np.isclose(fingerprint(d), -1206.931902682589453)
+assert np.isclose(fingerprint(perm.astype(np.float64)), -868.556995521615590)
+fingerprint(lu), fingerprint(d), fingerprint(perm.astype(np.float64))
+
+a = a_raw[:1024*1024].copy().reshape(1024, 1024)
+a = a + a.T
+lu, d, perm = scipy.linalg.ldl(a, lower=False, check_finite=False)
+assert np.isclose(fingerprint(lu), -40.674750563392962)
+assert np.isclose(fingerprint(d), 1613.307271287987533)
+assert np.isclose(fingerprint(perm.astype(np.float64)), -1842.922385966796355)
+fingerprint(lu), fingerprint(d), fingerprint(perm.astype(np.float64))
+
+# ### cho_factor
+
+b = b_raw[:1024*1024].copy().reshape(1024, 1024)
+c, lower = scipy.linalg.cho_factor(b, lower=True, check_finite=False)
+assert np.isclose(fingerprint(c), 43.219044785561486)
+fingerprint(c)
+
+c, lower = scipy.linalg.cho_factor(b, lower=False, check_finite=False)
+assert np.isclose(fingerprint(c), -25.92565512481678)
+fingerprint(c)
+
+# ### cho_solve
+
+c, _ = scipy.linalg.cho_factor(b, lower=True, check_finite=False)
+b_rhs = a_raw[:1024].copy()
+x = scipy.linalg.cho_solve((c, True), b_rhs, check_finite=False)
+assert np.isclose(fingerprint(x), 19.90125411229037)
+fingerprint(x)
+
+b_rhs = a_raw[:1024*3].copy().reshape(1024, 3)
+x = scipy.linalg.cho_solve((c, True), b_rhs, check_finite=False)
+assert np.isclose(fingerprint(x), -27.244637228833668)
+fingerprint(x)
+
+c, _ = scipy.linalg.cho_factor(b, lower=False, check_finite=False)
+b_rhs = a_raw[:1024].copy()
+x = scipy.linalg.cho_solve((c, False), b_rhs, check_finite=False)
+assert np.isclose(fingerprint(x), 19.90125411229034)
+fingerprint(x)
+
+# ### matrix_norm
+
+a = a_raw.copy().reshape(1024, 1024)
+n = np.asarray(np.linalg.norm(a, ord="fro"))
+assert np.isclose(fingerprint(n), 1024.3940160067925)
+print("matrix_norm fro ", fingerprint(n))
+n = np.asarray(np.linalg.norm(a, ord=1))
+assert np.isclose(fingerprint(n), 896.2903422153938)
+print("matrix_norm 1   ", fingerprint(n))
+n = np.asarray(np.linalg.norm(a, ord=-1))
+assert np.isclose(fingerprint(n), 749.990955316318)
+print("matrix_norm -1  ", fingerprint(n))
+n = np.asarray(np.linalg.norm(a, ord=np.inf))
+assert np.isclose(fingerprint(n), 880.5882890483025)
+print("matrix_norm inf ", fingerprint(n))
+n = np.asarray(np.linalg.norm(a, ord=-np.inf))
+assert np.isclose(fingerprint(n), 751.5018181471687)
+print("matrix_norm -inf", fingerprint(n))
+
+a256 = a_raw.copy().reshape(-1)[: 256 * 256].reshape(256, 256)
+n = np.asarray(np.linalg.norm(a256, ord="nuc"))
+assert np.isclose(fingerprint(n), 3489.4333709872717)
+print("matrix_norm nuc ", fingerprint(n))
+n = np.asarray(np.linalg.norm(a256, ord=2))
+assert np.isclose(fingerprint(n), 31.60505689274653)
+print("matrix_norm 2   ", fingerprint(n))
+n = np.asarray(np.linalg.norm(a256, ord=-2))
+assert np.isclose(fingerprint(n), 0.041947979102626105)
+print("matrix_norm -2  ", fingerprint(n))
+
+# ### vector_norm
+
+v = a_raw.copy().reshape(-1)
+n = np.asarray(np.linalg.norm(v, ord=2))
+assert np.isclose(fingerprint(n), 1024.3940160067925)
+print("vector_norm 2   ", fingerprint(n))
+n = np.asarray(np.linalg.norm(v, ord=1))
+assert np.isclose(fingerprint(n), 837218.0185799017)
+print("vector_norm 1   ", fingerprint(n))
+n = np.asarray(np.linalg.norm(v, ord=np.inf))
+assert np.isclose(fingerprint(n), 4.829436008511157)
+print("vector_norm inf ", fingerprint(n))
+n = np.asarray(np.linalg.norm(v, ord=-np.inf))
+assert np.isclose(fingerprint(n), 7.816432447305714e-07)
+print("vector_norm -inf", fingerprint(n))
+n = np.asarray(np.linalg.norm(v, ord=3))
+assert np.isclose(fingerprint(n), 118.73403684817686)
+print("vector_norm 3   ", fingerprint(n))
+
+# ### matrix_rank
+
+a512 = a_raw.copy().reshape(-1)[: 1024 * 512].reshape(1024, 512)
+r = np.linalg.matrix_rank(a512)
+assert r == 512
+print("matrix_rank 1024x512 rank:", r)
+
+# ### matrix_power
+
+a4 = a_raw.copy().reshape(-1)[:16].reshape(4, 4)
+p = np.asarray(np.linalg.matrix_power(a4, 0))
+assert np.isclose(fingerprint(p), -0.3150972564720475)
+print(f"matrix_power 4x4 n=0  ", fingerprint(p))
+p = np.asarray(np.linalg.matrix_power(a4, 1))
+assert np.isclose(fingerprint(p), -0.5537625095088874)
+print(f"matrix_power 4x4 n=1  ", fingerprint(p))
+p = np.asarray(np.linalg.matrix_power(a4, 2))
+assert np.isclose(fingerprint(p), -3.3066512682104)
+print(f"matrix_power 4x4 n=2  ", fingerprint(p))
+p = np.asarray(np.linalg.matrix_power(a4, 3))
+assert np.isclose(fingerprint(p), 4.312505984257974)
+print(f"matrix_power 4x4 n=3  ", fingerprint(p))
+p = np.asarray(np.linalg.matrix_power(a4, 5))
+assert np.isclose(fingerprint(p), -2.904867370507913)
+print(f"matrix_power 4x4 n=5  ", fingerprint(p))
+p = np.asarray(np.linalg.matrix_power(a4, -1))
+assert np.isclose(fingerprint(p), 1.5318824349546132)
+print(f"matrix_power 4x4 n=-1 ", fingerprint(p))
+p = np.asarray(np.linalg.matrix_power(a4, -2))
+assert np.isclose(fingerprint(p), -4.11401929372348)
+print(f"matrix_power 4x4 n=-2 ", fingerprint(p))
+
+a = a_raw.copy().reshape(1024, 1024)
+p = np.eye(1024)
+assert np.isclose(fingerprint(p), 0.20548286571538066)
+print("matrix_power 1024 n=0 ", fingerprint(p))
+p = np.asarray(a)
+assert np.isclose(fingerprint(p), 191.28900005102713)
+print("matrix_power 1024 n=1 ", fingerprint(p))
+p = a @ a
+assert np.isclose(fingerprint(p), 12608.641272488418)
+print("matrix_power 1024 n=2 ", fingerprint(p))
+p = np.linalg.inv(a)
+assert np.isclose(fingerprint(p), 143.3900557703829)
+print("matrix_power 1024 n=-1", fingerprint(p))
