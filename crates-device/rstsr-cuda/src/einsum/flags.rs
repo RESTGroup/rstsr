@@ -42,6 +42,36 @@ pub enum CutensorCompute32F {
     NineX16BF,
 }
 
+/// The short name of a resolved descriptor, for the einsum trace line:
+/// resolved against the loaded library's own exports; "unknown" when none of
+/// the known descriptors matches (or the library cannot resolve any).
+pub(crate) fn descriptor_name(compute: sys::cutensorComputeDescriptor_t) -> &'static str {
+    use crate::cutensor_wrap::compute_desc as cd;
+    let same =
+        |f: fn() -> Result<sys::cutensorComputeDescriptor_t>| f().map(|d| std::ptr::eq(d, compute)).unwrap_or(false);
+    if same(cd::desc_32f) {
+        "32F"
+    } else if same(cd::desc_tf32) {
+        "TF32"
+    } else if same(cd::desc_3xtf32) {
+        "3XTF32"
+    } else if same(cd::desc_16f) {
+        "16F"
+    } else if same(cd::desc_16bf) {
+        "16BF"
+    } else if same(cd::desc_4x16f) {
+        "4X16F"
+    } else if same(cd::desc_9x16bf) {
+        "9X16BF"
+    } else if same(cd::desc_8xint8) {
+        "8XINT8"
+    } else if same(cd::desc_64f) {
+        "64F"
+    } else {
+        "unknown"
+    }
+}
+
 impl CutensorCompute32F {
     /// The descriptor for a real (`f32`) output.
     pub fn descriptor_real(self) -> Result<sys::cutensorComputeDescriptor_t> {

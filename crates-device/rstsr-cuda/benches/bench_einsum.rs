@@ -78,6 +78,9 @@ fn cold_warm_ms<T>(d: &DeviceCuda, mut f: impl FnMut() -> T) -> (f64, f64) {
     (cold, samples[samples.len() / 2])
 }
 
+/// One bench cell: the closure and its display name.
+type Cell<'a> = (&'a str, Box<dyn FnMut() + 'a>);
+
 struct Row {
     family: &'static str,
     dtype: &'static str,
@@ -116,7 +119,7 @@ fn main() {
                 let bv: Vec<$t> = data(k * n, 71 + $seed_off).into_iter().map(conv).collect();
                 let a = rt::asarray((av, &dev)).into_shape([m, k]).into_dim::<IxD>();
                 let b = rt::asarray((bv, &dev)).into_shape([k, n]).into_dim::<IxD>();
-                let cells: Vec<(&str, Box<dyn FnMut() + '_>)> = vec![
+                let cells: Vec<Cell<'_>> = vec![
                     (
                         "einsum (cached)",
                         Box::new(|| {
@@ -155,6 +158,41 @@ fn main() {
             "f32" => gemm_cells!(f32, (|x: f64| x as f32) as fn(f64) -> f32, 10),
             "c64" => gemm_cells!(Complex<f64>, (|x: f64| Complex::new(x, 0.0)) as fn(f64) -> Complex<f64>, 20),
             _ => unreachable!(),
+        }
+    }
+
+    // ---- GEMM through a strided operand: B as a transposed view -----------
+    {
+        let (m, k, n) = (1024usize, 1024, 1024);
+        let av = data(m * k, 99);
+        let bv = data(k * n, 100);
+        let a = rt::asarray((av, &dev)).into_shape([m, k]).into_dim::<IxD>();
+        let b = rt::asarray((bv, &dev)).into_shape([k, n]).into_dim::<IxD>();
+        let cells: Vec<Cell<'_>> = vec![
+            (
+                "einsum (cached)",
+                Box::new(|| {
+                    let _ = rt::cuda::einsum("ij,kj->ik", (&a, b.view().transpose([1, 0])), true, None);
+                }),
+            ),
+            (
+                "cublas chain",
+                Box::new(|| {
+                    let _ = rt::matmul(&a, b.view().transpose([1, 0]));
+                }),
+            ),
+        ];
+        for (path, f) in cells {
+            let ms = bench_cell(&dev, f) * 1e3;
+            let tflops = 2.0 * m as f64 * k as f64 * n as f64 / (ms * 1e-3) / 1e12;
+            rows.push(Row {
+                family: "gemm-strided",
+                dtype: "f64",
+                shape: format!("{m}x{k}x{n}"),
+                path: path.to_string(),
+                ms,
+                metric: tflops,
+            });
         }
     }
 

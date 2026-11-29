@@ -19,11 +19,13 @@ use crate::cutensor_wrap::operation::OperationDescriptor;
 use crate::cutensor_wrap::plan::{Plan, PlanPreference};
 use crate::cutensor_wrap::TensorDescriptor;
 use crate::einsum::engine::Family;
+use crate::einsum::flags::descriptor_name;
 use crate::einsum::parse::OperandPlan;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 /// The cache key of one step's plan: everything the planner sees.
 #[derive(Hash, PartialEq, Eq, Clone, Debug)]
@@ -49,17 +51,18 @@ impl PlanCache {
         Self { map: Mutex::new(HashMap::new()) }
     }
 
-    fn get_or_create(&self, key: PlanKey, create: impl FnOnce() -> Result<Arc<Plan>>) -> Result<Arc<Plan>> {
+    /// `(plan, was_a_hit)`; the flag drives the trace's planning time.
+    fn get_or_create(&self, key: PlanKey, create: impl FnOnce() -> Result<Arc<Plan>>) -> Result<(Arc<Plan>, bool)> {
         let mut map = self.map.lock().expect("plan cache lock");
         if let Some(plan) = map.get(&key) {
-            return Ok(plan.clone());
+            return Ok((plan.clone(), true));
         }
         let plan = create()?;
         if map.len() >= CAP {
             map.clear();
         }
         map.insert(key, plan.clone());
-        Ok(plan)
+        Ok((plan, false))
     }
 }
 
@@ -82,6 +85,7 @@ const CAP: usize = 256;
 pub(crate) fn execute<T>(
     dev: &DeviceCuda,
     family: Family,
+    subscripts: &str,
     a: &TensorView<'_, T, DeviceCuda, IxD>,
     pa: &OperandPlan,
     b: Option<(&TensorView<'_, T, DeviceCuda, IxD>, &OperandPlan)>,
@@ -93,6 +97,8 @@ where
     T: CutensorDType,
     T::Scalar: num::One,
 {
+    let trace = dev.flags().trace_einsum;
+    let t0 = Instant::now();
     let (handle, ws_slot) = one_shot::entry(dev, None)?;
     let ws = ws_slot.as_ref();
     let ws_limit = ws.map_or(0, |w| w.len() as u64);
@@ -115,7 +121,8 @@ where
     key.operands.push((d.shape().to_vec(), d.stride().to_vec(), modes_d.to_vec()));
 
     let cache = dev.ordinal_obj().einsum_plan_cache();
-    let plan = cache.get_or_create(key, || {
+    let t_plan = Instant::now();
+    let (plan, hit) = cache.get_or_create(key, || {
         let d_view = d.view();
         let alignment = core::mem::size_of::<T>() as u32;
         let desc_d = TensorDescriptor::with_alignment::<T>(&handle, &d_view, alignment)?;
@@ -147,7 +154,7 @@ where
         Ok(Arc::new(Plan::new(&handle, op, &pref, ws_limit)?))
     })?;
     let one = <T::Scalar as num::One>::one();
-    match family {
+    let executed = match family {
         Family::Contract => {
             let (bv, _) = b.expect("a contract step has two operands");
             let zero = <T::Scalar as num::Zero>::zero();
@@ -158,5 +165,21 @@ where
             plan.reduce(dev, a, None::<TensorView<'_, T, DeviceCuda, IxD>>, d.view_mut(), one, zero, ws)
         },
         Family::Permute => plan.permute(dev, a, d.view_mut(), one, ws),
+    };
+    if executed.is_ok() && trace {
+        let (ash, bsh) = match b {
+            Some((bv, _)) => (a.shape().as_slice(), bv.shape().as_slice()),
+            None => (a.shape().as_slice(), &[] as &[usize]),
+        };
+        let planning = if hit { "hit".to_string() } else { format!("planned in {:?}", t_plan.elapsed()) };
+        eprintln!(
+            "cuda einsum: step {subscripts} [{family:?} {} {} {ash:?} x {bsh:?} -> {:?}] {planning}, ws {} B, ok in {:?}",
+            core::any::type_name::<T>(),
+            descriptor_name(compute),
+            d.shape().as_slice(),
+            plan.required_workspace(),
+            t0.elapsed()
+        );
     }
+    executed
 }

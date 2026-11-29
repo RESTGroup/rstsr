@@ -11,15 +11,12 @@
 //! classification that lets a call finish without running a step.
 
 // The executor (`engine.rs`) consumes these next batch; the units test them now.
-#![allow(dead_code)]
 
 use crate::prelude_dev::*;
 use std::collections::{BTreeMap, HashMap};
 
 /// The parsed problem: labels, extents, and cuTENSOR mode ids.
 pub(crate) struct Problem {
-    /// Number of operands (the subscripts' comma-separated terms).
-    pub(crate) n_ops: usize,
     /// The expanded input subscripts (ellipsis resolved), comma separated.
     pub(crate) input_subscripts: String,
     /// The expanded output subscript (empty for a scalar output).
@@ -77,7 +74,6 @@ pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> 
     let (input_subscripts, output_subscript, _) = opt_einsum_path::parser::parse_einsum_input(subscripts, shapes)
         .map_err(|e| rstsr_error!(InvalidValue, "cuda einsum: {e}"))?;
     let terms: Vec<&str> = input_subscripts.split(',').collect();
-    let n_ops = terms.len();
 
     // Global extents with the broadcasting rule, and the per-term checks
     // (lengths, diagonal, mode limit) this module is the authority for.
@@ -154,7 +150,7 @@ pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> 
         mode_of.entry(c).or_insert(next);
     }
 
-    Ok(Problem { n_ops, input_subscripts, output_subscript, sizes, mode_of })
+    Ok(Problem { input_subscripts, output_subscript, sizes, mode_of })
 }
 
 /// The cuTENSOR per-operand mode limit.
@@ -233,6 +229,11 @@ pub(crate) fn plan_operand(term: &str, lay: &Layout<IxD>, problem: &Problem) -> 
                 "cuda einsum: label '{c}' has extent {extent} in an operand but {global} in the problem"
             ));
         }
+        if stride == 0 && extent > 1 {
+            // The operand arrived as a stride-0 broadcast view (extent > 1):
+            // an old cuTENSOR declines it at the descriptor like our own.
+            has_stride0 = true;
+        }
         out_shape.push(extent);
         out_strides.push(stride);
         modes.push(problem.mode(c));
@@ -257,7 +258,6 @@ mod tests {
     #[test]
     fn parse_counts_and_sizes() {
         let p = problem("ij,jk->ik", &[vec![3, 4], vec![4, 5]]);
-        assert_eq!(p.n_ops, 2);
         assert_eq!(p.input_subscripts, "ij,jk");
         assert_eq!(p.output_subscript, "ik");
         assert_eq!(p.sizes[&'i'], 3);

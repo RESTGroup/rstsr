@@ -168,7 +168,7 @@ where
     T: CutensorDType + CutensorComputeMode,
     T::Scalar: num::One,
 {
-    einsum_f(subscripts, operands, optimize, memory_limit).unwrap()
+    einsum_f(subscripts, operands, optimize, memory_limit).rstsr_unwrap()
 }
 
 /// Fallible form of [`einsum`].
@@ -182,7 +182,8 @@ where
     T: CutensorDType + CutensorComputeMode,
     T::Scalar: num::One,
 {
-    Ok(einsum_with_option_output(subscripts, operands, optimize, memory_limit, None)?.unwrap())
+    Ok(einsum_with_option_output(subscripts, operands, optimize, memory_limit, None)?
+        .expect("the caller gave no output slot"))
 }
 
 /// Perform an einsum contraction, writing the result into `output`
@@ -199,7 +200,7 @@ pub fn einsum_with_output<T, D>(
     T::Scalar: num::One,
     D: DimAPI,
 {
-    einsum_with_output_f(subscripts, operands, optimize, memory_limit, output).unwrap()
+    einsum_with_output_f(subscripts, operands, optimize, memory_limit, output).rstsr_unwrap()
 }
 
 /// Fallible form of [`einsum_with_output`].

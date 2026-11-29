@@ -999,7 +999,6 @@ fn cross_stream_execute() {
     assert_close(&to_cpu_f64(&d), &want, "cross-stream result");
 }
 
-/// The unlocked execute path in practice: several threads drive the same per-ordinal handle at
 /// One `Plan` executing from four threads on one handle: the plan is shared
 /// as an `Arc` (the einsum plan cache's shape). The descriptors declare the
 /// element-size alignment so every thread's own buffers serve the same plan.
@@ -1076,6 +1075,7 @@ fn plan_execute_from_four_threads() {
     }
 }
 
+/// The unlocked execute path in practice: several threads drive the same per-ordinal handle at
 /// once, each on its own stream with its own operands, and every result must match the oracle.
 #[test]
 fn concurrent_execute_on_one_handle() {

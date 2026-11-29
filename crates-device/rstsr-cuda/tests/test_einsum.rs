@@ -222,6 +222,57 @@ dtype_matrix_case!(tensordot_bf16, half::bf16, run_real |x: half::bf16| x.to_f64
 dtype_matrix_case!(tensordot_c64, Complex<f64>, run_complex);
 dtype_matrix_case!(tensordot_c32, Complex<f32>, run_complex);
 
+/// Operand views that only change the addressing, not the problem: an offset
+/// view, and a user-made stride-0 broadcast input (extent > 1, row stride 0).
+#[test]
+fn einsum_offset_and_user_broadcast_views() {
+    let Some(dev) = device_or_skip() else { return };
+    let (m, k, n) = (6usize, 9usize, 5usize);
+
+    // offset view: drop the first row of a (m+1, k) tensor
+    let av = data((m + 1) * k, 101);
+    let a_cpu_big = rt::asarray((av.clone(), &cpu())).into_shape([m + 1, k]);
+    let a_cpu_view = a_cpu_big.view();
+    let a_cpu_off = a_cpu_view.i((slice!(1, None),));
+    let bv = data(k * n, 102);
+    let b_cpu = rt::asarray((bv.clone(), &cpu())).into_shape([k, n]);
+    let want: Vec<f64> =
+        DeviceToCpuAPI::<f64>::to_cpu_vec(rt::tensordot(&a_cpu_off, &b_cpu, 1).to_contig(RowMajor).storage())
+            .rstsr_unwrap();
+    let a_big = rt::asarray((av, &dev)).into_shape([m + 1, k]);
+    let a_big_view = a_big.view();
+    let a_off = a_big_view.i((slice!(1, None),));
+    let b = rt::asarray((bv, &dev)).into_shape([k, n]);
+    let got = rt::cuda::einsum("ij,jk->ik", (a_off, &b), true, None);
+    assert_close(&to_host(&got), &want, "offset-view operand");
+
+    // a user-made stride-0 input: one row of k elements fanned over m rows
+    let row = data(k, 103);
+    let one_row = rt::asarray((row.clone(), &dev)).into_shape([1, k]).into_dim::<IxD>();
+    let (storage, _) = one_row.into_raw_parts();
+    let layout = Layout::<IxD>::new(vec![m, k], vec![0, 1], 0).expect("broadcast layout");
+    let broadcast_in = TensorBase::new_f(storage, layout).expect("layout fits");
+    let want = {
+        // mathematically the row tiled over m rows, then the plain contraction
+        let mut tiled_row = Vec::with_capacity(m * k);
+        for _ in 0..m {
+            tiled_row.extend_from_slice(&row);
+        }
+        naive_einsum("ij,jk->ik", &[(&tiled_row, vec![m, k]), (&data(k * n, 102), vec![k, n])])
+    };
+    let got = rt::cuda::einsum("ij,jk->ik", (&broadcast_in, &b), true, None);
+    assert_close(&to_host(&got), &want, "user stride-0 broadcast input");
+
+    // the same contraction is exact on integer-valued data
+    let ints_a: Vec<f64> = (0..m * k).map(|x| x as f64).collect();
+    let ints_b: Vec<f64> = (0..k * n).map(|x| (x % 7) as f64).collect();
+    let a = rt::asarray((ints_a.clone(), &dev)).into_shape([m, k]).into_dim::<IxD>();
+    let b = rt::asarray((ints_b.clone(), &dev)).into_shape([k, n]).into_dim::<IxD>();
+    let got = rt::cuda::einsum("ij,jk->ik", (&a, &b), true, None);
+    let want = naive_einsum("ij,jk->ik", &[(&ints_a, vec![m, k]), (&ints_b, vec![k, n])]);
+    assert_eq!(to_host(&got), want, "integer-valued data is exact");
+}
+
 /* #endregion */
 
 /// The general axes: a multi-axis pair, the outer product (axes = 0), the
@@ -411,16 +462,18 @@ fn flags_exercise() {
     let av = data(m * k, 51);
     let bv = data(k * n, 52);
     let want = oracle_f64(av.clone(), &[m, k], bv.clone(), &[k, n], (vec![1], vec![0]));
-    let a = rt::asarray((av, &dev)).into_shape([m, k]);
-    let b = rt::asarray((bv, &dev)).into_shape([k, n]);
 
     // f64 family forced to plain fp32 accumulate (a resolution change; the
-    // accuracy stays within the fp32-accumulated budget of these sizes).
+    // accuracy stays within the fp32-accumulated budget of these sizes). The
+    // operands must live on the flagged device: the engine reads the flags of
+    // the device the tensors carry.
     let saved = dev.flags();
     let mut flags = saved;
     flags.cutensor_compute_64f = rstsr_cuda::einsum::CutensorCompute64F::F32;
     flags.trace_einsum = true;
     let dev = dev.with_flags(flags);
+    let a = rt::asarray((av, &dev)).into_shape([m, k]);
+    let b = rt::asarray((bv, &dev)).into_shape([k, n]);
     let got = rt::cuda::tensordot(a.view(), b.view(), 1);
     let _dev = dev.with_flags(saved);
     let got_f64: Vec<f64> = to_host(&got);

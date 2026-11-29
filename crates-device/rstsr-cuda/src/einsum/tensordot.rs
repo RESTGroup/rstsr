@@ -196,7 +196,7 @@ where
     DA: DimAPI,
     DB: DimAPI,
 {
-    tensordot_f(a, b, axes).unwrap()
+    tensordot_f(a, b, axes).rstsr_unwrap()
 }
 
 /// Fallible form of [`tensordot`].
@@ -211,7 +211,7 @@ where
     DA: DimAPI,
     DB: DimAPI,
 {
-    Ok(tensordot_with_option_output(a, b, axes, None)?.unwrap())
+    Ok(tensordot_with_option_output(a, b, axes, None)?.expect("the caller gave no output slot"))
 }
 
 /// Perform tensordot, writing the result into `output` (overwritten, any
@@ -229,7 +229,7 @@ pub fn tensordot_with_output<T, DA, DB, DC>(
     DB: DimAPI,
     DC: DimAPI,
 {
-    tensordot_with_output_f(a, b, axes, output).unwrap()
+    tensordot_with_output_f(a, b, axes, output).rstsr_unwrap()
 }
 
 /// Fallible form of [`tensordot_with_output`].

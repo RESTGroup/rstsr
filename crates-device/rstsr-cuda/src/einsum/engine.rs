@@ -25,7 +25,6 @@ use crate::einsum::tensordot::view_with_layout;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
 use std::collections::BTreeSet;
-use std::time::Instant;
 
 /// Run a whole contraction path: the steps in order, each through
 /// [`run_step`], with fresh contiguous intermediates in the step's subscript
@@ -77,6 +76,9 @@ where
             step.inputs.len(),
             n
         )?;
+        // opt-einsum-path emits pairwise steps (and at most one single-operand
+        // finish); anything wider would be silently served from views[0].
+        rstsr_assert!(n <= 2, RuntimeError, "cuda einsum: a step with {n} operands is not servable")?;
 
         // Views over the taken slots (they live while the step runs).
         let raw_views: Vec<TensorView<'_, T, DeviceCuda, IxD>> = taken
@@ -224,6 +226,7 @@ pub(crate) fn materialize<T: CutensorDType>(
 fn attempt<T>(
     dev: &DeviceCuda,
     family: Family,
+    subscripts: &str,
     a: &TensorView<'_, T, DeviceCuda, IxD>,
     pa: &OperandPlan,
     b: Option<(&TensorView<'_, T, DeviceCuda, IxD>, &OperandPlan)>,
@@ -235,7 +238,7 @@ where
     T: CutensorDType,
     T::Scalar: num::One,
 {
-    cache::execute::<T>(dev, family, a, pa, b, d, modes_d, compute)
+    cache::execute::<T>(dev, family, subscripts, a, pa, b, d, modes_d, compute)
 }
 
 /// Run one step with the retry ladder.
@@ -257,24 +260,28 @@ where
     T::Scalar: num::One,
 {
     let trace = dev.flags().trace_einsum;
-    let t0 = Instant::now();
+    // The trace speaks in the modes the plan saw (the cache's key facts).
     let subscripts = match b {
         Some((_, pb)) => format!("{:?} x {:?} -> {:?}", pa.modes, pb.modes, modes_d),
         None => format!("{:?} -> {:?}", pa.modes, modes_d),
     };
 
-    let mut err = attempt::<T>(dev, family, a, pa, b, d, modes_d, desc);
+    let mut err = attempt::<T>(dev, family, &subscripts, a, pa, b, d, modes_d, desc);
     if err.is_err() && cutensor_wrap::is_decline(err.as_ref().unwrap_err()) && desc != strict_desc {
         if trace {
             eprintln!("cuda einsum: step {subscripts} ({mode_name}) declined, retrying the strict descriptor");
         }
-        err = attempt::<T>(dev, family, a, pa, b, d, modes_d, strict_desc);
+        err = attempt::<T>(dev, family, &subscripts, a, pa, b, d, modes_d, strict_desc);
     }
     let has_stride0 = pa.has_stride0 || b.is_some_and(|(_, pb)| pb.has_stride0);
     if err.is_err() && cutensor_wrap::is_decline(err.as_ref().unwrap_err()) && has_stride0 {
         if trace {
             eprintln!("cuda einsum: step {subscripts} declined, materializing the broadcast operands");
         }
+        // The last attempt runs the strict descriptor when the resolved one
+        // differs, covering a problem that needs both (a hardware-declined
+        // mode and an old cuTENSOR's stride-0 refusal).
+        let desc3 = if desc != strict_desc { strict_desc } else { desc };
         let a2 = materialize::<T>(dev, a)?;
         let pa2 = OperandPlan { layout: a2.layout().clone(), modes: pa.modes.clone(), has_stride0: false };
         match b {
@@ -282,25 +289,24 @@ where
                 let b2 = materialize::<T>(dev, bv)?;
                 let pb2 = OperandPlan { layout: b2.layout().clone(), modes: pb.modes.clone(), has_stride0: false };
                 // The temporaries keep the buffers alive across the call.
-                err = attempt::<T>(dev, family, &a2.view(), &pa2, Some((&b2.view(), &pb2)), d, modes_d, desc);
+                err = attempt::<T>(
+                    dev,
+                    family,
+                    &subscripts,
+                    &a2.view(),
+                    &pa2,
+                    Some((&b2.view(), &pb2)),
+                    d,
+                    modes_d,
+                    desc3,
+                );
             },
             None => {
-                err = attempt::<T>(dev, family, &a2.view(), &pa2, None, d, modes_d, desc);
+                err = attempt::<T>(dev, family, &subscripts, &a2.view(), &pa2, None, d, modes_d, desc3);
             },
         }
     }
+    let _ = mode_name;
     err?;
-    if trace {
-        let (ash, bsh) = match b {
-            Some((bv, _)) => (a.shape().as_slice(), bv.shape().as_slice()),
-            None => (a.shape().as_slice(), &[] as &[usize]),
-        };
-        eprintln!(
-            "cuda einsum: step {subscripts} [{family:?} {mode_name} {} {ash:?} x {bsh:?} -> {:?}] ok in {:?}",
-            core::any::type_name::<T>(),
-            d.shape().as_slice(),
-            t0.elapsed()
-        );
-    }
     Ok(())
 }
