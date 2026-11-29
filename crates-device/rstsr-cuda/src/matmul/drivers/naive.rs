@@ -83,7 +83,8 @@ fn term(ta: &str, tb: &str, tacc: &str, a: &str, b: &str) -> String {
 fn epilogue(tc: &str) -> (String, String) {
     use crate::kernels::exprs::{load, store};
     if is_half_cname(tc) {
-        // `alpha`, `beta` and `v` are half, `acc` is float: compute the epilogue in float, store once
+        // `alpha`, `beta` and `v` are half, `acc` is float: compute the epilogue in float, store
+        // once
         (
             store(tc, &format!("{} * acc", load(tc, "alpha"))),
             store(tc, &format!("{} + {} * {}", load(tc, "v"), load(tc, "beta"), load(tc, "*p"))),

@@ -11,13 +11,13 @@
 //!
 //! # Why the checks are on the host, and why they are not optional
 //!
-//! The trait hands us `indices` as a host slice, so the two properties that decide whether the kernel
-//! is *safe* — every index in range, and (for the scatter) no index repeated — can be established
-//! before a single thread runs:
+//! The trait hands us `indices` as a host slice, so the two properties that decide whether the
+//! kernel is *safe* — every index in range, and (for the scatter) no index repeated — can be
+//! established before a single thread runs:
 //!
-//! - **range**: an out-of-range index is an out-of-bounds read (select) or **write** (put), which on
-//!   a GPU silently touches whatever the caching allocator put next door. There is no fault for it.
-//!   The CPU raises `IndexError`; this raises before launching.
+//! - **range**: an out-of-range index is an out-of-bounds read (select) or **write** (put), which
+//!   on a GPU silently touches whatever the caching allocator put next door. There is no fault for
+//!   it. The CPU raises `IndexError`; this raises before launching.
 //! - **duplicates**: the CPU's `index_put` loops over `k` and writes, so a repeated index means
 //!   *last write wins*. Threads have no order, so instead of a race that resolves differently on
 //!   each run, duplicates are refused by name. `index_select` is exempt: gathering the same element
@@ -29,12 +29,12 @@
 //!
 //! # What is absent
 //!
-//! - `take_along_axis` / `put_along_axis`: the index buffer lives on the *device*, so the range check
-//!   above would need a read-back on every call. Deferred until something needs it — the same rule
-//!   that keeps `sort`/`unique` out.
+//! - `take_along_axis` / `put_along_axis`: the index buffer lives on the *device*, so the range
+//!   check above would need a read-back on every call. Deferred until something needs it — the same
+//!   rule that keeps `sort`/`unique` out.
 //! - `mask_select` / `mask_fill`: `mask_fill` is a `where` and could reuse the elementwise path;
-//!   `mask_select` is a compaction and needs a prefix sum over the mask to be deterministic. Both are
-//!   a separate increment.
+//!   `mask_select` is a compaction and needs a prefix sum over the mask to be deterministic. Both
+//!   are a separate increment.
 
 #![allow(clippy::type_complexity)]
 
@@ -69,8 +69,7 @@ impl<T, D> DeviceIndexSelectAPI<T, D> for DeviceCuda
 where
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
-    Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
-        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
+    Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
     T: CudaDType,
 {
     fn index_select(
@@ -93,8 +92,8 @@ where
                 indices.len()
             )?;
         }
-        // The CPU's own check, verbatim: an empty index list selects nothing, so there is no maximum
-        // to test and an empty axis is legal.
+        // The CPU's own check, verbatim: an empty index list selects nothing, so there is no
+        // maximum to test and an empty axis is legal.
         if let Some(&max) = indices.iter().max() {
             if max >= la.shape()[axis] {
                 rstsr_raise!(

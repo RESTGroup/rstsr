@@ -846,8 +846,7 @@ use crate::kernels::reduce_plan::classify_reduce;
 
 impl<T, D> DeviceVecdotAPI<T, T, T, D, D, D> for DeviceCuda
 where
-    Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
-        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
+    Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
     T: CudaDType,
     D: DimAPI,
 {
@@ -866,8 +865,8 @@ where
         // the CPU path receives from its caller.
         let order: FlagOrder = self.default_order();
 
-        // Work on dynamic layouts: the split destroys static rank knowledge, and the classifier must
-        // see exactly the `Layout<IxD>` the CPU code sees so the port stays faithful.
+        // Work on dynamic layouts: the split destroys static rank knowledge, and the classifier
+        // must see exactly the `Layout<IxD>` the CPU code sees so the port stays faithful.
         let la_d = la.to_dim::<IxD>()?;
         let lb_d = lb.to_dim::<IxD>()?;
         let lc_d = lc.to_dim::<IxD>()?;

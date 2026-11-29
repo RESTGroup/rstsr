@@ -15,15 +15,15 @@
 //!
 //! The CPU keeps the **smaller logical index**
 //! (`rstsr-native-impl/src/cpu_serial/reduction.rs`, `reduce_all_unraveled_arg_fold_cpu_serial`,
-//! "cond 2: current value is same with previous value, return smaller index"), where "logical" means
-//! the C-order raveled index over the reduced axes — independent of memory layout. Sequential
+//! "cond 2: current value is same with previous value, return smaller index"), where "logical"
+//! means the C-order raveled index over the reduced axes — independent of memory layout. Sequential
 //! left-to-right traversal over C-order can never see a smaller index after a larger one, so on the
 //! CPU the rule reduces to *first occurrence wins*.
 //!
 //! Here it is written out as a lexicographic comparison instead, because a tree visits its blocks
-//! in an order the fold does not see: `(v, i)` replaces `(v', i')` iff the value is strictly better,
-//! or equal and `i < i'`. Under the flat-index enumeration the two rules agree, and the comparison
-//! form stays correct if the tree ever changes shape.
+//! in an order the fold does not see: `(v, i)` replaces `(v', i')` iff the value is strictly
+//! better, or equal and `i < i'`. Under the flat-index enumeration the two rules agree, and the
+//! comparison form stays correct if the tree ever changes shape.
 //!
 //! # NaN, exactly as the CPU does it
 //!
@@ -31,9 +31,9 @@
 //! "doing the sane thing":
 //!
 //! - **plain `argmin`/`argmax`**: the comparison is `y > x` and the tie test `y == x`. Both are
-//!   false when either operand is NaN, so a NaN that arrives first **wins forever**
-//!   (`argmax([NaN, 5]) == 0`), and a NaN that arrives later is ignored. No special case is written
-//!   here: the two false answers fall out of the lexicographic test.
+//!   false when either operand is NaN, so a NaN that arrives first **wins forever** (`argmax([NaN,
+//!   5]) == 0`), and a NaN that arrives later is ignored. No special case is written here: the two
+//!   false answers fall out of the lexicographic test.
 //! - **`nanargmin`/`nanargmax`**: a NaN element is skipped entirely *before* it can seed the
 //!   accumulator (`f_comp_nan_max` returns `None`, meaning "leave the accumulator alone"). So an
 //!   all-NaN contraction has **no** answer, which is why the accumulator needs an explicit empty
@@ -60,12 +60,10 @@
 //! against the layout's innermost stride as a second, independent guard: two derivations of the
 //! same number, so a mismatch is a bug in one of them and not a silently wrong index.
 
+use super::reduce_plan::ReducePlan;
+use super::reduce_unary::{reduce_unary_function, render as render_for, MAX_WARPS_PER_BLOCK as MAX_WARPS};
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
-use super::reduce_plan::ReducePlan;
-use super::reduce_unary::{
-    reduce_unary_function, render as render_for, MAX_WARPS_PER_BLOCK as MAX_WARPS,
-};
 
 /// One of the four arg policies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -103,9 +101,9 @@ impl ArgOp {
     ///
     /// A plain policy must **not** skip NaN — a leading NaN has to win — so the guard is emitted as
     /// `if (0)`, which the compiler removes. Writing the guard unconditionally and passing a flag
-    /// would work too, but then the plain rows would carry a comparison against a NaN with different
-    /// semantics (`b.v != b.v` is *true* for NaN, so it would have to be inverted), and the two
-    /// policies would differ by a negation rather than by a branch.
+    /// would work too, but then the plain rows would carry a comparison against a NaN with
+    /// different semantics (`b.v != b.v` is *true* for NaN, so it would have to be inverted), and
+    /// the two policies would differ by a negation rather than by a branch.
     fn nan_guard(self) -> &'static str {
         match self {
             Self::NanMax | Self::NanMin => "if (b.v != b.v) { return a; }",
@@ -257,16 +255,16 @@ where
         step_a
     } else {
         match contracted_is_logical(las) {
-        Some(s) => s,
-        None => rstsr_raise!(
-            UnImplemented,
-            "cuda {}: the contracted axes are not contiguous in C-order (shape {:?}, stride {:?}), \
+            Some(s) => s,
+            None => rstsr_raise!(
+                UnImplemented,
+                "cuda {}: the contracted axes are not contiguous in C-order (shape {:?}, stride {:?}), \
              so the element enumeration order is not the order the returned index is raveled in; \
              call `to_contig` on the operand first",
-            op.name(),
-            las.shape(),
-            las.stride()
-        )?,
+                op.name(),
+                las.shape(),
+                las.stride()
+            )?,
         }
     };
     if logical_step != step_a {
@@ -307,20 +305,17 @@ where
     let maxw_s = MAX_WARPS.to_string();
 
     let f = reduce_unary_function(device, &name, &disc, &includes, || {
-        render_for(
-            REDUCE_ARG_ENTRY,
-            &[
-                ("@NAN_GUARD@", op.nan_guard()),
-                ("@NAME@", name.as_str()),
-                ("@CMP@", op.cmp()),
-                ("@TIN@", TIn::CNAME),
-                ("@TOUT@", TOut::CNAME),
-                ("@LANES@", lanes_s.as_str()),
-                ("@LOG2_LANES@", log2_s.as_str()),
-                ("@OPB@", opb.as_str()),
-                ("@MAXW@", maxw_s.as_str()),
-            ],
-        )
+        render_for(REDUCE_ARG_ENTRY, &[
+            ("@NAN_GUARD@", op.nan_guard()),
+            ("@NAME@", name.as_str()),
+            ("@CMP@", op.cmp()),
+            ("@TIN@", TIn::CNAME),
+            ("@TOUT@", TOut::CNAME),
+            ("@LANES@", lanes_s.as_str()),
+            ("@LOG2_LANES@", log2_s.as_str()),
+            ("@OPB@", opb.as_str()),
+            ("@MAXW@", maxw_s.as_str()),
+        ])
     })?;
 
     // SAFETY: `MaybeUninit<TOut>` and `TOut` are layout-identical; the kernel writes every visited
@@ -420,20 +415,17 @@ mod tests {
             (ArgOp::NanMax, ">", "if (b.v != b.v) { return a; }"),
             (ArgOp::NanMin, "<", "if (b.v != b.v) { return a; }"),
         ] {
-            let src = render_for(
-                REDUCE_ARG_ENTRY,
-                &[
-                    ("@NAN_GUARD@", op.nan_guard()),
-                    ("@NAME@", &format!("rstsr_{}", op.name())),
-                    ("@CMP@", op.cmp()),
-                    ("@TIN@", "double"),
-                    ("@TOUT@", "unsigned long long"),
-                    ("@LANES@", "256"),
-                    ("@LOG2_LANES@", "8"),
-                    ("@OPB@", "1"),
-                    ("@MAXW@", "8"),
-                ],
-            );
+            let src = render_for(REDUCE_ARG_ENTRY, &[
+                ("@NAN_GUARD@", op.nan_guard()),
+                ("@NAME@", &format!("rstsr_{}", op.name())),
+                ("@CMP@", op.cmp()),
+                ("@TIN@", "double"),
+                ("@TOUT@", "unsigned long long"),
+                ("@LANES@", "256"),
+                ("@LOG2_LANES@", "8"),
+                ("@OPB@", "1"),
+                ("@MAXW@", "8"),
+            ]);
             assert!(!src.contains('@'), "{}: unsubstituted token left in the source", op.name());
             assert_eq!(src.matches(guard).count(), 1, "{}: guard", op.name());
             assert_eq!(op.cmp(), cmp);

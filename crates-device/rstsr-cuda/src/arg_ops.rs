@@ -7,19 +7,19 @@
 //! | `OpNanArgMaxAPI` | `nanargmax` | `usize` | NaN elements are skipped; all-NaN raises |
 //! | `OpNanArgMinAPI` | `nanargmin` | `usize` | same |
 //!
-//! A sibling of [`crate::reduce_ops`] rather than a block inside it, because three of the four things
-//! this family does are *not* what the reduce family does:
+//! A sibling of [`crate::reduce_ops`] rather than a block inside it, because three of the four
+//! things this family does are *not* what the reduce family does:
 //!
-//! 1. **An empty contraction is an error, not a fill.** `sum([])` is `0`; `argmax([])` has no answer,
-//!    and the CPU raises (`reduce_all_unraveled_arg_fold_cpu_serial`: "empty sequence is not allowed
-//!    for reduce_arg"). So this module does not use `reduce_axes_setup`, whose whole point is the
-//!    fill-versus-allocate decision.
+//! 1. **An empty contraction is an error, not a fill.** `sum([])` is `0`; `argmax([])` has no
+//!    answer, and the CPU raises (`reduce_all_unraveled_arg_fold_cpu_serial`: "empty sequence is
+//!    not allowed for reduce_arg"). So this module does not use `reduce_axes_setup`, whose whole
+//!    point is the fill-versus-allocate decision.
 //! 2. **The index is raveled over the *logical* C-order of the reduced axes**, which the plan's
 //!    stride-sorted traversal does not necessarily enumerate in. The kernel is refused unless
-//!    `contracted_is_logical` holds — see `kernels::reduce_arg` — and that check has no analogue
-//!    in the value-only reductions, where summation order is not observable.
-//! 3. **The NaN policies have an error contract**, so their output is read back and checked. That is
-//!    the price of parity with the CPU, and it is paid only by the two `nan` rows.
+//!    `contracted_is_logical` holds — see `kernels::reduce_arg` — and that check has no analogue in
+//!    the value-only reductions, where summation order is not observable.
+//! 3. **The NaN policies have an error contract**, so their output is read back and checked. That
+//!    is the price of parity with the CPU, and it is paid only by the two `nan` rows.
 //!
 //! The two `OpUnraveledArgMin/MaxAPI` rows (a multi-index output) are **not** implemented, and the
 //! reason is not effort: their output is a tensor of index tuples with its own layout rule, and
@@ -68,8 +68,8 @@ where
     let n_out = lo.size();
     let plan = classify_reduce(la, la, &lo, axes, axes, device.default_order())?;
 
-    // SAFETY: the kernel writes all `n_out` elements (or there are none), which is what `empty_impl`
-    // asks the caller to guarantee before the buffer is read.
+    // SAFETY: the kernel writes all `n_out` elements (or there are none), which is what
+    // `empty_impl` asks the caller to guarantee before the buffer is read.
     let mut st: Storage<DataOwned<CudaBuffer<usize>>, usize, DeviceCuda> = unsafe { device.empty_impl(n_out)? };
 
     if n_out > 0 {
@@ -80,8 +80,9 @@ where
         reduce_arg_launch(device, op, buf_uninit, &lo, a, &las, &plan)?;
     }
 
-    // The kernel writes `n_contract` for "no element won", which is only reachable for the NaN rows.
-    // Checked here so the error arrives at the call the user wrote, not at whatever reads the index.
+    // The kernel writes `n_contract` for "no element won", which is only reachable for the NaN
+    // rows. Checked here so the error arrives at the call the user wrote, not at whatever reads the
+    // index.
     if validate && op.skips_nan() && n_out > 0 {
         let host: Vec<usize> = DeviceToCpuAPI::<usize>::to_cpu_vec::<DataOwned<CudaBuffer<usize>>>(&st)?;
         if host.iter().any(|v| *v >= plan.n_contract) {
@@ -111,7 +112,7 @@ where
         None => rstsr_raise!(InvalidValue, "empty sequence is not allowed for reduce_arg"),
         Some(v) if *v >= la.size() && op.skips_nan() => {
             rstsr_raise!(InvalidValue, "All-NaN slice encountered")
-        }
+        },
         Some(v) => Ok(*v),
     }
 }
@@ -143,10 +144,8 @@ macro_rules! impl_arg {
                 a: &CudaBuffer<T>,
                 la: &Layout<D>,
                 axes: &[isize],
-            ) -> Result<(
-                Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>,
-                Layout<IxD>,
-            )> {
+            ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)>
+            {
                 arg_axes_impl(self, $op, a, &la.to_dim::<IxD>()?, axes, true)
             }
         }

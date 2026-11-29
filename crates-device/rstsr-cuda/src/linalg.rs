@@ -13,9 +13,10 @@
 //! - `matmul` owns no kernel here: it hands the validated layouts to the driver chain in
 //!   [`crate::matmul`], which resolves the geometry once and tries cuBLAS, the tiled kernel and the
 //!   naive kernel in turn.
-//! - `tensordot` owns no geometry at all: it is a *scheduler* over `matmul`. The axis reorder and the
-//!   block merges are a pure function of layouts shared with every other backend, so the impl is the
-//!   planner plus one call — and the interesting part is what it does when the planner declines.
+//! - `tensordot` owns no geometry at all: it is a *scheduler* over `matmul`. The axis reorder and
+//!   the block merges are a pure function of layouts shared with every other backend, so the impl
+//!   is the planner plus one call — and the interesting part is what it does when the planner
+//!   declines.
 
 use crate::dtype::{CudaArith, CudaDType};
 use crate::kernels::elementwise;
@@ -104,13 +105,13 @@ where
 /// contraction names):
 ///
 /// - **Both orientations are covered.** A block that is contiguous on its `M` axis instead of `N`
-///   comes back as a 2-D layout with unit stride on `M`, which the cuBLAS argument derivation
-///   turns into `OP_T`. So contracting a *leading* axis of `a` — `(3,4,5) over [0]` — is a GEMM, not
-///   a pack: `a` arrives as `[20, 3]` with strides `[1, 20]`. This is better than expected and worth
+///   comes back as a 2-D layout with unit stride on `M`, which the cuBLAS argument derivation turns
+///   into `OP_T`. So contracting a *leading* axis of `a` — `(3,4,5) over [0]` — is a GEMM, not a
+///   pack: `a` arrives as `[20, 3]` with strides `[1, 20]`. This is better than expected and worth
 ///   stating, because the opposite was the natural assumption.
 /// - **What declines is a `K` that is not one stride.** Contracting `a`'s axes `[0, 2]` leaves the
-///   axes with a hole between them (`24` and `1`), so no single leading dimension spans `K`. Same for
-///   any free/contracted interleave that no one-stride pair covers.
+///   axes with a hole between them (`24` and `1`), so no single leading dimension spans `K`. Same
+///   for any free/contracted interleave that no one-stride pair covers.
 ///
 /// The planner also only ever inspects layouts, so its verdict is a property of the *shape and
 /// strides*, never of the data: a refusal is reproducible without a GPU.
@@ -118,8 +119,8 @@ where
 /// # What is deliberately absent: the pack
 ///
 /// When the planner declines, the CPU implementations fall back to a naive scalar kernel, which is
-/// within a few times of BLAS there. On a GPU that fallback is not a fallback: a naive contraction is
-/// DRAM-bound at `2k/(8(k+1)) ≈ 0.25` flop/byte, about 0.4 TFLOP/s on an A100, against `dgemm`'s
+/// within a few times of BLAS there. On a GPU that fallback is not a fallback: a naive contraction
+/// is DRAM-bound at `2k/(8(k+1)) ≈ 0.25` flop/byte, about 0.4 TFLOP/s on an A100, against `dgemm`'s
 /// 19.5 — a factor of ~50. So the honest GPU answer is a *third* tier, "pack the operand that does
 /// not collapse, then the same GEMM", not the scalar loop.
 ///
@@ -178,9 +179,9 @@ where
                 lc.stride()
             )?
         };
-        // The three returned layouts address the same buffers `c`, `a`, `b` already are: the planner
-        // only reordered axes and merged blocks, so every element the GEMM reads or writes is one the
-        // caller handed us. `probe/geomprobe` walks those offsets element by element.
+        // The three returned layouts address the same buffers `c`, `a`, `b` already are: the
+        // planner only reordered axes and merged blocks, so every element the GEMM reads or writes
+        // is one the caller handed us. `probe/geomprobe` walks those offsets element by element.
         self.matmul_uninit(c, &lc2, a, &la2, b, &lb2, <T as num::One>::one())
     }
 }

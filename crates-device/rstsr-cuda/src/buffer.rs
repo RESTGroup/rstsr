@@ -92,10 +92,7 @@ impl<T> CudaBuffer<T> {
 
     /// [`Self::device_ptr_on`] with the read-event guard handed back; the
     /// caller must keep it alive until after the read is enqueued.
-    pub fn read_ptr_on<'a>(
-        &'a self,
-        exec: &'a Arc<CudaStreamObj>,
-    ) -> (*const T, SyncOnDrop<'a>) {
+    pub fn read_ptr_on<'a>(&'a self, exec: &'a Arc<CudaStreamObj>) -> (*const T, SyncOnDrop<'a>) {
         let (ptr, guard) = self.read_ptr_raw_on(exec.inner());
         (ptr, guard)
     }

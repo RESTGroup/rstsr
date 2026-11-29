@@ -4,10 +4,11 @@
 //!
 //! Those nine rows fold into **one** value, and their generated source is the thing that currently
 //! passes on hardware. Threading an optional second register through that template — a declaration,
-//! a fold statement, a shuffle, a shared slot, and a different writer, each expanding to nothing for
-//! ten of the twelve rows — would make the reviewed source of the working rows depend on a decision
-//! that only matters for the other two. The plan is shared verbatim; the body is not; so this is a
-//! second entry point, exactly as `reduce_unary` itself is a second entry point beside `reduce`.
+//! a fold statement, a shuffle, a shared slot, and a different writer, each expanding to nothing
+//! for ten of the twelve rows — would make the reviewed source of the working rows depend on a
+//! decision that only matters for the other two. The plan is shared verbatim; the body is not; so
+//! this is a second entry point, exactly as `reduce_unary` itself is a second entry point beside
+//! `reduce`.
 //!
 //! # What the pair actually is
 //!
@@ -27,20 +28,20 @@
 //!
 //! # Real dtypes only, for the same reason as `l2_norm`
 //!
-//! The CPU accumulates `(T, T::Real)`: a complex `Σx` beside a real `Σ|x|²`. Here both slots are the
-//! same real type, which is exact for real operands and is why `TOut = T` (`Real = Self`). A complex
-//! operand needs a two-type accumulator — one struct, or a third template — and the call site refuses
-//! it because `Complex` is not `num::Float`.
+//! The CPU accumulates `(T, T::Real)`: a complex `Σx` beside a real `Σ|x|²`. Here both slots are
+//! the same real type, which is exact for real operands and is why `TOut = T` (`Real = Self`). A
+//! complex operand needs a two-type accumulator — one struct, or a third template — and the call
+//! site refuses it because `Complex` is not `num::Float`.
 //!
-//! The empty-input fill is `NaN`, matching the CPU: `0/0 − 0` is `NaN`, so `var([])` is `NaN` rather
-//! than an uninitialised read. Same convention as `mean`.
+//! The empty-input fill is `NaN`, matching the CPU: `0/0 − 0` is `NaN`, so `var([])` is `NaN`
+//! rather than an uninitialised read. Same convention as `mean`.
 //!
 //! # The tree
 //!
 //! Identical shape to [`super::reduce_unary`]: warp butterfly, then a shared stage only when
 //! `LANES > warpSize`. Both slots take part in both stages. The guard rule from there applies here
-//! too — threads past `n_out` must not `return`, and lanes past `n_contract` keep the identity (zero
-//! for both slots of an addition), which is what makes the tail block harmless.
+//! too — threads past `n_out` must not `return`, and lanes past `n_contract` keep the identity
+//! (zero for both slots of an addition), which is what makes the tail block harmless.
 
 use std::sync::Arc;
 
@@ -95,17 +96,17 @@ impl PairOp {
         }
     }
 
-    /// The second slot's combine. **Delegates** to [`Self::comb`] because the separable rows use one
-    /// operation for both slots; a *joint* combine (the arg family) cannot share this and needs its
-    /// own tree.
+    /// The second slot's combine. **Delegates** to [`Self::comb`] because the separable rows use
+    /// one operation for both slots; a *joint* combine (the arg family) cannot share this and needs
+    /// its own tree.
     fn comb2(self) -> &'static str {
         self.comb()
     }
 
     /// `@TOUT@` value from the finished pair. Applied once, at the writer.
     ///
-    /// The mean appears twice because it is written as an expression; it is the same expression both
-    /// times, so the result is the CPU's `let mean = …; acc_2/size − mean*mean` exactly.
+    /// The mean appears twice because it is written as an expression; it is the same expression
+    /// both times, so the result is the CPU's `let mean = …; acc_2/size − mean*mean` exactly.
     fn post(self) -> &'static str {
         match self {
             Self::Var => {
@@ -221,15 +222,7 @@ where
     TIn: CudaDType,
     TOut: CudaDType,
 {
-    let ReducePlan {
-        lanes,
-        block,
-        n_contract,
-        step_a,
-        n_out,
-        out_step_a,
-        ..
-    } = *plan;
+    let ReducePlan { lanes, block, n_contract, step_a, n_out, out_step_a, .. } = *plan;
 
     if n_out == 0 || n_contract == 0 {
         return Ok(());
@@ -264,28 +257,25 @@ where
     let maxw_s = MAX_WARPS_PER_BLOCK.to_string();
 
     let f: Arc<CudaFunction> = reduce_unary_function(device, &name, &disc, &includes, || {
-        render(
-            REDUCE_PAIR_ENTRY,
-            &[
-                // Producers before consumers: `FOLD`/`COMB`/`POST` contain `@TACC@`, and both are
-                // *inside* the macro definitions above the body.
-                ("@NAME@", name.as_str()),
-                ("@FOLD@", op.fold()),
-                ("@FOLD2@", op.fold2()),
-                ("@COMB@", op.comb()),
-                ("@COMB2@", op.comb2()),
-                ("@POST@", op.post()),
-                ("@INIT@", init),
-                ("@INIT2@", init),
-                ("@TIN@", TIn::CNAME),
-                ("@TACC@", acc.cname),
-                ("@TOUT@", TOut::CNAME),
-                ("@LANES@", lanes_s.as_str()),
-                ("@LOG2_LANES@", log2_s.as_str()),
-                ("@OPB@", opb.as_str()),
-                ("@MAXW@", maxw_s.as_str()),
-            ],
-        )
+        render(REDUCE_PAIR_ENTRY, &[
+            // Producers before consumers: `FOLD`/`COMB`/`POST` contain `@TACC@`, and both are
+            // *inside* the macro definitions above the body.
+            ("@NAME@", name.as_str()),
+            ("@FOLD@", op.fold()),
+            ("@FOLD2@", op.fold2()),
+            ("@COMB@", op.comb()),
+            ("@COMB2@", op.comb2()),
+            ("@POST@", op.post()),
+            ("@INIT@", init),
+            ("@INIT2@", init),
+            ("@TIN@", TIn::CNAME),
+            ("@TACC@", acc.cname),
+            ("@TOUT@", TOut::CNAME),
+            ("@LANES@", lanes_s.as_str()),
+            ("@LOG2_LANES@", log2_s.as_str()),
+            ("@OPB@", opb.as_str()),
+            ("@MAXW@", maxw_s.as_str()),
+        ])
     })?;
 
     // SAFETY: `MaybeUninit<TOut>` and `TOut` are layout-identical; the kernel writes every visited
@@ -326,8 +316,8 @@ mod tests {
         }
     }
 
-    /// The bodies of `FOLD2`/`COMB2` are pasted into `#define RSTSR_FOLD2(A, X)` / `(A, B)`, so they
-    /// may name `A`, `B`, `X` and nothing else.
+    /// The bodies of `FOLD2`/`COMB2` are pasted into `#define RSTSR_FOLD2(A, X)` / `(A, B)`, so
+    /// they may name `A`, `B`, `X` and nothing else.
     ///
     /// `A2` reads like "the second accumulator" and is precisely what NVRTC rejected on the first
     /// hardware run (`identifier "A2" is undefined`, three sites). A local check, because the
@@ -335,12 +325,8 @@ mod tests {
     #[test]
     fn second_slot_bodies_name_only_the_macro_parameters() {
         for op in ALL {
-            for (what, body) in [
-                ("fold", op.fold()),
-                ("fold2", op.fold2()),
-                ("comb", op.comb()),
-                ("comb2", op.comb2()),
-            ] {
+            for (what, body) in [("fold", op.fold()), ("fold2", op.fold2()), ("comb", op.comb()), ("comb2", op.comb2())]
+            {
                 for bad in ["A2", "B2", "X2"] {
                     assert!(
                         !body.contains(bad),
@@ -375,26 +361,23 @@ mod tests {
     #[test]
     fn every_token_is_substituted() {
         let acc = AccSpec { cname: "double", pos_inf: "", neg_inf: "" };
-        let src = render(
-            REDUCE_PAIR_ENTRY,
-            &[
-                ("@NAME@", "k"),
-                ("@FOLD@", PairOp::Var.fold()),
-                ("@FOLD2@", PairOp::Var.fold2()),
-                ("@COMB@", PairOp::Var.comb()),
-                ("@COMB2@", PairOp::Var.comb2()),
-                ("@POST@", PairOp::Var.post()),
-                ("@INIT@", PairOp::Var.init()),
-                ("@INIT2@", PairOp::Var.init()),
-                ("@TIN@", "double"),
-                ("@TACC@", acc.cname),
-                ("@TOUT@", "double"),
-                ("@LANES@", "32"),
-                ("@LOG2_LANES@", "5"),
-                ("@OPB@", "8"),
-                ("@MAXW@", "8"),
-            ],
-        );
+        let src = render(REDUCE_PAIR_ENTRY, &[
+            ("@NAME@", "k"),
+            ("@FOLD@", PairOp::Var.fold()),
+            ("@FOLD2@", PairOp::Var.fold2()),
+            ("@COMB@", PairOp::Var.comb()),
+            ("@COMB2@", PairOp::Var.comb2()),
+            ("@POST@", PairOp::Var.post()),
+            ("@INIT@", PairOp::Var.init()),
+            ("@INIT2@", PairOp::Var.init()),
+            ("@TIN@", "double"),
+            ("@TACC@", acc.cname),
+            ("@TOUT@", "double"),
+            ("@LANES@", "32"),
+            ("@LOG2_LANES@", "5"),
+            ("@OPB@", "8"),
+            ("@MAXW@", "8"),
+        ]);
         assert!(!src.contains('@'), "unsubstituted token in:\n{src}");
         let _ = src.len();
     }

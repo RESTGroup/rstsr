@@ -1,8 +1,8 @@
 //! Host-side plan selection for reduction kernels.
 //!
 //! A GPU reduction must commit to a thread mapping *before* it launches, and the only input to that
-//! decision is shapes and strides. [`classify_reduce`] turns those into a [`ReducePlan`], or refuses
-//! with a named error.
+//! decision is shapes and strides. [`classify_reduce`] turns those into a [`ReducePlan`], or
+//! refuses with a named error.
 //!
 //! # Two knobs, one equation
 //!
@@ -18,12 +18,12 @@
 //! lanes = max(free, need).next_power_of_two().min(cap)
 //! ```
 //!
-//! - `free` — what coalescing wants and gets for nothing. Lanes on a unit-stride contraction cost no
-//!   extra transactions, so take up to a warp; on a strided contraction the coalesced choice is one
-//!   lane, so `free = 1`.
-//! - `need` — the lanes that would lift the grid to [`MIN_BLOCKS`]. Since
-//!   `grid = ceil(n_out * lanes / BLOCK)`, lanes per output are the *only* occupancy lever short of
-//!   splitting the contraction across blocks.
+//! - `free` — what coalescing wants and gets for nothing. Lanes on a unit-stride contraction cost
+//!   no extra transactions, so take up to a warp; on a strided contraction the coalesced choice is
+//!   one lane, so `free = 1`.
+//! - `need` — the lanes that would lift the grid to [`MIN_BLOCKS`]. Since `grid = ceil(n_out *
+//!   lanes / BLOCK)`, lanes per output are the *only* occupancy lever short of splitting the
+//!   contraction across blocks.
 //! - `cap` — what the contraction can actually fill.
 //!
 //! `need <= free` exactly when the grid is already adequate, so `max` never escalates when it does
@@ -35,20 +35,20 @@
 //!
 //! # One linear run per part
 //!
-//! Both the contracted part and the output part are reduced to a single number: the element step per
-//! unit of the index. Two tests, because the two parts have different obligations: [`block_run`]
-//! asks only that the contracted axes form one contiguous block *as a set* (axis order is free — no
-//! summation order is promised), while [`output_step`] additionally requires shape order, because
-//! `c[j]` counts in shape order.
+//! Both the contracted part and the output part are reduced to a single number: the element step
+//! per unit of the index. Two tests, because the two parts have different obligations:
+//! [`block_run`] asks only that the contracted axes form one contiguous block *as a set* (axis
+//! order is free — no summation order is promised), while [`output_step`] additionally requires
+//! shape order, because `c[j]` counts in shape order.
 //!
 //! That one test replaces the previous per-axis contiguity-prefix intersection, and it is what lets
 //! multi-axis contractions work at all: `(p, i, j)` contracted over `(i, j)` yields a `[i, j]` part
-//! with strides `[j, 1]`, step 1, and the kernel walks it with `m` exactly as it walks a single axis.
-//! A rank-0 output — a full reduction — is the same story with `n_out = 1` and no step.
+//! with strides `[j, 1]`, step 1, and the kernel walks it with `m` exactly as it walks a single
+//! axis. A rank-0 output — a full reduction — is the same story with `n_out = 1` and no step.
 //!
-//! Axis order is free *per operand*, not *between* operands: a contraction hands one `m` to both, so
-//! the two permutations must agree or the kernel pairs elements that do not correspond. A reduction
-//! passes the same layout twice and cannot trip that check.
+//! Axis order is free *per operand*, not *between* operands: a contraction hands one `m` to both,
+//! so the two permutations must agree or the kernel pairs elements that do not correspond. A
+//! reduction passes the same layout twice and cannot trip that check.
 //!
 //! # Lanes above a warp are allowed, and cost something
 //!
@@ -62,8 +62,8 @@
 //! or an occupancy query. The summation tree is a function of the input shape and the binary, which
 //! keeps results reproducible; it is *not* a function of how many SMs happen to be free.
 //!
-//! This module is **host-only**. No CUDA, no NVRTC, no device — so every decision here is testable on
-//! a machine with no GPU.
+//! This module is **host-only**. No CUDA, no NVRTC, no device — so every decision here is testable
+//! on a machine with no GPU.
 
 use crate::prelude_dev::*;
 
@@ -81,7 +81,8 @@ pub(crate) const WARP_LANES: u32 = 32;
 /// Hard ceiling on lanes per output.
 ///
 /// A whole block, because a block is the largest unit that can cooperate without a second kernel.
-/// Above 32 needs the shared-memory stage, which is why it is only reached when the grid demands it.
+/// Above 32 needs the shared-memory stage, which is why it is only reached when the grid demands
+/// it.
 pub(crate) const MAX_LANES: u32 = BLOCK as u32;
 
 /// Block count the plan aims for before it stops spending lanes on occupancy.
@@ -123,10 +124,11 @@ impl ReducePlan {
 /// Element step per unit of the **contracted** index, and the axis order that walk enumerates.
 ///
 /// The step is reported when those axes form one contiguous block as a set — in *any* axis order.
-/// Order is free for one operand: a reduction makes no claim about summation order (see `reduce.rs`),
-/// so walking a column-major `[i, j]` block as `m = 0..i*j` with step 1 reads every element exactly
-/// once; only the accumulation order differs, and that is not part of the contract. So the test is
-/// "are the axes sorted by `|stride|` an arithmetic progression", not "are they row-major".
+/// Order is free for one operand: a reduction makes no claim about summation order (see
+/// `reduce.rs`), so walking a column-major `[i, j]` block as `m = 0..i*j` with step 1 reads every
+/// element exactly once; only the accumulation order differs, and that is not part of the contract.
+/// So the test is "are the axes sorted by `|stride|` an arithmetic progression", not "are they
+/// row-major".
 ///
 /// The permutation travels back with the step because a *contraction* has a second obligation:
 /// [`classify_reduce`] gives both operands the same `m`, so two different permutations would pair
@@ -136,8 +138,8 @@ impl ReducePlan {
 /// The step reported is the innermost one, so the block may be non-unit (`[64, 2]` over `[8, 8]`) —
 /// the caller only gets to assume *constant* stride, not unit stride.
 ///
-/// `None` when the block has a gap (strides `[16, 1]` over `[8, 8]`), a repeated stride, or when the
-/// axes disagree about direction.
+/// `None` when the block has a gap (strides `[16, 1]` over `[8, 8]`), a repeated stride, or when
+/// the axes disagree about direction.
 fn block_run(l: &Layout<IxD>) -> Option<(isize, Vec<usize>)> {
     let n = l.ndim();
     if n == 0 {
@@ -165,13 +167,14 @@ fn block_step(l: &Layout<IxD>) -> Option<isize> {
     block_run(l).map(|(step, _)| step)
 }
 
-/// Element step per unit of the **output** index, when the axes are a row-major block in shape order.
+/// Element step per unit of the **output** index, when the axes are a row-major block in shape
+/// order.
 ///
-/// Order is *not* free here. The kernel writes `c[j]` with `j` counting in shape order, into a fresh
-/// layout that is contiguous in the device's keep order, so `a[j] = base + j * step` addresses the
-/// right element only if the operand's output axes advance in that same order. A column-major output
-/// block would need `c[perm(j)]`, a reordering we do not perform — so it is refused rather than
-/// silently transposed.
+/// Order is *not* free here. The kernel writes `c[j]` with `j` counting in shape order, into a
+/// fresh layout that is contiguous in the device's keep order, so `a[j] = base + j * step`
+/// addresses the right element only if the operand's output axes advance in that same order. A
+/// column-major output block would need `c[perm(j)]`, a reordering we do not perform — so it is
+/// refused rather than silently transposed.
 ///
 /// `None` for a rank-0 layout (nothing to walk) and for anything with a gap or a permuted axis.
 fn output_step(l: &Layout<IxD>) -> Option<isize> {
@@ -194,9 +197,9 @@ fn output_step(l: &Layout<IxD>) -> Option<isize> {
 ///
 /// `la` / `lb` are the two operands of a contraction; a unary reduction passes the same layout for
 /// both, so `step_b` / `out_step_b` come out equal to their `a` counterparts and are simply unused.
-/// `axes_a` / `axes_b` are the contracted axes in the normalised `isize` form the device trait takes.
-/// `order` is the device's default order, needed because the output layout is aligned against the
-/// operands' remaining axes before the parts are tested.
+/// `axes_a` / `axes_b` are the contracted axes in the normalised `isize` form the device trait
+/// takes. `order` is the device's default order, needed because the output layout is aligned
+/// against the operands' remaining axes before the parts are tested.
 pub(crate) fn classify_reduce(
     la: &Layout<IxD>,
     lb: &Layout<IxD>,
@@ -256,10 +259,10 @@ pub(crate) fn classify_reduce(
     }
 
     // --- one linear run per part ----------------------------------------------------------------
-    // A rank-0 contracted part is *one element* — `axes` was empty, or the operand is 0-d — so there
-    // is nothing to walk and any step is correct. This is `sum(t, &[])`, which reduces to a copy, and
-    // `sum` of a 0-d tensor. Without this, `block_run` answers "nothing to walk" and every such call
-    // is refused.
+    // A rank-0 contracted part is *one element* — `axes` was empty, or the operand is 0-d — so
+    // there is nothing to walk and any step is correct. This is `sum(t, &[])`, which reduces to a
+    // copy, and `sum` of a 0-d tensor. Without this, `block_run` answers "nothing to walk" and
+    // every such call is refused.
     let (step_a, order_a) = if las.ndim() == 0 {
         (1, Vec::new())
     } else {
@@ -291,9 +294,8 @@ pub(crate) fn classify_reduce(
     // same order — otherwise the kernel would multiply elements that do not correspond, silently.
     // The shapes are equal (checked above), so this is a permutation comparison; size-1 axes impose
     // no order and are left out. A reduction passes one layout twice, so it cannot trip this.
-    let live = |order: &[usize], shape: &[usize]| -> Vec<usize> {
-        order.iter().copied().filter(|&k| shape[k] > 1).collect()
-    };
+    let live =
+        |order: &[usize], shape: &[usize]| -> Vec<usize> { order.iter().copied().filter(|&k| shape[k] > 1).collect() };
     let (live_a, live_b) = (live(&order_a, las.shape()), live(&order_b, lbs.shape()));
     if live_a != live_b {
         rstsr_raise!(
@@ -373,9 +375,10 @@ mod tests {
     ///
     /// The constructor's no-overlap check is stricter than "no two elements collide": walking the
     /// axes in increasing `|stride|`, it keeps `elem_cum = max_index_seen + 1` and requires
-    /// `elem_cum < next_stride` (`layoutbase.rs:337`). So a *gapped* block is legal only if the next
-    /// axis's stride clears the block's whole span, holes included — 64 elements laid out as eight
-    /// 8-element runs 16 apart span 120 slots, and the axis above them needs stride ≥ 120, not 64.
+    /// `elem_cum < next_stride` (`layoutbase.rs:337`). So a *gapped* block is legal only if the
+    /// next axis's stride clears the block's whole span, holes included — 64 elements laid out as
+    /// eight 8-element runs 16 apart span 120 slots, and the axis above them needs stride ≥ 120,
+    /// not 64.
     fn layout(shape: &[usize], stride: &[isize], offset: usize) -> Layout<IxD> {
         Layout::<IxD>::new(shape.to_vec(), stride.to_vec(), offset).unwrap()
     }
@@ -389,8 +392,8 @@ mod tests {
         (plan.lanes, plan.outputs_per_block, plan.grid_blocks())
     }
 
-    /// The contracted part only has to be a contiguous block *as a set*: axis order is free, because
-    /// no summation order is promised.
+    /// The contracted part only has to be a contiguous block *as a set*: axis order is free,
+    /// because no summation order is promised.
     #[test]
     fn block_step_ignores_axis_order() {
         // one axis, any stride
@@ -452,8 +455,8 @@ mod tests {
         assert_eq!(output_step(&layout(&[], &[], 0)), None);
     }
 
-    /// Contraction is the last axis, so it is the unit-stride one. `n_out = 1000` is far short of the
-    /// grid target, so lanes escalate past a warp: 1000 blocks at one output each.
+    /// Contraction is the last axis, so it is the unit-stride one. `n_out = 1000` is far short of
+    /// the grid target, so lanes escalate past a warp: 1000 blocks at one output each.
     #[test]
     fn contracted_run_escalates_lanes_to_fill_the_grid() {
         let (n_p, n_i) = (1000usize, 10240usize);
@@ -465,8 +468,8 @@ mod tests {
         assert_eq!(plan.out_step_a, n_i as isize, "output axis is strided");
     }
 
-    /// Wide output, strided contraction: 782 blocks are already enough, so `need` collapses to 1 and
-    /// the plan is thread-per-output.
+    /// Wide output, strided contraction: 782 blocks are already enough, so `need` collapses to 1
+    /// and the plan is thread-per-output.
     #[test]
     fn wide_output_is_thread_per_output() {
         let (n_i, n_p) = (1024usize, 200_000usize);
@@ -553,8 +556,9 @@ mod tests {
         assert_eq!(plan.grid_blocks(), 1);
     }
 
-    /// A column-major *contracted* block is admitted: the element set is contiguous, and no summation
-    /// order is promised, so enumerating it in stride order reads exactly the same elements.
+    /// A column-major *contracted* block is admitted: the element set is contiguous, and no
+    /// summation order is promised, so enumerating it in stride order reads exactly the same
+    /// elements.
     #[test]
     fn column_major_contraction_is_admitted() {
         // i and j transposed in memory: element (p, i, j) lives at p*64 + i + j*8, so each output's
@@ -566,11 +570,12 @@ mod tests {
         assert_eq!(plan.step_a, 1, "contiguous block; only the axis order differs");
     }
 
-    /// A contraction gives both operands the same `m`, so they must enumerate the contracted axes in
-    /// the same order. Each operand alone is plannable; the pair is not.
+    /// A contraction gives both operands the same `m`, so they must enumerate the contracted axes
+    /// in the same order. Each operand alone is plannable; the pair is not.
     #[test]
     fn contraction_requires_one_enumeration_order() {
-        // Same logical tensor, two memory orders: (p, i, j) at p*64 + i*8 + j, and at p*64 + i + j*8.
+        // Same logical tensor, two memory orders: (p, i, j) at p*64 + i*8 + j, and at p*64 + i +
+        // j*8.
         let (p, i, j) = (4usize, 8usize, 8usize);
         let c_order = layout(&[p, i, j], &[(i * j) as isize, j as isize, 1], 0);
         let f_order = layout(&[p, i, j], &[(i * j) as isize, 1, j as isize], 0);
@@ -612,7 +617,8 @@ mod tests {
         assert!(msg.contains("UnImplemented"), "got: {msg}");
     }
 
-    /// A non-contiguous output is a caller defect, reported as such rather than as a missing kernel.
+    /// A non-contiguous output is a caller defect, reported as such rather than as a missing
+    /// kernel.
     #[test]
     fn non_contiguous_output_is_a_layout_error() {
         let la = layout(&[64, 512], &[1024, 1], 0);
@@ -626,8 +632,8 @@ mod tests {
     /// The strided sibling of [`multi_axis_output_is_one_run`], and the shape behind
     /// `vecdot_multi_axis_output_vs_cpu`. Contracting the **last** axis of a rank-3 tensor leaves a
     /// two-axis output part whose step is 8, not 1 — the case the first classifier refused outright
-    /// ("not a single axis") and this one plans by putting the lanes on the contraction instead of on
-    /// thread-per-output.
+    /// ("not a single axis") and this one plans by putting the lanes on the contraction instead of
+    /// on thread-per-output.
     ///
     /// Pinned here so that narrowing the classifier again fails in `cargo test --lib`, where that
     /// refusal used to be asserted only on a machine with a GPU.
@@ -659,9 +665,10 @@ mod tests {
         assert_eq!(geometry(classify_reduce(&la, &la, &lc, &[1], &[1], RowMajor).unwrap()), (1, 256, 16));
     }
 
-    /// The shapes the GPU integration tests use, one per lane count. Each lane count is a separately
-    /// compiled kernel (`@LANES@` is a token), so this is the host half of that contract: it fails
-    /// before anyone rents a GPU. Keep in step with `VECDOT_CASES` in `tests/test_kernels.rs`.
+    /// The shapes the GPU integration tests use, one per lane count. Each lane count is a
+    /// separately compiled kernel (`@LANES@` is a token), so this is the host half of that
+    /// contract: it fails before anyone rents a GPU. Keep in step with `VECDOT_CASES` in
+    /// `tests/test_kernels.rs`.
     #[test]
     fn one_gpu_case_per_lane_count() {
         let cases: &[(usize, usize, isize, u32)] = &[
@@ -694,17 +701,8 @@ mod tests {
     /// The plan must stay a legal geometry for every shape it accepts.
     #[test]
     fn plan_invariants_hold() {
-        let cases: &[(usize, usize)] = &[
-            (1, 1),
-            (1, 1000),
-            (8, 8),
-            (8, 10_000),
-            (64, 64),
-            (1000, 10240),
-            (1023, 11),
-            (4096, 37),
-            (10_000, 999),
-        ];
+        let cases: &[(usize, usize)] =
+            &[(1, 1), (1, 1000), (8, 8), (8, 10_000), (64, 64), (1000, 10240), (1023, 11), (4096, 37), (10_000, 999)];
 
         for &(n_contract, n_out) in cases {
             for contract_last in [true, false] {

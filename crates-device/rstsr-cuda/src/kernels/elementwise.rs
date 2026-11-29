@@ -376,7 +376,6 @@ fn plan_variant(plans: &[&OperandPlan]) -> PlanVariant {
     PlanVariant::Wide
 }
 
-
 // /* #endregion */
 // /* #region launchers */
 /// Cheap discriminator of a specialization: every template substitution in
@@ -564,9 +563,7 @@ where
     };
     let includes = [TA::INCLUDES, TB::INCLUDES, TOUT::INCLUDES].concat();
     let subs = [("@TO@", TOUT::CNAME), ("@TA@", TA::CNAME), ("@TB@", TB::CNAME)];
-    let f = planned_function(device, entry, &includes, &subs_disc(&subs), || {
-        render(CROSS_ENTRIES, &subs)
-    })?;
+    let f = planned_function(device, entry, &includes, &subs_disc(&subs), || render(CROSS_ENTRIES, &subs))?;
 
     // SAFETY: `MaybeUninit<TOUT>` and `TOUT` are layout-identical; the kernel writes all three
     // components of every visited slot, and `lc` holds exactly those slots.
@@ -664,11 +661,7 @@ where
     let mut launch = FlatLaunch::new(exec, &f, n);
     match variant {
         PlanVariant::Flat => {
-            launch = launch
-                .elems_per_thread(4)
-                .arg_ptr(c_typed, lc.offset())
-                .arg_ptr(b, lb.offset())
-                .arg_usize(n);
+            launch = launch.elems_per_thread(4).arg_ptr(c_typed, lc.offset()).arg_ptr(b, lb.offset()).arg_usize(n);
         },
         PlanVariant::Narrow => {
             let zn = PlanBytesN::zeroed();
@@ -967,16 +960,11 @@ where
     match variant {
         PlanVariant::Flat if vec_fill => {
             // one quad-store per thread slot; scalar remainder rides the tail loop
-            launch = launch
-                .elems_per_thread(4)
-                .arg_ptr(c, lc.offset())
-                .arg_bytes(&vbytes)
-                .arg_usize(n / 2)
-                .arg_usize(n);
+            launch =
+                launch.elems_per_thread(4).arg_ptr(c, lc.offset()).arg_bytes(&vbytes).arg_usize(n / 2).arg_usize(n);
         },
         PlanVariant::Flat => {
-            launch =
-                launch.elems_per_thread(4).arg_ptr(c, lc.offset()).arg_bytes(&vbytes).arg_usize(n);
+            launch = launch.elems_per_thread(4).arg_ptr(c, lc.offset()).arg_bytes(&vbytes).arg_usize(n);
         },
         PlanVariant::Narrow => {
             let zn = PlanBytesN::zeroed();
@@ -1241,11 +1229,7 @@ where
     let mut launch = FlatLaunch::new(exec, &f, n);
     match variant {
         PlanVariant::Flat => {
-            launch = launch
-                .elems_per_thread(4)
-                .arg_ptr(c, lc.offset())
-                .arg_ptr(a, la.offset())
-                .arg_usize(n);
+            launch = launch.elems_per_thread(4).arg_ptr(c, lc.offset()).arg_ptr(a, la.offset()).arg_usize(n);
         },
         PlanVariant::Narrow => {
             let zn = PlanBytesN::zeroed();
@@ -1614,8 +1598,7 @@ where
     let mut launch = FlatLaunch::new(exec, &f, n);
     match variant {
         PlanVariant::Flat => {
-            launch =
-                launch.elems_per_thread(4).arg_ptr(a, la.offset()).arg_bytes(&bbytes).arg_usize(n);
+            launch = launch.elems_per_thread(4).arg_ptr(a, la.offset()).arg_bytes(&bbytes).arg_usize(n);
         },
         PlanVariant::Narrow => {
             let zn = PlanBytesN::zeroed();

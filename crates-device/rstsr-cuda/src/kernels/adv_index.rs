@@ -17,17 +17,18 @@
 //! `8 * n_indices` bytes of H2D, and it buys the two checks that a device-side index buffer cannot
 //! give cheaply:
 //!
-//! - **range**: `max(indices) < a.shape[axis]`. Without it, an out-of-range index is an out-of-bounds
-//!   read (gather) or write (scatter), and a GPU has no trap for that — it reads whatever is next in
-//!   the pool. The CPU raises `IndexError` here; so do we, before launching anything.
+//! - **range**: `max(indices) < a.shape[axis]`. Without it, an out-of-range index is an
+//!   out-of-bounds read (gather) or write (scatter), and a GPU has no trap for that — it reads
+//!   whatever is next in the pool. The CPU raises `IndexError` here; so do we, before launching
+//!   anything.
 //! - **duplicates**: only for the scatter. The CPU applies `index_put` sequentially over `k`, so a
 //!   repeated index means *last write wins*. On a GPU those writes race, so the answer would depend
 //!   on scheduling. Rather than pretend, duplicate indices are refused by name. `index_select` has
 //!   no such problem — a repeated gather simply reads the same element twice.
 //!
-//! `take_along_axis` is *not* here, and the reason is the same checks: its index buffer lives on the
-//! device, so validating range would need a full read-back on every call. That belongs with a caller
-//! that needs it; nothing in the current programs does.
+//! `take_along_axis` is *not* here, and the reason is the same checks: its index buffer lives on
+//! the device, so validating range would need a full read-back on every call. That belongs with a
+//! caller that needs it; nothing in the current programs does.
 //!
 //! # Addressing
 //!
@@ -43,11 +44,11 @@
 //! off_in += indices[k] * axis_stride
 //! ```
 //!
-//! That is `O(rank)` per element, against `O(1)` for a contiguous fast path. The elementwise kernels
-//! in this crate make the same trade in their rank-generic fallback (`rstsr_index_to_offset`), and
-//! here it is the only path: the axis being indirect means the "contiguous" case still has to split
-//! the index into outer/axis/inner. A blocked fast path is a later optimisation, not a correctness
-//! question.
+//! That is `O(rank)` per element, against `O(1)` for a contiguous fast path. The elementwise
+//! kernels in this crate make the same trade in their rank-generic fallback
+//! (`rstsr_index_to_offset`), and here it is the only path: the axis being indirect means the
+//! "contiguous" case still has to split the index into outer/axis/inner. A blocked fast path is a
+//! later optimisation, not a correctness question.
 
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
@@ -156,13 +157,7 @@ where
     let exec = device.stream();
     let _ga = crate::kernel::order_input(a, exec)?;
 
-    let body = render(
-        GATHER_ENTRY,
-        &[
-            ("@NAME@", "rstsr_index_select"),
-            ("@TO@", T::CNAME),
-        ],
-    );
+    let body = render(GATHER_ENTRY, &[("@NAME@", "rstsr_index_select"), ("@TO@", T::CNAME)]);
     let src = crate::kernel::assemble_source(T::INCLUDES, &body);
     let f = device.ordinal_obj().kernel_function(&crate::kernel::make_key(
         device.ordinal_obj(),
@@ -176,8 +171,7 @@ where
     let pack = LayoutPack::new(exec, &[(&lc_f, true), (&la_f, false)])?;
 
     // SAFETY: layout-identical `MaybeUninit` transmute; each output element is written once.
-    let c_typed: &mut CudaBuffer<T> =
-        unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<T>> as *mut CudaBuffer<T>) };
+    let c_typed: &mut CudaBuffer<T> = unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<T>> as *mut CudaBuffer<T>) };
 
     crate::kernel::FlatLaunch::new(exec, &f, n)
         .arg_buf(c_typed)
@@ -226,15 +220,12 @@ where
     let _gv = crate::kernel::order_input(v, exec)?;
 
     let cast = crate::kernels_ops::cast_expr_c(TV::CNAME, TC::CNAME, "v[ov]")?;
-    let body = render(
-        SCATTER_ENTRY,
-        &[
-            ("@NAME@", "rstsr_index_put"),
-            ("@TC@", TC::CNAME),
-            ("@TV@", TV::CNAME),
-            ("@CAST@", cast.as_str()),
-        ],
-    );
+    let body = render(SCATTER_ENTRY, &[
+        ("@NAME@", "rstsr_index_put"),
+        ("@TC@", TC::CNAME),
+        ("@TV@", TV::CNAME),
+        ("@CAST@", cast.as_str()),
+    ]);
     let mut includes: Vec<&'static str> = TV::INCLUDES.to_vec();
     for inc in TC::INCLUDES.iter().copied() {
         if !includes.contains(&inc) {
@@ -285,15 +276,18 @@ mod tests {
     fn kernels_render_completely() {
         let g = rendered(GATHER_ENTRY, &[("@NAME@", "rstsr_index_select"), ("@TO@", "double")]);
         assert!(!g.contains('@'), "gather: unsubstituted token");
-        // `make_key` checks this at launch; asserting it here means the check is verified without a GPU.
+        // `make_key` checks this at launch; asserting it here means the check is verified without a
+        // GPU.
         assert!(g.contains("void rstsr_index_select("), "gather: entry symbol missing");
         assert_eq!(g.matches("k = i;").count(), 1, "gather: axis capture");
         assert_eq!(g.matches("idx[k]").count(), 1, "gather: index read");
 
-        let s = rendered(
-            SCATTER_ENTRY,
-            &[("@NAME@", "rstsr_index_put"), ("@TC@", "double"), ("@TV@", "float"), ("@CAST@", "(double)(v[ov])")],
-        );
+        let s = rendered(SCATTER_ENTRY, &[
+            ("@NAME@", "rstsr_index_put"),
+            ("@TC@", "double"),
+            ("@TV@", "float"),
+            ("@CAST@", "(double)(v[ov])"),
+        ]);
         assert!(!s.contains('@'), "scatter: unsubstituted token");
         assert!(s.contains("void rstsr_index_put("), "scatter: entry symbol missing");
         assert_eq!(s.matches("k = i;").count(), 1, "scatter: axis capture");

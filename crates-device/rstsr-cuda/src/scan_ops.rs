@@ -70,9 +70,7 @@ where
         // SAFETY: layout-identical `MaybeUninit` transmute, the crate's standing convention.
         let buf_uninit: &mut CudaBuffer<MaybeUninit<T>> =
             unsafe { &mut *(buf as *mut CudaBuffer<T> as *mut CudaBuffer<MaybeUninit<T>>) };
-        scan_launch(
-            device, op, buf_uninit, &lo_rest, a, &lm, size_m, step_in, step_out, include_initial,
-        )?;
+        scan_launch(device, op, buf_uninit, &lo_rest, a, &lm, size_m, step_in, step_out, include_initial)?;
     }
 
     Ok((st, lo))
@@ -94,10 +92,7 @@ where
         la: &Layout<D>,
         axis: isize,
         include_initial: bool,
-    ) -> Result<(
-        Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>,
-        Layout<IxD>,
-    )> {
+    ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
         scan_impl(self, ScanOp::Sum, a, &la.to_dim::<IxD>()?, axis, include_initial)
     }
 }
@@ -118,10 +113,7 @@ where
         la: &Layout<D>,
         axis: isize,
         include_initial: bool,
-    ) -> Result<(
-        Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>,
-        Layout<IxD>,
-    )> {
+    ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
         scan_impl(self, ScanOp::Prod, a, &la.to_dim::<IxD>()?, axis, include_initial)
     }
 }

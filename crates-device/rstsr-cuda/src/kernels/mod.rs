@@ -13,10 +13,10 @@ pub(crate) mod exprs;
 pub(crate) mod ops_binary_extra;
 pub(crate) mod ops_ternary;
 pub(crate) mod plan;
-pub(crate) mod reduce_plan;
 pub(crate) mod reduce;
 pub(crate) mod reduce_arg;
 pub(crate) mod reduce_pair;
+pub(crate) mod reduce_plan;
 pub(crate) mod reduce_unary;
 pub(crate) mod scan;
 

@@ -3,10 +3,10 @@
 //! # Why this is not a `ReducePlan` job
 //!
 //! A reduction produces one value per output and can reorder freely — that freedom is what the
-//! butterfly and the `lanes` knob are for. A scan produces `n` values per line and reorders *nothing*:
-//! `out[k]` must be `x[0] op … op x[k]`. So there is no plan here, and no `classify_reduce`: the
-//! geometry is one block per line, and the arithmetic inside the block is a Hillis–Steele scan
-//! followed by a per-warp carry.
+//! butterfly and the `lanes` knob are for. A scan produces `n` values per line and reorders
+//! *nothing*: `out[k]` must be `x[0] op … op x[k]`. So there is no plan here, and no
+//! `classify_reduce`: the geometry is one block per line, and the arithmetic inside the block is a
+//! Hillis–Steele scan followed by a per-warp carry.
 //!
 //! ```text
 //! warp 0: [x0 x1 x2 ... x15]  -> inclusive scan within the warp
@@ -159,27 +159,24 @@ extern "C" __global__ void @NAME@(
 
 /// Render the entry. The substitution **order** is part of the contract: `@INIT@` expands to
 /// `(@TO@)0`, so it must be substituted *before* `@TO@` or the inner token is never expanded and
-/// NVRTC sees `@TO@`. This is the same rule `reduce_unary` documents, and it is why the launcher and
-/// the unit test share this one function instead of each keeping its own list.
+/// NVRTC sees `@TO@`. This is the same rule `reduce_unary` documents, and it is why the launcher
+/// and the unit test share this one function instead of each keeping its own list.
 fn render_scan(op: ScanOp, name: &str, cname: &str) -> String {
     let maxw = super::reduce_unary::MAX_WARPS_PER_BLOCK.to_string();
-    render(
-        SCAN_ENTRY,
-        &[
-            ("@NAME@", name),
-            ("@OP@", op.op()),
-            ("@INIT@", op.init()),
-            ("@TO@", cname),
-            ("@MAXW@", maxw.as_str()),
-        ],
-    )
+    render(SCAN_ENTRY, &[
+        ("@NAME@", name),
+        ("@OP@", op.op()),
+        ("@INIT@", op.init()),
+        ("@TO@", cname),
+        ("@MAXW@", maxw.as_str()),
+    ])
 }
 
 /// Launch one scan.
 ///
 /// `lm` is the input's "everything but the scan axis" layout, `lo_rest` the output's; both carry
-/// the offset of their own base pointer, and both describe the *same* multi-index set, which is what
-/// makes `blockIdx.x` mean the same line on the two sides.
+/// the offset of their own base pointer, and both describe the *same* multi-index set, which is
+/// what makes `blockIdx.x` mean the same line on the two sides.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scan_launch<T>(
     device: &DeviceCuda,
@@ -221,8 +218,7 @@ where
 
     // SAFETY: `MaybeUninit<T>` and `T` are layout-identical; every element of the output is written
     // exactly once (each line writes its `size_m` positions, plus the initial one when asked).
-    let c_typed: &mut CudaBuffer<T> =
-        unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<T>> as *mut CudaBuffer<T>) };
+    let c_typed: &mut CudaBuffer<T> = unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<T>> as *mut CudaBuffer<T>) };
 
     let block = super::reduce_plan::BLOCK;
     let grid = n_lines;

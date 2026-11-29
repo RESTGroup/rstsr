@@ -305,12 +305,12 @@ impl_assign_shift_cuda!(OpShrAssignAPI, ">>");
 
 // /* #region consuming binaries (a + b on owned tensors) */
 //
-// `OpLConsume*`/`OpRConsume*` are the traits behind `a + b` (as opposed to `&a + &b`), and they have
-// exactly the same *device* signature as the compound assigns: read the destination, apply, write it
-// back. The difference is only ownership at the tensor tier. So the three assign macros above are
-// reused verbatim for the left-consuming family, and mirrored once for the right-consuming family,
-// which is the one that differs — its destination is the *second* operand (`b = a op b`), so the
-// expression order and the result type both swap.
+// `OpLConsume*`/`OpRConsume*` are the traits behind `a + b` (as opposed to `&a + &b`), and they
+// have exactly the same *device* signature as the compound assigns: read the destination, apply,
+// write it back. The difference is only ownership at the tensor tier. So the three assign macros
+// above are reused verbatim for the left-consuming family, and mirrored once for the
+// right-consuming family, which is the one that differs — its destination is the *second* operand
+// (`b = a op b`), so the expression order and the result type both swap.
 //
 // This was a real hole until it was found by a compile probe rather than by the trait census: the
 // CPU device declares these traits through `#[duplicate_item]`, whose impl body is written against
@@ -329,8 +329,8 @@ impl_assign_shift_cuda!(OpLConsumeShrAPI, ">>");
 /// Right-consuming binaries: `b = a op b`, where `b` is the destination and `a` the left operand.
 ///
 /// Same two kernels as the assign family, with the operand roles exchanged: the destination is the
-/// *second* type parameter and the expression reads the source first. `sub`/`div` are why this cannot
-/// just reuse the left-consuming macro — the two orders differ there.
+/// *second* type parameter and the expression reads the source first. `sub`/`div` are why this
+/// cannot just reuse the left-consuming macro — the two orders differ there.
 macro_rules! impl_rconsume_arith_cuda {
     ($Trait:ident, $opchar:expr) => {
         impl<TA, TB, D> $Trait<TA, TB, D> for DeviceCuda
@@ -398,7 +398,6 @@ impl_rconsume_int_cuda!(OpRConsumeBitAndAPI, '&');
 impl_rconsume_int_cuda!(OpRConsumeBitXorAPI, '^');
 
 // /* #endregion */
-
 // /* #endregion */
 // /* #region promoting arithmetic (ext_add/sub/mul/div) */
 /// Mixed-dtype arithmetic (`rt::ext_add` and friends): operands are cast to

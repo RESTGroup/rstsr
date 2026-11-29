@@ -220,7 +220,11 @@ impl_cublas_scalar!(Complex<f32>, cublasCgemm_v2, cublasCgemmStridedBatched, cub
 impl_cublas_scalar!(Complex<f64>, cublasZgemm_v2, cublasZgemmStridedBatched, cublasZsyrk_v2, sys::cuDoubleComplex);
 
 pub(super) fn op(t: bool) -> sys::cublasOperation_t {
-    if t { sys::cublasOperation_t::CUBLAS_OP_T } else { sys::cublasOperation_t::CUBLAS_OP_N }
+    if t {
+        sys::cublasOperation_t::CUBLAS_OP_T
+    } else {
+        sys::cublasOperation_t::CUBLAS_OP_N
+    }
 }
 
 /// A compute mode as the classic entries take it: a math mode of the handle.
@@ -318,7 +322,11 @@ unsafe fn replace_math_mode(
         return Err(status);
     }
     let status = unsafe { sys::cublasSetMathMode(handle, mode.cublas()) };
-    if status == sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS { Ok(previous) } else { Err(status) }
+    if status == sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
+        Ok(previous)
+    } else {
+        Err(status)
+    }
 }
 
 /// Run `call` on the handle with `math` set, the previous mode restored afterwards.
