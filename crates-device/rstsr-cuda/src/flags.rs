@@ -45,6 +45,17 @@ pub struct CudaRuntimeFlags {
     /// The per-stream cuTENSOR workspace in bytes; `0` runs cuTENSOR without a workspace. Read
     /// when a stream first needs one, so later changes do not resize streams already initialized.
     pub cutensor_workspace_bytes: usize,
+    /// Compute descriptor of the einsum/tensordot calls with an `f32` or `Complex<f32>` output
+    /// (cuTENSOR's own switch, standalone from [`CudaRuntimeFlags::compute_type_32f`]).
+    #[cfg(cutensor_bindings)]
+    pub cutensor_compute_32f: crate::einsum::CutensorCompute32F,
+    /// Compute descriptor of the einsum/tensordot calls with an `f64` or `Complex<f64>` output.
+    #[cfg(cutensor_bindings)]
+    pub cutensor_compute_64f: crate::einsum::CutensorCompute64F,
+    /// Print one line per einsum/tensordot step: subscripts, family, dtype, descriptor, planning
+    /// time and any retries.
+    #[cfg(cutensor_bindings)]
+    pub trace_einsum: bool,
 }
 
 impl Default for CudaRuntimeFlags {
@@ -58,6 +69,12 @@ impl Default for CudaRuntimeFlags {
             matmul_use_syrk: MatMulUseSyrk::Scientific,
             trace_matmul: false,
             cutensor_workspace_bytes: DEFAULT_CUTENSOR_WORKSPACE_BYTES,
+            #[cfg(cutensor_bindings)]
+            cutensor_compute_32f: crate::einsum::CutensorCompute32F::F32,
+            #[cfg(cutensor_bindings)]
+            cutensor_compute_64f: crate::einsum::CutensorCompute64F::F64,
+            #[cfg(cutensor_bindings)]
+            trace_einsum: false,
         }
     }
 }
@@ -71,6 +88,12 @@ static CUDA_FLAGS_DEFAULT: RwLock<CudaRuntimeFlags> = RwLock::new(CudaRuntimeFla
     matmul_use_syrk: MatMulUseSyrk::Scientific,
     trace_matmul: false,
     cutensor_workspace_bytes: DEFAULT_CUTENSOR_WORKSPACE_BYTES,
+    #[cfg(cutensor_bindings)]
+    cutensor_compute_32f: crate::einsum::CutensorCompute32F::F32,
+    #[cfg(cutensor_bindings)]
+    cutensor_compute_64f: crate::einsum::CutensorCompute64F::F64,
+    #[cfg(cutensor_bindings)]
+    trace_einsum: false,
 });
 
 /// Read the process-global default flags.
@@ -98,6 +121,12 @@ mod tests {
         assert_eq!(flags.matmul_drivers, MatMulDrivers::all());
         assert_eq!(flags.matmul_use_syrk, MatMulUseSyrk::Scientific);
         assert!(!flags.trace_matmul);
+        #[cfg(cutensor_bindings)]
+        {
+            assert_eq!(flags.cutensor_compute_32f, crate::einsum::CutensorCompute32F::F32);
+            assert_eq!(flags.cutensor_compute_64f, crate::einsum::CutensorCompute64F::F64);
+            assert!(!flags.trace_einsum);
+        }
         assert_eq!(CudaRuntimeFlags::default(), flags);
     }
 }

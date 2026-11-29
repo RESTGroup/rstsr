@@ -25,6 +25,8 @@ pub mod rstsr_traits {
 pub mod rstsr_structs {
     pub use crate::buffer::CudaBuffer;
     pub use crate::device::DeviceCuda;
+    #[cfg(cutensor_bindings)]
+    pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F};
     pub use crate::event::CudaEvent;
     pub use crate::flags::CudaRuntimeFlags;
     pub use crate::matmul::{
@@ -50,3 +52,5 @@ pub use rstsr_traits::*;
 
 #[cfg(cutensor_bindings)]
 pub use crate::cutensor_wrap;
+#[cfg(cutensor_bindings)]
+pub use crate::einsum;

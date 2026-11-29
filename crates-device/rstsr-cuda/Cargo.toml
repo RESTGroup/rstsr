@@ -16,6 +16,7 @@ rstsr-dtype-traits = { workspace = true, features = ["half"] }
 duplicate = { workspace = true }
 num = { workspace = true }
 half = { workspace = true }
+opt-einsum-path = { workspace = true }
 cudarc = { version = "0.19", default-features = false, features = [
     "std",
     "driver",

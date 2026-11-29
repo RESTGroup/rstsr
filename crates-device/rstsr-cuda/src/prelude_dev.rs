@@ -7,6 +7,8 @@ pub use crate::buffer::CudaBuffer;
 #[cfg(cutensor_bindings)]
 pub use crate::cutensor_wrap;
 pub use crate::device::DeviceCuda;
+#[cfg(cutensor_bindings)]
+pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F, CutensorComputeMode};
 pub use crate::event::CudaEvent;
 pub use crate::flags::{default_flags, set_default_flags, ComputeType32F, CudaRuntimeFlags};
 pub use crate::matmul::{CudaMatMulMode, MatMulDrivers, MatMulUseSyrk, TensorCudaMatMulAPI};

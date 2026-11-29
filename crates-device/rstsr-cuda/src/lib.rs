@@ -176,6 +176,8 @@ pub mod creation;
 pub mod cutensor_wrap;
 pub mod device;
 pub mod dtype;
+#[cfg(cutensor_bindings)]
+pub mod einsum;
 pub mod error;
 pub mod event;
 pub mod flags;
