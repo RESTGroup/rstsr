@@ -152,10 +152,10 @@ where
         for _ in 1..k {
             power = matmul_tight(&power, n, n, buf, n, device)?;
         }
-        // the exact 1-norm: the maximum column sum of the absolute values
+        // the exact 1-norm: the maximum over the columns of their sums
         let mut max_col = T::Real::zero();
         for j in 0..n {
-            let col_sum: T::Real = (0..n).map(|i| power[i + j * n].abs()).fold(T::Real::zero(), T::Real::max);
+            let col_sum: T::Real = (0..n).map(|i| power[i + j * n].abs()).fold(T::Real::zero(), T::Real::add);
             max_col = max_col.max(col_sum);
         }
         Ok(max_col)

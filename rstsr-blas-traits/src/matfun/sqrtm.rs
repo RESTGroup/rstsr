@@ -108,9 +108,9 @@ where
         return Ok(false);
     }
 
-    // recursion: never cut a 2x2 block
+    // recursion: never cut a 2x2 block (the subdiagonal entry under the cut)
     let mut halfn = n / 2;
-    if *at(t, ld, halfn - 1, halfn) != <T as num::Zero>::zero() {
+    if *at(t, ld, halfn, halfn - 1) != <T as num::Zero>::zero() {
         halfn += 1;
     }
     let otherhalfn = n - halfn;

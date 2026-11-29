@@ -83,7 +83,11 @@ pub fn into_scalar_keep_real<T: BlasFloat>(z: Complex<T::Real>) -> T {
     unsafe { core::ptr::read(core::ptr::addr_of!(z).cast::<T>()) }
 }
 
-/// The tight column-major product of two tight column-major buffers.
+/// The tight column-major product of two tight column-major buffers. The
+/// `matmul` output follows the device order; on a row-major device the
+/// product is taken as `Bᵀ Aᵀ` on the same bytes (a column-major buffer
+/// read row-major is the transpose), whose row-major result is the
+/// column-major `A B`.
 pub(crate) fn matmul_tight<T, B>(a: &[T], ma: usize, na: usize, b: &[T], nb: usize, device: &B) -> Result<Vec<T>>
 where
     T: BlasFloat,
@@ -92,10 +96,14 @@ where
         + DeviceRawAPI<MaybeUninit<T>, Raw = Vec<MaybeUninit<T>>>
         + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {
-    let a_t = asarray_f((a.to_vec(), [ma, na].f(), device))?.into_dim::<Ix2>();
-    let b_t = asarray_f((b.to_vec(), [na, nb].f(), device))?.into_dim::<Ix2>();
-    let c = matmul_f(a_t.view(), b_t.view())?;
-    Ok(c.raw().clone())
+    let row_major = matches!(device.default_order(), RowMajor);
+    // the (shape, order) of `A` and `B` as stored: f-order as themselves,
+    // c-order as their transposes
+    let (sa, sb) = if row_major { ([na, ma].c(), [nb, na].c()) } else { ([ma, na].f(), [na, nb].f()) };
+    let a_t = asarray_f((a.to_vec(), sa, device))?.into_dim::<Ix2>();
+    let b_t = asarray_f((b.to_vec(), sb, device))?.into_dim::<Ix2>();
+    let x = if row_major { matmul_f(b_t.view(), a_t.view())? } else { matmul_f(a_t.view(), b_t.view())? };
+    Ok(x.raw().clone())
 }
 
 /* #endregion */

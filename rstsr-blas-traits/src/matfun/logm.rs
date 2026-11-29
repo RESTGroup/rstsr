@@ -57,10 +57,10 @@ where
 /// superdiagonal recomputation (skipped when the principal branch does not
 /// exist at `T0`).
 ///
-/// The buffer dtype carries the branch: the caller complexifies when the
-/// real `T` has a negative diagonal (SciPy's `keep_it_real` lives with its
-/// callers here). Returns the tight column-major logarithm. A zero
-/// diagonal is an error (`logm` of a singular matrix, D10).
+/// The buffer dtype carries the branch: the caller complexifies a real
+/// form that has a negative diagonal or 2x2 blocks (SciPy's `keep_it_real`
+/// lives with its callers here). Returns the tight column-major logarithm.
+/// A zero diagonal is an error (`logm` of a singular matrix, D10).
 pub fn logm_triu<T, B>(t: &[T], ld: usize, n: usize, device: &B) -> Result<Vec<T>>
 where
     T: BlasFloat + From<T::Real>,
@@ -98,9 +98,9 @@ where
     let weights: Vec<f64> = weights_raw.iter().map(|w| 0.5 * w).collect();
     let mut u: Vec<T> = vec![T::zero(); n * n];
     for (alpha, beta) in weights.iter().zip(nodes.iter()) {
-        // the solve (I + beta R) x = alpha R in place of alpha R; a real
-        // quasi form (a 2x2 block of a rotation, say) carries a non-zero
-        // subdiagonal, so the solve is a general one there
+        // the solve (I + beta R) x = alpha R in place of alpha R; a strictly
+        // upper-triangular R (the callers' contract) takes the triangular
+        // solve, anything else the general one
         let beta_t: T = T::Real::from_f64(*beta).unwrap().into();
         let mut i_plus_beta_r: Vec<T> = r.iter().map(|v| *v * beta_t).collect();
         for d in 0..n {
