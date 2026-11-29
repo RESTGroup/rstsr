@@ -63,7 +63,7 @@ where
 /// diagonal is an error (`logm` of a singular matrix, D10).
 pub fn logm_triu<T, B>(t: &[T], ld: usize, n: usize, device: &B) -> Result<Vec<T>>
 where
-    T: BlasFloat,
+    T: BlasFloat + From<T::Real>,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T> + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {
@@ -101,12 +101,12 @@ where
         // the solve (I + beta R) x = alpha R in place of alpha R; a real
         // quasi form (a 2x2 block of a rotation, say) carries a non-zero
         // subdiagonal, so the solve is a general one there
-        let beta_t = T::scalar_from_complex(Complex::new(T::Real::from_f64(*beta).unwrap(), T::Real::zero()));
+        let beta_t: T = T::Real::from_f64(*beta).unwrap().into();
         let mut i_plus_beta_r: Vec<T> = r.iter().map(|v| *v * beta_t).collect();
         for d in 0..n {
             *at_mut(&mut i_plus_beta_r, n, d, d) = *at(&i_plus_beta_r, n, d, d) + T::one();
         }
-        let alpha_t = T::scalar_from_complex(Complex::new(T::Real::from_f64(*alpha).unwrap(), T::Real::zero()));
+        let alpha_t: T = T::Real::from_f64(*alpha).unwrap().into();
         let rhs: Vec<T> = r.iter().map(|&v| v * alpha_t).collect();
         let a_t = asarray_f((i_plus_beta_r, [n, n].f(), device))?.into_dim::<Ix2>();
         let mut b_t = asarray_f((rhs, [n, n].f(), device))?.into_dim::<Ix2>();
@@ -131,7 +131,7 @@ where
         }
     }
     let two_pow_s = T::Real::from_f64(2.0).unwrap().powi(s as i32);
-    let scale = T::scalar_from_complex(Complex::new(two_pow_s, T::Real::zero()));
+    let scale: T = two_pow_s.into();
     for v in u.iter_mut() {
         *v = *v * scale;
     }
@@ -143,7 +143,7 @@ where
         for j in 0..n {
             let d = at(t, ld, j, j);
             let log_d = Complex::new(d.re(), d.im()).ln();
-            *at_mut(&mut u, n, j, j) = T::scalar_from_complex(log_d);
+            *at_mut(&mut u, n, j, j) = T::into_scalar_keep_real(log_d);
         }
         for j in 0..n.saturating_sub(1) {
             let l1 = at(t, ld, j, j);
@@ -154,7 +154,7 @@ where
                 Complex::new(l2.re(), l2.im()),
                 Complex::new(t12.re(), t12.im()),
             );
-            *at_mut(&mut u, n, j, j + 1) = T::scalar_from_complex(f12);
+            *at_mut(&mut u, n, j, j + 1) = T::into_scalar_keep_real(f12);
         }
     }
     Ok(u)

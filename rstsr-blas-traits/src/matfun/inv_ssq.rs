@@ -221,7 +221,7 @@ where
         for j in 0..n {
             let a = at(t0, ld, j, j);
             let r_jj = briggs_helper(Complex::new(a.re(), a.im()), s as i32);
-            *at_mut(&mut r, n, j, j) = T::scalar_from_complex(r_jj);
+            *at_mut(&mut r, n, j, j) = T::into_scalar_keep_real(r_jj);
         }
         let p = T::Real::from_f64(2.0).unwrap().powi(-(s as i32));
         for j in 0..n.saturating_sub(1) {
@@ -234,7 +234,7 @@ where
                 Complex::new(t12.re(), t12.im()),
                 p,
             );
-            *at_mut(&mut r, n, j, j + 1) = T::scalar_from_complex(f12);
+            *at_mut(&mut r, n, j, j + 1) = T::into_scalar_keep_real(f12);
         }
     }
     Ok((r, s, m))

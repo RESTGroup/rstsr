@@ -953,7 +953,7 @@ pub(crate) fn ref_impl_matfun_logm_slice_f<T, B>(
 where
     T: BlasFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *prep.t.shape().first().unwrap();
@@ -1343,7 +1343,7 @@ pub fn ref_impl_matfun_logm_f<T, B>(
 where
     T: BlasFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
-    Complex<T::Real>: BlasFloat + From<T>,
+    Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_stack_f(a, "logm", false, |prep, device| {

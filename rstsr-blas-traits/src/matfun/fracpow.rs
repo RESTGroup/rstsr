@@ -66,12 +66,12 @@ where
 /// non-unit diagonal).
 pub fn fractional_power_pade<T, B>(r: &[T], n: usize, t: T::Real, m: usize, device: &B) -> Result<Vec<T>>
 where
-    T: BlasFloat,
+    T: BlasFloat + From<T::Real>,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T>,
 {
     let scale_by = |buf: &[T], c: T::Real| -> Vec<T> {
-        let c_t = T::scalar_from_complex(Complex::new(c, T::Real::zero()));
+        let c_t: T = c.into();
         buf.iter().map(|&v| v * c_t).collect()
     };
     let mut y: Vec<T> = scale_by(r, fractional_power_pade_constant(2 * m, t));
@@ -111,7 +111,7 @@ where
 /// superdiagonal replacement with `t * 2^(-i)` before squaring back up.
 pub fn remainder_matrix_power_triu<T, B>(t: &[T], ld: usize, n: usize, p: T::Real, device: &B) -> Result<Vec<T>>
 where
-    T: BlasFloat,
+    T: BlasFloat + From<T::Real>,
     T::Real: Float + FromPrimitive,
     B: LapackDriverAPI<T> + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>,
 {
@@ -134,7 +134,7 @@ where
         for j in 0..n {
             let d = at(t, ld, j, j);
             let dp = Complex::new(d.re(), d.im()).powf(p);
-            *at_mut(&mut u, n, j, j) = T::scalar_from_complex(dp);
+            *at_mut(&mut u, n, j, j) = T::into_scalar_keep_real(dp);
         }
         return Ok(u);
     }
@@ -161,7 +161,7 @@ where
             for j in 0..n {
                 let d = at(t, ld, j, j);
                 let dp = Complex::new(d.re(), d.im()).powf(p_i);
-                *at_mut(&mut u, n, j, j) = T::scalar_from_complex(dp);
+                *at_mut(&mut u, n, j, j) = T::into_scalar_keep_real(dp);
             }
             for j in 0..n.saturating_sub(1) {
                 let l1 = at(t, ld, j, j);
@@ -173,7 +173,7 @@ where
                     Complex::new(t12.re(), t12.im()),
                     p_i,
                 );
-                *at_mut(&mut u, n, j, j + 1) = T::scalar_from_complex(f12);
+                *at_mut(&mut u, n, j, j + 1) = T::into_scalar_keep_real(f12);
             }
         }
     }

@@ -52,40 +52,40 @@ pub trait BlasFloat:
     + Mul<Self::Real, Output = Self>
     + ExtNum<AbsOut = Self::Real>
 {
-    /// Reinterpret a complex value as this scalar: identity for the complex
-    /// dtypes; the keep-it-real projection for the real ones (the matrix
-    /// function kernels only produce exactly-real values there, or values
-    /// whose imaginary part is meaningful only under the complex dtypes).
-    fn scalar_from_complex(z: Complex<Self::Real>) -> Self;
+    /// Store a value computed in complex arithmetic into this scalar dtype.
+    /// Identity for the complex dtypes (the imaginary part is meaningful);
+    /// the real-part projection for the real ones, where the caller
+    /// guarantees the value is exactly real (SciPy's keep-it-real branch).
+    fn into_scalar_keep_real(z: Complex<Self::Real>) -> Self;
 }
 
 impl BlasFloat for f32 {
-    fn scalar_from_complex(z: Complex<f32>) -> Self {
+    fn into_scalar_keep_real(z: Complex<f32>) -> Self {
         z.re
     }
 }
 impl BlasFloat for f64 {
-    fn scalar_from_complex(z: Complex<f64>) -> Self {
+    fn into_scalar_keep_real(z: Complex<f64>) -> Self {
         z.re
     }
 }
 impl BlasFloat for Complex<f32> {
-    fn scalar_from_complex(z: Complex<f32>) -> Self {
+    fn into_scalar_keep_real(z: Complex<f32>) -> Self {
         z
     }
 }
 impl BlasFloat for Complex<f64> {
-    fn scalar_from_complex(z: Complex<f64>) -> Self {
+    fn into_scalar_keep_real(z: Complex<f64>) -> Self {
         z
     }
 }
 impl BlasFloat for f16 {
-    fn scalar_from_complex(z: Complex<f16>) -> Self {
+    fn into_scalar_keep_real(z: Complex<f16>) -> Self {
         z.re
     }
 }
 impl BlasFloat for bf16 {
-    fn scalar_from_complex(z: Complex<bf16>) -> Self {
+    fn into_scalar_keep_real(z: Complex<bf16>) -> Self {
         z.re
     }
 }
