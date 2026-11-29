@@ -698,3 +698,57 @@ print("expm a-c64 1024       ", fingerprint(e))
 x2 = scipy.linalg.funm(A, lambda x: x * x)
 assert np.allclose(x2, A @ A)
 print("funm x^2 A            ", "ok")
+
+# ### expm
+
+eac = scipy.linalg.expm(ac)
+assert np.isclose(fingerprint(eac), -8.897557030163795e+19 - 1.1657372172968477e+20j)
+print("expm a-c64 1024       ", fingerprint(eac))
+
+# the complex triangular Padet fixture of the Parlett plan cell: expm and
+# funm(exp) agree
+T4c = np.triu(np.array([
+    [1.26173360150311797 - 0.802836935982876643j, -1.33664279318113244 + 0.242849907079002086j, -1.36110670856498706 - 1.65634542704223309j, -0.351617131278409767 + 0.656104877556666022j],
+    [0.0j, 2.81110280391539202 - 0.452611003007898971j, -0.957229228096346030 + 0.430485745554309185j, 0.893600184929978836 + 0.250932569084182044j],
+    [0.0j, 0.0j, 3.76747011309470770 - 2.03255242745672504j, -0.0530297787572677343 + 1.41042348401167028j],
+    [0.0j, 0.0j, 0.0j, 3.61035114583018713 + 0.277780526975382747j],
+]))
+ee = scipy.linalg.expm(T4c)
+assert np.isclose(fingerprint(ee), 17.382277430213634 + 56.94643920863096j)
+assert np.allclose(scipy.linalg.funm(T4c, np.exp), ee, rtol=1e-9)
+print("expm T4c == funm exp  ", fingerprint(ee))
+
+# the complex triangular refresh: a repeated diagonal (the limit branch)
+# and a distinct pair (the divided difference)
+T3c = np.triu(np.array([[0.5 + 0.2j, 1.0 + 0.5j, 0], [0, 0.5 + 0.2j, 2.0 - 1.0j], [0, 0, 1.2 - 0.3j]]))
+e3c = scipy.linalg.expm(T3c)
+assert np.isclose(fingerprint(e3c), 1.0764963134313217 + 0.08113327525066294j)
+assert np.allclose(np.diag(e3c)[:2], np.exp(0.5 + 0.2j), rtol=1e-12)
+assert np.allclose(np.diag(e3c, 1)[0], np.exp(0.5 + 0.2j) * (1.0 + 0.5j), rtol=1e-12)
+print("expm T3c refresh      ", fingerprint(e3c))
+
+assert np.allclose(scipy.linalg.expm(np.diag([1.0 + 1.0j, -0.5 - 0.25j])), np.diag([np.exp(1.0 + 1.0j), np.exp(-0.5 - 0.25j)]), rtol=1e-12)
+assert np.allclose(scipy.linalg.expm(np.array([[0.3 + 0.7j]])), [[np.exp(0.3 + 0.7j)]])
+print("expm cdiag / c1x1     ", "ok")
+
+# the complex nilpotent chain vs the exact finite series
+n = 32
+M = np.zeros((n, n), dtype=np.complex128)
+for i in range(26):
+    M[i, i + 1] = 2.0**20 * (1 + 0.5j)
+R = np.eye(n, dtype=np.complex128)
+Tk = np.eye(n, dtype=np.complex128)
+for k in range(1, 27):
+    Tk = Tk @ M / k
+    R = R + Tk
+got = scipy.linalg.expm(M)
+assert np.abs(got - R).max() / np.abs(R).max() < 1e-13
+print("expm cnilpotent 32    ", "series ok")
+
+# the carried identity and a small dense complex fixture
+assert np.allclose(scipy.linalg.expm(scipy.linalg.logm(T3c)), T3c, rtol=1e-12)
+c5 = ac.ravel()[:25].reshape(5, 5)
+c5 = c5 + c5.conj().T + 3 * np.eye(5)
+ec5 = scipy.linalg.expm(c5)
+assert np.isclose(fingerprint(ec5), 1664.32199229723 - 141.29882571826863j, rtol=1e-7)
+print("expm c5 fp            ", fingerprint(ec5))

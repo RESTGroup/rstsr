@@ -12,6 +12,7 @@ mod eig;
 mod eigh;
 mod eigvals;
 mod eigvalsh;
+mod expm;
 mod fractional_matrix_power;
 mod funm;
 mod inv;

@@ -764,3 +764,72 @@ sa = scipy.linalg.sqrtm(a)
 assert sa.dtype == np.complex128
 assert np.allclose(sa @ sa, a, atol=1e-8)
 print("sqrtm a 1024 resid    ", np.abs(sa @ sa - a).max())
+
+# ### expm
+
+e_spd = scipy.linalg.expm(spd)
+assert np.isclose(fingerprint(e_spd.real), -1.5974377075178114e+27, rtol=1e-7)
+print("expm b-spd 1024 (re)  ", fingerprint(e_spd.real))
+
+e2 = scipy.linalg.expm(A2)
+assert np.isclose(fingerprint(e2), -45.70709111634217)
+assert np.allclose(e2, [[21.818928856739998, 78.05063086318573], [26.01687695439524, 99.86955971992576]], rtol=1e-10)
+print("expm docstring 2x2    ", fingerprint(e2))
+
+ea = scipy.linalg.expm(a)
+assert np.isclose(fingerprint(ea), 19826484069161.39, rtol=1e-7)
+print("expm a-f64 1024       ", fingerprint(ea))
+
+# the triangular refresh (Fragment 2.1): the exact diagonal and first
+# off-diagonal for upper and lower inputs
+T4 = np.triu(np.array([[1.0, 2.0, 0.5, 0.0], [0, 1.0, 3.0, 0.25], [0, 0, 1.0, 4.0], [0, 0, 0, -2.0]]))
+et4 = scipy.linalg.expm(T4)
+assert np.isclose(fingerprint(et4), 6.298987294522673)
+assert np.allclose(np.diag(et4), np.exp([1.0, 1.0, 1.0, -2.0]), rtol=1e-14)
+assert np.allclose(np.diag(et4, 1), [2 * np.exp(1), 3 * np.exp(1), 4 * (np.exp(-2) - np.exp(1)) / (-3)], rtol=1e-12)
+L4 = np.tril(T4.T)
+el4 = scipy.linalg.expm(L4)
+assert np.isclose(fingerprint(el4), 2.4475297338399136)
+assert np.allclose(np.diag(el4, -1), [2 * np.exp(1), 3 * np.exp(1), 4 * (np.exp(-2) - np.exp(1)) / (-3)], rtol=1e-12)
+print("expm T4/L4 refresh    ", "closed forms ok")
+
+# the nilpotent 26-chain: the exact finite series at 32 and 400 (SciPy's
+# estimator boundary; the scaling is estimator-driven there)
+for n in (32, 400):
+    M = np.zeros((n, n))
+    for i in range(26):
+        M[i, i + 1] = 2.0**20
+    R = np.eye(n)
+    Tk = np.eye(n)
+    for k in range(1, 27):
+        Tk = Tk @ M / k
+        R = R + Tk
+    got = scipy.linalg.expm(M)
+    assert np.abs(got - R).max() / np.abs(R).max() < 1e-13
+print("expm nilpotent 32/400 ", "series ok")
+
+# the theta-driven scaling on a dense 5x5 with +-60 eigenvalues
+big = np.array([
+    [3.38156585979727353e+00, -1.76778885853655972e+01, -3.04787222342377504e+01, 1.31730999195473988e+01, 1.72904300762033714e+01],
+    [-1.76778885853655972e+01, 8.26566527786484073e+00, -1.34557609398338363e+00, 5.71578595027091296e-01, 1.00149313689599939e+01],
+    [-3.04787222342377504e+01, -1.34557609398338363e+00, -1.47737699067118307e+01, 2.83575228373607358e+00, -1.42101382831829071e+00],
+    [1.31730999195473988e+01, 5.71578595027091185e-01, 2.83575228373607358e+00, 4.61457538446479703e+01, 2.00048264396079034e+01],
+    [1.72904300762033714e+01, 1.00149313689599939e+01, -1.42101382831828982e+00, 2.00048264396079034e+01, -7.01921507559827518e+00],
+])
+eb = scipy.linalg.expm(big)
+assert np.isclose(fingerprint(eb), 3.568781449300351e+25, rtol=1e-7)
+print("expm big-norm 5x5     ", fingerprint(eb))
+
+# the degree arms on the funm fixture: the full norm and a small norm
+av = a_raw[:25].reshape(5, 5)
+sym5 = av + av.T + 10 * np.eye(5)
+assert np.isclose(fingerprint(scipy.linalg.expm(sym5)), 1276399.0449210564, rtol=1e-9)
+assert np.isclose(fingerprint(scipy.linalg.expm(sym5 * 1e-3)), 3.92841459921127)
+print("expm sym5 / small5    ", fingerprint(scipy.linalg.expm(sym5)), fingerprint(scipy.linalg.expm(sym5 * 1e-3)))
+
+# the carried identities
+assert np.allclose(scipy.linalg.expm(scipy.linalg.logm(A2)), A2, atol=1e-12)
+assert np.allclose(scipy.linalg.funm(A2, np.exp), e2, rtol=1e-10)
+assert np.allclose(scipy.linalg.expm(np.array([[2.0]])), [[np.exp(2)]])
+assert np.allclose(scipy.linalg.expm(np.diag([2.0, -1.5])), np.diag([np.exp(2), np.exp(-1.5)]))
+print("expm identities       ", "ok")
