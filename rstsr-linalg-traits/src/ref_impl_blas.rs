@@ -906,13 +906,10 @@ pub(crate) fn ref_impl_matfun_sqrtm_slice_f<T, B>(
     device: &B,
 ) -> Result<MatrixFunctionResult<Tensor<T, B, Ix2>, Tensor<Complex<T::Real>, B, Ix2>>>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex,
+    T: BlasFloat + ScalarOfComplex,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *prep.t.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
@@ -955,13 +952,10 @@ pub(crate) fn ref_impl_matfun_logm_slice_f<T, B>(
     device: &B,
 ) -> Result<MatrixFunctionResult<Tensor<T, B, Ix2>, Tensor<Complex<T::Real>, B, Ix2>>>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + ScalarOfComplex + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *prep.t.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
@@ -1044,14 +1038,11 @@ pub(crate) fn ref_impl_matfun_funm_slice_f<T, B, Func>(
     device: &B,
 ) -> Result<(bool, Tensor<Complex<T::Real>, B, Ix2>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex,
+    T: BlasFloat + ScalarOfComplex,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *prep.t.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
@@ -1105,13 +1096,10 @@ pub(crate) fn ref_impl_matfun_fmp_slice_f<T, B>(
     device: &B,
 ) -> Result<(Option<Tensor<T, B, Ix2>>, Option<Tensor<Complex<T::Real>, B, Ix2>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + ScalarOfComplex + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let n = *a_orig.shape().first().unwrap();
     let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
@@ -1232,20 +1220,11 @@ pub(crate) fn ref_impl_matfun_stack_f<T, B, Run>(
     run: Run,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat,
+    T: BlasFloat,
     T::Real: num::Float,
     Complex<T::Real>: BlasFloat + From<T>,
     Run: Fn(SchurPrepF<T, B>, &B) -> Result<(Option<Tensor<T, B, Ix2>>, Option<Tensor<Complex<T::Real>, B, Ix2>>)>,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>
-        + DeviceCreationAnyAPI<T>
-        + DeviceCreationNumAPI<T>
-        + DeviceCreationAnyAPI<Complex<T::Real>>
-        + DeviceCreationNumAPI<Complex<T::Real>>
-        + DeviceRawAPI<MaybeUninit<T>>
-        + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let device = a.device().clone();
     let order = device.default_order();
@@ -1343,19 +1322,10 @@ pub fn ref_impl_matfun_sqrtm_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex,
+    T: BlasFloat + ScalarOfComplex,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>
-        + DeviceCreationAnyAPI<T>
-        + DeviceCreationNumAPI<T>
-        + DeviceCreationAnyAPI<Complex<T::Real>>
-        + DeviceCreationNumAPI<Complex<T::Real>>
-        + DeviceRawAPI<MaybeUninit<T>>
-        + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_stack_f(a, "sqrtm", true, |prep, device| {
         let result = ref_impl_matfun_sqrtm_slice_f(prep, device)?;
@@ -1372,19 +1342,10 @@ pub fn ref_impl_matfun_logm_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + ScalarOfComplex + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>
-        + DeviceCreationAnyAPI<T>
-        + DeviceCreationNumAPI<T>
-        + DeviceCreationAnyAPI<Complex<T::Real>>
-        + DeviceCreationNumAPI<Complex<T::Real>>
-        + DeviceRawAPI<MaybeUninit<T>>
-        + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_stack_f(a, "logm", false, |prep, device| {
         let result = ref_impl_matfun_logm_slice_f(prep, device)?;
@@ -1402,19 +1363,10 @@ pub fn ref_impl_matfun_fmp_f<T, B>(
     p: T::Real,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + ScalarOfComplex + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>
-        + DeviceCreationAnyAPI<T>
-        + DeviceCreationNumAPI<T>
-        + DeviceCreationAnyAPI<Complex<T::Real>>
-        + DeviceCreationNumAPI<Complex<T::Real>>
-        + DeviceRawAPI<MaybeUninit<T>>
-        + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     let entry = "fractional_matrix_power";
     let device = a.device().clone();
@@ -1502,20 +1454,11 @@ pub fn ref_impl_matfun_funm_f<T, B, Func>(
     func: &Func,
 ) -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)>
 where
-    T: BlasFloat + num::complex::ComplexFloat + ScalarOfComplex + From<T::Real>,
+    T: BlasFloat + ScalarOfComplex + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + ScalarOfComplex + num::complex::ComplexFloat<Real = T::Real>,
     Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
-    B: LapackDriverAPI<T>
-        + LapackDriverAPI<Complex<T::Real>>
-        + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
-        + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>
-        + DeviceCreationAnyAPI<T>
-        + DeviceCreationNumAPI<T>
-        + DeviceCreationAnyAPI<Complex<T::Real>>
-        + DeviceCreationNumAPI<Complex<T::Real>>
-        + DeviceRawAPI<MaybeUninit<T>>
-        + DeviceRawAPI<MaybeUninit<Complex<T::Real>>>,
+    B: BlasDriverBaseAPI<T> + LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_stack_f(a, "funm", false, |prep, device| {
         let (maybe_real, x) = ref_impl_matfun_funm_slice_f(prep, func, device)?;

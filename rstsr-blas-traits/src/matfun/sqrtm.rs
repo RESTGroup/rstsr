@@ -14,7 +14,7 @@ use super::{at, at_mut, trsyl_block};
 /// `[theta, -mu; mu, theta]`, written by the closed form of [Higham 1987]).
 pub fn sqrtm_2x2_real<T>(t: &mut [T], ld: usize)
 where
-    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T: BlasFloat + Copy,
     T::Real: num::Float,
 {
     let zero = <T as num::Zero>::zero();
@@ -67,7 +67,7 @@ where
 /// the off-diagonal divided by their sum.
 pub fn sqrtm_2x2_complex<T>(t: &mut [T], ld: usize)
 where
-    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T: BlasFloat + Copy,
     T::Real: num::Float,
 {
     let a = *at(t, ld, 0, 0);
@@ -96,7 +96,7 @@ where
 /// ill-conditioned flag).
 pub fn sqrtm_recursion<T, B>(t: &mut [T], ld: usize, n: usize, device: &B) -> Result<bool>
 where
-    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T: BlasFloat + Copy,
     T::Real: num::Float,
     B: LapackDriverAPI<T>,
 {
@@ -152,7 +152,7 @@ where
 /// (the complex Schur form has no 2x2 blocks, so the split never meets one).
 pub fn sqrtm_recursion_complex<T, B>(t: &mut [T], ld: usize, n: usize, device: &B) -> Result<bool>
 where
-    T: BlasFloat + num::complex::ComplexFloat + Copy,
+    T: BlasFloat + Copy,
     T::Real: num::Float + num::Zero + num::FromPrimitive,
     B: LapackDriverAPI<T>,
 {

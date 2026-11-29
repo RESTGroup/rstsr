@@ -34,9 +34,11 @@ pub trait BlasDriverBaseAPI<T>:
     + DeviceNumAPI<usize, Ix1>
     + OpAddAssignAPI<blas_int, blas_int, Ix1>
     + OpSubAssignAPI<blas_int, blas_int, Ix1>
-    // batched scratch matmul (e.g. pinv batch driver, user generic code)
+    // batched scratch matmul (e.g. pinv batch driver, user generic code),
+    // complex counterpart included (the matrix functions' back-transforms)
     + DeviceMatMulAPI<T, T, T, Ix2, Ix2, Ix2>
     + DeviceMatMulAPI<T, T, T, IxD, IxD, IxD>
+    + DeviceMatMulAPI<Complex<T::Real>, Complex<T::Real>, Complex<T::Real>, Ix2, Ix2, Ix2>
     // linalg functionality requirements
     + OpDivAssignAPI<T, T::Real, IxD>
     + OpAbsAPI<T, Ix1, TOut = T::Real>
@@ -56,7 +58,9 @@ pub trait BlasDriverBaseAPI<T>:
     + OpMulAPI<T::Real, T::Real, T::Real, IxD>
     + OpGreaterAPI<T::Real, T::Real, IxD, TOut = bool>
     + OpSumBoolAPI<IxD>
-    // zero-size identity synthesis (SVD family, ADR-0009 §6)
+    // zero-size identity synthesis (SVD family, ADR-0009 §6); `Any` covers
+    // the from-`Vec` rebuilds of the matrix-function plumbing
+    + DeviceCreationAnyAPI<T>
     + DeviceCreationNumAPI<T>
     // complex counterpart of a real `T` (eig outputs); equals `T` for a complex `T`
     + DeviceCreationAnyAPI<Complex<T::Real>>
