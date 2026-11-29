@@ -53,6 +53,7 @@ where
         Temp(Tensor<X, DeviceCuda, IxD>),
     }
 
+    rstsr_assert!(!steps.is_empty(), RuntimeError, "cuda einsum: a contraction path has no steps")?;
     let mut slots: Vec<Slot<'_, '_, T>> = operands.iter().map(Slot::User).collect();
     for (cnum, step) in steps.iter().enumerate() {
         let last = cnum + 1 == steps.len();
@@ -176,7 +177,8 @@ where
         }
         slots.push(Slot::Temp(temp));
     }
-    unreachable!("a contraction path has at least one step, and the last one returns")
+    // The last step returns; a path with only intermediate steps cannot exist.
+    unreachable!("cuda einsum: the path's last step writes the output")
 }
 
 /// The family of one step.
