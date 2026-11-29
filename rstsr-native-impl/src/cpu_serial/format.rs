@@ -21,7 +21,9 @@ where
     fmt_elem: fn(&T, &mut core::fmt::Formatter<'_>) -> core::fmt::Result,
 }
 
-fn print_vec_with_layout_dfs_inner<'a, T, D, F>(c: &mut FnPrintVecWithLayout<'a, '_, '_, '_, T, D, F>) -> core::fmt::Result
+fn print_vec_with_layout_dfs_inner<'a, T, D, F>(
+    c: &mut FnPrintVecWithLayout<'a, '_, '_, '_, T, D, F>,
+) -> core::fmt::Result
 where
     T: 'a,
     D: DimAPI,
