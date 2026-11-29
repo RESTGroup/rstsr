@@ -24,7 +24,9 @@ where
     T: BlasFloat,
     B: BlasDriverBaseAPI<T> + POTRFDriverAPI<T>,
 {
-    /// Factor the Hermitian matrix `a` in place.
+    /// Factor the Hermitian matrix `a` in place: a mutable input is written
+    /// through for every layout (an off-order one from a work buffer); an
+    /// immutable input is factored from a copy.
     ///
     /// A c-prefer input is factored through its transposed view (with `uplo`
     /// flipped), so the driver call is column-major in both storage orders and
@@ -47,7 +49,7 @@ where
 
         // empty A: nothing to factor
         if n == 0 {
-            return Ok(a);
+            return Ok(a.clone_to_mut());
         }
 
         // a c-prefer buffer is factored through its transposed view (see the docstring)
@@ -62,7 +64,7 @@ where
         let info = unsafe { B::driver_potrf(ColMajor, uplo_call, n, ptr_a, lda) };
         map_lapack_info(info, "Lapack POTRF")?;
 
-        Ok(a)
+        Ok(a.clone_to_mut())
     }
 
     /// Factor the Hermitian matrix `a` in place; a c-prefer input is factored

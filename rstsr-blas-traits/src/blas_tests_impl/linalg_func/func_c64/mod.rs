@@ -19,14 +19,20 @@ macro_rules! c64 {
 mod cho_factor;
 mod cho_solve;
 mod cholesky;
+mod coshm;
+mod cosm;
 mod det;
 mod eig;
 mod eigh;
 mod eigvals;
 mod eigvalsh;
+mod expm;
+mod fractional_matrix_power;
+mod funm;
 mod generalized_eigh;
 mod inv;
 mod ldl;
+mod logm;
 mod lstsq;
 mod lu;
 mod lu_factor;
@@ -36,12 +42,18 @@ mod matrix_rank;
 mod norm;
 mod pinv;
 mod qr;
+mod schur;
+mod sinhm;
+mod sinm;
 mod slogdet;
 mod solve_general;
 mod solve_symmetric;
 mod solve_triangular;
+mod sqrtm;
 mod svd;
 mod svdvals;
+mod tanhm;
+mod tanm;
 
 /// Shape of a stack in the axis convention of the device order `order`
 /// (matrix axes last under `RowMajor`, first under `ColMajor`).

@@ -172,5 +172,47 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
   generalized eigenvectors are rescaled to unit 2-norm (as SciPy does). On the
   BLAS devices the inputs are consumed as scratch: an in-order owned or
   mutable input is destroyed when its batch needs no broadcast.
+- **`schur`** (SciPy `schur` with its default `output` and no `sort`, LAPACK
+  `GEES`) is **BLAS-only**: there is no `DeviceFaer` entry. `schur(&a)` returns
+  `SchurResult { t, z, sdim }` with `A = z t zᴴ` (real input: the real Schur
+  form, `t` upper quasi-triangular with standardized 2×2 blocks and `z`
+  orthogonal; complex input: `t` upper triangular and `z` unitary), and
+  destructures as `(t, z)`; `sdim` is always `None` (sorting is not
+  implemented). The eigenvalues are not returned — they sit on the diagonal
+  of `t`. The Schur factors are build-dependent (not reproducible across
+  LAPACK libraries, like eigenvectors). An in-order owned or mutable input is
+  consumed and destroyed (SciPy `overwrite_a = true`); pass `a.view()` to
+  keep it.
+- **`sqrtm` / `logm` / `funm` / `fractional_matrix_power`** (SciPy
+  `sqrtm`, `logm`, `funm`, `fractional_matrix_power`) are **BLAS-only**:
+  there is no `DeviceFaer` entry. `sqrtm(&a)` and `logm(&a)` take the
+  matrix; `funm((a, f))` takes an analytic closure on complex scalars
+  (SciPy's `funm`); `fractional_matrix_power((a, p))` takes any float
+  power. All four return `MatrixFunctionResult<R, C>` — `Real(x)` when
+  the imaginary parts are everywhere negligible (SciPy's `_maybe_real`
+  rule), `Complex(z)` otherwise — matched as `Real(x)` / `Complex(z)`;
+  `into_real()` / `into_complex()` convert (dropping a non-negligible
+  imaginary part is an error). A complex input also returns the enum,
+  with the `Real` arm unreachable. The composition goes through the real or
+  complex Schur form; the Schur factors are build-dependent, and so are
+  these results (SciPy's own accuracy depends on the eigenvalue
+  ordering). A singular matrix is an `InvalidValue` error for `logm` and
+  for the negative powers of `fractional_matrix_power`; `sqrtm` follows
+  the SciPy singular-PSD rule (a zero diagonal stays zero, a nilpotent
+  block fills `inf`). An in-order owned or mutable input may be consumed
+  as scratch.
+- **`expm`** (SciPy `expm`) is **BLAS-only**: `expm(&a)` returns a plain
+  tensor of the input dtype (real in, real out; complex in, complex out) —
+  SciPy's scaling-and-squaring Padé, with the exact diagonal refresh on a
+  triangular input. An in-order owned or mutable input may be consumed as
+  the stack-conversion scratch.
+- **`cosm` / `sinm` / `tanm` / `coshm` / `sinhm` / `tanhm`** (SciPy
+  `cosm`, `sinm`, `tanm`, `coshm`, `sinhm`, `tanhm`) are **BLAS-only** and
+  compose over `expm` exactly as SciPy does (`tanm = solve(cosm, sinm)`
+  and `tanhm = solve(coshm, sinhm)`). The result is a plain tensor of the
+  input dtype, as in SciPy (real in, real out; complex in, complex out). A
+  singular cosine raises (`InvalidValue`) where SciPy's `solve` raises. An
+  in-order owned or mutable input may be consumed as the stack-conversion
+  scratch.
 - The builder structs (`EighArgs`, `SVDArgs`) are BLAS-only. On faer, use the
   tuple overloads shown above.

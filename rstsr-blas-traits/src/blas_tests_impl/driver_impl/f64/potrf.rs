@@ -191,15 +191,13 @@ fn test_dpotrf_layout() {
                             }
                         }
                     }
-                    // a mutable input is factored in place exactly when its
-                    // layout is one of the two orders, and written back from a
-                    // work buffer otherwise
-                    let view = layout_view(&buf, case, n);
-                    let inplace = view.f_prefer() || view.c_prefer();
+                    // a mutable input is written through for every layout: the
+                    // result is the input buffer itself (in place for an
+                    // in-order layout, written back from a work buffer otherwise)
                     let view = layout_view_mut(&mut buf, case, n);
                     let c = DPOTRF::default().a(view).uplo(uplo).build().unwrap().run().unwrap();
-                    assert_eq!(c.view().raw().as_ptr() == buf_ptr, inplace, "in place, {at}");
-                    drop(c.clone_to_mut());
+                    assert!(c.view().raw().as_ptr() == buf_ptr, "buffer identity, {at}");
+                    drop(c);
                     // the factor equals the reference, the other triangle holds
                     // the input's values, the padding is untouched
                     let visible = layout_view(&buf, case, n);

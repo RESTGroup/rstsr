@@ -25,3 +25,4 @@ pub mod lapack_lstsq;
 pub mod lapack_qr;
 pub mod lapack_solve;
 pub mod lapack_svd;
+pub mod matfun;
