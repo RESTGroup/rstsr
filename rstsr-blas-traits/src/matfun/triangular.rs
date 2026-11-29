@@ -3,7 +3,7 @@
 use num::complex::ComplexFloat;
 use num::Complex;
 
-use super::at;
+use super::{at, is_complex_dtype};
 use crate::blas_scalar::BlasFloat;
 
 /// Whether every entry below the first subdiagonal is exactly zero (the
@@ -89,7 +89,7 @@ where
     T::Real: num::Float,
     Complex<T::Real>: From<T>,
 {
-    let real_form = core::mem::size_of::<T>() == core::mem::size_of::<T::Real>();
+    let real_form = !is_complex_dtype::<T>();
     if !is_quasi_upper_triangular(t, n, ld) {
         return false;
     }

@@ -32,8 +32,8 @@
 //! than two axes or a non-square slice is an `InvalidLayout` error.
 //!
 //! Overloads: `funm((a, f))`, where `a` is `&TensorAny`, `TensorView`,
-//! `Tensor` or `TensorMut` and `f: Fn(&Complex<f64>) -> Complex<f64>`;
-//! with an `f32` input the closure is over
+//! `Tensor` or `TensorMut` and `f: Fn(&Complex<f64>) -> Complex<f64>`
+//! (`+ Send + Sync`); with an `f32` input the closure is over
 //! `Complex<f32>`.
 
 use crate::DeviceBLAS;
@@ -53,7 +53,7 @@ where
     T: BlasFloat + num::complex::ComplexFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
-    Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
+    Func: Fn(&Complex<T::Real>) -> Complex<T::Real> + Send + Sync,
     DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     ref_impl_matfun_funm_f(a, func)
@@ -73,7 +73,7 @@ where
     T: BlasFloat + num::complex::ComplexFloat + From<T::Real>,
     T::Real: num::Float + num::FromPrimitive,
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
-    Func: Fn(&Complex<T::Real>) -> Complex<T::Real>,
+    Func: Fn(&Complex<T::Real>) -> Complex<T::Real> + Send + Sync,
     D: DimAPI,
     DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {

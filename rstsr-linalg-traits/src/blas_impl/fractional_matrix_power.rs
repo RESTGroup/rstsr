@@ -35,6 +35,7 @@
 
 use crate::DeviceBLAS;
 use num::Complex;
+use rstsr_blas_traits::matfun::is_complex_dtype;
 use rstsr_blas_traits::prelude::*;
 use rstsr_core::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::*;
@@ -52,18 +53,22 @@ pub fn blas_impl_fractional_matrix_power_f<T>(
 ) -> Result<(Option<Tensor<T, DeviceBLAS, IxD>>, Option<Tensor<Complex<T::Real>, DeviceBLAS, IxD>>)>
 where
     T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive + From<T::Real>,
-    T::Real: num::Float + num::FromPrimitive,
+    T::Real: num::Float + num::FromPrimitive + Sync,
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,
 {
     if p == num::Float::floor(p) {
         // the integer powers: matrix_power is dtype-preserving; the arm
         // follows the input's dtype
-        let n_int: isize = num::ToPrimitive::to_isize(&num::Float::floor(p)).unwrap();
+        // a NaN or |p| >= 2^isize power has no integer form
+        let n_int: isize = match num::ToPrimitive::to_isize(&num::Float::floor(p)) {
+            Some(v) => v,
+            None => rstsr_invalid!("fractional_matrix_power: the power is not a finite integer")?,
+        };
         let v = a.view();
         let view = v.to_dyn();
         let x = blas_impl_matrix_power_f(view.into(), n_int)?.into_owned();
-        let is_complex_input = core::mem::size_of::<T>() != core::mem::size_of::<T::Real>();
+        let is_complex_input = is_complex_dtype::<T>();
         if !is_complex_input {
             return Ok((Some(x), None));
         }
@@ -88,7 +93,7 @@ where
 impl<ImplType> FractionalMatrixPowerAPI<DeviceBLAS> for (Tr, T::Real)
 where
     T: BlasFloat + num::complex::ComplexFloat + num::FromPrimitive + From<T::Real>,
-    T::Real: num::Float + num::FromPrimitive,
+    T::Real: num::Float + num::FromPrimitive + Sync,
     Complex<T::Real>: BlasFloat + From<T> + num::complex::ComplexFloat<Real = T::Real>,
     D: DimAPI,
     DeviceBLAS: LapackDriverAPI<T> + LapackDriverAPI<Complex<T::Real>>,

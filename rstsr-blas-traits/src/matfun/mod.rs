@@ -37,6 +37,14 @@ pub mod triangular;
 
 /* #region raw-buffer helpers shared by the kernels */
 
+/// Whether the scalar dtype is complex (`Complex<R>`; `f32` / `f64` are not).
+pub fn is_complex_dtype<T>() -> bool
+where
+    T: BlasFloat,
+{
+    core::mem::size_of::<T>() != core::mem::size_of::<T::Real>()
+}
+
 /// Solve `A X + X B = scale C` for tight column-major blocks through the
 /// `?TRSYL` builder (`isgn = 1`, no transposes). Returns the solution, the
 /// scale factor and the raw `info` (a nonzero info still leaves the scaled

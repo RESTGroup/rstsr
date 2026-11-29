@@ -6,7 +6,7 @@ use rstsr_core::prelude_dev::*;
 
 use super::fracpow::fractional_power_superdiag_entry;
 use super::sqrtm::{sqrtm_recursion, sqrtm_recursion_complex};
-use super::{at, at_mut, into_scalar_keep_real, matmul_tight};
+use super::{at, at_mut, into_scalar_keep_real, is_complex_dtype, matmul_tight};
 
 /// `r = a^(1 / 2^k) - 1` in Al-Mohy's Briggs form (algorithm (2) of his
 /// 2012 paper), avoiding subtractive cancellation. `k >= 0`.
@@ -121,7 +121,7 @@ where
 
     // the s0 square roots of the whole matrix; the real recursion (the 2x2
     // closed forms) so a quasi block with a zero diagonal survives
-    let real_form = core::mem::size_of::<T>() == core::mem::size_of::<T::Real>();
+    let real_form = !is_complex_dtype::<T>();
     let tri_sqrt = |t: &Vec<T>, device: &B| -> Result<Vec<T>> {
         if real_form {
             let mut buf = t.clone();
