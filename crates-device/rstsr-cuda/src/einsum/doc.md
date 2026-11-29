@@ -18,7 +18,9 @@ flags, the plan cache, the resources the engine keeps, and the numerics.
 
 The entries are those of `rt::tblis`, on the CUDA device. A call returns as soon as the steps are
 enqueued; the host waits where it reads a result back (`Display`, `to_scalar`, `to_device` to a
-CPU device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). The examples skip on a
+CPU device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). A CUDA tensor prints in
+place: `Display` gathers exactly the elements it shows (one device-to-host copy, so the host
+waits there), never the whole tensor. The examples skip on a
 machine without a CUDA device, where [`DeviceCuda::new`](crate::device::DeviceCuda::new) panics;
 the probe is wrapped in `catch_unwind` because `is_available` panics too when `libcuda` is
 missing. The examples also need `libcutensor` on the loader's path; without it `einsum_f` returns
@@ -37,11 +39,11 @@ let device = DeviceCuda::new(0);
 let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
 let c = rt::cuda::einsum("ij,jk->ik", [&a, &b], true, None);
-let cpu = DeviceCpuSerial::default();
-println!("{}", c.to_device(&cpu));
+println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
-# assert_eq!(format!("{}", c.to_device(&cpu)), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
 `true` is the path optimizer (`opt-einsum-path`'s `auto-hq`; `false` contracts left to right) and
@@ -58,11 +60,11 @@ views (a tuple, an array or a slice of them); the list is same-dtype, see
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
-# let cpu = DeviceCpuSerial::default();
 let a = rt::arange((12., &device)).into_shape([3, 4]);
 let b = rt::arange((20., &device)).into_shape([4, 5]);
 let c = rt::cuda::tensordot(&a, &b, 1); // axis 1 of `a` with axis 0 of `b`: "ij,jk->ik"
 let d = rt::tensordot(&a, &b, 1); // the rstsr-core entry, the same engine
+# assert_eq!(c.shape(), &[3, 5]);
 # assert_eq!(c.shape(), &[3, 5]);
 ```
 
@@ -77,21 +79,21 @@ may be a strided view, as long as it is not a broadcast view and its shape is th
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
-# let cpu = DeviceCpuSerial::default();
 # let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 # let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
 let mut big: Tensor<f64, DeviceCuda> = rt::zeros(([4, 4], &device));
 rt::cuda::einsum_with_output("ij,jk->ik", [&a, &b], true, None, big.i_mut(s![1..3, 1..3]));
-println!("{}", big.to_device(&cpu));
+println!("{big}");
 // [[ 0 0 0 0]
 //  [ 0 3 2 0]
 //  [ 0 7 4 0]
 //  [ 0 0 0 0]]
-# assert_eq!(format!("{}", big.to_device(&cpu)), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
+# assert_eq!(format!("{big}"), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
 
 let mut c: Tensor<f64, DeviceCuda> = rt::full(([2, 2], -1.0, &device));
 c.einsum_from("ij,jk->ik", [&a, &b], true, None); // `c` is the output, overwritten
-# assert_eq!(format!("{}", c.to_device(&cpu)), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
 Every entry has a fallible `_f` twin; the infallible ones panic with the same error on a malformed
@@ -109,15 +111,15 @@ the output directly, at any strides:
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
-# let cpu = DeviceCpuSerial::default();
 let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
 let d = rt::tensor_from_nested!([[2.0, 0.0], [1.0, 1.0]], &device);
 let e = rt::cuda::einsum("ij,jk,kl->il", [&a, &b, &d], true, None);
-println!("{}", e.to_device(&cpu));
+println!("{e}");
 // [[ 8 2]
 //  [ 18 4]]
-# assert_eq!(format!("{}", e.to_device(&cpu)), "[[ 8 2]\n [ 18 4]]");
+# assert_eq!(format!("{e}"), "[[ 8 2]\n [ 18 4]]");
+# assert_eq!(format!("{e}"), "[[ 8 2]\n [ 18 4]]");
 ```
 
 # The entries most programs use
@@ -219,7 +221,6 @@ reads the process-global default at the call, which [`set_default_flags`] replac
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
-# let cpu = DeviceCpuSerial::default();
 // this device value: every `f32` / `c32` contraction on TF32 tensor cores
 let mut flags = CudaRuntimeFlags::default();
 flags.cutensor_compute_32f = CutensorCompute32F::TF32;
@@ -227,10 +228,10 @@ let dev = DeviceCuda::new(0).with_flags(flags);
 let a: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 2.0], [3.0, 4.0]], &dev);
 let b: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 0.0], [1.0, 1.0]], &dev);
 let c = rt::cuda::einsum("ij,jk->ik", [&a, &b], true, None);
-println!("{}", c.to_device(&cpu));
+println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
-# assert_eq!(format!("{}", c.to_device(&cpu)), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 
 // or the process default, for every device value without an override
 // (`set_default_flags` and `default_flags` are in `rt::cuda`)

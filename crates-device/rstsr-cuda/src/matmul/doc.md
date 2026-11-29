@@ -20,7 +20,9 @@ The entry points are the ones every rstsr device implements, so a program moves 
 devices and `DeviceCuda` by changing the device its tensors live on. Two things differ, both
 consequences of the device being asynchronous: a call returns as soon as the product is enqueued,
 and the host waits only where it reads a result back (`Display`, `to_scalar`, `to_device` to a CPU
-device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). The examples below skip on a
+device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). A CUDA tensor prints in place:
+`Display` gathers exactly the elements it shows (one device-to-host copy, so the host waits
+there), never the whole tensor. The examples below skip on a
 machine without a CUDA device, on which [`DeviceCuda::new`](crate::device::DeviceCuda::new)
 panics; the probe is wrapped in `catch_unwind` because `is_available` panics too when `libcuda`
 itself is missing.
@@ -39,11 +41,11 @@ let device = DeviceCuda::new(0);
 let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
 let c = rt::matmul(&a, &b); // also `a.matmul(&b)` and `&a % &b`
-let cpu = DeviceCpuSerial::default();
-println!("{}", c.to_device(&cpu)); // the copy back is where the host waits
+println!("{c}"); // `Display` gathers the printed elements; the host waits here
 // [[ 3 2]
 //  [ 7 4]]
-# assert_eq!(format!("{}", c.to_device(&cpu)), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
 The shape rules are those of [`rt::matmul`] on every device: the last two axes of each operand are
@@ -66,27 +68,27 @@ element is written twice:
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
-# let cpu = DeviceCpuSerial::default();
 # let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 # let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
 let mut c: Tensor<f64, DeviceCuda> = rt::full(([2, 2], 1.0, &device));
 c.matmul_from(&a, &b, 2.0, 3.0); // c = 2 * (a @ b) + 3 * c
-println!("{}", c.to_device(&cpu));
+println!("{c}");
 // [[ 9 7]
 //  [ 17 11]]
-# assert_eq!(format!("{}", c.to_device(&cpu)), "[[ 9 7]\n [ 17 11]]");
+# assert_eq!(format!("{c}"), "[[ 9 7]\n [ 17 11]]");
 
 let mut big: Tensor<f64, DeviceCuda> = rt::zeros(([4, 4], &device));
 {
     let mut block = big.i_mut(s![1..3, 1..3]); // a strided view into a larger matrix
     a.matmul_with_output(&b, &mut block); // block = a @ b, nothing else of `big` is touched
 }
-println!("{}", big.to_device(&cpu));
+println!("{big}");
 // [[ 0 0 0 0]
 //  [ 0 3 2 0]
 //  [ 0 7 4 0]
 //  [ 0 0 0 0]]
-# assert_eq!(format!("{}", big.to_device(&cpu)), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
+# assert_eq!(format!("{big}"), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
+# assert_eq!(format!("{big}"), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
 ```
 
 ## The compute mode of one call: `matmul_from_mode`
@@ -104,7 +106,6 @@ use rstsr::cuda::prelude::*; // `ComputeType32F` and `TensorCudaMatMulAPI` are h
 
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
-# let cpu = DeviceCpuSerial::default();
 // this `f32` product on TF32 tensor cores, whatever the device flags say
 let a: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 2.0], [3.0, 4.0]], &device);
 let b: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 0.0], [1.0, 1.0]], &device);
@@ -117,10 +118,11 @@ use half::f16;
 let a16 = rt::tensor_from_nested!([[f16::from_f32(1.0), f16::from_f32(2.0)], [f16::from_f32(3.0), f16::from_f32(4.0)]], &device);
 let b16 = rt::tensor_from_nested!([[f16::from_f32(1.0), f16::from_f32(0.0)], [f16::from_f32(1.0), f16::from_f32(1.0)]], &device);
 let c: Tensor<f32, DeviceCuda> = a16.matmul_with_mode(&b16, ComputeType32F::Pedantic).out::<f32>();
-println!("{}", c.to_device(&cpu));
+println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
-# assert_eq!(format!("{}", c.to_device(&cpu)), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
+# assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
 Every entry of the trait has a fallible `_f` twin; the infallible ones panic with the same error
