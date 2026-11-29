@@ -109,9 +109,9 @@ where
             true => (end - start) / T::from(n - 1).unwrap(),
             false => (end - start) / T::from(n).unwrap(),
         };
-        // NumPy-style: `start + i * step` per element and an exactly-included
-        // endpoint; bit-identical to NumPy for float64 (other dtypes may differ
-        // by a few ulp — the arithmetic runs in the output dtype)
+        // NumPy-style `start + i * step` with an exact endpoint; a
+        // `-fp-contract=fast` build may fuse the multiply-add, so cross-device
+        // tests compare within a few ulps rather than bitwise.
         let mut raw: Vec<T> = (0..n).map(|i| start + T::from(i).unwrap() * step).collect();
         if endpoint {
             raw[n - 1] = end;

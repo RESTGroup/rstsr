@@ -97,10 +97,10 @@
 //! of the same mathematical function — accurate to the last ulp, by a different route than Rust's
 //! libm. No flag makes them bit-identical, and nothing here pretends otherwise.
 //!
-//! The practical rule: compare against the CPU with a **tolerance**, never with `==`. That is what
-//! this crate's tests do (`assert_close`, `ATOL 1e-9`), and what any cross-implementation
-//! comparison of floating point has to do. Reproducibility *across runs* is guaranteed; identity
-//! *with the CPU* is not, and buying it would cost the kernel.
+//! The practical rule: compare floating-point results against the CPU with a **tolerance**, not a
+//! bitwise `==`. Most tests use `assert_close` (`ATOL 1e-9`); a few integer/bit-pattern tests are
+//! exact by construction. Reproducibility *across runs* is guaranteed; identity *with the CPU* is
+//! not, and buying it would cost the kernel.
 //!
 //! # Running the tests
 //!

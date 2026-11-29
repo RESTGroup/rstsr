@@ -1078,20 +1078,48 @@ fn regression_zero_length_host_read() {
     assert!(host(&e).is_empty(), "zero-length D2H");
 }
 
-/// `linspace` is bitwise identical to the CPU for both float widths.
+/// `linspace` matches the CPU within a few ulps and exactly at the endpoints.
+/// The CPU may contract the multiply-add under `-fp-contract=fast`, so bitwise
+/// equality across devices is not a guarantee.
 #[test]
-fn regression_linspace_bitwise() {
+fn regression_linspace_close() {
     require_cuda!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
+    let assert_close_f64 = |g: &[f64], c: &[f64], s: f64, e: f64, n: usize| {
+        assert_eq!(g.len(), c.len(), "linspace f64 length ({s}, {e}, {n})");
+        for (i, (x, y)) in g.iter().zip(c).enumerate() {
+            let tol = 4.0 * f64::EPSILON * x.abs().max(y.abs()).max(1.0);
+            assert!(
+                x.to_bits() == y.to_bits() || (x - y).abs() <= tol,
+                "linspace f64 ({s}, {e}, {n}) element {i}: cuda {x:?} vs cpu {y:?} (|d| = {:e}, tol = {tol:e})",
+                (x - y).abs()
+            );
+        }
+        assert_eq!(g[0].to_bits(), s.to_bits(), "linspace f64 start ({s}, {e}, {n})");
+        assert_eq!(g[n - 1].to_bits(), e.to_bits(), "linspace f64 endpoint ({s}, {e}, {n})");
+    };
     for (s, e, n) in [(0.0f64, 1.0, 17usize), (0.1, 0.9, 10), (-2.5, 3.7, 33)] {
         let g = host(&rt::linspace((s, e, n, &dg)));
         let c = host(&rt::linspace((s, e, n, &dc)));
-        assert!(g.iter().zip(&c).all(|(x, y)| x.to_bits() == y.to_bits()), "linspace f64 ({s}, {e}, {n})");
+        assert_close_f64(&g, &c, s, e, n);
     }
+    let assert_close_f32 = |g: &[f32], c: &[f32], s: f32, e: f32, n: usize| {
+        assert_eq!(g.len(), c.len(), "linspace f32 length ({s}, {e}, {n})");
+        for (i, (x, y)) in g.iter().zip(c).enumerate() {
+            let tol = 4.0 * f32::EPSILON * x.abs().max(y.abs()).max(1.0);
+            assert!(
+                x.to_bits() == y.to_bits() || (x - y).abs() <= tol,
+                "linspace f32 ({s}, {e}, {n}) element {i}: cuda {x:?} vs cpu {y:?} (|d| = {:e}, tol = {tol:e})",
+                (x - y).abs()
+            );
+        }
+        assert_eq!(g[0].to_bits(), s.to_bits(), "linspace f32 start ({s}, {e}, {n})");
+        assert_eq!(g[n - 1].to_bits(), e.to_bits(), "linspace f32 endpoint ({s}, {e}, {n})");
+    };
     for (s, e, n) in [(0.0f32, 1.0, 17usize), (0.1, 0.9, 10), (-2.5, 3.7, 33)] {
         let g = host(&rt::linspace((s, e, n, &dg)));
         let c = host(&rt::linspace((s, e, n, &dc)));
-        assert!(g.iter().zip(&c).all(|(x, y)| x.to_bits() == y.to_bits()), "linspace f32 ({s}, {e}, {n})");
+        assert_close_f32(&g, &c, s, e, n);
     }
 }

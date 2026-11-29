@@ -522,8 +522,9 @@ fn linspace_source(t: &str) -> String {
             mul = mul,
         )
     } else {
-        // non-contracted intrinsics: the CPU reference computes
-        // `start + i*step` as a separate multiply and add
+        // non-contracted intrinsics: separate multiply and add. The CPU may
+        // contract `start + i*step` under `-fp-contract=fast`; tests compare
+        // within a few ulps.
         let lin = if t == "float" || t == "double" {
             format!("{add}(start, {mul}(step, ({f}) i))")
         } else {
