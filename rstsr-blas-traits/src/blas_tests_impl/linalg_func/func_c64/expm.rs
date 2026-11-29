@@ -235,10 +235,13 @@ fn test_expm_layout_and_stack() {
     .into_dim::<Ix3>()
     .into_owned();
     let eb = rt::linalg::expm(stack.view()).into_owned();
-    let slice0 =
-        rt::asarray((vec![c64::new(4.0, 9.0), c64::new(1.0, 16.0), c64::new(1.0, 25.0), c64::new(1.0, 36.0)], [2, 2].c(), &device))
-            .into_dim::<Ix2>()
-            .into_owned();
+    let slice0 = rt::asarray((
+        vec![c64::new(4.0, 9.0), c64::new(1.0, 16.0), c64::new(1.0, 25.0), c64::new(1.0, 36.0)],
+        [2, 2].c(),
+        &device,
+    ))
+    .into_dim::<Ix2>()
+    .into_owned();
     let es = rt::linalg::expm(slice0.view());
     assert!(
         rt::allclose(eb.i((0, .., ..)).into_dim::<Ix2>().view(), es.view(), Some(1e-13)),
