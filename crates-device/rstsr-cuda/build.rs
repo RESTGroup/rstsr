@@ -48,6 +48,10 @@ fn cutensor_bindings(version: Option<(u32, u32)>) -> bool {
 /// `(major, minor)` of the CUDA version `cudarc` binds, or `None` when it cannot be told (nvcc
 /// absent: `cudarc`'s own build script then fails unless it pins a version feature).
 fn cudarc_cuda_version() -> Option<(u32, u32)> {
+    // docs.rs has no toolkit or version env; the `docs` feature pins cudarc to 12.6.
+    if std::env::var_os("CARGO_FEATURE_DOCS").is_some() {
+        return Some((12, 6));
+    }
     if let Ok(v) = std::env::var("CUDARC_CUDA_VERSION") {
         // cudarc spells a version `format!("{major}0{minor}0")` and matches the whole value
         // against that pattern (`12060` is 12.6, `13000` is 13.0), panicking on anything else in

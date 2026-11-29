@@ -8,6 +8,7 @@ repository.workspace = true
 keywords.workspace = true
 categories.workspace = true
 license.workspace = true
+readme = "readme.md"
 
 [dependencies]
 rstsr-core = { workspace = true, features = ["std"] }
@@ -35,6 +36,9 @@ cudarc = { version = "0.19", default-features = false, features = [
 rstsr = { path = "../../rstsr", default-features = false, features = ["cuda", "cutensor"] }
 
 [features]
+# docs.rs has no CUDA toolkit; pin the cudarc ABI so its build script does not call nvcc.
+# The explicit version feature takes precedence over `cuda-version-from-build-system`.
+docs = ["cudarc/cuda-12060"]
 # Dependent-gate pass-through: lets the `rstsr` facade tie its `cutensor` re-exports
 # to this crate. `cutensor_wrap` itself needs only a CUDA >= 12.0 pin (the
 # `cutensor_bindings` cfg); CUDA 11.4-11.8 pins compile cudarc's cutensor module out.
@@ -81,3 +85,6 @@ harness = false
 [[bench]]
 name = "bench_matmul_stream"
 harness = false
+
+[package.metadata.docs.rs]
+features = ["docs", "cutensor"]

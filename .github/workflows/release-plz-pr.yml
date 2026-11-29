@@ -15,6 +15,9 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+    env:
+      # rstsr-cuda's build script would otherwise query nvcc; this runner has no toolkit.
+      CUDARC_CUDA_VERSION: "12060"
     concurrency:
       group: release-plz-${{ github.ref }}
       cancel-in-progress: false
