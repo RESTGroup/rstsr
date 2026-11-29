@@ -18,6 +18,10 @@ jobs:
   
   clippy:
     runs-on: ubuntu-latest
+    # cudarc's build script calls nvcc unless the target CUDA version is pinned. This runner has
+    # no toolkit; pin the CUDA 12.6 ABI (any cudarc-supported version works here).
+    env:
+      CUDARC_CUDA_VERSION: "12060"
     steps:
       - uses: actions/checkout@v4
       - name: Install clippy

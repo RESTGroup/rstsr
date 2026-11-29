@@ -138,6 +138,16 @@ fn test_cuda_prelude() {
 
     let device_cpu = DeviceCpuSerial::default();
     let device = rt::cuda::device_f(0).unwrap();
+
+    // default-feature path: DeviceFaer must be able to hand a tensor to DeviceCuda and back
+    #[cfg(feature = "faer")]
+    {
+        let faer = DeviceFaer::default();
+        let a_faer = rt::arange_f((0.0, 4.0, 1.0, &faer)).unwrap();
+        let on_cuda: Tensor<f64, rt::cuda::DeviceCuda, IxD> = a_faer.to_device_f(&device).unwrap();
+        let _: Tensor<f64, DeviceFaer, IxD> = on_cuda.to_device_f(&faer).unwrap();
+    }
+
     let a: Tensor<f64, rt::cuda::DeviceCuda, IxD> = rt::arange_f((0.0, 5.0, 1.0, &device)).unwrap();
     let b = rt::sin_f(&a).unwrap();
     rt::cuda::synchronize(&device);
