@@ -318,6 +318,16 @@ fn test_expm_layout_and_stack() {
         rt::allclose(eb.i((0, .., ..)).into_dim::<Ix2>().view(), es.view(), Some(1e-13)),
         "the batch vs single parity"
     );
+
+    // a batch of three 1 x 1 slices against the scalar values (every slice:
+    // a size-1 slice at a batch offset is trivially f-contiguous, so the
+    // raw buffer must still be gathered from its offset)
+    let s111 = rt::asarray((vec![2.0, 5.0, 9.0], [3, 1, 1].c(), &device)).into_dim::<Ix3>().into_owned();
+    let e111 = rt::linalg::expm(s111.view()).into_owned();
+    for (k, v) in [2.0_f64, 5.0, 9.0].into_iter().enumerate() {
+        let got = e111.i((k, .., ..)).into_dim::<Ix2>().into_owned();
+        assert!((got[[0, 0]] - v.exp()).abs() < 1e-12 * v.exp(), "expm 1x1 batch[{k}] = {}", got[[0, 0]]);
+    }
 }
 
 #[test]

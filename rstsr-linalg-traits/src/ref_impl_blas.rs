@@ -1445,6 +1445,18 @@ where
     })
 }
 
+/// Whether a matrix slice may hand its `raw()` to a kernel directly:
+/// tightly column-major and at the storage origin (`raw()` is the whole
+/// parent storage, blind to the slice offset; a batched `1 x 1` slice is
+/// trivially f-contiguous at a nonzero offset).
+fn matfun_slice_is_tight_at_origin<T, B>(a: &TensorView<'_, T, B, Ix2>) -> bool
+where
+    T: BlasFloat,
+    B: DeviceRawAPI<T>,
+{
+    a.f_contig() && a.layout().offset() == 0
+}
+
 /// The `expm` value of one slice: a tight col-major buffer through the
 /// scaling-and-squaring kernel, rebuilt as an owned column-major tensor.
 pub(crate) fn ref_impl_matfun_expm_slice_f<T, B>(a: TensorView<'_, T, B, Ix2>, device: &B) -> Result<Tensor<T, B, Ix2>>
@@ -1455,7 +1467,7 @@ where
 {
     let n = a.shape()[0];
     let a_owned;
-    let a_view = if a.f_prefer() {
+    let a_view = if matfun_slice_is_tight_at_origin(&a) {
         a
     } else {
         a_owned = a.to_contig_f(ColMajor)?.into_owned();
@@ -1620,7 +1632,7 @@ where
 {
     let n = a.shape()[0];
     let a_owned;
-    let a_view = if a.f_prefer() {
+    let a_view = if matfun_slice_is_tight_at_origin(&a) {
         a
     } else {
         a_owned = a.to_contig_f(ColMajor)?.into_owned();
