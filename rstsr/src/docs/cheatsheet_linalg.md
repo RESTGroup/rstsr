@@ -190,9 +190,10 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
   (SciPy's `funm`); `fractional_matrix_power((a, p))` takes any float
   power. All four return `MatrixFunctionResult<R, C>` — `Real(x)` when
   the imaginary parts are everywhere negligible (SciPy's `_maybe_real`
-  rule), `Complex(z)` otherwise — and destructure as `(real, complex)`;
+  rule), `Complex(z)` otherwise — matched as `Real(x)` / `Complex(z)`;
   `into_real()` / `into_complex()` convert (dropping a non-negligible
-  imaginary part is an error). The composition goes through the real or
+  imaginary part is an error). A complex input also returns the enum,
+  with the `Real` arm unreachable. The composition goes through the real or
   complex Schur form; the Schur factors are build-dependent, and so are
   these results (SciPy's own accuracy depends on the eigenvalue
   ordering). A singular matrix is an `InvalidValue` error for `logm` and
