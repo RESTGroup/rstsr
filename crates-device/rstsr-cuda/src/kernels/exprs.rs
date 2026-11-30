@@ -1,0 +1,272 @@
+//! CUDA C element-expression builders for the op families that need
+//! dtype-class dispatch beyond a plain infix operator.
+//!
+//! Semantics mirror the CPU devices' bound tables (`ExtReal` /
+//! `ExtNum` / `ExtComplexFloat` in rstsr-dtype-traits): float
+//! min/max propagate NaN, float remainder is the IEEE fmod-class with
+//! NumPy sign fixing, complex rem is the Gaussian-integer remainder.
+//! CUDA-native functions are used where CPU and CUDA semantics
+//! coincide (`fmax/fmin` + explicit NaN guards, `rint`, `trunc`, ...).
+
+use crate::dtype::{is_complex_cname, is_half_cname, is_int_cname, is_unsigned_cname};
+
+/// The compute-type C name an operand computes in (half promotes to
+/// float, complex stays complex, everything else is itself).
+pub(crate) fn compute_type(cname: &str) -> String {
+    match cname {
+        "__half" | "__nv_bfloat16" => "float".to_string(),
+        _ => cname.to_string(),
+    }
+}
+
+/// Load expression of operand `x` of C type `t` into its compute type.
+pub(crate) fn load(t: &str, x: &str) -> String {
+    match t {
+        "__half" => format!("__half2float({x})"),
+        "__nv_bfloat16" => format!("__bfloat162float({x})"),
+        _ => x.to_string(),
+    }
+}
+
+/// Store expression of compute-type value `x` into C type `t`.
+pub(crate) fn store(t: &str, x: &str) -> String {
+    match t {
+        "__half" => format!("__float2half({x})"),
+        "__nv_bfloat16" => format!("__float2bfloat16({x})"),
+        _ => x.to_string(),
+    }
+}
+
+/// The real-math function suffix of a compute type (`f` for float).
+pub(crate) fn f(compute: &str) -> &'static str {
+    if compute == "float" {
+        "f"
+    } else {
+        ""
+    }
+}
+
+/* #region remainder */
+
+/// Widen a non-complex operand expression to the complex C type `tc`.
+fn to_complex(tc: &str, t: &str, x: &str) -> String {
+    if is_complex_cname(t) {
+        x.to_string()
+    } else {
+        let r = t_real(tc);
+        format!("rstsr_make_complex(({r})({}), ({r})0.0)", load(t, x))
+    }
+}
+
+/// `rem` element expression on operands `x` (dividend) and `y` (divisor)
+/// of C types `tx`/`ty`, output type `tc`.
+///
+/// - complex output (any operand complex): Gaussian-integer remainder (num-complex `Rem`), the real
+///   side widened to complex;
+/// - ints: truncated `%` with a zero-divisor result of 0 (NumPy; a plain `%` traps/UBs);
+/// - floats: CPU `ExtReal::ext_rem` = fmod then sign-fix toward the divisor (`rstsr_frem` device
+///   helper below);
+/// - half: round-trips through f32 (CPU does the same).
+pub(crate) fn rem(tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
+    if is_complex_cname(tc) {
+        return format!("rstsr_crem({}, {})", to_complex(tc, tx, x), to_complex(tc, ty, y));
+    }
+    if is_complex_cname(tx) || is_complex_cname(ty) {
+        // a real output with a complex operand has no CPU promotion; emit
+        // an expression NVRTC rejects rather than a silent component drop
+        return format!("rstsr_crem({x}, {y})");
+    }
+    if is_half_cname(tx) || is_half_cname(ty) {
+        let (lx, ly) = (load(tx, x), load(ty, y));
+        return store(tc, &format!("rstsr_fremf({lx}, {ly})"));
+    }
+    if is_int_cname(tx) || is_int_cname(ty) {
+        return format!("({y} == 0 ? ({tc})0 : ({tc})(({x}) % ({y})))");
+    }
+    let s = f(&compute_type(tc));
+    format!("rstsr_frem{s}({x}, {y})")
+}
+
+/// Binary arithmetic expression for `x op y` stored as `tc`.
+///
+/// Integer division by zero yields 0 (NumPy; the CPU reference device
+/// panics on Rust's `/`, a documented divergence); every other case is the
+/// plain C operator (float division by zero stays IEEE).
+pub(crate) fn arith_bin(op: char, tc: &str, x: &str, y: &str) -> String {
+    if op == '/' && is_int_cname(tc) {
+        return format!("(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))))");
+    }
+    format!("(({x}) {op} ({y}))")
+}
+
+/// `pow` element expression; ints use the shift-square `rstsr_ipow`
+/// helper (CPU `ext_pow` for ints), floats/complex `pow`-class.
+pub(crate) fn pow(tx: &str, ty: &str, _tc: &str, x: &str, y: &str) -> String {
+    if is_complex_cname(tx) {
+        return format!("rstsr_cpow({x}, {y})");
+    }
+    if is_half_cname(tx) || is_half_cname(ty) {
+        let (lx, ly) = (load(tx, x), load(ty, y));
+        return store(tx, &format!("powf({lx}, {ly})"));
+    }
+    if tx.contains("char") || tx.contains("short") || tx.contains("int") || tx.contains("long") {
+        return format!("rstsr_ipow({x}, {y})");
+    }
+    format!("pow({x}, {y})")
+}
+
+/* #endregion */
+
+/* #region min/max */
+
+/// `maximum` element expression (CPU `ExtReal::ext_max`: NaN propagates
+/// for floats; ints compare directly; half compares through float).
+pub(crate) fn maximum(tc: &str, x: &str, y: &str) -> String {
+    if is_complex_cname(tc) {
+        // declined at the tensor layer (as on CPU); unreachable guard
+        return format!("({x})");
+    }
+    if is_half_cname(tc) {
+        let (lx, ly) = (load(tc, x), load(tc, y));
+        return store(
+            tc,
+            &format!("(__hisnan({lx}) ? ({lx}) : (__hisnan({ly}) ? ({ly}) : ({lx} > {ly} ? ({lx}) : ({ly}))))"),
+        );
+    }
+    if tc == "float" || tc == "double" {
+        return nan_max_min(tc, x, y, true);
+    }
+    format!("(({x}) > ({y}) ? ({x}) : ({y}))")
+}
+
+/// `minimum` element expression (see [`maximum`]).
+pub(crate) fn minimum(tc: &str, x: &str, y: &str) -> String {
+    if is_complex_cname(tc) {
+        return format!("({x})");
+    }
+    if is_half_cname(tc) {
+        let (lx, ly) = (load(tc, x), load(tc, y));
+        return store(
+            tc,
+            &format!("(__hisnan({lx}) ? ({lx}) : (__hisnan({ly}) ? ({ly}) : ({lx} < {ly} ? ({lx}) : ({ly}))))"),
+        );
+    }
+    if tc == "float" || tc == "double" {
+        return nan_max_min(tc, x, y, false);
+    }
+    format!("(({x}) < ({y}) ? ({x}) : ({y}))")
+}
+
+/// NaN-propagating fmax/fmin pair (the CPU float semantics); `max`
+/// selects the direction. Callers admit float/double only.
+fn nan_max_min(tc: &str, x: &str, y: &str, max: bool) -> String {
+    let op = match (tc, max) {
+        ("double", true) => "rstsr_maxnand",
+        ("double", false) => "rstsr_minnand",
+        ("float", true) => "rstsr_maxnanf",
+        ("float", false) => "rstsr_minnanf",
+        _ => unreachable!("nan_max_min is float-only"),
+    };
+    format!("{op}({x}, {y})")
+}
+
+/* #endregion */
+
+/* #region unary float-class helpers */
+
+/// `round` = ties-to-even: CUDA `rint` (f32/f64; half via float; integers
+/// are the identity, as on the CPU).
+pub(crate) fn round_even(tc: &str, x: &str) -> String {
+    if is_complex_cname(tc) {
+        let r = t_real(tc);
+        return format!(
+            "rstsr_make_complex(rint{rs}(({x}).re), rint{rs}(({x}).im))",
+            rs = if r == "float" { "f" } else { "" },
+        );
+    }
+    if is_half_cname(tc) {
+        return store(tc, &format!("rintf({})", load(tc, x)));
+    }
+    if is_int_cname(tc) {
+        return x.to_string();
+    }
+    format!("rint{}({})", f(tc), x)
+}
+
+/// `sign` (CPU `ExtNum::ext_sign`): NaN->NaN, ±1, 0->0; complex is
+/// z/|z| with 0->0 (the rstsr_csign helpers in the complex header).
+pub(crate) fn sign(tc: &str, x: &str) -> String {
+    if is_complex_cname(tc) {
+        return format!("rstsr_csign({x})");
+    }
+    if is_half_cname(tc) {
+        let lx = load(tc, x);
+        return store(tc, &format!("(isnan({lx}) ? ({lx}) : (({lx}) > 0.0f ? 1.0f : (({lx}) < 0.0f ? -1.0f : 0.0f)))"));
+    }
+    if tc == "float" || tc == "double" {
+        // `isnan` is overloaded for float and double in NVRTC; the
+        // f-suffixed spelling does not exist
+        return format!("(isnan({x}) ? ({x}) : (({x}) > 0 ? ({tc})1 : (({x}) < 0 ? ({tc})-1 : ({tc})0)))");
+    }
+    // integers: CPU ext_sign for ints is -1/0/1 by comparison
+    format!("((({x}) > 0) - (({x}) < 0))")
+}
+
+/// `signbit` element expression into bool (integers compare against zero;
+/// unsigned is always false, as on the CPU `ExtReal`).
+pub(crate) fn signbit(tc: &str, x: &str) -> String {
+    if is_complex_cname(tc) {
+        // declined on CPU (signbit of complex is not ExtReal); unreachable
+        return "false".to_string();
+    }
+    if is_half_cname(tc) {
+        // sign bit test through float conversion preserves -0.0
+        return format!("(signbit({}))", load(tc, x));
+    }
+    if is_unsigned_cname(tc) {
+        return "false".to_string();
+    }
+    if is_int_cname(tc) {
+        return format!("((({x}) < 0))");
+    }
+    format!("(signbit({}))", x)
+}
+
+/// The real component C type of a (possibly complex) C type name.
+pub(crate) fn t_real(t: &str) -> &'static str {
+    if t == "rstsr_c32" {
+        "float"
+    } else {
+        "double"
+    }
+}
+
+/// `abs` into the output C type `tout` (complex -> magnitude (real),
+/// half -> half, ints/floats -> same-type abs).
+pub(crate) fn abs(tx: &str, tout: &str, x: &str) -> String {
+    if is_complex_cname(tx) {
+        let v = format!("rstsr_cabs({x})");
+        // c32 -> f32 / c64 -> f64: no further cast needed when tout matches
+        if (tx == "rstsr_c32" && tout == "float") || (tx == "rstsr_c64" && tout == "double") {
+            return v;
+        }
+        return format!("(({tout})({v}))");
+    }
+    if is_half_cname(tx) {
+        let lx = load(tx, x);
+        return store(tx, &format!("fabsf({lx})"));
+    }
+    if tx.contains("unsigned") {
+        // unsigned abs is identity on CPU
+        return format!("({x})");
+    }
+    match tx {
+        // NVRTC has no `absf`; float abs is `fabsf`
+        "float" => format!("fabsf({x})"),
+        "double" => format!("fabs({x})"),
+        // `abs` is defined for every CUDA integer width
+        _ => format!("abs({x})"),
+    }
+}
+
+/* #endregion */

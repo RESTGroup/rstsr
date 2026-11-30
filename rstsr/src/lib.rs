@@ -8,6 +8,9 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 pub mod prelude;
 
+#[cfg(feature = "cuda")]
+pub mod cuda;
+
 // re-exported so the crate-level doc pages can link `crate::order_semantics`
 pub use rstsr_core::order_semantics;
 
@@ -109,4 +112,76 @@ fn test_dlpack_prelude() {
 
     // a second function of the namespace, pinned by signature
     let _: fn(Tensor<f64, DeviceCpuSerial, IxD>) -> rt::dlpack::DlpackExport = rt::dlpack::into_dlpack;
+}
+
+#[cfg(feature = "cuda")]
+#[test]
+fn test_cuda_prelude() {
+    use crate::prelude::*;
+
+    // the cuTENSOR wrapper module is reachable through both facade paths; the accessor is
+    // fallible and never panics, so this needs no GPU and no loadable libcutensor
+    #[cfg(feature = "cutensor")]
+    {
+        let _ = rt::cuda::cutensor_wrap::compute_desc::desc_32f();
+        let _ = cuda::cutensor_wrap::compute_desc::desc_64f();
+        // the einsum/tensordot entries surface as `rt::cuda::*`; they are generic over
+        // `impl Trait` operand lists, so their path check is the real call below (GPU branch)
+        let _: fn(&rt::cuda::DeviceCuda) = rt::cuda::synchronize;
+    }
+
+    // the CUDA backend is surfaced through the prelude namespace `rt::cuda`
+    if !rt::cuda::is_available() {
+        println!("skipping: no CUDA device visible");
+        return;
+    }
+
+    let device_cpu = DeviceCpuSerial::default();
+    let device = rt::cuda::device_f(0).unwrap();
+
+    // default-feature path: DeviceFaer must be able to hand a tensor to DeviceCuda and back
+    #[cfg(feature = "faer")]
+    {
+        let faer = DeviceFaer::default();
+        let a_faer = rt::arange_f((0.0, 4.0, 1.0, &faer)).unwrap();
+        let on_cuda: Tensor<f64, rt::cuda::DeviceCuda, IxD> = a_faer.to_device_f(&device).unwrap();
+        let _: Tensor<f64, DeviceFaer, IxD> = on_cuda.to_device_f(&faer).unwrap();
+    }
+
+    let a: Tensor<f64, rt::cuda::DeviceCuda, IxD> = rt::arange_f((0.0, 5.0, 1.0, &device)).unwrap();
+    let b = rt::sin_f(&a).unwrap();
+    rt::cuda::synchronize(&device);
+    let host = b.to_device_f(&device_cpu).unwrap();
+    let expected = rt::sin_f(rt::arange_f((0.0, 5.0, 1.0, &device_cpu)).unwrap()).unwrap();
+    // GPU transcendentals differ from libm in the last ulp; compare with a tolerance
+    assert!(rt::allclose_f(&expected, &host, None).unwrap());
+
+    // the einsum/tensordot entries, called through the facade namespace (a 2x2
+    // contraction with exact integer values; `[]` is a host-storage impl, so read back).
+    // `einsum_f` declines with UnImplemented when libcutensor is not loadable; that is a skip,
+    // not a test failure.
+    let ea = rt::arange_f((0.0, 4.0, 1.0, &device)).unwrap().into_shape([2, 2]).into_dim::<IxD>();
+    let eb = rt::arange_f((4.0, 8.0, 1.0, &device)).unwrap().into_shape([2, 2]).into_dim::<IxD>();
+    let einsum = match rt::cuda::einsum_f("ij,jk->ik", (&ea, &eb), true, None) {
+        Ok(got) => Some(got.to_device_f(&device_cpu).unwrap()),
+        Err(err) if matches!(&err.inner, rstsr_core::prelude_dev::RSTSRError::UnImplemented(_)) => {
+            println!("skipping CUDA einsum: libcutensor is not available");
+            None
+        },
+        Err(err) => panic!("CUDA einsum failed: {err:?}"),
+    };
+    if let Some(got) = einsum {
+        assert_eq!(got[[0, 0]], 6.0);
+        assert_eq!(got[[0, 1]], 7.0);
+        assert_eq!(got[[1, 0]], 26.0);
+        assert_eq!(got[[1, 1]], 31.0);
+        let got = rt::cuda::tensordot(ea.view(), eb.view(), 1).to_device_f(&device_cpu).unwrap();
+        assert_eq!(got[[1, 1]], 31.0);
+    }
+
+    // a second function of the namespace, pinned by signature
+    let _: fn(&rt::cuda::DeviceCuda) = rt::cuda::synchronize;
+
+    // the top-level alias module `rstsr::cuda` carries the same prelude
+    let _: fn(&crate::cuda::prelude::DeviceCuda) = rt::cuda::synchronize;
 }

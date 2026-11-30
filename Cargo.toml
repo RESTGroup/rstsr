@@ -10,6 +10,7 @@ members = [
     "rstsr-native-impl",
     "rstsr-sci-traits",
     "crates-device/rstsr-openblas",
+    "crates-device/rstsr-cuda",
     "crates-device/rstsr-mkl",
     "crates-device/rstsr-blis",
     "crates-device/rstsr-aocl",
@@ -56,6 +57,7 @@ rstsr-sci-traits = { path = "./rstsr-sci-traits", default-features = false, vers
 # members (device)
 rstsr-openblas = { path = "./crates-device/rstsr-openblas", default-features = false, version = "0.10.4" }
 rstsr-mkl = { path = "./crates-device/rstsr-mkl", default-features = false, version = "0.10.4" }
+rstsr-cuda = { path = "./crates-device/rstsr-cuda", default-features = false, version = "0.10.4" }
 rstsr-blis = { path = "./crates-device/rstsr-blis", default-features = false, version = "0.10.4" }
 rstsr-aocl = { path = "./crates-device/rstsr-aocl", default-features = false, version = "0.10.4" }
 rstsr-kml = { path = "./crates-device/rstsr-kml", default-features = false, version = "0.10.4" }

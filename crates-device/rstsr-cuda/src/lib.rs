@@ -1,0 +1,207 @@
+//! RSTSR CUDA device backend.
+//!
+//! - [`buffer::CudaBuffer`]: the raw storage handle (deep-copy `Clone`, logical length for
+//!   `unique*` truncation, byte-erased device pointer).
+//! - [`device::DeviceCuda`]: registry-canonical per-ordinal state, an execution-stream selector, a
+//!   flags override, `default_order`.
+//! - [`flags`]: `Option<CudaRuntimeFlags>` per device + a process-global default; compared as
+//!   stored by `same_device`. No flag is read from the environment.
+//! - [`matmul`]: the matmul driver chain, its compute modes and the driver enable set.
+//! - [`stream::CudaStreamObj`]: user-visible, strictly compared.
+//! - [`pinned::DeviceCudaPinned`] / [`pinned::PinnedBuffer<T>`]: page-locked *host* tensors (`Raw =
+//!   PinnedBuffer<T>`), a transfer endpoint for non-blocking H2D/D2H and a zero-copy source of
+//!   `DeviceCpuSerial` views ([`pinned::TensorPinnedHostViewAPI`]).
+//! - [`event::CudaEvent`] / [`sync::CudaSyncAPI`]: user-side cross-stream ordering and an explicit
+//!   "data is ready" wait.
+//!
+//! Execution model: every op is issued on the device value's stream and
+//! returns immediately; host reads (`to_vec`, `to_scalar`, `Display`, ...)
+//! synchronize explicitly. Buffer frees are stream-ordered on the buffer's
+//! allocation stream.
+//!
+//! # Divergences from the CPU reference devices
+//!
+//! - `where` and `clip` are same-dtype only; the CPU devices promote scalar and mixed tensor
+//!   operands through `DTypePromoteAPI`.
+//! - The promoting binaries (`maximum`, `minimum`, `pow`, `atan2`, ...) are same-dtype only for the
+//!   same reason. `ext_add`/`ext_sub`/`ext_mul`/`ext_div` do follow the CPU promotion table
+//!   (`integer`/`float`, `real`/`complex` pairs).
+//! - Transcendental unaries accept `f32`/`f64`/complex only; the CPU devices widen integer inputs
+//!   to float.
+//! - Float-to-integer casts use the C conversion rather than Rust's saturating `as` (`NaN -> 0` and
+//!   out-of-range clamping differ); integer-to-float and width changes follow the CPU.
+//! - Integer division and remainder by zero yield `0` (NumPy); the CPU reference devices panic on
+//!   Rust's `/` and `%`.
+//! - Integer `matmul` wraps on overflow (C semantics, as NumPy does); the CPU reference devices
+//!   panic in debug builds.
+//! - `fill`/`ones`/`zeros` take the kernel path for every supported dtype (complex included).
+//! - `matmul` of operands with different dtypes (`matmul_from`/`matmul_with_output`, which have no
+//!   `Mul` bound) casts each operand to the output type in the naive kernel: no copy, and no cuBLAS
+//!   driver. Same-dtype `f32`, `f64`, complex and half products run on cuBLAS.
+//!
+//! # What is implemented
+//!
+//! | family | coverage |
+//! |---|---|
+//! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
+//! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
+//! | elementwise | arithmetic, comparison, transcendentals, unary float families, `where`, `clip` (same dtype) |
+//! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes) |
+//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute modes by the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier) |
+//! | indexing | `index_select`, `index_put` |
+//! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
+//! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, and the standalone `cutensor_compute_*` / `trace_einsum` flags; no fallback engine, so both entries decline by name without `libcutensor` |
+//!
+//! **Absent, and why** — these are deliberate, not pending:
+//!
+//! - `take_along_axis`/`put_along_axis`, `mask_select`: the first two take a *device* index buffer,
+//!   so an out-of-range index cannot be caught without a read-back on every call; `mask_select` is
+//!   a compaction and needs a mask prefix sum to be deterministic. No caller in the current
+//!   programs.
+//! - `sort`, `argsort`, `unique`, `searchsorted`, `isin`: no caller. A GPU sort is a bitonic or
+//!   radix kernel family, not an afternoon.
+//! - `nonzero`: compaction, same shape of work as `mask_select`.
+//! - `tril`/`triu`, `cumsum`/`cumprod` `_dtype`, `unraveled_arg*`: small, unimplemented, no caller.
+//! - `allclose`: `allclose_axes` is `unimplemented!()` on the CPU devices too.
+//! - `mapv` and the `Op_Mut*_Ref*` closure traits: a host closure cannot cross into a kernel, so
+//!   these are unimplementable on any accelerator rather than missing here.
+//!
+//! # Numerics: what is guaranteed, and what is not
+//!
+//! A GPU backend owes the reader an answer to "will this match the CPU device?", and the honest
+//! answer has three tiers rather than one.
+//!
+//! **Bit-identical: elementwise arithmetic and comparisons.** One IEEE operation per element, in
+//! the same order, so `a * b` produces the same bits on every element whatever the device.
+//!
+//! **Deterministic, differently ordered: reductions.** A shuffle tree adds in a different order
+//! than a left-to-right loop, and float addition is not associative. Two things follow, and the
+//! second is the one worth stating:
+//!
+//! - The difference is *bounded*, not random. No kernel here uses an atomic, and the plan
+//!   (`kernels::reduce_plan`) is a pure function of shape, strides and the device's default order —
+//!   `MIN_BLOCKS` is a policy constant rather than a device query, so the tree does not change with
+//!   SM count, block count or occupancy. Two devices running the same plan produce **the same
+//!   bits**, which is a stronger promise than "reproducible on this machine".
+//! - Bit-identity with the CPU is *not worth buying*. It would mean one lane per output and a
+//!   serial walk over the contraction: the kernel's entire reason to exist, surrendered for a
+//!   discrepancy at the level of ordinary summation error. The trade is deliberate. What a caller
+//!   gets instead is a result that is stable across runs and across devices of the same capability.
+//!
+//! FMA contraction belongs to this tier too. `-fmad=true` is NVRTC's **default**, so `l2_norm`,
+//! `var` and `vecdot` may compute `fma(x, x, a)` where the CPU computes `fl(a + fl(x * x))` — one
+//! rounding instead of two. `RSTSR_CUDA_STRICT_FP=1` disables it at a throughput cost; the tree
+//! order stays different either way, so it narrows the gap rather than closing it.
+//!
+//! **Different implementation: transcendentals.** `sinf`/`expf`/`pow` are NVIDIA's implementations
+//! of the same mathematical function — accurate to the last ulp, by a different route than Rust's
+//! libm. No flag makes them bit-identical, and nothing here pretends otherwise.
+//!
+//! The practical rule: compare floating-point results against the CPU with a **tolerance**, not a
+//! bitwise `==`. Most tests use `assert_close` (`ATOL 1e-9`); a few integer/bit-pattern tests are
+//! exact by construction. Reproducibility *across runs* is guaranteed; identity *with the CPU* is
+//! not, and buying it would cost the kernel.
+//!
+//! # Running the tests
+//!
+//! ```text
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --lib            # no device needed
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_kernels
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_matmul_tiled
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_matmul_naive
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_matmul_modes
+//! CUDARC_CUDA_VERSION=12060 cargo bench -p rstsr-cuda --bench bench_matmul   # timing per triple, shape, driver
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_pinned
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_cutensor_wrap  # needs a libcutensor.so on LD_LIBRARY_PATH; prints the cuTENSOR version it ran against
+//! CUDARC_CUDA_VERSION=12060 cargo bench -p rstsr-cuda --bench bench_cutensor   # one-shot vs held plan vs cuBLAS chain; CSV + markdown
+//! ```
+//!
+//! Without a visible driver every hardware test prints `skipping: no CUDA device visible` and
+//! passes, so a green run on a machine without a GPU means *nothing ran*. `--lib` is the half that
+//! runs anywhere: the reduction plan, the kernel-token checks, the cuBLAS argument derivation, the
+//! matmul driver table and the addressing rules are all pure functions and are tested there.
+//!
+//! `CUDARC_CUDA_VERSION` picks the cuBLAS bindings `cudarc` compiles, so it also picks what the
+//! matmul drivers can do: with the 12.6 bindings of the lines above the classic entries take no
+//! math mode (`Pedantic`, `FastTF32`, `Fast16F`) and no FP64 fixed-point emulation; those drivers
+//! then decline and the chain falls through. Left unset, the version comes from `nvcc` (13.0 or
+//! newer carries everything); `test_matmul_modes` expects whichever was built.
+//!
+//! `test_matmul_modes` also runs the type-triple layout matrix: every accelerated triple, eight
+//! argument shapes (plain, inner dot, the syrk look-alike, batched, transposed, broadcast,
+//! stepped), both default orders, on each serving driver alone, on the naive kernel and on the
+//! chain.
+//!
+//! Environment knobs, all read once per process and all kernel-build inputs (op behaviour,
+//! including which matmul drivers run, is set through [`flags::CudaRuntimeFlags`] instead):
+//!
+//! - `RSTSR_CUDA_STRICT_FP=1` compiles with `--fmad=false`, removing FMA contraction from the
+//!   kernels that can use it (`l2_norm`, `var`, `vecdot`). See the numerics section above for what
+//!   this does and does not recover.
+//! - `RSTSR_CUDA_ARCH=compute_80` compiles for an arch other than the card's own. Diagnostic only:
+//!   PTX is forward-compatible, so an sm_86 card will host `compute_75`/`compute_80`/`compute_86`
+//!   and an sm_90 will host everything below it. That is what makes an arch matrix possible from a
+//!   single GPU — see below.
+//!
+//! # Kernel compilation has two accept/reject points, not one
+//!
+//! `NVRTC` compiles the generated source to PTX; the **driver** then loads that PTX and JITs it for
+//! the actual device. Both can refuse, independently, and only the first happens on the machine
+//! that wrote the kernel. Reference case: `max.NaN.f64` is accepted by NVRTC and rejected by one
+//! driver's JIT with `CUDA_ERROR_INVALID_PTX`.
+//!
+//! So "it compiled here" says nothing about the second gate, and the failure surfaces at first use,
+//! on the user's machine, as a launch error. The mitigation is to move the arch flag rather than
+//! the code: `RSTSR_CUDA_ARCH=compute_NN cargo test -p rstsr-cuda` exercises the whole suite —
+//! hence every kernel it touches — compiled for a different arch, with the disk cache keyed on that
+//! arch so the runs do not collide. Four runs on one card cover the four arches that card can host.
+//!
+//! What this does **not** cover: different driver versions (the driver JIT is host-side, so that
+//! needs a second host), and arches above the card's own (`compute_89`/`compute_90` need those
+//! cards).
+//!
+//! `scripts/arch-matrix.sh` runs that loop: it derives the arch list from the card, gives each run
+//! its own cache directory, and **refuses to report a pass that compiled nothing** — a run served
+//! from a stale cache would otherwise look exactly like a successful one.
+
+#![allow(clippy::needless_return)]
+
+pub mod adv_index_ops;
+pub mod arg_ops;
+pub mod assignment;
+pub mod buffer;
+pub mod conversion;
+pub mod cpu;
+pub mod creation;
+#[cfg(cutensor_bindings)]
+pub mod cutensor_wrap;
+pub mod device;
+pub mod dtype;
+#[cfg(cutensor_bindings)]
+pub mod einsum;
+pub mod error;
+pub mod event;
+pub mod flags;
+pub mod format;
+pub mod kernel;
+pub(crate) mod kernels;
+pub mod linalg;
+pub mod matmul;
+pub mod pinned;
+pub mod prelude;
+pub mod prelude_dev;
+
+pub(crate) mod kernels_ops;
+pub mod operators;
+pub mod reduce_ops;
+pub mod registry;
+pub mod scan_ops;
+pub mod stream;
+pub mod sync;
+pub mod transfer;
+
+// the build script's own tests run here: `cargo test` does not execute `build.rs` as a target
+#[cfg(test)]
+#[allow(dead_code)] // `main` and the env/nvcc resolution are the build's, not the tests'
+#[path = "../build.rs"]
+mod build_script;

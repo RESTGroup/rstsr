@@ -22,6 +22,7 @@ num = { workspace = true }
 # device dependencies
 rstsr-openblas = { workspace = true, optional = true }
 rstsr-mkl = { workspace = true, optional = true }
+rstsr-cuda = { workspace = true, optional = true }
 rstsr-blis = { workspace = true, optional = true }
 rstsr-aocl = { workspace = true, optional = true }
 rstsr-kml = { workspace = true, optional = true }
@@ -39,7 +40,7 @@ default = ["std", "backtrace", "rstsr-core/default", "faer", "faer_as_default", 
 std = ["rstsr-core/std"]
 backtrace = ["rstsr-core/backtrace"]
 rayon = ["rstsr-core/rayon"]
-faer = ["rstsr-core/faer", "rstsr-linalg-traits?/faer", "rstsr-sci-traits?/faer", "rstsr-openblas?/faer", "rstsr-mkl?/faer", "rstsr-blis?/faer", "rstsr-aocl?/faer", "rstsr-kml?/faer"]
+faer = ["rstsr-core/faer", "rstsr-linalg-traits?/faer", "rstsr-sci-traits?/faer", "rstsr-openblas?/faer", "rstsr-mkl?/faer", "rstsr-blis?/faer", "rstsr-aocl?/faer", "rstsr-kml?/faer", "rstsr-cuda?/faer"]
 faer_as_default = ["rstsr-core/faer_as_default", "faer"]
 row_major = ["rstsr-core/row_major"]
 col_major = ["rstsr-core/col_major"]
@@ -53,6 +54,12 @@ mkl = ["dep:rstsr-mkl", "use_blas_traits"]
 blis = ["dep:rstsr-blis", "use_blas_traits"]
 aocl = ["dep:rstsr-aocl", "use_blas_traits"]
 kml = ["dep:rstsr-kml", "use_blas_traits"]
+
+# CUDA device
+cuda = ["dep:rstsr-cuda"]
+# the cuTENSOR wrapper (requires a CUDA >= 12.0 toolchain; CUDA 11.4-11.8 pins
+# compile cudarc's cutensor module out)
+cutensor = ["cuda", "rstsr-cuda/cutensor"]
 
 # dependencies specification
 linalg = [
@@ -92,6 +99,8 @@ ilp64 = [
 ]
 
 [package.metadata.docs.rs]
+# No CUDA features: docs.rs has no CUDA toolkit, and cudarc's build script panics without
+# `CUDARC_CUDA_VERSION` or nvcc. CUDA docs are built from the device crate separately.
 features = ["default", "openblas", "linalg", "sci", "tblis", "dlpack"]
 rustdoc-args = ["--cfg", "docsrs", "--document-private-items", "--html-in-header", "katex-header.html"]
 

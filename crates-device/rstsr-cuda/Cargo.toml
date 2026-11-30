@@ -1,0 +1,90 @@
+[package]
+name = "rstsr-cuda"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "CUDA backend for RSTSR"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+readme = "readme.md"
+
+[dependencies]
+rstsr-core = { workspace = true, features = ["std"] }
+rstsr-common = { workspace = true, features = ["std"] }
+rstsr-dtype-traits = { workspace = true, features = ["half"] }
+duplicate = { workspace = true }
+num = { workspace = true }
+half = { workspace = true }
+opt-einsum-path = { workspace = true }
+cudarc = { version = "0.19", default-features = false, features = [
+    "std",
+    "driver",
+    "nvrtc",
+    "cublas",
+    "cublaslt",
+    "cutensor",
+    "cuda-version-from-build-system",
+    "fallback-dynamic-loading",
+] }
+
+[dev-dependencies]
+# the facade with our own feature: circular dev-dependency (rstsr optionally
+# depends back on this crate), so tests and doctests exercise the user surface
+# (`use rstsr::prelude::*` + `cuda::...`) the way downstream writes it
+rstsr = { path = "../../rstsr", default-features = false, features = ["cuda", "cutensor"] }
+
+[features]
+# docs.rs has no CUDA toolkit; pin the cudarc ABI so its build script does not call nvcc.
+# The explicit version feature takes precedence over `cuda-version-from-build-system`.
+docs = ["cudarc/cuda-12060"]
+# Dependent-gate pass-through: lets the `rstsr` facade tie its `cutensor` re-exports
+# to this crate. `cutensor_wrap` itself needs only a CUDA >= 12.0 pin (the
+# `cutensor_bindings` cfg); CUDA 11.4-11.8 pins compile cudarc's cutensor module out.
+cutensor = []
+
+default = []
+# eprintln the planned entry/plan choice per launch (hot-path debug only)
+launch_trace = []
+# CPU reference device interop (DeviceFaer <-> DeviceCuda conversions).
+faer = ["rstsr-core/faer"]
+# CUDA version resolution: cudarc detects the toolkit version from the build
+# system by default. Without nvcc, set the `CUDARC_CUDA_VERSION` environment
+# variable instead of enabling a per-version feature (cudarc cannot compile
+# with two version features active, which `--all-features` would do). The
+# version also selects the cuBLAS bindings: the matmul math modes need 12.9,
+# the FP64 fixed-point emulation 13.0 (build.rs mirrors the choice).
+# Link against the installed toolkit (requires LD_LIBRARY_PATH or rpath).
+# Only the dynamic mode is exposed: cudarc's linking modes are mutually
+# exclusive and panic when combined, so forwarding more than one breaks the
+# workspace `--all-features` build. The default `fallback-dynamic-loading`
+# (set on the dependency) covers the runtime-dlopen case.
+dynamic-linking = ["cudarc/dynamic-linking"]
+
+[[bench]]
+name = "bench_matmul"
+harness = false
+
+[[bench]]
+name = "bench_cutensor"
+harness = false
+
+[[bench]]
+name = "bench_einsum"
+harness = false
+
+[[bench]]
+name = "bench_elementwise"
+harness = false
+
+[[bench]]
+name = "bench_streaming"
+harness = false
+
+[[bench]]
+name = "bench_matmul_stream"
+harness = false
+
+[package.metadata.docs.rs]
+features = ["docs", "cutensor"]
