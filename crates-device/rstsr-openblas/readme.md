@@ -59,3 +59,13 @@ assert!((c_mean - 213.2503660477036) < 1e-6);
 | pthread | on (default) | yes | works; threading via `openblas_*`, OpenMP runtime unused |
 | pthread | on | no | link error (`omp_*` undefined) |
 | pthread | off | no | works; no OpenMP runtime needed |
+
+- Thread-count control, and OpenBLAS >= 0.3.34:
+  - The OpenMP build is controlled per thread through the OpenMP ICV (`omp_set_num_threads`), so nested rayon pools can each size their own BLAS calls. The pthread build only offers the process-global `openblas_set_num_threads`.
+  - Since 0.3.34, `openblas_set_num_threads*` pins the thread count process-wide: OpenBLAS then ignores the ICV
+    ([upstream #5806](https://github.com/OpenMathLib/OpenBLAS/issues/5806)), and a call made from a thread whose ICV is
+    narrower than the pin spins forever in its GEMM threads instead of returning.
+  - Do not mix the two: set a process default with `OPENBLAS_NUM_THREADS`/`OMP_NUM_THREADS`, and size individual calls
+    through this crate's `with_blas_num_threads`; do not call `openblas_set_num_threads` in the same process. If a pin is
+    detected (the flag is read by name, so older OpenBLAS releases have no pin and are unaffected),
+    `with_blas_num_threads` keeps the team at the pinned width and prints a one-time warning rather than deadlocking.
