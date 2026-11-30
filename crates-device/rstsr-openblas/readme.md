@@ -67,5 +67,11 @@ assert!((c_mean - 213.2503660477036) < 1e-6);
     narrower than the pin spins forever in its GEMM threads instead of returning.
   - Do not mix the two: set a process default with `OPENBLAS_NUM_THREADS`/`OMP_NUM_THREADS`, and size individual calls
     through this crate's `with_blas_num_threads`; do not call `openblas_set_num_threads` in the same process. If a pin is
-    detected (the flag is read by name, so older OpenBLAS releases have no pin and are unaffected),
-    `with_blas_num_threads` keeps the team at the pinned width and prints a one-time warning rather than deadlocking.
+    detected, `set_num_threads`/`with_blas_num_threads` keep the team at the pinned width and print a one-time warning
+    rather than deadlocking.
+  - Pin detection reads OpenBLAS's flag symbol by name (it is not in the public headers): from the global scope when
+    linked, from the loaded library under `dynamic_loading`. Older releases and pthread builds have no pin; a statically
+    linked OpenBLAS does not export the flag, so a pin there goes undetected. The guard is best-effort either way: it only
+    covers calls that pass through this crate's `set_num_threads` after the pin, so a call made from a thread whose OpenMP
+    setting is already narrower than the pin (for example `OMP_NUM_THREADS=4` plus a later `openblas_set_num_threads(16)`,
+    or any linalg call not routed through `with_blas_num_threads`) still hangs.

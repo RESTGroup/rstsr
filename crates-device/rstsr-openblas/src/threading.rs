@@ -52,18 +52,36 @@ pub fn get_parallel() -> OpenBLASParallel {
 /// `openblas_set_num_threads*` has been called: `num_cpu_avail()` then returns
 /// `blas_cpu_number` instead of the OpenMP ICV, and a GEMM team narrower than
 /// that pin spins forever in `inner_thread` (OpenBLAS issue #5806). The flag is
-/// not in the public headers, so it is resolved by name at runtime; an absent
-/// symbol (older or non-shared OpenBLAS, unsupported platform) means "no pin".
+/// not in the public headers (so not in the FFI crate either) and is resolved
+/// by name at runtime: from the global scope when linked, from the loaded
+/// library under `dynamic_loading` (`libloading` opens it `RTLD_LOCAL`, which
+/// `dlsym(RTLD_DEFAULT)` cannot see). An absent symbol (older OpenBLAS,
+/// statically linked OpenBLAS, unsupported platform) means "no pin", and the
+/// guard in [`set_num_threads`] is bypassed.
 #[cfg(any(feature = "openmp", feature = "dynamic_loading"))]
 mod openmp_pin {
-    use core::ffi::c_int;
+    use core::ffi::{c_int, CStr};
     use std::sync::OnceLock;
 
-    #[cfg(unix)]
+    const FLAG: &CStr = c"blas_is_num_threads_set_explicitly";
+
+    #[cfg(feature = "dynamic_loading")]
     fn flag_addr() -> Option<*const c_int> {
         static ADDR: OnceLock<Option<usize>> = OnceLock::new();
         let addr = ADDR.get_or_init(|| unsafe {
-            let sym = libc::dlsym(libc::RTLD_DEFAULT, c"blas_is_num_threads_set_explicitly".as_ptr());
+            let lib = rstsr_openblas_ffi::cblas::dyload_lib();
+            // libloading hands out a pointer-typed `Symbol` whose value is the symbol's address
+            let sym = lib.__libraries.first()?.get::<*const c_int>(FLAG.to_bytes_with_nul()).ok()?;
+            Some(*sym as usize)
+        });
+        addr.map(|addr| addr as *const c_int)
+    }
+
+    #[cfg(all(unix, not(feature = "dynamic_loading")))]
+    fn flag_addr() -> Option<*const c_int> {
+        static ADDR: OnceLock<Option<usize>> = OnceLock::new();
+        let addr = ADDR.get_or_init(|| unsafe {
+            let sym = libc::dlsym(libc::RTLD_DEFAULT, FLAG.as_ptr());
             if sym.is_null() {
                 None
             } else {
@@ -73,7 +91,7 @@ mod openmp_pin {
         addr.map(|addr| addr as *const c_int)
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, feature = "dynamic_loading")))]
     fn flag_addr() -> Option<*const c_int> {
         None
     }
@@ -90,10 +108,11 @@ mod openmp_pin {
     pub(super) fn warn_once(pinned: usize, requested: usize) {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
+            let why = if requested < pinned { "a narrower team would deadlock" } else { "a wider request is ignored" };
             eprintln!(
                 "rstsr-openblas: the linked OpenBLAS has a pinned thread count ({pinned} threads), \
                  so the OpenMP per-thread setting cannot take effect (requested {requested}); \
-                 using {pinned} threads, as a narrower team would deadlock (OpenBLAS #5806). \
+                 OpenBLAS keeps using {pinned} threads ({why}; OpenBLAS #5806). \
                  Remove the out-of-band `openblas_set_num_threads*` call, or set the default via \
                  `OPENBLAS_NUM_THREADS`/`OMP_NUM_THREADS` instead."
             );
@@ -174,6 +193,11 @@ static INTERNAL: Mutex<OpenBLASConfig> = Mutex::new(OpenBLASConfig { parallel: N
 /// out-of-band `openblas_set_num_threads*` call takes precedence over the OpenMP
 /// setting. The request is then widened to the pin (a narrower team would
 /// deadlock, OpenBLAS #5806) and a warning is printed once.
+///
+/// This guard is best-effort: it only applies to calls that pass through here
+/// after the pin was set. A BLAS or LAPACK call made from a thread whose OpenMP
+/// setting is already narrower than the pin deadlocks before this can help, so
+/// do not call `openblas_set_num_threads*` in the same process at all.
 pub fn set_num_threads(n: usize) {
     INTERNAL.lock().unwrap().set_num_threads(n);
 }

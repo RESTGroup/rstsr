@@ -5,11 +5,9 @@
 //! instead of hanging when that happens.
 
 use rstsr::prelude::*;
-
-extern "C" {
-    fn openblas_set_num_threads(n: i32);
-    fn openblas_get_num_threads() -> i32;
-}
+use rstsr_openblas::threading::{get_num_threads, set_num_threads};
+// dual-mode wrappers: link-time externs or the dlopen'd library under `dynamic_loading`
+use rstsr_openblas_ffi::cblas::{openblas_get_num_threads, openblas_set_num_threads};
 
 /// `(major, minor, patch)` from the linked OpenBLAS config string.
 fn openblas_version() -> Option<(u32, u32, u32)> {
@@ -32,12 +30,30 @@ fn issue_openblas_omp_thread_pin() {
         return;
     }
 
-    // 4 BLAS threads requested per call; a pinned 16 must not hang the call
-    let device = DeviceOpenBLAS::new(4);
+    // 4 BLAS threads requested per call (the rayon pool width); the pin must be above it
+    let requested = 4;
+    let device = DeviceOpenBLAS::new(requested);
     let n = 1024;
     let previous = unsafe { openblas_get_num_threads() };
+    // the pin is capped by the build's `MAX_CPU_NUMBER`; read back what it is
     unsafe { openblas_set_num_threads(16) };
+    let pin = unsafe { openblas_get_num_threads() };
+    if pin <= requested as i32 {
+        println!("skipped: pin capped at {pin} threads, not above the requested {requested}");
+        unsafe { openblas_set_num_threads(previous) };
+        return;
+    }
+    let pin = pin as usize;
+    // The pin is process-wide and cannot be cleared (OpenBLAS never resets the
+    // flag), so it leaks into the rest of this test binary; this test sorts last
+    // and the device crates are run with `--test-threads=1`.
 
+    // a narrower request is widened to the pin; checked without any GEMM, so an
+    // inactive guard fails here instead of hanging further down
+    set_num_threads(2);
+    assert_eq!(get_num_threads(), pin, "pin guard did not widen the request (flag symbol not found?)");
+
+    // the matmul requests `requested` threads through `with_blas_num_threads`
     let a = rt::asarray((vec![1.0f64; n * n], [n, n], &device));
     let b = rt::asarray((vec![2.0f64; n * n], [n, n], &device));
     let c = &a % &b;
@@ -46,6 +62,7 @@ fn issue_openblas_omp_thread_pin() {
     }
 
     // the guard keeps the team at the pin and leaves the pin itself untouched
-    assert_eq!(unsafe { openblas_get_num_threads() }, 16);
+    assert_eq!(get_num_threads(), pin);
+    assert_eq!(unsafe { openblas_get_num_threads() }, pin as i32);
     unsafe { openblas_set_num_threads(previous) };
 }
