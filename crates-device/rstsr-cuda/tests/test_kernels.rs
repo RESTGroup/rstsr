@@ -510,6 +510,33 @@ fn inplace_after_stream_retag() {
     }
 }
 
+#[test]
+fn set_index_orders_against_execution_stream() {
+    require_cuda!();
+    // Allocate on d1's stream, then retag to d2. A raw D2D copy keeps d2 busy,
+    // then a raw scalar H2D overwrites index 0 without a published write event.
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+
+    let mut t = rt::arange((0., 4., 1., &d1)).into_device(&d2);
+    const N: usize = 256 << 20;
+    let src = CudaBuffer::<u8>::new_f(d2.stream(), N).unwrap();
+    let mut scratch = CudaBuffer::<u8>::new_f(d2.stream(), N).unwrap();
+    let stream = d2.stream().inner().cu_stream();
+    let value = (-1.0f64).to_ne_bytes();
+    unsafe {
+        cudarc::driver::result::memcpy_dtod_async(scratch.device_ptr_mut() as u64, src.device_ptr() as u64, N, stream)
+            .unwrap();
+        cudarc::driver::result::memcpy_htod_async(t.storage_mut().raw_mut().device_ptr_mut() as u64, &value, stream)
+            .unwrap();
+    }
+    t.storage_mut().set_index(0, 7.0);
+    d2.synchronize();
+    assert_eq!(host_vec1(&t), vec![7.0, 1.0, 2.0, 3.0]);
+}
+
 /* #endregion */
 
 /* #region vecdot */

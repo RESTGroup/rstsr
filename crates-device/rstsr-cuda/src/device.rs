@@ -278,6 +278,10 @@ impl<T: Copy> DeviceStorageAPI<T> for DeviceCuda {
     {
         // DEFER: batched variant; per-element sync is debug-grade.
         assert!(index < storage.raw().len(), "set_index out of bounds");
+        // The H2D runs on the allocation stream; order prior execution-stream
+        // work first (no-op when both streams match).
+        let exec = storage.device().stream().clone();
+        let _order = crate::kernel::order_output(storage.raw(), &exec).rstsr_unwrap();
         crate::transfer::h2d_scalar(storage.raw_mut(), index, value);
     }
 }
