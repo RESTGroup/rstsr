@@ -122,6 +122,17 @@ Recovered from the pre-`rstsr-agents` rules; names verified against v0.8.0.
   order, matching `iter()`). Applies to `repeat` / `roll` with `axis = None`,
   `nonzero`, and the `unique_*` first-occurrence sequence; device kernels take
   the order as a `FlagOrder` parameter from `self.default_order()`.
+- **Matmul axes follow the device default order**: the two matmul axes are the
+  last two axes of an operand under row-major and the first two under
+  column-major; batch axes broadcast on the other side (`rstsr-common`
+  `layout/matmul.rs` module doc). A batch of `[n, k]` matrices is `[p, n, k]`
+  on a row-major device and `[n, k, p]` on a column-major one. `into_shape`
+  never reorders the axes given, so building `[p, n, k]` on a column-major
+  device yields a batch of `[k, p]` matrices and the matmul fails with a shape
+  mismatch. In tests, create the tensors under the row-major default, then
+  `set_default_order`, or feed the data in column-major positions. A rank-0
+  shape is checked with `shape().is_empty()` (`assert_eq!(shape(), &[][..])`
+  does not infer).
 - **Multi-index iteration**: reuse rstsr-common's layout iterators
   (`IndexedIterLayout`, `IterLayoutRowMajor` / `IterLayoutColMajor`) instead of
   hand-rolled index generators.
