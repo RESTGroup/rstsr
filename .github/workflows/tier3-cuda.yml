@@ -44,6 +44,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: host-side unit tests
         run: cargo test -p rstsr-cuda --lib --release
+      - name: doctests (compile; CUDA examples skip without a device or libcutensor)
+        run: cargo test -p rstsr-cuda --doc --release
       - name: compile the hardware test suite (not run — no device on this runner)
         run: cargo test -p rstsr-cuda --all-targets --no-run --release
       - name: facade cuda feature (rt::cuda prelude wiring; test skips without a device)

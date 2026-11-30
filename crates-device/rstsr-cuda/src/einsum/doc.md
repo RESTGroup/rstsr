@@ -21,8 +21,10 @@ enqueued; the host waits where it reads a result back (`Display`, `to_scalar`, `
 CPU device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). The examples skip on a
 machine without a CUDA device, where [`DeviceCuda::new`](crate::device::DeviceCuda::new) panics;
 the probe is wrapped in `catch_unwind` because `is_available` panics too when `libcuda` is
-missing. The examples also need `libcutensor` on the loader's path; without it `einsum_f` returns
-`UnImplemented`.
+missing. They also skip when `libcutensor` is not loadable: without it `einsum_f` returns
+`UnImplemented`, so the examples probe
+[`cutensor_wrap::handle::is_available`](crate::cutensor_wrap::handle::is_available) before calling
+the infallible entries.
 
 ## A contraction
 
@@ -31,6 +33,9 @@ use rstsr::prelude::*;
 use rstsr::cuda::prelude::*;
 
 if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) {
+    return;
+}
+if !cuda::cutensor_wrap::handle::is_available() {
     return;
 }
 let device = DeviceCuda::new(0);
@@ -57,6 +62,7 @@ views (a tuple, an array or a slice of them); the list is same-dtype, see
 # use rstsr::prelude::*;
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 let a = rt::arange((12., &device)).into_shape([3, 4]);
 let b = rt::arange((20., &device)).into_shape([4, 5]);
@@ -75,6 +81,7 @@ may be a strided view, as long as it is not a broadcast view and its shape is th
 # use rstsr::prelude::*;
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 # let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 # let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
@@ -107,6 +114,7 @@ one cuTENSOR trinary contraction, see [the contraction path](#the-contraction-pa
 # use rstsr::prelude::*;
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
@@ -225,6 +233,7 @@ reads the process-global default at the call, which [`set_default_flags`] replac
 # use rstsr::prelude::*;
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 // this device value: every `f32` / `c32` contraction on TF32 tensor cores
 let mut flags = CudaRuntimeFlags::default();
@@ -402,8 +411,8 @@ cargo test -p rstsr-cuda --test test_cutensor_wrap  # the wrapper: descriptors, 
 The GEMM-shaped cells of `bench_einsum` are within 0.3 % of the cuBLAS matmul chain on an RTX
 5070 Laptop (`f32`, `f64`, `c64` at 1024³, `f64` at 2048³, and a transposed operand). `CUDARC_CUDA_VERSION`
 picks the bindings, see the [crate documentation](crate#running-the-tests); the tests need
-`libcutensor` on `LD_LIBRARY_PATH`. Without a visible device every hardware test, and every
-example of this page under `cargo test -p rstsr-cuda --doc`, skips and passes, so a green run on
+`libcutensor` on `LD_LIBRARY_PATH`. Without a visible device or a loadable `libcutensor`, every
+example of this page under `cargo test -p rstsr-cuda --doc` skips and passes, so a green run on
 a machine without a GPU means nothing ran.
 
 [`rt::tensordot`]: rstsr_core::prelude::rt::tensordot

@@ -157,16 +157,27 @@ fn test_cuda_prelude() {
     assert!(rt::allclose_f(&expected, &host, None).unwrap());
 
     // the einsum/tensordot entries, called through the facade namespace (a 2x2
-    // contraction with exact integer values; `[]` is a host-storage impl, so read back)
+    // contraction with exact integer values; `[]` is a host-storage impl, so read back).
+    // `einsum_f` declines with UnImplemented when libcutensor is not loadable; that is a skip,
+    // not a test failure.
     let ea = rt::arange_f((0.0, 4.0, 1.0, &device)).unwrap().into_shape([2, 2]).into_dim::<IxD>();
     let eb = rt::arange_f((4.0, 8.0, 1.0, &device)).unwrap().into_shape([2, 2]).into_dim::<IxD>();
-    let got = rt::cuda::einsum("ij,jk->ik", (&ea, &eb), true, None).to_device_f(&device_cpu).unwrap();
-    assert_eq!(got[[0, 0]], 6.0);
-    assert_eq!(got[[0, 1]], 7.0);
-    assert_eq!(got[[1, 0]], 26.0);
-    assert_eq!(got[[1, 1]], 31.0);
-    let got = rt::cuda::tensordot(ea.view(), eb.view(), 1).to_device_f(&device_cpu).unwrap();
-    assert_eq!(got[[1, 1]], 31.0);
+    let einsum = match rt::cuda::einsum_f("ij,jk->ik", (&ea, &eb), true, None) {
+        Ok(got) => Some(got.to_device_f(&device_cpu).unwrap()),
+        Err(err) if matches!(&err.inner, rstsr_core::prelude_dev::RSTSRError::UnImplemented(_)) => {
+            println!("skipping CUDA einsum: libcutensor is not available");
+            None
+        },
+        Err(err) => panic!("CUDA einsum failed: {err:?}"),
+    };
+    if let Some(got) = einsum {
+        assert_eq!(got[[0, 0]], 6.0);
+        assert_eq!(got[[0, 1]], 7.0);
+        assert_eq!(got[[1, 0]], 26.0);
+        assert_eq!(got[[1, 1]], 31.0);
+        let got = rt::cuda::tensordot(ea.view(), eb.view(), 1).to_device_f(&device_cpu).unwrap();
+        assert_eq!(got[[1, 1]], 31.0);
+    }
 
     // a second function of the namespace, pinned by signature
     let _: fn(&rt::cuda::DeviceCuda) = rt::cuda::synchronize;
