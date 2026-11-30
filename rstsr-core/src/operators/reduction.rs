@@ -76,7 +76,7 @@ pub fn var_correction_factor(size: usize, correction: f64, is_std: bool) -> f64 
     } else {
         let factor = m / d;
         if is_std {
-            factor.sqrt()
+            num::Float::sqrt(factor)
         } else {
             factor
         }

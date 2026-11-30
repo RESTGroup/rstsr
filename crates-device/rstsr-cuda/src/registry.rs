@@ -129,7 +129,9 @@ impl CudaOrdinalObj {
 
 /// Number of visible CUDA devices (0 if CUDA is unavailable).
 pub fn device_count() -> usize {
-    CudaContext::device_count().unwrap_or(0).max(0) as usize
+    // cudarc's dynamic loader panics instead of returning an error when `libcuda` is absent.
+    let count = std::panic::catch_unwind(CudaContext::device_count).ok().and_then(|r| r.ok());
+    count.unwrap_or(0).max(0) as usize
 }
 
 /// Whether any CUDA device is available.
