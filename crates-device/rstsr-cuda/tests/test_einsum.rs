@@ -406,7 +406,8 @@ fn tensordot_output_forms() {
 /// Zero extents: an empty output, and a summed empty label (zeros).
 #[test]
 fn tensordot_zero_extents() {
-    let Some(dev) = device_or_skip() else { return };
+    let Some(mut dev) = device_or_skip() else { return };
+    dev.set_default_order(ColMajor);
     // empty output: (0,3) x (3,4) -> (0,4)
     let a: Tensor<f64, DeviceCuda, _> = rt::zeros(([0, 3], &dev));
     let b: Tensor<f64, DeviceCuda, _> = rt::zeros(([3, 4], &dev));
@@ -417,6 +418,8 @@ fn tensordot_zero_extents() {
     let b: Tensor<f64, DeviceCuda, _> = rt::zeros(([0, 4], &dev));
     let got = rt::cuda::tensordot_f(a.view(), b.view(), 1).unwrap();
     assert_eq!(got.shape(), &[3, 4]);
+    assert!(got.layout().f_contig(), "zero-fill output must be F-contiguous");
+    assert!(!got.layout().c_contig(), "shape [3, 4] is not C-contiguous");
     assert!(to_host(&got).iter().all(|&x: &f64| x == 0.0), "empty sum is zeros");
 }
 
@@ -936,6 +939,44 @@ fn einsum_zero_extents() {
     let b: Tensor<f64, DeviceCuda, _> = rt::zeros(([0, 4], &dev));
     let got = rt::cuda::einsum_f("ij,jk->k", [&a, &b], true, None).unwrap();
     assert_eq!(got.shape(), &[4]);
+    assert!(to_host(&got).iter().all(|&x: &f64| x == 0.0), "empty sum is zeros");
+}
+
+/// Fresh einsum outputs follow the device's default order, including the
+/// zero-fill path; the intermediate allocations use the same layout helper.
+#[test]
+fn einsum_outputs_follow_device_default_order() {
+    let Some(mut dev) = device_or_skip() else { return };
+    dev.set_default_order(ColMajor);
+
+    // Build the operands row-major on the CPU, then move them: `asarray` on
+    // a ColMajor device would read the flat vector in storage order.
+    let cpu = cpu();
+    let a: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((data(3 * 4, 101), &cpu)).into_shape([3, 4]);
+    let b: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((data(4 * 5, 102), &cpu)).into_shape([4, 5]);
+    let c: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((data(5 * 6, 103), &cpu)).into_shape([5, 6]);
+    let (a, b, c) = (a.to_device(&dev), b.to_device(&dev), c.to_device(&dev));
+    let got2 = rt::cuda::einsum("ij,jk->ik", (&a, &b), true, None);
+    assert!(got2.layout().f_contig(), "2-operand output must be F-contiguous");
+    let want2 = naive_einsum("ij,jk->ik", &[(&data(3 * 4, 101), vec![3, 4]), (&data(4 * 5, 102), vec![4, 5])]);
+    assert_close(&to_host(&got2), &want2, "col-major matmul");
+    let got = rt::cuda::einsum("ij,jk,kl->il", (&a, &b, &c), true, None);
+    assert!(got.layout().f_contig(), "fresh output must be F-contiguous");
+    assert!(!got.layout().c_contig(), "shape [3, 6] is not C-contiguous");
+    let want = naive_einsum("ij,jk,kl->il", &[
+        (&data(3 * 4, 101), vec![3, 4]),
+        (&data(4 * 5, 102), vec![4, 5]),
+        (&data(5 * 6, 103), vec![5, 6]),
+    ]);
+    assert_close(&to_host(&got), &want, "col-major trinary");
+
+    // A summed empty label takes the zeros_tensor path (no cuTENSOR step).
+    let a: Tensor<f64, DeviceCuda, _> = rt::zeros(([3, 0], &dev));
+    let b: Tensor<f64, DeviceCuda, _> = rt::zeros(([0, 4], &dev));
+    let got = rt::cuda::einsum("ij,jk->ik", (&a, &b), true, None);
+    assert_eq!(got.shape(), &[3, 4]);
+    assert!(got.layout().f_contig(), "zero-fill output must be F-contiguous");
+    assert!(!got.layout().c_contig(), "shape [3, 4] is not C-contiguous");
     assert!(to_host(&got).iter().all(|&x: &f64| x == 0.0), "empty sum is zeros");
 }
 

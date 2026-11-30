@@ -1511,7 +1511,10 @@ fn tensordot_col_major_vs_cpu() {
     let b_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(3 * 6, 79), &dcpu)).into_shape([3, 6]);
     let (a, b) = (a_cpu.to_device(&d), b_cpu.to_device(&d));
 
-    let got = host_nd(&rt::tensordot(&a, &b, ([2], [0])));
+    let out = rt::cuda::tensordot(&a, &b, ([2], [0]));
+    assert!(out.layout().f_contig(), "fresh output must follow the device's ColMajor default");
+    assert!(!out.layout().c_contig(), "shape [4, 5, 6] is not C-contiguous");
+    let got = host_nd(&out);
     assert_eq!(got.len(), 4 * 5 * 6, "a transposed answer would have the wrong extent");
     assert_eq!(got, host_nd(&rt::tensordot(&a_cpu, &b_cpu, ([2], [0]))), "col-major tensordot");
 }

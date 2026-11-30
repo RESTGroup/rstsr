@@ -171,16 +171,12 @@ pub(crate) fn alloc_contig<T: CutensorDType>(dev: &DeviceCuda, shape: &[usize]) 
     // SAFETY: uninitialized storage; every caller fills it (an overwrite
     // step at `beta = 0`, an assign, a zeros fill) before reading.
     let storage = unsafe { DeviceCreationAnyAPI::<T>::empty_impl(dev, n)? };
-    Tensor::new_f(storage, contig_layout(shape)?)
+    Tensor::new_f(storage, contig_layout(dev, shape))
 }
 
-/// The row-major contiguous layout of `shape`.
-pub(crate) fn contig_layout(shape: &[usize]) -> Result<Layout<IxD>> {
-    let mut strides = vec![1_isize; shape.len()];
-    for i in (0..shape.len().saturating_sub(1)).rev() {
-        strides[i] = strides[i + 1] * shape[i + 1] as isize;
-    }
-    Layout::<IxD>::new(shape.to_vec(), strides, 0)
+/// The contiguous layout of `shape` in the device's default order.
+pub(crate) fn contig_layout(dev: &DeviceCuda, shape: &[usize]) -> Layout<IxD> {
+    shape.to_vec().new_contig(None, dev.default_order())
 }
 
 /// A contiguous copy of `view` (the stride-0 materialization of the retry

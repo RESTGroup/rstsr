@@ -177,7 +177,7 @@ One or two operands give one step. Three or more give a chain of **pairwise** st
 contracting two operands of the shrinking list into a fresh contiguous intermediate, whose
 subscript is the two inputs' labels minus the summed ones; the last step's output is the user's
 subscript, written into the output directly (allocated or given, at any strides). Intermediates
-are of the operand dtype and contiguous in the step's subscript order. The path decides the
+are of the operand dtype and contiguous in the device default order. The path decides the
 *order* only; how each step runs is the engine's.
 
 `optimize = false` is `opt-einsum-path`'s `NoOptimize`: one step holding every operand, no
@@ -362,9 +362,10 @@ Input operands may have any strides the engine can express as a cuTENSOR tensor 
 non-negative strides of any pattern, an offset, an extent-1 axis with stride 0. A reversed view
 (a negative stride) cannot exist on this crate (`Layout::new` refuses negative strides), and the
 wrapper refuses one at descriptor creation as well. The output may be any non-broadcast mutable
-view of the contraction's shape. The default order of the device is irrelevant to a contraction:
-the subscripts name the axes, not their storage order, and the output of an allocating entry is
-contiguous row-major (`IxD`); a column-major output is a strided output view like any other.
+view of the contraction's shape. The subscripts name the axes, not their storage order, so an
+operand or a given output may be in any order. An allocating entry follows the device default
+order for its fresh output and intermediates; a view in another order is a strided output like
+any other.
 
 # Resources and thread safety
 
