@@ -348,6 +348,7 @@ extern "C" __global__ void @NAME@(
 /// instead of one thread walking them serially. Used only when `n_out` is small enough that the
 /// warp count still fills the device.
 const REDUCE_UNARY_COMBINE_WARP: &str = r#"
+@PREAMBLE@
 #define RSTSR_INIT        (@INIT@)
 #define RSTSR_COMB(A, B)  (@COMB@)
 #define RSTSR_POST(V)     (@POST@)
@@ -377,6 +378,7 @@ extern "C" __global__ void @NAME@(
 /// The sum order is fixed, so the result is deterministic; the partial pass is `split * n_out`
 /// elements, negligible against the contracted traffic.
 const REDUCE_UNARY_COMBINE: &str = r#"
+@PREAMBLE@
 #define RSTSR_COMB(A, B)  (@COMB@)
 #define RSTSR_POST(V)     (@POST@)
 
@@ -557,6 +559,7 @@ where
         let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
             if warp_combine {
                 render(REDUCE_UNARY_COMBINE_WARP, &[
+                    ("@PREAMBLE@", op.preamble()),
                     ("@NAME@", name2.as_str()),
                     ("@COMB@", op.comb()),
                     ("@POST@", op.post()),
@@ -566,6 +569,7 @@ where
                 ])
             } else {
                 render(REDUCE_UNARY_COMBINE, &[
+                    ("@PREAMBLE@", op.preamble()),
                     ("@NAME@", name2.as_str()),
                     ("@COMB@", op.comb()),
                     ("@POST@", op.post()),
@@ -693,7 +697,7 @@ mod tests {
         }
         for t in tokens(REDUCE_UNARY_COMBINE) {
             assert!(
-                matches!(t, "@NAME@" | "@COMB@" | "@POST@" | "@TOUT@"),
+                matches!(t, "@PREAMBLE@" | "@NAME@" | "@COMB@" | "@POST@" | "@TOUT@"),
                 "combine template uses {t}, which is not substituted"
             );
         }
@@ -773,5 +777,15 @@ mod tests {
         let plan = classify_reduce_k(&la, &lc, &[0, 1], 8).unwrap();
         assert_eq!((plan.n_contract, plan.lanes, plan.split, plan.chunk), (16_777_216, 256, 512, 32768));
         assert_eq!(plan.grid_blocks(), 1);
+    }
+
+    /// `@COMB@`/`@POST@` text may use a macro only `preamble()` defines. The combine kernels are
+    /// separate NVRTC modules, so each must carry the preamble first, or only the split path fails.
+    #[test]
+    fn combine_templates_carry_the_preamble() {
+        assert!(UnaryOp::Max.comb().contains("RSTSR_MAX"), "fixture: max combine needs the preamble");
+        for t in [REDUCE_UNARY_COMBINE, REDUCE_UNARY_COMBINE_WARP] {
+            assert!(t.trim_start().starts_with("@PREAMBLE@"), "combine template must define the preamble first");
+        }
     }
 }

@@ -1000,6 +1000,24 @@ fn reduce_min_max_nan_and_signed_zero() {
     }
 }
 
+/// `min`/`max` on the split path. The combine kernel is a second NVRTC module; it compiles only
+/// when the `RSTSR_MIN`/`RSTSR_MAX` preamble reaches it, and no small fixture can show that it
+/// did. 2^20 elements trips the split gate: the full reduction takes the warp combine, and both
+/// axis forms the one-thread-per-output combine.
+#[test]
+fn min_max_split_path_vs_cpu() {
+    require_cuda!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((probe_data(1 << 20, 21), &dcpu)).into_shape([1024, 1024]);
+    let a = a_cpu.to_device(&d);
+
+    assert_eq!(rt::max(&a), rt::max(&a_cpu), "max over every axis (warp combine)");
+    assert_eq!(rt::min(&a), rt::min(&a_cpu), "min over every axis (warp combine)");
+    assert_eq!(host_nd(&rt::max_axes(&a, 0)), host_nd(&rt::max_axes(&a_cpu, 0)), "max axis 0 (thread combine)");
+    assert_eq!(host_nd(&rt::min_axes(&a, 1)), host_nd(&rt::min_axes(&a_cpu, 1)), "min axis 1 (thread combine)");
+}
+
 /// Empty input: the launcher returns without writing, so the caller must have filled the output
 /// with the identity. `sum([]) == 0` reading uninitialised device memory that happens to look like
 /// zero is exactly the bug this catches.
