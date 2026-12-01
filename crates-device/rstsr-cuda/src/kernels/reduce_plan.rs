@@ -126,9 +126,8 @@ pub(crate) const MAX_KEEP_AXES: usize = 32;
 /// K-order output map, passed to the reduction kernels **by value**.
 ///
 /// `shape`/`stride` are in the order the output buffer is laid out (fastest first); `stride` is
-/// the *input* keep-part stride, so a broadcast axis contributes 0. The kernel reconstructs the
-/// input base of output `j` with one div/mod per axis, which is also exactly the CPU-rayon
-/// enumeration (both start from `layout_for_array_copy(&lm, K)`).
+/// the *input* keep-part stride, so a broadcast axis contributes 0. The enumeration is the
+/// CPU-rayon one (both start from `layout_for_array_copy(&lm, K)`).
 ///
 /// Every field is 64-bit: no padding, and the C struct in `KEEP_MAP_STRUCT` has the same layout.
 #[repr(C)]

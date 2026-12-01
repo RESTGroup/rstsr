@@ -344,9 +344,7 @@ extern "C" __global__ void @NAME@(
 }
 "#;
 
-/// Warp-per-output combine for a short output: one warp sums the `split` partials (`split > 32`),
-/// instead of one thread walking them serially. Used only when `n_out` is small enough that the
-/// warp count still fills the device.
+/// Warp-per-output combine; [`combine_geometry`] decides when it is used.
 const REDUCE_UNARY_COMBINE_WARP: &str = r#"
 @PREAMBLE@
 #define RSTSR_INIT        (@INIT@)
@@ -374,9 +372,7 @@ extern "C" __global__ void @NAME@(
 }
 "#;
 
-/// Second stage for a split reduction: combine the `split` partials of each output in CTA order.
-/// The sum order is fixed, so the result is deterministic; the partial pass is `split * n_out`
-/// elements, negligible against the contracted traffic.
+/// Combine the `split` partials of each output in CTA order: a fixed, deterministic sum order.
 const REDUCE_UNARY_COMBINE: &str = r#"
 @PREAMBLE@
 #define RSTSR_COMB(A, B)  (@COMB@)
@@ -437,6 +433,17 @@ pub(super) fn reduce_unary_function(
     let f = device.ordinal_obj().kernel_function(&key)?;
     cache.entries.lock().unwrap_or_else(|e| e.into_inner()).insert(disc.to_string(), f.clone());
     Ok(f)
+}
+
+/// Second stage of a split reduction: a warp per output when the output is short and the split
+/// long, else one thread per output. Returns `(blocks, threads, warp_per_output)`.
+pub(super) fn combine_geometry(op: &str, n_out: usize, split: u32) -> Result<(usize, u32, bool)> {
+    if n_out <= 8 && split > 32 {
+        return Ok((n_out, 32, true));
+    }
+    let blocks = n_out.div_ceil(BLOCK);
+    rstsr_assert!(blocks <= u32::MAX as usize, UnImplemented, "cuda {op}: combine grid exceeds u32")?;
+    Ok((blocks, BLOCK as u32, false))
 }
 
 /// Launch a unary reduction for a plan produced by [`super::reduce_plan::classify_reduce_k`].
@@ -547,7 +554,7 @@ where
         .launch()?;
 
     if let Some(pbuf) = partial.as_ref() {
-        let warp_combine = n_out <= 8 && split > 32;
+        let (combine_blocks, combine_threads, warp_combine) = combine_geometry(op.name(), n_out, split)?;
         let name2 = format!("{}_combine", op.name());
         let disc2 = format!(
             "{name2}|{}|{}|{}|B{block}|{}",
@@ -557,31 +564,17 @@ where
             if warp_combine { "W" } else { "T" }
         );
         let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
-            if warp_combine {
-                render(REDUCE_UNARY_COMBINE_WARP, &[
-                    ("@PREAMBLE@", op.preamble()),
-                    ("@NAME@", name2.as_str()),
-                    ("@COMB@", op.comb()),
-                    ("@POST@", op.post()),
-                    ("@INIT@", init.as_str()),
-                    ("@TACC@", acc.cname),
-                    ("@TOUT@", TOut::CNAME),
-                ])
-            } else {
-                render(REDUCE_UNARY_COMBINE, &[
-                    ("@PREAMBLE@", op.preamble()),
-                    ("@NAME@", name2.as_str()),
-                    ("@COMB@", op.comb()),
-                    ("@POST@", op.post()),
-                    ("@TACC@", acc.cname),
-                    ("@TOUT@", TOut::CNAME),
-                ])
-            }
+            let template = if warp_combine { REDUCE_UNARY_COMBINE_WARP } else { REDUCE_UNARY_COMBINE };
+            render(template, &[
+                ("@PREAMBLE@", op.preamble()),
+                ("@NAME@", name2.as_str()),
+                ("@COMB@", op.comb()),
+                ("@POST@", op.post()),
+                ("@INIT@", init.as_str()),
+                ("@TACC@", acc.cname),
+                ("@TOUT@", TOut::CNAME),
+            ])
         })?;
-        let (combine_blocks, combine_threads) = if warp_combine { (n_out, 32) } else { (n_out.div_ceil(256), 256) };
-        if combine_blocks > u32::MAX as usize {
-            rstsr_raise!(UnImplemented, "cuda {}: combine grid exceeds u32", op.name())?;
-        }
         crate::kernel::FlatLaunch::new(exec, &f2, combine_blocks)
             .arg_ptr(c_typed, lc.offset())
             .arg_ptr(pbuf, 0)

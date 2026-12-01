@@ -61,7 +61,9 @@
 //! same number, so a mismatch is a bug in one of them and not a silently wrong index.
 
 use super::reduce_plan::{ReducePlanK, KEEP_MAP_STRUCT};
-use super::reduce_unary::{reduce_unary_function, render as render_for, MAX_WARPS_PER_BLOCK as MAX_WARPS};
+use super::reduce_unary::{
+    combine_geometry, reduce_unary_function, render as render_for, MAX_WARPS_PER_BLOCK as MAX_WARPS,
+};
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
 
@@ -112,13 +114,9 @@ impl ArgOp {
     }
 }
 
-/// The kernel. `@NAME@` per policy so a profiler shows which one is running.
-///
-/// The accumulator is a struct of `(value, index)`. The index is `rstsr_usz` — wide enough for any
-/// contraction — and travels through the tree beside the value in every stage, which is the whole
-/// difference from the pair kernel.
-const REDUCE_ARG_ENTRY: &str = r#"
-@KEEP_MAP@
+/// `rstsr_argacc`, its empty state and its combine. The per-lane fold, the tree and both combine
+/// kernels all call `rstsr_arg_comb`, so "better" cannot mean two things in two places.
+const ARG_ACC_PREAMBLE: &str = r#"
 struct rstsr_argacc {
     @TIN@ v;
     rstsr_usz i;
@@ -126,8 +124,6 @@ struct rstsr_argacc {
 
 #define RSTSR_ARG_NONE ((rstsr_usz)(~(rstsr_usz)0))
 
-// The one rule. Both the per-lane fold and the tree call this, so "better" cannot mean two
-// different things in the two places.
 __device__ __forceinline__ rstsr_argacc rstsr_arg_comb(rstsr_argacc a, rstsr_argacc b) {
     @NAN_GUARD@
     if (a.i == RSTSR_ARG_NONE) { return b; }
@@ -135,6 +131,16 @@ __device__ __forceinline__ rstsr_argacc rstsr_arg_comb(rstsr_argacc a, rstsr_arg
     if ((b.v @CMP@ a.v) || (b.v == a.v && b.i < a.i)) { return b; }
     return a;
 }
+"#;
+
+/// The kernel. `@NAME@` per policy so a profiler shows which one is running.
+///
+/// The accumulator is a struct of `(value, index)`. The index is `rstsr_usz` — wide enough for any
+/// contraction — and travels through the tree beside the value in every stage, which is the whole
+/// difference from the pair kernel.
+const REDUCE_ARG_ENTRY: &str = r#"
+@KEEP_MAP@
+@ARG_ACC@
 
 #define RSTSR_STORE(V) do { \
     if (j < n_out) { \
@@ -222,20 +228,7 @@ extern "C" __global__ void @NAME@(
 
 /// Combine the per-slice `(value, index)` partials in CTA order, then write the index.
 const REDUCE_ARG_COMBINE: &str = r#"
-struct rstsr_argacc {
-    @TIN@ v;
-    rstsr_usz i;
-};
-
-#define RSTSR_ARG_NONE ((rstsr_usz)(~(rstsr_usz)0))
-
-__device__ __forceinline__ rstsr_argacc rstsr_arg_comb(rstsr_argacc a, rstsr_argacc b) {
-    @NAN_GUARD@
-    if (a.i == RSTSR_ARG_NONE) { return b; }
-    if (b.i == RSTSR_ARG_NONE) { return a; }
-    if ((b.v @CMP@ a.v) || (b.v == a.v && b.i < a.i)) { return b; }
-    return a;
-}
+@ARG_ACC@
 
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
@@ -262,20 +255,7 @@ extern "C" __global__ void @NAME@(
 
 /// Warp-per-output combine for a short split output.
 const REDUCE_ARG_COMBINE_WARP: &str = r#"
-struct rstsr_argacc {
-    @TIN@ v;
-    rstsr_usz i;
-};
-
-#define RSTSR_ARG_NONE ((rstsr_usz)(~(rstsr_usz)0))
-
-__device__ __forceinline__ rstsr_argacc rstsr_arg_comb(rstsr_argacc a, rstsr_argacc b) {
-    @NAN_GUARD@
-    if (a.i == RSTSR_ARG_NONE) { return b; }
-    if (b.i == RSTSR_ARG_NONE) { return a; }
-    if ((b.v @CMP@ a.v) || (b.v == a.v && b.i < a.i)) { return b; }
-    return a;
-}
+@ARG_ACC@
 
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
@@ -409,6 +389,7 @@ where
 
     let f = reduce_unary_function(device, &name, &disc, &includes, || {
         render_for(REDUCE_ARG_ENTRY, &[
+            ("@ARG_ACC@", ARG_ACC_PREAMBLE),
             ("@KEEP_MAP@", KEEP_MAP_STRUCT),
             ("@NAN_GUARD@", op.nan_guard()),
             ("@NAME@", name.as_str()),
@@ -449,12 +430,13 @@ where
         .launch()?;
 
     if let (Some(pv), Some(pi)) = (partial_v.as_ref(), partial_i.as_ref()) {
-        let warp_combine = n_out <= 8 && split > 32;
+        let (combine_blocks, combine_threads, warp_combine) = combine_geometry(op.name(), n_out, split)?;
         let name2 = format!("{}_combine", op.name());
         let disc2 = format!("{name2}|{}|{}|B{block}|{}", TIn::CNAME, TOut::CNAME, if warp_combine { "W" } else { "T" });
         let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
             let template = if warp_combine { REDUCE_ARG_COMBINE_WARP } else { REDUCE_ARG_COMBINE };
             render_for(template, &[
+                ("@ARG_ACC@", ARG_ACC_PREAMBLE),
                 ("@NAN_GUARD@", op.nan_guard()),
                 ("@NAME@", name2.as_str()),
                 ("@CMP@", op.cmp()),
@@ -462,10 +444,6 @@ where
                 ("@TOUT@", TOut::CNAME),
             ])
         })?;
-        let (combine_blocks, combine_threads) = if warp_combine { (n_out, 32) } else { (n_out.div_ceil(256), 256) };
-        if combine_blocks > u32::MAX as usize {
-            rstsr_raise!(UnImplemented, "cuda {}: combine grid exceeds u32", op.name())?;
-        }
         crate::kernel::FlatLaunch::new(exec, &f2, combine_blocks)
             .arg_ptr(c_typed, lc.offset())
             .arg_ptr(pv, 0)
@@ -529,6 +507,7 @@ mod tests {
     #[test]
     fn every_token_is_substituted() {
         let subs = [
+            "@ARG_ACC@",
             "@KEEP_MAP@",
             "@NAN_GUARD@",
             "@NAME@",
@@ -571,6 +550,7 @@ mod tests {
             (ArgOp::NanMin, "<", "if (b.v != b.v) { return a; }"),
         ] {
             let src = render_for(REDUCE_ARG_ENTRY, &[
+                ("@ARG_ACC@", ARG_ACC_PREAMBLE),
                 ("@KEEP_MAP@", KEEP_MAP_STRUCT),
                 ("@NAN_GUARD@", op.nan_guard()),
                 ("@NAME@", &format!("rstsr_{}", op.name())),
@@ -594,15 +574,18 @@ mod tests {
             let first_use = src.find("acc.i = RSTSR_ARG_NONE").unwrap();
             assert!(def < first_use, "{}: RSTSR_ARG_NONE used before it is defined", op.name());
 
-            let combine = render_for(REDUCE_ARG_COMBINE, &[
+            let subs = [
+                ("@ARG_ACC@", ARG_ACC_PREAMBLE),
                 ("@NAN_GUARD@", op.nan_guard()),
                 ("@NAME@", &format!("rstsr_{}_combine", op.name())),
                 ("@CMP@", op.cmp()),
                 ("@TIN@", "double"),
                 ("@TOUT@", "unsigned long long"),
-            ]);
-            assert!(!combine.contains('@'), "{}: unsubstituted token in combine", op.name());
-            assert!(combine.contains("cta < split"), "{}: combine loop", op.name());
+            ];
+            for template in [REDUCE_ARG_COMBINE, REDUCE_ARG_COMBINE_WARP] {
+                assert!(!render_for(template, &subs).contains('@'), "{}: unsubstituted token in combine", op.name());
+            }
+            assert!(render_for(REDUCE_ARG_COMBINE, &subs).contains("cta < split"), "{}: combine loop", op.name());
         }
     }
 }

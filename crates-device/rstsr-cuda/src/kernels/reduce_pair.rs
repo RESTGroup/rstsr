@@ -48,7 +48,7 @@ use std::sync::Arc;
 use cudarc::driver::CudaFunction;
 
 use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
-use super::reduce_unary::{reduce_unary_function, AccSpec};
+use super::reduce_unary::{combine_geometry, reduce_unary_function, AccSpec};
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
 
@@ -401,7 +401,7 @@ where
         .launch()?;
 
     if let Some(pbuf) = partial.as_ref() {
-        let warp_combine = n_out <= 8 && split > 32;
+        let (combine_blocks, combine_threads, warp_combine) = combine_geometry(op.name(), n_out, split)?;
         let name2 = format!("{}_combine", op.name());
         let disc2 = format!(
             "{name2}|{}|{}|{}|B{block}|{}",
@@ -411,32 +411,18 @@ where
             if warp_combine { "W" } else { "T" }
         );
         let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
-            if warp_combine {
-                render(REDUCE_PAIR_COMBINE_WARP, &[
-                    ("@NAME@", name2.as_str()),
-                    ("@COMB@", op.comb()),
-                    ("@COMB2@", op.comb2()),
-                    ("@POST@", op.post()),
-                    ("@INIT@", init),
-                    ("@INIT2@", init),
-                    ("@TACC@", acc.cname),
-                    ("@TOUT@", TOut::CNAME),
-                ])
-            } else {
-                render(REDUCE_PAIR_COMBINE, &[
-                    ("@NAME@", name2.as_str()),
-                    ("@COMB@", op.comb()),
-                    ("@COMB2@", op.comb2()),
-                    ("@POST@", op.post()),
-                    ("@TACC@", acc.cname),
-                    ("@TOUT@", TOut::CNAME),
-                ])
-            }
+            let template = if warp_combine { REDUCE_PAIR_COMBINE_WARP } else { REDUCE_PAIR_COMBINE };
+            render(template, &[
+                ("@NAME@", name2.as_str()),
+                ("@COMB@", op.comb()),
+                ("@COMB2@", op.comb2()),
+                ("@POST@", op.post()),
+                ("@INIT@", init),
+                ("@INIT2@", init),
+                ("@TACC@", acc.cname),
+                ("@TOUT@", TOut::CNAME),
+            ])
         })?;
-        let (combine_blocks, combine_threads) = if warp_combine { (n_out, 32) } else { (n_out.div_ceil(256), 256) };
-        if combine_blocks > u32::MAX as usize {
-            rstsr_raise!(UnImplemented, "cuda {}: combine grid exceeds u32", op.name())?;
-        }
         crate::kernel::FlatLaunch::new(exec, &f2, combine_blocks)
             .arg_ptr(c_typed, lc.offset())
             .arg_ptr(pbuf, 0)
