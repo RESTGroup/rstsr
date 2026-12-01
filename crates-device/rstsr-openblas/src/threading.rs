@@ -46,6 +46,82 @@ pub fn get_parallel() -> OpenBLASParallel {
 
 /* #endregion */
 
+/* #region openmp pinned thread count */
+
+/// OpenBLAS 0.3.34 pins the thread count process-wide once
+/// `openblas_set_num_threads*` has been called: `num_cpu_avail()` then returns
+/// `blas_cpu_number` instead of the OpenMP ICV, and a GEMM team narrower than
+/// that pin spins forever in `inner_thread` (OpenBLAS issue #5806). The flag is
+/// not in the public headers (so not in the FFI crate either) and is resolved
+/// by name at runtime: from the global scope when linked, from the loaded
+/// library under `dynamic_loading` (`libloading` opens it `RTLD_LOCAL`, which
+/// `dlsym(RTLD_DEFAULT)` cannot see). An absent symbol (older OpenBLAS,
+/// statically linked OpenBLAS, unsupported platform) means "no pin", and the
+/// guard in [`set_num_threads`] is bypassed.
+#[cfg(any(feature = "openmp", feature = "dynamic_loading"))]
+mod openmp_pin {
+    use core::ffi::{c_int, CStr};
+    use std::sync::OnceLock;
+
+    const FLAG: &CStr = c"blas_is_num_threads_set_explicitly";
+
+    #[cfg(feature = "dynamic_loading")]
+    fn flag_addr() -> Option<*const c_int> {
+        static ADDR: OnceLock<Option<usize>> = OnceLock::new();
+        let addr = ADDR.get_or_init(|| unsafe {
+            let lib = rstsr_openblas_ffi::cblas::dyload_lib();
+            // libloading hands out a pointer-typed `Symbol` whose value is the symbol's address
+            let sym = lib.__libraries.first()?.get::<*const c_int>(FLAG.to_bytes_with_nul()).ok()?;
+            Some(*sym as usize)
+        });
+        addr.map(|addr| addr as *const c_int)
+    }
+
+    #[cfg(all(unix, not(feature = "dynamic_loading")))]
+    fn flag_addr() -> Option<*const c_int> {
+        static ADDR: OnceLock<Option<usize>> = OnceLock::new();
+        let addr = ADDR.get_or_init(|| unsafe {
+            let sym = libc::dlsym(libc::RTLD_DEFAULT, FLAG.as_ptr());
+            if sym.is_null() {
+                None
+            } else {
+                Some(sym as usize)
+            }
+        });
+        addr.map(|addr| addr as *const c_int)
+    }
+
+    #[cfg(not(any(unix, feature = "dynamic_loading")))]
+    fn flag_addr() -> Option<*const c_int> {
+        None
+    }
+
+    /// Pinned thread count, when the linked OpenBLAS has one.
+    pub(super) fn pinned() -> Option<usize> {
+        let addr = flag_addr()?;
+        if unsafe { core::ptr::read_volatile(addr) } == 0 {
+            return None;
+        }
+        Some(unsafe { rstsr_openblas_ffi::cblas::openblas_get_num_threads() as usize })
+    }
+
+    pub(super) fn warn_once(pinned: usize, requested: usize) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let why = if requested < pinned { "a narrower team would deadlock" } else { "a wider request is ignored" };
+            eprintln!(
+                "rstsr-openblas: the linked OpenBLAS has a pinned thread count ({pinned} threads), \
+                 so the OpenMP per-thread setting cannot take effect (requested {requested}); \
+                 OpenBLAS keeps using {pinned} threads ({why}; OpenBLAS #5806). \
+                 Remove the out-of-band `openblas_set_num_threads*` call, or set the default via \
+                 `OPENBLAS_NUM_THREADS`/`OMP_NUM_THREADS` instead."
+            );
+        });
+    }
+}
+
+/* #endregion */
+
 /* #region threading number control */
 
 struct OpenBLASConfig {
@@ -58,7 +134,17 @@ impl OpenBLASConfig {
             match self.get_parallel() {
                 OPENBLAS_THREAD => rstsr_openblas_ffi::cblas::openblas_set_num_threads(n as i32),
                 #[cfg(any(feature = "openmp", feature = "dynamic_loading"))]
-                OPENBLAS_OPENMP => rstsr_openblas_ffi::cblas::omp_set_num_threads(n as c_int),
+                OPENBLAS_OPENMP => {
+                    // a pinned OpenBLAS ignores the ICV; keep the team at least that wide
+                    let n = match openmp_pin::pinned() {
+                        Some(pinned) if pinned != n => {
+                            openmp_pin::warn_once(pinned, n);
+                            pinned.max(n)
+                        },
+                        _ => n,
+                    };
+                    rstsr_openblas_ffi::cblas::omp_set_num_threads(n as c_int)
+                },
                 _ => (),
             }
         }
@@ -102,10 +188,25 @@ static INTERNAL: Mutex<OpenBLASConfig> = Mutex::new(OpenBLASConfig { parallel: N
 /// Set number of threads for OpenBLAS.
 ///
 /// This function should be safe to call from multiple threads.
+///
+/// On an OpenMP build of OpenBLAS 0.3.34 or later, a thread count pinned by an
+/// out-of-band `openblas_set_num_threads*` call takes precedence over the OpenMP
+/// setting. The request is then widened to the pin (a narrower team would
+/// deadlock, OpenBLAS #5806) and a warning is printed once.
+///
+/// This guard is best-effort: it only applies to calls that pass through here
+/// after the pin was set. A BLAS or LAPACK call made from a thread whose OpenMP
+/// setting is already narrower than the pin deadlocks before this can help, so
+/// do not call `openblas_set_num_threads*` in the same process at all.
 pub fn set_num_threads(n: usize) {
     INTERNAL.lock().unwrap().set_num_threads(n);
 }
 
+/// Get the number of threads OpenBLAS is set to use.
+///
+/// On an OpenMP build this is the calling thread's OpenMP setting, which is what
+/// [`set_num_threads`] writes; it is not necessarily the width OpenBLAS uses
+/// when a thread count has been pinned (see [`set_num_threads`]).
 pub fn get_num_threads() -> usize {
     INTERNAL.lock().unwrap().get_num_threads()
 }

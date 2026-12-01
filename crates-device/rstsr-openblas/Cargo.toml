@@ -23,6 +23,9 @@ rstsr-blas-traits = { workspace = true }
 rstsr-linalg-traits = { workspace = true, optional = true }
 rstsr-sci-traits = { workspace = true, optional = true }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 rstsr = { path = "../../rstsr", default-features = false, features = ["openblas", "linalg"] }
 rstsr-test-manifest = { workspace = true }
