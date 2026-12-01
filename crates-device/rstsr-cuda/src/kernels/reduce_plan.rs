@@ -164,38 +164,30 @@ struct rstsr_keep_map {
     long long stride[32];
 };
 
-// Input base of K-order output `j`. A one-axis keep part is a multiply (its shape is `n_out`);
-// for more axes the div/mod loop runs once per lane group, then broadcasts, so the cost is per
-// output rather than per lane.
+// Input offset of K-order output `j` over a keep part of more than one axis.
+__device__ __forceinline__ rstsr_isz rstsr_keep_offset(rstsr_usz j, rstsr_keep_map keep) {
+    rstsr_isz base = 0;
+    for (rstsr_usz i = 0; i < keep.ndim; ++i) {
+        const rstsr_usz s = keep.shape[i];
+        base += (rstsr_isz)(j % s) * keep.stride[i];
+        j /= s;
+    }
+    return base;
+}
+
+// Input base of K-order output `j`. A one-axis keep part is a multiply; for more axes the
+// leader of each lane group computes the offset and broadcasts it, so the cost is per output.
 __device__ __forceinline__ rstsr_isz rstsr_keep_base(rstsr_usz j, rstsr_keep_map keep, rstsr_usz lanes) {
     if (keep.ndim == 0) return 0;
     if (keep.ndim == 1) return (rstsr_isz)j * keep.stride[0];
 
-    rstsr_isz base = 0;
+    // Lane groups never straddle a warp, so a group of 32 or more lanes is led by warp lane 0.
     const unsigned ws = (unsigned)warpSize;
-    if (lanes <= 32) {
-        if (((unsigned)threadIdx.x & ((unsigned)lanes - 1u)) == 0u) {
-            rstsr_usz r = j;
-            for (rstsr_usz i = 0; i < keep.ndim; ++i) {
-                const rstsr_usz s = keep.shape[i];
-                base += (rstsr_isz)(r % s) * keep.stride[i];
-                r /= s;
-            }
-        }
-        const int src = (int)(((unsigned)threadIdx.x & (ws - 1u)) & ~((unsigned)lanes - 1u));
-        base = __shfl_sync(0xffffffffu, base, src);
-    } else {
-        if (((unsigned)threadIdx.x & (ws - 1u)) == 0u) {
-            rstsr_usz r = j;
-            for (rstsr_usz i = 0; i < keep.ndim; ++i) {
-                const rstsr_usz s = keep.shape[i];
-                base += (rstsr_isz)(r % s) * keep.stride[i];
-                r /= s;
-            }
-        }
-        base = __shfl_sync(0xffffffffu, base, 0);
-    }
-    return base;
+    const unsigned grp = ((unsigned)lanes < ws) ? (unsigned)lanes : ws;
+    const unsigned t = (unsigned)threadIdx.x;
+    rstsr_isz base = 0;
+    if ((t & (grp - 1u)) == 0u) base = rstsr_keep_offset(j, keep);
+    return __shfl_sync(0xffffffffu, base, (int)((t & (ws - 1u)) & ~(grp - 1u)));
 }
 "#;
 
@@ -1103,11 +1095,9 @@ mod tests_k {
     #[test]
     fn k_order_is_required() {
         let la = layout(&[4, 8, 8], &[64, 1, 8]);
-        let (_, lm) = la.dim_split_axes(&[1, 2]).unwrap();
         let wrong = layout(&[4], &[2]);
         let e = classify_reduce_k(&la, &wrong, &[1, 2], 8).unwrap_err();
         assert!(format!("{e}").contains("not K-order"), "{e}");
-        let _ = lm;
     }
 
     #[test]
