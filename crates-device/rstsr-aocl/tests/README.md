@@ -7,6 +7,7 @@ Entry binaries (ADR-0012, entry-binary test matrix):
 | `entry_row_aocl` | `core_func/` + `test_utils/` + `test_issues/` (symlinked from rstsr-core) | shared device-agnostic body, row-major `TESTCFG` |
 | `tests_driver_impl` | `driver_impl/` (symlinked from `rstsr-blas-traits/src/blas_tests_impl/`) | BLAS driver conformance, `DeviceBLAS` = `DeviceAOCL` |
 | `tests_linalg_func` | `linalg_func/` (same source, feature `linalg`) | LAPACK-backed linalg conformance |
+| `tests_issues` | `issues/` | backend-specific regressions not shared with `rstsr-core` |
 
 ## Divergences from the shared bodies
 
