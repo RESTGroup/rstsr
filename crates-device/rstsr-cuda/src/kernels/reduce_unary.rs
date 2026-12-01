@@ -64,7 +64,7 @@
 use crate::prelude_dev::*;
 use std::sync::Arc;
 
-use super::reduce_plan::{ReducePlan, BLOCK};
+use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
 use crate::dtype::CudaDType;
 use cudarc::driver::CudaFunction;
 
@@ -216,6 +216,15 @@ impl UnaryOp {
         }
     }
 
+    /// What a cross-block partial stores. The identity is a no-op for every row except the
+    /// predicates, whose accumulator is `int` while the partial buffer is the output `bool`.
+    fn partial(self) -> &'static str {
+        match self {
+            Self::All | Self::Any => "((V) != 0)",
+            _ => "(V)",
+        }
+    }
+
     /// Extra `#define`s the fold text depends on.
     fn preamble(self) -> &'static str {
         match self {
@@ -235,32 +244,72 @@ impl UnaryOp {
 /// `RSTSR_PREAMBLE` is placed before the macros because `RSTSR_MIN`/`RSTSR_MAX` are used *inside*
 /// the `RSTSR_FOLD`/`RSTSR_COMB` replacement text, and macros must be defined before they expand.
 const REDUCE_UNARY_ENTRY: &str = r#"
+@KEEP_MAP@
 @PREAMBLE@
 #define RSTSR_INIT        (@INIT@)
 #define RSTSR_FOLD(A, X)  (@FOLD@)
 #define RSTSR_COMB(A, B)  (@COMB@)
 #define RSTSR_POST(V)     (@POST@)
+#define RSTSR_PARTIAL(V)  (@PARTIAL@)
+
+#define RSTSR_STORE(V) do { \
+    if (j < n_out) { \
+        if (split == 1) c[j] = (@TOUT@)RSTSR_POST(V); \
+        else partial[cta * n_out + j] = (@TOUT@)RSTSR_PARTIAL(V); \
+    } \
+} while (0)
 
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
+    @TOUT@* __restrict__ partial,
     const @TIN@* __restrict__ a,
     rstsr_usz n_out,
     rstsr_usz n_contract,
-    rstsr_isz step,      // element step per contracted index
-    rstsr_isz out_step)  // element step per output index (unused when n_out == 1)
+    rstsr_isz step,        // element step per contracted index
+    rstsr_keep_map keep,   // K-order output map: shape, input stride, fastest axis first
+    rstsr_usz split,       // contracted slices across blockIdx.y
+    rstsr_usz chunk)       // contracted elements per slice (last slice is shorter)
 {
     const rstsr_usz lane = (rstsr_usz)threadIdx.x & (@LANES@ - 1u);
     const rstsr_usz j = (rstsr_usz)blockIdx.x * @OPB@ + ((rstsr_usz)threadIdx.x >> @LOG2_LANES@);
+    const rstsr_usz cta = (rstsr_usz)blockIdx.y;
 
-    // Out-of-range threads and lanes past `n_contract` keep the identity and still reach the
-    // shuffles below.
+    const rstsr_isz base = rstsr_keep_base(j, keep, @LANES@);
+
+    const rstsr_usz start = cta * chunk;
+    const rstsr_usz end = (start + chunk < n_contract) ? (start + chunk) : n_contract;
+
+    // Four independent chains where the slice is long enough to hide load latency; one chain when
+    // it is not, because the unrolled tail costs more than it saves at one element per lane.
+#if @UNROLL@ == 4
+    @TACC@ a0 = RSTSR_INIT;
+    @TACC@ a1 = RSTSR_INIT;
+    @TACC@ a2 = RSTSR_INIT;
+    @TACC@ a3 = RSTSR_INIT;
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        const rstsr_usz stride = @LANES@;
+        rstsr_usz m = start + lane;
+        for (; m + 3u * stride < end; m += 4u * stride) {
+            a0 = RSTSR_FOLD(a0, ap[(rstsr_isz)m * step]);
+            a1 = RSTSR_FOLD(a1, ap[(rstsr_isz)(m + stride) * step]);
+            a2 = RSTSR_FOLD(a2, ap[(rstsr_isz)(m + 2u * stride) * step]);
+            a3 = RSTSR_FOLD(a3, ap[(rstsr_isz)(m + 3u * stride) * step]);
+        }
+        if (m < end) { a0 = RSTSR_FOLD(a0, ap[(rstsr_isz)m * step]); m += stride; }
+        if (m < end) { a1 = RSTSR_FOLD(a1, ap[(rstsr_isz)m * step]); m += stride; }
+        if (m < end) { a2 = RSTSR_FOLD(a2, ap[(rstsr_isz)m * step]); }
+    }
+    @TACC@ acc = RSTSR_COMB(RSTSR_COMB(a0, a1), RSTSR_COMB(a2, a3));
+#else
     @TACC@ acc = RSTSR_INIT;
-    if (j < n_out) {
-        const @TIN@* ap = a + (rstsr_isz)j * out_step;
-        for (rstsr_usz m = lane; m < n_contract; m += @LANES@) {
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
             acc = RSTSR_FOLD(acc, ap[(rstsr_isz)m * step]);
         }
     }
+#endif
 
     // Stage 1: within a warp. `__syncwarp()` forces reconvergence after the divergent guard, which
     // is what makes `__activemask()` meaningful here.
@@ -286,12 +335,65 @@ extern "C" __global__ void @NAME@(
                 @TACC@ o = __shfl_down_sync(__activemask(), v, off);
                 v = (((int)tl + off < nw) ? RSTSR_COMB(v, o) : v);
             }
-            if (tl == 0 && j < n_out) c[j] = (@TOUT@)RSTSR_POST(v);
+            if (tl == 0) { RSTSR_STORE(v); }
         }
         return;
     }
 
-    if (lane == 0 && j < n_out) c[j] = (@TOUT@)RSTSR_POST(acc);
+    if (lane == 0) { RSTSR_STORE(acc); }
+}
+"#;
+
+/// Warp-per-output combine for a short output: one warp sums the `split` partials (`split > 32`),
+/// instead of one thread walking them serially. Used only when `n_out` is small enough that the
+/// warp count still fills the device.
+const REDUCE_UNARY_COMBINE_WARP: &str = r#"
+#define RSTSR_INIT        (@INIT@)
+#define RSTSR_COMB(A, B)  (@COMB@)
+#define RSTSR_POST(V)     (@POST@)
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    const @TOUT@* __restrict__ partial,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz split)
+{
+    const rstsr_usz j = (rstsr_usz)blockIdx.x;
+    const int lane = (int)((unsigned)threadIdx.x & 31u);
+    @TACC@ acc = (@TACC@)(@INIT@);
+    for (rstsr_usz cta = (rstsr_usz)lane; cta < split; cta += 32u) {
+        acc = RSTSR_COMB(acc, (@TACC@)partial[cta * n_out + j]);
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+        @TACC@ o = __shfl_down_sync(0xffffffffu, acc, off);
+        acc = ((lane + off < 32) ? RSTSR_COMB(acc, o) : acc);
+    }
+    if (lane == 0) c[j] = (@TOUT@)RSTSR_POST(acc);
+}
+"#;
+
+/// Second stage for a split reduction: combine the `split` partials of each output in CTA order.
+/// The sum order is fixed, so the result is deterministic; the partial pass is `split * n_out`
+/// elements, negligible against the contracted traffic.
+const REDUCE_UNARY_COMBINE: &str = r#"
+#define RSTSR_COMB(A, B)  (@COMB@)
+#define RSTSR_POST(V)     (@POST@)
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    const @TOUT@* __restrict__ partial,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz split)
+{
+    const rstsr_usz j = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
+    if (j >= n_out) return;
+    @TOUT@ acc = partial[j];
+    for (rstsr_usz cta = 1; cta < split; ++cta) {
+        acc = (@TOUT@)RSTSR_COMB(acc, partial[cta * n_out + j]);
+    }
+    c[j] = (@TOUT@)RSTSR_POST(acc);
 }
 "#;
 
@@ -335,7 +437,7 @@ pub(super) fn reduce_unary_function(
     Ok(f)
 }
 
-/// Launch a unary reduction for a plan produced by [`super::reduce_plan::classify_reduce`].
+/// Launch a unary reduction for a plan produced by [`super::reduce_plan::classify_reduce_k`].
 ///
 /// `c` is the caller's output buffer, already sized to `plan.n_out`; `a` is the operand and `las`
 /// its contracted part (only for the base offset — all addressing comes from `plan`).
@@ -352,13 +454,13 @@ pub(crate) fn reduce_unary_launch<TIn, TOut>(
     lc: &Layout<IxD>,
     a: &CudaBuffer<TIn>,
     las: &Layout<IxD>,
-    plan: &ReducePlan,
+    plan: &ReducePlanK,
 ) -> Result<()>
 where
     TIn: CudaDType,
     TOut: CudaDType,
 {
-    let ReducePlan { lanes, block, n_contract, step_a, n_out, out_step_a, .. } = *plan;
+    let ReducePlanK { lanes, block, n_contract, con_step, n_out, keep, split, chunk, .. } = *plan;
 
     if n_out == 0 || n_contract == 0 {
         return Ok(());
@@ -376,7 +478,8 @@ where
     let _ga = crate::kernel::order_input(a, exec)?;
 
     let name = format!("rstsr_reduce_{}", op.name());
-    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}", TIn::CNAME, acc.cname, TOut::CNAME);
+    let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
+    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, acc.cname, TOut::CNAME);
     let init = op.init(acc.cname, acc.pos_inf, acc.neg_inf);
 
     // A mixed-dtype instantiation may need both types' includes; the same-dtype case is a no-op.
@@ -391,17 +494,19 @@ where
     let lanes_s = lanes.to_string();
     let log2_s = lanes.trailing_zeros().to_string();
     let maxw_s = MAX_WARPS_PER_BLOCK.to_string();
+    let unroll_s = unroll.to_string();
 
     let f = reduce_unary_function(device, &name, &disc, &includes, || {
         render(REDUCE_UNARY_ENTRY, &[
-            // Order matters: an entry that *expands to* text containing another token must come
-            // first, or the inner token is never substituted. `FOLD`/`COMB`/`POST` all contain
-            // `@TACC@`/`@TIN@` references, and `@PREAMBLE@` supplies macros the body uses.
+            // Producers before consumers: `FOLD`/`COMB`/`POST` contain `@TACC@` references, and
+            // `@KEEP_MAP@` is the struct declaration the body uses.
+            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
             ("@PREAMBLE@", op.preamble()),
             ("@NAME@", name.as_str()),
             ("@FOLD@", op.fold()),
             ("@COMB@", op.comb()),
             ("@POST@", op.post()),
+            ("@PARTIAL@", op.partial()),
             ("@INIT@", init.as_str()),
             ("@TIN@", TIn::CNAME),
             ("@TACC@", acc.cname),
@@ -410,6 +515,7 @@ where
             ("@LOG2_LANES@", log2_s.as_str()),
             ("@OPB@", opb.as_str()),
             ("@MAXW@", maxw_s.as_str()),
+            ("@UNROLL@", unroll_s.as_str()),
         ])
     })?;
 
@@ -418,15 +524,69 @@ where
     let c_typed: &mut CudaBuffer<TOut> =
         unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<TOut>> as *mut CudaBuffer<TOut>) };
 
+    let partial = if split > 1 {
+        let len = split as usize * n_out;
+        Some(CudaBuffer::<TOut>::new_f(exec, len)?)
+    } else {
+        None
+    };
+
     crate::kernel::FlatLaunch::new(exec, &f, grid_blocks)
         .arg_ptr(c_typed, lc.offset())
+        .arg_ptr_opt(partial.as_ref(), 0)
         .arg_ptr(a, las.offset())
         .arg_usize(n_out)
         .arg_usize(n_contract)
-        .arg_bytes(&step_a.to_ne_bytes())
-        .arg_bytes(&out_step_a.to_ne_bytes())
-        .explicit_shape((grid_blocks as u32, 1, 1), (block, 1, 1))
+        .arg_bytes(&con_step.to_ne_bytes())
+        .arg_bytes(keep.as_bytes())
+        .arg_usize(split as usize)
+        .arg_usize(chunk)
+        .explicit_shape((grid_blocks as u32, split, 1), (block, 1, 1))
         .launch()?;
+
+    if let Some(pbuf) = partial.as_ref() {
+        let warp_combine = n_out <= 8 && split > 32;
+        let name2 = format!("{}_combine", op.name());
+        let disc2 = format!(
+            "{name2}|{}|{}|{}|B{block}|{}",
+            TIn::CNAME,
+            acc.cname,
+            TOut::CNAME,
+            if warp_combine { "W" } else { "T" }
+        );
+        let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
+            if warp_combine {
+                render(REDUCE_UNARY_COMBINE_WARP, &[
+                    ("@NAME@", name2.as_str()),
+                    ("@COMB@", op.comb()),
+                    ("@POST@", op.post()),
+                    ("@INIT@", init.as_str()),
+                    ("@TACC@", acc.cname),
+                    ("@TOUT@", TOut::CNAME),
+                ])
+            } else {
+                render(REDUCE_UNARY_COMBINE, &[
+                    ("@NAME@", name2.as_str()),
+                    ("@COMB@", op.comb()),
+                    ("@POST@", op.post()),
+                    ("@TACC@", acc.cname),
+                    ("@TOUT@", TOut::CNAME),
+                ])
+            }
+        })?;
+        let (combine_blocks, combine_threads) = if warp_combine { (n_out, 32) } else { (n_out.div_ceil(256), 256) };
+        if combine_blocks > u32::MAX as usize {
+            rstsr_raise!(UnImplemented, "cuda {}: combine grid exceeds u32", op.name())?;
+        }
+        crate::kernel::FlatLaunch::new(exec, &f2, combine_blocks)
+            .arg_ptr(c_typed, lc.offset())
+            .arg_ptr(pbuf, 0)
+            .arg_usize(n_out)
+            .arg_usize(n_contract)
+            .arg_usize(split as usize)
+            .explicit_shape((combine_blocks as u32, 1, 1), (combine_threads, 1, 1))
+            .launch()?;
+    }
 
     let _go = crate::kernel::order_output(c, exec)?;
     Ok(())
@@ -434,7 +594,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::super::reduce_plan::{classify_reduce, MAX_LANES};
+    use super::super::reduce_plan::{classify_reduce_k, MAX_LANES};
     use super::*;
 
     /// Every row of the table, so a new op cannot be added without the checks below seeing it.
@@ -503,11 +663,13 @@ mod tests {
         // The substitution list, in the order the launcher applies it. Kept in one place so the
         // ordering assertion below is about the real order, not a copy of it.
         let order = [
+            "@KEEP_MAP@",
             "@PREAMBLE@",
             "@NAME@",
             "@FOLD@",
             "@COMB@",
             "@POST@",
+            "@PARTIAL@",
             "@INIT@",
             "@TIN@",
             "@TACC@",
@@ -516,10 +678,11 @@ mod tests {
             "@LOG2_LANES@",
             "@OPB@",
             "@MAXW@",
+            "@UNROLL@",
         ];
 
         for op in ALL_OPS {
-            for text in [op.fold(), op.comb(), op.post(), op.preamble()] {
+            for text in [op.fold(), op.comb(), op.post(), op.partial(), op.preamble()] {
                 for t in tokens(text) {
                     assert!(order.contains(&t), "{op:?}: {t} has no substitution");
                 }
@@ -527,6 +690,12 @@ mod tests {
         }
         for t in tokens(REDUCE_UNARY_ENTRY) {
             assert!(order.contains(&t), "template uses {t}, which is not substituted");
+        }
+        for t in tokens(REDUCE_UNARY_COMBINE) {
+            assert!(
+                matches!(t, "@NAME@" | "@COMB@" | "@POST@" | "@TOUT@"),
+                "combine template uses {t}, which is not substituted"
+            );
         }
 
         // A token whose replacement text contains another token must come first.
@@ -565,26 +734,24 @@ mod tests {
         assert_eq!(UnaryOp::Mean.init("double", "P", "N"), "(double)0");
     }
 
-    /// A unary reduction passes the same layout twice; the plan must then carry duplicated `b`
-    /// strides, which the launcher ignores by construction.
+    /// A unary reduction owns its output buffer, so the plan needs no second-operand strides.
     #[test]
-    fn unary_plan_ignores_the_second_operand() {
+    fn unary_plan_uses_the_k_order_map() {
         let (n_p, n_i) = (1000usize, 10240usize);
         let la = layout(&[n_p, n_i], &[n_i as isize, 1], 0);
-        let lc = layout(&[n_p], &[1], 0);
+        let (_, lm) = la.dim_split_axes(&[1]).unwrap();
+        let lc = layout_for_array_copy(&lm, TensorIterOrder::K).unwrap();
 
-        let plan = classify_reduce(&la, &la, &lc, &[1], &[1], RowMajor).unwrap();
-        assert_eq!(plan.step_a, plan.step_b);
-        assert_eq!(plan.out_step_a, plan.out_step_b);
+        let plan = classify_reduce_k(&la, &lc, &[1], 8).unwrap();
+        assert_eq!(plan.con_step, 1);
+        assert_eq!((plan.keep.ndim, plan.keep.shape[0], plan.keep.stride[0]), (1, n_p as u64, n_i as i64));
         assert!(plan.lanes.is_power_of_two() && plan.lanes <= MAX_LANES);
         assert_eq!(plan.outputs_per_block * plan.lanes, plan.block);
     }
 
-    /// Full reductions are the case `*_all` needs: rank-0 output, one block, and as many lanes as
-    /// the contraction can fill (which is *not* always a whole block — a 60-element reduction gets
-    /// 64 lanes and leaves the rest of the block idle; that is the known scalar-reduction ceiling).
+    /// Below the split gate a full reduction still fits one block; large ones split the run.
     #[test]
-    fn full_reduction_is_one_block() {
+    fn full_reduction_splits_only_above_the_gate() {
         for (shape, want_lanes) in [(&[100usize, 1024][..], 256u32), (&[64][..], 64), (&[3, 4, 5][..], 64)] {
             let n: usize = shape.iter().product();
             let stride: Vec<isize> =
@@ -593,14 +760,18 @@ mod tests {
             let lc = layout(&[], &[], 0);
             let axes: Vec<isize> = (0..shape.len() as isize).collect();
 
-            let plan = classify_reduce(&la, &la, &lc, &axes, &axes, RowMajor).unwrap();
+            let plan = classify_reduce_k(&la, &lc, &axes, 8).unwrap();
             assert_eq!(plan.n_contract, n);
             assert_eq!(plan.n_out, 1);
             assert_eq!(plan.grid_blocks(), 1);
-            assert_eq!(
-                plan.lanes, want_lanes,
-                "shape {shape:?}: lanes must be clamped by what the contraction can fill"
-            );
+            assert_eq!(plan.split, 1, "small full reductions must not pay a second launch");
+            assert_eq!(plan.lanes, want_lanes);
         }
+
+        let la = layout(&[4096, 4096], &[4096, 1], 0);
+        let lc = layout(&[], &[], 0);
+        let plan = classify_reduce_k(&la, &lc, &[0, 1], 8).unwrap();
+        assert_eq!((plan.n_contract, plan.lanes, plan.split, plan.chunk), (16_777_216, 256, 512, 32768));
+        assert_eq!(plan.grid_blocks(), 1);
     }
 }

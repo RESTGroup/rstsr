@@ -39,7 +39,7 @@ use core::mem::MaybeUninit;
 
 use crate::dtype::{CudaCmp, CudaDType};
 use crate::kernels::reduce_arg::{reduce_arg_launch, ArgOp};
-use crate::kernels::reduce_plan::classify_reduce;
+use crate::kernels::reduce_plan::classify_reduce_k;
 use crate::prelude_dev::*;
 
 /// The shared half of all four rows: split, layout, plan, launch, and (for the NaN rows) validate.
@@ -66,7 +66,7 @@ where
 
     let lo = layout_for_array_copy(&lm, TensorIterOrder::K)?;
     let n_out = lo.size();
-    let plan = classify_reduce(la, la, &lo, axes, axes, device.default_order())?;
+    let plan = classify_reduce_k(la, &lo, axes, core::mem::size_of::<TIn>())?;
 
     // SAFETY: the kernel writes all `n_out` elements (or there are none), which is what
     // `empty_impl` asks the caller to guarantee before the buffer is read.

@@ -56,7 +56,7 @@ use core::mem::MaybeUninit;
 
 use crate::dtype::{CudaArith, CudaReal};
 use crate::kernels::reduce_pair::{reduce_pair_launch, PairOp};
-use crate::kernels::reduce_plan::{classify_reduce, ReducePlan};
+use crate::kernels::reduce_plan::{classify_reduce_k, ReducePlanK};
 use crate::kernels::reduce_unary::{reduce_unary_launch, AccSpec, ReduceAcc, UnaryOp};
 use crate::prelude_dev::*;
 
@@ -89,19 +89,13 @@ where
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
 {
-    reduce_axes_setup(device, a, la, axes, empty_fill, |c, lc, a, las, plan| {
+    reduce_axes_setup_k(device, a, la, axes, empty_fill, |c, lc, a, las, plan| {
         reduce_unary_launch(device, op, acc, c, lc, a, las, plan)
     })
 }
 
-/// Everything [`reduce_axes_impl`] does *except* the launch: split, output layout, plan, the
-/// empty-input fill-versus-allocate decision.
-///
-/// Split out so the two-slot family ([`super::kernels::reduce_pair`]) reuses it verbatim. The plan
-/// is the same object — a reduction's geometry does not care how many accumulators the body keeps —
-/// and duplicating this prelude in a second helper is how the two would drift on the empty-input
-/// rule.
-fn reduce_axes_setup<TIn, TOut, F>(
+/// Split, output layout, plan, and the empty-input fill-versus-allocate decision.
+fn reduce_axes_setup_k<TIn, TOut, F>(
     device: &DeviceCuda,
     a: &CudaBuffer<TIn>,
     la: &Layout<IxD>,
@@ -121,20 +115,15 @@ where
         &Layout<IxD>,
         &CudaBuffer<TIn>,
         &Layout<IxD>,
-        &ReducePlan,
+        &ReducePlanK,
     ) -> Result<()>,
 {
     let (las, lm) = la.dim_split_axes(axes)?;
     let lo = layout_for_array_copy(&lm, TensorIterOrder::K)?;
     let n_out = lo.size();
 
-    // A unary reduction has no second operand, so the same layout goes in twice and the plan's `b`
-    // strides come out as duplicates that the launcher ignores.
-    let plan = classify_reduce(la, la, &lo, axes, axes, device.default_order())?;
+    let plan = classify_reduce_k(la, &lo, axes, core::mem::size_of::<TIn>())?;
 
-    // An empty contraction writes nothing — the launcher returns before touching the buffer — so
-    // the output is filled with the identity instead of being left uninitialised. `sum([]) == 0`
-    // must not read device memory that happens to look like zero.
     let mut st: Storage<DataOwned<CudaBuffer<TOut>>, TOut, DeviceCuda> = if plan.n_contract == 0 || n_out == 0 {
         device.full_impl(n_out, empty_fill)?
     } else {
@@ -685,7 +674,7 @@ where
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
 {
-    reduce_axes_setup(device, a, la, axes, empty_fill, |c, lc, a, las, plan| {
+    reduce_axes_setup_k(device, a, la, axes, empty_fill, |c, lc, a, las, plan| {
         reduce_pair_launch(device, op, acc, c, lc, a, las, plan)
     })
 }

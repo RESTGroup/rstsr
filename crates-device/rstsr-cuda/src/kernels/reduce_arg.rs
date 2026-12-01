@@ -60,7 +60,7 @@
 //! against the layout's innermost stride as a second, independent guard: two derivations of the
 //! same number, so a mismatch is a bug in one of them and not a silently wrong index.
 
-use super::reduce_plan::ReducePlan;
+use super::reduce_plan::{ReducePlanK, KEEP_MAP_STRUCT};
 use super::reduce_unary::{reduce_unary_function, render as render_for, MAX_WARPS_PER_BLOCK as MAX_WARPS};
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
@@ -118,6 +118,7 @@ impl ArgOp {
 /// contraction — and travels through the tree beside the value in every stage, which is the whole
 /// difference from the pair kernel.
 const REDUCE_ARG_ENTRY: &str = r#"
+@KEEP_MAP@
 struct rstsr_argacc {
     @TIN@ v;
     rstsr_usz i;
@@ -135,16 +136,33 @@ __device__ __forceinline__ rstsr_argacc rstsr_arg_comb(rstsr_argacc a, rstsr_arg
     return a;
 }
 
+#define RSTSR_STORE(V) do { \
+    if (j < n_out) { \
+        if (split == 1) c[j] = (@TOUT@)((V).i == RSTSR_ARG_NONE ? n_contract : (V).i); \
+        else { pval[cta * n_out + j] = (V).v; pidx[cta * n_out + j] = (V).i; } \
+    } \
+} while (0)
+
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
+    @TIN@* __restrict__ pval,
+    rstsr_usz* __restrict__ pidx,
     const @TIN@* __restrict__ a,
     rstsr_usz n_out,
     rstsr_usz n_contract,
-    rstsr_isz step,      // element step per contracted index
-    rstsr_isz out_step)  // element step per output index (unused when n_out == 1)
+    rstsr_isz step,
+    rstsr_keep_map keep,
+    rstsr_usz split,
+    rstsr_usz chunk)
 {
     const rstsr_usz lane = (rstsr_usz)threadIdx.x & (@LANES@ - 1u);
     const rstsr_usz j = (rstsr_usz)blockIdx.x * @OPB@ + ((rstsr_usz)threadIdx.x >> @LOG2_LANES@);
+    const rstsr_usz cta = (rstsr_usz)blockIdx.y;
+
+    const rstsr_isz base = rstsr_keep_base(j, keep, @LANES@);
+
+    const rstsr_usz start = cta * chunk;
+    const rstsr_usz end = (start + chunk < n_contract) ? (start + chunk) : n_contract;
 
     // Out-of-range threads keep an empty accumulator and still reach the shuffles: the combine has
     // no identity, so "empty" has to be an explicit state rather than a value.
@@ -152,9 +170,9 @@ extern "C" __global__ void @NAME@(
     acc.v = (@TIN@)0;
     acc.i = RSTSR_ARG_NONE;
 
-    if (j < n_out) {
-        const @TIN@* ap = a + (rstsr_isz)j * out_step;
-        for (rstsr_usz m = lane; m < n_contract; m += @LANES@) {
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
             rstsr_argacc t;
             t.v = ap[(rstsr_isz)m * step];
             t.i = m;                       // the logical index: enumeration order is C-order
@@ -193,13 +211,98 @@ extern "C" __global__ void @NAME@(
                 o.i = __shfl_down_sync(__activemask(), v.i, off);
                 v = ((((int)tl + off) < nw) ? rstsr_arg_comb(v, o) : v);
             }
-            // An empty result is written out of range; the caller raises on it.
-            if (tl == 0 && j < n_out) c[j] = (@TOUT@)(v.i == RSTSR_ARG_NONE ? n_contract : v.i);
+            if (tl == 0) { RSTSR_STORE(v); }
         }
         return;
     }
 
-    if (lane == 0 && j < n_out) c[j] = (@TOUT@)(acc.i == RSTSR_ARG_NONE ? n_contract : acc.i);
+    if (lane == 0) { RSTSR_STORE(acc); }
+}
+"#;
+
+/// Combine the per-slice `(value, index)` partials in CTA order, then write the index.
+const REDUCE_ARG_COMBINE: &str = r#"
+struct rstsr_argacc {
+    @TIN@ v;
+    rstsr_usz i;
+};
+
+#define RSTSR_ARG_NONE ((rstsr_usz)(~(rstsr_usz)0))
+
+__device__ __forceinline__ rstsr_argacc rstsr_arg_comb(rstsr_argacc a, rstsr_argacc b) {
+    @NAN_GUARD@
+    if (a.i == RSTSR_ARG_NONE) { return b; }
+    if (b.i == RSTSR_ARG_NONE) { return a; }
+    if ((b.v @CMP@ a.v) || (b.v == a.v && b.i < a.i)) { return b; }
+    return a;
+}
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    const @TIN@* __restrict__ pval,
+    const rstsr_usz* __restrict__ pidx,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz split)
+{
+    const rstsr_usz j = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
+    if (j >= n_out) return;
+    rstsr_argacc acc;
+    acc.v = (@TIN@)0;
+    acc.i = RSTSR_ARG_NONE;
+    for (rstsr_usz cta = 0; cta < split; ++cta) {
+        rstsr_argacc t;
+        t.v = pval[cta * n_out + j];
+        t.i = pidx[cta * n_out + j];
+        acc = rstsr_arg_comb(acc, t);
+    }
+    c[j] = (@TOUT@)(acc.i == RSTSR_ARG_NONE ? n_contract : acc.i);
+}
+"#;
+
+/// Warp-per-output combine for a short split output.
+const REDUCE_ARG_COMBINE_WARP: &str = r#"
+struct rstsr_argacc {
+    @TIN@ v;
+    rstsr_usz i;
+};
+
+#define RSTSR_ARG_NONE ((rstsr_usz)(~(rstsr_usz)0))
+
+__device__ __forceinline__ rstsr_argacc rstsr_arg_comb(rstsr_argacc a, rstsr_argacc b) {
+    @NAN_GUARD@
+    if (a.i == RSTSR_ARG_NONE) { return b; }
+    if (b.i == RSTSR_ARG_NONE) { return a; }
+    if ((b.v @CMP@ a.v) || (b.v == a.v && b.i < a.i)) { return b; }
+    return a;
+}
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    const @TIN@* __restrict__ pval,
+    const rstsr_usz* __restrict__ pidx,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz split)
+{
+    const rstsr_usz j = (rstsr_usz)blockIdx.x;
+    const int lane = (int)((unsigned)threadIdx.x & 31u);
+    rstsr_argacc acc;
+    acc.v = (@TIN@)0;
+    acc.i = RSTSR_ARG_NONE;
+    for (rstsr_usz cta = (rstsr_usz)lane; cta < split; cta += 32u) {
+        rstsr_argacc t;
+        t.v = pval[cta * n_out + j];
+        t.i = pidx[cta * n_out + j];
+        acc = rstsr_arg_comb(acc, t);
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+        rstsr_argacc o;
+        o.v = __shfl_down_sync(0xffffffffu, acc.v, off);
+        o.i = __shfl_down_sync(0xffffffffu, acc.i, off);
+        acc = ((lane + off < 32) ? rstsr_arg_comb(acc, o) : acc);
+    }
+    if (lane == 0) c[j] = (@TOUT@)(acc.i == RSTSR_ARG_NONE ? n_contract : acc.i);
 }
 "#;
 
@@ -224,7 +327,7 @@ pub(crate) fn contracted_is_logical(las: &Layout<IxD>) -> Option<isize> {
     live.last().map(|k| stride[*k])
 }
 
-/// Launch one arg policy for a plan from [`super::reduce_plan::classify_reduce`].
+/// Launch one arg policy for a plan from [`super::reduce_plan::classify_reduce_k`].
 pub(crate) fn reduce_arg_launch<TIn, TOut>(
     device: &DeviceCuda,
     op: ArgOp,
@@ -232,13 +335,13 @@ pub(crate) fn reduce_arg_launch<TIn, TOut>(
     lc: &Layout<IxD>,
     a: &CudaBuffer<TIn>,
     las: &Layout<IxD>,
-    plan: &ReducePlan,
+    plan: &ReducePlanK,
 ) -> Result<()>
 where
     TIn: CudaDType,
     TOut: CudaDType,
 {
-    let ReducePlan { lanes, block, n_contract, step_a, n_out, out_step_a, .. } = *plan;
+    let ReducePlanK { lanes, block, n_contract, con_step, n_out, keep, split, chunk, .. } = *plan;
 
     if n_out == 0 || n_contract == 0 {
         return Ok(());
@@ -252,7 +355,7 @@ where
     // A contraction of one element has no order to check (`contracted_is_logical` returns `None`
     // when there is nothing to order), and its index is `0` regardless of how the strides fall.
     let logical_step = if n_contract <= 1 {
-        step_a
+        con_step
     } else {
         match contracted_is_logical(las) {
             Some(s) => s,
@@ -267,13 +370,13 @@ where
             )?,
         }
     };
-    if logical_step != step_a {
+    if logical_step != con_step {
         rstsr_raise!(
             InvalidLayout,
             "cuda {}: plan step {} disagrees with the layout's innermost stride {}; the index would \
              be raveled over the wrong order",
             op.name(),
-            step_a,
+            con_step,
             logical_step
         )?;
     }
@@ -306,6 +409,7 @@ where
 
     let f = reduce_unary_function(device, &name, &disc, &includes, || {
         render_for(REDUCE_ARG_ENTRY, &[
+            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
             ("@NAN_GUARD@", op.nan_guard()),
             ("@NAME@", name.as_str()),
             ("@CMP@", op.cmp()),
@@ -323,15 +427,55 @@ where
     let c_typed: &mut CudaBuffer<TOut> =
         unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<TOut>> as *mut CudaBuffer<TOut>) };
 
+    let (partial_v, partial_i) = if split > 1 {
+        let len = split as usize * n_out;
+        (Some(CudaBuffer::<TIn>::new_f(exec, len)?), Some(CudaBuffer::<usize>::new_f(exec, len)?))
+    } else {
+        (None, None)
+    };
+
     crate::kernel::FlatLaunch::new(exec, &f, grid_blocks)
         .arg_ptr(c_typed, lc.offset())
+        .arg_ptr_opt(partial_v.as_ref(), 0)
+        .arg_ptr_opt(partial_i.as_ref(), 0)
         .arg_ptr(a, las.offset())
         .arg_usize(n_out)
         .arg_usize(n_contract)
-        .arg_bytes(&step_a.to_ne_bytes())
-        .arg_bytes(&out_step_a.to_ne_bytes())
-        .explicit_shape((grid_blocks as u32, 1, 1), (block, 1, 1))
+        .arg_bytes(&con_step.to_ne_bytes())
+        .arg_bytes(keep.as_bytes())
+        .arg_usize(split as usize)
+        .arg_usize(chunk)
+        .explicit_shape((grid_blocks as u32, split, 1), (block, 1, 1))
         .launch()?;
+
+    if let (Some(pv), Some(pi)) = (partial_v.as_ref(), partial_i.as_ref()) {
+        let warp_combine = n_out <= 8 && split > 32;
+        let name2 = format!("{}_combine", op.name());
+        let disc2 = format!("{name2}|{}|{}|B{block}|{}", TIn::CNAME, TOut::CNAME, if warp_combine { "W" } else { "T" });
+        let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
+            let template = if warp_combine { REDUCE_ARG_COMBINE_WARP } else { REDUCE_ARG_COMBINE };
+            render_for(template, &[
+                ("@NAN_GUARD@", op.nan_guard()),
+                ("@NAME@", name2.as_str()),
+                ("@CMP@", op.cmp()),
+                ("@TIN@", TIn::CNAME),
+                ("@TOUT@", TOut::CNAME),
+            ])
+        })?;
+        let (combine_blocks, combine_threads) = if warp_combine { (n_out, 32) } else { (n_out.div_ceil(256), 256) };
+        if combine_blocks > u32::MAX as usize {
+            rstsr_raise!(UnImplemented, "cuda {}: combine grid exceeds u32", op.name())?;
+        }
+        crate::kernel::FlatLaunch::new(exec, &f2, combine_blocks)
+            .arg_ptr(c_typed, lc.offset())
+            .arg_ptr(pv, 0)
+            .arg_ptr(pi, 0)
+            .arg_usize(n_out)
+            .arg_usize(n_contract)
+            .arg_usize(split as usize)
+            .explicit_shape((combine_blocks as u32, 1, 1), (combine_threads, 1, 1))
+            .launch()?;
+    }
 
     let _go = crate::kernel::order_output(c, exec)?;
     Ok(())
@@ -384,7 +528,18 @@ mod tests {
     /// fails at launch, on hardware, not here.
     #[test]
     fn every_token_is_substituted() {
-        let subs = ["@NAN_GUARD@", "@NAME@", "@CMP@", "@TIN@", "@TOUT@", "@LANES@", "@LOG2_LANES@", "@OPB@", "@MAXW@"];
+        let subs = [
+            "@KEEP_MAP@",
+            "@NAN_GUARD@",
+            "@NAME@",
+            "@CMP@",
+            "@TIN@",
+            "@TOUT@",
+            "@LANES@",
+            "@LOG2_LANES@",
+            "@OPB@",
+            "@MAXW@",
+        ];
         let bytes = REDUCE_ARG_ENTRY.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -416,6 +571,7 @@ mod tests {
             (ArgOp::NanMin, "<", "if (b.v != b.v) { return a; }"),
         ] {
             let src = render_for(REDUCE_ARG_ENTRY, &[
+                ("@KEEP_MAP@", KEEP_MAP_STRUCT),
                 ("@NAN_GUARD@", op.nan_guard()),
                 ("@NAME@", &format!("rstsr_{}", op.name())),
                 ("@CMP@", op.cmp()),
@@ -437,6 +593,16 @@ mod tests {
             let def = src.find("#define RSTSR_ARG_NONE").unwrap();
             let first_use = src.find("acc.i = RSTSR_ARG_NONE").unwrap();
             assert!(def < first_use, "{}: RSTSR_ARG_NONE used before it is defined", op.name());
+
+            let combine = render_for(REDUCE_ARG_COMBINE, &[
+                ("@NAN_GUARD@", op.nan_guard()),
+                ("@NAME@", &format!("rstsr_{}_combine", op.name())),
+                ("@CMP@", op.cmp()),
+                ("@TIN@", "double"),
+                ("@TOUT@", "unsigned long long"),
+            ]);
+            assert!(!combine.contains('@'), "{}: unsubstituted token in combine", op.name());
+            assert!(combine.contains("cta < split"), "{}: combine loop", op.name());
         }
     }
 }

@@ -949,6 +949,8 @@ fn reduce_bool_family() {
     // whole-array forms: bool in, bool out; bool in, usize out
     assert_eq!(b.all(), b_cpu.all(), "all");
     assert_eq!(b.any(), b_cpu.any(), "any");
+    assert_eq!(host_nd(&b.any_axes(0)), host_nd(&b_cpu.any_axes(0)), "any over axis 0");
+    assert_eq!(host_nd(&b.any_axes(1)), host_nd(&b_cpu.any_axes(1)), "any over axis 1");
     assert_eq!(b.sum(), b_cpu.sum(), "sum over bool (TensorSumBoolAPI)");
 
     // axes form: the `usize` output travels through `@TOUT@` and the store cast
@@ -1669,6 +1671,14 @@ fn arg_reductions_vs_cpu() {
         host_nd(&rt::argmax_axes(&big_cpu, 1)),
         "argmax across the multi-warp stage"
     );
+
+    // A full reduction whose `split` exceeds a warp: every partial is equal, so the winner is the
+    // smallest global index (0). This is where a warp tree could reorder the tie-break.
+    let flat_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((vec![1.0f64; 1024 * 1024], &dcpu)).into_shape([1024, 1024]);
+    let flat = flat_cpu.to_device(&d);
+    assert_eq!(rt::argmax(&flat), 0, "argmax full reduction with all ties");
+    assert_eq!(rt::argmin(&flat), 0, "argmin full reduction with all ties");
 }
 
 /// The index is raveled over the **logical** C-order of the contracted axes, so a contraction whose
@@ -2002,6 +2012,119 @@ fn foreign_stream_temporary_kernel_input_ordered() {
     }
     dev_s0.synchronize();
     dev_s2.synchronize();
+}
+
+/// K-order output, cross-block split, and rank-3 keep axes, checked against the CPU.
+///
+/// The split path is only reachable above the gate (`n_contract >= 1024`, work `>= 2^20`), which
+/// the earlier fixtures deliberately stay below; this test crosses it for every family.
+#[test]
+fn reduce_korder_split_and_layout_vs_cpu() {
+    require_cuda!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+
+    let n = 4096usize;
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(n * n, 11), &dcpu)).into_shape([n, n]);
+    let a = a_cpu.to_device(&d);
+
+    // Full reductions: one output, split over the contracted run.
+    assert_eq!(a.sum(), a_cpu.sum(), "full sum (split)");
+    assert_eq!(a.argmax(), a_cpu.argmax(), "full argmax (split)");
+    assert_close(&[a.mean()], &[a_cpu.mean()], "full mean (split)");
+    assert_close(&[a.var()], &[a_cpu.var()], "full var (split)");
+    assert_close(&[a.std()], &[a_cpu.std()], "full std (split)");
+    assert_close(&[a.l2_norm()], &[a_cpu.l2_norm()], "full l2 (split)");
+
+    // Axis 0 on a square matrix: thousands of outputs, each split over 4096 elements.
+    assert_eq!(host_nd(&a.sum_axes(0)), host_nd(&a_cpu.sum_axes(0)), "sum axis 0 (split)");
+    assert_close(&host_nd(&rt::var_axes(&a, 0)), &host_nd(&rt::var_axes(&a_cpu, 0)), "var axis 0 (split)");
+    assert_eq!(host_nd(&rt::argmax_axes(&a, 0)), host_nd(&rt::argmax_axes(&a_cpu, 0)), "argmax axis 0 (split)");
+    assert_eq!(
+        rt::var_axes(&a, 1).layout().stride(),
+        rt::var_axes(&a_cpu, 1).layout().stride(),
+        "var axis 1: output stride"
+    );
+
+    // The output buffer must be the CPU's K-order layout, not merely the same values.
+    for axis in [0isize, 1] {
+        assert_eq!(
+            a.sum_axes(axis).layout().stride(),
+            a_cpu.sum_axes(axis).layout().stride(),
+            "sum axis {axis}: output stride"
+        );
+    }
+
+    // Predicates go through the `bool` partial buffer.
+    let b = rt::lt(&a, 0.0);
+    let b_cpu = rt::lt(&a_cpu, 0.0);
+    assert_eq!(b.any(), b_cpu.any(), "any (split)");
+    assert_eq!(b.all(), b_cpu.all(), "all (split)");
+    assert_eq!(b.sum(), b_cpu.sum(), "count over bool (split)");
+
+    // Rank-3, C and F: the middle axis is the one the old plan refused, and the keep part is the
+    // unit axis on one side and the outer axis on the other.
+    let shape = [64usize, 32, 16];
+    let c_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(64 * 32 * 16, 12), &dcpu)).into_shape(shape);
+    let c = c_cpu.to_device(&d);
+    for axis in [0isize, 1, 2] {
+        let got = c.sum_axes(axis);
+        let want = c_cpu.sum_axes(axis);
+        assert_eq!(host_nd(&got), host_nd(&want), "rank-3 C sum axis {axis}");
+        assert_eq!(got.layout().stride(), want.layout().stride(), "rank-3 C axis {axis}: output stride");
+        assert_eq!(
+            rt::argmax_axes(&c, axis).layout().stride(),
+            rt::argmax_axes(&c_cpu, axis).layout().stride(),
+            "rank-3 C argmax axis {axis}: output stride"
+        );
+    }
+
+    let f_cpu = c_cpu.t();
+    let f = f_cpu.to_device(&d);
+    for axis in [0isize, 1, 2] {
+        let got = f.sum_axes(axis);
+        let want = f_cpu.sum_axes(axis);
+        assert_eq!(host_nd(&got), host_nd(&want), "rank-3 F sum axis {axis}");
+        assert_eq!(got.layout().stride(), want.layout().stride(), "rank-3 F axis {axis}: output stride");
+    }
+
+    // `keepdims` only inserts size-1 axes; the underlying K-order strides must still match.
+    let got = c.sum_with_args((1isize, true));
+    let want = c_cpu.sum_with_args((1isize, true));
+    assert_eq!(host_nd(&got), host_nd(&want), "rank-3 keepdims sum");
+    assert_eq!(got.layout().stride(), want.layout().stride(), "rank-3 keepdims strides");
+
+    // f32 instantiation of the same split path (partials and the combine are typed).
+    let m = 2048usize;
+    let f32_vals: Vec<f32> = exact_data(m * m, 14).into_iter().map(|v| v as f32).collect();
+    let af_cpu: Tensor<f32, DeviceCpuSerial, _> = rt::asarray((f32_vals, &dcpu)).into_shape([m, m]);
+    let af = af_cpu.to_device(&d);
+    let (g, w) = (af.sum() as f64, af_cpu.sum() as f64);
+    assert!(((g - w) / w).abs() < 1e-5, "f32 full sum (split): {g} vs {w}");
+    let (gm, wm) = (af.mean() as f64, af_cpu.mean() as f64);
+    assert!((gm - wm).abs() < 1e-6, "f32 full mean (split): {gm} vs {wm}");
+    let (gv, wv) = (af.var() as f64, af_cpu.var() as f64);
+    assert!((gv - wv).abs() < 1e-4 + 1e-4 * wv.abs(), "f32 full var (split): {gv} vs {wv}");
+
+    // A split whose last chunk is shorter than the others: 100000 / 512 is not integral.
+    let odd_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((exact_data(100_000 * 32, 13), &dcpu)).into_shape([100_000, 32]);
+    let odd = odd_cpu.to_device(&d);
+    assert_eq!(host_nd(&odd.sum_axes(0)), host_nd(&odd_cpu.sum_axes(0)), "sum axis 0 (ragged split)");
+    assert_eq!(
+        host_nd(&rt::argmax_axes(&odd, 0)),
+        host_nd(&rt::argmax_axes(&odd_cpu, 0)),
+        "argmax axis 0 (ragged split)"
+    );
+    assert_close(&host_nd(&rt::var_axes(&odd, 0)), &host_nd(&rt::var_axes(&odd_cpu, 0)), "var axis 0 (ragged split)");
+
+    // Broadcast contracted axis: stride 0, so every lane reads the same address.
+    let base_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::arange((1.0f64, 4.0, 1.0, &dcpu));
+    let base = base_cpu.to_device(&d);
+    let bc_cpu = rt::broadcast_to(&base_cpu, vec![4usize, 3]);
+    let bc = rt::broadcast_to(&base, vec![4usize, 3]);
+    assert_eq!(host_nd(&bc.sum_axes(0)), host_nd(&bc_cpu.sum_axes(0)), "sum over a broadcast contracted axis");
+    assert_eq!(host_nd(&bc.sum_axes(1)), host_nd(&bc_cpu.sum_axes(1)), "sum with a broadcast keep axis");
 }
 
 /* #endregion */
