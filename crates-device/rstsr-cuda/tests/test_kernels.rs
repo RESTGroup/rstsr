@@ -2143,6 +2143,19 @@ fn reduce_korder_split_and_layout_vs_cpu() {
     let bc = rt::broadcast_to(&base, vec![4usize, 3]);
     assert_eq!(host_nd(&bc.sum_axes(0)), host_nd(&bc_cpu.sum_axes(0)), "sum over a broadcast contracted axis");
     assert_eq!(host_nd(&bc.sum_axes(1)), host_nd(&bc_cpu.sum_axes(1)), "sum with a broadcast keep axis");
+
+    // Stride-2 view: neither side is unit-stride, which the old plan refused. The contracted axis
+    // is the cheaper side (2 elements per sector against 4), so the lanes sit on it and the run
+    // splits 8 ways.
+    let wide_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((exact_data(512 * 4096 * 2, 15), &dcpu)).into_shape([512, 4096, 2]);
+    let wide = wide_cpu.to_device(&d);
+    let (v_cpu, v) = (wide_cpu.i((.., .., 0)), wide.i((.., .., 0)));
+    assert_eq!(v.layout().stride(), &[8192isize, 2], "fixture: stride-2 view");
+    let (g, w) = (v.sum_axes(1), v_cpu.sum_axes(1));
+    assert_eq!(host_nd(&g), host_nd(&w), "sum over a stride-2 contracted axis");
+    assert_eq!(g.layout().stride(), w.layout().stride(), "stride-2 output stride");
+    assert_close(&host_nd(&rt::var_axes(&v, 1)), &host_nd(&rt::var_axes(&v_cpu, 1)), "var over a stride-2 axis");
 }
 
 /* #endregion */

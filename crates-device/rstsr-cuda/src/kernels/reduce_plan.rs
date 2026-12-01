@@ -1074,6 +1074,8 @@ mod tests_k {
         assert_eq!(p.con_step, 2);
         assert_eq!((p.keep.shape[0], p.keep.stride[0]), (1024, 16384));
         assert_eq!(geometry(&p), (32, 8, 128, 4, 2048));
+        // The GPU fixture in `reduce_korder_split_and_layout_vs_cpu`: stride-2 and split.
+        assert_eq!(geometry(&plan(&[512, 4096], &[8192, 2], 1, 8)), (32, 8, 64, 8, 512));
     }
 
     #[test]
