@@ -919,7 +919,7 @@ mod tests {
     /// The shapes the GPU integration tests use, one per lane count. Each lane count is a
     /// separately compiled kernel (`@LANES@` is a token), so this is the host half of that
     /// contract: it fails before anyone rents a GPU. Keep in step with `VECDOT_CASES` in
-    /// `tests/test_kernels.rs`.
+    /// `tests/entry_develop/test_kernels.rs`.
     #[test]
     fn one_gpu_case_per_lane_count() {
         let cases: &[(usize, usize, isize, u32)] = &[

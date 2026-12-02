@@ -74,6 +74,11 @@ pub trait BlasDriverBaseAPI<T>:
     + OpAssignArbitaryAPI<T, Ix1, Ix1>
     + OpAssignAPI<T::Real, Ix1>
     + OpAssignArbitaryAPI<T::Real, Ix1, Ix1>
+    // host copies of results (`to_vec`): spectrum and vector copies, permutation/index vectors
+    + DeviceToCpuAPI<T>
+    + DeviceToCpuAPI<T::Real>
+    + DeviceToCpuAPI<Complex<T::Real>>
+    + DeviceToCpuAPI<usize>
     // in-place elementwise mutation of a matrix buffer (e.g. conjugation)
     + Op_MutA_API<T, Ix2, fn(&mut MaybeUninit<T>)>
 where

@@ -82,6 +82,30 @@ mod custom_indexing {
     }
 
     #[test]
+    fn test_get_index_f() {
+        crate::specify_test!("test_get_index_f");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::arange((6, &device)).into_shape([2, 3]);
+        assert_eq!(a.get_index([1, 2]), 5);
+        assert_eq!(a.get_index_f([1, 2]).unwrap(), 5);
+
+        // The layout offset must be honored, not just the raw index.
+        let v = a.i((slice!(1, None), slice!(1, None)));
+        assert_eq!(v.get_index_f([0, 0]).unwrap(), 4);
+
+        // Wrong rank and out-of-bounds axes are reported, not panicked.
+        assert!(a.get_index_f([0]).is_err());
+        assert!(a.get_index_f([0, 3]).is_err());
+        assert!(a.get_index_f([2, 0]).is_err());
+
+        let empty = rt::arange((0, &device));
+        assert!(empty.get_index_f([0]).is_err());
+    }
+
+    #[test]
     fn test_newaxis() {
         crate::specify_test!("test_newaxis");
 

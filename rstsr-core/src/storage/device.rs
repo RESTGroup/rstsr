@@ -122,6 +122,33 @@ where
         B::is_empty(self)
     }
 
+    /// Base address of the storage in the backend address space.
+    ///
+    /// Host devices return a host pointer; device-memory backends return a
+    /// device address that must not be dereferenced on the host. For zero-length
+    /// storage this is a dangling, aligned pointer, mirroring [`Vec::as_ptr`].
+    #[inline]
+    pub fn as_ptr(&self) -> *const T {
+        if self.is_empty() {
+            core::ptr::NonNull::<T>::dangling().as_ptr()
+        } else {
+            self.get_index_ptr(0)
+        }
+    }
+
+    /// Mutable form of [`Storage::as_ptr`]; same pointer contract applies.
+    #[inline]
+    pub fn as_mut_ptr(&mut self) -> *mut T
+    where
+        R: DataMutAPI<Data = B::Raw>,
+    {
+        if self.is_empty() {
+            core::ptr::NonNull::<T>::dangling().as_ptr()
+        } else {
+            self.get_index_mut_ptr(0)
+        }
+    }
+
     pub fn to_cpu_vec(&self) -> Result<Vec<T>>
     where
         B: DeviceToCpuAPI<T>,

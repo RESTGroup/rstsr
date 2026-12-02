@@ -290,14 +290,14 @@ struct AxisBytes {
 /// Device `rstsr_plan` bytes (136 B: rank, pad, 4 axes). A flat operand
 /// marshals as the all-zero struct (`rank == 0` sentinel).
 #[repr(C)]
-struct PlanBytes {
+pub(crate) struct PlanBytes {
     rank: u32,
     _pad: u32,
     axes: [AxisBytes; 4],
 }
 
 impl PlanBytes {
-    fn zeroed() -> Self {
+    pub(crate) fn zeroed() -> Self {
         Self { rank: 0, _pad: 0, axes: [AxisBytes { d: 0, s: 0, m: 0, sh: 0, _pad: 0 }; 4] }
     }
 
@@ -310,7 +310,7 @@ impl PlanBytes {
     }
 
     /// Kernel-parameter bytes of this plan.
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         // SAFETY: `PlanBytes` is `repr(C)` with fixed layout matching the
         // device struct; its bytes are the parameter representation
         unsafe { core::slice::from_raw_parts(self as *const Self as *const u8, core::mem::size_of::<Self>()) }
@@ -351,7 +351,7 @@ impl PlanBytesN {
     }
 
     /// Kernel-parameter bytes of this plan.
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         // SAFETY: `PlanBytesN` is `repr(C)` with fixed layout matching the
         // device struct; its bytes are the parameter representation
         unsafe { core::slice::from_raw_parts(self as *const Self as *const u8, core::mem::size_of::<Self>()) }
@@ -380,7 +380,7 @@ fn plan_variant(plans: &[&OperandPlan]) -> PlanVariant {
 // /* #region launchers */
 /// Cheap discriminator of a specialization: every template substitution in
 /// order (the template itself is fixed by `name`).
-fn subs_disc(subs: &[(&str, &str)]) -> String {
+pub(crate) fn subs_disc(subs: &[(&str, &str)]) -> String {
     let mut s = String::with_capacity(subs.len() * 24);
     for (_, v) in subs {
         s.push('|');
@@ -1399,7 +1399,7 @@ where
 }
 
 // /* #endregion */
-fn plan_bytes(plan: &OperandPlan) -> Option<PlanBytes> {
+pub(crate) fn plan_bytes(plan: &OperandPlan) -> Option<PlanBytes> {
     match plan {
         OperandPlan::Params(pack) => Some(PlanBytes::of_params(pack)),
         // a wide launch may mix widths; the narrow form widens exactly

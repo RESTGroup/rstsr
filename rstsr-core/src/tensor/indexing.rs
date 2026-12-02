@@ -570,6 +570,81 @@ where
 
 /* #region indexing */
 
+impl<R, T, B, D> TensorAny<R, T, B, D>
+where
+    R: DataAPI<Data = B::Raw>,
+    T: Clone,
+    D: DimAPI,
+    B: DeviceAPI<T>,
+{
+    /// Read one element by multi-dimensional index.
+    ///
+    /// Returns an error if the number of indices differs from the tensor rank
+    /// or if an index is out of bounds for its axis.
+    ///
+    /// For the panicking version, use [`TensorAny::get_index`].
+    pub fn get_index_f<I: AsRef<[usize]>>(&self, index: I) -> Result<T> {
+        let index = index.as_ref().iter().map(|&v| v as isize).collect::<Vec<_>>();
+        let i = self.layout().index_f(index.as_ref())?;
+        Ok(self.storage().get_index(i))
+    }
+
+    /// Read one element by multi-dimensional index.
+    ///
+    /// The index has one entry per axis. Unlike the `[]` operator, this method
+    /// returns the element by value, so it also works on device-memory backends
+    /// that cannot hand out a host reference.
+    ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
+    /// # Parameters
+    ///
+    /// - `index`: one index per axis, in axis order.
+    ///
+    /// # Returns
+    ///
+    /// - `T`: a copy of the selected element.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::arange((6, &device)).into_shape([2, 3]);
+    /// println!("{}", a.get_index([1, 2]));
+    /// // 5
+    /// # assert_eq!(a.get_index([1, 2]), 5);
+    /// ```
+    ///
+    /// # Notes of API accordance
+    ///
+    /// - NumPy: `a[i, j]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html))
+    /// - RSTSR: `tensor.get_index([i, j])`
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the number of indices differs from the tensor rank.
+    /// - Panics if an index is out of bounds for its axis.
+    ///
+    /// For a fallible version, use [`TensorAny::get_index_f`].
+    ///
+    /// # See also
+    ///
+    /// ## Related functions in RSTSR
+    ///
+    /// - [`Index`] operator `[]`: scalar access returning a reference (host devices only).
+    /// - [`TensorAny::to_scalar`]: read the single element of a size-one tensor.
+    /// - [`TensorAny::to_vec`]: copy a one-dimensional tensor to the host.
+    ///
+    /// ## Variants of this function
+    ///
+    /// - [`TensorAny::get_index_f`]: fallible version.
+    pub fn get_index<I: AsRef<[usize]>>(&self, index: I) -> T {
+        self.get_index_f(index).rstsr_unwrap()
+    }
+}
+
 // It seems that implementing Index for TensorBase is not possible because of
 // the lifetime issue. However, directly implementing each struct can avoid such
 // problem.

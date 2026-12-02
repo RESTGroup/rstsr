@@ -4,12 +4,14 @@
 //! - [`elementwise`]: planned elementwise launches (unary/binary/scalar/ where families) with flat,
 //!   parameterized, and rank-generic variants.
 //! - [`exprs`]: dtype-dispatch element-expression builders.
+//! - [`isclose`]: fused allclose reduction (planned + rank-generic).
 //! - `rstsr_complex.cuh`: complex-math device header (spliced into generated sources at the marker;
 //!   see dtype.rs complex INCLUDES).
 
 pub(crate) mod adv_index;
 pub(crate) mod elementwise;
 pub(crate) mod exprs;
+pub(crate) mod isclose;
 pub(crate) mod ops_binary_extra;
 pub(crate) mod ops_ternary;
 pub(crate) mod plan;

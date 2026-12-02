@@ -30,7 +30,7 @@ mod numpy_astype {
         // assert np.shares_memory(actual, np.astype(actual, actual.dtype, copy=False))
         let actual_same = actual.astype::<u32>();
         assert!(!actual_same.is_owned());
-        assert!(core::ptr::eq(actual.raw().as_ptr(), actual_same.raw().as_ptr()));
+        assert!(core::ptr::eq(actual.as_ptr(), actual_same.as_ptr()));
 
         // actual = np.astype(np.int64(10), np.float64)
         // expected = np.float64(10)
@@ -55,19 +55,19 @@ mod numpy_astype {
         // res_true = arr.astype(np.intp, copy=True)
         // assert not np.shares_memory(arr, res_true)
         let res_true = arr.astype::<i64>().into_owned();
-        assert!(!core::ptr::eq(arr.raw().as_ptr(), res_true.raw().as_ptr()));
+        assert!(!core::ptr::eq(arr.as_ptr(), res_true.as_ptr()));
 
         // res_false = arr.astype(np.intp, copy=False)
         // assert np.shares_memory(arr, res_false)
         let res_false = arr.astype::<i64>();
         assert!(!res_false.is_owned());
-        assert!(core::ptr::eq(arr.raw().as_ptr(), res_false.raw().as_ptr()));
+        assert!(core::ptr::eq(arr.as_ptr(), res_false.as_ptr()));
 
         // res_false_float = arr.astype(np.float64, copy=False)
         // assert not np.shares_memory(arr, res_false_float)
         let res_false_float = arr.astype::<f64>();
         assert!(res_false_float.is_owned());
-        assert!(!core::ptr::addr_eq(arr.raw().as_ptr(), res_false_float.raw().as_ptr()));
+        assert!(!core::ptr::addr_eq(arr.as_ptr(), res_false_float.as_ptr()));
     }
 }
 
@@ -96,7 +96,7 @@ mod custom_astype {
         assert_eq!(c.shape(), v.shape());
         assert_eq!(c.stride(), v.stride());
         assert_eq!(c.layout().offset(), v.layout().offset());
-        assert!(core::ptr::eq(c.raw().as_ptr(), v.raw().as_ptr()));
+        assert!(core::ptr::eq(c.as_ptr(), v.as_ptr()));
         assert_equal(&c, &v, None);
     }
 
@@ -142,7 +142,7 @@ mod custom_astype {
         // so compare the buffers directly
         let b = i.astype::<bool>();
         let expected = rt::tensor_from_nested!([[true, true, false]], &device);
-        assert_eq!(b.raw().to_vec(), expected.raw().to_vec());
+        assert_eq!(b.view().into_shape([3]).to_vec(), expected.into_shape([3]).to_vec());
 
         // bool -> numeric
         let n = b.astype::<u8>();

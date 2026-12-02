@@ -1,7 +1,8 @@
 //! Ownership conversions between tensor kinds: views ([`TensorAny::view`],
 //! [`TensorAny::view_mut`]), owned ([`TensorAny::into_owned`]), shared
 //! ([`TensorAny::into_shared`]), copy-on-write ([`TensorAny::into_cow`]), and
-//! scalar/buffer extraction ([`TensorAny::to_scalar`], [`TensorAny::to_vec`]).
+//! scalar, host-vector, and raw-buffer extraction ([`TensorAny::to_scalar`],
+//! [`TensorAny::to_vec`], [`TensorAny::to_raw`]).
 //!
 //! All conversions keep the layout unchanged; only the data ownership (or the
 //! gathered elements) differs.
@@ -444,8 +445,11 @@ where
     D: DimAPI,
     B: DeviceAPI<T> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, Ix1>,
 {
+    /// Copy the elements of a one-dimensional tensor into a raw buffer (fallible).
+    ///
+    /// See also [`TensorAny::to_raw`].
     pub fn to_raw_f(&self) -> Result<<B as DeviceRawAPI<T>>::Raw> {
-        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "to_vec currently only support 1-D tensor")?;
+        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "to_raw currently only support 1-D tensor")?;
         let device = self.device();
         let layout = self.layout().to_dim::<Ix1>()?;
         let size = layout.size();
@@ -474,7 +478,7 @@ where
     /// # let mut device = DeviceCpu::default();
     /// # device.set_default_order(RowMajor);
     /// let a = rt::arange((6, &device));
-    /// let v: Vec<i32> = a.to_vec();
+    /// let v: Vec<i32> = a.to_raw();
     /// println!("{v:?}");
     /// // [0, 1, 2, 3, 4, 5]
     /// # assert_eq!(v, vec![0, 1, 2, 3, 4, 5]);
@@ -490,13 +494,14 @@ where
     ///
     /// ## Related functions in RSTSR
     ///
-    /// - [`Tensor::into_vec`]: consuming form returning `Vec<T>`.
+    /// - [`Tensor::into_raw`]: consuming form returning the raw buffer.
+    /// - [`TensorAny::to_vec`]: copy to a host `Vec<T>`.
     /// - [`asarray`](crate::tensor::asarray::asarray()): the inverse direction (buffer to tensor).
     ///
     /// ## Variants of this function
     ///
     /// - [`TensorAny::to_raw_f`]: fallible version.
-    pub fn to_vec(&self) -> <B as DeviceRawAPI<T>>::Raw {
+    pub fn to_raw(&self) -> <B as DeviceRawAPI<T>>::Raw {
         self.to_raw_f().rstsr_unwrap()
     }
 }
@@ -507,8 +512,11 @@ where
     D: DimAPI,
     B: DeviceAPI<T> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, Ix1>,
 {
+    /// Convert a one-dimensional owned tensor into its raw buffer (fallible).
+    ///
+    /// See also [`Tensor::into_raw`].
     pub fn into_raw_f(self) -> Result<<B as DeviceRawAPI<T>>::Raw> {
-        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "to_vec currently only support 1-D tensor")?;
+        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "into_raw currently only support 1-D tensor")?;
         let layout = self.layout();
         let (idx_min, idx_max) = layout.bounds_index()?;
         if idx_min == 0 && idx_max == self.storage().len() && idx_max == layout.size() && layout.stride()[0] > 0 {
@@ -520,8 +528,88 @@ where
         }
     }
 
+    /// Convert a one-dimensional owned tensor into its raw buffer, moving the
+    /// buffer when possible.
+    ///
+    /// The buffer is moved only when the layout spans the whole storage (offset
+    /// 0, unit stride, no spare capacity); otherwise the visible elements are
+    /// compacted into a fresh buffer. The whole backing buffer is never
+    /// returned.
+    ///
+    /// See also [`Tensor::into_vec`], [`TensorAny::to_raw`].
     pub fn into_raw(self) -> <B as DeviceRawAPI<T>>::Raw {
         self.into_raw_f().rstsr_unwrap()
+    }
+}
+
+/* #endregion */
+
+/* #region to_vec */
+
+impl<R, T, B, D> TensorAny<R, T, B, D>
+where
+    R: DataAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
+    T: Clone,
+    D: DimAPI,
+    B: DeviceAPI<T> + DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, Ix1>,
+{
+    /// Copy the elements of a one-dimensional tensor into a host `Vec<T>`.
+    ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
+    /// # Returns
+    ///
+    /// - `Vec<T>`: the gathered elements.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::arange((6, &device));
+    /// let v: Vec<i32> = a.to_vec();
+    /// println!("{v:?}");
+    /// // [0, 1, 2, 3, 4, 5]
+    /// # assert_eq!(v, vec![0, 1, 2, 3, 4, 5]);
+    /// ```
+    ///
+    /// # Notes of API accordance
+    ///
+    /// - NumPy: `a.tolist()` for a 1-D array ([`numpy.ndarray.tolist`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.tolist.html))
+    /// - RSTSR: `tensor.to_vec()`
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the tensor is not one-dimensional.
+    ///
+    /// For a fallible version, use [`TensorAny::to_vec_f`].
+    ///
+    /// # See also
+    ///
+    /// ## Similar function from other crates/libraries
+    ///
+    /// - NumPy: `a.tolist()` ([`numpy.ndarray.tolist`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.tolist.html))
+    ///
+    /// ## Related functions in RSTSR
+    ///
+    /// - [`Tensor::into_vec`]: consuming form returning `Vec<T>`.
+    /// - [`TensorAny::to_raw`]: copy to a backend raw buffer.
+    /// - [`asarray`](crate::tensor::asarray::asarray()): the inverse direction (buffer to tensor).
+    ///
+    /// ## Variants of this function
+    ///
+    /// - [`TensorAny::to_vec_f`]: fallible version.
+    pub fn to_vec(&self) -> Vec<T> {
+        self.to_vec_f().rstsr_unwrap()
+    }
+
+    /// Copy the elements of a one-dimensional tensor into a host `Vec<T>` (fallible).
+    ///
+    /// See also [`TensorAny::to_vec`].
+    pub fn to_vec_f(&self) -> Result<Vec<T>> {
+        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "to_vec currently only support 1-D tensor")?;
+        self.view().into_vec_f()
     }
 }
 
@@ -531,8 +619,11 @@ where
     D: DimAPI,
     B: DeviceAPI<T> + DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, Ix1>,
 {
+    /// Convert a one-dimensional owned tensor into a host `Vec<T>` (fallible).
+    ///
+    /// See also [`Tensor::into_vec`].
     pub fn into_vec_f(self) -> Result<Vec<T>> {
-        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "to_vec currently only support 1-D tensor")?;
+        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "into_vec currently only support 1-D tensor")?;
         let layout = self.layout();
         let (idx_min, idx_max) = layout.bounds_index()?;
         if idx_min == 0 && idx_max == self.storage().len() && idx_max == layout.size() && layout.stride()[0] > 0 {
@@ -545,8 +636,13 @@ where
         }
     }
 
-    /// Convert a one-dimensional owned tensor into `Vec<T>`, moving the buffer
-    /// when possible.
+    /// Convert a one-dimensional owned tensor into a host `Vec<T>`, moving the
+    /// buffer when possible.
+    ///
+    /// The buffer is moved only when the layout spans the whole storage (offset
+    /// 0, unit stride, no spare capacity); otherwise the visible elements are
+    /// compacted into a fresh buffer. The whole backing buffer is never
+    /// returned.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -567,6 +663,11 @@ where
     /// # assert_eq!(v, vec![0, 1, 2, 3, 4, 5]);
     /// ```
     ///
+    /// # Notes of API accordance
+    ///
+    /// - NumPy: `a.tolist()` for a 1-D array ([`numpy.ndarray.tolist`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.tolist.html))
+    /// - RSTSR: `tensor.into_vec()`
+    ///
     /// # Panics
     ///
     /// - Panics if the tensor is not one-dimensional.
@@ -575,14 +676,43 @@ where
     ///
     /// # See also
     ///
+    /// ## Similar function from other crates/libraries
+    ///
+    /// - NumPy: `a.tolist()` ([`numpy.ndarray.tolist`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.tolist.html))
+    ///
     /// ## Related functions in RSTSR
     ///
     /// - [`TensorAny::to_vec`]: borrowing form.
+    /// - [`TensorAny::to_raw`]: copy to a backend raw buffer.
     /// - [`Tensor::into_raw`]: keep the device-specific raw buffer type.
     ///
     /// ## Variants of this function
     ///
     /// - [`Tensor::into_vec_f`]: fallible version.
+    pub fn into_vec(self) -> Vec<T> {
+        self.into_vec_f().rstsr_unwrap()
+    }
+}
+
+impl<'a, T, B, D> TensorView<'a, T, B, D>
+where
+    T: Clone,
+    D: DimAPI,
+    B: DeviceAPI<T> + DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, Ix1>,
+{
+    /// Convert a one-dimensional tensor view into a host `Vec<T>` (fallible).
+    ///
+    /// See also [`TensorAny::to_vec`].
+    pub fn into_vec_f(self) -> Result<Vec<T>> {
+        rstsr_assert_eq!(self.ndim(), 1, InvalidLayout, "into_vec currently only support 1-D tensor")?;
+        let data = self.to_raw_f()?;
+        let storage = Storage::new(DataOwned::from(data), self.device().clone());
+        storage.into_cpu_vec()
+    }
+
+    /// Convert a one-dimensional tensor view into a host `Vec<T>`.
+    ///
+    /// See also [`TensorAny::to_vec`].
     pub fn into_vec(self) -> Vec<T> {
         self.into_vec_f().rstsr_unwrap()
     }
@@ -603,7 +733,7 @@ where
         let layout = self.layout();
         rstsr_assert_eq!(layout.size(), 1, InvalidLayout)?;
         // Read the single element at the layout offset directly via `get_index`,
-        // rather than materializing the whole buffer with `to_cpu_vec`. This avoids
+        // rather than materializing the whole buffer with `to_vec`. This avoids
         // a full storage clone for a one-element read and works for non-CPU devices
         // (which may not expose a cheap CPU `Vec`). Index 0 was previously read,
         // ignoring slicing/indexing offsets, so e.g. `arange(10).i(9)` (a 0-d view
@@ -663,22 +793,57 @@ impl<R, T, B, D> TensorAny<R, T, B, D>
 where
     R: DataAPI<Data = B::Raw>,
     D: DimAPI,
-    B: DeviceAPI<T, Raw = Vec<T>>,
+    B: DeviceAPI<T>,
 {
+    /// Address of the tensor's first element in the backend address space.
+    ///
+    /// For host devices this is a host pointer. For device-memory backends
+    /// (e.g. CUDA) this is a device address: it can be compared with other
+    /// pointers from the same storage, but it must not be dereferenced on the
+    /// host. For an empty tensor there is no first element; the returned pointer
+    /// is dangling and aligned, as with [`Vec::as_ptr`].
+    ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
+    /// # Returns
+    ///
+    /// - `*const T`: the backend address of the element at the layout offset.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::arange((6, &device));
+    /// let v = a.i(2..);
+    /// assert_eq!(a.as_ptr(), a.view().as_ptr());
+    /// assert_ne!(a.as_ptr(), v.as_ptr());
+    /// ```
+    ///
+    /// # See also
+    ///
+    /// ## Related functions in RSTSR
+    ///
+    /// - [`TensorAny::as_mut_ptr`]: mutable form.
+    /// - [`Storage::as_ptr`](crate::storage::device::Storage::as_ptr): storage base address.
     pub fn as_ptr(&self) -> *const T {
-        // SAFETY: `offset` <= storage length by layout validity (checked when the
-        // tensor was constructed); `add` with offset == len (one-past-end) is allowed
-        // and never dereferenced unless an element exists.
-        unsafe { self.raw().as_ptr().add(self.layout().offset()) }
+        // the layout offset is within the storage by construction; `wrapping_add`
+        // keeps an empty storage's dangling base well-defined
+        self.storage().as_ptr().wrapping_add(self.layout().offset())
     }
 
+    /// Address of the tensor's first element for writes, in the backend address space.
+    ///
+    /// See also [`TensorAny::as_ptr`].
     pub fn as_mut_ptr(&mut self) -> *mut T
     where
         R: DataMutAPI,
     {
-        // SAFETY: same as `as_ptr` — offset within the storage by layout validity;
-        // the exclusive `&mut self` provides write provenance.
-        unsafe { self.raw_mut().as_mut_ptr().add(self.layout().offset()) }
+        // exclusive borrow provides write provenance; `wrapping_add` keeps an
+        // empty storage's dangling base well-defined
+        let offset = self.layout().offset();
+        self.storage_mut().as_mut_ptr().wrapping_add(offset)
     }
 }
 

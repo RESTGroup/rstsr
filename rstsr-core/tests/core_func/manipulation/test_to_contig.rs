@@ -22,7 +22,7 @@ mod test_to_contig_behavior {
         // to_contig with RowMajor should return view
         let result = a.to_contig(RowMajor);
         assert!(!result.is_owned());
-        assert!(core::ptr::eq(result.raw().as_ptr(), a.raw().as_ptr()));
+        assert!(core::ptr::eq(result.as_ptr(), a.as_ptr()));
 
         // to_contig with ColMajor should copy
         let result = a.to_contig(ColMajor);
@@ -44,7 +44,7 @@ mod test_to_contig_behavior {
         // to_contig with ColMajor should return view
         let result = a.to_contig(ColMajor);
         assert!(!result.is_owned());
-        assert!(core::ptr::eq(result.raw().as_ptr(), a.raw().as_ptr()));
+        assert!(core::ptr::eq(result.as_ptr(), a.as_ptr()));
 
         // to_contig with RowMajor should copy
         let result = a.to_contig(RowMajor);
@@ -131,8 +131,8 @@ mod test_to_contig_behavior {
         assert!(contig_f.f_contig());
 
         // Both should have same values when iterated
-        let vec_c: Vec<_> = contig_c.view().iter().collect();
-        let vec_f: Vec<_> = contig_f.view().iter().collect();
+        let vec_c: Vec<_> = contig_c.to_contig(RowMajor).into_shape([-1]).to_vec();
+        let vec_f: Vec<_> = contig_f.to_contig(RowMajor).into_shape([-1]).to_vec();
         assert_eq!(vec_c, vec_f);
     }
 
@@ -237,10 +237,10 @@ mod test_to_contig_behavior {
         let contig_c = sliced.to_contig(RowMajor);
         let contig_f = sliced.to_contig(ColMajor);
 
-        // Collect values
-        let original_values: Vec<f64> = sliced.iter().copied().collect();
-        let c_values: Vec<f64> = contig_c.view().iter().copied().collect();
-        let f_values: Vec<f64> = contig_f.view().iter().copied().collect();
+        // Collect values (in logical C order, independent of the memory layout)
+        let original_values: Vec<f64> = sliced.to_contig(RowMajor).into_shape([-1]).to_vec();
+        let c_values: Vec<f64> = contig_c.to_contig(RowMajor).into_shape([-1]).to_vec();
+        let f_values: Vec<f64> = contig_f.to_contig(RowMajor).into_shape([-1]).to_vec();
 
         assert_eq!(original_values, c_values);
         assert_eq!(original_values, f_values);
@@ -265,7 +265,7 @@ mod test_to_prefer_behavior {
 
         let result = a.to_prefer(RowMajor);
         assert!(!result.is_owned()); // Should be view
-        assert!(core::ptr::eq(result.raw().as_ptr(), a.raw().as_ptr()));
+        assert!(core::ptr::eq(result.as_ptr(), a.as_ptr()));
     }
 
     #[test]

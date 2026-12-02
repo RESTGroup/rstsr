@@ -57,7 +57,7 @@ impl<B> TestCfg<B> {
 #[macro_export]
 macro_rules! specify_test {
     ($item:literal) => {{
-        static ITEM: &str = stringify!($item);
+        static ITEM: &str = $item;
         if !TESTCFG.to_test(&[CATEGORY, FUNC, ITEM]) {
             eprintln!("skip test {CATEGORY}::{FUNC}::{ITEM}");
             return;
