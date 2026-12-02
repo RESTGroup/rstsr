@@ -29,6 +29,11 @@ fn core_api_get_index() {
     assert!(a.get_index_f([0]).is_err());
     assert!(a.get_index_f([2, 0]).is_err());
     assert_eq!(a.into_shape([6]).to_vec(), vec![0, 1, 2, 3, 4, 5]);
+
+    // strided and offset 1-D views gather through the device copy
+    let v = rt::arange((6, &device)).into_shape([2, 3]);
+    assert_eq!(v.i((1, slice!(0, None, 2))).to_vec(), vec![3, 5]);
+    assert_eq!(v.i((0, slice!(1, None, 1))).to_vec(), vec![1, 2]);
 }
 
 // Compile-time shared-test selection; paths resolve inside the `core_func` symlink.

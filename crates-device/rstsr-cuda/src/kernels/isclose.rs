@@ -22,6 +22,19 @@ const BLOCK: u32 = 32;
 /// Grid cap; the grid-stride loop covers anything larger.
 const MAX_BLOCKS: usize = 1024;
 
+/// Block tail shared by both kernels: full-mask warp AND-reduction of `acc`
+/// into lane 0 (the block is exactly one warp) and the partial store; every
+/// block writes its partial, including after an early exit.
+const WARP_AND_STORE: &str = r#"
+    __syncwarp();
+    const int lane = (int)((unsigned)threadIdx.x & (unsigned)(warpSize - 1));
+    for (int off = warpSize >> 1; off > 0; off >>= 1) {
+        int other = __shfl_down_sync(0xffffffffu, acc, off);
+        acc = ((lane + off < warpSize) ? (acc & other) : acc);
+    }
+    if (lane == 0) { parts[blockIdx.x] = acc; }
+"#;
+
 const ISCLOSE_ENTRIES: &str = r#"
 extern "C" __global__ void rstsr_isclose_all_p(
     int* parts,
@@ -37,13 +50,7 @@ extern "C" __global__ void rstsr_isclose_all_p(
         rstsr_usz ib = rstsr_plan_offset(lin, bp, 0);
         if (!(@EXPR@)) { acc = 0; break; }
     }
-    __syncwarp();
-    const int lane = (int)((unsigned)threadIdx.x & (unsigned)(warpSize - 1));
-    for (int off = warpSize >> 1; off > 0; off >>= 1) {
-        int other = __shfl_down_sync(__activemask(), acc, off);
-        acc = ((lane + off < warpSize) ? (acc & other) : acc);
-    }
-    if (lane == 0) { parts[blockIdx.x] = acc; }
+    @REDUCE@
 }
 "#;
 
@@ -64,15 +71,10 @@ extern "C" __global__ void rstsr_isclose_all_generic(
         rstsr_usz ib = rstsr_iter_offset(lin, rank, shape, bstrides, boffset, col_major);
         if (!({expr})) {{ acc = 0; break; }}
     }}
-    __syncwarp();
-    const int lane = (int)((unsigned)threadIdx.x & (unsigned)(warpSize - 1));
-    for (int off = warpSize >> 1; off > 0; off >>= 1) {{
-        int other = __shfl_down_sync(__activemask(), acc, off);
-        acc = ((lane + off < warpSize) ? (acc & other) : acc);
-    }}
-    if (lane == 0) {{ parts[blockIdx.x] = acc; }}
+    {and_store}
 }}
-"#
+"#,
+        and_store = WARP_AND_STORE
     );
     assemble_source(includes, &body)
 }
@@ -131,18 +133,19 @@ where
     let _ga = order_input(a, exec)?;
     let _gb = order_input(b, exec)?;
 
+    let expr = crate::kernels::exprs::isclose_all_expr(
+        TA::CNAME,
+        TB::CNAME,
+        TP::CNAME,
+        TE::CNAME,
+        "a[ia]",
+        "b[ib]",
+        "rtol",
+        "atol",
+    )?;
+    let includes = [TA::INCLUDES, TB::INCLUDES, TE::INCLUDES].concat();
+
     if pa.is_generic() || pb.is_generic() {
-        let expr = crate::kernels::exprs::isclose_all_expr(
-            TA::CNAME,
-            TB::CNAME,
-            TP::CNAME,
-            TE::CNAME,
-            "a[ia]",
-            "b[ib]",
-            "rtol",
-            "atol",
-        )?;
-        let includes = [TA::INCLUDES, TB::INCLUDES, TE::INCLUDES].concat();
         let src = generic_source(TA::CNAME, TB::CNAME, TE::CNAME, &expr, &includes);
         let key = make_key(device.ordinal_obj(), "rstsr_isclose_all_generic", &src, &[])?;
         let f = device.ordinal_obj().kernel_function(&key)?;
@@ -170,18 +173,13 @@ where
             .arg_usize(n)
             .launch()?;
     } else {
-        let expr = crate::kernels::exprs::isclose_all_expr(
-            TA::CNAME,
-            TB::CNAME,
-            TP::CNAME,
-            TE::CNAME,
-            "a[ia]",
-            "b[ib]",
-            "rtol",
-            "atol",
-        )?;
-        let includes = [TA::INCLUDES, TB::INCLUDES, TE::INCLUDES].concat();
-        let subs = [("@TA@", TA::CNAME), ("@TB@", TB::CNAME), ("@TE@", TE::CNAME), ("@EXPR@", expr.as_str())];
+        let subs = [
+            ("@TA@", TA::CNAME),
+            ("@TB@", TB::CNAME),
+            ("@TE@", TE::CNAME),
+            ("@EXPR@", expr.as_str()),
+            ("@REDUCE@", WARP_AND_STORE),
+        ];
         let f = planned_function(device, "rstsr_isclose_all_p", &includes, &subs_disc(&subs), || {
             render(ISCLOSE_ENTRIES, &subs)
         })?;

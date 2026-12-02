@@ -62,7 +62,7 @@ compiled subset explicit in one entry file.
 | `operators` | `test_comparison` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_mean`, `test_nanargmax`, `test_nanargmin`, `test_std`, `test_var` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
-| real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` smoke test on CUDA |
+| real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
 
 ## Compile-time exclusions
 

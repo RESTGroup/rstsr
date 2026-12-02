@@ -818,8 +818,9 @@ where
     /// - [`TensorAny::as_mut_ptr`]: mutable form.
     /// - [`Storage::as_ptr`](crate::storage::device::Storage::as_ptr): storage base address.
     pub fn as_ptr(&self) -> *const T {
-        // SAFETY: the layout offset is within the storage by construction.
-        unsafe { self.storage().as_ptr().add(self.layout().offset()) }
+        // the layout offset is within the storage by construction; `wrapping_add`
+        // keeps an empty storage's dangling base well-defined
+        self.storage().as_ptr().wrapping_add(self.layout().offset())
     }
 
     /// Address of the tensor's first element for writes, in the backend address space.
@@ -829,10 +830,10 @@ where
     where
         R: DataMutAPI,
     {
+        // exclusive borrow provides write provenance; `wrapping_add` keeps an
+        // empty storage's dangling base well-defined
         let offset = self.layout().offset();
-        // SAFETY: the layout offset is within the storage by construction, and
-        // the exclusive borrow provides write provenance.
-        unsafe { self.storage_mut().as_mut_ptr().add(offset) }
+        self.storage_mut().as_mut_ptr().wrapping_add(offset)
     }
 }
 
