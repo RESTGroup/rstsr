@@ -106,15 +106,19 @@
 //!
 //! ```text
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --lib            # no device needed
-//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_kernels
-//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_matmul_tiled
-//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_matmul_naive
-//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_matmul_modes
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_kernels
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_tiled
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_naive
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_modes
 //! CUDARC_CUDA_VERSION=12060 cargo bench -p rstsr-cuda --bench bench_matmul   # timing per triple, shape, driver
-//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_pinned
-//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test test_cutensor_wrap  # needs a libcutensor.so on LD_LIBRARY_PATH; prints the cuTENSOR version it ran against
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_pinned
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_cutensor_wrap  # needs a libcutensor.so on LD_LIBRARY_PATH; prints the cuTENSOR version it ran against
 //! CUDARC_CUDA_VERSION=12060 cargo bench -p rstsr-cuda --bench bench_cutensor   # one-shot vs held plan vs cuBLAS chain; CSV + markdown
 //! ```
+//!
+//! `entry_develop` groups the former per-file development targets; a positional filter selects one
+//! module (for example `test_kernels`).
 //!
 //! Without a visible driver every hardware test prints `skipping: no CUDA device visible` and
 //! passes, so a green run on a machine without a GPU means *nothing ran*. `--lib` is the half that
@@ -125,12 +129,12 @@
 //! matmul drivers can do: with the 12.6 bindings of the lines above the classic entries take no
 //! math mode (`Pedantic`, `FastTF32`, `Fast16F`) and no FP64 fixed-point emulation; those drivers
 //! then decline and the chain falls through. Left unset, the version comes from `nvcc` (13.0 or
-//! newer carries everything); `test_matmul_modes` expects whichever was built.
+//! newer carries everything); `entry_develop::test_matmul_modes` expects whichever was built.
 //!
-//! `test_matmul_modes` also runs the type-triple layout matrix: every accelerated triple, eight
-//! argument shapes (plain, inner dot, the syrk look-alike, batched, transposed, broadcast,
-//! stepped), both default orders, on each serving driver alone, on the naive kernel and on the
-//! chain.
+//! `entry_develop::test_matmul_modes` also runs the type-triple layout matrix: every accelerated
+//! triple, eight argument shapes (plain, inner dot, the syrk look-alike, batched, transposed,
+//! broadcast, stepped), both default orders, on each serving driver alone, on the naive kernel and
+//! on the chain.
 //!
 //! Environment knobs, all read once per process and all kernel-build inputs (op behaviour,
 //! including which matmul drivers run, is set through [`flags::CudaRuntimeFlags`] instead):

@@ -5,8 +5,8 @@
 //! tiled driver through the device flags ([`MatMulDrivers::TILED`]), in every test that runs a
 //! matmul.
 //!
-//! `tests/test_kernels.rs` covers the same shapes through whatever the default is, so between the
-//! two files both paths have hardware evidence.
+//! `tests/entry_develop/test_kernels.rs` covers the same shapes through whatever the default is, so
+//! between the two files both paths have hardware evidence.
 
 use rstsr::prelude::*;
 use rstsr_cuda::prelude_dev::*;

@@ -40,8 +40,8 @@ Integer indexing via `Tensor::i` that fully reduces the result to a **0-d**
 (scalar) view returned the wrong element — it read offset 0, so e.g.
 `arange(10).i(9).to_scalar() == 0` (not 9). The indexing itself (`dim_select`)
 computed the layout offset correctly; the bug was in `TensorAny::to_scalar_f`,
-which read `vec[0]` from the raw buffer returned by `to_cpu_vec` instead of
-`vec[layout.offset()]`. Fixed: `to_scalar_f` now reads at the layout offset, so a
+which read `vec[0]` from the raw buffer returned by the old host-buffer extraction
+instead of `vec[layout.offset()]`. Fixed: `to_scalar_f` now reads at the layout offset, so a
 size-1 view reports its actual element regardless of where it slices into the
 buffer. (This also makes the `.i(...).to_scalar()` checks in
 `test_transpose::numpy_swapaxes` meaningful - they previously compared offset 0

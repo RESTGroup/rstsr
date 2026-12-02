@@ -408,8 +408,8 @@ the plan (extent, stride, dtype, alignment) before anything is enqueued.
 ```text
 cargo bench -p rstsr-cuda --bench bench_einsum      # GEMM shapes vs the cuBLAS chain, non-GEMM, host cost
 cargo bench -p rstsr-cuda --bench bench_cutensor    # the wrapper layer itself: one-shot vs held plan
-cargo test -p rstsr-cuda --test test_einsum         # both entries: the dtype matrix, paths, layouts, refusals
-cargo test -p rstsr-cuda --test test_cutensor_wrap  # the wrapper: descriptors, plans, shared-plan threads
+cargo test -p rstsr-cuda --test entry_develop test_einsum         # both entries: the dtype matrix, paths, layouts, refusals
+cargo test -p rstsr-cuda --test entry_develop test_cutensor_wrap  # the wrapper: descriptors, plans, shared-plan threads
 ```
 
 The GEMM-shaped cells of `bench_einsum` are within 0.3 % of the cuBLAS matmul chain on an RTX

@@ -1,7 +1,8 @@
 //! The naive matmul driver and the driver chain, on hardware.
 //!
-//! `tests/test_kernels.rs` covers the plain shapes through the default chain (cuBLAS first) and
-//! `tests/test_matmul_tiled.rs` the tiled kernel alone. This file covers what is new in the chain:
+//! `tests/entry_develop/test_kernels.rs` covers the plain shapes through the default chain (cuBLAS
+//! first) and `tests/entry_develop/test_matmul_tiled.rs` the tiled kernel alone. This file covers
+//! what is new in the chain:
 //!
 //! - the layouts the accelerated drivers decline (stepped operand, non-affine batch) now give the
 //!   right answer through the default chain, and the same answer with naive forced;

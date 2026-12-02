@@ -21,7 +21,7 @@ mod test_to_layout_behavior {
 
         let result = a.to_layout(layout);
         assert!(!result.is_owned());
-        assert!(core::ptr::eq(result.raw().as_ptr(), a.raw().as_ptr()));
+        assert!(core::ptr::eq(result.as_ptr(), a.as_ptr()));
     }
 
     #[test]
@@ -58,8 +58,8 @@ mod test_to_layout_behavior {
         assert!(result.c_contig());
 
         // Values should be preserved
-        let expected: Vec<i32> = a.view().iter().copied().collect();
-        let actual: Vec<i32> = result.view().iter().copied().collect();
+        let expected: Vec<i32> = a.view().into_shape([12]).to_vec();
+        let actual: Vec<i32> = result.to_vec();
         assert_eq!(expected, actual);
     }
 
