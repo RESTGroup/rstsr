@@ -291,8 +291,8 @@ fn isclose_nan_test(t: &str, x: &str) -> Option<String> {
 /// of C types `ta`/`tb`, promoted to `tp`, compared in the tolerance type
 /// `te`. Mirrors `rstsr_dtype_traits::isclose`: the pair is promoted, the
 /// difference is `ext_abs_diff` in the promoted type, and both sides are
-/// cast to `te` before the comparison. Integer differences wrap in the
-/// promoted width first (Rust `abs_diff` wraps; the C cast reproduces it).
+/// cast to `te` before the comparison. Integer differences take the CPU
+/// `ext_abs_diff` form (larger minus smaller in the promoted width).
 pub(crate) fn isclose_expr(
     ta: &str,
     tb: &str,
@@ -322,9 +322,9 @@ pub(crate) fn isclose_expr(
         // CPU ext_abs/ext_abs_diff of complex: the magnitude (real type)
         (format!("rstsr_cabs(({pa}) - ({pb}))"), abs(tp, t_real(tp), &pb), t_real(tp).to_string())
     } else if is_int_cname(tp) {
-        // wrap in the promoted width before casting, matching abs_diff
+        // larger minus smaller: no negative diff (signed) and no wrap (unsigned)
         (
-            format!("(({tp})(({pa}) - ({pb})))"),
+            format!("((({pa}) >= ({pb})) ? (({tp})(({pa}) - ({pb}))) : (({tp})(({pb}) - ({pa}))))"),
             format!("(({tp})((({pb}) > ({tp})0) ? ({pb}) : (({tp})0 - ({pb}))))"),
             tp.to_string(),
         )
@@ -396,18 +396,17 @@ mod isclose_tests {
     }
 
     #[test]
-    fn int_expr_wraps_in_promoted_width() {
+    fn int_expr_takes_magnitude() {
         let e = isclose_expr("int", "int", "int", "double", "a[ia]", "b[ib]", "rtol", "atol").unwrap();
         assert_eq!(
             e,
-            "(((double)(((int)((a[ia]) - (b[ib]))))) <= (atol) + (rtol) * \
-             ((double)(((int)(((b[ib]) > (int)0) ? (b[ib]) : ((int)0 - (b[ib])))))))"
+            "(((double)((((a[ia]) >= (b[ib])) ? ((int)((a[ia]) - (b[ib]))) : ((int)((b[ib]) - (a[ia])))))) \
+             <= (atol) + (rtol) * ((double)(((int)(((b[ib]) > (int)0) ? (b[ib]) : ((int)0 - (b[ib])))))))"
         );
-        // narrow unsigned: the wrapping cast precedes the tolerance cast
+        // unsigned: same branch form, so a < b never wraps
         let e = isclose_expr("unsigned char", "unsigned char", "unsigned char", "double", "a", "b", "rtol", "atol")
             .unwrap();
-        assert!(e.contains("((double)(((unsigned char)((a) - (b)))))"), "{e}");
-        assert!(e.contains("(unsigned char)0 - (b)"), "{e}");
+        assert!(e.contains("((a) >= (b)) ? ((unsigned char)((a) - (b))) : ((unsigned char)((b) - (a)))"), "{e}");
     }
 
     #[test]

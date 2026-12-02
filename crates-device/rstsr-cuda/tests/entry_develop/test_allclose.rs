@@ -240,6 +240,32 @@ fn mixed_dtypes() {
 }
 
 #[test]
+fn integer_operands_use_magnitude() {
+    require_cuda!();
+    let d = DeviceCuda::new(0);
+    let c = DeviceCpu::default();
+
+    // signed `a < b`: |a - b| must be a magnitude (a negative difference
+    // would satisfy `diff <= atol + rtol*|b|` for any tolerance)
+    let (a, b) = (vec![-3_i32, 1, -10, 7], vec![2_i32, 3, -5, 7]);
+    for (rtol, atol, want) in [(0.0, 0.0, false), (0.0, 4.0, false), (0.0, 5.0, true)] {
+        let got = rt::allclose(rt::asarray((a.clone(), &d)), rt::asarray((b.clone(), &d)), (rtol, atol));
+        let cpu = rt::allclose(rt::asarray((a.clone(), &c)), rt::asarray((b.clone(), &c)), (rtol, atol));
+        assert_eq!(got, want);
+        assert_eq!(got, cpu);
+    }
+
+    // unsigned `a < b`: no wraparound; |1 - 3| = 2 is within atol = 2 only
+    let (a, b) = (vec![1_u8, 5, 7], vec![3_u8, 5, 7]);
+    for (rtol, atol, want) in [(0.0, 1.0, false), (0.0, 2.0, true)] {
+        let got = rt::allclose(rt::asarray((a.clone(), &d)), rt::asarray((b.clone(), &d)), (rtol, atol));
+        let cpu = rt::allclose(rt::asarray((a.clone(), &c)), rt::asarray((b.clone(), &c)), (rtol, atol));
+        assert_eq!(got, want);
+        assert_eq!(got, cpu);
+    }
+}
+
+#[test]
 fn zero_size_refused() {
     require_cuda!();
     let d = DeviceCuda::new(0);
