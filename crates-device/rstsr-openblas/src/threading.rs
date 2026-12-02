@@ -1,4 +1,4 @@
-//! openblas threading
+#![doc = include_str!("threading.md")]
 
 use crate::prelude_dev::*;
 #[cfg(any(feature = "openmp", feature = "dynamic_loading"))]
@@ -56,8 +56,10 @@ pub fn get_parallel() -> OpenBLASParallel {
 /// by name at runtime: from the global scope when linked, from the loaded
 /// library under `dynamic_loading` (`libloading` opens it `RTLD_LOCAL`, which
 /// `dlsym(RTLD_DEFAULT)` cannot see). An absent symbol (older OpenBLAS,
-/// statically linked OpenBLAS, unsupported platform) means "no pin", and the
-/// guard in [`set_num_threads`] is bypassed.
+/// statically linked OpenBLAS, the stock macOS export list, unsupported
+/// platform) means "no pin" to this guard; with the stock macOS dylib the
+/// symbol is not exported, so the guard is inert and callers must follow the
+/// module-level threading contract.
 #[cfg(any(feature = "openmp", feature = "dynamic_loading"))]
 mod openmp_pin {
     use core::ffi::{c_int, CStr};
@@ -191,13 +193,16 @@ static INTERNAL: Mutex<OpenBLASConfig> = Mutex::new(OpenBLASConfig { parallel: N
 ///
 /// On an OpenMP build of OpenBLAS 0.3.34 or later, a thread count pinned by an
 /// out-of-band `openblas_set_num_threads*` call takes precedence over the OpenMP
-/// setting. The request is then widened to the pin (a narrower team would
-/// deadlock, OpenBLAS #5806) and a warning is printed once.
+/// setting. The request is then raised to at least the pin (a narrower team
+/// would deadlock, OpenBLAS #5806) and a warning is printed once if the two
+/// differ.
 ///
 /// This guard is best-effort: it only applies to calls that pass through here
 /// after the pin was set. A BLAS or LAPACK call made from a thread whose OpenMP
 /// setting is already narrower than the pin deadlocks before this can help, so
 /// do not call `openblas_set_num_threads*` in the same process at all.
+///
+/// See the [module documentation](self) for the full process-wide pin contract.
 pub fn set_num_threads(n: usize) {
     INTERNAL.lock().unwrap().set_num_threads(n);
 }
@@ -207,10 +212,18 @@ pub fn set_num_threads(n: usize) {
 /// On an OpenMP build this is the calling thread's OpenMP setting, which is what
 /// [`set_num_threads`] writes; it is not necessarily the width OpenBLAS uses
 /// when a thread count has been pinned (see [`set_num_threads`]).
+///
+/// See the [module documentation](self) for the pin contract.
 pub fn get_num_threads() -> usize {
     INTERNAL.lock().unwrap().get_num_threads()
 }
 
+/// Run `f` with the calling thread's OpenBLAS thread count set to
+/// `nthreads`, and restore the previous value after `f` returns.
+///
+/// On an OpenMP build this writes the calling thread's OpenMP ICV; it does not
+/// create or clear an OpenBLAS pin. See the [module documentation](self) for
+/// the pin contract.
 pub fn with_num_threads<F, R>(nthreads: usize, f: F) -> R
 where
     F: FnOnce() -> R,

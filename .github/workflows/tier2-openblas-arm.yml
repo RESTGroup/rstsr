@@ -1,5 +1,5 @@
-# Tier 2 — rstsr-openblas on arm64. Tier 2 runs on scheduled context and when
-# the `ci:full` label is set; on plain PRs it is skipped.
+# Tier 2 — rstsr-openblas on arm64 (Linux and macOS). Tier 2 runs on scheduled
+# context and when the `ci:full` label is set; on plain PRs it is skipped.
 # Tier assignments: rules/testing.md.
 name: tier2-openblas-arm
 
@@ -53,3 +53,66 @@ jobs:
     - name: test
       # --test-threads=1: parallel test threads oversubscribe the CPU, since each test calls multi-threaded BLAS
       run: RSTSR_DEV=1 cargo test -p rstsr-openblas --release --features="openmp linalg" -- --test-threads=1
+
+  unittests-macos-openmp:
+    # `ci:full` label: run the whole tier-2 surface on a PR.
+    if: github.event_name == 'push' || github.event.label.name == 'ci:full'
+    # Standard GitHub-hosted Apple Silicon runner. macos-14 was retired in
+    # Nov 2026; macos-15 is the current arm64 standard label.
+    runs-on: macos-15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+    steps:
+    - uses: actions/checkout@v4
+    - uses: Swatinem/rust-cache@v2
+      with:
+        prefix-key: openblas-macos-arm
+    - name: verify arm64 runner
+      run: test "$(uname -m)" = arm64
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: install OpenBLAS with OpenMP
+      # Homebrew's openblas formula passes USE_OPENMP=1 and links libomp on
+      # macOS (Apple Clang plus Homebrew gfortran), so this is an OpenMP build.
+      run: brew install openblas
+    - name: verify OpenBLAS version and OpenMP
+      run: |
+        python - <<'PY'
+        import ctypes
+        import re
+        import subprocess
+
+        prefix = subprocess.check_output(["brew", "--prefix", "openblas"], text=True).strip()
+        lib = ctypes.CDLL(f"{prefix}/lib/libopenblas.dylib")
+        lib.openblas_get_parallel.restype = ctypes.c_int
+        lib.openblas_get_config.restype = ctypes.c_char_p
+        config = lib.openblas_get_config().decode()
+        print(config)
+        match = re.search(r"OpenBLAS (\d+)\.(\d+)\.(\d+)", config)
+        assert match, f"cannot read OpenBLAS version from {config!r}"
+        version = tuple(int(part) for part in match.groups())
+        assert version >= (0, 3, 34), f"expected OpenBLAS >= 0.3.34, got {version}"
+        parallel = lib.openblas_get_parallel()
+        assert parallel == 2, f"expected OpenMP (2), got {parallel}"
+        PY
+    - name: install manifest generator
+      run: python -m pip install --upgrade pip numpy
+    - name: manifest initialization
+      # The Linux arm64 job validates the manifest; this job only needs the
+      # deterministic .npy files for the Rust suite.
+      run: |
+        cd rstsr-test-manifest/resources
+        python gen_rand_vec.py
+    - name: test
+      # The stock macOS dylib does not export the OpenBLAS pin flag, so the pin
+      # regression test cannot pass here; the module-level threading contract
+      # documents that limitation. This job exercises the rest of the OpenMP
+      # surface on macOS.
+      # --test-threads=1: parallel test threads oversubscribe the CPU.
+      run: |
+        export REST_EXT_DIR="$(brew --prefix openblas)/lib:$(brew --prefix libomp)/lib"
+        export RSTSR_OPENMP_LIB=omp
+        export RUST_MIN_STACK=16777216
+        RSTSR_DEV=1 cargo test -p rstsr-openblas --release --features="openmp linalg" -- --test-threads=1 --skip issue_openblas_omp_thread_pin
