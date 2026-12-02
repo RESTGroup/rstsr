@@ -368,6 +368,18 @@ assert np.isnan(residuals).all()
 assert rank == 511
 fingerprint(x), fingerprint(s), rank, residuals
 
+# an ordinary, well-conditioned system: identity plus a 0.2 * perturbation,
+# condition number ~5 (the case the entry tests must agree on across backends)
+
+a = a_raw[:128*64].copy().reshape(128, 64) * 0.2 + np.eye(128, 64)
+b = b_raw[:128].copy()
+x, residuals, rank, s = scipy.linalg.lstsq(a, b, cond=eps*128, lapack_driver="gelsd", check_finite=False)
+assert np.isclose(fingerprint(x), 5.51687243065502)
+assert np.isclose(fingerprint(s), 2.711544870405721)
+assert np.isclose(fingerprint(residuals), 350.6999231608634)
+assert rank == 64
+fingerprint(x), fingerprint(s), fingerprint(residuals), rank
+
 # ### lu
 
 # p_indices=True: A = L[P] @ U, P a vector of row indices (0-based)
