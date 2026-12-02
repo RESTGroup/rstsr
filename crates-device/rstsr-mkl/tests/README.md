@@ -12,6 +12,13 @@ Entry binaries (ADR-0012, entry-binary test matrix):
 
 None at entry level. Per-file dedicated exceptions (ADR-0012 §5): none yet.
 
+One semantic divergence is tolerated inside the shared body instead of a
+dedicated file: oneMKL 2026.2 treats `rcond <= 0` and `rcond >= 1` as a zero
+cutoff (the rank counts every non-zero singular value), where reference
+LAPACK clamps those degenerate values to `eps`;
+`linalg_func::func_f64::lstsq` therefore only requires one of the two
+defensible ranks there.
+
 ## Local build notes
 
 Prefer dynamic linking over the `dynamic_loading` feature (debug builds

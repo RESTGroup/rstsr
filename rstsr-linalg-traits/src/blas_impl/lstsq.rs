@@ -22,8 +22,9 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// # Policy
 ///
 /// - `rcond` is the LAPACK cutoff for small singular values; `None` uses `eps * max(M, N)`.
-///   Singular values at or below `rcond * s_max` count as zero; LAPACK clamps `rcond <= 0` and
-///   `rcond >= 1` to `eps`; NaN is an error.
+///   Singular values at or below `rcond * s_max` count as zero; NaN is an error. Reference LAPACK
+///   clamps `rcond <= 0` and `rcond >= 1` to `eps`, but some vendor builds count every non-zero
+///   singular value for those degenerate values, so the result depends on the backend there.
 /// - `residuals` are real (also for complex inputs): the column sums of squares of `b - a x` for a
 ///   tall full-rank slice, `NaN` where `rank < N`, empty where `M <= N`, and the column sums of
 ///   squares of `b` for an empty column space (`N == 0 < M`).

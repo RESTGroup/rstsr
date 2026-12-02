@@ -448,6 +448,18 @@ assert residuals.size == 0
 assert rank == 512
 fingerprint(np.abs(x)), fingerprint(s), fingerprint(residuals), rank
 
+# an ordinary, well-conditioned system: identity plus a 0.2 * perturbation,
+# condition number ~5.6 (the case the entry tests must agree on across backends)
+
+a = a_raw[:128*64].copy().reshape(128, 64) * 0.2 + np.eye(128, 64)
+b = b_raw[:128].copy().reshape(128, 1)
+x, residuals, rank, s = scipy.linalg.lstsq(a, b, cond=eps*128, lapack_driver="gelsd", check_finite=False)
+assert np.isclose(fingerprint(np.abs(x)), 4.922034656461529)
+assert np.isclose(fingerprint(s), 3.6730682489789257)
+assert np.isclose(fingerprint(np.real(residuals)), 834.4584094783997)
+assert rank == 64
+fingerprint(np.abs(x)), fingerprint(s), fingerprint(residuals), rank
+
 # ### lu
 
 a = a_raw[:1024*1024].copy().reshape(1024, 1024)
