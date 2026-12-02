@@ -47,8 +47,8 @@ use std::sync::Arc;
 
 use cudarc::driver::CudaFunction;
 
-use super::reduce_plan::{ReducePlan, BLOCK};
-use super::reduce_unary::{reduce_unary_function, AccSpec};
+use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
+use super::reduce_unary::{combine_geometry, reduce_unary_function, AccSpec};
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
 
@@ -122,6 +122,7 @@ impl PairOp {
 }
 
 const REDUCE_PAIR_ENTRY: &str = r#"
+@KEEP_MAP@
 #define RSTSR_INIT1       (@INIT@)
 #define RSTSR_INIT2       (@INIT2@)
 #define RSTSR_FOLD1(A, X) (@FOLD@)
@@ -130,32 +131,72 @@ const REDUCE_PAIR_ENTRY: &str = r#"
 #define RSTSR_COMB2(A, B) (@COMB2@)
 #define RSTSR_POST(V, V2) (@POST@)
 
+#define RSTSR_STORE(V, V2) do { \
+    if (j < n_out) { \
+        if (split == 1) c[j] = (@TOUT@)RSTSR_POST(V, V2); \
+        else { \
+            partial[cta * n_out + j] = (@TOUT@)(V); \
+            partial[split * n_out + cta * n_out + j] = (@TOUT@)(V2); \
+        } \
+    } \
+} while (0)
+
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
+    @TOUT@* __restrict__ partial,
     const @TIN@* __restrict__ a,
     rstsr_usz n_out,
     rstsr_usz n_contract,
-    rstsr_isz step,      // element step per contracted index
-    rstsr_isz out_step)  // element step per output index (unused when n_out == 1)
+    rstsr_isz step,
+    rstsr_keep_map keep,
+    rstsr_usz split,
+    rstsr_usz chunk)
 {
     const rstsr_usz lane = (rstsr_usz)threadIdx.x & (@LANES@ - 1u);
     const rstsr_usz j = (rstsr_usz)blockIdx.x * @OPB@ + ((rstsr_usz)threadIdx.x >> @LOG2_LANES@);
+    const rstsr_usz cta = (rstsr_usz)blockIdx.y;
 
-    // Out-of-range threads and lanes past `n_contract` keep the identity in *both* slots and still
-    // reach the shuffles below.
+    const rstsr_isz base = rstsr_keep_base(j, keep, @LANES@);
+
+    const rstsr_usz start = cta * chunk;
+    const rstsr_usz end = (start + chunk < n_contract) ? (start + chunk) : n_contract;
+
+#if @UNROLL@ == 4
+    @TACC@ a0 = RSTSR_INIT1, a1 = RSTSR_INIT1, a2 = RSTSR_INIT1, a3 = RSTSR_INIT1;
+    @TACC@ b0 = RSTSR_INIT2, b1 = RSTSR_INIT2, b2 = RSTSR_INIT2, b3 = RSTSR_INIT2;
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        const rstsr_usz stride = @LANES@;
+        rstsr_usz m = start + lane;
+        for (; m + 3u * stride < end; m += 4u * stride) {
+            @TACC@ x0 = (@TACC@)ap[(rstsr_isz)m * step];
+            @TACC@ x1 = (@TACC@)ap[(rstsr_isz)(m + stride) * step];
+            @TACC@ x2 = (@TACC@)ap[(rstsr_isz)(m + 2u * stride) * step];
+            @TACC@ x3 = (@TACC@)ap[(rstsr_isz)(m + 3u * stride) * step];
+            a0 = RSTSR_FOLD1(a0, x0); b0 = RSTSR_FOLD2(b0, x0);
+            a1 = RSTSR_FOLD1(a1, x1); b1 = RSTSR_FOLD2(b1, x1);
+            a2 = RSTSR_FOLD1(a2, x2); b2 = RSTSR_FOLD2(b2, x2);
+            a3 = RSTSR_FOLD1(a3, x3); b3 = RSTSR_FOLD2(b3, x3);
+        }
+        if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a0 = RSTSR_FOLD1(a0, x); b0 = RSTSR_FOLD2(b0, x); m += stride; }
+        if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a1 = RSTSR_FOLD1(a1, x); b1 = RSTSR_FOLD2(b1, x); m += stride; }
+        if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a2 = RSTSR_FOLD1(a2, x); b2 = RSTSR_FOLD2(b2, x); }
+    }
+    @TACC@ acc = RSTSR_COMB1(RSTSR_COMB1(a0, a1), RSTSR_COMB1(a2, a3));
+    @TACC@ acc2 = RSTSR_COMB2(RSTSR_COMB2(b0, b1), RSTSR_COMB2(b2, b3));
+#else
     @TACC@ acc = RSTSR_INIT1;
     @TACC@ acc2 = RSTSR_INIT2;
-    if (j < n_out) {
-        const @TIN@* ap = a + (rstsr_isz)j * out_step;
-        for (rstsr_usz m = lane; m < n_contract; m += @LANES@) {
-            const @TACC@ x_ = (@TACC@)ap[(rstsr_isz)m * step];
-            acc = RSTSR_FOLD1(acc, x_);
-            acc2 = RSTSR_FOLD2(acc2, x_);
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+            const @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step];
+            acc = RSTSR_FOLD1(acc, x);
+            acc2 = RSTSR_FOLD2(acc2, x);
         }
     }
+#endif
 
-    // Stage 1: within a warp. `__syncwarp()` forces reconvergence after the divergent guard, which
-    // is what makes `__activemask()` meaningful here.
     __syncwarp();
     const int ws = warpSize;
     for (int off = (@LANES@ <= 32 ? (@LANES@ >> 1) : (ws >> 1)); off > 0; off >>= 1) {
@@ -165,17 +206,13 @@ extern "C" __global__ void @NAME@(
         acc2 = (((rstsr_usz)off + lane < @LANES@) ? RSTSR_COMB2(acc2, other2) : acc2);
     }
 
-    // Stage 2: only when one output spans several warps. Statically dead for LANES <= 32.
     const int nw = @LANES@ / ws;
     if (@LANES@ > 32 && nw > 1) {
         __shared__ @TACC@ wpart[@MAXW@];
         __shared__ @TACC@ wpart2[@MAXW@];
         const int tl = (int)((unsigned)threadIdx.x & (unsigned)(ws - 1));
         const int wid = (int)((unsigned)threadIdx.x / (unsigned)ws);
-        if (tl == 0) {
-            wpart[wid] = acc;
-            wpart2[wid] = acc2;
-        }
+        if (tl == 0) { wpart[wid] = acc; wpart2[wid] = acc2; }
         __syncthreads();
 
         if (wid % nw == 0) {
@@ -187,12 +224,70 @@ extern "C" __global__ void @NAME@(
                 v = (((int)tl + off < nw) ? RSTSR_COMB1(v, o) : v);
                 v2 = (((int)tl + off < nw) ? RSTSR_COMB2(v2, o2) : v2);
             }
-            if (tl == 0 && j < n_out) c[j] = (@TOUT@)RSTSR_POST(v, v2);
+            if (tl == 0) { RSTSR_STORE(v, v2); }
         }
         return;
     }
 
-    if (lane == 0 && j < n_out) c[j] = (@TOUT@)RSTSR_POST(acc, acc2);
+    if (lane == 0) { RSTSR_STORE(acc, acc2); }
+}
+"#;
+
+/// Combine the two slots of a split pair reduction, in CTA order.
+const REDUCE_PAIR_COMBINE: &str = r#"
+#define RSTSR_COMB1(A, B) (@COMB@)
+#define RSTSR_COMB2(A, B) (@COMB2@)
+#define RSTSR_POST(V, V2) (@POST@)
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    const @TOUT@* __restrict__ partial,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz split)
+{
+    const rstsr_usz j = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
+    if (j >= n_out) return;
+    @TOUT@ acc = partial[j];
+    @TOUT@ acc2 = partial[split * n_out + j];
+    for (rstsr_usz cta = 1; cta < split; ++cta) {
+        acc = (@TOUT@)RSTSR_COMB1(acc, partial[cta * n_out + j]);
+        acc2 = (@TOUT@)RSTSR_COMB2(acc2, partial[split * n_out + cta * n_out + j]);
+    }
+    c[j] = (@TOUT@)RSTSR_POST(acc, acc2);
+}
+"#;
+
+/// Warp-per-output combine for a short split output.
+const REDUCE_PAIR_COMBINE_WARP: &str = r#"
+#define RSTSR_INIT1       (@INIT@)
+#define RSTSR_INIT2       (@INIT2@)
+#define RSTSR_COMB1(A, B) (@COMB@)
+#define RSTSR_COMB2(A, B) (@COMB2@)
+#define RSTSR_POST(V, V2) (@POST@)
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    const @TOUT@* __restrict__ partial,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz split)
+{
+    const rstsr_usz j = (rstsr_usz)blockIdx.x;
+    const int lane = (int)((unsigned)threadIdx.x & 31u);
+    @TACC@ acc = (@TACC@)(@INIT@);
+    @TACC@ acc2 = (@TACC@)(@INIT2@);
+    for (rstsr_usz cta = (rstsr_usz)lane; cta < split; cta += 32u) {
+        acc = RSTSR_COMB1(acc, (@TACC@)partial[cta * n_out + j]);
+        acc2 = RSTSR_COMB2(acc2, (@TACC@)partial[split * n_out + cta * n_out + j]);
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+        @TACC@ o = __shfl_down_sync(0xffffffffu, acc, off);
+        @TACC@ o2 = __shfl_down_sync(0xffffffffu, acc2, off);
+        acc = ((lane + off < 32) ? RSTSR_COMB1(acc, o) : acc);
+        acc2 = ((lane + off < 32) ? RSTSR_COMB2(acc2, o2) : acc2);
+    }
+    if (lane == 0) c[j] = (@TOUT@)RSTSR_POST(acc, acc2);
 }
 "#;
 
@@ -204,7 +299,7 @@ fn render(template: &str, subs: &[(&str, &str)]) -> String {
     s
 }
 
-/// Launch a two-slot reduction for a plan produced by [`super::reduce_plan::classify_reduce`].
+/// Launch a two-slot reduction for a plan produced by [`super::reduce_plan::classify_reduce_k`].
 ///
 /// Mirrors [`super::reduce_unary::reduce_unary_launch`] argument for argument: the plan is the same
 /// one, and both slots carry the accumulator's type, so `acc` supplies the single C name.
@@ -216,13 +311,13 @@ pub(crate) fn reduce_pair_launch<TIn, TOut>(
     lc: &Layout<IxD>,
     a: &CudaBuffer<TIn>,
     las: &Layout<IxD>,
-    plan: &ReducePlan,
+    plan: &ReducePlanK,
 ) -> Result<()>
 where
     TIn: CudaDType,
     TOut: CudaDType,
 {
-    let ReducePlan { lanes, block, n_contract, step_a, n_out, out_step_a, .. } = *plan;
+    let ReducePlanK { lanes, block, n_contract, con_step, n_out, keep, split, chunk, .. } = *plan;
 
     if n_out == 0 || n_contract == 0 {
         return Ok(());
@@ -240,7 +335,8 @@ where
     let _ga = crate::kernel::order_input(a, exec)?;
 
     let name = format!("rstsr_reduce_pair_{}", op.name());
-    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}", TIn::CNAME, acc.cname, TOut::CNAME);
+    let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
+    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, acc.cname, TOut::CNAME);
 
     // A mixed-dtype instantiation may need both types' includes; the same-dtype case is a no-op.
     let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
@@ -255,11 +351,11 @@ where
     let lanes_s = lanes.to_string();
     let log2_s = lanes.trailing_zeros().to_string();
     let maxw_s = MAX_WARPS_PER_BLOCK.to_string();
+    let unroll_s = unroll.to_string();
 
     let f: Arc<CudaFunction> = reduce_unary_function(device, &name, &disc, &includes, || {
         render(REDUCE_PAIR_ENTRY, &[
-            // Producers before consumers: `FOLD`/`COMB`/`POST` contain `@TACC@`, and both are
-            // *inside* the macro definitions above the body.
+            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
             ("@NAME@", name.as_str()),
             ("@FOLD@", op.fold()),
             ("@FOLD2@", op.fold2()),
@@ -275,6 +371,7 @@ where
             ("@LOG2_LANES@", log2_s.as_str()),
             ("@OPB@", opb.as_str()),
             ("@MAXW@", maxw_s.as_str()),
+            ("@UNROLL@", unroll_s.as_str()),
         ])
     })?;
 
@@ -283,15 +380,58 @@ where
     let c_typed: &mut CudaBuffer<TOut> =
         unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<TOut>> as *mut CudaBuffer<TOut>) };
 
+    let partial = if split > 1 {
+        let len = 2 * split as usize * n_out;
+        Some(CudaBuffer::<TOut>::new_f(exec, len)?)
+    } else {
+        None
+    };
+
     crate::kernel::FlatLaunch::new(exec, &f, grid_blocks)
         .arg_ptr(c_typed, lc.offset())
+        .arg_ptr_opt(partial.as_ref(), 0)
         .arg_ptr(a, las.offset())
         .arg_usize(n_out)
         .arg_usize(n_contract)
-        .arg_bytes(&step_a.to_ne_bytes())
-        .arg_bytes(&out_step_a.to_ne_bytes())
-        .explicit_shape((grid_blocks as u32, 1, 1), (block, 1, 1))
+        .arg_bytes(&con_step.to_ne_bytes())
+        .arg_bytes(keep.as_bytes())
+        .arg_usize(split as usize)
+        .arg_usize(chunk)
+        .explicit_shape((grid_blocks as u32, split, 1), (block, 1, 1))
         .launch()?;
+
+    if let Some(pbuf) = partial.as_ref() {
+        let (combine_blocks, combine_threads, warp_combine) = combine_geometry(op.name(), n_out, split)?;
+        let name2 = format!("{}_combine", op.name());
+        let disc2 = format!(
+            "{name2}|{}|{}|{}|B{block}|{}",
+            TIn::CNAME,
+            acc.cname,
+            TOut::CNAME,
+            if warp_combine { "W" } else { "T" }
+        );
+        let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
+            let template = if warp_combine { REDUCE_PAIR_COMBINE_WARP } else { REDUCE_PAIR_COMBINE };
+            render(template, &[
+                ("@NAME@", name2.as_str()),
+                ("@COMB@", op.comb()),
+                ("@COMB2@", op.comb2()),
+                ("@POST@", op.post()),
+                ("@INIT@", init),
+                ("@INIT2@", init),
+                ("@TACC@", acc.cname),
+                ("@TOUT@", TOut::CNAME),
+            ])
+        })?;
+        crate::kernel::FlatLaunch::new(exec, &f2, combine_blocks)
+            .arg_ptr(c_typed, lc.offset())
+            .arg_ptr(pbuf, 0)
+            .arg_usize(n_out)
+            .arg_usize(n_contract)
+            .arg_usize(split as usize)
+            .explicit_shape((combine_blocks as u32, 1, 1), (combine_threads, 1, 1))
+            .launch()?;
+    }
 
     let _go = crate::kernel::order_output(c, exec)?;
     Ok(())
@@ -362,6 +502,7 @@ mod tests {
     fn every_token_is_substituted() {
         let acc = AccSpec { cname: "double", pos_inf: "", neg_inf: "" };
         let src = render(REDUCE_PAIR_ENTRY, &[
+            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
             ("@NAME@", "k"),
             ("@FOLD@", PairOp::Var.fold()),
             ("@FOLD2@", PairOp::Var.fold2()),
@@ -377,8 +518,18 @@ mod tests {
             ("@LOG2_LANES@", "5"),
             ("@OPB@", "8"),
             ("@MAXW@", "8"),
+            ("@UNROLL@", "4"),
         ]);
         assert!(!src.contains('@'), "unsubstituted token in:\n{src}");
+        let src2 = render(REDUCE_PAIR_COMBINE, &[
+            ("@NAME@", "k2"),
+            ("@COMB@", PairOp::Var.comb()),
+            ("@COMB2@", PairOp::Var.comb2()),
+            ("@POST@", PairOp::Var.post()),
+            ("@TACC@", acc.cname),
+            ("@TOUT@", "double"),
+        ]);
+        assert!(!src2.contains('@'), "unsubstituted token in combine:\n{src2}");
         let _ = src.len();
     }
 }
