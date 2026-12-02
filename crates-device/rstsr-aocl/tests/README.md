@@ -18,7 +18,8 @@ None at entry level. Per-file dedicated exceptions (ADR-0012 §5): none yet.
 Prefer dynamic linking over the `dynamic_loading` feature (debug builds
 with runtime loading are extremely slow): set `RSTSR_DEV=1` and
 `AOCL_ROOT=<aocl>/<ver>/gcc/MT` and the dev `build.rs` links
-`blis-mt` + `flame` with rpath baked in.
+`blis-mt` + `flame` with an inherited rpath baked in (so `libflame`'s own
+`libaoclutils.so` dependency resolves without `LD_LIBRARY_PATH`).
 
 General guidance: avoid `dynamic_loading` unless it is the only way to
 build — runtime symbol resolution adds heavy per-call overhead in debug

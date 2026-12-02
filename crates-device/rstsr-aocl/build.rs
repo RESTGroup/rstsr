@@ -79,6 +79,12 @@ fn main() {
     }
     // embed rpath so the test binary resolves the dylibs at runtime without
     // re-exporting DYLD_LIBRARY_PATH / LD_LIBRARY_PATH.
+    // DT_RUNPATH covers the executable's own dependencies only; the backend's
+    // libraries need their own (e.g. AOCL libflame.so -> libaoclutils.so), so ask
+    // the linker for the inherited DT_RPATH tag instead.
+    if cfg!(target_os = "linux") {
+        println!("cargo:rustc-link-arg=-Wl,--disable-new-dtags");
+    }
     for d in collect_dirs(RPATH_VARS) {
         println!("cargo:rustc-link-arg=-Wl,-rpath,{}", d.display());
     }
