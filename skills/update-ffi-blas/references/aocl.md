@@ -32,9 +32,11 @@ trees, whether in the default root or under `-t`. Record the verified tarball
 and the resulting install tree in `CLAUDE.local.md` - later runs read the
 location from there, not from this reference.
 
-The version to record is the release (`5.3.0` as of 2026-10); it is echoed by
-`FLA_LIBFLAME_VERSION` in `FLAME.h`, by the top-level tarball name, and at
-runtime by `bli_info_get_version_str()` ("AOCL-BLAS 5.3.0 Build 20260507").
+The version to record is the release (`6.0.1` as of 2026-12); it is carried by
+the top-level tarball name. The component libraries inside it are 6.0.0 (only
+AOCL-Compression is 6.0.1), so `FLA_LIBFLAME_VERSION` in `FLAME.h` and
+`bli_info_get_version_str()` report "AOCL-BLAS 6.0.0 Build 20261026" - a
+release/component skew that is expected, not a wrong install.
 
 Layout of each tree: per-component dirs (`amd-blis`, `amd-libflame`, ...) plus
 merged `include_LP64`/`include_ILP64` and `lib_LP64`/`lib_ILP64`. MT vs ST
@@ -107,10 +109,13 @@ cargo fmt --all -- --check
 - **Coverage audit** (the crate has no checker script): every function in
   `src/blis/ffi_extern.rs` / `src/flame/ffi_extern.rs` should be an exported
   symbol of `libblis-mt.so` / `libflame.so`. Baseline misses are expected -
-  `bli_*` internals declared but not exported (~2k), the `lpgemm_*` family
-  (implemented in `libaocl-dlp`), and a few hundred libflame internals
-  (`AOCL_FAL_*`, `FLASH_*`, `FLA_Apply_*`). What matters is the **delta**
-  against the previous run: it must be explainable by the upstream change.
+  `bli_*` kernel/internal declarations that the shipped library does not
+  export (~2.1k), and ~290 libflame internals (`AOCL_FAL_*`, `FLASH_*`,
+  `FLA_Apply_*`). What matters is the **delta** against the previous run: it
+  must be explainable by the upstream change. New kernel declarations that
+  arrive with a release (e.g. the Zen 5/6 kernels in 6.0) are expected to land
+  in this baseline set, since they are compiled in only on the matching CPU
+  builds.
 
   ```bash
   # <install root> = the tree recorded in CLAUDE.local.md, e.g. ~/aocl/5.3.0
@@ -128,9 +133,10 @@ cargo fmt --all -- --check
   that prints `bli_info_get_version_str()`, runs a `cblas_dgemm` and a
   `LAPACKE_dsyevd`, executed with `RSTSR_DYLOAD_AOCL_BLIS` /
   `RSTSR_DYLOAD_AOCL_FLAME` pointed at `libblis-mt.so` / `libflame.so` in the
-  install tree's `MT/lib_LP64` (paths from `CLAUDE.local.md`). `libflame`
-  finds `libblis-mt` via its own rpath and links the system `libgomp`, so
-  there is no OpenMP preload dance (unlike MKL). Delete the example afterwards.
+  install tree's `MT/lib_LP64` (paths from `CLAUDE.local.md`), with that same
+  directory on `LD_LIBRARY_PATH` so `libflame` can resolve `libaoclutils.so`
+  (5.3+, see the pitfalls) and `libgomp` comes from the system - no
+  OpenMP preload dance (unlike MKL). Delete the example afterwards.
 
 ## Pitfalls
 
@@ -146,10 +152,30 @@ cargo fmt --all -- --check
   those glibc bitfields and drops `Copy`/`Clone` on some opaque structs; it
   trips `clippy::manual_div_ceil` / `clippy::ptr_offset_with_cast`, allowed at
   crate level in `src/lib.rs` alongside the pre-existing generated-code allows.
-- **Do not chase the unresolved `lpgemm_*` entries** by loading
-  `libaocl-dlp` from the crate; loading auxiliary runtimes is the
-  application's decision (same reasoning as MKL's OpenMP).
-- **Version policy**: patch by default; here 0.2.1 -> 0.3.0 because 5.3 widens
-  `FLA_Error`/`FLA_Dimension` and removes ~255 `bli_*` functions. Update the
-  crate readme's version line + changelog, `Cargo.toml`, and the root
-  `readme.md` table row.
+- **Do not chase unresolved auxiliary-runtime symbols** by loading
+  `libaocl-dlp` / `libaoclutils` from the crate; loading auxiliary runtimes is
+  the application's decision (same reasoning as MKL's OpenMP).
+- **AOCL 6.0 moved the DLP API out of `blis.h`**: the low-precision GEMM
+  family (`lpgemm_*`, `aocl_gemm_*`, `aocl_batch_gemm_*`, `aocl_reorder_*`,
+  ~460 declarations) now lives in the separate `aocl_dlp.h`, which this crate
+  does not vendor or bind. The `blis` module therefore loses those items on a
+  6.0 update - a user-visible break to record under API Breaking, not a
+  generator fault.
+- **AOCL's `libflame.so` needs `libaoclutils.so`**: `readelf -d` shows
+  `NEEDED libaoclutils.so` (already in 5.3; 6.0 also bumps the blend library's
+  SONAME, `libblis-mt.so.5` -> `.so.6`) and no rpath of its own, so a dlopen of
+  `libflame.so` fails ("libaoclutils.so: cannot open shared object file")
+  unless `MT/lib_LP64` is on `LD_LIBRARY_PATH`, even when
+  `RSTSR_DYLOAD_AOCL_FLAME` is absolute. The crate's `lapack`/`lapacke`
+  dynamic-loading panic message carries the same hint; keep it when editing
+  those hand-written `mod.rs` files.
+- **Header set grows, vendored subset stays**: 6.0 adds top-level C headers
+  (`aocl_dlp.h`, `aocl_dlp_config.h`, `aoclPrefix.h`, ...), C++/Fortran
+  variants, and subdirectories (`Au/`, `Capi/`, `classic/`, `alcp/`, ...) that
+  the 60-file vendored subset does not carry. Refresh the existing files and
+  leave the subset unchanged unless a generator input is added deliberately.
+- **Version policy**: patch by default; a user-visible break bumps the middle
+  number (0.2.1 -> 0.3.0 when 5.3 widened `FLA_Error`/`FLA_Dimension` and
+  removed ~255 `bli_*` functions; 0.3.0 -> 0.4.0 when 6.0 dropped the DLP API
+  from `blis.h`). Update the crate readme's version line + changelog,
+  `Cargo.toml`, and the root `readme.md` table row.

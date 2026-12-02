@@ -29,15 +29,22 @@ sh ./intel-onemkl-<version>_offline.sh -a --silent --eula accept \
 Record the installer and the resulting install tree in `CLAUDE.local.md`;
 later runs read the location from there, not from this reference.
 
+The download page is not scriptable (it answers 403 to non-browser clients), so
+the Linux offline `.sh` URL has to be found elsewhere: vcpkg's
+`ports/intel-mkl/portfile.cmake` records the current `IRC_NAS` directory plus
+the exact filename for each platform (2026.2.0 = build `.890`, dir
+`97415287-271a-4d14-967f-72e2d9ceeb1e`); probe the candidate with `curl -I` and
+confirm the `Content-Length` before downloading.
+
 The version to record is in `mkl/<ver>/include/mkl_version.h`
-(`INTEL_MKL_VERSION`, e.g. `20260100` = 2026.1; `__INTEL_MKL_BUILD_DATE` is the
-release build date). PyPI `mkl-include` / `mkl` wheels are an alternative
-header/lib source but not the tracked install.
+(`INTEL_MKL_VERSION`, e.g. `20260100` = 2026.1, `20260200` = 2026.2;
+`__INTEL_MKL_BUILD_DATE` is the release build date). PyPI `mkl-include` / `mkl`
+wheels are an alternative header/lib source but not the tracked install.
 
 ## Vendored headers
 
 `header/` is the binding input: the classic C headers copied verbatim from
-`mkl/<ver>/include` (48 headers as of 2026.1). The install's
+`mkl/<ver>/include` (48 headers as of 2026.2). The install's
 `*_omp_offload.h` / `*_omp_variant.h` headers are **not** vendored - the crate
 binds the classic interface only. Refresh each already-vendored file from the
 new install and byte-verify (any difference beyond the ones upstream really
