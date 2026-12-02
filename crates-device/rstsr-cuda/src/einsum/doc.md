@@ -205,21 +205,25 @@ and a contraction on one device may use different precisions.
 
 | flag | read by contractions with an output of | variants |
 |---|---|---|
-| [`CudaRuntimeFlags::cutensor_compute_32f`]: [`CutensorCompute32F`] | `f32`, `Complex<f32>` | `F32` (default), `TF32`, `ThreeXTF32`, `F16BF`, `F16F`, `FourX16F`, `NineX16BF` |
-| [`CudaRuntimeFlags::cutensor_compute_64f`]: [`CutensorCompute64F`] | `f64`, `Complex<f64>` | `F64` (default), `F32`, `EightXInt8` |
+| [`CudaRuntimeFlags::cutensor_compute_32f`]: [`CutensorCompute32F`] | `f32`, `Complex<f32>` | `F32` (default), `TF32`, `TF32x3`, `BF16`, `F16`, `F16x4`, `BF16x9` |
+| [`CudaRuntimeFlags::cutensor_compute_64f`]: [`CutensorCompute64F`] | `f64`, `Complex<f64>` | `F64` (default), `F32`, `INT8x8` |
 | — | `f16`, `bf16` | no flag: `F32` always (operands in the half, accumulation in `f32`) |
+
+The variant names follow cuTENSOR's descriptors, the count-first compensated ones spelled
+format-first (`TF32x3` is cuTENSOR's `3XTF32`, `F16x4` its `4X16F`, `BF16x9` its `9X16BF`,
+`INT8x8` its `8XINT8`); the trace and the version notes below keep the library's spelling.
 
 - `F32` / `F64`: the strict descriptors, full precision in the output's format.
 - `TF32`: the `f32` inputs down-converted to TF32 (10 mantissa bits) for the tensor cores; the
   fastest `f32` path on Ampere and newer, at a relative error around 1e-3 in the crate's tests
   (the tests hold `F32` to 1e-6).
-- `ThreeXTF32`: TF32 tensor cores with a 3-pass error compensation, `f32`-like accuracy at about
+- `TF32x3`: TF32 tensor cores with a 3-pass error compensation, `f32`-like accuracy at about
   a third of `TF32`'s throughput.
-- `F16BF`, `F16F`, `FourX16F`, `NineX16BF`: down-conversion to `bf16` or `f16`, the last two with
-  multi-pass compensation; `EightXInt8` (64F): an 8-bit fixed-point emulation. Available from
+- `BF16`, `F16`, `F16x4`, `BF16x9`: down-conversion to `bf16` or `f16`, the last two with
+  multi-pass compensation; `INT8x8` (64F): an 8-bit fixed-point emulation. Available from
   cuTENSOR 2.x on, see [resolution](#resolution-and-fallback).
-- `Complex<f32>` keeps `TF32`, `ThreeXTF32` and `NineX16BF`, and silently resolves the
-  `f16` / `bf16` product modes (`F16BF`, `F16F`, `FourX16F`) to `F32`: the library has no complex
+- `Complex<f32>` keeps `TF32`, `TF32x3` and `BF16x9`, and silently resolves the
+  `f16` / `bf16` product modes (`BF16`, `F16`, `F16x4`) to `F32`: the library has no complex
   half contraction descriptor.
 
 ## Setting a mode
@@ -389,7 +393,7 @@ the plan (extent, stride, dtype, alignment) before anything is enqueued.
 
 - Each step computes under its [compute descriptor](#compute-modes): `F32` / `F64` accumulate in
   the output's format, a reduced-precision descriptor down-converts the inputs as it says and
-  lowers the accuracy accordingly (`TF32` to about 1e-3 relative, `ThreeXTF32` and the
+  lowers the accuracy accordingly (`TF32` to about 1e-3 relative, `TF32x3` and the
   compensated modes to near `f32`).
 - A half contraction accumulates in `f32` and rounds to the half at the store; a multi-step
   contraction stores each intermediate in the operand dtype, so a half path rounds once per step.

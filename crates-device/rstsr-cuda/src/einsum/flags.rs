@@ -2,12 +2,15 @@
 //! one enum per output family, one flags field per family, so a mode cannot
 //! be set for a family the call does not use.
 //!
+//! Variants are cuTENSOR's descriptor names, the count-first compensated ones
+//! spelled format-first (`TF32x3` for `3XTF32`); the trace prints the library's spelling.
+//!
 //! The descriptor is the *minimum* accuracy guarantee of the internal
 //! arithmetic. A variant the output type cannot serve by cuTENSOR's own
 //! table, or whose descriptor symbol the loaded library lacks (an older
 //! `libcutensor`), resolves to the strict descriptor — the matmul precedent
 //! "a mode the triple cannot serve resolves to the default". A descriptor the
-//! *hardware* still declines at plan time (e.g. `EightXInt8` off Hopper) is
+//! *hardware* still declines at plan time (e.g. `INT8x8` off Hopper) is
 //! the executor's strict retry, not a resolution failure.
 //!
 //! Precedence of the settings: the flags field read here is the device's
@@ -30,16 +33,16 @@ pub enum CutensorCompute32F {
     F32,
     /// TensorFloat-32 products, fp32 accumulate (Ampere+).
     TF32,
-    /// Three TF32 products per fp32 multiply, near-fp32 accuracy.
-    ThreeXTF32,
-    /// Bfloat16 products per fp32 multiply (fastest, least accurate).
-    F16BF,
-    /// Half products per fp32 multiply.
-    F16F,
-    /// Two fp16 values per fp32 multiply (Blackwell+).
-    FourX16F,
-    /// Three bf16 values per fp32 multiply, 23 mantissa bits (Hopper+).
-    NineX16BF,
+    /// Three TF32 products per fp32 multiply, near-fp32 accuracy (cuTENSOR `3XTF32`).
+    TF32x3,
+    /// Bfloat16 products per fp32 multiply (fastest, least accurate; cuTENSOR `16BF`).
+    BF16,
+    /// Half products per fp32 multiply (cuTENSOR `16F`).
+    F16,
+    /// Two fp16 values per fp32 multiply (Blackwell+; cuTENSOR `4X16F`).
+    F16x4,
+    /// Three bf16 values per fp32 multiply, 23 mantissa bits (Hopper+; cuTENSOR `9X16BF`).
+    BF16x9,
 }
 
 /// The short name of a resolved descriptor, for the einsum trace line:
@@ -79,11 +82,11 @@ impl CutensorCompute32F {
         match self {
             Self::F32 => strict,
             Self::TF32 => compute_desc::desc_tf32().or(strict),
-            Self::ThreeXTF32 => compute_desc::desc_3xtf32().or(strict),
-            Self::F16BF => compute_desc::desc_16bf().or(strict),
-            Self::F16F => compute_desc::desc_16f().or(strict),
-            Self::FourX16F => compute_desc::desc_4x16f().or(strict),
-            Self::NineX16BF => compute_desc::desc_9x16bf().or(strict),
+            Self::TF32x3 => compute_desc::desc_3xtf32().or(strict),
+            Self::BF16 => compute_desc::desc_16bf().or(strict),
+            Self::F16 => compute_desc::desc_16f().or(strict),
+            Self::F16x4 => compute_desc::desc_4x16f().or(strict),
+            Self::BF16x9 => compute_desc::desc_9x16bf().or(strict),
         }
     }
 
@@ -92,7 +95,7 @@ impl CutensorCompute32F {
     /// to the strict `F32`.
     pub fn descriptor_complex(self) -> Result<sys::cutensorComputeDescriptor_t> {
         match self {
-            Self::F16BF | Self::F16F | Self::FourX16F => compute_desc::desc_32f(),
+            Self::BF16 | Self::F16 | Self::F16x4 => compute_desc::desc_32f(),
             other => other.descriptor_real(),
         }
     }
@@ -107,9 +110,9 @@ pub enum CutensorCompute64F {
     F64,
     /// fp32 accumulate (no tensor cores either).
     F32,
-    /// INT8-based fp64 emulation (Hopper+; declined by older hardware at
-    /// plan, where the executor retries the strict descriptor once).
-    EightXInt8,
+    /// INT8-based fp64 emulation (cuTENSOR `8XINT8`, Hopper+; declined by older hardware
+    /// at plan, where the executor retries the strict descriptor once).
+    INT8x8,
 }
 
 impl CutensorCompute64F {
@@ -119,7 +122,7 @@ impl CutensorCompute64F {
         match self {
             Self::F64 => strict,
             Self::F32 => compute_desc::desc_32f().or(strict),
-            Self::EightXInt8 => compute_desc::desc_8xint8().or(strict),
+            Self::INT8x8 => compute_desc::desc_8xint8().or(strict),
         }
     }
 }
@@ -246,16 +249,16 @@ mod tests {
         for m in [
             CutensorCompute32F::F32,
             CutensorCompute32F::TF32,
-            CutensorCompute32F::ThreeXTF32,
-            CutensorCompute32F::F16BF,
-            CutensorCompute32F::F16F,
-            CutensorCompute32F::FourX16F,
-            CutensorCompute32F::NineX16BF,
+            CutensorCompute32F::TF32x3,
+            CutensorCompute32F::BF16,
+            CutensorCompute32F::F16,
+            CutensorCompute32F::F16x4,
+            CutensorCompute32F::BF16x9,
         ] {
             let _ = m.descriptor_real();
             let _ = m.descriptor_complex();
         }
-        for m in [CutensorCompute64F::F64, CutensorCompute64F::F32, CutensorCompute64F::EightXInt8] {
+        for m in [CutensorCompute64F::F64, CutensorCompute64F::F32, CutensorCompute64F::INT8x8] {
             let _ = m.descriptor();
         }
         let _ = <half::f16 as CutensorComputeMode>::cutensor_descriptor(());
@@ -267,20 +270,20 @@ mod tests {
     fn mode_read_from_the_family_field() {
         let flags = CudaRuntimeFlags {
             cutensor_compute_32f: CutensorCompute32F::TF32,
-            cutensor_compute_64f: CutensorCompute64F::EightXInt8,
+            cutensor_compute_64f: CutensorCompute64F::INT8x8,
             ..CudaRuntimeFlags::default()
         };
         assert_eq!(<f32 as CutensorComputeMode>::cutensor_mode(&flags), CutensorCompute32F::TF32);
         assert_eq!(<Complex<f32> as CutensorComputeMode>::cutensor_mode(&flags), CutensorCompute32F::TF32);
-        assert_eq!(<f64 as CutensorComputeMode>::cutensor_mode(&flags), CutensorCompute64F::EightXInt8);
-        assert_eq!(<Complex<f64> as CutensorComputeMode>::cutensor_mode(&flags), CutensorCompute64F::EightXInt8);
+        assert_eq!(<f64 as CutensorComputeMode>::cutensor_mode(&flags), CutensorCompute64F::INT8x8);
+        assert_eq!(<Complex<f64> as CutensorComputeMode>::cutensor_mode(&flags), CutensorCompute64F::INT8x8);
         assert_eq!(<half::f16 as CutensorComputeMode>::cutensor_mode(&flags), ());
     }
 
     /// The complex output downgrades exactly the half-width product modes.
     #[test]
     fn complex_downgrade_table() {
-        let downgrades = [CutensorCompute32F::F16BF, CutensorCompute32F::F16F, CutensorCompute32F::FourX16F];
+        let downgrades = [CutensorCompute32F::BF16, CutensorCompute32F::F16, CutensorCompute32F::F16x4];
         for m in downgrades {
             // Without hardware both resolve-or-error identically; the table is
             // exercised on hardware in tests/test_einsum.rs.
