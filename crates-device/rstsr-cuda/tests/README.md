@@ -104,9 +104,11 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
 
 ## Notes
 
-- `OpAllCloseAPI::allclose_all` is a host fallback (`asarray_f` + storage `to_cpu_vec` + `isclose`)
-  until the CUDA isclose kernel exists. It preserves the shared test
-  assertions, including their broadcast/NaN behavior.
+- `OpAllCloseAPI::allclose_all` is the fused isclose kernel (`kernels::isclose`): the promoted
+  `isclose` predicate is evaluated elementwise over the broadcast layouts (arbitrary strides,
+  tolerances as kernel arguments), so the shared test assertions — including broadcast/NaN
+  behavior — run natively on the device. `allclose_axes` stays `unimplemented!` like on the CPU.
+  Hardware coverage: `entry_develop::test_allclose`.
 - `TensorAny::as_ptr` on CUDA returns a device address. Tests compare it with
   other pointers from the same storage; they do not dereference it.
 - Run with one test thread (the core body and the device share one GPU):

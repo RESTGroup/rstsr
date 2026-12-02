@@ -9,6 +9,7 @@
 //! coincide (`fmax/fmin` + explicit NaN guards, `rint`, `trunc`, ...).
 
 use crate::dtype::{is_complex_cname, is_half_cname, is_int_cname, is_unsigned_cname};
+use crate::kernels_ops::cast_expr_c;
 
 /// The compute-type C name an operand computes in (half promotes to
 /// float, complex stays complex, everything else is itself).
@@ -270,3 +271,170 @@ pub(crate) fn abs(tx: &str, tout: &str, x: &str) -> String {
 }
 
 /* #endregion */
+
+/* #region isclose */
+
+use crate::prelude_dev::*;
+
+/// NaN test on a raw operand, or `None` when the type has no NaN.
+fn isclose_nan_test(t: &str, x: &str) -> Option<String> {
+    match t {
+        "float" | "double" => Some(format!("isnan({x})")),
+        "__half" => Some(format!("isnan(__half2float({x}))")),
+        "__nv_bfloat16" => Some(format!("isnan(__bfloat162float({x}))")),
+        "rstsr_c32" | "rstsr_c64" => Some(format!("(isnan(({x}).re) || isnan(({x}).im))")),
+        _ => None,
+    }
+}
+
+/// `isclose` comparison `(diff <= atol + rtol * absb)` on operands `x`/`y`
+/// of C types `ta`/`tb`, promoted to `tp`, compared in the tolerance type
+/// `te`. Mirrors `rstsr_dtype_traits::isclose`: the pair is promoted, the
+/// difference is `ext_abs_diff` in the promoted type, and both sides are
+/// cast to `te` before the comparison. Integer differences wrap in the
+/// promoted width first (Rust `abs_diff` wraps; the C cast reproduces it).
+pub(crate) fn isclose_expr(
+    ta: &str,
+    tb: &str,
+    tp: &str,
+    te: &str,
+    x: &str,
+    y: &str,
+    rtol: &str,
+    atol: &str,
+) -> Result<String> {
+    if is_half_cname(te) {
+        return Err(rstsr_error!(UnImplemented, "half tolerance type is not supported for CUDA isclose"));
+    }
+    // operand load target: complex stays complex (the difference is taken
+    // in the complex type, then `rstsr_cabs`); half loads into float
+    let load_t = if is_complex_cname(tp) {
+        tp
+    } else if is_half_cname(tp) {
+        "float"
+    } else {
+        tp
+    };
+    let pa = cast_expr_c(ta, load_t, x)?;
+    let pb = cast_expr_c(tb, load_t, y)?;
+    // `cd_t` is the type the difference/absb live in before the `te` cast
+    let (diff, absb, cd_t) = if is_complex_cname(tp) {
+        // CPU ext_abs/ext_abs_diff of complex: the magnitude (real type)
+        (format!("rstsr_cabs(({pa}) - ({pb}))"), abs(tp, t_real(tp), &pb), t_real(tp).to_string())
+    } else if is_int_cname(tp) {
+        // wrap in the promoted width before casting, matching abs_diff
+        (
+            format!("(({tp})(({pa}) - ({pb})))"),
+            format!("(({tp})((({pb}) > ({tp})0) ? ({pb}) : (({tp})0 - ({pb}))))"),
+            tp.to_string(),
+        )
+    } else if tp == "bool" {
+        (format!("((bool)(({pa}) - ({pb})))"), format!("({pb})"), "bool".to_string())
+    } else {
+        // float/half: IEEE |a-b| equals the CPU's branch-form
+        // ext_abs_diff for every input incl. NaN
+        (abs(load_t, load_t, &format!("({pa}) - ({pb})")), abs(load_t, load_t, &pb), load_t.to_string())
+    };
+    let cd = if cd_t == te { diff } else { cast_expr_c(&cd_t, te, &diff)? };
+    let cb = if cd_t == te { absb } else { cast_expr_c(&cd_t, te, &absb)? };
+    Ok(format!("({cd} <= ({atol}) + ({rtol}) * {cb})"))
+}
+
+/// Equal-NaN arm of `isclose` on the raw operands; `"0"` when either side
+/// has no NaN representation (promotion preserves NaN-ness, so testing the
+/// raw operands matches the CPU's promoted check).
+pub(crate) fn isclose_nan_expr(ta: &str, x: &str, tb: &str, y: &str) -> Result<String> {
+    match (isclose_nan_test(ta, x), isclose_nan_test(tb, y)) {
+        (Some(a), Some(b)) => Ok(format!("(({a}) && ({b}))")),
+        _ => Ok("0".to_string()),
+    }
+}
+
+/// Full `isclose` predicate: the comparison plus the `equal_nan` arm when
+/// any operand type carries NaN (`equal_nan` names the kernel's int flag).
+pub(crate) fn isclose_all_expr(
+    ta: &str,
+    tb: &str,
+    tp: &str,
+    te: &str,
+    x: &str,
+    y: &str,
+    rtol: &str,
+    atol: &str,
+) -> Result<String> {
+    let cmp = isclose_expr(ta, tb, tp, te, x, y, rtol, atol)?;
+    let nan = isclose_nan_expr(ta, x, tb, y)?;
+    Ok(if nan == "0" { cmp } else { format!("(({cmp}) || ((equal_nan != 0) && ({nan})))") })
+}
+
+#[cfg(test)]
+mod isclose_tests {
+    use super::*;
+
+    #[test]
+    fn float_expr_compares_in_tolerance_type() {
+        let e = isclose_expr("double", "double", "double", "double", "a[i]", "b[i]", "rtol", "atol").unwrap();
+        assert_eq!(e, "(fabs((a[i]) - (b[i])) <= (atol) + (rtol) * fabs(b[i]))");
+        // f32 operands compared against f64 tolerances: cast before compare
+        let e = isclose_expr("float", "float", "float", "double", "a[ia]", "b[ib]", "rtol", "atol").unwrap();
+        assert_eq!(e, "(((double)(fabsf((a[ia]) - (b[ib])))) <= (atol) + (rtol) * ((double)(fabsf(b[ib]))))");
+    }
+
+    #[test]
+    fn half_operand_computes_in_float() {
+        let e = isclose_expr("__half", "__half", "__half", "float", "a[ia]", "b[ib]", "rtol", "atol").unwrap();
+        assert!(e.contains("fabsf("), "{e}");
+        assert!(e.contains("__half2float(a[ia])"), "{e}");
+        assert!(e.contains("__half2float(b[ib])"), "{e}");
+        // half arithmetic never happens in half: no store-back conversion
+        assert!(!e.contains("__float2half"), "{e}");
+    }
+
+    #[test]
+    fn half_tolerance_refused() {
+        assert!(isclose_expr("float", "float", "float", "__half", "a", "b", "rtol", "atol").is_err());
+    }
+
+    #[test]
+    fn int_expr_wraps_in_promoted_width() {
+        let e = isclose_expr("int", "int", "int", "double", "a[ia]", "b[ib]", "rtol", "atol").unwrap();
+        assert_eq!(
+            e,
+            "(((double)(((int)((a[ia]) - (b[ib]))))) <= (atol) + (rtol) * \
+             ((double)(((int)(((b[ib]) > (int)0) ? (b[ib]) : ((int)0 - (b[ib])))))))"
+        );
+        // narrow unsigned: the wrapping cast precedes the tolerance cast
+        let e = isclose_expr("unsigned char", "unsigned char", "unsigned char", "double", "a", "b", "rtol", "atol")
+            .unwrap();
+        assert!(e.contains("((double)(((unsigned char)((a) - (b)))))"), "{e}");
+        assert!(e.contains("(unsigned char)0 - (b)"), "{e}");
+    }
+
+    #[test]
+    fn complex_expr_uses_magnitude() {
+        let e = isclose_expr("rstsr_c64", "rstsr_c64", "rstsr_c64", "double", "a[i]", "b[i]", "rtol", "atol").unwrap();
+        assert_eq!(e, "(rstsr_cabs((a[i]) - (b[i])) <= (atol) + (rtol) * rstsr_cabs(b[i]))");
+        // complex vs real: real side widens to the complex promotion
+        let e = isclose_expr("rstsr_c64", "double", "rstsr_c64", "double", "a[i]", "b[i]", "rtol", "atol").unwrap();
+        assert!(e.contains("rstsr_make_complex"), "{e}");
+    }
+
+    #[test]
+    fn nan_arm_per_dtype() {
+        let e = isclose_nan_expr("double", "a[i]", "double", "b[i]").unwrap();
+        assert_eq!(e, "((isnan(a[i])) && (isnan(b[i])))");
+        let e = isclose_nan_expr("rstsr_c64", "a[i]", "rstsr_c64", "b[i]").unwrap();
+        assert_eq!(e, "(((isnan((a[i]).re) || isnan((a[i]).im))) && ((isnan((b[i]).re) || isnan((b[i]).im))))");
+        // no NaN on either side: the arm collapses to a literal zero
+        assert_eq!(isclose_nan_expr("int", "a", "int", "b").unwrap(), "0");
+        assert_eq!(isclose_nan_expr("float", "a", "int", "b").unwrap(), "0");
+    }
+
+    #[test]
+    fn full_predicate_guards_equal_nan() {
+        let e = isclose_all_expr("double", "double", "double", "double", "a[i]", "b[i]", "rtol", "atol").unwrap();
+        assert!(e.contains("((equal_nan != 0) && "), "{e}");
+        let e = isclose_all_expr("int", "int", "int", "double", "a[i]", "b[i]", "rtol", "atol").unwrap();
+        assert!(!e.contains("equal_nan"), "{e}");
+    }
+}

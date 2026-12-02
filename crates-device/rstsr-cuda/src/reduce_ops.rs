@@ -49,8 +49,9 @@
 //!   with its own layout rule, and nothing in REST calls them. Deferred by name rather than
 //!   half-implemented.
 //! - **`OpAllCloseAPI::allclose_axes`**: `unimplemented!()` on the CPU too, so the CUDA impl
-//!   mirrors that and only provides `allclose_all`. The all-element form is a host fallback
-//!   (`asarray_f` + storage `to_cpu_vec` + `isclose`) until the isclose kernel lands.
+//!   mirrors that and only provides `allclose_all`. The all-element form is the fused isclose
+//!   kernel (kernels/isclose.rs): the promoted `isclose` predicate is evaluated elementwise over
+//!   the broadcast layouts, so broadcast/strided operands are planned, not compacted first.
 #![allow(clippy::type_complexity)]
 
 use core::mem::MaybeUninit;
@@ -711,22 +712,16 @@ where
 
 impl<TA, TB, TE, D> OpAllCloseAPI<TA, TB, TE, D> for DeviceCuda
 where
-    TA: CudaDType + DTypePromoteAPI<TB>,
-    TB: CudaDType,
-    <TA as DTypePromoteAPI<TB>>::Res: ExtNum<AbsOut: DTypeCastAPI<TE>>,
-    TE: ExtFloat + Add<TE, Output = TE> + Mul<TE, Output = TE> + PartialOrd + Clone,
+    TA: Clone + CudaDType + DTypePromoteAPI<TB>,
+    TB: Clone + CudaDType,
+    <TA as DTypePromoteAPI<TB>>::Res: CudaDType + ExtNum<AbsOut: DTypeCastAPI<TE>>,
+    TE: ExtFloat + Add<TE, Output = TE> + Mul<TE, Output = TE> + PartialOrd + Clone + CudaDType,
     D: DimAPI,
-    Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
-        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
-        + DeviceRawAPI<MaybeUninit<TA>, Raw = CudaBuffer<MaybeUninit<TA>>>
-        + DeviceRawAPI<MaybeUninit<TB>, Raw = CudaBuffer<MaybeUninit<TB>>>
-        + DeviceCreationAnyAPI<TA>
-        + DeviceCreationAnyAPI<TB>
-        + DeviceToCpuAPI<TA>
-        + DeviceToCpuAPI<TB>
-        + OpAssignAPI<TA, IxD>
-        + OpAssignAPI<TB, IxD>
-        + DeviceAPI<bool>,
+    Self: DeviceAPI<TA>
+        + DeviceAPI<TB>
+        + DeviceAPI<bool>
+        + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
 {
     fn allclose_all(
         &self,
@@ -736,24 +731,24 @@ where
         lb: &Layout<D>,
         isclose_args: &IsCloseArgs<TE>,
     ) -> Result<bool> {
-        use rstsr_dtype_traits::isclose;
-
         if la.size() == 0 || lb.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for allclose")?;
         }
-
-        // Host fallback until the isclose kernel exists. Compacting to C order
-        // first makes the storage copy return the visible elements in order.
-        let ta: TensorBase<Storage<DataRef<'_, CudaBuffer<TA>>, TA, DeviceCuda>, D> =
-            TensorBase::new_f(Storage::new(DataRef::from(a), self.clone()), la.clone())?;
-        let tb: TensorBase<Storage<DataRef<'_, CudaBuffer<TB>>, TB, DeviceCuda>, D> =
-            TensorBase::new_f(Storage::new(DataRef::from(b), self.clone()), lb.clone())?;
-        let va: Vec<TA> = asarray_f((&ta.into_dim::<IxDyn>(), TensorIterOrder::C))?.storage().to_cpu_vec()?;
-        let vb: Vec<TB> = asarray_f((&tb.into_dim::<IxDyn>(), TensorIterOrder::C))?.storage().to_cpu_vec()?;
-        if va.len() != vb.len() {
-            rstsr_raise!(InvalidValue, "allclose: broadcast layouts have different sizes")?;
-        }
-        Ok(va.iter().zip(vb.iter()).all(|(x, y)| isclose(x, y, isclose_args)))
+        // The kernel evaluates the promoted `isclose` predicate elementwise
+        // (`kernels::exprs::isclose_all_expr` mirrors the CPU scalar) over
+        // the broadcast layouts, so arbitrary strides are planned, not
+        // compacted first.
+        let IsCloseArgs { rtol, atol, equal_nan } = isclose_args.clone();
+        crate::kernels::isclose::isclose_all_launch::<TA, TB, <TA as DTypePromoteAPI<TB>>::Res, TE>(
+            self,
+            a,
+            &la.to_dim::<IxD>()?,
+            b,
+            &lb.to_dim::<IxD>()?,
+            &rtol,
+            &atol,
+            equal_nan,
+        )
     }
 
     fn allclose_axes(
