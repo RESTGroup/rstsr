@@ -49,7 +49,7 @@ This layout is deliberate for the incomplete CUDA backend (see ADR-0012 for the
 general per-file rule). It keeps the shared source tree complete and makes the
 compiled subset explicit in one entry file.
 
-## Enabled subset (242 tests)
+## Enabled subset (243 tests)
 
 | Category | Shared files |
 |---|---|
@@ -77,7 +77,6 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
 | `linalg` | `test_trace`, `test_vecdot` | only `f32`/`f64` reductions are implemented |
-| `math` | `test_unary_math_complex_round` | complex `round` kernel is not implemented; the test is split out so CPU keeps coverage |
 | `operators` | `test_arithmetic` | integer/unsigned power and negation bounds are incomplete |
 | `operators` | `test_clip` | integer/unsigned elementwise bounds are incomplete |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |

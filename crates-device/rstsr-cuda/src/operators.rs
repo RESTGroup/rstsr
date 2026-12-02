@@ -480,11 +480,12 @@ impl_rounding_unary!(OpCeilAPI, "ceil");
 impl_rounding_unary!(OpFloorAPI, "floor");
 impl_rounding_unary!(OpTruncAPI, "trunc");
 
-/// `round`: ties-to-even = CUDA `rint` (CPU roundeven parity).
+/// `round`: ties-to-even = CUDA `rint`, per component for complex (CPU
+/// roundeven parity; `round_even` picks the form by C type).
 impl<T, D> OpRoundAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
-    T: CudaDType + CudaReal,
+    T: CudaDType + crate::dtype::CudaComplexFrom,
     D: DimAPI,
 {
     type TOut = T;

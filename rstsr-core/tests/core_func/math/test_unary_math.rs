@@ -118,6 +118,23 @@ mod custom_math_basic {
         assert_eq!(rt::trunc(&u).to_vec(), vec![0u8, 7u8, 255u8]);
         assert_eq!(rt::round(&u).to_vec(), vec![0u8, 7u8, 255u8]);
     }
+
+    #[test]
+    fn test_round_complex() {
+        crate::specify_test!("test_round_complex");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        use num::Complex;
+        // array-API 2024.12: complex components round independently, ties-to-even.
+        let z: Tensor<Complex<f64>, _> = rt::asarray((vec![Complex::new(1.5, 2.5), Complex::new(-0.5, 3.4)], &device));
+        let r = rt::round(&z).to_vec();
+        assert_eq!(r[0], Complex::new(2.0, 2.0)); // 1.5 -> 2, 2.5 -> 2 (even)
+        assert_eq!(r[1].im, 3.0); // 3.4 -> 3
+        assert_eq!(r[1].re, 0.0);
+        assert!(r[1].re.is_sign_negative()); // -0.5 -> -0.0 (IEEE keeps the sign)
+    }
 }
 
 #[cfg(test)]
