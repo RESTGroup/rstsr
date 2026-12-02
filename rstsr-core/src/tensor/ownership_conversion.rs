@@ -531,6 +531,11 @@ where
     /// Convert a one-dimensional owned tensor into its raw buffer, moving the
     /// buffer when possible.
     ///
+    /// The buffer is moved only when the layout spans the whole storage (offset
+    /// 0, unit stride, no spare capacity); otherwise the visible elements are
+    /// compacted into a fresh buffer. The whole backing buffer is never
+    /// returned.
+    ///
     /// See also [`Tensor::into_vec`], [`TensorAny::to_raw`].
     pub fn into_raw(self) -> <B as DeviceRawAPI<T>>::Raw {
         self.into_raw_f().rstsr_unwrap()
@@ -633,6 +638,11 @@ where
 
     /// Convert a one-dimensional owned tensor into a host `Vec<T>`, moving the
     /// buffer when possible.
+    ///
+    /// The buffer is moved only when the layout spans the whole storage (offset
+    /// 0, unit stride, no spare capacity); otherwise the visible elements are
+    /// compacted into a fresh buffer. The whole backing buffer is never
+    /// returned.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///

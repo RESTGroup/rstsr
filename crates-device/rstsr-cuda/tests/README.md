@@ -89,7 +89,7 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `searching` | all files | `nonzero` and `searchsorted` are not implemented |
 | `set` | all files | `unique_*` and `isin` are not implemented |
 | `sorting` | all files | `sort`/`argsort` kernels are not implemented |
-| `test_issues` | `issue_7`, `issue_77` | these hardcode a CPU device in the shared body and are not backend-parameterized |
+| `test_issues` | `issue_7`, `issue_77` | not backend-parameterized: `issue_77` hardcodes `DeviceCpuSerial`, `issue_7` uses the device-less `asarray` overloads (`DeviceCpu`); neither exercises the entry device |
 
 ## Runtime skips
 
