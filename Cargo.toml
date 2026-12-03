@@ -32,6 +32,9 @@ members = [
     "crates-interop/rstsr-faer-py/ops-compare-ord",
     "crates-interop/rstsr-faer-py/ops-reduce",
 ]
+# The book is a separate Cargo workspace (book/Cargo.toml); keep it out of the
+# root workspace's package graph and default cargo commands.
+exclude = ["book"]
 
 [workspace.package]
 version = "0.10.4"
