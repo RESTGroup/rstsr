@@ -83,7 +83,7 @@ triple with links, plus inline statements of differences.
 **Differences report** (docs context):
 The NumPy-differences registry `rstsr-core/tests/tracking/numpy_differences.md`
 (per-function headings, `intentional`/`bug`/`col-major-transfer` tags) and its
-future rstsr-book mirror. Three layers: registry (source of truth, agent-facing)
+future book mirror. Three layers: registry (source of truth, agent-facing)
 / docstring (self-contained statement) / book page (human-facing).
 
 **Doc coverage checklist**:

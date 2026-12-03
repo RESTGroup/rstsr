@@ -35,7 +35,7 @@ parentheses when it helps, keep it to one line.
 
 - `rstsr-core (fix): view-only iteration API`
 - `rstsr-native-impl: blocked 2-D iteration for strided elementwise ops`
-- `rstsr-book (dev): add ADR-0008 uninitialized allocation contract`
+- `book (dev): add ADR-0008 uninitialized allocation contract`
 
 When several crates change non-trivially, start with the type
 (`fix: ...`, `refactor: ...`).
