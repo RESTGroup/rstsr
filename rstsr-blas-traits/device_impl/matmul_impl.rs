@@ -8,7 +8,6 @@ use num::traits::ConstZero;
 use rayon::prelude::*;
 use rstsr_blas_traits::prelude::GEMVDriverAPI;
 use rstsr_core::prelude_dev::uninitialized_vec;
-use std::ffi::c_void;
 
 type c32 = Complex<f32>;
 type c64 = Complex<f64>;
@@ -232,13 +231,13 @@ unsafe fn cblas_cgemm_wrap(
             m as cblas::blas_int,
             n as cblas::blas_int,
             k as cblas::blas_int,
-            &alpha as *const _ as *const c_void,
-            ptr_a as *const c_void,
+            core::ptr::addr_of!(alpha) as *const _,
+            ptr_a as *const _,
             lda as cblas::blas_int,
-            ptr_b as *const c_void,
+            ptr_b as *const _,
             ldb as cblas::blas_int,
-            &beta as *const _ as *const c_void,
-            ptr_c as *mut c_void,
+            core::ptr::addr_of!(beta) as *const _,
+            ptr_c as *mut _,
             ldc as cblas::blas_int,
         );
     }
@@ -269,13 +268,13 @@ unsafe fn cblas_zgemm_wrap(
             m as cblas::blas_int,
             n as cblas::blas_int,
             k as cblas::blas_int,
-            &alpha as *const _ as *const c_void,
-            ptr_a as *const c_void,
+            core::ptr::addr_of!(alpha) as *const _,
+            ptr_a as *const _,
             lda as cblas::blas_int,
-            ptr_b as *const c_void,
+            ptr_b as *const _,
             ldb as cblas::blas_int,
-            &beta as *const _ as *const c_void,
-            ptr_c as *mut c_void,
+            core::ptr::addr_of!(beta) as *const _,
+            ptr_c as *mut _,
             ldc as cblas::blas_int,
         );
     }
@@ -597,11 +596,11 @@ unsafe fn cblas_csyrk_wrap(
             a_trans as cblas::CBLAS_TRANSPOSE,
             n as cblas::blas_int,
             k as cblas::blas_int,
-            &alpha as *const _ as *const c_void,
-            ptr_a as *const c_void,
+            core::ptr::addr_of!(alpha) as *const _,
+            ptr_a as *const _,
             lda as cblas::blas_int,
-            &beta as *const _ as *const c_void,
-            ptr_c as *mut c_void,
+            core::ptr::addr_of!(beta) as *const _,
+            ptr_c as *mut _,
             ldc as cblas::blas_int,
         );
     }
@@ -628,11 +627,11 @@ unsafe fn cblas_zsyrk_wrap(
             a_trans as cblas::CBLAS_TRANSPOSE,
             n as cblas::blas_int,
             k as cblas::blas_int,
-            &alpha as *const _ as *const c_void,
-            ptr_a as *const c_void,
+            core::ptr::addr_of!(alpha) as *const _,
+            ptr_a as *const _,
             lda as cblas::blas_int,
-            &beta as *const _ as *const c_void,
-            ptr_c as *mut c_void,
+            core::ptr::addr_of!(beta) as *const _,
+            ptr_c as *mut _,
             ldc as cblas::blas_int,
         );
     }
