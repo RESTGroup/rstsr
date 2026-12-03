@@ -26,6 +26,7 @@ rstsr-cuda = { workspace = true, optional = true }
 rstsr-blis = { workspace = true, optional = true }
 rstsr-aocl = { workspace = true, optional = true }
 rstsr-kml = { workspace = true, optional = true }
+rstsr-accelerate = { workspace = true, optional = true }
 # plugin dependencies
 rstsr-tblis = { workspace = true, optional = true }
 # interop dependencies
@@ -40,7 +41,7 @@ default = ["std", "backtrace", "rstsr-core/default", "faer", "faer_as_default", 
 std = ["rstsr-core/std"]
 backtrace = ["rstsr-core/backtrace"]
 rayon = ["rstsr-core/rayon"]
-faer = ["rstsr-core/faer", "rstsr-linalg-traits?/faer", "rstsr-sci-traits?/faer", "rstsr-openblas?/faer", "rstsr-mkl?/faer", "rstsr-blis?/faer", "rstsr-aocl?/faer", "rstsr-kml?/faer", "rstsr-cuda?/faer"]
+faer = ["rstsr-core/faer", "rstsr-linalg-traits?/faer", "rstsr-sci-traits?/faer", "rstsr-openblas?/faer", "rstsr-mkl?/faer", "rstsr-blis?/faer", "rstsr-aocl?/faer", "rstsr-kml?/faer", "rstsr-accelerate?/faer", "rstsr-cuda?/faer"]
 faer_as_default = ["rstsr-core/faer_as_default", "faer"]
 row_major = ["rstsr-core/row_major"]
 col_major = ["rstsr-core/col_major"]
@@ -54,6 +55,7 @@ mkl = ["dep:rstsr-mkl", "use_blas_traits"]
 blis = ["dep:rstsr-blis", "use_blas_traits"]
 aocl = ["dep:rstsr-aocl", "use_blas_traits"]
 kml = ["dep:rstsr-kml", "use_blas_traits"]
+accelerate = ["dep:rstsr-accelerate", "use_blas_traits"]
 
 # CUDA device
 cuda = ["dep:rstsr-cuda"]
@@ -69,6 +71,7 @@ linalg = [
     "rstsr-blis?/linalg",
     "rstsr-aocl?/linalg",
     "rstsr-kml?/linalg",
+    "rstsr-accelerate?/linalg",
 ]
 sci = [
     "dep:rstsr-sci-traits",
@@ -77,6 +80,7 @@ sci = [
     "rstsr-blis?/sci",
     "rstsr-aocl?/sci",
     "rstsr-kml?/sci",
+    "rstsr-accelerate?/sci",
 ]
 tblis = ["dep:rstsr-tblis"]
 dlpack = ["dep:rstsr-cpu-dlpack", "rstsr-cpu-dlpack?/half"]
@@ -88,6 +92,7 @@ dynamic_loading = [
     "rstsr-blis?/dynamic_loading",
     "rstsr-aocl?/dynamic_loading",
     "rstsr-kml?/dynamic_loading",
+    "rstsr-accelerate?/dynamic_loading",
     "rstsr-tblis?/dynamic_loading",
 ]
 ilp64 = [
@@ -96,6 +101,7 @@ ilp64 = [
     "rstsr-blis?/ilp64",
     "rstsr-aocl?/ilp64",
     "rstsr-kml?/ilp64",
+    "rstsr-accelerate?/ilp64",
 ]
 
 [package.metadata.docs.rs]

@@ -14,8 +14,17 @@
 
 pub trait BlasThreadAPI {
     /// Set the number of threads used by the BLAS library.
+    ///
+    /// `nthreads` is advisory: `1` requests single-threaded execution, and any other value the
+    /// backend's default multi-threading. A backend without a thread-count API (Apple
+    /// Accelerate) implements exactly that, and its `get_blas_num_threads` then returns a
+    /// model (`1` single, `0` multi) rather than a count; callers that need an exact width must
+    /// not rely on `get` for it.
     fn set_blas_num_threads(&self, nthreads: usize);
     /// Get the number of threads used by the BLAS library.
+    ///
+    /// For most backends this is the configured width. Where the backend has no thread-count
+    /// API (Apple Accelerate), the value is a model: `1` single-threaded, `0` multi-threaded.
     fn get_blas_num_threads(&self) -> usize;
     /// Run `f` with the BLAS library restricted to `nthreads` threads.
     ///
