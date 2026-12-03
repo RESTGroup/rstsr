@@ -38,6 +38,8 @@ pub mod rstsr_structs {
         pub use rstsr_sci_traits::prelude::rstsr_structs::*;
     }
 
+    #[cfg(feature = "accelerate")]
+    pub use rstsr_accelerate::DeviceAccelerate;
     #[cfg(feature = "aocl")]
     pub use rstsr_aocl::DeviceAOCL;
     #[cfg(feature = "blis")]
@@ -54,7 +56,8 @@ pub mod rstsr_structs {
         not(feature = "mkl"),
         not(feature = "blis"),
         not(feature = "aocl"),
-        not(feature = "kml")
+        not(feature = "kml"),
+        not(feature = "accelerate")
     ))]
     pub type DeviceBLAS = DeviceOpenBLAS;
     #[cfg(all(
@@ -62,7 +65,8 @@ pub mod rstsr_structs {
         feature = "mkl",
         not(feature = "blis"),
         not(feature = "aocl"),
-        not(feature = "kml")
+        not(feature = "kml"),
+        not(feature = "accelerate")
     ))]
     pub type DeviceBLAS = DeviceMKL;
     #[cfg(all(
@@ -70,7 +74,8 @@ pub mod rstsr_structs {
         not(feature = "mkl"),
         feature = "blis",
         not(feature = "aocl"),
-        not(feature = "kml")
+        not(feature = "kml"),
+        not(feature = "accelerate")
     ))]
     pub type DeviceBLAS = DeviceBLIS;
     #[cfg(all(
@@ -78,7 +83,8 @@ pub mod rstsr_structs {
         not(feature = "mkl"),
         not(feature = "blis"),
         feature = "aocl",
-        not(feature = "kml")
+        not(feature = "kml"),
+        not(feature = "accelerate")
     ))]
     pub type DeviceBLAS = DeviceAOCL;
     #[cfg(all(
@@ -86,9 +92,19 @@ pub mod rstsr_structs {
         not(feature = "mkl"),
         not(feature = "blis"),
         not(feature = "aocl"),
-        feature = "kml"
+        feature = "kml",
+        not(feature = "accelerate")
     ))]
     pub type DeviceBLAS = DeviceKML;
+    #[cfg(all(
+        not(feature = "openblas"),
+        not(feature = "mkl"),
+        not(feature = "blis"),
+        not(feature = "aocl"),
+        not(feature = "kml"),
+        feature = "accelerate"
+    ))]
+    pub type DeviceBLAS = DeviceAccelerate;
 
     #[cfg(feature = "dlpack")]
     pub mod dlpack {
