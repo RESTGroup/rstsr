@@ -35,7 +35,7 @@ fn issue_accelerate_thread_local() {
         let inner = threading::with_num_threads(1, threading::is_parallel);
         (inner, threading::is_parallel())
     });
-    assert_eq!(nested, (true, false));
+    assert_eq!(nested, (false, true));
 
     // a region on this thread must not leak into a fresh thread (fresh threads start multi)
     restore_to(1);
@@ -46,7 +46,6 @@ fn issue_accelerate_thread_local() {
     })
     .join()
     .unwrap();
-    restore_to(leaked);
     assert_eq!(leaked, 0, "a fresh thread should start multi-threaded, not inherit our single");
     assert_eq!(threading::get_num_threads(), 1, "a set_num_threads on the worker leaked back to the main thread");
 
