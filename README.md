@@ -73,9 +73,10 @@ skill; the script lives at `skills/agent-setup/scripts/link.sh`:
 
 ```bash
 link=../rstsr-agents/skills/agent-setup/scripts/link.sh
+book_link=../../rstsr-agents/skills/agent-setup/scripts/link.sh
 cd rstsr-pack/rstsr      && $link
 cd rstsr-pack/rstsr-ffi  && $link
-cd rstsr-pack/rstsr/book && $link   # if you open the book as a standalone project
+cd rstsr-pack/rstsr/book && $book_link   # if you open the book as a standalone project
 cd rstsr-pack && rstsr-agents/skills/agent-setup/scripts/link.sh   # pack root
 ```
 
