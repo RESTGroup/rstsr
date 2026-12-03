@@ -10,7 +10,7 @@
 
 | Resources | Badges |
 |--|--|
-| User Document | [![User Documentation](https://img.shields.io/badge/docs-github_pages-blue)](https://restgroup.github.io/rstsr-book/) |
+| User Document | [![User Documentation](https://img.shields.io/badge/docs-github_pages-blue)](https://restgroup.github.io/rstsr/) |
 | API Document | [![API Documentation](https://docs.rs/rstsr/badge.svg)](https://docs.rs/rstsr) |
 | Crate | [![Crate](https://img.shields.io/crates/v/rstsr.svg)](https://crates.io/crates/rstsr) |
 
@@ -158,5 +158,5 @@ You are welcomed to raise problems or suggestions in github repo issues or discu
 
 Shared coding-agent instructions (instructions entry, skills, rules) live in the sibling repository [rstsr-agents](https://github.com/RESTGroup/rstsr-agents) and are consumed through symlinks (`.claude`, `.agents`, `CLAUDE.md`, `AGENTS.md`). Local agent state and per-developer configurations are gitignored (the `*.local` convention); setup is documented in the `README.md` of rstsr-agents.
 
-The symlinks are not git-tracked. In the standard pack layout (rstsr, rstsr-book, rstsr-ffi, rstsr-agents as sibling directories), run `../rstsr-agents/skills/agent-setup/scripts/link.sh` in this directory once (the `agent-setup` skill). Standalone checkouts and per-agent notes are covered by the same README.
+The symlinks are not git-tracked. In the standard pack layout (rstsr, rstsr-ffi, rstsr-agents as sibling directories; the book is inside this repository as `book/`), run `../rstsr-agents/skills/agent-setup/scripts/link.sh` in this directory once (the `agent-setup` skill). Standalone checkouts and per-agent notes are covered by the same README.
 

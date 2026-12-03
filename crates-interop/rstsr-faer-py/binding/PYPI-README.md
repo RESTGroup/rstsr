@@ -38,7 +38,7 @@
 
 | Resources | Badges |
 |--|--|
-| User Document | [![User Documentation](https://img.shields.io/badge/docs-github_pages-blue)](https://restgroup.github.io/rstsr-book/) |
+| User Document | [![User Documentation](https://img.shields.io/badge/docs-github_pages-blue)](https://restgroup.github.io/rstsr/) |
 | API Document | [![API Documentation](https://docs.rs/rstsr/badge.svg)](https://docs.rs/rstsr) |
 | Crate | [![Crate](https://img.shields.io/crates/v/rstsr.svg)](https://crates.io/crates/rstsr) |
 
@@ -48,7 +48,7 @@ Welcome to RSTSR, an n-dimensional tensor toolkit library, in native rust.
 
 This crate will be a building block for scientific computation in native Rust, similar to NumPy of Python.
 
-For users comes from NumPy, the [NumPy-RSTSR Cheatsheet](https://restgroup.github.io/rstsr-book/docs/numpy-cheatsheet) ([简体中文](https://restgroup.github.io/rstsr-book/zh-hans/docs/numpy-cheatsheet)) will let you quickly be familiar with RSTSR.
+For users comes from NumPy, the [NumPy-RSTSR Cheatsheet](https://restgroup.github.io/rstsr/docs/numpy-cheatsheet) ([简体中文](https://restgroup.github.io/rstsr/zh-hans/docs/numpy-cheatsheet)) will let you quickly be familiar with RSTSR.
 
 **This project is still in early stage, and radical code factorization could occur; dev-documentation can still be greatly improved.**
 

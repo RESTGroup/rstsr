@@ -8,6 +8,6 @@
 
 # Notes to User document
 
-User document is currently on [github.io](https://restgroup.github.io/rstsr-book/).
+User document is currently on [github.io](https://restgroup.github.io/rstsr/).
 
 This crate and document is still in early development. APIs are not fully stablized.

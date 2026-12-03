@@ -8,7 +8,7 @@ If you are more aware of matmul efficiency, or by other considerations (we will 
 
 ## User document
 
-Except for API document, we also tries to provide user document, refer to [readthedocs](https://rstsr-book.readthedocs.io/).
+Except for API document, we also tries to provide user document, refer to [github.io](https://restgroup.github.io/rstsr/).
 
 This document is still in construction.
 
