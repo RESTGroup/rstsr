@@ -1,0 +1,23 @@
+version: 2
+
+build:
+  os: ubuntu-24.04
+  tools:
+    nodejs: "22"
+    python: "3.10"
+  jobs:
+    install:
+      # "docs/" directory was created using the command to create the site:
+      # npx create-docusaurus@latest docs classic
+      #
+      # Install Docusaurus dependencies
+      - python script-readthedocs.py
+      - npm install
+    build:
+      html:
+        # Build the site
+        - npm run build
+    post_build:
+      # Copy generated files into Read the Docs directory
+      - mkdir --parents $READTHEDOCS_OUTPUT/html/
+      - cp --recursive build/* $READTHEDOCS_OUTPUT/html/

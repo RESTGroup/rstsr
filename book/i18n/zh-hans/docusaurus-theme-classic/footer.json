@@ -1,0 +1,46 @@
+{
+  "link.title.Github Links": {
+    "message": "Git 链接",
+    "description": "The title of the footer links column with title=Github Links in the footer"
+  },
+  "link.title.API Document": {
+    "message": "API 文档",
+    "description": "The title of the footer links column with title=API Document in the footer"
+  },
+  "link.item.label.RSTSR": {
+    "message": "RSTSR",
+    "description": "The label of footer link with label=RSTSR linking to https://github.com/RESTGroup/rstsr"
+  },
+  "link.item.label.Blog": {
+    "message": "博客",
+    "description": "The label of footer link with label=Blog linking to /blog"
+  },
+  "link.item.label.RSTSR Document": {
+    "message": "RSTSR 文档",
+    "description": "The label of footer link with label=RSTSR Document linking to https://github.com/RESTGroup/rstsr-book"
+  },
+  "link.item.label.rstsr": {
+    "message": "rstsr",
+    "description": "The label of footer link with label=rstsr linking to https://docs.rs/rstsr"
+  },
+  "link.item.label.rstsr-core": {
+    "message": "rstsr-core",
+    "description": "The label of footer link with label=rstsr-core linking to https://docs.rs/rstsr-core"
+  },
+  "link.item.label.rstsr-openblas": {
+    "message": "rstsr-openblas",
+    "description": "The label of footer link with label=rstsr-openblas linking to https://docs.rs/rstsr-openblas"
+  },
+  "copyright": {
+    "message": "Copyright © 2025 RSTSR developer(s). Built with Docusaurus.",
+    "description": "The footer copyright"
+  },
+  "link.title.Git Repo Links": {
+    "message": "Git 仓库链接",
+    "description": "The title of the footer links column with title=Git Repo Links in the footer"
+  },
+  "link.item.label.REST": {
+    "message": "REST 电子结构程序",
+    "description": "The label of footer link with label=REST linking to https://gitee.com/RESTGroup/rest"
+  }
+}
