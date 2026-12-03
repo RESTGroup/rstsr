@@ -82,8 +82,7 @@ RSTSR 一般只能保证在主线程、以及来自主线程 spawn 的子线程�
 RSTSR 可以是单独的一个项目，但如果要使用 AI 作辅助开发，则最好需要将整个项目族放到一起：
 - rstsr: https://github.com/RESTGroup/rstsr
   - RSTSR 核心项目，所有重要的代码都在那边开发，同时用于 docs.rs 的 API 文档也写在对应程序里。
-- rstsr-book: https://github.com/RESTGroup/rstsr-book
-  - RSTSR 的文档项目，它包含不同于 API 文档的用户文档、开发者文档和技术文档与博客。
+  - 文档项目位于该仓库的 `book/` 目录（独立的 Cargo workspace，依赖已发布的 crate）：https://github.com/RESTGroup/rstsr/tree/main/book
 - rstsr-agents: https://github.com/RESTGroup/rstsr-agents
   - RSTSR 的 code agent 项目。目前该项目仍然在开发中，将包含 `AGENTS.md` 与 `.agents` 等 AI 协助开发所需要的标准部件。
 - rstsr-ffi: https://github.com/RESTGroup/rstsr-ffi
@@ -132,7 +131,7 @@ Crate rstsr-openblas 目前默认不开启 feature `openmp`；这是因为在 co
 
 需要注意的是
 - 请在 VS Code 中安装 rust-analyzer 插件。
-- 请将 rstsr, rstsr-book, rstsr-ffi, rstsr-agents 放在同一个文件夹下 (譬如 `rstsr-pack`)，将下述 json 配置文件保存为 `rstsr-pack.code-workspace`，然后在 VS Code 中打开该 workspace 文件。
+- 请将 rstsr, rstsr-ffi, rstsr-agents 放在同一个文件夹下 (譬如 `rstsr-pack`)，将下述 json 配置文件保存为 `rstsr-pack.code-workspace`，然后在 VS Code 中打开该 workspace 文件。文档项目位于 `rstsr/book/`，它是独立的 Cargo workspace；若需要 rust-analyzer 索引其中的 listings，请单独打开该目录。
 - 对于使用 AI code agent 的开发者，请在 workspace 目录下、以及每个仓库内各运行一次 `rstsr-agents/skills/agent-setup/scripts/link.sh`；详情见 [AI 智能体工作流](agent-workflow.mdx) 页面。
 
 对下述配置文件的说明：
@@ -140,14 +139,14 @@ Crate rstsr-openblas 目前默认不开启 feature `openmp`；这是因为在 co
 - `CARGO_TARGET_DIR` 设置为 `debug`。由于 VS Code 的环境变量很可能与您在 terminal 中设置的环境变量不同；为了避免 VS Code 与 terminal 编译设置不同导致增量编译经常被破坏的情况，我们建议 VS Code 与 terminal 使用不同的 cargo target 目录；terminal 使用通常的 `target` 目录，而 VS Code 使用 `debug` 目录。这两者都被 .gitignore 排除在外，不会影响其他开发者。
 - `RSTSR_DEV` 设置为 1。该环境变量用于在开发模式中链接合适的库 (需要开发者手动指定 `LD_LIBRARY_PATH` 等环境变量提供这些库的位置)。
 - 我们加了大量 `check.extraArgs` 的 `--exclude` 选项。大多数时候，我们只需要保证 OpenBLAS 后端的正确性，其余的 BLAS 后端只要最终能适配即可。如果这些库不被排除，那么 rust-analyzer 会花大量的时间在检查这些 BLAS 后端的代码上，导致 rust-analyzer 的响应速度变慢。我们建议只有在最终适配这些 BLAS 后端时，才去 clippy check 这些 BLAS 后端的代码。
-- `--no-deps` 选项传给 `cargo metadata`，使 rust-analyzer 不获取依赖包的元数据。这可以避免依赖包的 feature 冲突导致 rust-analyzer 报错。譬如在 `rstsr-book` 的 `Cargo.toml` 中，并没有声明下述配置中提到的 feature (`backtrace`, `openmp`, `faer`)；如果不引入该选项，rust-analyzer 会因无法解析这些 feature 而无法正常工作。但同时，依赖库的索引也将无法进行，因此一般不建议开启该选项。
+- `--no-deps` 选项传给 `cargo metadata`，使 rust-analyzer 不获取依赖包的元数据。这可以避免依赖包的 feature 冲突导致 rust-analyzer 报错。譬如在文档项目 workspace 的 `Cargo.toml` 中，并没有声明下述配置中提到的 feature (`backtrace`, `openmp`, `faer`)；如果不引入该选项，rust-analyzer 会因无法解析这些 feature 而无法正常工作。但同时，依赖库的索引也将无法进行，因此一般不建议开启该选项。
+- `book/` 目录是独立的 Cargo workspace。若单独打开该目录，请为该 workspace 覆盖 `rust-analyzer.check.overrideCommand`：下述 `--exclude` 参数中的 crate 仅存在于根 workspace。
 - 该项目要求使用 rustfmt 格式化代码。
 
 ```json
 {
   "folders": [
     {"path": "rstsr"},
-    {"path": "rstsr-book"},
     {"path": "rstsr-ffi"},
     {"path": "rstsr-agents"}
   ],

@@ -28,13 +28,13 @@ RSTSR 采用一套跨仓库共享的 AI 代码代理（code agent）工作流，
 ```
 rstsr-pack/
 ├── rstsr/           # 核心工作区（rstsr-core、各 device crate 等）
+│   └── book/        # 本文档项目（独立的 Cargo workspace）
 ├── rstsr-ffi/       # C BLAS/LAPACK 库的 FFI 绑定
-├── rstsr-book/      # 本文档项目
 ├── rstsr-agents/    # 共享智能体工作流
 └── (你的笔记、workspace 文件等)
 ```
 
-每个仓库也都可以独立使用。唯一区别是：跨仓库引用（`../rstsr-book/` 设计文档）只有在 pack 布局下才能解析。而 NumPy/SciPy/array-api 参考检出（测试技能所用）本身是开发者个人约定、而非固定布局：请把它们的路径记录在 `AGENTS.local.md` 中（如 `Reference checkouts: /path/to/dir`）。
+每个仓库也都可以独立使用。唯一区别是：跨仓库引用（例如从同级仓库引用 `../rstsr/book/` 设计文档）只有在 pack 布局下才能解析。而 NumPy/SciPy/array-api 参考检出（测试技能所用）本身是开发者个人约定、而非固定布局：请把它们的路径记录在 `AGENTS.local.md` 中（如 `Reference checkouts: /path/to/dir`）。
 
 ## 符号链接
 

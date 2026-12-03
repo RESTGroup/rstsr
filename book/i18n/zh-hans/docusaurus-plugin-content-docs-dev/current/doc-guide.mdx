@@ -21,7 +21,7 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 一些常用的 npm 命令如下：
 
 ```bash
-npm install                      # install dependencies, should run at `rstsr-book` root directory
+npm install                      # install dependencies, should run in the `book/` directory
 npm start                        # dev server, default locale (English)
 npm start -- --locale zh-hans    # dev server, Simplified Chinese
 npm run build                    # production build of ALL locales (en + zh-hans)
@@ -38,7 +38,7 @@ npm run write-translations -- --locale zh-hans   # regenerate i18n JSON files
 
 ## mdx 元数据
 
-项目 rstsr-book 的文档源文件使用 mdx 格式。以下是一些常用的 mdx 元数据约定：
+项目 book 的文档源文件使用 mdx 格式。以下是一些常用的 mdx 元数据约定：
 
 ```yaml
 ---
@@ -67,7 +67,7 @@ rstsr_meta:
 
 我们一般要求，在文档中嵌入的源码是可以编译与测试的，这样可以防止文档中的示例代码随着 crate 更新而过时。我们不建议在文档中直接插入 rust 代码，而是通过引用其他文件嵌入。
 
-rstsr-book 项目中，用于文档演示的代码在文件夹 `listings` 下。目前有子 crate `features-default`，即默认 cargo feature 的代码示例。我们以后会增加新的 crates，用以更新其他 cargo feature 的代码示例。
+book 项目中，用于文档演示的代码在文件夹 `listings` 下。目前有子 crate `features-default`，即默认 cargo feature 的代码示例。我们以后会增加新的 crates，用以更新其他 cargo feature 的代码示例。
 
 在 `listings` 目录下的代码需要使用 `ANCHOR` 与 `ANCHOR_END` 注释标记来标记代码片段的起始与结束位置。譬如，在 `arithmetics_and_broadcasting.rs` 文件中有如下代码片段：
 
@@ -107,7 +107,7 @@ println!("{:6.3}", d);
 在前面嵌入代码的例子中，我们使用 `file=arithmetics_and_broadcasting` 直接引用文件，但没有指定文件后缀 `.rs` 或目录路径。这是因为 docusaurus 配置了一个简写查找规则：
 
 - **简写名称**：当 `file=` 的值不包含 `/` 时 (例如 `file=arithmetics_and_broadcasting`)，插件会在 `listings/` 目录下递归搜索文件名 (不含后缀) 与该名称**唯一匹配**的文件。因此，请保证当前创建的文件名在 `listings` 目录下是唯一的。
-- **相对路径**：当 `file=` 的值包含 `/` 时，插件将其视为相对于 rstsr-book 项目根目录的相对路径。例如 `file=listings/features-default/tests/foo.rs`。
+- **相对路径**：当 `file=` 的值包含 `/` 时，插件将其视为相对于 book 项目根目录的相对路径。例如 `file=listings/features-default/tests/foo.rs`。
 
 :::warning
 
@@ -144,7 +144,7 @@ println!("{:6.3}", d);
 
 ### 错误代码的 Ferris 图标
 
-与 rust-book 一样，我们也在 rstsr-book 中引入 Ferris 图标：
+与 rust-book 一样，我们也在 book 中引入 Ferris 图标：
 
 ````mdx
 ```rust file=<...> anchor=<...> ferris=panics

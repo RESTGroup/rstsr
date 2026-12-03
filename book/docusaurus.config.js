@@ -12,6 +12,11 @@ import remarkHeadingNumbering from './src/remark-heading-numbering.js';
 
 // This runs in Node.js - Don't use client-side code here (browser APIs, JSX...)
 
+// Deployment-specific URLs. The GitHub Pages build uses the defaults; the
+// Read the Docs build overrides them (the site is served under /latest/).
+const siteUrl = process.env.RSTSR_DOCS_URL || 'https://restgroup.github.io';
+const siteBaseUrl = process.env.RSTSR_DOCS_BASE_URL || '/rstsr/';
+
 // https://docusaurus.io/docs/api/docusaurus-config#using-environment-variables
 // https://github.com/facebook/docusaurus/discussions/4480
 function getSiteTitle() {
@@ -35,15 +40,15 @@ const config = {
   favicon: 'img/logo-64.ico',
 
   // Set the production url of your site here
-  url: 'https://restgroup.github.io',
+  url: siteUrl,
   // Set the /<baseUrl>/ pathname under which your site is served
   // For GitHub pages deployment, it is often '/<projectName>/'
-  baseUrl: '/rstsr-book/',
+  baseUrl: siteBaseUrl,
 
   // GitHub pages deployment config.
   // If you aren't using GitHub pages, you don't need these.
   organizationName: 'RESTGroup', // Usually your GitHub org/user name.
-  projectName: 'rstsr-book', // Usually your repo name.
+  projectName: 'rstsr', // Usually your repo name.
   trailingSlash: false,
 
   onBrokenLinks: 'throw',
@@ -194,7 +199,7 @@ const config = {
                 to: '/blog',
               },
               { label: 'RSTSR', href: 'https://github.com/RESTGroup/rstsr' },
-              { label: 'RSTSR Document', href: 'https://github.com/RESTGroup/rstsr-book' },
+              { label: 'RSTSR Document', href: 'https://github.com/RESTGroup/rstsr/tree/main/book' },
               { label: 'REST', href: 'https://gitee.com/RESTGroup/rest' },
             ],
           },

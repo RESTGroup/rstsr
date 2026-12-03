@@ -85,8 +85,7 @@ For convenience and safety, **please generally include the `--test-threads=1` ar
 RSTSR can be used as a standalone project, but if you want to use AI for assisted development, it is best to put the entire project family together:
 - rstsr: https://github.com/RESTGroup/rstsr
   - The core RSTSR project, where all the important code is developed; the API documentation for docs.rs is also written in the corresponding programs.
-- rstsr-book: https://github.com/RESTGroup/rstsr-book
-  - The documentation project of RSTSR, which contains user documentation, developer documentation, technical documentation, and a blog, distinct from the API documentation.
+  - The documentation project is in the `book/` directory of this repository (a separate Cargo workspace with released-crate dependencies): https://github.com/RESTGroup/rstsr/tree/main/book
 - rstsr-agents: https://github.com/RESTGroup/rstsr-agents
   - The code agent project of RSTSR. This project is still under development and will include standard components needed for AI-assisted development, such as `AGENTS.md` and `.agents`.
 - rstsr-ffi: https://github.com/RESTGroup/rstsr-ffi
@@ -135,7 +134,7 @@ Below is an example workspace configuration file, which developers can refer to 
 
 Note that
 - Please install the rust-analyzer extension in VS Code.
-- Please put rstsr, rstsr-book, rstsr-ffi, and rstsr-agents in the same folder (e.g., `rstsr-pack`), save the json configuration file below as `rstsr-pack.code-workspace`, and then open this workspace file in VS Code.
+- Please put rstsr, rstsr-ffi, and rstsr-agents in the same folder (e.g., `rstsr-pack`), save the json configuration file below as `rstsr-pack.code-workspace`, and then open this workspace file in VS Code. The book is at `rstsr/book/` and is a separate Cargo workspace; open that directory separately if you need rust-analyzer to index the listings.
 - For developers using AI code agents, run `rstsr-agents/skills/agent-setup/scripts/link.sh` once in the workspace directory, and once in each repository; see the [AI Agent Workflow](agent-workflow.mdx) page for details.
 
 Notes on the configuration file below:
@@ -143,14 +142,14 @@ Notes on the configuration file below:
 - `CARGO_TARGET_DIR` is set to `debug`. Since the environment variables in VS Code are likely to be different from those you set in the terminal, to avoid the situation where different compilation settings between VS Code and the terminal frequently break incremental compilation, we suggest that VS Code and the terminal use different cargo target directories; the terminal uses the usual `target` directory, while VS Code uses the `debug` directory. Both are excluded via .gitignore and will not affect other developers.
 - `RSTSR_DEV` is set to 1. This environment variable is used to link the appropriate libraries in development mode (developers need to manually specify environment variables such as `LD_LIBRARY_PATH` to provide the locations of these libraries).
 - We have added a large number of `--exclude` options to `check.extraArgs`. Most of the time, we only need to ensure the correctness of the OpenBLAS backend; the other BLAS backends only need to be adapted in the end. If these libraries are not excluded, rust-analyzer will spend a lot of time checking the code of these BLAS backends, making rust-analyzer slower to respond. We suggest running clippy checks on the code of these BLAS backends only when finally adapting them.
-- The `--no-deps` option is passed to `cargo metadata`, so that rust-analyzer does not fetch the metadata of dependency packages. This can avoid errors in rust-analyzer caused by feature conflicts among dependency packages. For example, the `Cargo.toml` of `rstsr-book` does not declare the features mentioned in the configuration below (`backtrace`, `openmp`, `faer`); without this option, rust-analyzer would fail to work because it cannot resolve these features. However, at the same time, the dependency libraries will no longer be indexed, so it is generally not recommended to enable this option.
+- The `--no-deps` option is passed to `cargo metadata`, so that rust-analyzer does not fetch the metadata of dependency packages. This can avoid errors in rust-analyzer caused by feature conflicts among dependency packages. For example, the `Cargo.toml` of the book workspace does not declare the features mentioned in the configuration below (`backtrace`, `openmp`, `faer`); without this option, rust-analyzer would fail to work because it cannot resolve these features. However, at the same time, the dependency libraries will no longer be indexed, so it is generally not recommended to enable this option.
+- The `book/` directory is a separate Cargo workspace. If you open it on its own, override `rust-analyzer.check.overrideCommand` for that workspace: the `--exclude` arguments below name crates that exist only in the root workspace.
 - This project requires code to be formatted with rustfmt.
 
 ```json
 {
   "folders": [
     {"path": "rstsr"},
-    {"path": "rstsr-book"},
     {"path": "rstsr-ffi"},
     {"path": "rstsr-agents"}
   ],

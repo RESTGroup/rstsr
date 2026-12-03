@@ -1,0 +1,34 @@
+name: book-listings
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "book/**"
+      - ".github/workflows/book-listings.yml"
+  pull_request:
+    paths:
+      - "book/**"
+      - ".github/workflows/book-listings.yml"
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+  RSTSR_DEV: "1"
+
+jobs:
+  unittests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install OpenBLAS
+        run: sudo apt-get update && sudo apt-get install -y libopenblas-openmp-dev
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: book
+
+      - name: Test documentation listings
+        working-directory: book
+        run: cargo test

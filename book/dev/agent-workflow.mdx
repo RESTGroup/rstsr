@@ -33,14 +33,15 @@ The recommended setup keeps all repositories as siblings in one folder:
 ```
 rstsr-pack/
 ├── rstsr/           # core workspace (rstsr-core, device crates, ...)
+│   └── book/        # this documentation project (separate Cargo workspace)
 ├── rstsr-ffi/       # FFI bindings to C BLAS/LAPACK libraries
-├── rstsr-book/      # this documentation project
 ├── rstsr-agents/    # the shared agent workflow
 └── (your notes, workspace file, ...)
 ```
 
 Each repository also works standalone. The only difference is that cross-repo
-references (`../rstsr-book/` design docs) only resolve in the pack layout.
+references (for example `../rstsr/book/` design docs from a sibling repository)
+only resolve in the pack layout.
 Reference checkouts of NumPy/SciPy/array-api - used by the test skills - are a
 per-developer convention rather than a fixed layout: record their location in
 `AGENTS.local.md` (e.g. `Reference checkouts: /path/to/dir`).
