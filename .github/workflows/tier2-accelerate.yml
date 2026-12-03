@@ -1,0 +1,41 @@
+name: tier2-accelerate
+on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [labeled]
+env:
+  RUSTUP_TOOLCHAIN: stable
+jobs:
+  unittests:
+    # `ci:full` label: run the whole tier-2 surface on a PR (as tier2-openblas-arm.yml).
+    if: github.event_name == 'push' || github.event.label.name == 'ci:full'
+    runs-on: macos-15
+    steps:
+    - uses: actions/checkout@v4
+    - uses: Swatinem/rust-cache@v2
+      with:
+        prefix-key: accelerate-macos-arm
+    - name: verify arm64 runner and the macOS 15 floor
+      run: |
+        test "$(uname -m)" = arm64
+        python3 -c 'import platform, sys; v = tuple(map(int, platform.mac_ver()[0].split(".")[:2])); sys.exit(0 if v >= (15, 0) else 1)'
+    - uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+    - name: install manifest generator
+      run: python -m pip install --upgrade pip numpy
+    - name: manifest initialization
+      # The Linux jobs validate the manifest; this job only needs the deterministic .npy
+      # files for the Rust suite.
+      run: |
+        cd rstsr-test-manifest/resources
+        python gen_rand_vec.py
+    - name: test (static, LP64)
+      # --test-threads=1: parallel test threads oversubscribe the CPU, since each test calls
+      # multi-threaded BLAS.
+      run: cargo test -p rstsr-accelerate --release --features linalg -- --test-threads=1
+    - name: test (static, ILP64)
+      run: cargo test -p rstsr-accelerate --release --features linalg,ilp64 -- --test-threads=1
+    - name: test (dynamic loading, drivers + issues)
+      run: cargo test -p rstsr-accelerate --release --features linalg,dynamic_loading --test tests_driver_impl --test tests_issues -- --test-threads=1
