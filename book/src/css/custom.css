@@ -1,0 +1,72 @@
+/**
+ * Any CSS included here will be global. The classic template
+ * bundles Infima by default. Infima is a CSS framework designed to
+ * work well for content-centric websites.
+ */
+
+/* You can override the default Infima variables here. */
+:root {
+  --ifm-color-primary: #1f7093;
+  --ifm-color-primary-dark: #1c6584;
+  --ifm-color-primary-darker: #1a5f7d;
+  --ifm-color-primary-darkest: #164e67;
+  --ifm-color-primary-light: #227ba2;
+  --ifm-color-primary-lighter: #2481a9;
+  --ifm-color-primary-lightest: #2892bf;
+  --ifm-code-font-size: 95%;
+  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.1);
+}
+
+/* For readability concerns, you should choose a lighter palette in dark mode. */
+[data-theme='dark'] {
+  --ifm-color-primary: #76d1fe;
+  --ifm-color-primary-dark: #51c5fe;
+  --ifm-color-primary-darker: #3fbefe;
+  --ifm-color-primary-darkest: #07acfd;
+  --ifm-color-primary-light: #9bddfe;
+  --ifm-color-primary-lighter: #ade4fe;
+  --ifm-color-primary-lightest: #e5f6ff;
+  --docusaurus-highlighted-code-line-bg: rgba(0, 0, 0, 0.3);
+}
+
+.ferris-overlay {
+  position: relative;
+}
+
+.ferris-icon {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 4.5em;
+  height: auto;
+  z-index: 1;
+  cursor: help;
+}
+
+.ferris-icon img {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+/* CSS tooltip — immediate, visible on hover */
+.ferris-icon::after {
+  content: attr(title);
+  position: absolute;
+  bottom: calc(100% + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 4px 8px;
+  background: #333;
+  color: #fff;
+  font-size: 0.75rem;
+  white-space: nowrap;
+  border-radius: 4px;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.15s;
+}
+
+.ferris-icon:hover::after {
+  opacity: 1;
+}

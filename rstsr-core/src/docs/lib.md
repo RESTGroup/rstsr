@@ -8,7 +8,7 @@ If you are more aware of matmul efficiency, or by other considerations (we will 
 
 ## User document
 
-User document refers to [readthedocs](https://rstsr-book.readthedocs.io/). This document is still in construction.
+User document refers to [github.io](https://restgroup.github.io/rstsr/). This document is still in construction.
 
 ### Cheat sheet
 

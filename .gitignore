@@ -12,7 +12,6 @@ tmp
 profile
 tarpaulin-report.html
 /coverage/
-book
 *.npy
 repomix-output*
 

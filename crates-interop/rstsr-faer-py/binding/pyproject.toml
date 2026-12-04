@@ -16,7 +16,7 @@ readme = "PYPI-README.md"
 dynamic = ["version"]
 
 [project.urls]
-Homepage = "https://restgroup.github.io/rstsr-book/"
+Homepage = "https://restgroup.github.io/rstsr/"
 Repository = "https://github.com/RESTGroup/rstsr"
 Issues = "https://github.com/RESTGroup/rstsr/issues"
 
