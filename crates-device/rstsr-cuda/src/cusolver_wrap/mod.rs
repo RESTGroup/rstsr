@@ -1,5 +1,5 @@
 //! The cuSOLVER machine layer: the per-stream handle, the status mapping, the
-//! math mode, and the workspace-size cache.
+//! flag conversion, the math mode, and the workspace-size cache.
 //!
 //! Shaped like [`crate::cutensor_wrap`]: a public module wrapping the library's
 //! unsafe globals. A `cusolverDnHandle_t` is documented thread-safe (unlike
@@ -9,6 +9,7 @@
 //! allocated per call from the driver pool.
 
 pub mod error;
+pub mod flags;
 pub mod handle;
 pub mod math;
 pub mod workspace;

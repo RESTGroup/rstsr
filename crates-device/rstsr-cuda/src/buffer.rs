@@ -27,6 +27,20 @@ pub struct CudaBuffer<T> {
     pub(crate) _m: PhantomData<*const T>,
 }
 
+/// The logical allocation witness (`alloc_trace` feature): one per
+/// `CudaBuffer` creation, minus one per drop. Tests assert the delta (0
+/// for zero-copy cells, 1 for pack/clone cells) — logical buffers, pool
+/// reuse included.
+#[cfg(feature = "alloc_trace")]
+static ALLOC_TRACE: core::sync::atomic::AtomicIsize = core::sync::atomic::AtomicIsize::new(0);
+
+/// The current logical-allocation delta (allocations minus drops) since
+/// process start; only under the `alloc_trace` feature.
+#[cfg(feature = "alloc_trace")]
+pub fn alloc_trace_delta() -> isize {
+    ALLOC_TRACE.load(core::sync::atomic::Ordering::SeqCst)
+}
+
 impl<T> CudaBuffer<T> {
     /// Allocate an uninitialized buffer of `len` elements on `stream`
     /// (infallible: driver failure panics through the RSTSR error mapping).
@@ -36,6 +50,10 @@ impl<T> CudaBuffer<T> {
 
     /// Fallible allocation of an uninitialized buffer.
     pub fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
+        #[cfg(feature = "alloc_trace")]
+        {
+            ALLOC_TRACE.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
             .ok_or_else(|| rstsr_error!(MemoryError, "CUDA buffer length overflow: {len} elements"))?;
@@ -141,7 +159,11 @@ impl<T> CudaBuffer<T> {
     /// (the wrapper's tracking events are dropped; the caller must re-wrap
     /// or free — used by `assume_init_impl`).
     pub(crate) fn leak_ptr(self) -> cudarc::driver::sys::CUdeviceptr {
-        self.slice.leak()
+        // forget via ManuallyDrop so the witness counts the leak as a live
+        // allocation (it is never freed) — `leak()` itself needs the move
+        let this = core::mem::ManuallyDrop::new(self);
+        // SAFETY: `this` is forgotten right after; the field is read out once
+        unsafe { core::ptr::read(&this.slice).leak() }
     }
 
     /// Borrow as a raw byte slice (for memcpy sources).
@@ -190,3 +212,12 @@ impl<T> core::fmt::Debug for CudaBuffer<T> {
 // manual impls are the same pattern cudarc uses for `CudaSlice`.
 unsafe impl<T: Send> Send for CudaBuffer<T> {}
 unsafe impl<T: Sync> Sync for CudaBuffer<T> {}
+
+impl<T> Drop for CudaBuffer<T> {
+    fn drop(&mut self) {
+        #[cfg(feature = "alloc_trace")]
+        {
+            ALLOC_TRACE.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}

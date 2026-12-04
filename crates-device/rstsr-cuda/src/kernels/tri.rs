@@ -31,18 +31,19 @@ extern "C" __global__ void rstsr_tri_line(@T@* dst, const @T@ zero,
         rstsr_usz b = g / nline;
         rstsr_usz l = g - b * nline;
         long long e = (long long)l + kk;
-        rstsr_usz lo, hi;
+        rstsr_usz lo, len;
         if (head) {
             lo = 0;
-            hi = e < 0 ? (rstsr_usz)0 : ((long long)ncoord < e ? ncoord : (rstsr_usz)e);
+            len = e < 0 ? (rstsr_usz)0 : ((long long)ncoord < e ? ncoord : (rstsr_usz)e);
         } else {
-            long long s = e + 1;
-            lo = s < 0 ? (rstsr_usz)0 : ((long long)ncoord < s ? ncoord : (rstsr_usz)s);
-            hi = ncoord;
+            long long st = e + 1;
+            lo = st < 0 ? (rstsr_usz)0 : ((long long)ncoord < st ? ncoord : (rstsr_usz)st);
+            len = ncoord > lo ? ncoord - lo : (rstsr_usz)0;
         }
         @T@* line = dst + offsets[b] + l * stride_line;
-        for (rstsr_usz c = threadIdx.x; c < hi; c += blockDim.x) {
-            if (c >= lo) { line[c] = zero; }
+        // stride the run, not the coordinate span: empty runs cost no iterations
+        for (rstsr_usz c = threadIdx.x; c < len; c += blockDim.x) {
+            line[lo + c] = zero;
         }
     }
 }

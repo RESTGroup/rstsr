@@ -1,6 +1,6 @@
 //! The `tril`/`triu` kernels against the CPU oracle: both matrix orders, the
 //! strided (generic-floor) and reversed operands, `k ∈ {-2, 0, 3}`, f64 and
-//! c64, and a stacked (batched) operand — the wave-1 building block of
+//! c64, and a stacked (batched) operand — the building block of
 //! `cholesky`'s other-triangle zeroing.
 
 use num::Complex;
@@ -46,7 +46,7 @@ fn tri_matches_cpu_f64() {
                 let ac = rt::asarray((data.clone(), order_layout([5, 6], order), &cpu)).into_dim::<Ix2>();
                 let want = {
                     let r = if lower { rt::tril((&ac, k)) } else { rt::triu((&ac, k)) };
-                    r.to_contig(RowMajor).raw().as_slice().to_vec()
+                    r.to_contig(RowMajor).raw().to_vec()
                 };
                 assert_eq!(host_nd(&got), want, "{order:?} k={k} lower={lower} full");
 
@@ -62,7 +62,7 @@ fn tri_matches_cpu_f64() {
                 let vsc = apc.i((slice!(None, None, 2), slice!(None, None, 2)));
                 let want = {
                     let r = if lower { rt::tril((&vsc, k)) } else { rt::triu((&vsc, k)) };
-                    r.to_contig(RowMajor).raw().as_slice().to_vec()
+                    r.to_contig(RowMajor).raw().to_vec()
                 };
                 assert_eq!(host_nd(&got), want, "{order:?} k={k} lower={lower} strided");
 
@@ -72,7 +72,7 @@ fn tri_matches_cpu_f64() {
                 let vrc = ac.view().into_reverse_axes();
                 let want = {
                     let r = if lower { rt::tril((&vrc, k)) } else { rt::triu((&vrc, k)) };
-                    r.to_contig(RowMajor).raw().as_slice().to_vec()
+                    r.to_contig(RowMajor).raw().to_vec()
                 };
                 assert_eq!(host_nd(&got), want, "{order:?} k={k} lower={lower} reversed");
             }
@@ -98,7 +98,7 @@ fn tri_matches_cpu_c64_and_stack() {
             let ac = rt::asarray((data.clone(), [5, 5].c(), &cpu)).into_dim::<Ix2>();
             let want = {
                 let r = if lower { rt::tril((&ac, k)) } else { rt::triu((&ac, k)) };
-                r.to_contig(RowMajor).raw().as_slice().to_vec()
+                r.to_contig(RowMajor).raw().to_vec()
             };
             assert_eq!(host_nd(&got), want, "c64 k={k} lower={lower}");
         }
@@ -113,7 +113,7 @@ fn tri_matches_cpu_c64_and_stack() {
             let ac = rt::asarray((data.clone(), [2, 3, 3].c(), &cpu)).into_dim::<Ix3>();
             let want = {
                 let r = if lower { rt::tril((&ac, k)) } else { rt::triu((&ac, k)) };
-                r.to_contig(RowMajor).raw().as_slice().to_vec()
+                r.to_contig(RowMajor).raw().to_vec()
             };
             assert_eq!(host_nd(&got), want, "stack k={k} lower={lower}");
         }

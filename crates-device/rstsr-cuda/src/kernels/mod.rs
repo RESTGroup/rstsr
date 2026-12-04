@@ -15,6 +15,7 @@ pub(crate) mod isclose;
 pub(crate) mod ops_binary_extra;
 pub(crate) mod ops_ternary;
 pub(crate) mod plan;
+pub(crate) mod poison;
 pub(crate) mod reduce;
 pub(crate) mod reduce_arg;
 pub(crate) mod reduce_pair;

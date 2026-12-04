@@ -1,14 +1,13 @@
-//! The handle math mode: `CUSOLVER_DEFAULT_MATH` in wave 1 (the library has no
-//! TF32 knob in CUDA 13; the emulated modes engage only through the `X` API
-//! with an emulation strategy — probe P8, `COMPUTE-MODES.md` of the task
-//! directory).
+//! The handle math mode: `CUSOLVER_DEFAULT_MATH` (the library has no TF32
+//! knob in CUDA 13; the emulated modes engage only through the `X` API, with
+//! an emulation strategy).
 
 use cudarc::cusolver::sys;
 use rstsr_core::prelude_dev::*;
 
-/// The handle math mode. Wave 1 constructs the handle at
-/// [`MathMode::Default`] and never changes it; the emulated modes of CUDA 13
-/// are a wave-2 opt-in behind probe P8.
+/// The handle math mode. The handle is constructed at
+/// [`MathMode::Default`] and never changed; the emulated modes of CUDA 13
+/// are not carried.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MathMode {
     /// `CUSOLVER_DEFAULT_MATH` ("tensor cores whenever possible"; measured as
@@ -49,6 +48,6 @@ pub unsafe fn get_math_mode(handle: sys::cusolverDnHandle_t) -> Result<MathMode>
     if raw == sys::cusolverMathMode_t::CUSOLVER_DEFAULT_MATH {
         Ok(MathMode::Default)
     } else {
-        rstsr_raise!(UnImplemented, "cusolver: unexpected math mode {raw:?} (wave-2 emulation modes)")
+        rstsr_raise!(UnImplemented, "cusolver: unexpected math mode {raw:?} (the emulated modes are not carried)")
     }
 }

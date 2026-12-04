@@ -13,8 +13,6 @@ use rstsr_core::prelude_dev::*;
 /// | `ALLOC_FAILED` | `MemoryError` |
 /// | `EXECUTION_FAILED`, `INTERNAL_ERROR` | `DeviceError` |
 /// | everything else (`NOT_INITIALIZED`, …) | `RuntimeError` |
-/// (consumed by the linalg drivers, wave-1 phase 4)
-#[allow(dead_code)]
 pub fn status_error(stage: &'static str, status: sys::cusolverStatus_t) -> Error {
     use sys::cusolverStatus_t as S;
     let msg = format!("cusolver: {stage}: cuSOLVER status {status:?}");
@@ -30,8 +28,6 @@ pub fn status_error(stage: &'static str, status: sys::cusolverStatus_t) -> Error
 }
 
 /// `Ok(())` on `CUSOLVER_STATUS_SUCCESS`, otherwise [`status_error`].
-/// (consumed by the linalg drivers, wave-1 phase 4)
-#[allow(dead_code)]
 pub fn check(stage: &'static str, status: sys::cusolverStatus_t) -> Result<()> {
     if status == sys::cusolverStatus_t::CUSOLVER_STATUS_SUCCESS {
         Ok(())

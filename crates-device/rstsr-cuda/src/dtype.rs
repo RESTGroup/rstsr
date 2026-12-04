@@ -211,3 +211,13 @@ pub fn is_unsigned_cname(t: &str) -> bool {
 pub fn is_signed_int_cname(t: &str) -> bool {
     is_int_cname(t) && !is_unsigned_cname(t)
 }
+
+/// The scalars the linalg builders cover: the real and complex floats with
+/// native CUDA arithmetic (the CUDA analogue of `BlasFloat` — one bound the
+/// `derive_builder` types can carry).
+pub trait CudaBlasFloat: CudaArith + CudaComplexFrom + num::Num + num::NumCast + Clone + Send + Sync + 'static {}
+
+impl CudaBlasFloat for f32 {}
+impl CudaBlasFloat for f64 {}
+impl CudaBlasFloat for Complex<f32> {}
+impl CudaBlasFloat for Complex<f64> {}

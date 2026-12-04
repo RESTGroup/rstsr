@@ -30,7 +30,6 @@ unsafe impl Sync for CusolverHandle {}
 
 impl CusolverHandle {
     /// Create the handle on `stream`, or map the status.
-    #[allow(dead_code)] // called from the stream slot; the linalg drivers are wave-1 phase 4
     pub(crate) fn new(stream: &Arc<CudaStream>) -> Result<Self> {
         let mut handle: sys::cusolverDnHandle_t = core::ptr::null_mut();
         error::check("create handle", unsafe { sys::cusolverDnCreate(&mut handle) })?;

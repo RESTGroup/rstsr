@@ -27,7 +27,7 @@ fn cusolver_wrap_machine_layer() {
     let h2 = s2.cusolver().unwrap();
     assert_ne!(h1.handle(), h2.handle());
 
-    // math-mode round trip (wave 1 carries `Default` only)
+    // math-mode round trip (`Default` is the only mode carried)
     // SAFETY: the handle is live and this test is the only user of this stream.
     let got = unsafe { cusolver_wrap::math::get_math_mode(h1.handle()) }.unwrap();
     assert_eq!(got, cusolver_wrap::MathMode::Default);

@@ -5,6 +5,7 @@ use crate::cublas_wrap::CublasHandle;
 use crate::cusolver_wrap::handle::CusolverHandle;
 use crate::device::DeviceCuda;
 use crate::error::{map_driver_error, map_driver_result};
+use crate::linalg::poison::PoisonSlot;
 use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::CudaContext;
@@ -32,6 +33,10 @@ pub struct CudaStreamObj {
     /// reasoning as the cuBLAS slot: probing dlopens `libcusolver`, which either
     /// works once or never).
     cusolver_slot: OnceLock<Option<Arc<CusolverHandle>>>,
+    /// The linalg poison record of this stream (4 x i32, zeroed at first
+    /// use); the fused poison kernel marks it, `poisoned()` reads and
+    /// clears it.
+    linalg_poison_slot: OnceLock<Option<Arc<PoisonSlot>>>,
     /// The cuTENSOR workspace of this stream (lazy, sized by
     /// `CudaRuntimeFlags::cutensor_workspace_bytes`).
     #[cfg(cutensor_bindings)]
@@ -53,6 +58,7 @@ impl CudaStreamObj {
             cublas_slot: OnceLock::new(),
             cublaslt_workspace_slot: OnceLock::new(),
             cusolver_slot: OnceLock::new(),
+            linalg_poison_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
             cutensor_workspace_slot: OnceLock::new(),
         })
@@ -72,6 +78,7 @@ impl CudaStreamObj {
             cublas_slot: OnceLock::new(),
             cublaslt_workspace_slot: OnceLock::new(),
             cusolver_slot: OnceLock::new(),
+            linalg_poison_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
             cutensor_workspace_slot: OnceLock::new(),
         }
@@ -103,6 +110,12 @@ impl CudaStreamObj {
     /// library, so the creation is wrapped in `catch_unwind` and a `None` is cached. The handle is
     /// documented thread-safe, so — unlike cuBLAS — no lock accompanies it; the stream object
     /// serializes its users.
+    /// The linalg poison record of this stream, or `None` when its
+    /// allocation failed (cached, like the other slots).
+    pub(crate) fn linalg_poison(self: &Arc<Self>) -> Option<&Arc<PoisonSlot>> {
+        self.linalg_poison_slot.get_or_init(|| PoisonSlot::new_f(self).ok().map(Arc::new)).as_ref()
+    }
+
     pub fn cusolver(&self) -> Option<&Arc<CusolverHandle>> {
         self.cusolver_slot
             .get_or_init(|| {
