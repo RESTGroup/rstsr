@@ -24,6 +24,7 @@ cudarc = { version = "0.19", default-features = false, features = [
     "nvrtc",
     "cublas",
     "cublaslt",
+    "cusolver",
     "cutensor",
     "cuda-version-from-build-system",
     "fallback-dynamic-loading",

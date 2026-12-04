@@ -20,8 +20,10 @@
 
 use cudarc::cublas::sys;
 
-use super::cublas::{ask_32f, ask_64f, bound, op, with_math_mode, Ask, CublasScalar, MathMode};
+use super::cublas::CublasGemmScalar;
+use super::cublas::{ask_32f, ask_64f, bound, op, Ask};
 use super::{scale, AlignedScale, CublasPlan, Problem, Refusal, Verdict};
+use crate::cublas_wrap::{with_math_mode, MathMode};
 use crate::dtype::CudaDType;
 use crate::kernel::{order_input, order_output, FlatLaunch};
 use crate::kernels::elementwise::planned_function;
@@ -106,7 +108,7 @@ where
 
 /// One attempt under the ask the mode resolved to; a refused or unapplicable mode falls to the
 /// chain.
-fn attempt<T: CublasScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
+fn attempt<T: CublasGemmScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
 where
     TA: 'static,
     TB: 'static,
@@ -126,7 +128,7 @@ where
     typed::<T, TA, TB, TC, TBuf>(p, ask)
 }
 
-fn typed<T: CublasScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
+fn typed<T: CublasGemmScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
 where
     TA: 'static,
     TB: 'static,

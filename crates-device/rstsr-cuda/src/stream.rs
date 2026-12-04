@@ -1,63 +1,15 @@
 //! Stream wrapper for `DeviceCuda`.
 
 use crate::buffer::CudaBuffer;
+use crate::cublas_wrap::CublasHandle;
+use crate::cusolver_wrap::handle::CusolverHandle;
 use crate::device::DeviceCuda;
 use crate::error::{map_driver_error, map_driver_result};
 use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::CudaContext;
 use cudarc::driver::CudaStream;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-
-/// A cuBLAS handle plus the lock that makes sharing it between threads legal.
-///
-/// # Why the lock is not optional
-///
-/// `cudarc` declares `unsafe impl Sync for CudaBlas`, so an `Arc<CudaBlas>` can be handed to any
-/// number of threads and the compiler will not object — but a `cublasHandle_t` is **not**
-/// thread-safe: two host threads entering `cublas*gemm` on one handle at the same time is undefined
-/// behaviour, and it fails silently rather than with an error.
-///
-/// The sharing itself is deliberate, not accidental: [`crate::registry`] caches one
-/// [`CudaStreamObj`] per ordinal, so every `DeviceCuda::new(0)` in a process runs on one stream.
-/// That is a good default — a stream *is* thread-safe at the CUDA API level, so kernel launches and
-/// copies from several threads order correctly — and it is why the tiled kernel never needed this
-/// while the cuBLAS path did. The handle therefore needs its own serialization, and it is kept
-/// *inside* this type so a caller cannot forget it: every entry into this handle takes the guard —
-/// `matmul::drivers::cublas::launch` (the classic entries), the `cublasGemmEx` driver and the
-/// symmetric form. The cuBLASLt driver serializes through its own per-ordinal lock.
-///
-/// Serializing the calls costs nothing measurable: `cublas*gemm` returns after enqueueing, and the
-/// work it enqueued is on one stream, so it was going to be ordered anyway.
-pub struct CublasHandle {
-    blas: CudaBlas,
-    /// Held for the duration of one cuBLAS API call. Not a device-side lock: it orders *host*
-    /// entries into the handle, which is the only thing cuBLAS requires and the only thing it fails
-    /// to provide itself.
-    api: Mutex<()>,
-}
-
-impl CublasHandle {
-    fn new(blas: CudaBlas) -> Self {
-        Self { blas, api: Mutex::new(()) }
-    }
-
-    /// The raw handle. Callers must hold the guard from [`Self::lock`] around every use.
-    pub(crate) fn blas(&self) -> &CudaBlas {
-        &self.blas
-    }
-
-    /// Serialize one cuBLAS API call.
-    pub(crate) fn lock(&self) -> MutexGuard<'_, ()> {
-        self.api.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-impl std::fmt::Debug for CublasHandle {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("CublasHandle").finish_non_exhaustive()
-    }
-}
+use std::sync::{Arc, OnceLock};
 
 /// A CUDA stream of one ordinal. Identity is (handle, context); the device
 /// value's stream participates in `same_device` strictly.
@@ -76,6 +28,10 @@ pub struct CudaStreamObj {
     /// The cuBLASLt workspace of this stream (32 MiB, lazy): scratch memory of the kernels, so
     /// two streams never share one.
     cublaslt_workspace_slot: OnceLock<Option<Arc<CudaBuffer<u8>>>>,
+    /// The cuSOLVER handle bound to this stream, or a cached "not available" (same
+    /// reasoning as the cuBLAS slot: probing dlopens `libcusolver`, which either
+    /// works once or never).
+    cusolver_slot: OnceLock<Option<Arc<CusolverHandle>>>,
     /// The cuTENSOR workspace of this stream (lazy, sized by
     /// `CudaRuntimeFlags::cutensor_workspace_bytes`).
     #[cfg(cutensor_bindings)]
@@ -96,6 +52,7 @@ impl CudaStreamObj {
             ordinal: ctx.ordinal(),
             cublas_slot: OnceLock::new(),
             cublaslt_workspace_slot: OnceLock::new(),
+            cusolver_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
             cutensor_workspace_slot: OnceLock::new(),
         })
@@ -114,6 +71,7 @@ impl CudaStreamObj {
             ordinal,
             cublas_slot: OnceLock::new(),
             cublaslt_workspace_slot: OnceLock::new(),
+            cusolver_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
             cutensor_workspace_slot: OnceLock::new(),
         }
@@ -135,6 +93,21 @@ impl CudaStreamObj {
                 let made =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| CudaBlas::new(self.stream.clone())));
                 made.ok().and_then(|r| r.ok()).map(|blas| Arc::new(CublasHandle::new(blas)))
+            })
+            .as_ref()
+    }
+
+    /// The cuSOLVER handle for this stream, or `None` when the library cannot be loaded.
+    ///
+    /// Same probe discipline as [`Self::cublas`]: cudarc's dynamic loader panics on a missing
+    /// library, so the creation is wrapped in `catch_unwind` and a `None` is cached. The handle is
+    /// documented thread-safe, so — unlike cuBLAS — no lock accompanies it; the stream object
+    /// serializes its users.
+    pub fn cusolver(&self) -> Option<&Arc<CusolverHandle>> {
+        self.cusolver_slot
+            .get_or_init(|| {
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| CusolverHandle::new(&self.stream)));
+                made.ok().and_then(|r| r.ok()).map(Arc::new)
             })
             .as_ref()
     }

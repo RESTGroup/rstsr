@@ -3,6 +3,7 @@
 //! backend, not the shared `core_func` conformance body; add new CUDA development tests here.
 
 mod test_allclose;
+mod test_cusolver_wrap;
 mod test_cutensor_wrap;
 mod test_device_basic;
 mod test_einsum;
