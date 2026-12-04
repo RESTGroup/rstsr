@@ -293,7 +293,7 @@ pub fn solve_stack_f<'b, T, B, F>(
 ) -> Result<TensorMutable<'b, T, B, IxD>>
 where
     T: Num + Clone,
-    B: DeviceAPI<T, Raw = Vec<T>>
+    B: DeviceAPI<T>
         + DeviceCreationAnyAPI<T>
         + DeviceCreationNumAPI<T>
         + OpAssignArbitaryAPI<T, IxD, IxD>
@@ -315,7 +315,7 @@ pub fn solve_stack_enumerated_f<'b, T, B, F>(
 ) -> Result<TensorMutable<'b, T, B, IxD>>
 where
     T: Num + Clone,
-    B: DeviceAPI<T, Raw = Vec<T>>
+    B: DeviceAPI<T>
         + DeviceCreationAnyAPI<T>
         + DeviceCreationNumAPI<T>
         + OpAssignArbitaryAPI<T, IxD, IxD>
