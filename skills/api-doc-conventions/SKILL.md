@@ -404,7 +404,7 @@ as `&[T]`"). The `# Overload List` is its example/enumeration view.
    `tests/tracking/numpy_differences.md`) MUST NOT be cited - a docs.rs reader
    cannot resolve them; state the fact in plain language or as a doc example.
    The layer-3 GitHub blob URL is the only sanctioned registry pointer.
-3. **Published report (humans)**: a rstsr-book page mirroring the registry -
+3. **Published report (humans)**: a book page mirroring the registry -
    manual mirror first, scripted generation later only if drift hurts.
    Docstrings link the book URL once it exists; until then, the GitHub blob URL
    of the registry.

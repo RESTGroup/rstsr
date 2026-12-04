@@ -137,4 +137,4 @@ Every testing surface, with its routing line:
 - CUDA (future): onboards via the device-entry checklist above; tier likely
   T3 → T2 with a GPU CI vendor.
 - rstsr-ffi: no tests of its own; verified through the device crates.
-- rstsr-book: documentation build only; no test surface.
+- rstsr book (`book/`): documentation build and listing smoke tests only; not part of the core test matrix.
