@@ -2,7 +2,6 @@
 //! independence of two streams, the math-mode round trip, and the
 //! workspace-size cache.
 
-use rstsr::prelude::*;
 use rstsr_cuda::cusolver_wrap::{self, CusolverHandle, WorkspaceKey};
 use rstsr_cuda::prelude_dev::*;
 use rstsr_cuda::registry::is_available;

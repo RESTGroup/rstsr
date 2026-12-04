@@ -14,3 +14,4 @@ mod test_matmul_naive;
 mod test_matmul_tiled;
 mod test_ops_wave;
 mod test_pinned;
+mod test_tri;

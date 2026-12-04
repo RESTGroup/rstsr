@@ -1,0 +1,175 @@
+//! The `tril`/`triu` zeroing kernels: zero-only writes, no reads.
+//!
+//! With a unit stride along one matrix axis, the not-kept part of every line
+//! (row or column) of every slice is **one contiguous run**: one block per line
+//! of the whole stack zeroes the run coalesced, in a single launch over all
+//! slices (the per-slice offsets ride in a tiny scratch upload; a batch of 1000
+//! slices of a 1024² f64 factor is 8 MB of scratch-free zeroing at the write
+//! limit). A view with neither unit stride falls back to the rank-generic
+//! zero-only walk (one thread per element, the predicate decides) — the
+//! correctness floor of the line form.
+
+use crate::buffer::CudaBuffer;
+use crate::device::DeviceCuda;
+use crate::dtype::CudaDType;
+use crate::kernel::{assemble_source, make_key, FlatLaunch};
+use crate::kernels_ops::{FlatLayout, KernelScratch, LayoutPack};
+use crate::prelude_dev::*;
+
+/// Threads per block of the line form.
+const BLOCK: u32 = 256;
+/// Grid cap; the grid-stride loop over lines covers anything larger.
+const MAX_BLOCKS: usize = 1 << 20;
+
+const LINE_BODY: &str = r#"
+extern "C" __global__ void rstsr_tri_line(@T@* dst, const @T@ zero,
+    const rstsr_usz* offsets,
+    rstsr_usz nline, rstsr_usz ncoord, rstsr_usz stride_line,
+    int head, long long kk, rstsr_usz total)
+{
+    for (rstsr_usz g = blockIdx.x; g < total; g += gridDim.x) {
+        rstsr_usz b = g / nline;
+        rstsr_usz l = g - b * nline;
+        long long e = (long long)l + kk;
+        rstsr_usz lo, hi;
+        if (head) {
+            lo = 0;
+            hi = e < 0 ? (rstsr_usz)0 : ((long long)ncoord < e ? ncoord : (rstsr_usz)e);
+        } else {
+            long long s = e + 1;
+            lo = s < 0 ? (rstsr_usz)0 : ((long long)ncoord < s ? ncoord : (rstsr_usz)s);
+            hi = ncoord;
+        }
+        @T@* line = dst + offsets[b] + l * stride_line;
+        for (rstsr_usz c = threadIdx.x; c < hi; c += blockDim.x) {
+            if (c >= lo) { line[c] = zero; }
+        }
+    }
+}
+"#;
+
+const GENERIC_BODY: &str = r#"
+extern "C" __global__ void rstsr_tri_generic(@T@* dst, const @T@ zero,
+    int rank, const rstsr_usz* shape, const rstsr_usz* strides, rstsr_usz offset,
+    rstsr_usz nrow, rstsr_usz ncol, int col_major, long long kk, int keep_lower, rstsr_usz total)
+{
+    for (rstsr_usz lin = (rstsr_usz)blockIdx.x * blockDim.x + threadIdx.x; lin < total;
+         lin += (rstsr_usz)gridDim.x * blockDim.x) {
+        rstsr_usz off = rstsr_iter_offset(lin, rank, shape, strides, offset, col_major);
+        rstsr_usz mn = nrow * ncol;
+        rstsr_usz r = lin % mn;
+        rstsr_usz i = r / ncol;
+        rstsr_usz j = r - i * ncol;
+        long long d = (long long)j - (long long)i - kk;
+        int keep = keep_lower ? (d >= 0) : (d <= 0);
+        if (!keep) { dst[off] = zero; }
+    }
+}
+"#;
+
+/// Zero the not-kept part of every matrix slice of `layout` inside `raw`
+/// (the `tril`/`triu` write-back of [`DeviceCreationTriAPI`]).
+fn tri_zero<T: CudaDType, D: DimAPI>(
+    device: &DeviceCuda,
+    raw: &mut CudaBuffer<T>,
+    layout: &Layout<D>,
+    k: isize,
+    keep_lower: bool,
+) -> Result<()> {
+    rstsr_assert!(layout.ndim() >= 2, InvalidLayout, "tril/triu requires at least 2 dimensions")?;
+    let (rest, ix2) = layout.dim_split_at(-2)?;
+    let ix2 = ix2.into_dim::<Ix2>()?;
+    let [nrow, ncol] = *ix2.shape();
+    let batch = rest.shape().shape_size();
+    if batch == 0 || nrow == 0 || ncol == 0 {
+        return Ok(());
+    }
+    let total = batch * nrow * ncol;
+    let exec = device.stream();
+    // all-zero bytes are the zero value of every supported dtype (IEEE +0,
+    // complex pairs, integers)
+    let zero_bytes = vec![0u8; core::mem::size_of::<T>()];
+    let tname = T::CNAME;
+    let includes: &[&str] = T::INCLUDES;
+
+    let (stride_row, stride_col) = (ix2.stride()[0], ix2.stride()[1]);
+    if stride_col == 1 || stride_row == 1 {
+        // line form: one contiguous run per line of every slice
+        let (nline, ncoord, stride_line, head, kk) = if stride_col == 1 {
+            // lines are the rows: tril zeroes the tail [l + k + 1, ncol)
+            (nrow as u64, ncol as u64, stride_row as u64, !keep_lower, k as i64)
+        } else {
+            // lines are the columns: tril zeroes the head [0, l - k) — the head
+            // form of `triu` with the negated offset
+            (ncol as u64, nrow as u64, stride_col as u64, keep_lower, -(k as i64))
+        };
+        let offsets: Vec<u64> = IterLayoutColMajor::new(&rest)?.map(|o| o as u64).collect();
+        let scratch = KernelScratch::new(exec, unsafe {
+            // SAFETY: reading the offsets as their `u64` bytes for the upload
+            std::slice::from_raw_parts(offsets.as_ptr() as *const u8, offsets.len() * 8)
+        })?;
+        let src = LINE_BODY.replace("@T@", tname);
+        let src = assemble_source(includes, &src);
+        let key = make_key(device.ordinal_obj(), "rstsr_tri_line", &src, &[])?;
+        let f = device.ordinal_obj().kernel_function(&key)?;
+        let lines_total = batch as u64 * nline;
+        let grid = lines_total.min(MAX_BLOCKS as u64) as u32;
+        // the kernel writes only through `layout`'s covered elements; the launch's
+        // read guard orders the allocation stream behind it
+        FlatLaunch::new(exec, &f, 0)
+            .explicit_shape((grid.max(1), 1, 1), (BLOCK, 1, 1))
+            .arg_buf(raw)
+            .arg_bytes(&zero_bytes)
+            .arg_u64(scratch.ptr_at(0))
+            .arg_u64(nline)
+            .arg_u64(ncoord)
+            .arg_u64(stride_line)
+            .arg_i32(head as i32)
+            .arg_bytes(&kk.to_ne_bytes())
+            .arg_u64(lines_total)
+            .launch()?;
+        return Ok(());
+    }
+
+    // generic floor: neither matrix axis carries a unit stride
+    let src = GENERIC_BODY.replace("@T@", tname);
+    let src = assemble_source(includes, &src);
+    let key = make_key(device.ordinal_obj(), "rstsr_tri_generic", &src, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    let fl = FlatLayout::of(layout);
+    let pack = LayoutPack::new(exec, &[(&fl, true)])?;
+    let col_major = (device.default_order() == ColMajor) as i32;
+    FlatLaunch::new(exec, &f, total)
+        .arg_buf(raw)
+        .arg_bytes(&zero_bytes)
+        .arg_i32(fl.shape.len() as i32)
+        .arg_u64(pack.shapes[0])
+        .arg_u64(pack.strides[0])
+        .arg_usize(layout.offset())
+        .arg_u64(nrow as u64)
+        .arg_u64(ncol as u64)
+        .arg_i32(col_major)
+        .arg_bytes(&(k as i64).to_ne_bytes())
+        .arg_i32(keep_lower as i32)
+        .arg_u64(total as u64)
+        .launch()
+}
+
+impl<T> DeviceCreationTriAPI<T> for DeviceCuda
+where
+    T: CudaDType,
+{
+    fn tril_impl<D>(&self, raw: &mut Self::Raw, layout: &Layout<D>, k: isize) -> Result<()>
+    where
+        D: DimAPI,
+    {
+        tri_zero(self, raw, layout, k, true)
+    }
+
+    fn triu_impl<D>(&self, raw: &mut Self::Raw, layout: &Layout<D>, k: isize) -> Result<()>
+    where
+        D: DimAPI,
+    {
+        tri_zero(self, raw, layout, k, false)
+    }
+}
