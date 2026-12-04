@@ -1,5 +1,6 @@
 //! Mutable tensor (either owned or mutable reference).
 
+use crate::prelude::{ColMajor, FlagOrder, RowMajor};
 use crate::prelude_dev::*;
 
 /// Mutable tensor (either owned or mutable reference).
@@ -163,5 +164,140 @@ where
         D2: DimAPI,
     {
         self.into_dim_f().rstsr_unwrap()
+    }
+}
+
+/* #region overwritable_convert */
+
+pub type TensorMutable1<'a, T, B> = TensorMutable<'a, T, B, Ix1>;
+pub type TensorMutable2<'a, T, B> = TensorMutable<'a, T, B, Ix2>;
+
+/// Materialize an owned copy of `tensor` contiguous in `order` without requiring
+/// a clonable raw buffer: the visible elements are gathered into a fresh buffer
+/// by the device's assignment primitives.
+fn overwritable_copy<R, T, B, D>(tensor: &TensorAny<R, T, B, D>, order: FlagOrder) -> Result<Tensor<T, B, D>>
+where
+    R: DataAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
+    D: DimAPI,
+    B: DeviceAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D>,
+{
+    let shape = tensor.shape().clone();
+    let layout = match order {
+        RowMajor => shape.new_c_contig(None),
+        ColMajor => shape.new_f_contig(None),
+    };
+    let device = tensor.device().clone();
+    let (_, idx_max) = layout.bounds_index()?;
+    let mut storage_new = device.uninit_impl(idx_max)?;
+    device.assign_arbitary_uninit(storage_new.raw_mut(), &layout, tensor.raw(), tensor.layout())?;
+    // SAFETY: the fresh layout is dense (no stride holes), so the assignment above
+    // initialized every element the `bounds_index` bound allocated
+    let storage_new = unsafe { B::assume_init_impl(storage_new)? };
+    // SAFETY: `layout` is freshly constructed contiguous (strides valid by
+    // construction) and `storage_new` is allocated to exactly that bound
+    Ok(unsafe { TensorBase::new_unchecked(storage_new, layout) })
+}
+
+/// Convert a tensor argument of an overwriting call to a [`TensorMutable`].
+///
+/// The BLAS/LAPACK ownership rule: an immutable input is materialized into a
+/// fresh contiguous buffer ([`TensorMutable::Owned`]); a mutable input whose
+/// layout already matches its preference is written through in place
+/// ([`TensorMutable::Mut`]); otherwise a fresh working buffer is prepared and
+/// written back by [`TensorMutable::clone_to_mut`]
+/// ([`TensorMutable::ToBeCloned`]). Works for any device: the fresh buffers are
+/// gathered, never `Raw::clone`d.
+pub fn overwritable_convert<T, B, D>(a: TensorReference<'_, T, B, D>) -> Result<TensorMutable<'_, T, B, D>>
+where
+    B: DeviceAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D> + OpAssignAPI<T, D>,
+    D: DimAPI,
+{
+    let order = match (a.f_prefer(), a.c_prefer()) {
+        (true, false) => ColMajor,
+        (false, true) => RowMajor,
+        _ => a.device().default_order(),
+    };
+    overwritable_convert_with_order(a, order)
+}
+
+/// [`overwritable_convert`] with an explicit call order (the caller has already
+/// voted the order for the whole call).
+pub fn overwritable_convert_with_order<T, B, D>(
+    a: TensorReference<'_, T, B, D>,
+    order: FlagOrder,
+) -> Result<TensorMutable<'_, T, B, D>>
+where
+    B: DeviceAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D> + OpAssignAPI<T, D>,
+    D: DimAPI,
+{
+    let a = if a.is_ref() {
+        TensorMutable::Owned(overwritable_copy(&TensorView::from(a), order)?)
+    } else {
+        let a = TensorMut::from(a);
+        if (order == ColMajor && a.f_prefer()) || (order == RowMajor && a.c_prefer()) {
+            TensorMutable::Mut(a)
+        } else {
+            let a_buffer = overwritable_copy(&a, order)?;
+            TensorMutable::ToBeCloned(a, a_buffer)
+        }
+    };
+    Ok(a)
+}
+
+/* #endregion */
+
+#[cfg(test)]
+mod tests {
+    use crate::prelude::*;
+
+    fn asarray_c(device: &DeviceCpuSerial) -> Tensor<f64, DeviceCpuSerial, Ix2> {
+        rt::asarray(((0..12).map(|i| i as f64).collect::<Vec<_>>(), [3, 4].c(), device)).into_dim::<Ix2>()
+    }
+
+    #[test]
+    fn test_overwritable_convert_view_is_fresh_owned() {
+        let device = DeviceCpuSerial::default();
+        let a = asarray_c(&device);
+        let m = overwritable_convert(TensorReference::from(a.view())).unwrap();
+        let b = match m {
+            TensorMutable::Owned(t) => t,
+            _ => panic!("expected Owned for an immutable input"),
+        };
+        assert_eq!(b[[2, 3]], 11.0);
+        assert!(!core::ptr::eq(a.as_ptr(), b.as_ptr()));
+    }
+
+    #[test]
+    fn test_overwritable_convert_mut_contig_in_place() {
+        let device = DeviceCpuSerial::default();
+        let mut a = asarray_c(&device);
+        let m = overwritable_convert(TensorReference::from(a.view_mut())).unwrap();
+        match m {
+            TensorMutable::Mut(_) => {},
+            _ => panic!("expected in-place Mut for a contiguous mutable input"),
+        }
+    }
+
+    #[test]
+    fn test_overwritable_convert_mut_strided_writeback() {
+        let device = DeviceCpuSerial::default();
+        let mut a = asarray_c(&device);
+        let mut vm = a.view_mut();
+        let s = vm.i_mut((.., slice!(None, None, 2)));
+        let m = overwritable_convert(TensorReference::from(s)).unwrap();
+        let (view, mut work) = match m {
+            TensorMutable::ToBeCloned(v, w) => (v, w),
+            _ => panic!("expected ToBeCloned for a strided mutable input"),
+        };
+        assert_eq!(work[[1, 1]], 6.0); // v[i, j] = a[i, 2 j] = 4 i + 2 j
+        work[[0, 1]] = -1.0;
+        let m = TensorMutable::ToBeCloned(view, work).clone_to_mut();
+        match m {
+            TensorMutable::Mut(_) => {},
+            _ => panic!("expected Mut after clone_to_mut"),
+        }
+        // the working buffer was written back into `a`'s strided columns
+        assert_eq!(a[[0, 2]], -1.0);
+        assert_eq!(a[[1, 2]], 6.0);
     }
 }

@@ -1,58 +1,12 @@
 use rstsr_core::prelude::*;
 use rstsr_core::prelude_dev::*;
 
-/* #region TensorMutable */
+/* #region re-exports from rstsr-core */
 
-pub type TensorMutable1<'a, T, B> = TensorMutable<'a, T, B, Ix1>;
-pub type TensorMutable2<'a, T, B> = TensorMutable<'a, T, B, Ix2>;
-
-pub fn overwritable_convert<T, B, D>(a: TensorReference<'_, T, B, D>) -> Result<TensorMutable<'_, T, B, D>>
-where
-    T: Clone,
-    B: DeviceAPI<T, Raw = Vec<T>> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D> + OpAssignAPI<T, D>,
-    D: DimAPI,
-{
-    let order = match (a.f_prefer(), a.c_prefer()) {
-        (true, false) => ColMajor,
-        (false, true) => RowMajor,
-        _ => a.device().default_order(),
-    };
-    let a = if a.is_ref() {
-        TensorMutable::Owned(TensorView::from(a).into_contig_f(order)?)
-    } else {
-        let a = TensorMut::from(a);
-        if a.f_prefer() || a.c_prefer() {
-            TensorMutable::Mut(a)
-        } else {
-            let a_buffer = a.to_contig_f(order)?.into_owned();
-            TensorMutable::ToBeCloned(a, a_buffer)
-        }
-    };
-    Ok(a)
-}
-
-pub fn overwritable_convert_with_order<T, B, D>(
-    a: TensorReference<'_, T, B, D>,
-    order: FlagOrder,
-) -> Result<TensorMutable<'_, T, B, D>>
-where
-    T: Clone,
-    B: DeviceAPI<T, Raw = Vec<T>> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D> + OpAssignAPI<T, D>,
-    D: DimAPI,
-{
-    let a = if a.is_ref() {
-        TensorMutable::Owned(TensorView::from(a).into_contig_f(order)?)
-    } else {
-        let a = TensorMut::from(a);
-        if (order == ColMajor && a.f_prefer()) || (order == RowMajor && a.c_prefer()) {
-            TensorMutable::Mut(a)
-        } else {
-            let a_buffer = a.to_contig_f(order)?.into_owned();
-            TensorMutable::ToBeCloned(a, a_buffer)
-        }
-    };
-    Ok(a)
-}
+pub use rstsr_core::tensor::manipulation::output_order::get_output_order;
+pub use rstsr_core::tensor::tensor_mutable::{
+    overwritable_convert, overwritable_convert_with_order, TensorMutable1, TensorMutable2,
+};
 
 /* #endregion */
 

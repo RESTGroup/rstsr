@@ -6,6 +6,7 @@ pub mod flip;
 pub mod into_compatible_shape;
 pub mod into_dim;
 pub mod moveaxis;
+pub mod output_order;
 pub mod repeat;
 pub mod reshape;
 pub mod roll;
@@ -24,6 +25,7 @@ pub mod exports {
     pub use into_compatible_shape::*;
     pub use into_dim::*;
     pub use moveaxis::*;
+    pub use output_order::*;
     pub use repeat::*;
     pub use reshape::*;
     pub use roll::*;
