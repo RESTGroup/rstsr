@@ -91,6 +91,20 @@ mod doc_to_vec_scalar {
         // [0, 1, 2, 3, 4, 5]
         assert_eq!(v, vec![0, 1, 2, 3, 4, 5]);
 
+        // to_vec on 1-D views copies the visible elements in logical order
+        let a = rt::arange((12, &device)).into_shape([3, 4]);
+        let row = a.i(1);
+        assert_eq!(row.to_vec(), vec![4, 5, 6, 7]);
+        let col = a.i((.., 1));
+        assert_eq!(col.to_vec(), vec![1, 5, 9]);
+
+        // to_raw returns the backend raw buffer (`Vec` on CPU)
+        let raw: Vec<i32> = col.to_raw();
+        assert_eq!(raw, vec![1, 5, 9]);
+
+        // to_vec/to_vec_f are 1-D only
+        assert!(a.to_vec_f().is_err());
+
         // to_scalar reads the single element at the layout offset
         let a = rt::arange((10, &device));
         let scalar = a.i(9);

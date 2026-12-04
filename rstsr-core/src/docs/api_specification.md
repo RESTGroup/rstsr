@@ -108,6 +108,7 @@ Device is designed to be able extended by other crates. The above devices [`Devi
 | macro | [`slice!`] | Construct basic-indexing slice by (`start`, `stop`, `step`), e.g. `slice!(1, -4, 2)`. |
 | core ops | operator `[]` <br/> [`Index`] <br/> [`IndexMut`] | Indexing tensor element, giving reference of scalar value (not efficient due to boundary check). |
 | assoc | [`index_uncheck`][Tensor::index_uncheck] <br/>[`index_mut_uncheck`][Tensor::index_mut_uncheck] | Indexing tensor element, giving reference of scalar value. |
+| assoc | [`get_index`][TensorAny::get_index] | Read one element by multi-dimensional index, returning it by value (works on device-memory backends). |
 | assoc/fn | [`diagonal`] <br/> [`diagonal_mut`] <br/> [`into_diagonal`] <br/> [`into_diagonal_mut`] | View (or mutable view) of the specified diagonal of a matrix (or a stack of matrices). |
 
 ### Advanced Indexing
@@ -136,8 +137,9 @@ Device is designed to be able extended by other crates. The above devices [`Devi
 | assoc | [`into_shared`][TensorAny::into_shared] | Convert tensor into shared tensor ([`TensorArc`]). Raw data is try to be moved, or the necessary values cloned. |
 | assoc | [`to_owned`][TensorAny::to_owned] | Clone necessary values to owned tensor ([`Tensor`]) without destroying original tensor. |
 | assoc | [`force_mut`][TensorAny::force_mut] | Force generate mutable view of tensor, ignoring lifetime and borrow check. |
-| assoc | [`to_vec`][TensorAny::to_vec] | Clone 1-D tensor to `Vec<T>`. |
-| assoc | [`into_vec`][TensorAny::into_vec] | Move 1-D tensor to `Vec<T>` if possible, otherwise clone. |
+| assoc | [`to_vec`][TensorAny::to_vec] | Copy a 1-D tensor to a host `Vec<T>`. |
+| assoc | [`to_raw`][TensorAny::to_raw] <br/> [`into_raw`][Tensor::into_raw] | Copy or move a 1-D tensor to its backend raw buffer (`Vec<T>` for CPU devices). |
+| assoc | [`into_vec`][Tensor::into_vec] | Move 1-D tensor to `Vec<T>` if possible, otherwise clone. |
 | assoc | [`to_scalar`][TensorAny::to_scalar] | Extract scalar value from tensor that only have one element. |
 | assoc | [`as_ptr`][TensorAny::as_ptr] <br/> [`as_mut_ptr`][TensorAny::as_mut_ptr] | Returns pointer to the first element in tensor. |
 | fn | [`asarray`] | Convert input (scalar, `Vec<T>`, `&[T]`, tensor) to an array, optionally with shape/layout specified. |

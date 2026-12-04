@@ -286,7 +286,7 @@ mod tests {
         let downgrades = [CutensorCompute32F::BF16, CutensorCompute32F::F16, CutensorCompute32F::F16x4];
         for m in downgrades {
             // Without hardware both resolve-or-error identically; the table is
-            // exercised on hardware in tests/test_einsum.rs.
+            // exercised on hardware in tests/entry_develop/test_einsum.rs.
             let _ = m.descriptor_complex();
         }
     }

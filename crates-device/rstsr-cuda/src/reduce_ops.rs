@@ -48,8 +48,10 @@
 //! - **`OpUnraveledArgMinAPI`, `OpUnraveledArgMaxAPI`**: the output is a tensor of index *tuples*
 //!   with its own layout rule, and nothing in REST calls them. Deferred by name rather than
 //!   half-implemented.
-//! - **`OpAllCloseAPI`**: `allclose_axes` is `unimplemented!()` on the CPU too, so implementing it
-//!   only here would be inventing semantics rather than porting them.
+//! - **`OpAllCloseAPI::allclose_axes`**: `unimplemented!()` on the CPU too, so the CUDA impl
+//!   mirrors that and only provides `allclose_all`. The all-element form is the fused isclose
+//!   kernel (kernels/isclose.rs): the promoted `isclose` predicate is evaluated elementwise over
+//!   the broadcast layouts, so broadcast/strided operands are planned, not compacted first.
 #![allow(clippy::type_complexity)]
 
 use core::mem::MaybeUninit;
@@ -705,5 +707,63 @@ where
         None => rstsr_raise!(InvalidValue, "cuda reduce: full reduction produced no element"),
     }
 }
+
+/* #region allclose */
+
+impl<TA, TB, TE, D> OpAllCloseAPI<TA, TB, TE, D> for DeviceCuda
+where
+    TA: Clone + CudaDType + DTypePromoteAPI<TB>,
+    TB: Clone + CudaDType,
+    <TA as DTypePromoteAPI<TB>>::Res: CudaDType + ExtNum<AbsOut: DTypeCastAPI<TE>>,
+    TE: ExtFloat + Add<TE, Output = TE> + Mul<TE, Output = TE> + PartialOrd + Clone + CudaDType,
+    D: DimAPI,
+    Self: DeviceAPI<TA>
+        + DeviceAPI<TB>
+        + DeviceAPI<bool>
+        + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
+{
+    fn allclose_all(
+        &self,
+        a: &CudaBuffer<TA>,
+        la: &Layout<D>,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+        isclose_args: &IsCloseArgs<TE>,
+    ) -> Result<bool> {
+        if la.size() == 0 || lb.size() == 0 {
+            rstsr_raise!(InvalidValue, "zero-size array is not supported for allclose")?;
+        }
+        // The kernel evaluates the promoted `isclose` predicate elementwise
+        // (`kernels::exprs::isclose_all_expr` mirrors the CPU scalar) over
+        // the broadcast layouts, so arbitrary strides are planned, not
+        // compacted first.
+        let IsCloseArgs { rtol, atol, equal_nan } = isclose_args.clone();
+        crate::kernels::isclose::isclose_all_launch::<TA, TB, <TA as DTypePromoteAPI<TB>>::Res, TE>(
+            self,
+            a,
+            &la.to_dim::<IxD>()?,
+            b,
+            &lb.to_dim::<IxD>()?,
+            &rtol,
+            &atol,
+            equal_nan,
+        )
+    }
+
+    fn allclose_axes(
+        &self,
+        _a: &CudaBuffer<TA>,
+        _la: &Layout<D>,
+        _b: &CudaBuffer<TB>,
+        _lb: &Layout<D>,
+        _axes: &[isize],
+        _isclose_args: &IsCloseArgs<TE>,
+    ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<bool>>::Raw>, bool, Self>, Layout<IxD>)> {
+        unimplemented!("This function (`allclose_axes`) is not planned to be implemented yet.");
+    }
+}
+
+/* #endregion */
 
 /* #endregion */

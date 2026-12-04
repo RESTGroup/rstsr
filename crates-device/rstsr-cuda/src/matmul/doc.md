@@ -514,10 +514,10 @@ on, and the only signal is one panic message on stderr.
 cargo bench -p rstsr-cuda --bench bench_matmul          # type triple x shape x driver; the symmetric form and the dot
 cargo bench -p rstsr-cuda --bench bench_matmul_stream   # upload / product overlap, with the controls
 cargo bench -p rstsr-cuda --bench bench_streaming       # pinned H2D -> compute -> D2H over three streams
-cargo test -p rstsr-cuda --test test_matmul_modes       # every mode and triple, the layout matrix, both orders
-cargo test -p rstsr-cuda --test test_matmul_forms       # the symmetric form, the inner dot, mixed dtypes
-cargo test -p rstsr-cuda --test test_matmul_tiled       # the tiled kernel against cuBLAS
-cargo test -p rstsr-cuda --test test_matmul_naive       # the naive kernel, the on-device oracle
+cargo test -p rstsr-cuda --test entry_develop test_matmul_modes       # every mode and triple, the layout matrix, both orders
+cargo test -p rstsr-cuda --test entry_develop test_matmul_forms       # the symmetric form, the inner dot, mixed dtypes
+cargo test -p rstsr-cuda --test entry_develop test_matmul_tiled       # the tiled kernel against cuBLAS
+cargo test -p rstsr-cuda --test entry_develop test_matmul_naive       # the naive kernel, the on-device oracle
 ```
 
 `CUDARC_CUDA_VERSION` picks the cuBLAS bindings `cudarc` compiles, hence what the drivers can

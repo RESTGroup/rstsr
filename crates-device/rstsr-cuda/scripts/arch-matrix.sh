@@ -32,7 +32,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/../../.."
 
-BINARIES=(test_kernels test_matmul_tiled)
+MODULES=(test_kernels test_matmul_tiled)
 LADDER=(70 75 80 86 87 89 90 100 120)
 
 : "${CUDARC_CUDA_VERSION:=12060}"
@@ -97,12 +97,12 @@ for a in "${ARCHES[@]}"; do
     cache=$(mktemp -d "${TMPDIR:-/tmp}/rstsr-arch-cache-$a.XXXXXX")
     started=$SECONDS
     status="ok"
-    for bin in "${BINARIES[@]}"; do
-        log="$LOGDIR/$arch.$bin.log"
+    for module in "${MODULES[@]}"; do
+        log="$LOGDIR/$arch.$module.log"
         if ! RSTSR_CUDA_ARCH="$arch" RSTSR_CUDA_CACHE_DIR="$cache" \
-            cargo test -p rstsr-cuda --test "$bin" >"$log" 2>&1; then
+            cargo test -p rstsr-cuda --test entry_develop "$module" >"$log" 2>&1; then
             status="FAILED"
-            echo "  $arch / $bin: failed (see $log)"
+            echo "  $arch / $module: failed (see $log)"
             # the failure text names the entry symbol; show it immediately rather than at the end
             grep -E "panicked|Error::|error\[|NVRTC|INVALID_PTX|named symbol" "$log" | head -6 | sed 's/^/    /'
         fi
