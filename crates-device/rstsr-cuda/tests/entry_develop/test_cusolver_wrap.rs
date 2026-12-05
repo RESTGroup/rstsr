@@ -35,12 +35,15 @@ fn cusolver_wrap_machine_layer() {
     unsafe { cusolver_wrap::math::set_math_mode(h1.handle(), cusolver_wrap::MathMode::Default) }.unwrap();
 
     // workspace-size cache: hit for the same key, miss for another
-    let key = WorkspaceKey { routine: "potrf", dtype_size: 8, n: 4096, math_mode: 1 };
+    let key = WorkspaceKey { routine: "potrf", dtype_size: 8, n: 4096, lower: true, math_mode: 1 };
     assert_eq!(h1.workspace().size(&key), None);
     h1.workspace().insert(key, 384);
     assert_eq!(h1.workspace().size(&key), Some(384));
-    let other = WorkspaceKey { routine: "potrf", dtype_size: 8, n: 1024, math_mode: 1 };
+    let other = WorkspaceKey { routine: "potrf", dtype_size: 8, n: 1024, lower: true, math_mode: 1 };
     assert_eq!(h1.workspace().size(&other), None);
+    // the two triangles of one size are different queries
+    let upper = WorkspaceKey { routine: "potrf", dtype_size: 8, n: 4096, lower: false, math_mode: 1 };
+    assert_eq!(h1.workspace().size(&upper), None);
 
     // stream-level synchronization still works with the handles alive
     s1.synchronize();

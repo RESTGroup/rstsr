@@ -180,7 +180,7 @@ where
         let ptr_a = a.view_mut().as_mut_ptr();
 
         // perform the call: the workspace size is cached per (routine, dtype, n,
-        // math mode), the workspace and the info slot are allocated per call
+        // triangle, math mode), the workspace and the info slot are allocated per call
         let handle: Arc<CusolverHandle> = device
             .stream()
             .cusolver()
@@ -190,6 +190,7 @@ where
             routine: "potrf",
             dtype_size: core::mem::size_of::<T>(),
             n: n as i64,
+            lower: uplo_call == Lower,
             math_mode: MathMode::Default.discriminant(),
         };
         let lwork = match handle.workspace().size(&key) {

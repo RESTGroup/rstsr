@@ -28,7 +28,7 @@ bound is narrowed.
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)?`: enqueued on the handle's stream, pedantic math pinned |
-| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | the workspace-size query (size cached per routine, dtype, n and math mode), then `T::potrf(&handle, uplo_call, n, a, lda, workspace, lwork, info)?`: enqueued, `info` written to device memory |
+| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | the workspace-size query (size cached per routine, dtype, n, triangle and math mode), then `T::potrf(&handle, uplo_call, n, a, lda, workspace, lwork, info)?`: enqueued, `info` written to device memory |
 | `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar`: a scalar trait per routine — the dtype selects the library routine and its FFI atom |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |

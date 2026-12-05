@@ -2,7 +2,7 @@
 //!
 //! `cusolverDn<...>BufferSize` is a pure host call (measured 0.016 µs/call on
 //! this toolkit), and the returned sizes depend on the routine, the dtype, the
-//! dimension and the math mode (the cuSOLVER documentation names the math mode
+//! dimension, the triangle and the math mode (the cuSOLVER documentation names the math mode
 //! as an input of the size query). The cache holds the sizes; the buffers
 //! themselves are allocated per call from the driver pool (~0.6 µs) and reused
 //! across the slices of one stack on the same stream.
@@ -19,6 +19,9 @@ pub struct WorkspaceKey {
     pub dtype_size: usize,
     /// The matrix dimension the query was made for.
     pub n: i64,
+    /// The triangle of the query (`true`: lower); the lower and upper
+    /// paths of a routine may need different workspaces.
+    pub lower: bool,
     /// [`MathMode::discriminant`](super::MathMode::discriminant).
     pub math_mode: u32,
 }
