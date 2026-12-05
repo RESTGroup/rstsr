@@ -484,7 +484,8 @@ lock is taken by `cublas_wrap::with_math_mode`, which the classic driver and the
 call: it sets a handle math mode inside the lock and restores the previous mode before the lock
 is released (`cublasGemmEx` goes through the same function with no mode); serializing the entries
 costs nothing measurable, since a `gemm` returns after enqueueing onto the stream the work was
-ordered on anyway. The linalg `trsm` builder enters the same handle through `with_math_mode`.
+ordered on anyway. The linalg `trsm` builder enters the same handle through `with_math_mode` as
+well, with no mode.
 cuBLASLt keeps one handle and one
 heuristic cache per ordinal behind a lock of its own, held across the call (a problem is described
 to it once, keyed by every descriptor field and the low address bits of the three pointers, since

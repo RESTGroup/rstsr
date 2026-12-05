@@ -3,12 +3,11 @@
 //! `BlasDriverBaseAPI` pins `Raw = Vec<T>`).
 //!
 //! The one substitution is the driver line: `cublas<t>trsm` is enqueued on the
-//! stream, under the handle lock with pedantic math pinned where the CUDA 12.9
-//! bindings are present, so that the arithmetic never depends on a
-//! handle-wide math mode). A `ConjTrans` factor outside
+//! stream under the handle lock, at the handle's own math mode (no call of
+//! this crate leaves a mode on the handle). A `ConjTrans` factor outside
 //! the preferred order materializes `conj(Aᵀ)`, as the CPU builder does.
 
-use crate::cublas_wrap::{flags, with_math_mode, CublasHandle, CublasScalar, MathMode};
+use crate::cublas_wrap::{flags, with_math_mode, CublasHandle, CublasScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::prelude_dev::*;
@@ -69,7 +68,7 @@ impl CublasTrsmScalar for T {
     ) -> Result<()> {
         let trans = flags::trans(transa)?;
         let (m, n, lda, ldb) = (i32::try_from(m)?, i32::try_from(n)?, i32::try_from(lda)?, i32::try_from(ldb)?);
-        let status = with_math_mode(blas, Some(MathMode::Pedantic), |h| unsafe {
+        let status = with_math_mode(blas, None, |h| unsafe {
             trsm_func(
                 h,
                 flags::side(side),

@@ -33,12 +33,15 @@ methods of `matmul::drivers::cublas::CublasGemmScalar`, a subtrait of
   plain refusal. The only `Err` is a `RuntimeError` for a mode that could not
   be restored after the call, which would otherwise leak into later calls.
 - Every cuBLAS call of the crate goes through `with_math_mode`: the classic
-  `gemm`, `?syrk` and `trsm` with a mode, `cublasGemmEx` with none (its
-  compute type is an argument; it takes the lock only). `trsm` pins
-  `Pedantic`, so that it cannot inherit a TF32 mode left on the handle.
+  `gemm` and `?syrk` with a mode, `trsm` and `cublasGemmEx` with none (they
+  take the lock only). No call leaves a mode on the handle (a mode that
+  cannot be restored is an `Err`), so `trsm` runs at the handle's default.
 - Measured on this library (`matmul/drivers/syrk.rs`): a `?syrk` under
   `CUBLAS_TF32_TENSOR_OP_MATH` is plain `f32` arithmetic;
   `CUBLAS_TENSOR_OP_MATH` is deprecated.
+- Measured the same way for `?trsm` (f64, f32, c32, c64): the result is
+  bit-identical under the default, `Pedantic` and `TF32` modes — the mode
+  does not reach the solve, which is why `trsm` asks for none.
 - `cublasSetWorkspace` is never called: the 32 MiB scratch buffer is the
   `cublasLtMatmul` workspace of the cuBLASLt driver (per stream), not a
   handle workspace.
