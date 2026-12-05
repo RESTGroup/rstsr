@@ -1,9 +1,8 @@
 //! The fused linalg poison-and-mark kernel: a failed matrix is NaN-filled
 //! and the failure is atomically recorded into the per-stream poison slot
 //! (the first one of a stream wins) — one launch, fully async, no host read.
-//!
-//! The rule decides which `info` values are "bad" (`potrf`: any nonzero;
-//! `getrf`: negative only — a positive `info` is a valid factor).
+//! A nonzero `info` is a failure; no routine translated has a positive
+//! `info` that is a valid result (`getrf` would need a rule).
 
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
@@ -12,36 +11,15 @@ use crate::kernel::{assemble_source, make_key, FlatLaunch};
 use crate::linalg::util::nan_words;
 use crate::prelude_dev::*;
 
-/// Which `info` values mark a slice failed (the `map_lapack_info` table).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InfoRule {
-    /// Any nonzero info fails the slice (`potrf`, `potri`, `syevd`, `gesvd`).
-    AnyNonzero,
-    /// Only negative info fails the slice (`getrf`: positive info is the
-    /// pivot index where the factor became exactly singular).
-    NegativeOnly,
-}
-
-impl InfoRule {
-    /// The kernel's integer encoding.
-    pub(crate) fn id(self) -> i32 {
-        match self {
-            InfoRule::AnyNonzero => 0,
-            InfoRule::NegativeOnly => 1,
-        }
-    }
-}
-
 const POISON_BODY: &str = r#"
 extern "C" __global__ void rstsr_linalg_poison(
     const int* info, @T@* data, rstsr_usz n_slice, rstsr_usz cols,
     rstsr_usz stride_row, rstsr_usz stride_col,
-    int rule, int routine, int* slot,
+    int routine, int* slot,
     rstsr_u64 nan_a, rstsr_u64 nan_b, rstsr_usz slice_base)
 {
     int v = info[0];
-    bool bad = (rule == 0) ? (v != 0) : (v < 0);
-    if (!bad) return;
+    if (v == 0) return;
     // first failure wins: only the thread that flips 0 -> 1 records details
     if (blockIdx.x == 0 && threadIdx.x == 0 && atomicExch(&slot[0], 1) == 0) {
         slot[1] = routine;
@@ -75,7 +53,6 @@ pub(crate) fn poison_and_mark<T: CudaDType>(
     device: &DeviceCuda,
     info: &CudaBuffer<i32>,
     a: TensorView<'_, T, DeviceCuda, Ix2>,
-    rule: InfoRule,
     routine: i32,
     slot: &CudaBuffer<i32>,
     slice_base: usize,
@@ -99,7 +76,6 @@ pub(crate) fn poison_and_mark<T: CudaDType>(
         .arg_u64(cols as u64)
         .arg_u64(stride_row as u64)
         .arg_u64(stride_col as u64)
-        .arg_i32(rule.id())
         .arg_i32(routine)
         .arg_buf(slot)
         .arg_u64(nan_a)

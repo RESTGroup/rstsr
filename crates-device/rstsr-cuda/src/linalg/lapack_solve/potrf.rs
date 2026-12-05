@@ -11,7 +11,6 @@
 use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
-use crate::kernels::poison::InfoRule;
 use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{
@@ -183,7 +182,7 @@ where
         // SAFETY: `a` is a live device pointer (alignment only)
         unsafe { T::potrf_buffer_size(handle, uplo_call, n, ptr_a, lda, &mut lwork)? };
         let mut workspace = crate::buffer::CudaBuffer::<T>::new_f(device.stream(), lwork.max(1))?;
-        let info = InfoSlot::new_f(device.stream(), InfoRule::AnyNonzero, "Lapack POTRF")?;
+        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF")?;
         // SAFETY: `a` is a live n x n buffer with leading dimension `lda`
         // (checked above); the workspace is sized by the query
         unsafe {

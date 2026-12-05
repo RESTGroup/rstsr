@@ -94,9 +94,9 @@ wait.
 
 ## Info and poison (`info.rs`, `poison.rs`)
 
-The `InfoSlot` of a call carries its rule and its name —
-`InfoRule::AnyNonzero`, `"Lapack POTRF"` — and one zeroed `i32`; after the
-library call, `report` applies the policy. By default the fused poison
+The `InfoSlot` of a call carries its routine's name (`"Lapack POTRF"`) and
+one zeroed `i32`; after the library call, `report` applies the policy to
+the `info` the library wrote (nonzero is a failure). By default the fused poison
 kernel runs right after the driver: a failed matrix is NaN-filled whole
 (`cholesky`, and `cho_factor` with `clean`, then zero the other triangle)
 and the first failure is atomically recorded into the per-stream
