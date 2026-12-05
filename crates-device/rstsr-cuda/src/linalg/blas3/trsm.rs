@@ -17,7 +17,6 @@ use derive_builder::Builder;
 use duplicate::duplicate_item;
 use num::Complex;
 use rstsr_core::tensor::manipulation::flip_trans::flip_trans;
-use std::sync::Arc;
 
 /// The scalars `cublas<t>trsm` covers: one routine per dtype. The FFI atom
 /// is [`CublasScalar::Atom`], a fact of the library, not of the routine.
@@ -90,11 +89,6 @@ impl CublasTrsmScalar for T {
     }
 }
 
-/// The builder default of `alpha` (the CPU builder's `T::one()`).
-fn alpha_one<T: num::Num>() -> T {
-    T::one()
-}
-
 /// The CUDA twin of `TRSM_` (see the module doc).
 #[derive(Builder)]
 #[builder(pattern = "owned", no_std, build_fn(error = "Error"))]
@@ -106,7 +100,8 @@ where
     pub a: TensorView<'a, T, DeviceCuda, Ix2>,
     #[builder(setter(into))]
     pub b: TensorReference<'b, T, DeviceCuda, Ix2>,
-    #[builder(setter(into), default = "alpha_one::<T>()")]
+
+    #[builder(setter(into), default = "T::one()")]
     pub alpha: T,
     #[builder(setter(into), default = "Left")]
     pub side: FlagSide,
@@ -205,15 +200,13 @@ where
         let mut b_view = b.view_mut();
         let ldb = b_view.testify_ld(ColMajor, "B")?;
         let ptr_b = b_view.as_mut_ptr();
-        let blas: Arc<CublasHandle> = a
+        let blas = a
             .device()
             .stream()
             .cublas()
-            .cloned()
             .ok_or_else(|| rstsr_error!(UnImplemented, "cublas: cuBLAS is not available on this device"))?;
         // SAFETY: pointers and extents as checked above
-        unsafe { T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)? };
-        drop(b_view);
+        unsafe { T::trsm(blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)? };
         Ok(b.clone_to_mut())
     }
 }

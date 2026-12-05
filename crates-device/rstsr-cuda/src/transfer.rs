@@ -124,13 +124,15 @@ pub(crate) fn dtod_full<T>(src: &CudaBuffer<T>, dst: &mut CudaBuffer<T>) -> Resu
     Ok(())
 }
 
-/// Zero-fill the whole buffer on its allocation stream (`zeros` fast path).
-pub(crate) fn memset_zero<T>(raw: &mut CudaBuffer<T>) -> Result<()> {
+/// Zero-fill the whole buffer on its allocation stream (`zeros` fast path;
+/// the linalg poison slot's clear). A shared reference suffices: the stream
+/// orders the write.
+pub(crate) fn memset_zero<T>(raw: &CudaBuffer<T>) -> Result<()> {
     let byte_len = raw.len * core::mem::size_of::<T>();
     if byte_len == 0 {
         return Ok(());
     }
-    let ptr = base_ptr_mut(raw);
+    let ptr = base_ptr(raw);
     let stream = raw.slice.stream();
     unsafe {
         map_driver_result(result::memset_d8_async(ptr, 0, byte_len, stream.cu_stream()))?;

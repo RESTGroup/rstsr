@@ -13,7 +13,7 @@ use rstsr_core::prelude_dev::*;
 /// | `ALLOC_FAILED` | `MemoryError` |
 /// | `EXECUTION_FAILED`, `INTERNAL_ERROR` | `DeviceError` |
 /// | everything else (`NOT_INITIALIZED`, …) | `RuntimeError` |
-pub fn status_error(stage: &'static str, status: sys::cusolverStatus_t) -> Error {
+pub(crate) fn status_error(stage: &'static str, status: sys::cusolverStatus_t) -> Error {
     use sys::cusolverStatus_t as S;
     let msg = format!("cusolver: {stage}: cuSOLVER status {status:?}");
     match status {
@@ -28,7 +28,7 @@ pub fn status_error(stage: &'static str, status: sys::cusolverStatus_t) -> Error
 }
 
 /// `Ok(())` on `CUSOLVER_STATUS_SUCCESS`, otherwise [`status_error`].
-pub fn check(stage: &'static str, status: sys::cusolverStatus_t) -> Result<()> {
+pub(crate) fn check(stage: &'static str, status: sys::cusolverStatus_t) -> Result<()> {
     if status == sys::cusolverStatus_t::CUSOLVER_STATUS_SUCCESS {
         Ok(())
     } else {

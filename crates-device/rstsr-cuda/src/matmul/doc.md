@@ -482,7 +482,7 @@ lock: a `cublasHandle_t` is not thread-safe, and every `DeviceCuda::new(0)` of a
 one default stream, so two host threads may enter a `gemm` on one handle at the same time. The
 lock is taken by `cublas_wrap::with_math_mode`, which the classic driver and the symmetric form
 call: it sets a handle math mode inside the lock and restores the previous mode before the lock
-is released (`cublasGemmEx` takes the lock itself and touches no mode); serializing the entries
+is released (`cublasGemmEx` goes through the same function with no mode); serializing the entries
 costs nothing measurable, since a `gemm` returns after enqueueing onto the stream the work was
 ordered on anyway. The linalg `trsm` builder enters the same handle through `with_math_mode`.
 cuBLASLt keeps one handle and one

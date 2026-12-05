@@ -1,21 +1,15 @@
-//! The cuSOLVER machine layer: the per-stream handle, the status mapping, the
-//! flag conversion, the math mode, and the workspace-size cache.
-//!
-//! Shaped like [`crate::cutensor_wrap`]: a public module wrapping the library's
-//! unsafe globals. A `cusolverDnHandle_t` is documented thread-safe (unlike
-//! cuBLAS), so the handle carries no lock. The workspace-size query is a pure
-//! host call; the sizes are cached per `(routine, dtype, n, triangle, math
-//! mode)` and the buffers are allocated per call from the driver pool.
+//! The cuSOLVER machine layer: the per-stream handle, the status mapping and
+//! the flag conversion. Every item here is `pub(crate)` but the scalar trait,
+//! a supertrait of the public routine traits. A `cusolverDnHandle_t` is
+//! documented thread-safe (unlike cuBLAS), so the handle carries no lock; the
+//! workspace size is queried on every call (a pure host call) and the buffer
+//! is allocated from the stream pool.
 
-pub mod error;
-pub mod flags;
-pub mod handle;
-pub mod math;
+pub(crate) mod error;
+pub(crate) mod flags;
+pub(crate) mod handle;
 pub mod scalar;
-pub mod workspace;
 
-pub use error::{check, status_error};
-pub use handle::CusolverHandle;
-pub use math::MathMode;
+pub(crate) use error::check;
+pub(crate) use handle::CusolverHandle;
 pub use scalar::CusolverScalar;
-pub use workspace::WorkspaceKey;

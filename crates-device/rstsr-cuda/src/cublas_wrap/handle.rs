@@ -33,12 +33,12 @@ impl CublasHandle {
     }
 
     /// The raw handle. Callers must hold the guard from [`Self::lock`] around every use.
-    pub(crate) fn blas(&self) -> &CudaBlas {
+    pub(super) fn blas(&self) -> &CudaBlas {
         &self.blas
     }
 
     /// Serialize one cuBLAS API call.
-    pub(crate) fn lock(&self) -> MutexGuard<'_, ()> {
+    pub(super) fn lock(&self) -> MutexGuard<'_, ()> {
         self.api.lock().unwrap_or_else(|e| e.into_inner())
     }
 }

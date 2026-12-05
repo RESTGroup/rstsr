@@ -1,102 +1,75 @@
-//! The info contract: per-call info slots, the fused poison-and-mark
-//! launch, and the opt-in synchronous check that raises what the CPU raises.
+//! The info contract: the per-call device `info` slot of a builder call and
+//! what happens to it after the library call.
 
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
 use crate::dtype::CudaDType;
 pub use crate::kernels::poison::InfoRule;
-use crate::kernels_ops::gather_to_host;
-use crate::linalg::poison::PoisonSlot;
+use crate::linalg::poison::{routine_id, slice_index};
 use crate::prelude_dev::*;
 use std::sync::Arc;
 
-/// One `i32` per slice of a call (the driver writes through its slot).
-pub struct InfoSlots {
+/// The device `info` slot of one builder call, with the rule and the name of
+/// its routine.
+pub struct InfoSlot {
     buf: CudaBuffer<i32>,
-    batch: usize,
+    rule: InfoRule,
+    what: &'static str,
 }
 
-impl InfoSlots {
-    /// `batch` info slots, zeroed (the pool may hand back dirty memory; a
-    /// slice the library never touches must read as "no info").
-    pub(crate) fn new_f(exec: &Arc<CudaStreamObj>, batch: usize) -> Result<Self> {
-        let mut buf = CudaBuffer::new_f(exec, batch.max(1))?;
-        let bytes = core::mem::size_of::<i32>() * batch;
-        if bytes > 0 {
-            // SAFETY: byte-zeroing the fresh buffer on its allocation stream
-            unsafe {
-                crate::error::map_driver_result(cudarc::driver::result::memset_d8_async(
-                    buf.device_ptr_mut() as u64,
-                    0,
-                    bytes,
-                    exec.inner().cu_stream(),
-                ))?;
-            }
-        }
-        Ok(Self { buf, batch })
+impl InfoSlot {
+    /// A zeroed slot on `exec` (the pool may hand back dirty memory; a
+    /// matrix the library never touches must read as "no info").
+    pub(crate) fn new_f(exec: &Arc<CudaStreamObj>, rule: InfoRule, what: &'static str) -> Result<Self> {
+        let buf = CudaBuffer::new_f(exec, 1)?;
+        crate::transfer::memset_zero(&buf)?;
+        Ok(Self { buf, rule, what })
     }
 
-    /// The number of slices.
-    pub fn batch(&self) -> usize {
-        self.batch
+    /// The device pointer the library writes `info` through.
+    pub(crate) fn device_ptr(&self) -> *mut i32 {
+        self.buf.device_ptr() as *mut i32
     }
 
-    /// The raw info array for the driver's per-slice writes.
-    pub(crate) fn buf(&self) -> &CudaBuffer<i32> {
-        &self.buf
-    }
-
-    /// The fused launch: NaN-fill every failed slice (base pointer `data`,
-    /// per-slice `offsets`) and record the first failure into the stream's
-    /// poison slot, by its stack index. Fully async.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn poison_and_mark<T: CudaDType>(
+    /// The policy after the library call. Under the `linalg_check_info` flag,
+    /// `info` is read back once (one D2H copy and one stream wait) and a
+    /// failure raises what the CPU raises, naming the slice by its index in
+    /// the stack the entry is solving (a lone matrix is slice 0). By default
+    /// nothing waits for the device: one kernel NaN-fills the failed matrix
+    /// `a` (2-D, its own strides) and records the first failure of the
+    /// stream.
+    pub(crate) fn report<T: CudaDType>(
         &self,
         device: &DeviceCuda,
-        data: *mut T,
-        offsets: &[u64],
-        rows: usize,
-        cols: usize,
-        stride_row: usize,
-        stride_col: usize,
-        rule: InfoRule,
-        routine: &'static str,
-        slot: &PoisonSlot,
+        a: TensorView<'_, T, DeviceCuda, Ix2>,
     ) -> Result<()> {
-        crate::kernels::poison::poison_and_mark(
-            device,
-            self.buf(),
-            data,
-            offsets,
-            rows * cols,
-            rows,
-            cols,
-            stride_row,
-            stride_col,
-            rule,
-            crate::linalg::poison::routine_id(routine),
-            slot.buf(),
-            crate::linalg::poison::slice_index(),
-        )
-    }
-}
-
-/// The opt-in check: read the info array back once (one D2H + one stream
-/// wait) and raise what the CPU raises, naming the slice by its index in the
-/// stack the entry is solving (a lone matrix is slice 0). Only flag users pay
-/// the sync.
-pub fn check_info_f(device: &DeviceCuda, info: &InfoSlots, rule: InfoRule, what: &str) -> Result<()> {
-    let idx: Vec<usize> = (0..info.batch()).collect();
-    let vals = gather_to_host(device, info.buf(), &idx)?;
-    let base = crate::linalg::poison::slice_index();
-    for (i, v) in vals.iter().enumerate() {
-        let bad = match rule {
-            InfoRule::AnyNonzero => *v != 0,
-            InfoRule::NegativeOnly => *v < 0,
-        };
-        if bad {
-            rstsr_raise!(InvalidValue, "cuda linalg: {what} failed at slice {} (info = {v})", base + i)?;
+        if device.flags().linalg_check_info {
+            let v = crate::transfer::d2h_full(&self.buf)?[0];
+            let bad = match self.rule {
+                InfoRule::AnyNonzero => v != 0,
+                InfoRule::NegativeOnly => v < 0,
+            };
+            if bad {
+                rstsr_raise!(
+                    InvalidValue,
+                    "cuda linalg: {} failed at slice {} (info = {v})",
+                    self.what,
+                    slice_index()
+                )?;
+            }
+            Ok(())
+        } else if let Some(slot) = device.stream().linalg_poison() {
+            crate::kernels::poison::poison_and_mark(
+                device,
+                &self.buf,
+                a,
+                self.rule,
+                routine_id(self.what),
+                slot.buf(),
+                slice_index(),
+            )
+        } else {
+            Ok(())
         }
     }
-    Ok(())
 }

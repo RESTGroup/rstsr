@@ -16,9 +16,9 @@ A routine is one file at the same path as in `rstsr-blas-traits`, and the
 file is a line-for-line twin of the CPU builder: same fields, same `run()`
 / `internal_run()` body, the same flag types and the same device-generic
 helpers (`get_output_order`, `overwritable_convert`, `flip_trans` — all
-three in `rstsr-core`). Only the driver line differs (and `trsm`'s `alpha`
-default, spelled `alpha_one::<T>()` because a builder attribute takes a
-path, where the CPU writes `T::one()`).
+three in `rstsr-core`). Only the driver line and what it needs differ:
+the handle lookup, and for `potrf` the workspace, the info slot and the
+one call that applies the info policy.
 
 ## Why twins
 
@@ -32,7 +32,7 @@ bound is narrowed.
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)?`: enqueued on the handle's stream, with pedantic math pinned where the CUDA 12.9 bindings are (the cfg `cublas_math_mode`) |
-| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | the workspace-size query (size cached per routine, dtype, n, triangle and math mode), then `T::potrf(&handle, uplo_call, n, a, lda, workspace, lwork, info)?`: enqueued, `info` written to device memory |
+| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | the workspace-size query (a host call, made on every call), then `T::potrf(&handle, uplo_call, n, a, lda, workspace, lwork, info)?`: enqueued, `info` written to device memory |
 | `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar`: a scalar trait per routine, carrying the routine's library functions only. The dtype selects the routine; the FFI atom (cudarc's complex pair) is a fact of the library's scalar trait, `CublasScalar::Atom` resp. `CusolverScalar::Atom`, not of the routine |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
@@ -77,7 +77,7 @@ returns):
 
 | call | input buffers | allocations | memsets | H2D | kernel / copy launches |
 |---|---|---|---|---|---|
-| `potrf`, mutable input in the branch order | 0 | 3: workspace, info slot, the poison kernel's 8-byte scratch | 1 (4 B: the info slot) | 1 (8 B: the scratch) | 1 (poison) |
+| `potrf`, mutable input in the branch order | 0 | 2: workspace, info slot | 1 (4 B: the info slot) | 0 | 1 (poison) |
 | `potrf`, immutable input | 1 (the fresh result) | +1 | — | — | +1 copy |
 | `potrf`, mutable input off the branch order | 1 (work, written back) | +1 | — | — | +2 copies |
 | `trsm`, `b` mutable in the branch order | 0 | 0 | 0 | 0 | 0 |
@@ -89,20 +89,22 @@ Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
 scratch allocation and upload), `cho_factor` the same when `clean`,
 `cho_solve` two `trsm` calls (and two `conj` launches for an out-of-order
 `ConjTrans` step), `solve_triangular` one. Under `linalg_check_info` the
-poison launch is replaced by a gather: two buffers, one index upload, one
-kernel, one D2H copy and one stream wait.
+poison launch is replaced by one D2H copy of the info slot and one stream
+wait.
 
 ## Info and poison (`info.rs`, `poison.rs`)
 
-`potrf` passes its rule and its name — `InfoRule::AnyNonzero`,
-`"Lapack POTRF"` — with one `i32` per call. By default the fused poison
+The `InfoSlot` of a call carries its rule and its name —
+`InfoRule::AnyNonzero`, `"Lapack POTRF"` — and one zeroed `i32`; after the
+library call, `report` applies the policy. By default the fused poison
 kernel runs right after the driver: a failed matrix is NaN-filled whole
 (`cholesky`, and `cho_factor` with `clean`, then zero the other triangle)
 and the first failure is atomically recorded into the per-stream
 `PoisonSlot` (4 × `i32`: `{poisoned, routine, slice, info}`), fully async;
 a stream whose slot could not be allocated gets no poison launch.
-`poisoned_f(&device)` is the only sync point: one read, then an async
-clear, so `Ok(None)` means no failure since the previous query.
+`poisoned_f(&device)` is the only sync point: one D2H copy of the slot,
+then an async clear, so `Ok(None)` means no failure since the previous
+query.
 `LinalgPoison.routine` is the name the builder passed; the slot stores a
 small integer assigned on first use, so there is no closed list of routines
 to maintain. Under the opt-in `linalg_check_info` flag the info value is

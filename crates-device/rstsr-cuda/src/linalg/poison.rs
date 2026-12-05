@@ -5,8 +5,8 @@
 
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
-use crate::kernels_ops::gather_to_host;
 use crate::prelude_dev::*;
+use crate::transfer::{d2h_full, memset_zero};
 use std::cell::Cell;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -72,16 +72,8 @@ pub struct PoisonSlot {
 impl PoisonSlot {
     /// The zeroed slot on `exec` (its allocation stream).
     pub(crate) fn new_f(exec: &Arc<CudaStreamObj>) -> Result<Self> {
-        let mut buf = CudaBuffer::new_f(exec, 4)?;
-        // SAFETY: byte-zeroing the fresh slot on its allocation stream
-        unsafe {
-            crate::error::map_driver_result(cudarc::driver::result::memset_d8_async(
-                buf.device_ptr_mut() as u64,
-                0,
-                16,
-                exec.inner().cu_stream(),
-            ))?;
-        }
+        let buf = CudaBuffer::new_f(exec, 4)?;
+        memset_zero(&buf)?;
         Ok(Self { buf })
     }
 
@@ -109,20 +101,10 @@ pub fn poisoned_f(device: &DeviceCuda) -> Result<Option<LinalgPoison>> {
         .stream()
         .linalg_poison()
         .ok_or_else(|| rstsr_error!(DeviceError, "cuda linalg: the poison slot could not be allocated"))?;
-    let vals = gather_to_host(device, slot.buf(), &[0, 1, 2, 3])?;
-    // clear after the read: async zero-fill on the same stream, so any later
-    // poison marker (enqueued before this read or after) keeps its ordering
-    // SAFETY: the slot is interior-mutable by design — the poison kernel and
-    // this clear both write it through the stream's serializing order; zero
-    // bytes over the 16-byte record on its allocation stream
-    unsafe {
-        crate::error::map_driver_result(cudarc::driver::result::memset_d8_async(
-            slot.buf().device_ptr() as *const u8 as u64,
-            0,
-            16,
-            device.stream().inner().cu_stream(),
-        ))?;
-    }
+    let vals = d2h_full(slot.buf())?;
+    // the clear is ordered on the stream after the read, so a later poison
+    // marker keeps its ordering
+    memset_zero(slot.buf())?;
     if vals[0] != 0 {
         Ok(Some(LinalgPoison { routine: routine_name(vals[1])?, slice: vals[2].max(0) as usize, info: vals[3] }))
     } else {

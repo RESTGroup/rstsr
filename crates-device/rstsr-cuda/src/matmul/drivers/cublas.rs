@@ -457,7 +457,8 @@ where
 /// Prepare one `gemm` call and run `f` with what a cuBLAS driver needs.
 ///
 /// Declines with [`Refusal::NoCublas`] when `libcublas` is not loadable; otherwise `f` gets the
-/// handle (unlocked: `f` takes the lock), the arguments and the pointers of [`prepare`].
+/// handle (unlocked: `f` calls it through `cublas_wrap::with_math_mode`, which takes the lock),
+/// the arguments and the pointers of [`prepare`].
 pub(crate) fn with_gemm_call<A, B, C, TA, TB, TC, TBuf, F>(
     u: &Buffers<'_, A, B, C>,
     p: &Problem<'_, TA, TB, TC, TBuf>,

@@ -2,7 +2,7 @@
 
 use crate::buffer::CudaBuffer;
 use crate::cublas_wrap::CublasHandle;
-use crate::cusolver_wrap::handle::CusolverHandle;
+use crate::cusolver_wrap::{handle::new_handle, CusolverHandle};
 use crate::device::DeviceCuda;
 use crate::error::{map_driver_error, map_driver_result};
 use crate::linalg::poison::PoisonSlot;
@@ -92,8 +92,8 @@ impl CudaStreamObj {
     /// once per stream, which is the only signal the user gets that they are on the slow path.
     ///
     /// The returned handle is shared by every thread that uses this stream, and a `cublasHandle_t`
-    /// is not thread-safe — take [`CublasHandle::lock`] before every call, or better, call
-    /// `matmul::drivers::cublas::launch`, which does it for you.
+    /// is not thread-safe — every cuBLAS call of this crate goes through
+    /// `cublas_wrap::with_math_mode`, which holds the handle's lock for the call.
     pub(crate) fn cublas(&self) -> Option<&Arc<CublasHandle>> {
         self.cublas_slot
             .get_or_init(|| {
@@ -116,11 +116,11 @@ impl CudaStreamObj {
     /// panics on a missing library, so the creation is wrapped in `catch_unwind` and a `None`
     /// is cached. The handle is documented thread-safe, so — unlike cuBLAS — no lock
     /// accompanies it.
-    pub fn cusolver(&self) -> Option<&Arc<CusolverHandle>> {
+    pub(crate) fn cusolver(&self) -> Option<&Arc<CusolverHandle>> {
         self.cusolver_slot
             .get_or_init(|| {
-                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| CusolverHandle::new(&self.stream)));
-                made.ok().and_then(|r| r.ok()).map(Arc::new)
+                let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| new_handle(&self.stream)));
+                made.ok().and_then(|r| r.ok())
             })
             .as_ref()
     }
@@ -174,3 +174,27 @@ impl PartialEq for CudaStreamObj {
     }
 }
 impl Eq for CudaStreamObj {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The per-stream cuSOLVER handle: created once per stream object, and
+    /// distinct between two streams.
+    #[test]
+    fn cusolver_handle_is_per_stream() {
+        if !crate::registry::is_available() {
+            eprintln!("skipping: no CUDA device visible");
+            return;
+        }
+        let dev = DeviceCuda::default();
+        let s1 = CudaStreamObj::new_f(&dev).unwrap();
+        let h1 = s1.cusolver().expect("libcusolver should load on a CUDA machine");
+        assert!(!h1.cu().is_null());
+        assert!(std::ptr::eq(h1, s1.cusolver().unwrap()), "cached per stream");
+        let s2 = CudaStreamObj::new_f(&dev).unwrap();
+        assert_ne!(h1.cu(), s2.cusolver().unwrap().cu());
+        s1.synchronize();
+        s2.synchronize();
+    }
+}

@@ -8,11 +8,11 @@
 //! poison slot without a host read or, under the `linalg_check_info` flag, read
 //! back and raised as on the CPU.
 
-use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar, MathMode, WorkspaceKey};
+use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::kernels::poison::InfoRule;
-use crate::linalg::info::{check_info_f, InfoSlots};
+use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{
     cusolverDnCpotrf, cusolverDnCpotrf_bufferSize, cusolverDnDpotrf, cusolverDnDpotrf_bufferSize, cusolverDnSpotrf,
@@ -21,7 +21,6 @@ use cudarc::cusolver::sys::{
 use derive_builder::Builder;
 use duplicate::duplicate_item;
 use num::Complex;
-use std::sync::Arc;
 
 /// The scalars `cusolverDn<t>potrf` covers: one routine per dtype. The FFI
 /// atom is [`CusolverScalar::Atom`], a fact of the library, not of the routine.
@@ -78,7 +77,7 @@ impl CusolverPotrfScalar for T {
         // SAFETY: the caller guarantees a live `a`
         let status = unsafe {
             buffer_size_func(
-                handle.handle(),
+                handle.cu(),
                 flags::uplo(uplo),
                 i32::try_from(n)?,
                 // the library declares `a` mutable; it is used for alignment only
@@ -106,7 +105,7 @@ impl CusolverPotrfScalar for T {
         // SAFETY: the caller guarantees live `a`, `workspace`, `info`
         let status = unsafe {
             potrf_func(
-                handle.handle(),
+                handle.cu(),
                 flags::uplo(uplo),
                 i32::try_from(n)?,
                 a.cast::<Self::Atom>(),
@@ -175,69 +174,34 @@ where
         let lda = a.view().testify_ld(layout_order, "A")?;
         let ptr_a = a.view_mut().as_mut_ptr();
 
-        // perform the call: the workspace size is cached per (routine, dtype, n,
-        // triangle, math mode), the workspace and the info slot are allocated per call
-        let handle: Arc<CusolverHandle> = device
+        // perform the call: the workspace and the info slot are allocated per call
+        let handle = device
             .stream()
             .cusolver()
-            .cloned()
             .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-        let key = WorkspaceKey {
-            routine: "potrf",
-            dtype_size: core::mem::size_of::<T>(),
-            n: n as i64,
-            lower: uplo_call == Lower,
-            math_mode: MathMode::Default.discriminant(),
-        };
-        let lwork = match handle.workspace().size(&key) {
-            Some(bytes) => bytes / core::mem::size_of::<T>(),
-            None => {
-                let mut lwork = 0;
-                // SAFETY: `a` is a live device pointer (alignment only)
-                unsafe { T::potrf_buffer_size(&handle, uplo_call, n, ptr_a, lda, &mut lwork)? };
-                handle.workspace().insert(key, lwork * core::mem::size_of::<T>());
-                lwork
-            },
-        };
+        let mut lwork = 0;
+        // SAFETY: `a` is a live device pointer (alignment only)
+        unsafe { T::potrf_buffer_size(handle, uplo_call, n, ptr_a, lda, &mut lwork)? };
         let mut workspace = crate::buffer::CudaBuffer::<T>::new_f(device.stream(), lwork.max(1))?;
-        let info = InfoSlots::new_f(device.stream(), 1)?;
+        let info = InfoSlot::new_f(device.stream(), InfoRule::AnyNonzero, "Lapack POTRF")?;
         // SAFETY: `a` is a live n x n buffer with leading dimension `lda`
         // (checked above); the workspace is sized by the query
         unsafe {
             T::potrf(
-                &handle,
+                handle,
                 uplo_call,
                 n,
                 ptr_a,
                 lda,
                 workspace.device_ptr_mut() as *mut T::Atom,
                 lwork,
-                info.buf().device_ptr() as *mut i32,
+                info.device_ptr(),
             )?
         };
 
-        // the info policy: NaN-fill and record (no host read), or read back and raise
-        if device.flags().linalg_check_info {
-            check_info_f(&device, &info, InfoRule::AnyNonzero, "Lapack POTRF")?;
-        } else if let Some(slot) = device.stream().linalg_poison() {
-            let (stride0, stride1) = {
-                let view = a.view();
-                let stride = view.layout().stride();
-                (stride[0] as usize, stride[1] as usize)
-            };
-            info.poison_and_mark(
-                &device,
-                ptr_a,
-                &[0],
-                n,
-                n,
-                stride0,
-                stride1,
-                InfoRule::AnyNonzero,
-                "Lapack POTRF",
-                slot,
-            )?;
-        }
+        // the info contract (the CPU's `map_lapack_info`): read back and raise under the flag,
+        // NaN-fill and record by default
+        info.report(&device, a.view())?;
 
         Ok(a.clone_to_mut())
     }

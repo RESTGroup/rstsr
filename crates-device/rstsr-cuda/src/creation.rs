@@ -74,8 +74,8 @@ where
     T: Num + Copy + Send + Sync + 'static,
 {
     fn zeros_impl(&self, len: usize) -> Result<Storage<DataOwned<CudaBuffer<T>>, T, Self>> {
-        let mut raw = CudaBuffer::new_f(self.stream(), len)?;
-        transfer::memset_zero(&mut raw)?;
+        let raw = CudaBuffer::new_f(self.stream(), len)?;
+        transfer::memset_zero(&raw)?;
         Ok(Storage::new(DataOwned::from(raw), self.clone()))
     }
 
