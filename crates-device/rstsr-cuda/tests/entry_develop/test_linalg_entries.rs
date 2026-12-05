@@ -202,6 +202,52 @@ fn entries_serve_f32_and_c32() {
     assert!(residual < 1e-5, "c32 solve_triangular residual {residual}");
 }
 
+/// A failed f32 or c32 slice is NaN in every real component: the fill
+/// pattern follows the width of the real type, not the size of the element
+/// (`Complex<f32>` is two f32 NaNs). `cho_factor` zeroes the other triangle
+/// after the fill, so the factored one is inspected.
+#[test]
+fn failed_f32_and_c32_slices_are_nan_in_both_components() {
+    if !is_available() {
+        eprintln!("skipping: no CUDA device visible");
+        return;
+    }
+    let dev = DeviceCuda::default();
+    let n = 4usize;
+    // the identity with one negative pivot: `potrf` stops there (info = 3)
+    let pivot = |idx: usize| match (idx / (n + 1), idx % (n + 1)) {
+        (2, 0) => -1.0,
+        (k, 0) if k < n => 1.0,
+        _ => 0.0,
+    };
+    // the values of the triangle `uplo` names, row-major host order
+    let factored = |uplo: FlagUpLo, n: usize| -> Vec<usize> {
+        (0..n * n)
+            .filter(|&idx| {
+                let (i, j) = (idx / n, idx % n);
+                matches!(uplo, Lower if i >= j) || matches!(uplo, Upper if i <= j)
+            })
+            .collect()
+    };
+
+    let a_data: Vec<f32> = (0..n * n).map(|idx| pivot(idx) as f32).collect();
+    let a = rt::asarray((a_data, [n, n].c(), &dev)).into_dim::<Ix2>();
+    let c = rt::linalg::cho_factor(a.view());
+    let got: Vec<f32> = factored(c.uplo, n).into_iter().map(|idx| host_nd(&c.c)[idx]).collect();
+    assert!(got.iter().all(|v| v.is_nan()), "f32: a failed factor is NaN, got {got:?}");
+
+    let a_data: Vec<Complex<f32>> = (0..n * n).map(|idx| Complex::new(pivot(idx) as f32, 0.0)).collect();
+    let a = rt::asarray((a_data, [n, n].c(), &dev)).into_dim::<Ix2>();
+    let c = rt::linalg::cho_factor(a.view());
+    let got: Vec<Complex<f32>> = factored(c.uplo, n).into_iter().map(|idx| host_nd(&c.c)[idx]).collect();
+    assert!(
+        got.iter().all(|v| v.re.is_nan() && v.im.is_nan()),
+        "c32: a failed factor is NaN in both components, got {got:?}"
+    );
+    let record = rt::cuda::poisoned_f(&dev).unwrap().expect("the failures are recorded");
+    assert_eq!((record.slice, record.info), (0, 3));
+}
+
 /// A triangular solve reports nothing to `info` (the library documents a
 /// singular factor as unchecked): the solve entries return a value and record
 /// no failure.

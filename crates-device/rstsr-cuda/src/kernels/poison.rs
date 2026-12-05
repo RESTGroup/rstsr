@@ -41,10 +41,12 @@ extern "C" __global__ void rstsr_linalg_poison(
     int rule, int routine, int* slot,
     rstsr_u64 nan_a, rstsr_u64 nan_b, rstsr_usz batch, rstsr_usz slice_base)
 {
+    // the NaN pattern, copied byte by byte: a wider store would be unaligned
+    // for the 4-byte real components
     @T@ nv;
+    const rstsr_u64 words[2] = {nan_a, nan_b};
     char* p = (char*)&nv;
-    *(rstsr_u64*)p = nan_a;
-    if (sizeof(@T@) > 8) { *(rstsr_u64*)(p + 8) = nan_b; }
+    for (int b = 0; b < (int)sizeof(@T@); ++b) { p[b] = ((const char*)words)[b]; }
     for (rstsr_usz g = blockIdx.x; g < batch; g += gridDim.x) {
         int v = info[g];
         bool bad = (rule == 0) ? (v != 0) : (v < 0);
