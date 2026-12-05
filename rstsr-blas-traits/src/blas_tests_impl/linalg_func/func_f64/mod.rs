@@ -4,6 +4,9 @@ pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
+// the host copy of a result, for the tests' element reads
+pub(crate) use super::{called_triangle, host, other_triangle};
+
 mod cho_factor;
 mod cho_solve;
 mod cholesky;
@@ -49,6 +52,29 @@ pub(crate) fn stacked(batch: &[usize], inner: &[usize], order: FlagOrder) -> Vec
         RowMajor => [batch, inner].concat(),
         ColMajor => [inner, batch].concat(),
     }
+}
+
+/// A device on which a failed factorization raises the CPU's error. Every
+/// BLAS device does; a device with another failure policy provides its own.
+pub(crate) fn raising_device(device: &DeviceBLAS) -> DeviceBLAS {
+    device.clone()
+}
+
+/// The general solve, an oracle of the `cho_solve` tests (`None` on a
+/// device that has none: the residual is the check there).
+pub(crate) fn general_solve_oracle(
+    a: TensorView<'_, f64, DeviceBLAS, Ix2>,
+    b: TensorView<'_, f64, DeviceBLAS, impl DimAPI>,
+) -> Option<Tensor<f64, DeviceBLAS, IxD>> {
+    Some(rt::linalg::solve_general((a, b)))
+}
+
+/// The symmetric solve as an oracle of the `cho_solve` tests.
+pub(crate) fn symmetric_solve_oracle(
+    a: TensorView<'_, f64, DeviceBLAS, Ix2>,
+    b: TensorView<'_, f64, DeviceBLAS, impl DimAPI>,
+) -> Option<Tensor<f64, DeviceBLAS, IxD>> {
+    Some(rt::linalg::solve_symmetric((a, b)))
 }
 
 /// A stack of logical shape [`stacked`]`(..)` holding the C-ordered data `v`,

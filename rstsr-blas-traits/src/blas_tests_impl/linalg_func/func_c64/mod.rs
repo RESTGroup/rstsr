@@ -4,6 +4,9 @@ pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
+// the host copy of a result, for the tests' element reads
+pub(crate) use super::{called_triangle, host, other_triangle};
+
 #[allow(non_camel_case_types)]
 type c64 = num::Complex<f64>;
 
@@ -54,6 +57,21 @@ mod svd;
 mod svdvals;
 mod tanhm;
 mod tanm;
+
+/// A device on which a failed factorization raises the CPU's error. Every
+/// BLAS device does; a device with another failure policy provides its own.
+pub(crate) fn raising_device(device: &DeviceBLAS) -> DeviceBLAS {
+    device.clone()
+}
+
+/// The general solve, an oracle of the `cho_solve` tests (`None` on a
+/// device that has none: the residual is the check there).
+pub(crate) fn general_solve_oracle(
+    a: TensorView<'_, c64, DeviceBLAS, Ix2>,
+    b: TensorView<'_, c64, DeviceBLAS, impl DimAPI>,
+) -> Option<Tensor<c64, DeviceBLAS, IxD>> {
+    Some(rt::linalg::solve_general((a, b)))
+}
 
 /// Shape of a stack in the axis convention of the device order `order`
 /// (matrix axes last under `RowMajor`, first under `ColMajor`).

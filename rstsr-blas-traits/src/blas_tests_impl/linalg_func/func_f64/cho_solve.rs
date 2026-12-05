@@ -79,25 +79,25 @@ fn test_cho_solve() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<f64>('a');
     let b_vec = get_vec::<f64>('b');
-    let a = rt::asarray((&b_vec[..1024 * 1024], [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((b_vec[..1024 * 1024].to_vec(), [1024, 1024].c(), &device)).into_dim::<Ix2>();
     let factors = rt::linalg::cho_factor((&a, Lower));
     assert_eq!(factors.uplo, Lower);
 
     // K = 1
-    let b = rt::asarray((&a_vec[..1024], [1024].c(), &device)).into_dim::<Ix1>();
+    let b = rt::asarray((a_vec[..1024].to_vec(), [1024].c(), &device)).into_dim::<Ix1>();
     let x = rt::linalg::cho_solve((&factors, &b));
     assert_eq!(x.shape(), &[1024]);
     assert!((fingerprint(&x) - 19.90125411229037).abs() < 1e-8);
 
     // K = 3
-    let b = rt::asarray((&a_vec[..1024 * 3], [1024, 3].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((a_vec[..1024 * 3].to_vec(), [1024, 3].c(), &device)).into_dim::<Ix2>();
     let x = rt::linalg::cho_solve((&factors, &b));
     assert_eq!(x.shape(), &[1024, 3]);
     assert!((fingerprint(&x) - -27.244637228833668).abs() < 1e-8);
 
     // upper factor
     let factors = rt::linalg::cho_factor((&a, Upper));
-    let b = rt::asarray((&a_vec[..1024], [1024].c(), &device)).into_dim::<Ix1>();
+    let b = rt::asarray((a_vec[..1024].to_vec(), [1024].c(), &device)).into_dim::<Ix1>();
     let x = rt::linalg::cho_solve((&factors, &b));
     assert!((fingerprint(&x) - 19.90125411229034).abs() < 1e-8);
 }
@@ -112,14 +112,15 @@ fn test_cho_solve_docstring() {
     let b: Tensor<f64, DeviceBLAS, Ix1> = rt::asarray((vec![1.0; 4], [4].c(), &device)).into_dim::<Ix1>();
     let x = rt::linalg::cho_solve(((c.view(), Upper), &b));
     let expected: [f64; 4] = [-0.01749271, 0.11953353, 0.01166181, 0.1574344];
+    let x = host(&x);
     for (idx, &v) in expected.iter().enumerate() {
         assert!((x[[idx]] - v).abs() < 1e-8, "x[{idx}]: {} vs {v}", x[[idx]]);
     }
 }
 
 /// `A x = b` for vector and matrix `b`, agreement with `solve_general` and
-/// `solve_symmetric`, a solve from a `cholesky` result, and the insensitivity
-/// to the other triangle.
+/// `solve_symmetric` where the device has them, a solve from a `cholesky`
+/// result, and the insensitivity to the other triangle.
 #[test]
 fn test_cho_solve_relations() {
     let device = DeviceBLAS::default();
@@ -138,10 +139,12 @@ fn test_cho_solve_relations() {
             let x = rt::linalg::cho_solve((&factors, &b));
             assert_eq!(x.shape(), &[n, k], "shape, {tag}");
             check_solution(a.view(), x.view(), b.view(), &tag);
-            let x_g = rt::linalg::solve_general((a.view(), b.view()));
-            assert!(rt::allclose(x.view(), x_g.view(), (1e-12, 1e-12)), "solve_general parity, {tag}");
-            let x_s = rt::linalg::solve_symmetric((a.view(), b.view()));
-            assert!(rt::allclose(x.view(), x_s.view(), (1e-12, 1e-12)), "solve_symmetric parity, {tag}");
+            if let Some(x_g) = general_solve_oracle(a.view(), b.view()) {
+                assert!(rt::allclose(x.view(), x_g.view(), (1e-12, 1e-12)), "solve_general parity, {tag}");
+            }
+            if let Some(x_s) = symmetric_solve_oracle(a.view(), b.view()) {
+                assert!(rt::allclose(x.view(), x_s.view(), (1e-12, 1e-12)), "solve_symmetric parity, {tag}");
+            }
 
             // vector b gives the single column
             let x_v = rt::linalg::cho_solve((&factors, &b_vec_rhs));
@@ -159,7 +162,7 @@ fn test_cho_solve_relations() {
             assert!(rt::allclose(x_c.view(), x.view(), (1e-13, 1e-13)), "cholesky factors, {tag}");
 
             // garbage in the other triangle changes nothing
-            let mut dirty = factors.c.clone();
+            let mut dirty = host(&factors.c);
             for idx in 0..n * n {
                 let (i, j) = (idx / n, idx % n);
                 if match uplo {
@@ -169,14 +172,17 @@ fn test_cho_solve_relations() {
                     dirty.raw_mut()[idx] = ((idx * 7 + 3) % 13) as f64 - 6.0;
                 }
             }
+            let dirty = rt::asarray((dirty.raw().clone(), [n, n].c(), &device)).into_dim::<Ix2>();
             let x_d = rt::linalg::cho_solve(((dirty.view(), uplo), &b));
-            assert_eq!(x_d.raw().to_vec(), x.raw().to_vec(), "the other triangle is not read, {tag}");
+            assert_eq!(host(&x_d).raw(), host(&x).raw(), "the other triangle is not read, {tag}");
         }
         // the device-order default flag solves as well
         let factors = rt::linalg::cho_factor(a.view());
         let x = rt::linalg::cho_solve((&factors, &b));
-        let x_g = rt::linalg::solve_general((a.view(), b.view()));
-        assert!(rt::allclose(x.view(), x_g.view(), (1e-12, 1e-12)), "default flag, {n}x{n}");
+        check_solution(a.view(), x.view(), b.view(), &format!("default flag, {n}x{n}"));
+        if let Some(x_g) = general_solve_oracle(a.view(), b.view()) {
+            assert!(rt::allclose(x.view(), x_g.view(), (1e-12, 1e-12)), "default flag, {n}x{n}");
+        }
     }
 }
 
@@ -208,8 +214,9 @@ fn test_cho_solve_situations() {
                     let x = rt::linalg::cho_solve((&factors, b));
                     assert_eq!(x.shape(), b.shape(), "shape, {tag}");
                     check_solution(a_t.view(), x.view(), b.view().into_dyn(), &tag);
-                    let x_g = rt::linalg::solve_general((a_t.view(), b.view()));
-                    assert!(rt::allclose(x.view(), x_g.view(), (1e-12, 1e-12)), "solve_general, {tag}");
+                    if let Some(x_g) = general_solve_oracle(a_t.view(), b.view()) {
+                        assert!(rt::allclose(x.view(), x_g.view(), (1e-12, 1e-12)), "solve_general, {tag}");
+                    }
                     // an off-order factor is solved bit-equal to the in-order
                     // call (the conjugated-step rewrite is exact)
                     if stored != order {
@@ -217,6 +224,7 @@ fn test_cho_solve_situations() {
                         let factors_in = rt::linalg::cho_factor((a_in.view(), uplo));
                         let x_in = rt::linalg::cho_solve((&factors_in, b));
                         assert_eq!(x_in.shape(), x.shape(), "reference shape, {tag}");
+                        let (x, x_in) = (host(&x), host(&x_in));
                         for (idx, (v, r)) in x.raw().iter().zip(x_in.raw().iter()).enumerate() {
                             assert_eq!(v.to_bits(), r.to_bits(), "bit-equal [{idx}], {tag}");
                         }
@@ -358,9 +366,9 @@ fn test_cho_solve_inplace() {
 
         // mutable b in the device order: solved in place, the result aliases b
         let mut b_mut = mk(&b_vec[..n * k], n, k, order);
-        let ptr = b_mut.raw().as_ptr();
+        let ptr = b_mut.storage().as_ptr();
         let x = rt::linalg::cho_solve((&factors, b_mut.view_mut()));
-        assert_eq!(x.raw().as_ptr(), ptr, "in-place alias, {tag}");
+        assert_eq!(x.storage().as_ptr(), ptr, "in-place alias, {tag}");
         assert!(rt::allclose(x.view(), reference.view(), (1e-12, 1e-12)), "in-place, {tag}");
 
         // owned b: consumed
@@ -374,9 +382,9 @@ fn test_cho_solve_inplace() {
             ColMajor => RowMajor,
         };
         let mut b_off = b.to_contig_f(other).unwrap().into_owned().into_dim::<Ix2>();
-        let ptr = b_off.raw().as_ptr();
+        let ptr = b_off.storage().as_ptr();
         let x = rt::linalg::cho_solve((&factors, b_off.view_mut()));
-        assert_eq!(x.raw().as_ptr(), ptr, "off-order b alias, {tag}");
+        assert_eq!(x.storage().as_ptr(), ptr, "off-order b alias, {tag}");
         assert!(rt::allclose(x.view(), reference.view(), (1e-12, 1e-12)), "off-order b, {tag}");
         drop(x);
         assert!(rt::allclose(b_off.view(), reference.view(), (1e-12, 1e-12)), "off-order b written back, {tag}");
@@ -385,11 +393,12 @@ fn test_cho_solve_inplace() {
         let (pn, pk) = (n + 2, k + 3);
         let mut buf = mk(&vec![f64::NAN; pn * pk], pn, pk, order);
         buf.i_mut((0..n, 0..k)).assign_f(b.view()).unwrap();
-        let ptr = buf.raw().as_ptr();
+        let ptr = buf.storage().as_ptr();
         let x = rt::linalg::cho_solve((&factors, buf.i_mut((0..n, 0..k)).into_dim::<Ix2>()));
-        assert_eq!(x.raw().as_ptr(), ptr, "the solution is the padded b buffer, {tag}");
+        assert_eq!(x.storage().as_ptr(), ptr, "the solution is the padded b buffer, {tag}");
         assert!(rt::allclose(x.view(), reference.view(), (1e-12, 1e-12)), "padded b, {tag}");
         drop(x);
+        let buf = host(&buf);
         for i in 0..pn {
             for j in 0..pk {
                 if i >= n || j >= k {
@@ -430,9 +439,9 @@ fn test_cho_solve_overloads() {
     let r = rt::linalg::cho_solve((c_m.view_mut(), factors.uplo, b.clone()));
     assert!(rt::allclose(r.view(), reference.view(), (1e-14, 1e-14)), "(view_mut, flag, owned)");
     let mut b_m = b.clone();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let r = rt::linalg::cho_solve((&factors.c, factors.uplo, b_m.view_mut()));
-    assert_eq!(r.raw().as_ptr(), ptr, "view_mut b is solved in place");
+    assert_eq!(r.storage().as_ptr(), ptr, "view_mut b is solved in place");
     assert!(rt::allclose(r.view().to_dyn(), reference.view(), (1e-14, 1e-14)), "(&, flag, view_mut)");
 
     // the SciPy nested form
@@ -451,9 +460,9 @@ fn test_cho_solve_overloads() {
     let r = rt::linalg::cho_solve((rt::linalg::cho_factor(a.view()), b.clone()));
     assert!(rt::allclose(r.view(), reference.view(), (1e-14, 1e-14)), "(ChoFactorResult, owned)");
     let mut b_m = b.clone();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let r = rt::linalg::cho_solve((&factors, b_m.view_mut()));
-    assert_eq!(r.raw().as_ptr(), ptr, "(&ChoFactorResult, view_mut) is solved in place");
+    assert_eq!(r.storage().as_ptr(), ptr, "(&ChoFactorResult, view_mut) is solved in place");
 
     // the upper factor through the result struct
     let factors_u = rt::linalg::cho_factor((a.view(), Upper));
@@ -466,7 +475,7 @@ fn test_cho_solve_overloads() {
     assert!(rt::allclose(r.view(), reference.view(), (1e-14, 1e-14)), "cho_solve_f");
 
     // the factor is only read
-    assert_eq!(factors.c.raw().to_vec(), rt::linalg::cho_factor(a.view()).c.raw().to_vec());
+    assert_eq!(host(&factors.c).raw(), host(&rt::linalg::cho_factor(a.view()).c).raw());
 }
 
 #[test]
@@ -479,12 +488,12 @@ fn test_cho_solve_errors_zero() {
     let factors = rt::linalg::cho_factor(a.view());
 
     // the factor must be square
-    let a_rect = rt::asarray((&a_vec[..24], [6usize, 4].c(), &device)).into_dim::<Ix2>();
+    let a_rect = rt::asarray((a_vec[..24].to_vec(), [6usize, 4].c(), &device)).into_dim::<Ix2>();
     let msg = format!("{}", rt::linalg::cho_solve_f((a_rect.view(), Lower, &b)).expect_err("non-square must fail"));
     assert!(msg.contains("must be square"), "{msg}");
 
     // ... and at least 2-D
-    let a1 = rt::asarray((&a_vec[..6], [6].c(), &device)).into_dim::<Ix1>();
+    let a1 = rt::asarray((a_vec[..6].to_vec(), [6].c(), &device)).into_dim::<Ix1>();
     let msg = format!("{}", rt::linalg::cho_solve_f((a1.view(), Lower, &b)).expect_err("1-D factor must fail"));
     assert!(msg.contains("at least 2-D"), "{msg}");
 
