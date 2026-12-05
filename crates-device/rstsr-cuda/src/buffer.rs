@@ -28,7 +28,7 @@ pub struct CudaBuffer<T> {
 }
 
 /// The logical allocation witness (`alloc_trace` feature): one per
-/// `CudaBuffer` creation, minus one per drop. Tests assert the delta (0
+/// `CudaBuffer` creation (fresh or cloned), minus one per drop. Tests assert the delta (0
 /// for zero-copy cells, 1 for pack/clone cells) — logical buffers, pool
 /// reuse included.
 #[cfg(feature = "alloc_trace")]
@@ -189,11 +189,18 @@ impl<T> Clone for CudaBuffer<T> {
 impl<T> CudaBuffer<T> {
     /// Fallible deep copy.
     pub fn clone_f(&self) -> Result<Self> {
+        // the copy is a new logical buffer: the witness counts it like a fresh one
+        #[cfg(feature = "alloc_trace")]
+        let count = || ALLOC_TRACE.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         if self.len == 0 {
             let slice = self.slice.stream().null().map_err(map_driver_error)?;
+            #[cfg(feature = "alloc_trace")]
+            count();
             return Ok(Self { slice, len: 0, _m: PhantomData });
         }
         let slice = self.slice.try_clone().map_err(map_driver_error)?;
+        #[cfg(feature = "alloc_trace")]
+        count();
         Ok(Self { slice, len: self.len, _m: PhantomData })
     }
 }
