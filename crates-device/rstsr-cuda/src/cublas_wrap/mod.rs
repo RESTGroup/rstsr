@@ -1,12 +1,13 @@
 //! The cuBLAS machine layer: the per-stream handle, the scalar type facts, the
 //! handle math mode, the flag conversion, and the status mapping.
 //!
-//! Split from [`crate::matmul`] so non-GEMM BLAS routines (the linalg `trsm`)
-//! can share the per-stream handle without going through the GEMM driver chain
-//! (Lt/Ex/legacy drivers and compute modes stay GEMM-only, in `matmul`). The
-//! GEMM-specific scalar entries remain in
-//! [`crate::matmul::drivers::cublas::CublasGemmScalar`], extending
-//! [`CublasScalar`] with the typed `gemm`/`syrk` pointers.
+//! Split out of [`crate::stream`] (the handle; its lazy slot stays there) and
+//! [`crate::matmul`] (the rest) so non-GEMM BLAS routines (the linalg `trsm`)
+//! can share the per-stream handle without going through the GEMM driver
+//! chain. The Lt/Ex drivers, the compute modes and the GEMM-specific scalar
+//! entries stay in `matmul`: `CublasGemmScalar`, a subtrait of `CublasScalar`
+//! carrying the typed `gemm`, `gemmStridedBatched` and `syrk` entries. Every
+//! item here is `pub(crate)`; every status but success maps to `DeviceError`.
 
 mod error;
 pub(crate) mod flags;

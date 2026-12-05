@@ -103,7 +103,7 @@ pub struct LinalgPoison {
 
 /// Query and clear the device's poison state: one synchronized read of
 /// four integers, then an async re-zero.
-/// `Ok(None)` = every linalg call so far on this stream succeeded.
+/// `Ok(None)` = no failure on this stream since the previous query.
 pub fn poisoned_f(device: &DeviceCuda) -> Result<Option<LinalgPoison>> {
     let slot = device
         .stream()
@@ -130,8 +130,9 @@ pub fn poisoned_f(device: &DeviceCuda) -> Result<Option<LinalgPoison>> {
     }
 }
 
-/// The panicking convenience form of [`poisoned_f`]: `None` when the stream
-/// is clean (an unavailable slot or an unknown routine reads as `None`).
+/// The infallible convenience form of [`poisoned_f`]: `None` when the stream
+/// is clean, and also when the record could not be read (an unavailable slot
+/// or an unknown routine reads as `None`).
 pub fn poisoned(device: &DeviceCuda) -> Option<LinalgPoison> {
     poisoned_f(device).ok().flatten()
 }

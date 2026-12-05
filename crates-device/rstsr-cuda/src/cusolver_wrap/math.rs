@@ -19,8 +19,8 @@ pub enum MathMode {
 }
 
 impl MathMode {
-    /// The raw discriminant, also the workspace-cache key component
-    /// (`CUSOLVER_DEFAULT_MATH` is 0).
+    /// A stable component of the workspace-cache key (not the library's raw
+    /// enum value).
     pub fn discriminant(self) -> u32 {
         match self {
             Self::Default => 0,
@@ -31,7 +31,7 @@ impl MathMode {
 /// Set the handle's math mode; nothing to set before CUDA 12.9.
 ///
 /// # Safety
-/// The handle must be live and used from one stream's serializing context.
+/// The handle must be live.
 #[cfg(cublas_math_mode)]
 pub unsafe fn set_math_mode(handle: sys::cusolverDnHandle_t, mode: MathMode) -> Result<()> {
     let raw = match mode {
@@ -43,7 +43,7 @@ pub unsafe fn set_math_mode(handle: sys::cusolverDnHandle_t, mode: MathMode) -> 
 /// Set the handle's math mode; nothing to set before CUDA 12.9.
 ///
 /// # Safety
-/// The handle must be live and used from one stream's serializing context.
+/// The handle must be live.
 #[cfg(not(cublas_math_mode))]
 pub unsafe fn set_math_mode(handle: sys::cusolverDnHandle_t, mode: MathMode) -> Result<()> {
     let _ = (handle, mode);
@@ -53,7 +53,7 @@ pub unsafe fn set_math_mode(handle: sys::cusolverDnHandle_t, mode: MathMode) -> 
 /// Read the handle's math mode back.
 ///
 /// # Safety
-/// The handle must be live and used from one stream's serializing context.
+/// The handle must be live.
 #[cfg(cublas_math_mode)]
 pub unsafe fn get_math_mode(handle: sys::cusolverDnHandle_t) -> Result<MathMode> {
     let mut raw = sys::cusolverMathMode_t::CUSOLVER_DEFAULT_MATH;
@@ -68,7 +68,7 @@ pub unsafe fn get_math_mode(handle: sys::cusolverDnHandle_t) -> Result<MathMode>
 /// Read the handle's math mode back; only the default exists before CUDA 12.9.
 ///
 /// # Safety
-/// The handle must be live and used from one stream's serializing context.
+/// The handle must be live.
 #[cfg(not(cublas_math_mode))]
 pub unsafe fn get_math_mode(handle: sys::cusolverDnHandle_t) -> Result<MathMode> {
     let _ = handle;

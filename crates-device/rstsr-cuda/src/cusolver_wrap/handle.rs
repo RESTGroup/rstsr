@@ -10,21 +10,19 @@ use std::sync::Arc;
 /// A cuSOLVER handle bound to one stream, with this stream's workspace-size
 /// cache.
 ///
-/// Unlike cuBLAS, a `cusolverDnHandle_t` is documented thread-safe, and the
-/// stream object ([`CudaStreamObj`]) already serializes its users, so the
+/// Unlike cuBLAS, a `cusolverDnHandle_t` is documented thread-safe, so the
 /// handle carries no lock. The handle is created on the stream: `cusolverDnSetStream`
 /// is part of creating it, and a handle shared across streams would enqueue work
 /// on the wrong one.
 pub struct CusolverHandle {
     handle: sys::cusolverDnHandle_t,
-    /// The sizes of the last buffer-size queries on this handle (per
-    /// routine × dtype × n × math mode).
+    /// The sizes of the buffer-size queries made on this handle (per
+    /// routine × dtype × n × triangle × math mode).
     workspace: WorkspaceCache,
 }
 
 // SAFETY: the raw handle is used only through the library's documented
-// thread-safe entries, from the serializing context of one stream; the wrapper
-// never hands out `&mut` access to it.
+// thread-safe entries; the wrapper never hands out `&mut` access to it.
 unsafe impl Send for CusolverHandle {}
 unsafe impl Sync for CusolverHandle {}
 
@@ -48,8 +46,7 @@ impl CusolverHandle {
         Ok(Self { handle, workspace: WorkspaceCache::default() })
     }
 
-    /// The raw handle for one call. The library is documented thread-safe; the
-    /// owning stream object serializes its users anyway.
+    /// The raw handle for one call. The library is documented thread-safe.
     pub fn handle(&self) -> sys::cusolverDnHandle_t {
         self.handle
     }

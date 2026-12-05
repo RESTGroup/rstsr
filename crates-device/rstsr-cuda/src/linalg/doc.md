@@ -16,7 +16,9 @@ A routine is one file at the same path as in `rstsr-blas-traits`, and the
 file is a line-for-line twin of the CPU builder: same fields, same `run()`
 / `internal_run()` body, the same flag types and the same device-generic
 helpers (`get_output_order`, `overwritable_convert`, `flip_trans` — all
-three in `rstsr-core`). Only the driver line differs.
+three in `rstsr-core`). Only the driver line differs (and `trsm`'s `alpha`
+default, spelled `alpha_one::<T>()` because a builder attribute takes a
+path, where the CPU writes `T::one()`).
 
 ## Why twins
 
@@ -29,7 +31,7 @@ bound is narrowed.
 
 | CPU | CUDA |
 |---|---|
-| `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)?`: enqueued on the handle's stream, pedantic math pinned |
+| `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)?`: enqueued on the handle's stream, with pedantic math pinned where the CUDA 12.9 bindings are (the cfg `cublas_math_mode`) |
 | `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | the workspace-size query (size cached per routine, dtype, n, triangle and math mode), then `T::potrf(&handle, uplo_call, n, a, lda, workspace, lwork, info)?`: enqueued, `info` written to device memory |
 | `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar`: a scalar trait per routine — the dtype selects the library routine and its FFI atom |
@@ -44,7 +46,9 @@ enum conversions live with the machine layer (`cublas_wrap::flags`,
 
 The CPU builders' own logic, unchanged: a row-major slice is the
 column-major reading of the same bytes (`Aᵀ`), served by views and flag
-flips, never by a copy.
+flips, never by a copy. The library is always called column-major; the
+default `uplo` follows the device order (`Lower` under row-major, `Upper`
+under column-major).
 
 - `potrf`: `uplo.flip()` for a row-major `a`.
 - `trsm`: `get_output_order` follows `b`. The column-major branch applies
@@ -53,45 +57,75 @@ flips, never by a copy.
   flips `side` and `uplo` for the presentation (the result is reversed
   back).
 - `ConjTrans` on a factor outside the preferred order materializes
-  `conj(Aᵀ)`, as the CPU does.
+  `conj(Aᵀ)`, as the CPU does. The `cho_solve` reference impl avoids that
+  copy for an off-order factor: `trsm_in_place` runs the conjugated step as
+  conj `y`, `Trans`, conj `y`, as the CPU's does.
 
 ## Memory contract
 
 As on the CPU: nothing extra for a mutable input already in the branch
 order (either storage order); one contiguous copy when the input is
 immutable or its layout disagrees with the branch order, written back by
-`clone_to_mut`. `potrf` adds its workspace and one `i32` info slot per
-call. The builders are per matrix as on the CPU; the stack loop belongs to
-the entry. The `alloc_trace` feature counts the buffers
-(`rstsr_cuda::buffer::alloc_trace_delta`).
+`clone_to_mut`. The builders are per matrix as on the CPU; the stack loop
+belongs to the entry. The `alloc_trace` feature counts the live buffers
+(`rstsr_cuda::buffer::alloc_trace_delta`); the tests assert the input-copy
+column.
+
+What one builder call enqueues under the default policy, besides the
+library call (every buffer is stream-ordered and dies before `run`
+returns):
+
+| call | input buffers | allocations | memsets | H2D | kernel / copy launches |
+|---|---|---|---|---|---|
+| `potrf`, mutable input in the branch order | 0 | 3: workspace, info slot, the poison kernel's 8-byte scratch | 1 (4 B: the info slot) | 1 (8 B: the scratch) | 1 (poison) |
+| `potrf`, immutable input | 1 (the fresh result) | +1 | — | — | +1 copy |
+| `potrf`, mutable input off the branch order | 1 (work, written back) | +1 | — | — | +2 copies |
+| `trsm`, `b` mutable in the branch order | 0 | 0 | 0 | 0 | 0 |
+| `trsm`, immutable `b` | 1 (the fresh result) | +1 | — | — | +1 copy |
+| `trsm`, `b` mutable off the branch order | 1 (work, written back) | +1 | — | — | +2 copies |
+| `trsm`, `ConjTrans` on an out-of-order `a` | 1 (`conj(Aᵀ)`) | +1 | — | — | +1 copy |
+
+Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
+scratch allocation and upload), `cho_factor` the same when `clean`,
+`cho_solve` two `trsm` calls (and two `conj` launches for an out-of-order
+`ConjTrans` step), `solve_triangular` one. Under `linalg_check_info` the
+poison launch is replaced by a gather: two buffers, one index upload, one
+kernel, one D2H copy and one stream wait.
 
 ## Info and poison (`info.rs`, `poison.rs`)
 
 `potrf` passes its rule and its name — `InfoRule::AnyNonzero`,
 `"Lapack POTRF"` — with one `i32` per call. By default the fused poison
-kernel runs right after the driver: a failed matrix is NaN-filled and the
-first failure is atomically recorded into the per-stream `PoisonSlot`
-(4 × `i32`: `{poisoned, routine, slice, info}`), fully async.
+kernel runs right after the driver: a failed matrix is NaN-filled whole
+(`cholesky`, and `cho_factor` with `clean`, then zero the other triangle)
+and the first failure is atomically recorded into the per-stream
+`PoisonSlot` (4 × `i32`: `{poisoned, routine, slice, info}`), fully async;
+a stream whose slot could not be allocated gets no poison launch.
 `poisoned_f(&device)` is the only sync point: one read, then an async
-clear. `LinalgPoison.routine` is the name the builder passed; the slot
-stores a small integer assigned on first use, so there is no closed list of
-routines to maintain. Under the opt-in `linalg_check_info` flag the info
-value is read back instead, and the call raises what the CPU raises, naming
-the slice by its index in the stack the entry is solving.
+clear, so `Ok(None)` means no failure since the previous query.
+`LinalgPoison.routine` is the name the builder passed; the slot stores a
+small integer assigned on first use, so there is no closed list of routines
+to maintain. Under the opt-in `linalg_check_info` flag the info value is
+read back instead, and the call raises the CPU's error kind
+(`InvalidValue`), the message naming the routine, the slice's index in the
+stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
 The four entries `cholesky`, `cho_factor`, `cho_solve` and
 `solve_triangular` are line-for-line twins of
-`rstsr_linalg_traits::blas_impl`, where the API traits live (`rt::linalg` is
+`rstsr_linalg_traits::blas_impl` (the API traits are in
+`rstsr_linalg_traits::traits_def`; `rt::linalg` is
 `rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
 `blas_impl_*_f`); the impls sit here because `DeviceCuda` is local to this
 crate. The substitution table is the builders'
 plus `R: DataAPI<Data = Vec<T>>` → `R: DataAPI<Data = CudaBuffer<T>>`, and no
 `LapackDriverAPI` bound (the `potrf` scalar bound is on the reference impl).
-The stack loop is the shared one (`rstsr_linalg_traits::stack`), and each
-slice's call runs inside `with_slice_index(i, ..)`: a thread-local the
-poison kernel and the check read as the base slice index, so a failure in a
-stack is reported by its position in the stack. It is a thread-local because
-the shared stack helpers take a closure that knows nothing of the entry; the
-guard resets it on drop, including on an early `?` return.
+The stack loop is the shared one (`rstsr_linalg_traits::stack`), and in
+`cholesky` and `cho_factor` each slice's call runs inside
+`with_slice_index(i, ..)`: a thread-local the poison kernel and the check
+read as the base slice index, so a failure in a stack is reported by its
+position in the stack. It is a thread-local because the shared stack
+helpers take a closure that knows nothing of the entry; the guard resets it
+on drop, including on an early `?` return. The solve entries carry no `info`
+and skip it.

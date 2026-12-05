@@ -104,18 +104,18 @@ impl CudaStreamObj {
             .as_ref()
     }
 
-    /// The cuSOLVER handle for this stream, or `None` when the library cannot be loaded.
-    ///
-    /// Same probe discipline as [`Self::cublas`]: cudarc's dynamic loader panics on a missing
-    /// library, so the creation is wrapped in `catch_unwind` and a `None` is cached. The handle is
-    /// documented thread-safe, so — unlike cuBLAS — no lock accompanies it; the stream object
-    /// serializes its users.
     /// The linalg poison record of this stream, or `None` when its
     /// allocation failed (cached, like the other slots).
     pub(crate) fn linalg_poison(self: &Arc<Self>) -> Option<&Arc<PoisonSlot>> {
         self.linalg_poison_slot.get_or_init(|| PoisonSlot::new_f(self).ok().map(Arc::new)).as_ref()
     }
 
+    /// The cuSOLVER handle for this stream, or `None` when the library cannot be loaded.
+    ///
+    /// Same probe discipline as the cuBLAS slot (`Self::cublas`): cudarc's dynamic loader
+    /// panics on a missing library, so the creation is wrapped in `catch_unwind` and a `None`
+    /// is cached. The handle is documented thread-safe, so — unlike cuBLAS — no lock
+    /// accompanies it.
     pub fn cusolver(&self) -> Option<&Arc<CusolverHandle>> {
         self.cusolver_slot
             .get_or_init(|| {

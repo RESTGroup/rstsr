@@ -299,11 +299,11 @@ pub(super) fn bound(ask: Ask) -> Ask {
 /// random with values larger than the operands could produce — the stray writes landing in whatever
 /// the caching allocator had placed next.
 ///
-/// The handle's lock is taken **here** rather than by the caller: a `cublasHandle_t` is not
-/// thread-safe, and this stream's handle is shared by every thread that uses the ordinal, so this
-/// is the one call that has to be serialized and the one place a guard cannot be forgotten. See
-/// [`CublasHandle`]. A math mode is set inside that lock and the previous one restored before it
-/// is released, so no other call of this crate ever sees it.
+/// The handle's lock is taken by `with_math_mode` below rather than by the caller: a
+/// `cublasHandle_t` is not thread-safe, and this stream's handle is shared by every thread that
+/// uses the ordinal, so this is the one call that has to be serialized and the one place a guard
+/// cannot be forgotten. See [`CublasHandle`]. A math mode is set inside that lock and the previous
+/// one restored before it is released, so no other call of this crate ever sees it.
 ///
 /// # Safety
 /// The three pointers must be valid for `geom`'s extents on the handle's stream, including the

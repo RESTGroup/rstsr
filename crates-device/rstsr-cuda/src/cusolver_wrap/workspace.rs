@@ -1,11 +1,11 @@
 //! The per-handle workspace-size cache.
 //!
-//! `cusolverDn<...>BufferSize` is a pure host call (measured 0.016 µs/call on
-//! this toolkit), and the returned sizes depend on the routine, the dtype, the
-//! dimension, the triangle and the math mode (the cuSOLVER documentation names the math mode
-//! as an input of the size query). The cache holds the sizes; the buffers
-//! themselves are allocated per call from the driver pool (~0.6 µs) and reused
-//! across the slices of one stack on the same stream.
+//! `cusolverDn<...>BufferSize` is a pure host call (measured 0.02–0.15 µs per
+//! call on this toolkit), and the returned sizes depend on the routine, the
+//! dtype, the dimension, the triangle and the math mode (the cuSOLVER
+//! documentation names the math mode as an input of the size query). The cache
+//! holds the sizes; the buffers themselves are allocated per call from the
+//! driver pool, so a later slice of a stack skips only the query.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -26,7 +26,7 @@ pub struct WorkspaceKey {
     pub math_mode: u32,
 }
 
-/// The sizes of the last queries on this handle.
+/// Every buffer-size query made on this handle, keyed by its inputs.
 #[derive(Debug, Default)]
 pub struct WorkspaceCache {
     sizes: Mutex<HashMap<WorkspaceKey, usize>>,

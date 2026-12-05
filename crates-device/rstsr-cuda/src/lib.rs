@@ -63,9 +63,9 @@
 //! - `nonzero`: compaction, same shape of work as `mask_select`.
 //! - `cumsum`/`cumprod` `_dtype`, `unraveled_arg*`: small, unimplemented, no caller.
 //! - the `rt::linalg` surface beyond the four entries above (`lu`, `qr`, `svd`, `eigh`, `eig`,
-//!   `schur`, `lstsq`, the matrix functions, the norms): not translated. cuSOLVER has no
-//!   non-symmetric eigensolver, no Schur form and no rank-revealing least squares (`gelsd`), so
-//!   those need a different route or stay unimplemented.
+//!   `schur`, `lstsq`, the matrix functions, the norms): not translated yet. Most have a cuSOLVER
+//!   routine (`eig` only through the 64-bit `X` API); cuSOLVER has no Schur form and no
+//!   rank-revealing least squares (`gelsd`), which need another route.
 //! - `allclose`: `allclose_axes` is `unimplemented!()` on the CPU devices too.
 //! - `mapv` and the `Op_Mut*_Ref*` closure traits: a host closure cannot cross into a kernel, so
 //!   these are unimplementable on any accelerator rather than missing here.
@@ -110,8 +110,8 @@
 //!
 //! Every linalg entry is enqueued and returns; nothing waits for the device. A matrix that fails
 //! (a Cholesky factorization of a matrix that is not positive definite) is NaN-filled by a kernel
-//! that runs right after the library call, and the first failure of a stream is recorded in that
-//! stream's poison slot. The entries never raise: read the record with
+//! that runs right after the library call, and the first failure since the previous query is
+//! recorded in that stream's poison slot. The entries never raise: read the record with
 //! `linalg::poisoned_f(&device)` (the one synchronizing read; it clears the record), or set the
 //! `linalg_check_info` flag for the CPU behaviour instead — the `info` value is read back and the
 //! call raises `InvalidValue`, at the price of one synchronization per call.

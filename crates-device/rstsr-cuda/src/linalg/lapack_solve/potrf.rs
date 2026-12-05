@@ -148,8 +148,9 @@ where
     /// a mutable input is written through for every layout; an immutable one
     /// is factored from a copy. A c-prefer buffer is factored through its
     /// transposed view (`uplo` flipped). The call is enqueued, never waited
-    /// for: a failed matrix is NaN-filled and the first failure is recorded
-    /// in the stream's poison slot ([`crate::linalg::poisoned`]).
+    /// for: by default a failed matrix is NaN-filled and the first failure is
+    /// recorded in the stream's poison slot ([`crate::linalg::poisoned`]);
+    /// under the `linalg_check_info` flag the call raises instead.
     pub fn internal_run(self) -> Result<TensorMutable2<'a, T, DeviceCuda>> {
         let Self { a, uplo } = self;
 

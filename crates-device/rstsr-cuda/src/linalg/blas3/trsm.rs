@@ -3,8 +3,9 @@
 //! `BlasDriverBaseAPI` pins `Raw = Vec<T>`).
 //!
 //! The one substitution is the driver line: `cublas<t>trsm` is enqueued on the
-//! stream, under the handle lock with pedantic math pinned (a `trsm` would
-//! otherwise inherit the handle's TF32 mode). A `ConjTrans` factor outside
+//! stream, under the handle lock with pedantic math pinned where the CUDA 12.9
+//! bindings are present, so that the arithmetic never depends on a
+//! handle-wide math mode). A `ConjTrans` factor outside
 //! the preferred order materializes `conj(Aᵀ)`, as the CPU builder does.
 
 use crate::cublas_wrap::{flags, with_math_mode, CublasHandle, MathMode};
