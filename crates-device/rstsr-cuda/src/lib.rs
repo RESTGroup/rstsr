@@ -193,9 +193,9 @@ pub mod buffer;
 pub mod conversion;
 pub mod cpu;
 pub mod creation;
-#[cfg(cutensor_bindings)]
 pub mod cublas_wrap;
 pub mod cusolver_wrap;
+#[cfg(cutensor_bindings)]
 pub mod cutensor_wrap;
 pub mod device;
 pub mod dtype;
