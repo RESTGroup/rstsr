@@ -7,7 +7,8 @@
 //! chain. The Lt/Ex drivers, the compute modes and the GEMM-specific scalar
 //! entries stay in `matmul`: `CublasGemmScalar`, a subtrait of `CublasScalar`
 //! carrying the typed `gemm`, `gemmStridedBatched` and `syrk` entries. Every
-//! item here is `pub(crate)`; every status but success maps to `DeviceError`.
+//! item here is `pub(crate)` but the scalar trait, a supertrait of the public
+//! routine traits; every status but success maps to `DeviceError`.
 
 mod error;
 pub(crate) mod flags;
@@ -18,4 +19,4 @@ mod scalar;
 pub(crate) use error::check;
 pub(crate) use handle::CublasHandle;
 pub(crate) use math::{with_math_mode, MathMode};
-pub(crate) use scalar::CublasScalar;
+pub use scalar::CublasScalar;

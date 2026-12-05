@@ -11,9 +11,11 @@ pub mod error;
 pub mod flags;
 pub mod handle;
 pub mod math;
+pub mod scalar;
 pub mod workspace;
 
 pub use error::{check, status_error};
 pub use handle::CusolverHandle;
 pub use math::MathMode;
+pub use scalar::CusolverScalar;
 pub use workspace::WorkspaceKey;

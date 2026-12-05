@@ -8,27 +8,24 @@
 //! poison slot without a host read or, under the `linalg_check_info` flag, read
 //! back and raised as on the CPU.
 
-use crate::cusolver_wrap::{flags, CusolverHandle, MathMode, WorkspaceKey};
+use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar, MathMode, WorkspaceKey};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::kernels::poison::InfoRule;
 use crate::linalg::info::{check_info_f, InfoSlots};
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{
-    cuComplex, cuDoubleComplex, cusolverDnCpotrf, cusolverDnCpotrf_bufferSize, cusolverDnDpotrf,
-    cusolverDnDpotrf_bufferSize, cusolverDnSpotrf, cusolverDnSpotrf_bufferSize, cusolverDnZpotrf,
-    cusolverDnZpotrf_bufferSize,
+    cusolverDnCpotrf, cusolverDnCpotrf_bufferSize, cusolverDnDpotrf, cusolverDnDpotrf_bufferSize, cusolverDnSpotrf,
+    cusolverDnSpotrf_bufferSize, cusolverDnZpotrf, cusolverDnZpotrf_bufferSize,
 };
 use derive_builder::Builder;
 use duplicate::duplicate_item;
 use num::Complex;
 use std::sync::Arc;
 
-/// The scalars `cusolverDn<t>potrf` covers: one routine per dtype.
-pub trait CusolverPotrfScalar: CudaBlasFloat {
-    /// The FFI atom: the scalar itself, or cudarc's complex type of the same size.
-    type Atom;
-
+/// The scalars `cusolverDn<t>potrf` covers: one routine per dtype. The FFI
+/// atom is [`CusolverScalar::Atom`], a fact of the library, not of the routine.
+pub trait CusolverPotrfScalar: CudaBlasFloat + CusolverScalar {
     /// `cusolverDn<t>potrf_bufferSize`: the workspace in elements.
     ///
     /// # Safety
@@ -62,15 +59,13 @@ pub trait CusolverPotrfScalar: CudaBlasFloat {
 }
 
 #[duplicate_item(
-    T             FFIAtom            potrf_func        buffer_size_func;
-   [f32          ] [f32          ] [cusolverDnSpotrf] [cusolverDnSpotrf_bufferSize];
-   [f64          ] [f64          ] [cusolverDnDpotrf] [cusolverDnDpotrf_bufferSize];
-   [Complex<f32> ] [cuComplex    ] [cusolverDnCpotrf] [cusolverDnCpotrf_bufferSize];
-   [Complex<f64> ] [cuDoubleComplex] [cusolverDnZpotrf] [cusolverDnZpotrf_bufferSize];
+    T             potrf_func        buffer_size_func;
+   [f32          ] [cusolverDnSpotrf] [cusolverDnSpotrf_bufferSize];
+   [f64          ] [cusolverDnDpotrf] [cusolverDnDpotrf_bufferSize];
+   [Complex<f32> ] [cusolverDnCpotrf] [cusolverDnCpotrf_bufferSize];
+   [Complex<f64> ] [cusolverDnZpotrf] [cusolverDnZpotrf_bufferSize];
 )]
 impl CusolverPotrfScalar for T {
-    type Atom = FFIAtom;
-
     unsafe fn potrf_buffer_size(
         handle: &CusolverHandle,
         uplo: FlagUpLo,
@@ -87,7 +82,7 @@ impl CusolverPotrfScalar for T {
                 flags::uplo(uplo),
                 i32::try_from(n)?,
                 // the library declares `a` mutable; it is used for alignment only
-                a.cast::<FFIAtom>().cast_mut(),
+                a.cast::<Self::Atom>().cast_mut(),
                 i32::try_from(lda)?,
                 &mut lwork_i32,
             )
@@ -114,7 +109,7 @@ impl CusolverPotrfScalar for T {
                 handle.handle(),
                 flags::uplo(uplo),
                 i32::try_from(n)?,
-                a.cast::<FFIAtom>(),
+                a.cast::<Self::Atom>(),
                 i32::try_from(lda)?,
                 workspace,
                 i32::try_from(lwork)?,

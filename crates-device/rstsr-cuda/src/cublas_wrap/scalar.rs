@@ -4,9 +4,11 @@ use crate::dtype::CudaDType;
 use num::Complex;
 
 /// The scalars the typed cuBLAS entries cover: the real and complex floats.
-pub(crate) trait CublasScalar: CudaDType {
-    /// The FFI atom type this scalar is passed as: itself, or the half-sized
-    /// complex atom for the complex pairs (pointer casts only).
+/// Public as the supertrait of the public routine traits; the rest of the
+/// layer is `pub(crate)`.
+pub trait CublasScalar: CudaDType {
+    /// The FFI atom type this scalar is passed as: itself, or cudarc's
+    /// complex type of the same size (pointer casts only).
     type Atom;
 }
 

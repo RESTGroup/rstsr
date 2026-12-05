@@ -214,8 +214,13 @@ pub fn is_signed_int_cname(t: &str) -> bool {
 
 /// The scalars the linalg builders cover: the real and complex floats with
 /// native CUDA arithmetic (the CUDA analogue of `BlasFloat` — one bound the
-/// `derive_builder` types can carry).
-pub trait CudaBlasFloat: CudaArith + CudaComplexFrom + num::Num + num::NumCast + Clone + Send + Sync + 'static {}
+/// `derive_builder` types can carry). [`num::complex::ComplexFloat`] names
+/// the real type behind a scalar, `T::Real`: an eigensolver writes real
+/// eigenvalues for a complex Hermitian input, as the CPU builders do.
+pub trait CudaBlasFloat:
+    CudaArith + CudaComplexFrom + num::complex::ComplexFloat + num::Num + num::NumCast + Clone + Send + Sync + 'static
+{
+}
 
 impl CudaBlasFloat for f32 {}
 impl CudaBlasFloat for f64 {}

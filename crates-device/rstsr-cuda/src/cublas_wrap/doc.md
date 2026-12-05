@@ -3,7 +3,8 @@
 The cuBLAS machine layer, split out of `stream` (the handle) and `matmul`
 (the rest) so that non-GEMM BLAS routines (the linalg `trsm`) share the
 per-stream handle without the GEMM driver chain. Every item of the module
-is `pub(crate)`.
+is `pub(crate)`, except the scalar trait (a supertrait of the public routine
+traits).
 
 ## API map
 
@@ -13,7 +14,7 @@ is `pub(crate)`.
 | `handle::CublasHandle::lock()` | the guard held around one library call: the handle is not thread-safe (whatever cudarc's `Sync` says), and the registry shares one stream, hence one handle, per ordinal |
 | `handle::CublasHandle::blas()` | the raw `cudarc::cublas::CudaBlas`; the caller holds the guard |
 | `math::{MathMode, with_math_mode}` | `Pedantic`, `TensorOp`, `Tf32TensorOp`, `Fp64EmulatedFixedPoint` → `cublasMath_t`; `with_math_mode` locks, saves the handle's mode, sets the asked one, runs the call, restores the saved one |
-| `scalar::CublasScalar` | `type Atom`: the FFI atom of `f32`, `f64`, `Complex<f32>` (`cuFloatComplex`) and `Complex<f64>` (`cuDoubleComplex`), by pointer casts only |
+| `scalar::CublasScalar` | `type Atom`: the FFI atom of `f32`, `f64`, `Complex<f32>` (`cuFloatComplex`) and `Complex<f64>` (`cuDoubleComplex`), by pointer casts only. A supertrait of every cuBLAS routine trait, so a routine file names no cudarc complex type |
 | `flags::{side, uplo, diag, trans}` | `FlagSide` / `FlagUpLo` / `FlagDiag` / `FlagTrans` → `cublasSideMode_t` / `cublasFillMode_t` / `cublasDiagType_t` / `Result<cublasOperation_t>`; `ConjNoTrans` is `InvalidValue` |
 | `error::{status_error, check}` | every status but `CUBLAS_STATUS_SUCCESS` → `DeviceError`, naming the stage; a failure enqueued nothing |
 

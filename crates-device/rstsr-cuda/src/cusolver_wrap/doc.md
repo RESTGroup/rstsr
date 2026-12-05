@@ -13,9 +13,10 @@ The cuSOLVER machine layer, one public module shaped like `cutensor_wrap`.
 | `error::{status_error, check}` | `cusolverStatus_t → Error` (the table in `error.rs`); a failed launch-time validation enqueued nothing |
 | `math::{MathMode, set_math_mode, get_math_mode}` | `CUSOLVER_DEFAULT_MATH` only; the emulated modes of CUDA 13 (the `X` API with an emulation strategy) are not carried. The two functions are bound from CUDA 12.9 on (the cfg `cublas_math_mode`) and are no-ops below it; no code of the crate calls them — the builder keys its workspace queries by `MathMode::discriminant()` and leaves the handle at its default |
 | `flags::uplo` | `FlagUpLo` → `cublasFillMode_t`, a free function (both types are foreign to the crate) |
+| `scalar::CusolverScalar` | `type Atom`: the FFI atom of the four scalars, cudarc's complex pair being declared once per library (another type than cuBLAS's). A supertrait of every cuSOLVER routine trait, so a routine file names no cudarc complex type |
 
 Re-exported at the module root: `check`, `status_error`,
-`CusolverHandle`, `MathMode`, `WorkspaceKey`.
+`CusolverHandle`, `CusolverScalar`, `MathMode`, `WorkspaceKey`.
 
 ## Facts this layer rests on
 

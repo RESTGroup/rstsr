@@ -8,24 +8,20 @@
 //! handle-wide math mode). A `ConjTrans` factor outside
 //! the preferred order materializes `conj(Aᵀ)`, as the CPU builder does.
 
-use crate::cublas_wrap::{flags, with_math_mode, CublasHandle, MathMode};
+use crate::cublas_wrap::{flags, with_math_mode, CublasHandle, CublasScalar, MathMode};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::prelude_dev::*;
-use cudarc::cublas::sys::{
-    cuDoubleComplex, cuFloatComplex, cublasCtrsm_v2, cublasDtrsm_v2, cublasStrsm_v2, cublasZtrsm_v2,
-};
+use cudarc::cublas::sys::{cublasCtrsm_v2, cublasDtrsm_v2, cublasStrsm_v2, cublasZtrsm_v2};
 use derive_builder::Builder;
 use duplicate::duplicate_item;
 use num::Complex;
 use rstsr_core::tensor::manipulation::flip_trans::flip_trans;
 use std::sync::Arc;
 
-/// The scalars `cublas<t>trsm` covers: one routine per dtype.
-pub trait CublasTrsmScalar: CudaBlasFloat {
-    /// The FFI atom: the scalar itself, or cudarc's complex type of the same size.
-    type Atom;
-
+/// The scalars `cublas<t>trsm` covers: one routine per dtype. The FFI atom
+/// is [`CublasScalar::Atom`], a fact of the library, not of the routine.
+pub trait CublasTrsmScalar: CudaBlasFloat + CublasScalar {
     /// One column-major `cublas<t>trsm` call, enqueued on the handle's stream.
     /// The twin of `TRSMDriverAPI::driver_trsm`, which needs no handle: a CPU
     /// device finds its library by itself.
@@ -50,15 +46,13 @@ pub trait CublasTrsmScalar: CudaBlasFloat {
 }
 
 #[duplicate_item(
-    T             FFIAtom              trsm_func;
-   [f32          ] [f32            ] [cublasStrsm_v2];
-   [f64          ] [f64            ] [cublasDtrsm_v2];
-   [Complex<f32> ] [cuFloatComplex ] [cublasCtrsm_v2];
-   [Complex<f64> ] [cuDoubleComplex] [cublasZtrsm_v2];
+    T             trsm_func;
+   [f32          ] [cublasStrsm_v2];
+   [f64          ] [cublasDtrsm_v2];
+   [Complex<f32> ] [cublasCtrsm_v2];
+   [Complex<f64> ] [cublasZtrsm_v2];
 )]
 impl CublasTrsmScalar for T {
-    type Atom = FFIAtom;
-
     #[allow(clippy::too_many_arguments)]
     unsafe fn trsm(
         blas: &CublasHandle,
@@ -85,10 +79,10 @@ impl CublasTrsmScalar for T {
                 flags::diag(diag),
                 m,
                 n,
-                (&alpha as *const T).cast::<FFIAtom>(),
-                a.cast::<FFIAtom>(),
+                (&alpha as *const T).cast::<Self::Atom>(),
+                a.cast::<Self::Atom>(),
                 lda,
-                b.cast::<FFIAtom>(),
+                b.cast::<Self::Atom>(),
                 ldb,
             )
         })?;
