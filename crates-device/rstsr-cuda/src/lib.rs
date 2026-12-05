@@ -121,6 +121,8 @@
 //! ```text
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --lib            # no device needed
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_linalg_cuda  # the shared linalg conformance files of the four entries, on CUDA
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_linalg  # builders and entries on hardware: failure contract, ownership
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_kernels
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_tiled
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_naive

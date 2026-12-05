@@ -9,6 +9,7 @@ mod test_device_basic;
 mod test_einsum;
 mod test_kernels;
 mod test_linalg_builders;
+mod test_linalg_entries;
 mod test_matmul_forms;
 mod test_matmul_modes;
 mod test_matmul_naive;

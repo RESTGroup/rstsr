@@ -37,7 +37,9 @@ cudarc = { version = "0.19", default-features = false, features = [
 # the facade with our own feature: circular dev-dependency (rstsr optionally
 # depends back on this crate), so tests and doctests exercise the user surface
 # (`use rstsr::prelude::*` + `cuda::...`) the way downstream writes it
-rstsr = { path = "../../rstsr", default-features = false, features = ["cuda", "cutensor"] }
+rstsr = { path = "../../rstsr", default-features = false, features = ["cuda", "cutensor", "linalg"] }
+# golden data of the shared linalg conformance body
+rstsr-test-manifest = { workspace = true }
 
 [features]
 alloc_trace = []
