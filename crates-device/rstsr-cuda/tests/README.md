@@ -10,7 +10,7 @@ conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 | Target | Body | Notes |
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
-| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks and adapted copies from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the four entries CUDA implements; see [Linalg conformance body](#linalg-conformance-body) |
+| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the four entries CUDA implements; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files) | CUDA-only development/hardware tests; add new CUDA development tests here |
 
 `tests/entry_develop/main.rs` is the development entry, and its modules live
@@ -56,34 +56,23 @@ compiled subset explicit in one entry file.
 ## Linalg conformance body
 
 `entry_linalg_cuda` runs the shared `rt::linalg` body (35 tests, real and
-complex) for `cholesky`, `cho_factor`, `cho_solve` and `solve_triangular`,
-under the same per-file rule:
+complex) for `cholesky`, `cho_factor`, `cho_solve` and `solve_triangular`.
+Every test file of `linalg_func/` is a symlink to the shared source
+(`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in the BLAS
+crates: the shared body moves a result to the host as a tensor (`host`: a
+row-major `DeviceCpuSerial` copy, one device read) and checks a triangle
+with `rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
+directly.
 
-- `linalg_func/func_f64/solve_triangular.rs`, `func_c64/cholesky.rs` and
-  `func_c64/solve_triangular.rs` are symlinks to the shared sources.
-- The other five files are copies, each with a header naming its shared
-  origin. The shared body uses idioms that are compile errors on CUDA (no
-  element `Index`, no `raw().as_ptr()`/`raw().to_vec()`, no `asarray` of a
-  host slice) or entries CUDA does not implement. The differences:
-
-| Shared body | CUDA copy |
-|---|---|
-| `c[[i, j]]` element reads | one device read per tensor (`host_nd`, `host_rows` in `linalg_func/mod.rs`), then host indexing |
-| `x.raw().as_ptr()` | `x.raw().device_ptr()`; the same aliasing checks |
-| `x.raw().to_vec()`, `raw().iter()` | `host_nd(&x)` |
-| `dirty.raw_mut()[idx] = v` | the junk written into a host copy, uploaded again |
-| `asarray((&v[..n], …))` | `asarray((v[..n].to_vec(), …))` |
-| parity with `solve_general` / `solve_symmetric` | dropped (not implemented); the residual check of the same test remains |
-| a non-PD input raises `… (info = 2)` | both CUDA policies asserted: NaN-filled and recorded by default, the same error under `linalg_check_info` |
-
-- `linalg_func/mod.rs` and the two `func_*/mod.rs` are real files: the
-  shared `mod.rs` declares every linalg module and the stack helpers, the CUDA
-  ones declare the four modules, the helpers, and the two host reads.
-
-A change to a symlinked shared file reaches CUDA directly; a change to one
-of the five copied files does not, and must be re-applied by the table above.
-The failure contract specific to CUDA (the stack index of the first failed
-slice, the opt-in error, ownership) is `entry_develop::test_linalg_entries`.
+- `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
+  (the dedicated-file exception of ADR-0012): they list the four modules
+  CUDA implements and carry the device hooks of the shared tests —
+  `raising_device` (a failed factorization raises only under the
+  `linalg_check_info` flag) and the solve oracles (`None`: CUDA has no
+  `solve_general`/`solve_symmetric`, the residual is the check there).
+- The default failure policy (NaN fill and a record, no error) cannot be
+  asserted by the shared body, which expects the error; that contract is
+  `entry_develop::test_linalg_entries`.
 
 ## Enabled subset (249 tests)
 

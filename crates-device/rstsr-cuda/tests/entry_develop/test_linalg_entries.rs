@@ -227,6 +227,33 @@ fn failed_f32_and_c32_slices_are_nan_in_both_components() {
     assert_eq!((record.slice, record.info), (0, 3));
 }
 
+/// The default failure policy on a complex matrix: the 2 x 2 non-PD input
+/// is NaN-filled in the factored triangle (the other one cleaned), the
+/// failure is recorded with its info, and the flag raises the CPU's error.
+#[test]
+fn non_pd_c64_default_policy_and_flag() {
+    require_cuda!();
+    let n = 2usize;
+    let not_pd =
+        || vec![Complex::new(1.0, 0.0), Complex::new(2.0, 0.0), Complex::new(2.0, 0.0), Complex::new(1.0, 0.0)];
+    let dev = DeviceCuda::default().new_stream();
+    let a = rt::asarray((not_pd(), [n, n].c(), &dev)).into_dim::<Ix2>();
+    let c = host_nd(&rt::linalg::cho_factor(a.view()).c);
+    let zero = Complex::new(0.0, 0.0);
+    // (1, 0) lies in the factored triangle, (0, 1) in the cleaned one
+    assert!(c[n].is_nan() && c[1] == zero, "non-PD is NaN-filled in the factored triangle: {c:?}");
+    let poison = rt::cuda::poisoned_f(&dev).unwrap().expect("non-PD is recorded");
+    assert_eq!((poison.routine, poison.slice, poison.info), ("Lapack POTRF", 0, 2));
+    assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "the query clears the record");
+
+    let mut flags = CudaRuntimeFlags::default();
+    flags.linalg_check_info = true;
+    let dev_ci = dev.clone().with_flags(flags);
+    let a = rt::asarray((not_pd(), [n, n].c(), &dev_ci)).into_dim::<Ix2>();
+    let msg = format!("{}", rt::linalg::cho_factor_f(a.view()).err().expect("non-PD must fail under the flag"));
+    assert!(msg.contains("info = 2"), "{msg}");
+}
+
 /// A triangular solve reports nothing to `info` (the library documents a
 /// singular factor as unchecked): the solve entries return a value and record
 /// no failure.
