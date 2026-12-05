@@ -119,3 +119,49 @@ fn tri_matches_cpu_c64_and_stack() {
         }
     }
 }
+
+/// `k` at the `isize` bounds and beyond the shape: the CPU's saturating
+/// arithmetic, in both line forms, the reversed view and the generic floor,
+/// on both device orders.
+#[test]
+fn tri_extreme_k_matches_cpu() {
+    if !is_available() {
+        eprintln!("skipping: no CUDA device visible");
+        return;
+    }
+    let cpu = DeviceCpuSerial::default();
+    let data: Vec<f64> = (0..30).map(|i| (i * 7 % 13) as f64).collect();
+    let strided: Vec<f64> = (0..36).map(|i| i as f64).collect();
+    let want = |t: TensorView<'_, f64, DeviceCpuSerial, Ix2>, k: isize, lower: bool| -> Vec<f64> {
+        let r = if lower { rt::tril((&t, k)) } else { rt::triu((&t, k)) };
+        r.to_contig(RowMajor).raw().to_vec()
+    };
+    for device_order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default();
+        dev.set_default_order(device_order);
+        for layout_order in [RowMajor, ColMajor] {
+            for k in [isize::MIN, -7, -6, -5, 5, 6, 7, isize::MAX] {
+                for lower in [true, false] {
+                    let tag = format!("{device_order:?} device, {layout_order:?} layout, k={k}, lower={lower}");
+                    // the line form: row lines under C, column lines under F
+                    let a = rt::asarray((data.clone(), order_layout([5, 6], layout_order), &dev)).into_dim::<Ix2>();
+                    let ac = rt::asarray((data.clone(), order_layout([5, 6], layout_order), &cpu)).into_dim::<Ix2>();
+                    let got = if lower { rt::tril((&a, k)) } else { rt::triu((&a, k)) };
+                    assert_eq!(host_nd(&got), want(ac.view(), k, lower), "full, {tag}");
+                    // the other line form: the transposed view
+                    let vr = a.view().into_reverse_axes();
+                    let got = if lower { rt::tril((&vr, k)) } else { rt::triu((&vr, k)) };
+                    assert_eq!(host_nd(&got), want(ac.view().into_reverse_axes(), k, lower), "reversed, {tag}");
+                    // the generic floor: neither axis unit-strided
+                    let ap = rt::asarray((strided.clone(), order_layout([6, 6], layout_order), &dev)).into_dim::<Ix2>();
+                    let vs = ap.i((slice!(None, None, 2), slice!(None, None, 2)));
+                    let apc =
+                        rt::asarray((strided.clone(), order_layout([6, 6], layout_order), &cpu)).into_dim::<Ix2>();
+                    let vsc = apc.i((slice!(None, None, 2), slice!(None, None, 2)));
+                    let got = if lower { rt::tril((&vs, k)) } else { rt::triu((&vs, k)) };
+                    assert_eq!(host_nd(&got), want(vsc.into_dim::<Ix2>(), k, lower), "strided, {tag}");
+                }
+            }
+        }
+    }
+}

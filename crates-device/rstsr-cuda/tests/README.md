@@ -49,11 +49,11 @@ This layout is deliberate for the incomplete CUDA backend (see ADR-0012 for the
 general per-file rule). It keeps the shared source tree complete and makes the
 compiled subset explicit in one entry file.
 
-## Enabled subset (243 tests)
+## Enabled subset (249 tests)
 
 | Category | Shared files |
 |---|---|
-| `creation` | `test_arange`, `test_eye`, `test_full`, `test_linspace`, `test_ones`, `test_zeros` |
+| `creation` | `test_arange`, `test_eye`, `test_full`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
 | `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer` |
@@ -72,7 +72,6 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | Category | Shared files | Reason |
 |---|---|---|
 | `creation` | `test_from_scalar` | mixed-dtype `where` promotion is not implemented |
-| `creation` | `test_tril_triu` | `triu`/`tril` are not implemented |
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |

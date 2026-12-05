@@ -81,6 +81,11 @@ fn tri_zero<T: CudaDType, D: DimAPI>(
     let (rest, ix2) = layout.dim_split_at(-2)?;
     let ix2 = ix2.into_dim::<Ix2>()?;
     let [nrow, ncol] = *ix2.shape();
+    // saturating like the CPU: `k` may sit near `isize::MAX` (a Python `int`),
+    // where the kernel's `long long` sums would overflow; outside `[-n, n]`
+    // every element is kept or zeroed alike, so the clamp changes no element
+    let n = nrow.max(ncol) as isize;
+    let k = k.clamp(-n, n);
     let batch = rest.shape().shape_size();
     if batch == 0 || nrow == 0 || ncol == 0 {
         return Ok(());
