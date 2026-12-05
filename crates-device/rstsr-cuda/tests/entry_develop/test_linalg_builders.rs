@@ -11,20 +11,8 @@ use rstsr_cuda::linalg::blas3::trsm::{TRSM, ZTRSM};
 use rstsr_cuda::linalg::lapack_solve::potrf::POTRF;
 use rstsr_cuda::linalg::{poisoned_f, LinalgPoison};
 use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
-/// Row-major host values of a tensor (the house D2H gather): position
-/// `i * ncol + j` is the logical element `(i, j)`.
-fn host_nd<'a, T, Tr, B, D>(t: &TensorAny<Tr, T, B, D>) -> Vec<T>
-where
-    T: Clone + Send + Sync + 'static,
-    Tr: DataAPI<Data = <B as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
-    D: DimAPI,
-    B: DeviceAPI<T> + DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D>,
-{
-    let contig = t.to_contig(RowMajor);
-    DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap()
-}
+use crate::host_nd;
 
 /// A logical matrix (nested rows) uploaded in the asked storage order.
 fn upload<T: CudaDType>(logical: &[Vec<T>], order: FlagOrder, dev: &DeviceCuda) -> Tensor<T, DeviceCuda, Ix2> {
@@ -42,43 +30,60 @@ fn upload<T: CudaDType>(logical: &[Vec<T>], order: FlagOrder, dev: &DeviceCuda) 
     rt::asarray((data, layout, dev)).into_dim::<Ix2>()
 }
 
+/// The identity matrix in the asked storage order.
+fn eye<T: CudaDType + Zero + One>(n: usize, order: FlagOrder, dev: &DeviceCuda) -> Tensor<T, DeviceCuda, Ix2> {
+    let rows: Vec<Vec<T>> =
+        (0..n).map(|i| (0..n).map(|j| if i == j { T::one() } else { T::zero() }).collect()).collect();
+    upload(&rows, order, dev)
+}
+
 /// An SPD matrix on the device in the asked order: `A = Mᵀ·M + n·I`.
 fn spd_f64(dev: &DeviceCuda, n: usize, order: FlagOrder) -> Tensor<f64, DeviceCuda, Ix2> {
     let m: Vec<f64> = (0..n * n).map(|i| ((i * 7 + 3) % 11) as f64 / 11.0 - 0.5).collect();
     let m = rt::asarray((m, [n, n].c(), dev)).into_dim::<Ix2>();
-    let eye: Vec<f64> = (0..n * n).map(|i| if i / n == i % n { 1.0 } else { 0.0 }).collect();
-    let eye = upload(&eye.chunks(n).map(|r| r.to_vec()).collect::<Vec<_>>(), order, dev);
-    let a = rt::matmul(m.view().into_reverse_axes(), m.view()) + eye * (n as f64);
+    let a = rt::matmul(m.view().into_reverse_axes(), m.view()) + eye(n, order, dev) * (n as f64);
     a.to_contig(order).into_owned().into_dim::<Ix2>()
 }
 
 /// An indefinite matrix `diag(1, …, 1, -1)`: the leading minor of order `n`
 /// is negative, so `potrf` fails with `info = n`.
 fn indefinite_f64(dev: &DeviceCuda, n: usize) -> Tensor<f64, DeviceCuda, Ix2> {
-    let d: Vec<Vec<f64>> = (0..n)
-        .map(|i| {
-            (0..n)
-                .map(|j| {
-                    if i != j {
-                        0.0
-                    } else if i + 1 < n {
-                        1.0
-                    } else {
-                        -1.0
-                    }
-                })
-                .collect()
+    let d: Vec<f64> = (0..n * n)
+        .map(|i| match i % (n + 1) {
+            0 if i / (n + 1) + 1 == n => -1.0,
+            0 => 1.0,
+            _ => 0.0,
         })
         .collect();
-    upload(&d, RowMajor, dev)
+    rt::asarray((d, [n, n].c(), dev)).into_dim::<Ix2>()
+}
+
+/// The `trsm` oracles' lower, well-conditioned matrix `A`.
+fn trsm_a(i: usize, j: usize) -> f64 {
+    if i < j {
+        0.0
+    } else if i == j {
+        3.0
+    } else {
+        ((i * 5 + j * 3) % 7) as f64 / 20.0
+    }
+}
+
+/// The `trsm` oracles' chosen solution `X`.
+fn trsm_x(i: usize, j: usize) -> f64 {
+    1.0 + ((i * 3 + j) % 5) as f64 / 2.0
+}
+
+/// `A` and `B = A·X` (`k` columns) as nested rows: the left-sided system.
+fn lower_system(n: usize, k: usize) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
+    let a_mat = (0..n).map(|i| (0..n).map(|j| trsm_a(i, j)).collect()).collect();
+    let b_mat = (0..n).map(|i| (0..k).map(|j| (0..n).map(|p| trsm_a(i, p) * trsm_x(p, j)).sum()).collect()).collect();
+    (a_mat, b_mat)
 }
 
 #[test]
 fn potrf_reconstructs_both_orders_and_triangles() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 12;
     for order in [RowMajor, ColMajor] {
@@ -107,25 +112,12 @@ fn potrf_reconstructs_both_orders_and_triangles() {
 
 #[test]
 fn trsm_solves_both_orders_and_sides() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 10;
     let k = 4;
-    // construction oracle: a lower, well-conditioned A and a chosen X
-    let a = |i: usize, j: usize| {
-        if i < j {
-            0.0
-        } else if i == j {
-            3.0
-        } else {
-            ((i * 5 + j * 3) % 7) as f64 / 20.0
-        }
-    };
-    let x = |i: usize, j: usize| 1.0 + ((i * 3 + j) % 5) as f64 / 2.0;
-    let a_mat: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| a(i, j)).collect()).collect();
+    // construction oracle: the lower A and the chosen X of `trsm_a` / `trsm_x`
+    let a_mat: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| trsm_a(i, j)).collect()).collect();
     for order_a in [RowMajor, ColMajor] {
         for order_b in [RowMajor, ColMajor] {
             for trans in [NoTrans, Trans] {
@@ -139,10 +131,10 @@ fn trsm_solves_both_orders_and_sides() {
                         .map(|i| {
                             (0..cols_b)
                                 .map(|j| match (side, trans) {
-                                    (Left, NoTrans) => (0..n).map(|p| a(i, p) * x(p, j)).sum(),
-                                    (Left, Trans) => (0..n).map(|p| a(p, i) * x(p, j)).sum(),
-                                    (Right, NoTrans) => (0..n).map(|p| x(i, p) * a(p, j)).sum(),
-                                    (Right, Trans) => (0..n).map(|p| x(i, p) * a(j, p)).sum(),
+                                    (Left, NoTrans) => (0..n).map(|p| trsm_a(i, p) * trsm_x(p, j)).sum(),
+                                    (Left, Trans) => (0..n).map(|p| trsm_a(p, i) * trsm_x(p, j)).sum(),
+                                    (Right, NoTrans) => (0..n).map(|p| trsm_x(i, p) * trsm_a(p, j)).sum(),
+                                    (Right, Trans) => (0..n).map(|p| trsm_x(i, p) * trsm_a(j, p)).sum(),
                                     _ => unreachable!(),
                                 })
                                 .collect()
@@ -164,7 +156,7 @@ fn trsm_solves_both_orders_and_sides() {
                     let mut max_err = 0.0f64;
                     for i in 0..rows_b {
                         for j in 0..cols_b {
-                            max_err = max_err.max((x_host[i * cols_b + j] - x(i, j)).abs());
+                            max_err = max_err.max((x_host[i * cols_b + j] - trsm_x(i, j)).abs());
                         }
                     }
                     assert!(max_err < 1e-10, "trsm a={order_a:?} b={order_b:?} {trans:?} {side:?}: residual {max_err}");
@@ -176,10 +168,7 @@ fn trsm_solves_both_orders_and_sides() {
 
 #[test]
 fn trsm_conj_trans_complex_both_orders() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 8;
     let k = 3;
@@ -225,10 +214,7 @@ fn trsm_conj_trans_complex_both_orders() {
 
 #[test]
 fn potrf_info_contract_poison_then_check() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 6;
     assert!(poisoned_f(&dev).unwrap().is_none(), "a clean stream reports no failure");
@@ -255,18 +241,13 @@ fn potrf_info_contract_poison_then_check() {
 
 #[test]
 fn potrf_f32_and_complex() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 8;
     // f32
     let m: Vec<f32> = (0..n * n).map(|i| ((i * 7 + 3) % 11) as f32 / 11.0 - 0.5).collect();
     let m = rt::asarray((m, [n, n].c(), &dev)).into_dim::<Ix2>();
-    let eye: Vec<Vec<f32>> = (0..n).map(|i| (0..n).map(|j| if i == j { 1.0 } else { 0.0 }).collect()).collect();
-    let eye = upload(&eye, RowMajor, &dev);
-    let a = rt::matmul(m.view().into_reverse_axes(), m.view()) + eye * (n as f32);
+    let a = rt::matmul(m.view().into_reverse_axes(), m.view()) + eye(n, RowMajor, &dev) * (n as f32);
     let f = POTRF::default().a(a.view()).uplo(Lower).build().unwrap().run().unwrap();
     let (f_host, a_host) = (host_nd(&f.view()), host_nd(&a));
     let mut max_err = 0.0f32;
@@ -282,10 +263,7 @@ fn potrf_f32_and_complex() {
         (0..n * n).map(|i| Complex::new(((i * 7) % 11) as f64 / 11.0 - 0.5, ((i * 3) % 7) as f64 / 7.0)).collect();
     let mc = rt::asarray((mc, [n, n].c(), &dev)).into_dim::<Ix2>();
     let ac = rt::matmul(mc.view().into_reverse_axes().conj(), mc.view());
-    let eye: Vec<Vec<Complex<f64>>> =
-        (0..n).map(|i| (0..n).map(|j| if i == j { Complex::one() } else { Complex::zero() }).collect()).collect();
-    let eye = upload(&eye, RowMajor, &dev);
-    let ac = ac + eye * Complex::from(n as f64);
+    let ac = ac + eye::<Complex<f64>>(n, RowMajor, &dev) * Complex::from(n as f64);
     let fc = POTRF::default().a(ac.view()).uplo(Lower).build().unwrap().run().unwrap();
     let (fc_host, ac_host) = (host_nd(&fc.view()), host_nd(&ac));
     let mut max_err = 0.0f64;
@@ -300,29 +278,15 @@ fn potrf_f32_and_complex() {
 }
 
 /// A mutable input takes the CPU's write-back path: in place when already in
-/// the branch order, otherwise through a work buffer copied back.
+/// the branch order (a strided input would go through a work buffer copied
+/// back, as on the CPU).
 #[test]
 fn builders_write_back_mutable_inputs() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 10;
     let k = 4;
-    let a = |i: usize, j: usize| {
-        if i < j {
-            0.0
-        } else if i == j {
-            3.0
-        } else {
-            ((i * 5 + j * 3) % 7) as f64 / 20.0
-        }
-    };
-    let x = |i: usize, j: usize| 1.0 + ((i * 3 + j) % 5) as f64 / 2.0;
-    let a_mat: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| a(i, j)).collect()).collect();
-    let b_mat: Vec<Vec<f64>> =
-        (0..n).map(|i| (0..k).map(|j| (0..n).map(|p| a(i, p) * x(p, j)).sum()).collect()).collect();
+    let (a_mat, b_mat) = lower_system(n, k);
     for order in [RowMajor, ColMajor] {
         let mut af = spd_f64(&dev, n, order);
         let a_host = host_nd(&af);
@@ -344,7 +308,7 @@ fn builders_write_back_mutable_inputs() {
         let mut max_err = 0.0f64;
         for i in 0..n {
             for j in 0..k {
-                max_err = max_err.max((x_host[i * k + j] - x(i, j)).abs());
+                max_err = max_err.max((x_host[i * k + j] - trsm_x(i, j)).abs());
             }
         }
         assert!(max_err < 1e-10, "trsm into a mutable {order:?} b: {max_err}");
@@ -359,55 +323,39 @@ fn builders_write_back_mutable_inputs() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn builders_own_what_the_cpu_result_owns() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
-    let live = rstsr_cuda::buffer::alloc_trace_delta;
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 10;
     let k = 4;
-    let a = |i: usize, j: usize| {
-        if i < j {
-            0.0
-        } else if i == j {
-            3.0
-        } else {
-            ((i * 5 + j * 3) % 7) as f64 / 20.0
-        }
-    };
-    let x = |i: usize, j: usize| 1.0 + ((i * 3 + j) % 5) as f64 / 2.0;
-    let a_mat: Vec<Vec<f64>> = (0..n).map(|i| (0..n).map(|j| a(i, j)).collect()).collect();
-    let b_mat: Vec<Vec<f64>> =
-        (0..n).map(|i| (0..k).map(|j| (0..n).map(|p| a(i, p) * x(p, j)).sum()).collect()).collect();
+    let (a_mat, b_mat) = lower_system(n, k);
     let a_dev = upload(&a_mat, ColMajor, &dev);
     // trsm: the result borrows a mutable b in the branch order, owns one copy otherwise
-    {
-        let mut b_dev = upload(&b_mat, ColMajor, &dev);
-        let before = live();
-        let _x = TRSM::default().a(a_dev.view()).b(b_dev.view_mut()).uplo(Lower).build().unwrap().run().unwrap();
-        assert_eq!(live() - before, 0, "trsm, mutable col-major b: zero copy");
-    }
-    {
-        let b_dev = upload(&b_mat, ColMajor, &dev);
-        let before = live();
-        let _x = TRSM::default().a(a_dev.view()).b(b_dev.view()).uplo(Lower).build().unwrap().run().unwrap();
-        assert_eq!(live() - before, 1, "trsm, immutable b: one copy");
-    }
+    let mut b_dev = upload(&b_mat, ColMajor, &dev);
+    witness!(
+        0,
+        "trsm, mutable col-major b: zero copy",
+        TRSM::default().a(a_dev.view()).b(b_dev.view_mut()).uplo(Lower).build().unwrap().run().unwrap()
+    );
+    let b_dev = upload(&b_mat, ColMajor, &dev);
+    witness!(
+        1,
+        "trsm, immutable b: one copy",
+        TRSM::default().a(a_dev.view()).b(b_dev.view()).uplo(Lower).build().unwrap().run().unwrap()
+    );
     // warm-up: the first poison-mode call creates the stream's poison slot
     // (one per stream, it lives with the stream — outside the per-call claim)
     drop(POTRF::default().a(spd_f64(&dev, n, ColMajor).view()).uplo(Lower).build().unwrap().run().unwrap());
     // potrf: the same two cells
-    {
-        let mut af = spd_f64(&dev, n, ColMajor);
-        let before = live();
-        let _f = POTRF::default().a(af.view_mut()).uplo(Lower).build().unwrap().run().unwrap();
-        assert_eq!(live() - before, 0, "potrf, mutable col-major a: zero copy");
-    }
-    {
-        let a_im = spd_f64(&dev, n, ColMajor);
-        let before = live();
-        let _f = POTRF::default().a(a_im.view()).uplo(Lower).build().unwrap().run().unwrap();
-        assert_eq!(live() - before, 1, "potrf, immutable a: one copy");
-    }
+    let mut af = spd_f64(&dev, n, ColMajor);
+    witness!(
+        0,
+        "potrf, mutable col-major a: zero copy",
+        POTRF::default().a(af.view_mut()).uplo(Lower).build().unwrap().run().unwrap()
+    );
+    let a_im = spd_f64(&dev, n, ColMajor);
+    witness!(
+        1,
+        "potrf, immutable a: one copy",
+        POTRF::default().a(a_im.view()).uplo(Lower).build().unwrap().run().unwrap()
+    );
 }

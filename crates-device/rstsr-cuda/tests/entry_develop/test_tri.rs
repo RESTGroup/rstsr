@@ -6,19 +6,8 @@
 use num::Complex;
 use rstsr::prelude::*;
 use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
-/// Layout-ordered host values of a tensor (the house D2H gather).
-fn host_nd<'a, T, Tr, B, D>(t: &TensorAny<Tr, T, B, D>) -> Vec<T>
-where
-    T: Clone + Send + Sync + 'static,
-    Tr: DataAPI<Data = <B as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
-    D: DimAPI,
-    B: DeviceAPI<T> + DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D>,
-{
-    let contig = t.to_contig(RowMajor);
-    DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap()
-}
+use crate::host_nd;
 
 fn order_layout(shape: [usize; 2], order: FlagOrder) -> Layout<Ix2> {
     match order {
@@ -29,10 +18,7 @@ fn order_layout(shape: [usize; 2], order: FlagOrder) -> Layout<Ix2> {
 
 #[test]
 fn tri_matches_cpu_f64() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let cpu = DeviceCpuSerial::default();
     let data: Vec<f64> = (0..30).map(|i| (i * 7 % 13) as f64).collect();
@@ -82,10 +68,7 @@ fn tri_matches_cpu_f64() {
 
 #[test]
 fn tri_matches_cpu_c64_and_stack() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let cpu = DeviceCpuSerial::default();
 
@@ -125,10 +108,7 @@ fn tri_matches_cpu_c64_and_stack() {
 /// on both device orders.
 #[test]
 fn tri_extreme_k_matches_cpu() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let cpu = DeviceCpuSerial::default();
     let data: Vec<f64> = (0..30).map(|i| (i * 7 % 13) as f64).collect();
     let strided: Vec<f64> = (0..36).map(|i| i as f64).collect();

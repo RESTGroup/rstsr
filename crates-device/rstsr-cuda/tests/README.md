@@ -15,7 +15,9 @@ conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 
 `tests/entry_develop/main.rs` is the development entry, and its modules live
 beside it. A positional filter selects one module, for example
-`--test entry_develop test_kernels`.
+`--test entry_develop test_kernels`. The entry also carries what its modules
+share: the `require_cuda!` skip, the row-major host gather `host_nd`, and
+the `witness!` cell of the ownership tests.
 
 ## Development tests
 

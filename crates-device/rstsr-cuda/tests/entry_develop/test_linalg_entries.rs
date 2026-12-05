@@ -7,17 +7,8 @@
 use num::Complex;
 use rstsr::prelude::*;
 use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
-/// Row-major host values of a tensor (the house D2H gather).
-fn host_nd<'a, T, Tr, D>(t: &TensorAny<Tr, T, DeviceCuda, D>) -> Vec<T>
-where
-    T: rstsr_cuda::dtype::CudaDType + Copy + Send + Sync + 'static,
-    Tr: DataAPI<Data = CudaBuffer<T>> + DataIntoCowAPI<'a>,
-    D: DimAPI,
-{
-    DeviceToCpuAPI::<T>::to_cpu_vec(t.to_contig(RowMajor).storage()).rstsr_unwrap()
-}
+use crate::host_nd;
 
 /// A strictly diagonally dominant test matrix (SPD), or one with a negative
 /// second pivot: `potrf` stops there with `info = 2`.
@@ -74,10 +65,7 @@ fn slot(t: &Tensor<f64, DeviceCuda, IxD>, k: usize, order: FlagOrder) -> Tensor<
 /// The first failed slice of a stack is the one recorded, under both device orders.
 #[test]
 fn entries_record_the_first_failed_slice() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let (n, batch) = (4usize, 4usize);
     for order in [RowMajor, ColMajor] {
         let mut dev = DeviceCuda::default().new_stream();
@@ -132,10 +120,7 @@ fn entries_record_the_first_failed_slice() {
 /// leaves the stream's record clean.
 #[test]
 fn check_info_flag_raises_through_the_entries() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let (n, batch) = (4usize, 3usize);
     let mut dev = DeviceCuda::default().new_stream();
     dev.set_default_order(RowMajor);
@@ -167,10 +152,7 @@ fn check_info_flag_raises_through_the_entries() {
 /// `f32` and `c32` go through the same entries (the shared body is f64/c64).
 #[test]
 fn entries_serve_f32_and_c32() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 4usize;
     // `matrix` is read by its lower triangle; the residual needs it symmetric
@@ -208,10 +190,7 @@ fn entries_serve_f32_and_c32() {
 /// after the fill, so the factored one is inspected.
 #[test]
 fn failed_f32_and_c32_slices_are_nan_in_both_components() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 4usize;
     // the identity with one negative pivot: `potrf` stops there (info = 3)
@@ -253,10 +232,7 @@ fn failed_f32_and_c32_slices_are_nan_in_both_components() {
 /// no failure.
 #[test]
 fn solve_entries_are_silent_on_a_singular_factor() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
+    require_cuda!();
     let dev = DeviceCuda::default().new_stream();
     let n = 3usize;
     let a = rt::asarray((vec![2.0f64, 0.0, 0.0, 0.5, 0.0, 0.0, 0.25, 0.5, 1.5], [n, n].c(), &dev)).into_dim::<Ix2>();
@@ -271,11 +247,7 @@ fn solve_entries_are_silent_on_a_singular_factor() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn entries_own_what_the_cpu_result_owns() {
-    if !is_available() {
-        eprintln!("skipping: no CUDA device visible");
-        return;
-    }
-    let live = rstsr_cuda::buffer::alloc_trace_delta;
+    require_cuda!();
     let dev = DeviceCuda::default();
     let n = 6usize;
     let a_data = matrix(true, 0, n);
@@ -288,45 +260,22 @@ fn entries_own_what_the_cpu_result_owns() {
     drop(rt::linalg::cho_solve((&rt::linalg::cho_factor(a().view()), &b())));
     drop(rt::linalg::solve_triangular((a().view(), b().view(), Lower)));
 
-    {
-        let before = live();
-        let x = rt::linalg::cholesky(a().view());
-        assert_eq!(live() - before, 1, "cholesky, immutable a: one buffer");
-        drop(x);
-    }
-    {
-        let mut am = a();
-        let before = live();
-        let x = rt::linalg::cholesky(am.view_mut());
-        assert_eq!(live() - before, 0, "cholesky, mutable a: in place");
-        drop(x);
-    }
-    {
-        let factors = rt::linalg::cho_factor(a().view());
-        let before = live();
-        let x = rt::linalg::cho_solve((&factors, &b()));
-        assert_eq!(live() - before, 1, "cho_solve, read-only b: one fresh solution");
-        drop(x);
-    }
-    {
-        let factors = rt::linalg::cho_factor(a().view());
-        let mut bm = b();
-        let before = live();
-        let x = rt::linalg::cho_solve((&factors, bm.view_mut()));
-        assert_eq!(live() - before, 0, "cho_solve, mutable b: in place");
-        drop(x);
-    }
-    {
-        let before = live();
-        let x = rt::linalg::solve_triangular((a().view(), b().view(), Lower));
-        assert_eq!(live() - before, 1, "solve_triangular, read-only b: one fresh solution");
-        drop(x);
-    }
-    {
-        let mut bm = b();
-        let before = live();
-        let x = rt::linalg::solve_triangular((a().view(), bm.view_mut(), Lower));
-        assert_eq!(live() - before, 0, "solve_triangular, mutable b: in place");
-        drop(x);
-    }
+    witness!(1, "cholesky, immutable a: one buffer", rt::linalg::cholesky(a().view()));
+    let mut am = a();
+    witness!(0, "cholesky, mutable a: in place", rt::linalg::cholesky(am.view_mut()));
+    let factors = rt::linalg::cho_factor(a().view());
+    witness!(1, "cho_solve, read-only b: one fresh solution", rt::linalg::cho_solve((&factors, &b())));
+    let mut bm = b();
+    witness!(0, "cho_solve, mutable b: in place", rt::linalg::cho_solve((&factors, bm.view_mut())));
+    witness!(
+        1,
+        "solve_triangular, read-only b: one fresh solution",
+        rt::linalg::solve_triangular((a().view(), b().view(), Lower))
+    );
+    let mut bm = b();
+    witness!(
+        0,
+        "solve_triangular, mutable b: in place",
+        rt::linalg::solve_triangular((a().view(), bm.view_mut(), Lower))
+    );
 }
