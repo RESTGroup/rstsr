@@ -6,6 +6,8 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 |---|---|
 | `blas3/trsm.rs` | the `trsm` builder (cuBLAS) |
 | `lapack_solve/potrf.rs` | the `potrf` builder (cuSOLVER) |
+| `ref_impl_blas.rs` | the per-matrix reference impls the entries loop over (`rstsr_linalg_traits::ref_impl_blas` minus its LAPACK half) |
+| `func_impl/{cholesky,cho_factor,cho_solve,solve_triangular}.rs` | the `rt::linalg` entries: the `LinalgAPI` impls for `DeviceCuda`, one file per function |
 | `info.rs`, `poison.rs`, `kernels/poison.rs` | the info contract |
 | `util.rs` | shared helpers: the NaN fill pattern |
 | `outer.rs`, `cross.rs` | the device-generic expression impls |
@@ -74,4 +76,22 @@ first failure is atomically recorded into the per-stream `PoisonSlot`
 clear. `LinalgPoison.routine` is the name the builder passed; the slot
 stores a small integer assigned on first use, so there is no closed list of
 routines to maintain. Under the opt-in `linalg_check_info` flag the info
-value is read back instead, and the call raises what the CPU raises.
+value is read back instead, and the call raises what the CPU raises, naming
+the slice by its index in the stack the entry is solving.
+
+## Entries (`func_impl/`)
+
+The four entries `cholesky`, `cho_factor`, `cho_solve` and
+`solve_triangular` are line-for-line twins of
+`rstsr_linalg_traits::blas_impl`, where the API traits live (`rt::linalg` is
+`rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
+`blas_impl_*_f`); the impls sit here because `DeviceCuda` is local to this
+crate. The substitution table is the builders'
+plus `R: DataAPI<Data = Vec<T>>` → `R: DataAPI<Data = CudaBuffer<T>>`, and no
+`LapackDriverAPI` bound (the `potrf` scalar bound is on the reference impl).
+The stack loop is the shared one (`rstsr_linalg_traits::stack`), and each
+slice's call runs inside `with_slice_index(i, ..)`: a thread-local the
+poison kernel and the check read as the base slice index, so a failure in a
+stack is reported by its position in the stack. It is a thread-local because
+the shared stack helpers take a closure that knows nothing of the entry; the
+guard resets it on drop, including on an early `?` return.

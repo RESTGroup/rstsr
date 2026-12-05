@@ -14,6 +14,8 @@ readme = "readme.md"
 rstsr-core = { workspace = true, features = ["std"] }
 rstsr-common = { workspace = true, features = ["std"] }
 rstsr-dtype-traits = { workspace = true, features = ["half"] }
+# the linalg API traits the entries implement (`rt::linalg` on CUDA tensors)
+rstsr-linalg-traits = { workspace = true }
 derive_builder = { workspace = true }
 duplicate = { workspace = true }
 num = { workspace = true }

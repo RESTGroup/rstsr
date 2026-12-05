@@ -39,7 +39,7 @@ extern "C" __global__ void rstsr_linalg_poison(
     rstsr_usz n_slice, rstsr_usz rows, rstsr_usz cols,
     rstsr_usz stride_row, rstsr_usz stride_col,
     int rule, int routine, int* slot,
-    rstsr_u64 nan_a, rstsr_u64 nan_b, rstsr_usz batch)
+    rstsr_u64 nan_a, rstsr_u64 nan_b, rstsr_usz batch, rstsr_usz slice_base)
 {
     @T@ nv;
     char* p = (char*)&nv;
@@ -52,7 +52,7 @@ extern "C" __global__ void rstsr_linalg_poison(
         // first failure wins: only the thread that flips 0 -> 1 records details
         if (threadIdx.x == 0 && atomicExch(&slot[0], 1) == 0) {
             slot[1] = routine;
-            slot[2] = (int)g;
+            slot[2] = (int)(slice_base + g);
             slot[3] = v;
         }
         for (rstsr_usz k = threadIdx.x; k < n_slice; k += blockDim.x) {
@@ -71,7 +71,8 @@ const BLOCK: u32 = 256;
 
 /// Launch the fused poison-and-mark over `batch` slices of `data` (per-slice
 /// element offsets in `offsets`, one 2-D stride geometry shared by all
-/// slices). Enqueues only; nothing waits.
+/// slices); a failure of slice `g` is recorded as stack slice `slice_base + g`.
+/// Enqueues only; nothing waits.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn poison_and_mark<T: CudaDType>(
     device: &DeviceCuda,
@@ -86,6 +87,7 @@ pub(crate) fn poison_and_mark<T: CudaDType>(
     rule: InfoRule,
     routine: i32,
     slot: &CudaBuffer<i32>,
+    slice_base: usize,
 ) -> Result<()> {
     if offsets.is_empty() {
         return Ok(());
@@ -119,5 +121,6 @@ pub(crate) fn poison_and_mark<T: CudaDType>(
         .arg_u64(nan_a)
         .arg_u64(nan_b)
         .arg_u64(batch)
+        .arg_u64(slice_base as u64)
         .launch()
 }

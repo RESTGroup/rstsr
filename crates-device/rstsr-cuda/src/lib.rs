@@ -47,7 +47,7 @@
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, `where`, `clip` (same dtype) |
 //! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes) |
-//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute modes by the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier) |
+//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute modes by the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`; failure policy below) |
 //! | indexing | `index_select`, `index_put` |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, and the standalone `cutensor_compute_*` / `trace_einsum` flags; no fallback engine, so both entries decline by name without `libcutensor` |
@@ -61,7 +61,11 @@
 //! - `sort`, `argsort`, `unique`, `searchsorted`, `isin`: no caller. A GPU sort is a bitonic or
 //!   radix kernel family, not an afternoon.
 //! - `nonzero`: compaction, same shape of work as `mask_select`.
-//! - `tril`/`triu`, `cumsum`/`cumprod` `_dtype`, `unraveled_arg*`: small, unimplemented, no caller.
+//! - `cumsum`/`cumprod` `_dtype`, `unraveled_arg*`: small, unimplemented, no caller.
+//! - the `rt::linalg` surface beyond the four entries above (`lu`, `qr`, `svd`, `eigh`, `eig`,
+//!   `schur`, `lstsq`, the matrix functions, the norms): not translated. cuSOLVER has no
+//!   non-symmetric eigensolver, no Schur form and no rank-revealing least squares (`gelsd`), so
+//!   those need a different route or stay unimplemented.
 //! - `allclose`: `allclose_axes` is `unimplemented!()` on the CPU devices too.
 //! - `mapv` and the `Op_Mut*_Ref*` closure traits: a host closure cannot cross into a kernel, so
 //!   these are unimplementable on any accelerator rather than missing here.
@@ -101,6 +105,16 @@
 //! bitwise `==`. Most tests use `assert_close` (`ATOL 1e-9`); a few integer/bit-pattern tests are
 //! exact by construction. Reproducibility *across runs* is guaranteed; identity *with the CPU* is
 //! not, and buying it would cost the kernel.
+//!
+//! # Linalg: failures without a synchronization
+//!
+//! Every linalg entry is enqueued and returns; nothing waits for the device. A matrix that fails
+//! (a Cholesky factorization of a matrix that is not positive definite) is NaN-filled by a kernel
+//! that runs right after the library call, and the first failure of a stream is recorded in that
+//! stream's poison slot. The entries never raise: read the record with
+//! `linalg::poisoned_f(&device)` (the one synchronizing read; it clears the record), or set the
+//! `linalg_check_info` flag for the CPU behaviour instead — the `info` value is read back and the
+//! call raises `InvalidValue`, at the price of one synchronization per call.
 //!
 //! # Running the tests
 //!

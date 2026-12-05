@@ -7,6 +7,7 @@ use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
 use crate::kernels_ops::gather_to_host;
 use crate::prelude_dev::*;
+use std::cell::Cell;
 use std::sync::{Arc, Mutex, OnceLock};
 
 /// The names of the info-bearing routines: the poison slot stores a small
@@ -34,6 +35,31 @@ fn routine_name(id: i32) -> Result<&'static str> {
 fn routine_names() -> &'static Mutex<Vec<&'static str>> {
     static NAMES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
     NAMES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+thread_local! {
+    /// The stack index of the slice an entry is on (see [`with_slice_index`]).
+    static SLICE_INDEX: Cell<usize> = const { Cell::new(0) };
+}
+
+/// Run `f` as the call on stack slice `i`: a matrix failing inside is reported
+/// by [`poisoned_f`] with that index (the builders add it to the slice index
+/// they pass the poison kernel, `0` for a single-matrix call). The previous
+/// index is restored on return, including on an early `?`.
+pub(crate) fn with_slice_index<R>(i: usize, f: impl FnOnce() -> R) -> R {
+    struct Restore(usize);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            SLICE_INDEX.with(|index| index.set(self.0));
+        }
+    }
+    let _restore = Restore(SLICE_INDEX.with(|index| index.replace(i)));
+    f()
+}
+
+/// The stack index of the slice the current entry call is on.
+pub(crate) fn slice_index() -> usize {
+    SLICE_INDEX.with(Cell::get)
 }
 
 /// The 4 × `i32` per-stream record: `{poisoned, routine, slice, info}`,

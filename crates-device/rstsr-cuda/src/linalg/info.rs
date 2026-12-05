@@ -48,7 +48,7 @@ impl InfoSlots {
 
     /// The fused launch: NaN-fill every failed slice (base pointer `data`,
     /// per-slice `offsets`) and record the first failure into the stream's
-    /// poison slot. Fully async.
+    /// poison slot, by its stack index. Fully async.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn poison_and_mark<T: CudaDType>(
         &self,
@@ -76,23 +76,26 @@ impl InfoSlots {
             rule,
             crate::linalg::poison::routine_id(routine),
             slot.buf(),
+            crate::linalg::poison::slice_index(),
         )
     }
 }
 
 /// The opt-in check: read the info array back once (one D2H + one stream
-/// wait) and raise what the CPU raises, naming the slice. Only flag users
-/// pay the sync.
+/// wait) and raise what the CPU raises, naming the slice by its index in the
+/// stack the entry is solving (a lone matrix is slice 0). Only flag users pay
+/// the sync.
 pub fn check_info_f(device: &DeviceCuda, info: &InfoSlots, rule: InfoRule, what: &str) -> Result<()> {
     let idx: Vec<usize> = (0..info.batch()).collect();
     let vals = gather_to_host(device, info.buf(), &idx)?;
+    let base = crate::linalg::poison::slice_index();
     for (i, v) in vals.iter().enumerate() {
         let bad = match rule {
             InfoRule::AnyNonzero => *v != 0,
             InfoRule::NegativeOnly => *v < 0,
         };
         if bad {
-            rstsr_raise!(InvalidValue, "cuda linalg: {what} failed at slice {i} (info = {v})")?;
+            rstsr_raise!(InvalidValue, "cuda linalg: {what} failed at slice {} (info = {v})", base + i)?;
         }
     }
     Ok(())
