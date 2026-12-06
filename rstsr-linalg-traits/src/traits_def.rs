@@ -351,8 +351,10 @@ where
     #[builder(setter(into), default = 1)]
     pub eig_type: i32,
     #[builder(setter(into, strip_option), default = "None")]
+    /// Not implemented: a set value is refused with `UnImplemented` (no driver computes a subset).
     pub subset_by_index: Option<(usize, usize)>,
     #[builder(setter(into, strip_option), default = "None")]
+    /// Not implemented: refused like `subset_by_index`.
     pub subset_by_value: Option<(T::Real, T::Real)>,
     #[builder(setter(into, strip_option), default = "None")]
     pub driver: Option<&'static str>,
