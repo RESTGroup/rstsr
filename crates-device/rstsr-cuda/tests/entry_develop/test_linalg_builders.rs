@@ -42,7 +42,7 @@ fn spd_f64(dev: &DeviceCuda, n: usize, order: FlagOrder) -> Tensor<f64, DeviceCu
     let m: Vec<f64> = (0..n * n).map(|i| ((i * 7 + 3) % 11) as f64 / 11.0 - 0.5).collect();
     let m = rt::asarray((m, [n, n].c(), dev)).into_dim::<Ix2>();
     let a = rt::matmul(m.view().into_reverse_axes(), m.view()) + eye(n, order, dev) * (n as f64);
-    a.to_contig(order).into_owned().into_dim::<Ix2>()
+    a.into_contig(order).into_dim::<Ix2>()
 }
 
 /// An indefinite matrix `diag(1, …, 1, -1)`: the leading minor of order `n`

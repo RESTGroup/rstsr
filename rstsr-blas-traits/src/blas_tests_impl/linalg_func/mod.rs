@@ -20,6 +20,43 @@ where
     rt::asarray((v, contig.layout().clone(), &DeviceCpuSerial::default())).into_dim::<D>()
 }
 
+/// Shape of a stack in the axis convention of the device order `order`
+/// (matrix axes last under `RowMajor`, first under `ColMajor`).
+pub(crate) fn stacked(batch: &[usize], inner: &[usize], order: FlagOrder) -> Vec<usize> {
+    match order {
+        RowMajor => [batch, inner].concat(),
+        ColMajor => [inner, batch].concat(),
+    }
+}
+
+/// A stack of logical shape [`stacked`]`(batch, inner, order)` holding the
+/// C-ordered data `v`, stored contiguously in the memory order `stored`
+/// (`RowMajor`: C-contiguous, `ColMajor`: Fortran-contiguous). The matrix
+/// slices are in order for a device exactly when `stored` is the device order.
+pub(crate) fn stack_tensor<T>(
+    v: &[T],
+    batch: &[usize],
+    inner: &[usize],
+    order: FlagOrder,
+    stored: FlagOrder,
+    device: &DeviceBLAS,
+) -> Tensor<T, DeviceBLAS, IxD>
+where
+    T: Clone + Send + Sync + 'static,
+    <DeviceBLAS as DeviceRawAPI<T>>::Raw: Clone,
+    DeviceBLAS: DeviceAPI<T>
+        + DeviceRawAPI<MaybeUninit<T>>
+        + DeviceCreationAnyAPI<T>
+        + OpAssignAPI<T, IxD>
+        + OpAssignArbitaryAPI<T, IxD, IxD>,
+{
+    let stack = rt::asarray((v.to_vec(), stacked(batch, inner, order).c(), device));
+    match stored {
+        RowMajor => stack,
+        ColMajor => stack.into_contig(ColMajor),
+    }
+}
+
 /// The triangle a factor with the flag `uplo` fills, on the host.
 pub(crate) fn called_triangle<'a, T, R>(
     t: &'a TensorAny<R, T, DeviceBLAS, Ix2>,
