@@ -4,6 +4,7 @@ pub mod blas3;
 pub mod cross;
 pub mod func_impl;
 pub mod info;
+pub mod lapack_eigh;
 pub mod lapack_solve;
 pub mod outer;
 pub mod poison;

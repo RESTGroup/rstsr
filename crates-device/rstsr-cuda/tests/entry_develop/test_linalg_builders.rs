@@ -371,3 +371,411 @@ fn failed_allocation_leaves_the_witness_unchanged() {
     assert!(refused.is_err(), "a length past the address space is refused");
     assert_eq!(rstsr_cuda::buffer::alloc_trace_delta(), before, "a refused allocation leaves no live buffer");
 }
+
+/* #region the eigh builders (syevd / sygvd) */
+
+use rstsr_cuda::linalg::lapack_eigh::syevd::{SSYEVD, SYEVD, ZHEEVD};
+use rstsr_cuda::linalg::lapack_eigh::sygvd::{SYGVD, ZHEGVD};
+
+/// The host residual checks are written once in `Complex<f64>`: a real result
+/// embeds with a zero imaginary part.
+trait ToC64 {
+    fn to_c64(self) -> Complex<f64>;
+}
+impl ToC64 for f64 {
+    fn to_c64(self) -> Complex<f64> {
+        Complex::new(self, 0.0)
+    }
+}
+impl ToC64 for f32 {
+    fn to_c64(self) -> Complex<f64> {
+        Complex::new(self as f64, 0.0)
+    }
+}
+impl ToC64 for Complex<f64> {
+    fn to_c64(self) -> Complex<f64> {
+        self
+    }
+}
+impl ToC64 for Complex<f32> {
+    fn to_c64(self) -> Complex<f64> {
+        Complex::new(self.re as f64, self.im as f64)
+    }
+}
+
+/// A symmetric (real) or Hermitian (complex) matrix in the asked order.
+fn sym_f64(dev: &DeviceCuda, n: usize, order: FlagOrder) -> Tensor<f64, DeviceCuda, Ix2> {
+    let m: Vec<f64> = (0..n * n).map(|k| ((k * 7 + 3) % 13) as f64 / 13.0 - 0.5).collect();
+    let m = rt::asarray((m, [n, n].c(), dev)).into_dim::<Ix2>();
+    let a = rt::matmul(m.view().into_reverse_axes(), m.view());
+    a.into_contig(order).into_dim::<Ix2>()
+}
+
+fn herm_c64(dev: &DeviceCuda, n: usize, order: FlagOrder) -> Tensor<Complex<f64>, DeviceCuda, Ix2> {
+    let m: Vec<Complex<f64>> = (0..n * n)
+        .map(|k| Complex::new(((k * 7 + 3) % 13) as f64 / 13.0 - 0.5, ((k * 5 + 1) % 11) as f64 / 11.0 - 0.5))
+        .collect();
+    let m = rt::asarray((m, [n, n].c(), dev)).into_dim::<Ix2>();
+    let a = rt::matmul(m.view().into_reverse_axes().conj(), m.view())
+        + eye::<Complex<f64>>(n, order, dev) * Complex::from(n as f64);
+    a.into_contig(order).into_dim::<Ix2>()
+}
+
+/// `x·y` of two row-major logical `n × n` matrices.
+fn mm(n: usize, x: &[Complex<f64>], y: &[Complex<f64>]) -> Vec<Complex<f64>> {
+    let mut out = vec![Complex::new(0.0, 0.0); n * n];
+    for (i, row) in out.chunks_mut(n).enumerate() {
+        for (j, e) in row.iter_mut().enumerate() {
+            *e = (0..n).map(|k| x[i * n + k] * y[k * n + j]).sum();
+        }
+    }
+    out
+}
+
+/// `max |A V − V Λ| / max |A|` for a standard problem.
+fn resid_standard(n: usize, a: &[Complex<f64>], v: &[Complex<f64>], w: &[f64]) -> f64 {
+    let av = mm(n, a, v);
+    let (mut err, mut anorm) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        for j in 0..n {
+            err = err.max((av[i * n + j] - v[i * n + j] * w[j]).norm());
+            anorm = anorm.max(a[i * n + j].norm());
+        }
+    }
+    err / anorm.max(1.0)
+}
+
+/// `max |Vᴴ V − I|`: the columns are orthonormal.
+fn orth_standard(n: usize, v: &[Complex<f64>]) -> f64 {
+    let mut orth = 0.0f64;
+    for i in 0..n {
+        for j in 0..n {
+            let vhv: Complex<f64> = (0..n).map(|k| v[k * n + i].conj() * v[k * n + j]).sum();
+            let unit = if i == j { 1.0 } else { 0.0 };
+            orth = orth.max((vhv - Complex::from(unit)).norm());
+        }
+    }
+    orth
+}
+
+/// The generalized residual per itype: `A V = B V Λ` (1), `A B V = V Λ` (2),
+/// `B A V = V Λ` (3).
+fn resid_generalized(
+    n: usize,
+    itype: i32,
+    a: &[Complex<f64>],
+    b: &[Complex<f64>],
+    v: &[Complex<f64>],
+    w: &[f64],
+) -> f64 {
+    let av = mm(n, a, v);
+    let bv = mm(n, b, v);
+    // itype 1: A V = (B V) Λ; itype 2/3: (A B V | B A V) = V Λ
+    let (lhs, rhs) = match itype {
+        1 => (av, bv),
+        2 => (mm(n, a, &bv), v.to_vec()),
+        _ => (mm(n, b, &av), v.to_vec()),
+    };
+    let (mut err, mut anorm) = (0.0f64, 0.0f64);
+    for i in 0..n {
+        for j in 0..n {
+            err = err.max((lhs[i * n + j] - rhs[i * n + j] * w[j]).norm());
+            anorm = anorm.max(a[i * n + j].norm());
+        }
+    }
+    err / anorm.max(1.0)
+}
+
+/// The LAPACK normalization: `Vᴴ B V = I` for itype 1/2, `V Vᴴ = B` for itype 3
+/// (confirmed against LAPACK on the device).
+fn norm_generalized(n: usize, itype: i32, b: &[Complex<f64>], v: &[Complex<f64>]) -> f64 {
+    let mut err = 0.0f64;
+    if itype == 3 {
+        let mut bn = 0.0f64;
+        for i in 0..n {
+            for j in 0..n {
+                let vvh: Complex<f64> = (0..n).map(|k| v[i * n + k] * v[j * n + k].conj()).sum();
+                err = err.max((vvh - b[i * n + j]).norm());
+                bn = bn.max(b[i * n + j].norm());
+            }
+        }
+        return err / bn.max(1.0);
+    }
+    let bv = mm(n, b, v);
+    for i in 0..n {
+        for j in 0..n {
+            let vhbv: Complex<f64> = (0..n).map(|k| v[k * n + i].conj() * bv[k * n + j]).sum();
+            let unit = if i == j { 1.0 } else { 0.0 };
+            err = err.max((vhbv - Complex::from(unit)).norm());
+        }
+    }
+    err
+}
+
+fn ascending(w: &[f64]) -> bool {
+    w.windows(2).all(|p| p[0] <= p[1])
+}
+
+/// The standard problem in both orders and both triangles: the residual
+/// `A V = V Λ`, orthonormal columns and an ascending spectrum.
+#[test]
+fn syevd_reconstructs_both_orders_and_triangles() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 10;
+    for order in [RowMajor, ColMajor] {
+        for uplo in [Lower, Upper] {
+            let a = sym_f64(&dev, n, order);
+            let a_host: Vec<Complex<f64>> = host_nd(&a).into_iter().map(ToC64::to_c64).collect();
+            let (w, v) = SYEVD::default().a(a.view()).uplo(uplo).build().unwrap().run().unwrap();
+            let w_host = host_nd(&w);
+            let v_host: Vec<Complex<f64>> = host_nd(&v.view()).into_iter().map(ToC64::to_c64).collect();
+            assert!(ascending(&w_host), "syevd {order:?} {uplo:?}: w not ascending");
+            let res = resid_standard(n, &a_host, &v_host, &w_host);
+            let orth = orth_standard(n, &v_host);
+            assert!(res < 1e-10 && orth < 1e-10, "syevd {order:?} {uplo:?}: residual {res}, orth {orth}");
+        }
+    }
+}
+
+/// The four dtypes: f32 and the complex path, whose row-major eigenvectors must
+/// come back as `V` and not `Vᴴ` (the in-place conjugate transpose).
+#[test]
+fn syevd_f32_and_complex() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 8;
+    // f32
+    let m: Vec<f32> = (0..n * n).map(|k| ((k * 7 + 3) % 13) as f32 / 13.0 - 0.5).collect();
+    let m = rt::asarray((m, [n, n].c(), &dev)).into_dim::<Ix2>();
+    for order in [RowMajor, ColMajor] {
+        let a = rt::matmul(m.view().into_reverse_axes(), m.view()).into_contig(order).into_dim::<Ix2>();
+        let a_host: Vec<Complex<f64>> = host_nd(&a).into_iter().map(ToC64::to_c64).collect();
+        let (w, v) = SSYEVD::default().a(a.view()).uplo(Lower).build().unwrap().run().unwrap();
+        let w_host: Vec<f64> = host_nd(&w).into_iter().map(|x| x as f64).collect();
+        let v_host: Vec<Complex<f64>> = host_nd(&v.view()).into_iter().map(ToC64::to_c64).collect();
+        let res = resid_standard(n, &a_host, &v_host, &w_host);
+        let orth = orth_standard(n, &v_host);
+        assert!(res < 1e-3 && orth < 1e-3, "syevd f32 {order:?}: residual {res}, orth {orth}");
+    }
+    // c64 Hermitian
+    for order in [RowMajor, ColMajor] {
+        let a = herm_c64(&dev, n, order);
+        let a_host: Vec<Complex<f64>> = host_nd(&a).into_iter().map(ToC64::to_c64).collect();
+        let (w, v) = ZHEEVD::default().a(a.view()).uplo(Upper).build().unwrap().run().unwrap();
+        let w_host = host_nd(&w);
+        let v_host: Vec<Complex<f64>> = host_nd(&v.view()).into_iter().map(ToC64::to_c64).collect();
+        assert!(ascending(&w_host), "syevd c64 {order:?}: w not ascending");
+        let res = resid_standard(n, &a_host, &v_host, &w_host);
+        let orth = orth_standard(n, &v_host);
+        assert!(res < 1e-10 && orth < 1e-10, "syevd c64 {order:?}: residual {res}, orth {orth}");
+    }
+}
+
+/// The layout cells: f-contig, c-contig, the padded branches (`ld = n + 3`,
+/// served in place through a mutable view and the transpose fix-up) and a
+/// doubly-strided view — all must agree on the spectrum with the f-contig run.
+#[test]
+fn syevd_serves_padded_and_strided_layouts() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 9;
+    let f_contig = sym_f64(&dev, n, ColMajor);
+    let (w_ref, _) = SYEVD::default().a(f_contig.view()).uplo(Lower).build().unwrap().run().unwrap();
+    let w_ref = host_nd(&w_ref);
+    let base = sym_f64(&dev, n, RowMajor);
+    let base_host = host_nd(&base);
+    let agree = |label: &str, w: &Tensor<f64, DeviceCuda, Ix1>| {
+        let w = host_nd(w);
+        let err = w.iter().zip(&w_ref).map(|(x, y)| (x - y).abs()).fold(0.0f64, f64::max);
+        assert!(err < 1e-12, "syevd layout {label}: w differs by {err}");
+    };
+    let (w_c, _) = SYEVD::default().a(base.view()).uplo(Lower).build().unwrap().run().unwrap();
+    agree("c-contig", &w_c);
+    // c-prefer padded: rows are n + 3 long and the input is written through in place
+    let mut rows = Vec::with_capacity(n * (n + 3));
+    for i in 0..n {
+        for j in 0..n + 3 {
+            rows.push(if j < n { base_host[i * n + j] } else { 7.0 });
+        }
+    }
+    let mut pad_c = rt::asarray((rows, [n, n + 3].c(), &dev)).into_dim::<Ix2>();
+    let (w, v) =
+        SYEVD::default().a(pad_c.i_mut((..n, ..n)).into_dim::<Ix2>()).uplo(Lower).build().unwrap().run().unwrap();
+    agree("c-prefer ld = n + 3", &w);
+    // the eigenvectors were restored in place, inside the padded block
+    let v_host = host_nd(&v.view());
+    let orth = orth_standard(n, &v_host.iter().map(|x| ToC64::to_c64(*x)).collect::<Vec<_>>());
+    assert!(orth < 1e-10, "syevd c-prefer: orthogonality {orth}");
+    drop(v);
+    // f-prefer padded: columns are n + 3 long
+    let mut cols = Vec::with_capacity(n * (n + 3));
+    for j in 0..n + 3 {
+        for i in 0..n + 3 {
+            cols.push(if j < n && i < n { base_host[i * n + j] } else { 7.0 });
+        }
+    }
+    let mut pad_f = rt::asarray((cols, [n + 3, n].f(), &dev)).into_dim::<Ix2>();
+    let (w, _v) =
+        SYEVD::default().a(pad_f.i_mut((..n, ..n)).into_dim::<Ix2>()).uplo(Upper).build().unwrap().run().unwrap();
+    agree("f-prefer ld = n + 3", &w);
+    // doubly strided: the matrix is the slot 0 of an [n, n, 2] buffer
+    let mut inter = Vec::with_capacity(2 * n * n);
+    for i in 0..n {
+        for j in 0..n {
+            inter.push(base_host[i * n + j]);
+            inter.push(3.0);
+        }
+    }
+    let inter = rt::asarray((inter, [n, n, 2].c(), &dev)).into_dim::<IxD>();
+    let (w, _) = SYEVD::default().a(inter.i((.., .., 0)).into_dim::<Ix2>()).uplo(Lower).build().unwrap().run().unwrap();
+    agree("doubly strided", &w);
+}
+
+/// A 0 × 0 input is the CPU's early return: an empty spectrum, no call.
+#[test]
+fn syevd_zero_size_needs_no_call() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a: Tensor<f64, DeviceCuda, Ix2> = zeros_f(([0, 0].c(), &dev)).unwrap().into_dim::<Ix2>();
+    let (w, _v) = SYEVD::default().a(a.view()).build().unwrap().run().unwrap();
+    assert_eq!(host_nd(&w).len(), 0, "a 0 x 0 solve returns an empty spectrum");
+    assert!(poisoned_f(&dev).unwrap().is_none(), "a 0 x 0 solve records nothing");
+}
+
+/// The generalized problem: itypes 1/2/3, both orders and triangles, with the
+/// residual and the LAPACK normalization of each type.
+#[test]
+fn sygvd_itypes_both_orders() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 8;
+    for order in [RowMajor, ColMajor] {
+        let a = sym_f64(&dev, n, order);
+        let b = spd_f64(&dev, n, order);
+        let a_host: Vec<Complex<f64>> = host_nd(&a).into_iter().map(ToC64::to_c64).collect();
+        let b_host: Vec<Complex<f64>> = host_nd(&b).into_iter().map(ToC64::to_c64).collect();
+        for itype in [1, 2, 3] {
+            for uplo in [Lower, Upper] {
+                let (w, v) =
+                    SYGVD::default().a(a.view()).b(b.view()).itype(itype).uplo(uplo).build().unwrap().run().unwrap();
+                let w_host = host_nd(&w);
+                let v_host: Vec<Complex<f64>> = host_nd(&v.view()).into_iter().map(ToC64::to_c64).collect();
+                assert!(ascending(&w_host), "sygvd itype {itype} {order:?} {uplo:?}: w not ascending");
+                let res = resid_generalized(n, itype, &a_host, &b_host, &v_host, &w_host);
+                let norm = norm_generalized(n, itype, &b_host, &v_host);
+                assert!(
+                    res < 1e-10 && norm < 1e-10,
+                    "sygvd itype {itype} {order:?} {uplo:?}: residual {res}, normalization {norm}"
+                );
+            }
+        }
+    }
+    // the complex pair, one layout family
+    let n = 6;
+    let a = herm_c64(&dev, n, RowMajor);
+    let b = herm_c64(&dev, n, RowMajor);
+    let a_host: Vec<Complex<f64>> = host_nd(&a).into_iter().map(ToC64::to_c64).collect();
+    let b_host: Vec<Complex<f64>> = host_nd(&b).into_iter().map(ToC64::to_c64).collect();
+    for itype in [1, 2, 3] {
+        let (w, v) = ZHEGVD::default().a(a.view()).b(b.view()).itype(itype).build().unwrap().run().unwrap();
+        let w_host = host_nd(&w);
+        let v_host: Vec<Complex<f64>> = host_nd(&v.view()).into_iter().map(ToC64::to_c64).collect();
+        let res = resid_generalized(n, itype, &a_host, &b_host, &v_host, &w_host);
+        let norm = norm_generalized(n, itype, &b_host, &v_host);
+        assert!(res < 1e-10 && norm < 1e-10, "sygvd c64 itype {itype}: residual {res}, normalization {norm}");
+    }
+}
+
+/// A non-positive-definite `b` is the generalized failure: both outputs are
+/// NaN-poisoned by default, the check flag raises what the CPU raises.
+#[test]
+fn sygvd_info_contract_poison_then_check() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 6;
+    assert!(poisoned_f(&dev).unwrap().is_none(), "a clean stream reports no failure");
+    let a = sym_f64(&dev, n, RowMajor);
+    let b = indefinite_f64(&dev, n);
+    let (w, v) = SYGVD::default().a(a.view()).b(b.view()).uplo(Lower).build().unwrap().run().unwrap();
+    assert!(host_nd(&w).iter().all(|x| x.is_nan()), "the failed spectrum must be NaN-poisoned");
+    assert!(host_nd(&v.view()).iter().all(|x| x.is_nan()), "the failed eigenvectors must be NaN-poisoned");
+    let poison: LinalgPoison = poisoned_f(&dev).unwrap().expect("the failure must be recorded");
+    assert_eq!((poison.routine, poison.slice), ("Lapack SYGVD", 0));
+    assert!(poison.info > 0, "a non-PD b reports info > 0, got {}", poison.info);
+    assert!(poisoned_f(&dev).unwrap().is_none(), "the query clears the record");
+    // check-info policy: the same failure is raised instead
+    let mut flags = dev.flags();
+    flags.linalg_check_info = true;
+    let dev_ci = dev.clone().with_flags(flags);
+    let a = sym_f64(&dev_ci, n, RowMajor);
+    let b = indefinite_f64(&dev_ci, n);
+    let err = SYGVD::default()
+        .a(a.view())
+        .b(b.view())
+        .uplo(Lower)
+        .build()
+        .unwrap()
+        .run()
+        .err()
+        .expect("the failure must be raised");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "expected InvalidValue: {err:?}");
+    // a clean call under the flag leaves the slot clean
+    let a = sym_f64(&dev_ci, 8, RowMajor);
+    let b = spd_f64(&dev_ci, 8, RowMajor);
+    SYGVD::default().a(a.view()).b(b.view()).build().unwrap().run().unwrap();
+    assert!(poisoned_f(&dev_ci).unwrap().is_none(), "the check-info path leaves the slot clean");
+}
+
+/// A mutable input takes the CPU's write-back path: the eigenvectors land in
+/// the caller's buffer.
+#[test]
+fn eigh_builders_write_back_mutable_inputs() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 9;
+    for order in [RowMajor, ColMajor] {
+        let a = sym_f64(&dev, n, order);
+        let a_host: Vec<Complex<f64>> = host_nd(&a).into_iter().map(ToC64::to_c64).collect();
+        let mut a_mut = a;
+        let (w, v) = SYEVD::default().a(a_mut.view_mut()).uplo(Lower).build().unwrap().run().unwrap();
+        let w_host = host_nd(&w);
+        let v_host: Vec<Complex<f64>> = host_nd(&v.view()).into_iter().map(ToC64::to_c64).collect();
+        drop(v);
+        let res = resid_standard(n, &a_host, &v_host, &w_host);
+        let orth = orth_standard(n, &v_host);
+        assert!(res < 1e-10 && orth < 1e-10, "syevd into a mutable {order:?} input: {res}, {orth}");
+        // the caller's buffer itself now holds the eigenvectors
+        let a_after: Vec<Complex<f64>> = host_nd(&a_mut).into_iter().map(ToC64::to_c64).collect();
+        let mut err = 0.0f64;
+        for (x, y) in a_after.iter().zip(&v_host) {
+            err = err.max((x - y).norm());
+        }
+        assert!(err < 1e-12, "syevd write-back {order:?}: the input buffer does not hold V ({err})");
+    }
+}
+
+/// The allocation witness: `w` is the only result buffer for a consumed input,
+/// beside `a`'s copy for a read-only one; the workspace and the info slot do
+/// not survive `run` and are outside the claim (the potrf witness's model).
+#[cfg(feature = "alloc_trace")]
+#[test]
+fn eigh_builders_own_what_the_cpu_result_owns() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 8;
+    // warm-up: the first poison-mode call creates the stream's poison slot
+    // (one per stream, it lives with the stream — outside the per-call claim)
+    drop(SYEVD::default().a(sym_f64(&dev, n, ColMajor).view()).build().unwrap().run().unwrap());
+    let mut a = sym_f64(&dev, n, ColMajor);
+    witness!(1, "syevd, mutable col-major a: w only", SYEVD::default().a(a.view_mut()).build().unwrap().run().unwrap());
+    let a = sym_f64(&dev, n, ColMajor);
+    witness!(2, "syevd, immutable a: w + the copy", SYEVD::default().a(a.view()).build().unwrap().run().unwrap());
+    let mut a = sym_f64(&dev, n, ColMajor);
+    let mut b = spd_f64(&dev, n, ColMajor);
+    witness!(
+        1,
+        "sygvd, mutable col-major a and b: w only",
+        SYGVD::default().a(a.view_mut()).b(b.view_mut()).build().unwrap().run().unwrap()
+    );
+}

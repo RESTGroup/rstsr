@@ -11,3 +11,43 @@ pub(crate) fn uplo(flag: FlagUpLo) -> cudarc::cusolver::sys::cublasFillMode_t {
         FlagUpLo::L => cudarc::cusolver::sys::cublasFillMode_t::CUBLAS_FILL_MODE_LOWER,
     }
 }
+
+/// `jobz` → `cusolverEigMode_t` (the CPU builders' `char` field: `'N'` no
+/// vectors, `'V'` eigenvectors; anything else is the CPU's invalid value).
+pub(crate) fn jobz(c: char) -> Result<cudarc::cusolver::sys::cusolverEigMode_t> {
+    use cudarc::cusolver::sys::cusolverEigMode_t;
+    match c {
+        'N' => Ok(cusolverEigMode_t::CUSOLVER_EIG_MODE_NOVECTOR),
+        'V' => Ok(cusolverEigMode_t::CUSOLVER_EIG_MODE_VECTOR),
+        _ => rstsr_raise!(InvalidValue, "cuSOLVER: jobz must be 'N' or 'V', got {c:?}"),
+    }
+}
+
+/// `itype` → `cusolverEigType_t` (the generalized problem type 1/2/3; the
+/// shared entry already validates the range, this is the library mapping).
+pub(crate) fn itype(i: i32) -> Result<cudarc::cusolver::sys::cusolverEigType_t> {
+    use cudarc::cusolver::sys::cusolverEigType_t;
+    match i {
+        1 => Ok(cusolverEigType_t::CUSOLVER_EIG_TYPE_1),
+        2 => Ok(cusolverEigType_t::CUSOLVER_EIG_TYPE_2),
+        3 => Ok(cusolverEigType_t::CUSOLVER_EIG_TYPE_3),
+        _ => rstsr_raise!(InvalidValue, "cuSOLVER: itype must be 1, 2 or 3, got {i}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The failed conversions are `InvalidValue`, never a silent default: a
+    /// mistyped `jobz`/`itype` cannot run as a different problem.
+    #[test]
+    fn jobz_and_itype_reject_the_rest() {
+        assert!(super::jobz('V').is_ok());
+        assert!(super::jobz('N').is_ok());
+        assert!(super::jobz('v').is_err());
+        assert!(super::jobz('X').is_err());
+        assert!(super::itype(1).is_ok());
+        assert!(super::itype(3).is_ok());
+        assert!(super::itype(0).is_err());
+        assert!(super::itype(4).is_err());
+    }
+}

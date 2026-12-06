@@ -63,7 +63,8 @@
 //! - `nonzero`: compaction, same shape of work as `mask_select`.
 //! - `cumsum`/`cumprod` `_dtype`, `unraveled_arg*`: small, unimplemented, no caller.
 //! - the `rt::linalg` surface beyond the four entries above (`lu`, `qr`, `svd`, `eigh`, `eig`,
-//!   `schur`, `lstsq`, the matrix functions, the norms): not translated yet. Most have a cuSOLVER
+//!   `schur`, `lstsq`, the matrix functions, the norms): not translated yet (the `eigh`/`sygvd`
+//!   builders are landed in `linalg::lapack_eigh`; the entries are not). Most have a cuSOLVER
 //!   routine (`eig` only through the 64-bit `X` API); cuSOLVER has no Schur form and no
 //!   rank-revealing least squares (`gelsd`), which need another route.
 //! - `allclose`: `allclose_axes` is `unimplemented!()` on the CPU devices too.

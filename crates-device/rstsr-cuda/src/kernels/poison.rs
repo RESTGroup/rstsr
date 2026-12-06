@@ -46,13 +46,15 @@ const MAX_BLOCKS: usize = 1 << 20;
 /// Threads per block of the fill loop.
 const BLOCK: usize = 256;
 
-/// Launch the fused poison-and-mark on the 2-D matrix `a` (its own strides):
-/// a failure is NaN-filled over the whole matrix and recorded as stack slice
-/// `slice_base`. Enqueues only; nothing waits.
-pub(crate) fn poison_and_mark<T: CudaDType>(
+/// Launch the fused poison-and-mark on `a`: a failure NaN-fills every visible
+/// element and records the stack slice `slice_base`. A 2-D view keeps its own
+/// strides; a contiguous view of any other rank is one row of `len` columns
+/// (the entries' eigenvalue outputs are fresh 1-D buffers). Enqueues only;
+/// nothing waits.
+pub(crate) fn poison_and_mark<T: CudaDType, D: DimAPI>(
     device: &DeviceCuda,
     info: &CudaBuffer<i32>,
-    a: TensorView<'_, T, DeviceCuda, Ix2>,
+    a: TensorView<'_, T, DeviceCuda, D>,
     routine: i32,
     slot: &CudaBuffer<i32>,
     slice_base: usize,
@@ -61,9 +63,17 @@ pub(crate) fn poison_and_mark<T: CudaDType>(
     let src = assemble_source(T::INCLUDES, &POISON_BODY.replace("@T@", T::CNAME));
     let key = make_key(device.ordinal_obj(), "rstsr_linalg_poison", &src, &[])?;
     let f = device.ordinal_obj().kernel_function(&key)?;
-    let (rows, cols) = (a.nrow(), a.ncol());
-    let stride = a.layout().stride();
-    let (stride_row, stride_col) = (stride[0] as usize, stride[1] as usize);
+    let (rows, cols, stride_row, stride_col) = if a.ndim() == 2 {
+        let stride = a.layout().stride();
+        (a.shape()[0], a.shape()[1], stride[0] as usize, stride[1] as usize)
+    } else {
+        rstsr_assert!(
+            a.c_contig(),
+            UnImplemented,
+            "the poison kernel covers a strided 2-D view or a contiguous view of any other rank"
+        )?;
+        (1, a.shape().as_ref().iter().product::<usize>(), 0, 1)
+    };
     let n_slice = rows * cols;
     let grid = (n_slice / BLOCK + 1).min(MAX_BLOCKS) as u32;
     let (nan_a, nan_b) = nan_words::<T>();

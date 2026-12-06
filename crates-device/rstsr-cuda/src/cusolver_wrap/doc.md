@@ -12,6 +12,8 @@ public routine traits.
 | `handle::CusolverHandle::cu()` | the raw handle for one library call; no lock — the library documents the handle as thread-safe (unlike cuBLAS) |
 | `error::{status_error, check}` | `cusolverStatus_t → Error` (the table in `error.rs`); a failed launch-time validation enqueued nothing |
 | `flags::uplo` | `FlagUpLo` → `cublasFillMode_t`, a free function (both types are foreign to the crate) |
+| `flags::jobz` | `'N'`/`'V'` → `cusolverEigMode_t` (any other char is `InvalidValue`) |
+| `flags::itype` | `1`/`2`/`3` → `cusolverEigType_t` (any other integer is `InvalidValue`) |
 | `scalar::CusolverScalar` | `type Atom`: the FFI atom of the four scalars, cudarc's complex pair being declared once per library (another type than cuBLAS's). A supertrait of every cuSOLVER routine trait, so a routine file names no cudarc complex type |
 
 Re-exported at the module root: `check` and `CusolverHandle`
@@ -35,3 +37,9 @@ Re-exported at the module root: `check` and `CusolverHandle`
 - A failed factorization may leave the buffer **unchanged** (the
   exactly-singular case) — the linalg layer's poison kernel is the
   guarantee that a failed slice is NaN (see `linalg::info`).
+- The eigensolver calls block the host (the workspace query does not), and
+  the workspace they need is independent of `jobz`, `uplo` and `itype`
+  (~4.2 n² elements; `sygvd` has a 2²¹ floor at small n), so the builders
+  query it per call and hand the buffer straight to the call — the query
+  itself is host-only and accepts null pointers, but a call with a null
+  workspace segfaults rather than returning an error.

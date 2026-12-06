@@ -33,13 +33,13 @@ impl InfoSlot {
     /// `info` is read back once (one D2H copy and one stream wait) and a
     /// nonzero value raises what the CPU raises, naming the slice by its index in
     /// the stack the entry is solving (a lone matrix is slice 0). By default
-    /// nothing waits for the device: one kernel NaN-fills the failed matrix
-    /// `a` (2-D, its own strides) and records the first failure of the
-    /// stream.
-    pub(crate) fn report<T: CudaDType>(
+    /// nothing waits for the device: one kernel NaN-fills the failed output
+    /// `a` (its strides when 2-D; a fresh 1-D buffer of any other rank is
+    /// contiguous) and records the first failure of the stream.
+    pub(crate) fn report<T: CudaDType, D: DimAPI>(
         &self,
         device: &DeviceCuda,
-        a: TensorView<'_, T, DeviceCuda, Ix2>,
+        a: TensorView<'_, T, DeviceCuda, D>,
     ) -> Result<()> {
         if device.flags().linalg_check_info {
             let v = crate::transfer::d2h_full(&self.buf)?[0];

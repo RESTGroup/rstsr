@@ -6,6 +6,7 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 |---|---|
 | [`blas3::trsm`](blas3::trsm) | the `trsm` builder (cuBLAS) |
 | [`lapack_solve::potrf`](lapack_solve::potrf) | the `potrf` builder (cuSOLVER) |
+| [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolver builders (cuSOLVER) |
 | [`ref_impl_blas`] | the per-matrix reference impls the entries loop over (`rstsr_linalg_traits::ref_impl_blas` minus its LAPACK half) |
 | [`func_impl`] | the `rt::linalg` entries: the `LinalgAPI` impls for `DeviceCuda`, one file per function |
 | [`info`], [`poison`], `kernels/poison.rs` | the info contract |
@@ -100,13 +101,17 @@ The `InfoSlot` of a call carries its routine's name (`"Lapack POTRF"`) and
 one zeroed `i32`; after the library call, `report` applies the policy to
 the `info` the library wrote (nonzero is a failure). By default the fused poison
 kernel runs right after the driver: a failed matrix is NaN-filled whole
-(`cholesky`, and `cho_factor` with `clean`, then zero the other triangle)
-and the first failure is atomically recorded into the per-stream
+(`cholesky`, and `cho_factor` with `clean`, then zero the other triangle;
+the eigensolvers fill both of their outputs) and the first failure is
+atomically recorded into the per-stream
 `PoisonSlot` (4 × `i32`: `{poisoned, routine, slice, info}`), fully async;
 a stream whose slot could not be allocated gets no poison launch.
 `poisoned_f(&device)` is the only sync point: one D2H copy of the slot,
 then an async clear, so `Ok(None)` means no failure since the previous
 query.
+A call with two outputs reports each of them: the eigensolvers'
+eigenvector matrix keeps its `2-D` strides and the fresh `w` is one contiguous
+row.
 `LinalgPoison.routine` is the name the builder passed; the slot stores a
 small integer assigned on first use, so there is no closed list of routines
 to maintain. Under the opt-in `linalg_check_info` flag the info value is
