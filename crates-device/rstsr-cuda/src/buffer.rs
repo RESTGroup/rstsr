@@ -50,10 +50,6 @@ impl<T> CudaBuffer<T> {
 
     /// Fallible allocation of an uninitialized buffer.
     pub fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
-        #[cfg(feature = "alloc_trace")]
-        {
-            ALLOC_TRACE.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-        }
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
             .ok_or_else(|| rstsr_error!(MemoryError, "CUDA buffer length overflow: {len} elements"))?;
@@ -63,6 +59,11 @@ impl<T> CudaBuffer<T> {
             let res = unsafe { stream.inner().alloc::<u8>(byte_len) };
             map_driver_result_alloc(res, byte_len)?
         };
+        // counted once the buffer exists: a failed allocation leaves no live buffer
+        #[cfg(feature = "alloc_trace")]
+        {
+            ALLOC_TRACE.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
         Ok(Self { slice, len, _m: PhantomData })
     }
 

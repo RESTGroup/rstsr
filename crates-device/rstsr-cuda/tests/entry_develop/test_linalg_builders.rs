@@ -359,3 +359,15 @@ fn builders_own_what_the_cpu_result_owns() {
         POTRF::default().a(a_im.view()).uplo(Lower).build().unwrap().run().unwrap()
     );
 }
+
+/// A failed allocation counts nothing: the witness is the live-buffer count.
+#[cfg(feature = "alloc_trace")]
+#[test]
+fn failed_allocation_leaves_the_witness_unchanged() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let before = rstsr_cuda::buffer::alloc_trace_delta();
+    let refused = rstsr_cuda::buffer::CudaBuffer::<f64>::new_f(dev.stream(), usize::MAX);
+    assert!(refused.is_err(), "a length past the address space is refused");
+    assert_eq!(rstsr_cuda::buffer::alloc_trace_delta(), before, "a refused allocation leaves no live buffer");
+}
