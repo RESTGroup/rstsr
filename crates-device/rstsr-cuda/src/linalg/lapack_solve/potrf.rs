@@ -86,7 +86,7 @@ impl CusolverPotrfScalar for T {
             )
         };
         crate::cusolver_wrap::check("potrf buffer size", status)?;
-        *lwork = lwork_i32 as usize;
+        *lwork = usize::try_from(lwork_i32)?;
         Ok(())
     }
 
@@ -181,7 +181,9 @@ where
         let mut lwork = 0;
         // SAFETY: `a` is a live device pointer (alignment only)
         unsafe { T::potrf_buffer_size(handle, uplo_call, n, ptr_a, lda, &mut lwork)? };
-        let mut workspace = crate::buffer::CudaBuffer::<T>::new_f(device.stream(), lwork.max(1))?;
+        // the queried size, floored at one element
+        let lwork = lwork.max(1);
+        let mut workspace = crate::buffer::CudaBuffer::<T>::new_f(device.stream(), lwork)?;
         let info = InfoSlot::new_f(device.stream(), "Lapack POTRF")?;
         // SAFETY: `a` is a live n x n buffer with leading dimension `lda`
         // (checked above); the workspace is sized by the query

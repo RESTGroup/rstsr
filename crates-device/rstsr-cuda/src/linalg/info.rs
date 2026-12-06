@@ -12,16 +12,16 @@ use std::sync::Arc;
 /// The device `info` slot of one builder call, with the name of its routine.
 pub struct InfoSlot {
     buf: CudaBuffer<i32>,
-    what: &'static str,
+    routine: &'static str,
 }
 
 impl InfoSlot {
     /// A zeroed slot on `exec` (the pool may hand back dirty memory; a
     /// matrix the library never touches must read as "no info").
-    pub(crate) fn new_f(exec: &Arc<CudaStreamObj>, what: &'static str) -> Result<Self> {
+    pub(crate) fn new_f(exec: &Arc<CudaStreamObj>, routine: &'static str) -> Result<Self> {
         let buf = CudaBuffer::new_f(exec, 1)?;
         crate::transfer::memset_zero(&buf)?;
-        Ok(Self { buf, what })
+        Ok(Self { buf, routine })
     }
 
     /// The device pointer the library writes `info` through.
@@ -47,7 +47,7 @@ impl InfoSlot {
                 rstsr_raise!(
                     InvalidValue,
                     "cuda linalg: {} failed at slice {} (info = {v})",
-                    self.what,
+                    self.routine,
                     slice_index()
                 )?;
             }
@@ -57,7 +57,7 @@ impl InfoSlot {
                 device,
                 &self.buf,
                 a,
-                routine_id(self.what),
+                routine_id(self.routine),
                 slot.buf(),
                 slice_index(),
             )
