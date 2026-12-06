@@ -1,7 +1,8 @@
 //! The `tril`/`triu` kernels against the CPU oracle: both matrix orders, the
-//! strided (generic-floor) and reversed operands, `k ∈ {-2, 0, 3}`, f64 and
-//! c64, and a stacked (batched) operand — the building block of
-//! `cholesky`'s other-triangle zeroing.
+//! strided and reversed operands (the line forms), the generic floor through a
+//! doubly-strided `view_mut`, `k ∈ {-2, 0, 3}`, f64 and c64, and a stacked
+//! (batched) operand — the building block of `cholesky`'s other-triangle
+//! zeroing.
 
 use num::Complex;
 use rstsr::prelude::*;
@@ -13,6 +14,56 @@ fn order_layout(shape: [usize; 2], order: FlagOrder) -> Layout<Ix2> {
     match order {
         RowMajor => shape.c(),
         ColMajor => shape.f(),
+    }
+}
+
+/// `tril` or `triu` in place on a doubly-strided `view_mut` of the last two axes
+/// of `t` — the `(TensorMut, isize)` overload, the one that reaches the generic
+/// kernel (the view overload makes its input contiguous first).
+fn tri_strided_in_place<T, B>(t: &mut Tensor<T, B, IxD>, lower: bool, k: isize, batch_axis: bool)
+where
+    T: num::Num + Clone,
+    B: DeviceAPI<T>
+        + DeviceCreationTriAPI<T>
+        + DeviceCreationAnyAPI<T>
+        + OpAssignArbitaryAPI<T, IxD, IxD>
+        + OpAssignAPI<T, IxD>,
+{
+    let vs = if batch_axis {
+        t.i_mut((.., slice!(None, None, 2), slice!(None, None, 3)))
+    } else {
+        t.i_mut((slice!(None, None, 2), slice!(None, None, 3)))
+    };
+    if lower {
+        rt::tril((vs, k));
+    } else {
+        rt::triu((vs, k));
+    }
+}
+
+/// The generic floor against the CPU oracle: `[3, 2]` out of `[6, 6]` and
+/// `[2, 3, 2]` out of `[2, 6, 6]` (non-square and with a batch axis, so a wrong
+/// `(i, j)` decode cannot cancel out), zeroed in place on both devices, stored
+/// in the layout order `order`. Needs a `k` that zeroes part of the matrix.
+fn generic_floor_matches_cpu(
+    lower: bool,
+    k: isize,
+    order: FlagOrder,
+    dev: &DeviceCuda,
+    cpu: &DeviceCpuSerial,
+    tag: &str,
+) {
+    for (shape, batch_axis) in [(&[6usize, 6][..], false), (&[2usize, 6, 6][..], true)] {
+        let layout = match order {
+            RowMajor => shape.to_vec().c(),
+            ColMajor => shape.to_vec().f(),
+        };
+        let data: Vec<f64> = (0..shape.iter().product::<usize>()).map(|i| i as f64).collect();
+        let mut a = rt::asarray((data.clone(), layout.clone(), dev));
+        tri_strided_in_place(&mut a, lower, k, batch_axis);
+        let mut ac = rt::asarray((data.clone(), layout, cpu));
+        tri_strided_in_place(&mut ac, lower, k, batch_axis);
+        assert_eq!(host_nd(&a), ac.to_contig(RowMajor).raw().to_vec(), "{tag}: generic floor of {shape:?}");
     }
 }
 
@@ -36,7 +87,7 @@ fn tri_matches_cpu_f64() {
                 };
                 assert_eq!(host_nd(&got), want, "{order:?} k={k} lower={lower} full");
 
-                // strided operand: neither axis unit-strided — the generic floor
+                // strided operand through the view overload: made contiguous first (the line form)
                 let ap =
                     rt::asarray(((0..36).map(|i| i as f64).collect::<Vec<_>>(), order_layout([6, 6], order), &dev))
                         .into_dim::<Ix2>();
@@ -51,6 +102,7 @@ fn tri_matches_cpu_f64() {
                     r.to_contig(RowMajor).raw().to_vec()
                 };
                 assert_eq!(host_nd(&got), want, "{order:?} k={k} lower={lower} strided");
+                generic_floor_matches_cpu(lower, k, order, &dev, &cpu, &format!("{order:?} k={k} lower={lower}"));
 
                 // reversed operand: a transposed view (the other line form)
                 let vr = a.view().into_reverse_axes();
@@ -132,14 +184,16 @@ fn tri_extreme_k_matches_cpu() {
                     let vr = a.view().into_reverse_axes();
                     let got = if lower { rt::tril((&vr, k)) } else { rt::triu((&vr, k)) };
                     assert_eq!(host_nd(&got), want(ac.view().into_reverse_axes(), k, lower), "reversed, {tag}");
-                    // the generic floor: neither axis unit-strided
+                    // the strided operand through the view overload: contiguous first (the line
+                    // form)
                     let ap = rt::asarray((strided.clone(), order_layout([6, 6], layout_order), &dev)).into_dim::<Ix2>();
                     let vs = ap.i((slice!(None, None, 2), slice!(None, None, 2)));
                     let apc =
                         rt::asarray((strided.clone(), order_layout([6, 6], layout_order), &cpu)).into_dim::<Ix2>();
                     let vsc = apc.i((slice!(None, None, 2), slice!(None, None, 2)));
                     let got = if lower { rt::tril((&vs, k)) } else { rt::triu((&vs, k)) };
-                    assert_eq!(host_nd(&got), want(vsc.into_dim::<Ix2>(), k, lower), "strided, {tag}");
+                    assert_eq!(host_nd(&got), want(vsc.into_dim::<Ix2>(), k, lower), "strided view, {tag}");
+                    generic_floor_matches_cpu(lower, k, layout_order, &dev, &cpu, &tag);
                 }
             }
         }

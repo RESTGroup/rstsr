@@ -54,15 +54,27 @@ extern "C" __global__ void rstsr_tri_generic(@T@* dst, const @T@ zero,
     int rank, const rstsr_usz* shape, const rstsr_usz* strides, rstsr_usz offset,
     rstsr_usz nrow, rstsr_usz ncol, int col_major, long long kk, int keep_lower, rstsr_usz total)
 {
+    rstsr_usz mn = nrow * ncol;
+    // the batch axes are `total / mn` positions: under the column walk the
+    // matrix axes are the slowest two, under the row walk the fastest two
+    rstsr_usz batch = total / mn;
     for (rstsr_usz lin = (rstsr_usz)blockIdx.x * blockDim.x + threadIdx.x; lin < total;
          lin += (rstsr_usz)gridDim.x * blockDim.x) {
         rstsr_usz off = rstsr_iter_offset(lin, rank, shape, strides, offset, col_major);
-        rstsr_usz mn = nrow * ncol;
-        rstsr_usz r = lin % mn;
-        rstsr_usz i = r / ncol;
-        rstsr_usz j = r - i * ncol;
+        // (i, j) decoded in the walk's own order, the one `off` was computed in
+        rstsr_usz i, j;
+        if (col_major) {
+            rstsr_usz q = lin / batch;
+            i = q % nrow;
+            j = q / nrow;
+        } else {
+            rstsr_usz r = lin % mn;
+            i = r / ncol;
+            j = r - i * ncol;
+        }
+        // the CPU's predicate: tril keeps j - i <= k, triu keeps j - i >= k
         long long d = (long long)j - (long long)i - kk;
-        int keep = keep_lower ? (d >= 0) : (d <= 0);
+        int keep = keep_lower ? (d <= 0) : (d >= 0);
         if (!keep) { dst[off] = zero; }
     }
 }
@@ -138,13 +150,15 @@ fn tri_zero<T: CudaDType, D: DimAPI>(
     }
 
     // generic floor: neither matrix axis carries a unit stride
+    // walk the axis with the smaller stride (the operand's own storage order, not
+    // the device order): consecutive threads then write the densest addresses
+    let col_major = (stride_row < stride_col) as i32;
     let src = GENERIC_BODY.replace("@T@", tname);
     let src = assemble_source(includes, &src);
     let key = make_key(device.ordinal_obj(), "rstsr_tri_generic", &src, &[])?;
     let f = device.ordinal_obj().kernel_function(&key)?;
     let fl = FlatLayout::of(layout);
     let pack = LayoutPack::new(exec, &[(&fl, true)])?;
-    let col_major = (device.default_order() == ColMajor) as i32;
     FlatLaunch::new(exec, &f, total)
         .arg_buf(raw)
         .arg_bytes(&zero_bytes)
