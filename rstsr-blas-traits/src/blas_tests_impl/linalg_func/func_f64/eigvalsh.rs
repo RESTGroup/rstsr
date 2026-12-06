@@ -94,3 +94,63 @@ fn test_eigvalsh_nd_col_major() {
         assert!(rt::allclose(w.i((.., k)).into_dim::<Ix1>(), &w2, None));
     }
 }
+
+#[test]
+fn test_eigvalsh_nd_generalized() {
+    let mut device = DeviceBLAS::default();
+    device.set_default_order(RowMajor);
+    let n = 5;
+    let a0 = get_vec::<f64>('a')[..n * n].to_vec();
+    let b0 = get_vec::<f64>('b')[..n * n].to_vec();
+    let mut sym0 = vec![0.0; n * n];
+    let mut pd0 = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            sym0[i * n + j] = a0[i * n + j] + a0[j * n + i];
+            pd0[i * n + j] = b0[i * n + j] + b0[j * n + i];
+        }
+        pd0[i * n + i] += n as f64;
+    }
+    let slot_a = |k: usize| -> Vec<f64> {
+        (0..n * n).map(|j| sym0[j] + if j / n == j % n { 3.0 * k as f64 } else { 0.0 }).collect()
+    };
+    let slot_b =
+        |k: usize| -> Vec<f64> { (0..n * n).map(|j| pd0[j] + if j / n == j % n { k as f64 } else { 0.0 }).collect() };
+    let stack_a: Vec<f64> = (0..3).flat_map(slot_a).collect();
+    let stack_b: Vec<f64> = (0..3).flat_map(slot_b).collect();
+    let a = rt::asarray((stack_a, [3, n, n].c(), &device));
+    let b = rt::asarray((stack_b, [3, n, n].c(), &device));
+
+    // same batch: per-slot parity with the 2-D entry, and with the generalized
+    // eigh eigenvalues of the same pencil
+    let w = rt::linalg::eigvalsh((a.view(), b.view()));
+    assert_eq!(w.shape(), &[3, n]);
+    for k in 0..3 {
+        let sa = rt::asarray((slot_a(k), [n, n].c(), &device));
+        let sb = rt::asarray((slot_b(k), [n, n].c(), &device));
+        let w2 = rt::linalg::eigvalsh((&sa, &sb));
+        assert!(rt::allclose(w.i(k).into_dim::<Ix1>(), &w2, None));
+        let slot_eigh = rt::linalg::eigh((&sa, &sb));
+        assert!(rt::allclose(w.i(k).into_dim::<Ix1>(), &slot_eigh.eigenvalues, None));
+    }
+
+    // broadcast: b is a single matrix, batch (1) grows to (3)
+    let b_single = rt::asarray((slot_b(0), [1, n, n].c(), &device));
+    let w = rt::linalg::eigvalsh((a.view(), b_single.view()));
+    assert_eq!(w.shape(), &[3, n]);
+    for k in 0..3 {
+        let sa = rt::asarray((slot_a(k), [n, n].c(), &device));
+        let sb = rt::asarray((slot_b(0), [n, n].c(), &device));
+        let w2 = rt::linalg::eigvalsh((&sa, &sb));
+        assert!(rt::allclose(w.i(k).into_dim::<Ix1>(), &w2, None));
+    }
+
+    // itype = 3: A B x = lambda x
+    let w3 = rt::linalg::eigvalsh((a.view(), b.view(), Upper, 3));
+    for k in 0..3 {
+        let sa = rt::asarray((slot_a(k), [n, n].c(), &device));
+        let sb = rt::asarray((slot_b(k), [n, n].c(), &device));
+        let w2 = rt::linalg::eigvalsh((&sa, &sb, Upper, 3));
+        assert!(rt::allclose(w3.i(k).into_dim::<Ix1>(), &w2, None));
+    }
+}
