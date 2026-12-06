@@ -4,13 +4,13 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 
 | path | content |
 |---|---|
-| `blas3/trsm.rs` | the `trsm` builder (cuBLAS) |
-| `lapack_solve/potrf.rs` | the `potrf` builder (cuSOLVER) |
-| `ref_impl_blas.rs` | the per-matrix reference impls the entries loop over (`rstsr_linalg_traits::ref_impl_blas` minus its LAPACK half) |
-| `func_impl/{cholesky,cho_factor,cho_solve,solve_triangular}.rs` | the `rt::linalg` entries: the `LinalgAPI` impls for `DeviceCuda`, one file per function |
-| `info.rs`, `poison.rs`, `kernels/poison.rs` | the info contract |
-| `util.rs` | shared helpers: the NaN fill pattern |
-| `outer.rs`, `cross.rs` | the device-generic expression impls |
+| [`blas3::trsm`](blas3::trsm) | the `trsm` builder (cuBLAS) |
+| [`lapack_solve::potrf`](lapack_solve::potrf) | the `potrf` builder (cuSOLVER) |
+| [`ref_impl_blas`] | the per-matrix reference impls the entries loop over (`rstsr_linalg_traits::ref_impl_blas` minus its LAPACK half) |
+| [`func_impl`] | the `rt::linalg` entries: the `LinalgAPI` impls for `DeviceCuda`, one file per function |
+| [`info`], [`poison`], `kernels/poison.rs` | the info contract |
+| [`util`] | shared helpers: the NaN fill pattern |
+| [`outer`], [`cross`] | the device-generic expression impls |
 
 A routine is one file at the same path as in `rstsr-blas-traits`, and the
 file is a line-for-line twin of the CPU builder: same fields, same `run()`
@@ -36,6 +36,8 @@ bound is narrowed.
 | `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar`: a scalar trait per routine, carrying the routine's library functions only. The dtype selects the routine; the FFI atom (cudarc's complex pair) is a fact of the library's scalar trait, `CublasScalar::Atom` resp. `CusolverScalar::Atom`, not of the routine |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
+| reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
+| reference impls: `conj_elem`, a host loop over the raw buffer (`trsm_in_place`) | `conj_in_place`: the device's `OpConjAPI::op_muta` kernel, one launch |
 
 The driver traits are bound on the scalar, not on the device: one vendor
 library behind one device type, and the dtype is what varies. The flag →

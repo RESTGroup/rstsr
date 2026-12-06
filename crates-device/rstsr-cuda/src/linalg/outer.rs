@@ -1,20 +1,9 @@
-//! `DeviceOuterAPI` and `DeviceCrossAPI` for `DeviceCuda`; `DeviceMatMulAPI` lives in
-//! [`crate::matmul`], and `DeviceTensordotAPI` in `crate::einsum::tensordot`.
-//!
-//! Two very different amounts of work, and they sit in one file because the split is about *who
-//! owns the geometry*, not about the operator:
-//!
-//! - `outer` is a planned **binary** launch. The two 1-D operands are widened onto the `(n, m)`
-//!   output with a zero stride on the axis they do not own — the same trick the CPU implementation
-//!   uses — and the expression is `a[ia] * b[ib]`. No new kernel.
-//! - `cross` reads four elements and writes three per slot (`a` and `b` at the axis offsets +1 and
-//!   +2), which no one-value-per-operand template can express, so it has its own entry:
-//!   `elementwise::cross_launch`. The iteration, the three plan variants and the cache are shared.
-//! - `matmul` owns no kernel here: it hands the validated layouts to the driver chain in
-//!   [`crate::matmul`], which resolves the geometry once and tries cuBLAS, the tiled kernel and the
-//!   naive kernel in turn.
-//! - `tensordot` is not here: it runs on the cuTENSOR engine in `crate::einsum::tensordot` (CUDA
-//!   has no view-GEMM contraction tier any more).
+//! `DeviceOuterAPI` for `DeviceCuda`: a planned **binary** launch — the two
+//! 1-D operands are widened onto the `(n, m)` output with a zero stride on the
+//! axis they do not own, as on the CPU, and the expression is `a[ia] * b[ib]`;
+//! no kernel of its own. `DeviceCrossAPI` is in [`crate::linalg::cross`],
+//! `DeviceMatMulAPI` in [`crate::matmul`] and `DeviceTensordotAPI` in
+//! the `tensordot` module of [`crate::einsum`].
 
 use crate::dtype::{CudaArith, CudaDType};
 use crate::kernels::elementwise;

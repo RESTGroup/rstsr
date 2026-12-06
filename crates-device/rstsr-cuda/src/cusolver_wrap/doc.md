@@ -14,7 +14,7 @@ public routine traits.
 | `flags::uplo` | `FlagUpLo` → `cublasFillMode_t`, a free function (both types are foreign to the crate) |
 | `scalar::CusolverScalar` | `type Atom`: the FFI atom of the four scalars, cudarc's complex pair being declared once per library (another type than cuBLAS's). A supertrait of every cuSOLVER routine trait, so a routine file names no cudarc complex type |
 
-Re-exported at the module root: `check`, `status_error`, `CusolverHandle`
+Re-exported at the module root: `check` and `CusolverHandle`
 (crate-visible) and `CusolverScalar` (public).
 
 ## Facts this layer rests on
@@ -31,7 +31,7 @@ Re-exported at the module root: `check`, `status_error`, `CusolverHandle`
   once omitted the triangle, and the query takes `uplo` itself.
 - The handle stays at `CUSOLVER_DEFAULT_MATH`; no code of the crate sets a
   cuSOLVER math mode. (The emulated modes of CUDA 13 need the `X` API with an
-  emulation strategy, not carried in wave 1.)
+  emulation strategy, which this tier does not use.)
 - A failed factorization may leave the buffer **unchanged** (the
   exactly-singular case) — the linalg layer's poison kernel is the
   guarantee that a failed slice is NaN (see `linalg::info`).
