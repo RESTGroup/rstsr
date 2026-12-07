@@ -20,12 +20,12 @@ CPU's.
 > `potrf`, `syevd`, `sygvd`) and in three probes (the trajectory's
 > P9–P11); the §8 walk against a routine not used to write it was done on
 > `gesvd` and `getrf` (CPU side, 2026-12-06), which exposed rows P′, N and
-> I′. **The tree does not satisfy R1/R2 yet** — the device builders hold
-> their seams inline and no `driver_impl/` tree exists — so the rule
-> governs every *new* translation and the **retrofit** of the committed
-> ones; the retrofit's gate is the path-parity test of §9, which has not
-> been written yet (it lands with the first retrofit, not the other way
-> around).
+> I′. **R1/R2 hold for `trsm`, `potrf`, `syevd` and `sygvd` since the
+> 2026-12-07 retrofit** (rstsr branch `261203/cuda-linalg-w1`): the four
+> builders keep only the builder struct and the seam trait, and each
+> translation lives at the §2 path with the FFI entry, the `_work` tier
+> and the seam impl. The §9 path test is
+> `rstsr-cuda/tests/entry_develop/test_path_parity.rs`.
 
 > **Gap-notice rule (mandatory, inherited):** if a routine hits a situation
 > this recipe does not cover, **stop and report** — the rule's table is
@@ -102,15 +102,19 @@ rstsr-blas-traits/                         rstsr-cuda/src/
 │   ├── blas3/trsm.rs       builder+seam   │   ├── blas3/trsm.rs        builder+seam
 │   ├── lapack_solve/potrf.rs              │   ├── lapack_solve/potrf.rs
 │   ├── lapack_eigh/{syevd,sygvd}.rs       │   ├── lapack_eigh/{syevd,sygvd}.rs
-│   ├── trait_def.rs        driver lists   │   └── trait_def.rs          the device's lists
+│   ├── trait_def.rs        driver lists   │   └── (no twin: one device, no lists — row S)
 │   └── util/{util_error,util_layout,..}   │   └── util/                 (§5 row U)
 ├── driver_impl/                           ├── driver_impl/
-│   ├── mod.rs              (symlinked)    │   ├── mod.rs                the device's impls
+│   ├── mod.rs              (symlinked)    │   ├── mod.rs                the device's impls (`pub`)
 │   ├── cblas/blas3/trsm.rs                │   ├── cublas/blas3/trsm.rs  ← cblas/ → cublas/
 │   └── lapack/{solve/potrf, eigh/syevd..} │   └── cusolver/{solve/potrf, eigh/syevd..}
 └── (rstsr-native-impl/cpu_serial/         └── kernels/transpose.rs      ← the orderchange kernels
      transpose.rs: orderchange_out_*)
 ```
+
+The device `driver_impl/` tree is `pub`: its scalar traits and `_work`
+tiers are reached from the `linalg` builders and reference impls, and a
+`pub(crate)` tree would trip `private_bounds` on their public signatures.
 
 Decisions the tree encodes:
 
@@ -118,7 +122,8 @@ Decisions the tree encodes:
   linalg tier; the device crate has other things in `src/`, so the tier
   gets the directory the crate already uses for it. The *relative* paths
   (`blas3/trsm.rs`, `lapack_eigh/syevd.rs`) are identical, which is what
-  R1 checks.
+  R1 checks. The translations keep the CPU's `driver_impl/` root, so R1's
+  two roots are `linalg/` ↔ `src/` and `driver_impl/` ↔ `driver_impl/`.
 - **`driver_impl/cblas/` → `driver_impl/cublas/`, `driver_impl/lapack/`
   → `driver_impl/cusolver/`.** One row of §5 (row T); the sub-trees
   (`blas3/trsm.rs`, `eigh/syevd.rs`, `solve/potrf.rs`) keep their names.
@@ -152,6 +157,14 @@ the real workspaces, the `X` variants) — the duplication is the price of
 point-to-point functionality, and a HIP backend would be a fresh
 translation, not a symlinked twin.
 
+The seam's shape follows from the same fact: the capability stays on the
+scalar trait (`T: CusolverSyevdScalar`), the builder adds
+`DeviceCuda: CusolverSyevdDriverAPI<T>`, and the seam has **one
+implementor by construction**. It is the builder/translation boundary — the
+builder names no library atom (no `cudarc`, no handle, no
+`CusolverScalar`) — not a device abstraction, which is why it can be
+redeclared per routine with no list (row S).
+
 ## 4. The memory model, stated once
 
 Every difference the device forces comes from one fact: **the device's
@@ -178,9 +191,9 @@ optional outputs (P′).
 | **F** | `lapack_ffi::lapack::func_(..)` inside a `duplicate_item` block | `T::syevd(handle, ..)` on the scalar trait `CusolverSyevdScalar` (one `duplicate_item` impl for the four dtypes, placed at the top of the translation file) | the typed FFI entry; the trait carries the routine's library functions only |
 | **J** | the flag characters at the FFI: `&jobz`, `&uplo`, `&itype` (a `char` / `i32` pointer) | `jobz: char`, `itype: i32` passed by value and converted to the library's enum in the scalar impl (`cusolver_wrap::flags::jobz`/`itype`); an unlisted character or integer is `InvalidValue` | the FFI takes enums, not bytes; the conversion is a free function because both types are foreign (§2 house rules) |
 | **R** | a real output of a complex routine: `T::Real: BlasReal` (the CPU `BlasFloat` projection) | the same projection through `CudaBlasFloat`'s `BlasFloat` supertrait, spelled `T::Real` where the scalar bound is present and `<T as num::complex::ComplexFloat>::Real` where it is not (a helper with no scalar bound — the eigensolvers' output alias); the routine trait pins `Real: CudaDType` for the real buffers | one projection, two spellings; no new trait. The eigenvalues (`w`, `n` reals) allocate as `T::Real`, the FFI takes `*mut T::Real` / the library's real pointer |
-| **D** | `impl SYEVDDriverAPI<T> for DeviceBLAS` | `impl CusolverSyevdDriverAPI<T> for DeviceCuda` | the seam is redeclared beside the builder (row S); the implementing type is the device |
-| **S** | `pub trait SYEVDDriverAPI<T>` in `src/lapack_eigh/syevd.rs`, listed in `LapackDriverAPI` | `pub trait CusolverSyevdDriverAPI<T>` in `linalg/lapack_eigh/syevd.rs`, listed in `CusolverLinalgDriverAPI` (`linalg/trait_def.rs`) | same name + `Cusolver`/`Cublas` prefix; same position in the list |
-| **P** | `a: *mut T, lda: usize` (and `b`, `c`, ..) | `a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>` — `lda` derived inside through `testify_ld`/`ld` | §4(2); the builder's `overwritable_convert` result is passed as is. **The one signature change.** A `*mut T` seam is possible only by dropping the ordering guards; see §10 |
+| **D** | `impl SYEVDDriverAPI<T> for DeviceBLAS` in the CPU translation file | `impl CusolverSyevdDriverAPI<T> for DeviceCuda` in the device translation file | the seam is redeclared beside the builder (row S) and implemented in the translation (R2); the implementing type is the device |
+| **S** | `pub trait SYEVDDriverAPI<T>` in `src/lapack_eigh/syevd.rs`, listed in `LapackDriverAPI` | `pub trait CusolverSyevdDriverAPI<T>` in `linalg/lapack_eigh/syevd.rs`; **not listed anywhere** | same name + `Cusolver`/`Cublas` prefix. The CPU's `trait_def.rs` list has no device twin: there is one device type, so the builder bounds its own seam (`DeviceCuda: CusolverSyevdDriverAPI<T>`) and a list would be a second registry of the same fact |
+| **P** | `a: *mut T, lda: usize` (and `b`, `c`, ..) | `a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>` — `lda` derived inside through `testify_ld`/`ld` | §4(2); the builder's `overwritable_convert` result is passed as is. **The one signature change.** A `*mut T` seam is possible only by dropping the ordering guards; see §10. Exception: `potrf`'s seam also carries `lda` — its builder flips `uplo` and passes `ColMajor`, so the call's `ld` is not derivable from the seam's `order`; the CPU builder's `testify_ld(layout_order)` line stays in the device builder |
 | **P′** | `u: *mut T, ldu: usize` with `null_mut()` when the job produces nothing (`gesvd`'s `u_f.as_mut().map_or(null_mut, ..)`) | `u: Option<&mut TensorMutable<'_, T, DeviceCuda, Ix2>>` | the optional output of a job-flag routine: `None` is the CPU's null pointer; the thunk skips the output's scratch and write-back under `if let Some(u)` where the CPU has `if !u.is_null()` / `jobu != 'N'` |
 | **N** | a non-square operand: `lda_t = m.max(1)`, `ldu_t = nrows_u.max(1)`, `Layout::new_unchecked([m, n], [lda, 1], 0)` | `pack_r2c`/`unpack_c2r` over `[nrow, ncol]` with `ld_t = nrow.max(1)` (the kernel is already general; the bridge wrapper takes the shape) | the scratch is the operand **relaid out**, `[nrow, ncol]` column-major; found walking `gesvd`, not `syevd` |
 | **I′** | `if *info != 0 { return *info; }` — or, for a routine whose `info > 0` is a valid result, `if *info < 0 { return *info; }` (`getrf`: the factors are handed out by `lu`) | the write-back guard's comparison, per routine: `Guard::Zero` / `Guard::NonNegative` passed with the slot | the skill's §3 exception, carried as a parameter of row I rather than a second mechanism |
@@ -334,8 +347,9 @@ function's doc comment and the dispatcher carries the CPU entry's
 4. **Write the builder file** at the §2 path: seam trait (row S) → the
    CPU builder's body (rows M, P) → the CPU tests' twins in the entry
    binary (skill `test-device`).
-5. **Register the seam** in `linalg/trait_def.rs` at the CPU list's
-   position.
+5. **Nothing to register.** The device has no `trait_def.rs`: the
+   builder bounds its own seam (row S), and the impl in the translation
+   file satisfies it.
 6. **Side-by-side review**: `diff <(sed -n '/RowMajor =>/,/^}/p' cpu)`
    against the device arm; every hunk names its row or it is a defect.
 7. **Run the parity test** (§9) and the gates: `entry_develop`,
@@ -348,20 +362,28 @@ function's doc comment and the dispatcher carries the CPU entry's
 ## 9. The path-parity test (keeps R1 true over time)
 
 The rule is only "mechanical" if a drift on the CPU side fails the device
-build. One test, in `rstsr-cuda` (`tests/entry_develop/`), reads the
-workspace-relative tree `rstsr-blas-traits/src/{blas2,blas3,lapack_*}/`
-and `rstsr-blas-traits/driver_impl/{cblas,lapack}/` (symlinks resolved
-for the vendor crates; for `rstsr-cuda` the source is the sibling path
-`../rstsr-blas-traits`), and for every `*.rs` with a builder or a
+build. One test, in `rstsr-cuda`
+(`tests/entry_develop/test_path_parity.rs`, pure file walk, no GPU), reads
+the workspace-relative tree `rstsr-blas-traits/src/{blas2,blas3,lapack_*}/`
+and `rstsr-blas-traits/driver_impl/{cblas,lapack}/` (symlinks resolved for
+the vendor crates; for `rstsr-cuda` the source is the sibling path
+`../../rstsr-blas-traits`), and for every `*.rs` with a builder or a
 translation asserts the §2-mapped path exists under `rstsr-cuda/src/`.
-Routines the device library does not provide are listed in the test as
-**`unimplemented` with the reason** (cuSOLVER has no `geev`; `syevj` is
-not translated), so the list is explicit and reviewed. The same list
-carries the **general-class gap notice** — `getrf`, `geqrf`, `gesvd` and
-the rest are implementable but not translated yet; they stay listed with
-that reason rather than being silently absent or half-translated. Adding a
-routine to the CPU tree without a device twin or an `unimplemented`
-entry fails this test, not a reader's memory.
+The test's lists are reviewed state:
+
+- `UNIMPLEMENTED` — routines the device library does not provide, or does
+  not yet translate, each with its reason (cuSOLVER has no `geev`/`syev`
+  binding; `getrf`, `geqrf`, `gesvd` and the rest carry the **general-class
+  gap notice**: implementable, not translated);
+- `EXPRESSED_ELSEWHERE` — a CPU row served by another device tier, with
+  that tier's file: the cblas GEMM rows are the matmul tier's
+  (`src/matmul/drivers/cublas.rs`), which predates this tree.
+
+A listed path that gains a twin fails the test, as does a path listed
+twice or an entry without a reason; the second test walks the device roots
+back and fails an orphan translation. Adding a routine to the CPU tree
+without a device twin or a declared entry fails here, not in a reader's
+memory.
 
 ## 10. Open points (the owner's rulings)
 

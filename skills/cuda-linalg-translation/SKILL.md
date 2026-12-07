@@ -30,11 +30,15 @@ rstsr-cuda/src/
 ├── cusolver_wrap/                    # cuSOLVER machine layer: the same shape, on cudarc's DnHandle
 ├── linalg/
 │   ├── blas3/trsm.rs                 # builder twins at the CPU crate's paths (rstsr-blas-traits/src/...)
-│   ├── lapack_solve/potrf.rs         #   one file per routine: XX_<'a, T> and the routine's scalar trait
+│   ├── lapack_solve/potrf.rs         #   one file per routine: the XX_<'a, T> builder and its seam trait
 │   ├── ref_impl_blas.rs              # the per-matrix reference impls the entries loop over
 │   ├── func_impl/<entry>.rs          # the rt::linalg entries, one file per function
 │   ├── info.rs, poison.rs            # the info contract
 │   └── doc.md                        # the developer doc of the tier
+├── driver_impl/                      # the translations at the CPU crate's paths
+│   ├── cublas/blas3/trsm.rs          #   (rstsr-blas-traits/driver_impl/{cblas,lapack}/...):
+│   └── cusolver/{eigh/{syevd,sygvd},  #   scalar trait, _work tier with the layout branch,
+│       solve/potrf}.rs               #   driver tier, the seam impl
 ├── kernels/poison.rs                 # the fused NaN-fill-and-mark kernel
 ├── kernels/tri.rs                    # tril/triu
 └── dtype.rs                          # CudaBlasFloat, the BlasFloat analogue
@@ -60,9 +64,9 @@ only it:
 
 | CPU | CUDA |
 |---|---|
-| `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)?`: enqueued on the handle's stream |
-| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | the workspace-size query (a host call), the workspace buffer, `T::potrf(&handle, uplo, n, a, lda, workspace, lwork, info)?`, then the info contract with the same name (§5) |
-| `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar`: a scalar trait per routine, carrying the library functions only; `T::Real` from `CudaBlasFloat` (its `BlasFloat` supertrait carries the projection), the FFI atom from the library's scalar trait (§3). A routine trait that writes a real output pins `Real: CudaDType`; a helper with no scalar bound spells `<T as num::complex::ComplexFloat>::Real` |
+| `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in `driver_impl/cublas/blas3/trsm.rs`: enqueued on the handle's stream |
+| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in `driver_impl/cusolver/solve/potrf.rs` the workspace-size query (a host call), the workspace buffer, `T::potrf(&handle, uplo, n, a, lda, workspace, lwork, info)?` through `potrf_work`, then the info contract with the same name (§5) |
+| `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar` (a scalar trait per routine, carrying the library functions only) plus the seam `DeviceCuda: XDriverAPI<T>` (one implementor by construction; the builder names no library atom). `T::Real` from `CudaBlasFloat` (its `BlasFloat` supertrait carries the projection), the FFI atom from the library's scalar trait (§3). A routine trait that writes a real output pins `Real: CudaDType`; a helper with no scalar bound spells `<T as num::complex::ComplexFloat>::Real` |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
 | reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
 | reference impls: `conj_elem`, a host loop over the raw buffer (`trsm_in_place`) | `conj_in_place`: the device's `OpConjAPI::op_muta` kernel, one launch |
@@ -71,17 +75,21 @@ only it:
 **The check of a twin — its completion criterion.** A normalized diff of
 the two bodies: strip blank lines, comments and leading whitespace, map
 `DeviceCuda` → `B`. `run()` must come out identical; `internal_run()` may
-differ in the driver line and what it needs (the handle lookup; for
-`potrf` the workspace and the info slot). Diff against the CPU source
-itself, never against notes of it: a summary of the CPU `trsm` once
-dropped the conditional `uplo` flip, and 8 of 16 layout cells came out
-wrong.
+differ in the driver line and what it needs (the seam call — the handle
+lookup is in the translation —, the info slot and the report). The
+translation is paired file to file against the CPU vendor file by
+`driver_impl/` (skill `driver-translation-parity`, which also owns the
+path test that keeps the pairing). Diff against the CPU source itself,
+never against notes of it: a summary of the CPU `trsm` once dropped the
+conditional `uplo` flip, and 8 of 16 layout cells came out wrong.
 
 House rules from the owner's reviews:
 
-- One file per function, at the CPU crate's path. No invented argument
-  structs or enums: the builder reuses the existing flag types
-  (`FlagUpLo`, `FlagSide`, `FlagTrans`, `FlagDiag`, `FlagOrder`).
+- One file per function at each CPU path: the builder and its seam trait
+  under `linalg/`, the translation under `driver_impl/` (skill
+  `driver-translation-parity` R1/R2). No invented argument structs or
+  enums: the builder reuses the existing flag types (`FlagUpLo`,
+  `FlagSide`, `FlagTrans`, `FlagDiag`, `FlagOrder`).
 - Per-dtype impls are `#[duplicate_item]` tables with bare identifiers in
   the groups (a placeholder also rewrites the associated type's own name:
   `type Atom = Atom;` turned into `type f32 = f32;`).
@@ -320,9 +328,13 @@ info.report(&device, a.view())?;
 2. Machine layer: a missing flag conversion goes into `*_wrap::flags`; a
    missing binding in cudarc is a **gap notice** (the FFI crate is not the
    route).
-3. The scalar trait and its `#[duplicate_item]` table (§3).
-4. The builder twin: copy the CPU file to the same path under `linalg/`,
-   apply the substitution table, run the normalized diff (§2).
+3. The scalar trait and its `#[duplicate_item]` table (§3), in the
+   routine's translation file under `driver_impl/`; with it the `_work`
+   tier and the driver tier (the seam impl included) — the CPU vendor
+   file, tier for tier.
+4. The builder twin: the CPU builder at the same path under `linalg/`,
+   its seam trait above it, the driver line replaced by the seam call, the
+   normalized diff (§2).
 5. The info contract, if the routine has an `info` (§5).
 6. The per-slice reference impl in `ref_impl_blas.rs`, then the entry twin
    in `func_impl/<entry>.rs` — the `LinalgAPI` impl for `DeviceCuda`. The
@@ -337,6 +349,7 @@ info.report(&device, a.view())?;
    cargo test -p rstsr-cuda --test entry_linalg_cuda -- --test-threads=1
    cargo test -p rstsr-cuda --test entry_develop test_linalg -- --test-threads=1
    cargo test -p rstsr-cuda --features alloc_trace --test entry_develop test_linalg -- --test-threads=1
+   cargo test -p rstsr-cuda --test entry_develop test_path_parity
    cargo fmt -p rstsr-cuda -- --check
    cargo clippy -p rstsr-cuda --all-targets --all-features -- -D warnings
    cargo check -p rstsr-cuda --features docs

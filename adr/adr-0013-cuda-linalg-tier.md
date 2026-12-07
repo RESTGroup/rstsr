@@ -42,30 +42,41 @@ can call them). `rstsr-cuda` depends on `rstsr-core` and
 
 Every CUDA builder (`rstsr-cuda/src/linalg/blas3/trsm.rs`,
 `linalg/lapack_solve/potrf.rs`, `linalg/lapack_eigh/syevd.rs`,
-`sygvd.rs`) and every entry (`linalg/func_impl/<entry>.rs`, with the
-per-matrix reference impls in `linalg/ref_impl_blas.rs` — the eigensolvers
-split one CPU function by routine: `ref_impl_eigh_simple_f`,
-`ref_impl_eigh_generalized_f` and the `b`-dispatching `ref_impl_eigh_f`)
-is a **line-for-line twin** of its CPU file, under the CPU crate's path
-and name. A normalized diff of the two bodies
-(blank lines, comments and indentation stripped; `DeviceCuda` mapped to the
-CPU device parameter) must leave `run()` identical and `internal_run()`
-different in the driver line only. The permitted differences are a closed
-substitution table:
+`sygvd.rs`, each with its seam trait beside it), every translation
+(`src/driver_impl/{cublas,cusolver}/<family>/<routine>.rs` — the CPU
+`driver_impl/{cblas,lapack}/` tree at the CPU's relative paths) and every
+entry (`linalg/func_impl/<entry>.rs`, with the per-matrix reference impls
+in `linalg/ref_impl_blas.rs` — the eigensolvers split one CPU function by
+routine: `ref_impl_eigh_simple_f`, `ref_impl_eigh_generalized_f` and the
+`b`-dispatching `ref_impl_eigh_f`) is a **line-for-line twin** of its CPU
+file, under the CPU tree's path and name. The mechanical rule is skill
+`driver-translation-parity`; its path test
+(`rstsr-cuda/tests/entry_develop/test_path_parity.rs`) is the ratchet and
+its §5 table plus declared exceptions the closed difference list. A
+normalized diff of the two bodies (blank lines, comments and indentation
+stripped; `DeviceCuda` mapped to the CPU device parameter) must leave
+`run()` identical and `internal_run()` different in the driver line and
+its immediate consequences only (the seam call; the info slot and the
+report where the CPU maps `info`; the workspace and the workspace query
+inside the translation). The permitted differences are the substitution
+table:
 
 | CPU | CUDA |
 |---|---|
-| `B::driver_xxx(..)` — blocking, returns `info` | `T::xxx(&handle, ..)?` — enqueued on the handle's stream, `info` written to device memory |
+| `B::driver_xxx(..)` — blocking, returns `info` | `DeviceCuda::driver_xxx(..)?` (the seam, implemented in the translation) → `T::xxx(&handle, ..)?` — enqueued on the handle's stream, `info` written to device memory |
 | `map_lapack_info(info, "<what>")` | the info contract with the same rule and the same name (§4) |
-| `T: BlasFloat`, `B: XxxDriverAPI<T>` | `T: CudaBlasFloat`, `T: XxxScalar`: a scalar trait per routine, carrying the routine's library functions only. `T::Real` comes from `CudaBlasFloat` (through `num::complex::ComplexFloat`, as `BlasFloat` has it); the FFI atom is a fact of the library's scalar trait (`CublasScalar::Atom`, `CusolverScalar::Atom`), not of the routine |
+| `T: BlasFloat`, `B: XxxDriverAPI<T>` | `T: CudaBlasFloat`, `T: XxxScalar` (a scalar trait per routine, carrying the routine's library functions only) plus `DeviceCuda: CudaXxxDriverAPI<T>` (the seam: one implementor by construction, the builder/translation boundary — the builder names no library atom). `T::Real` comes from `CudaBlasFloat` (through `num::complex::ComplexFloat`, as `BlasFloat` has it); the FFI atom is a fact of the library's scalar trait (`CublasScalar::Atom`, `CusolverScalar::Atom`), not of the routine |
 | `blas_int` | `usize` in the builder; `i32::try_from(..)?` at the FFI boundary — refused, never clamped |
 | reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
 | reference impls: `conj_elem`, a host loop over the raw buffer (`trsm_in_place`) | `conj_in_place`: the device's `OpConjAPI::op_muta` kernel, one launch |
-| entries: `R: DataAPI<Data = Vec<T>>`, a `LapackDriverAPI` bound | `R: DataAPI<Data = CudaBuffer<T>>`, no driver bound |
+| entries: `R: DataAPI<Data = Vec<T>>`, a `LapackDriverAPI` bound | `R: DataAPI<Data = CudaBuffer<T>>`, no driver bound and no driver list: the CPU's `trait_def.rs` has no device twin (`DeviceCuda` is the one device type) |
 
-No argument structs, derivation enums or separate driver tier are
-introduced: the builder reuses the existing flag types, and per-dtype impls
-are `duplicate_item` tables.
+No argument structs or derivation enums are introduced: the builder
+reuses the existing flag types, and per-dtype impls are `duplicate_item`
+tables. The driver tier is the CPU's own `driver_impl/` tier, not a new
+one: R2 puts the scalar trait, the `_work` thunk and the driver tier in
+the translation file, and the builder keeps only the struct and the seam
+trait — the retrofit of 2026-12-07.
 
 ### 3. Memory discipline
 
@@ -196,13 +207,16 @@ are declared absent on CUDA, with no hop to the host.
 
 ## Consequences
 
-- A CUDA builder or entry is reviewed by a diff against its CPU file; the
-  values, the ownership of results, the layout handling and the defaults
-  follow from the twin, and the shared conformance body of the CPU devices
-  runs on CUDA unchanged wherever its idioms compile.
-- The builders exist twice (CPU and CUDA); a change to a twinned CPU body
-  must be mirrored by hand, and the normalized diff is the tool that finds
-  an unmirrored change.
+- A CUDA builder, translation or entry is reviewed by a diff against its
+  CPU file, and the path-parity test fails a CPU routine without a device
+  twin or a declared entry; the values, the ownership of results, the
+  layout handling and the defaults follow from the twin, and the shared
+  conformance body of the CPU devices runs on CUDA unchanged wherever its
+  idioms compile.
+- The builders and translations exist twice (CPU and CUDA); a change to a
+  twinned CPU body must be mirrored by hand, and the normalized diff is
+  the tool that finds an unmirrored change (the path test finds a missing
+  or orphan file, not a drifted body).
 - A failed factorization is silent by default: callers who need the error
   query `poisoned()` or set `linalg_check_info`; a failed slice is NaN, so
   it is visible in any later result.
