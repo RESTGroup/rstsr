@@ -13,10 +13,14 @@
 //! `ref_impl_eigh_f` dispatches on `b`.
 
 use crate::device::DeviceCuda;
-use crate::linalg::blas3::trsm::{CublasTrsmScalar, TRSM};
-use crate::linalg::lapack_eigh::syevd::{CusolverSyevdScalar, SYEVD};
-use crate::linalg::lapack_eigh::sygvd::{CusolverSygvdScalar, SYGVD};
-use crate::linalg::lapack_solve::potrf::{CusolverPotrfScalar, POTRF};
+use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
+use crate::driver_impl::cusolver::eigh::syevd::CusolverSyevdScalar;
+use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
+use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
+use crate::linalg::blas3::trsm::TRSM;
+use crate::linalg::lapack_eigh::syevd::SYEVD;
+use crate::linalg::lapack_eigh::sygvd::SYGVD;
+use crate::linalg::lapack_solve::potrf::POTRF;
 use crate::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
 

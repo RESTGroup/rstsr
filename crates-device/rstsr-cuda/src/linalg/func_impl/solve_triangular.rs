@@ -3,7 +3,7 @@
 //! shared: it is bound on `LapackDriverAPI`).
 
 use crate::device::DeviceCuda;
-use crate::linalg::blas3::trsm::CublasTrsmScalar;
+use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;

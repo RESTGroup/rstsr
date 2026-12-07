@@ -1,91 +1,46 @@
-//! The CUDA `trsm` builder, a line-for-line twin of
+//! The CUDA `TRSM_` builder, a line-for-line twin of
 //! `rstsr_blas_traits::blas3::trsm` (the CPU builder cannot be shared: its
-//! `BlasDriverBaseAPI` pins `Raw = Vec<T>`).
+//! `BlasDriverBaseAPI` pins `Raw = Vec<T>`). The translation it calls — the
+//! typed FFI entry and the driver tier — is `driver_impl/cublas/blas3/trsm.rs`;
+//! the seam trait below is the CPU's `TRSMDriverAPI`, redeclared beside the
+//! builder (ADR-0013).
 //!
-//! The one substitution is the driver line: `cublas<t>trsm` is enqueued on the
-//! stream under the handle lock, at the handle's own math mode (no call of
-//! this crate leaves a mode on the handle). A `ConjTrans` factor outside
-//! the preferred order materializes `conj(Aᵀ)`, as the CPU builder does.
+//! The one substitution is the driver line: `DeviceCuda::driver_trsm` enqueues
+//! `cublas<t>trsm` on the stream under the handle lock, at the handle's own
+//! math mode (no call of this crate leaves a mode on the handle). A `ConjTrans`
+//! factor outside the preferred order materializes `conj(Aᵀ)`, as the CPU
+//! builder does.
 
-use crate::cublas_wrap::{flags, with_math_mode, CublasHandle, CublasScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::prelude_dev::*;
-use cudarc::cublas::sys::{cublasCtrsm_v2, cublasDtrsm_v2, cublasStrsm_v2, cublasZtrsm_v2};
 use derive_builder::Builder;
-use duplicate::duplicate_item;
 use num::Complex;
 use rstsr_core::tensor::manipulation::flip_trans::flip_trans;
 
-/// The scalars `cublas<t>trsm` covers: one routine per dtype. The FFI atom
-/// is [`CublasScalar::Atom`], a fact of the library, not of the routine.
-pub trait CublasTrsmScalar: CudaBlasFloat + CublasScalar {
-    /// One column-major `cublas<t>trsm` call, enqueued on the handle's stream.
-    /// The twin of `TRSMDriverAPI::driver_trsm`, which needs no handle: a CPU
-    /// device finds its library by itself.
+/// The CPU's `TRSMDriverAPI`, the seam between the builder and the
+/// translation: the column-major `trsm` call, the operands as views.
+pub trait CublasTrsmDriverAPI<T: CudaBlasFloat> {
+    /// Solve `op(a)·x = alpha·b` for `x`, overwriting `b`, enqueued on the
+    /// device's stream.
     ///
     /// # Safety
-    /// `a`, `b` live device pointers with the extents implied by the call.
+    /// `a` a live `m x m` (or `n x n`) operand, `b` a live `m x n` operand,
+    /// both on the device's stream.
     #[allow(clippy::too_many_arguments)]
-    unsafe fn trsm(
-        blas: &CublasHandle,
+    unsafe fn driver_trsm(
+        device: &DeviceCuda,
+        order: FlagOrder,
         side: FlagSide,
         uplo: FlagUpLo,
         transa: FlagTrans,
         diag: FlagDiag,
         m: usize,
         n: usize,
-        alpha: Self,
-        a: *const Self,
-        lda: usize,
-        b: *mut Self,
-        ldb: usize,
+        alpha: T,
+        a: &TensorView<'_, T, DeviceCuda, Ix2>,
+        b: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
     ) -> Result<()>;
-}
-
-#[duplicate_item(
-    T             trsm_func;
-   [f32          ] [cublasStrsm_v2];
-   [f64          ] [cublasDtrsm_v2];
-   [Complex<f32> ] [cublasCtrsm_v2];
-   [Complex<f64> ] [cublasZtrsm_v2];
-)]
-impl CublasTrsmScalar for T {
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn trsm(
-        blas: &CublasHandle,
-        side: FlagSide,
-        uplo: FlagUpLo,
-        transa: FlagTrans,
-        diag: FlagDiag,
-        m: usize,
-        n: usize,
-        alpha: Self,
-        a: *const Self,
-        lda: usize,
-        b: *mut Self,
-        ldb: usize,
-    ) -> Result<()> {
-        let trans = flags::trans(transa)?;
-        let (m, n, lda, ldb) = (i32::try_from(m)?, i32::try_from(n)?, i32::try_from(lda)?, i32::try_from(ldb)?);
-        let status = with_math_mode(blas, None, |h| unsafe {
-            trsm_func(
-                h,
-                flags::side(side),
-                flags::uplo(uplo),
-                trans,
-                flags::diag(diag),
-                m,
-                n,
-                (&alpha as *const T).cast::<Self::Atom>(),
-                a.cast::<Self::Atom>(),
-                lda,
-                b.cast::<Self::Atom>(),
-                ldb,
-            )
-        })?;
-        crate::cublas_wrap::check("trsm", status)
-    }
 }
 
 /// The CUDA twin of `TRSM_` (see the module doc).
@@ -116,7 +71,8 @@ where
 
 impl<'b, T> TRSM_<'_, 'b, T>
 where
-    T: CublasTrsmScalar,
+    T: CudaBlasFloat,
+    DeviceCuda: CublasTrsmDriverAPI<T>,
 {
     /// Solve the triangular system in place (the CPU builder's `run`).
     pub fn run(self) -> Result<TensorMutable2<'b, T, DeviceCuda>> {
@@ -191,21 +147,13 @@ where
             return overwritable_convert_with_order(b, ColMajor).map(|b| b.clone_to_mut());
         }
         rstsr_assert!(a.f_prefer(), RuntimeError)?;
-        let lda = a.testify_ld(ColMajor, "A")?;
         // prepare output
         let mut b = overwritable_convert_with_order(b, ColMajor)?;
         // perform blas
-        let ptr_a = a.as_ptr();
-        let mut b_view = b.view_mut();
-        let ldb = b_view.testify_ld(ColMajor, "B")?;
-        let ptr_b = b_view.as_mut_ptr();
-        let blas = a
-            .device()
-            .stream()
-            .cublas()
-            .ok_or_else(|| rstsr_error!(UnImplemented, "cublas: cuBLAS is not available on this device"))?;
         // SAFETY: pointers and extents as checked above
-        unsafe { T::trsm(blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)? };
+        unsafe {
+            DeviceCuda::driver_trsm(a.device(), ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?;
+        }
         Ok(b.clone_to_mut())
     }
 }

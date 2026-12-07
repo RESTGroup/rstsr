@@ -5,7 +5,7 @@
 //! `linalg_check_info` flag the call raises the `POTRF` error as the CPU does.
 
 use crate::device::DeviceCuda;
-use crate::linalg::lapack_solve::potrf::CusolverPotrfScalar;
+use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;

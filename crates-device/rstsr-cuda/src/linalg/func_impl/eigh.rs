@@ -6,8 +6,8 @@
 //! the CPU does.
 
 use crate::device::DeviceCuda;
-use crate::linalg::lapack_eigh::syevd::CusolverSyevdScalar;
-use crate::linalg::lapack_eigh::sygvd::CusolverSygvdScalar;
+use crate::driver_impl::cusolver::eigh::syevd::CusolverSyevdScalar;
+use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;

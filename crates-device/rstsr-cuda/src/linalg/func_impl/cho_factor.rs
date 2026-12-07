@@ -32,7 +32,7 @@
 //! `InvalidLayout` error.
 
 use crate::device::DeviceCuda;
-use crate::linalg::lapack_solve::potrf::CusolverPotrfScalar;
+use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;

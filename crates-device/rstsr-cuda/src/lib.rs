@@ -200,6 +200,7 @@ pub mod cusolver_wrap;
 #[cfg(cutensor_bindings)]
 pub mod cutensor_wrap;
 pub mod device;
+pub mod driver_impl;
 pub mod dtype;
 #[cfg(cutensor_bindings)]
 pub mod einsum;
