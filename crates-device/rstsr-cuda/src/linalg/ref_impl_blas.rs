@@ -5,6 +5,12 @@
 //! The substitutions: the CPU thread-pool pin (`with_blas_num_threads`) has no
 //! counterpart, and the in-place conjugation of `trsm_in_place` is the
 //! device's `conj` kernel instead of a host function over the raw buffer.
+//!
+//! The eigh branch is the one split: the CPU's `ref_impl_eigh_simple_f` carries
+//! both driver arms, while the CUDA drivers are bound per routine, so
+//! `ref_impl_eigh_simple_f` (the `syevd` scalar) and
+//! `ref_impl_eigh_generalized_f` (the `sygvd` scalar) are the two halves and
+//! `ref_impl_eigh_f` dispatches on `b`.
 
 use crate::device::DeviceCuda;
 use crate::linalg::blas3::trsm::{CublasTrsmScalar, TRSM};
@@ -112,14 +118,17 @@ type EighOutput<'a, T> =
 
 /// Diagonalize one standard matrix slice (the standard branch of the CPU
 /// `ref_impl_eigh_simple_f`): the driver by name (`"evd"` default; any other
-/// name is refused). With `eigvals_only`, `a` is scratch; otherwise the
-/// eigenvectors are returned in `a`'s buffer. A failed matrix is NaN-filled
-/// and recorded, or raised under the `linalg_check_info` flag.
+/// name is refused). A `b` is refused, the generalized problem belongs to
+/// `ref_impl_eigh_generalized_f`. With `eigvals_only`, `a` is scratch;
+/// otherwise the eigenvectors are returned in `a`'s buffer. A failed matrix is
+/// NaN-filled and recorded, or raised under the `linalg_check_info` flag.
 pub fn ref_impl_eigh_simple_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
 where
     T: CusolverSyevdScalar,
 {
-    let EighArgs_ { a, b: _, uplo, eigvals_only, eig_type: _, subset_by_index, subset_by_value, driver } = eigh_args;
+    let EighArgs_ { a, b, uplo, eigvals_only, eig_type: _, subset_by_index, subset_by_value, driver } = eigh_args;
+    // the generalized problem is the other branch's: refuse it rather than discard `b`
+    rstsr_assert!(b.is_none(), InvalidValue, "eigh: the standard form takes no `b`")?;
     // the builder accepts a subset, but no driver computes one: refuse it rather than discard it
     rstsr_assert!(
         subset_by_index.is_none() && subset_by_value.is_none(),
@@ -140,12 +149,16 @@ where
 }
 
 /// Diagonalize one generalized slice `a v = λ b v` (the generalized branch of
-/// the CPU `ref_impl_eigh_simple_f`); the driver by name (`"gvd"` default).
+/// the CPU `ref_impl_eigh_simple_f`); the driver by name (`"gvd"` default). A
+/// missing `b` is refused, the standard problem belongs to
+/// `ref_impl_eigh_simple_f`.
 pub fn ref_impl_eigh_generalized_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
 where
     T: CusolverSygvdScalar,
 {
     let EighArgs_ { a, b, uplo, eigvals_only, eig_type, subset_by_index, subset_by_value, driver } = eigh_args;
+    // the standard problem is the other branch's: refuse it before `b` is unwrapped
+    rstsr_assert!(b.is_some(), InvalidValue, "eigh: the generalized form needs `b`")?;
     // the builder accepts a subset, but no driver computes one: refuse it rather than discard it
     rstsr_assert!(
         subset_by_index.is_none() && subset_by_value.is_none(),

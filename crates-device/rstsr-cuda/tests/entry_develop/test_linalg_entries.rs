@@ -1,11 +1,13 @@
 //! The `rt::linalg` entries on hardware, beyond the shared conformance body
 //! (`tests/linalg_func`): the failure contract through the entries (the first
 //! failed slice of a stack by its index, the NaN fill, the opt-in error), the
+//! entry-level residuals and argument-form refusals of the eigensolvers, the
 //! silence of the solve entries on a singular factor, and what the results own
 //! (allocation witness).
 
 use num::Complex;
 use rstsr::prelude::*;
+use rstsr_cuda::linalg::ref_impl_blas::{ref_impl_eigh_generalized_f, ref_impl_eigh_simple_f};
 use rstsr_cuda::prelude_dev::*;
 
 use crate::host_nd;
@@ -316,6 +318,20 @@ fn sym(ok: bool, k: usize, n: usize) -> Vec<f64> {
     (0..n * n).map(|idx| m[(idx / n).max(idx % n) * n + (idx / n).min(idx % n)]).collect()
 }
 
+/// A Hermitian `c32` slot of the `sym` family: the real part symmetric, the
+/// imaginary part antisymmetric (diagonal real), so the conjugation path is
+/// exercised.
+fn herm_c32(ok: bool, k: usize, n: usize) -> Vec<Complex<f32>> {
+    let s = sym(ok, k, n);
+    let g = |i: usize, j: usize| ((k + i + 2 * j) % 5) as f32 / 5.0;
+    (0..n * n)
+        .map(|idx| {
+            let (i, j) = (idx / n, idx % n);
+            Complex::new(s[idx] as f32, if i == j { 0.0 } else { g(i, j) - g(j, i) })
+        })
+        .collect()
+}
+
 /// `max |A V − V Λ|` over every slot of a stack, in the device order.
 fn eigh_residual(a: &[Vec<f64>], w: &[f64], v: &[f64], n: usize, batch: usize, order: FlagOrder) -> f64 {
     let mut worst = 0.0f64;
@@ -389,6 +405,56 @@ fn eigh_entries_stack_both_orders() {
         assert!(err < 1e-12, "the mutable form must write V into its buffer ({err}), {order:?}");
         assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "a clean stack records nothing, {order:?}");
     }
+}
+
+/// `f32` and `c32` go through the eigh entries (the shared body is f64/c64):
+/// the residual of each result, `eigvalsh` agreeing with `eigh`, and the
+/// ascending order.
+#[test]
+fn eigh_entries_serve_f32_and_c32() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 4usize;
+
+    // f32: the real symmetric slot, the residual taken in f64
+    let a_data: Vec<f32> = sym(true, 0, n).iter().map(|&v| v as f32).collect();
+    let a = rt::asarray((a_data.clone(), [n, n].c(), &dev)).into_dim::<Ix2>();
+    let res = rt::linalg::eigh_f(a.view()).expect("f32 eigh");
+    let w: Vec<f32> = host_nd(&res.eigenvalues);
+    assert!(w.iter().all(|x| x.is_finite()), "f32 w = {w:?}");
+    assert!(w.windows(2).all(|p| p[0] <= p[1]), "f32: w not ascending, {w:?}");
+    let v: Vec<f32> = host_nd(&res.eigenvectors);
+    let mut worst = 0.0f64;
+    for i in 0..n {
+        for j in 0..n {
+            let av: f64 = (0..n).map(|t| a_data[i * n + t] as f64 * v[t * n + j] as f64).sum();
+            worst = worst.max((av - v[i * n + j] as f64 * w[j] as f64).abs());
+        }
+    }
+    assert!(worst < 1e-4, "f32 eigh residual {worst}");
+    let w2: Vec<f32> = host_nd(&rt::linalg::eigvalsh_f(a.view()).expect("f32 eigvalsh"));
+    let err = w.iter().zip(&w2).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+    assert!(err < 1e-4, "f32 eigvalsh disagrees with eigh by {err}");
+
+    // c32: the Hermitian slot, so the residual is complex
+    let a_data = herm_c32(true, 0, n);
+    let a = rt::asarray((a_data.clone(), [n, n].c(), &dev)).into_dim::<Ix2>();
+    let res = rt::linalg::eigh_f(a.view()).expect("c32 eigh");
+    let w: Vec<f32> = host_nd(&res.eigenvalues);
+    assert!(w.iter().all(|x| x.is_finite()), "c32 w = {w:?}");
+    assert!(w.windows(2).all(|p| p[0] <= p[1]), "c32: w not ascending, {w:?}");
+    let v: Vec<Complex<f32>> = host_nd(&res.eigenvectors);
+    let mut worst = 0.0f64;
+    for i in 0..n {
+        for j in 0..n {
+            let av: Complex<f32> = (0..n).map(|t| a_data[i * n + t] * v[t * n + j]).sum();
+            worst = worst.max((av - v[i * n + j] * Complex::new(w[j], 0.0)).norm() as f64);
+        }
+    }
+    assert!(worst < 1e-4, "c32 eigh residual {worst}");
+    let w2: Vec<f32> = host_nd(&rt::linalg::eigvalsh_f(a.view()).expect("c32 eigvalsh"));
+    let err = w.iter().zip(&w2).map(|(x, y)| (x - y).abs()).fold(0.0f32, f32::max);
+    assert!(err < 1e-4, "c32 eigvalsh disagrees with eigh by {err}");
 }
 
 /// The generalized entries: `a v = λ b v` with the batch of `b` broadcast
@@ -508,6 +574,44 @@ fn generalized_eigh_info_contract_through_the_entries() {
     }
 }
 
+/// A failed complex pencil is NaN in both components of the eigenvectors and
+/// in the real eigenvalues; the failure is recorded with its info.
+#[test]
+fn failed_c32_pencil_is_nan_in_both_components() {
+    require_cuda!();
+    let dev = DeviceCuda::default().new_stream();
+    let n = 4usize;
+    let a_data = herm_c32(true, 0, n);
+    // the identity with a negative pivot at (1, 1): `b` is not positive definite
+    let b_data: Vec<Complex<f32>> = (0..n * n)
+        .map(|idx| {
+            let v = if idx / n != idx % n {
+                0.0
+            } else if idx == n + 1 {
+                -1.0
+            } else {
+                1.0
+            };
+            Complex::new(v, 0.0)
+        })
+        .collect();
+    let a = rt::asarray((a_data, [n, n].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((b_data, [n, n].c(), &dev)).into_dim::<Ix2>();
+
+    let res = rt::linalg::eigh_f((a.view(), b.view(), Lower, 1)).expect("the default policy returns");
+    let w: Vec<f32> = host_nd(&res.eigenvalues);
+    assert!(w.iter().all(|x| x.is_nan()), "c32: w is NaN, got {w:?}");
+    let v: Vec<Complex<f32>> = host_nd(&res.eigenvectors);
+    assert!(
+        v.iter().all(|z| z.re.is_nan() && z.im.is_nan()),
+        "c32: a failed pencil is NaN in both components, got {:?}",
+        &v[..4]
+    );
+    let record = rt::cuda::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+    assert_eq!((record.routine, record.slice), ("Lapack SYGVD", 0));
+    assert!(record.info > 0);
+}
+
 /// The argument forms: a set subset is refused, `"ev"`/`"gv"` (drivers the
 /// device does not have) are `InvalidValue`, the `eigvals_only` mismatch of
 /// each form is `InvalidValue`.
@@ -531,6 +635,15 @@ fn eigh_argument_forms_refuse_what_the_cpu_refuses() {
     )
     .map(|_| ())
     .expect_err("subset refused");
+    assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+    // the generalized branch carries the same refusal
+    let a0 = a();
+    let b0 = b();
+    let err = rt::linalg::eigh_f(
+        rt::linalg::EighArgs::default().a(a0.view()).b(b0.view()).subset_by_index((0, 1)).build().unwrap(),
+    )
+    .err()
+    .expect("generalized subset refused");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
 
     for driver in ["ev", "syev", ""] {
@@ -556,6 +669,18 @@ fn eigh_argument_forms_refuse_what_the_cpu_refuses() {
     let err =
         rt::linalg::eigvalsh_f(rt::linalg::EighArgs::default().a(a().view()).eigvals_only(false).build().unwrap())
             .expect_err("eigvalsh refuses eigvals_only = false");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+
+    // the ref impls refuse the form of the other branch (no silently ignored `b`)
+    let a0 = a();
+    let b0 = b();
+    let err = ref_impl_eigh_simple_f(rt::linalg::EighArgs::default().a(a0.view()).b(b0.view()).build().unwrap())
+        .err()
+        .expect("the standard ref impl refuses `b`");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+    let err = ref_impl_eigh_generalized_f(rt::linalg::EighArgs::default().a(a0.view()).build().unwrap())
+        .err()
+        .expect("the generalized ref impl needs `b`");
     assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
 
     // the defaults go through: driver unset, eigvals_only false for eigh;
