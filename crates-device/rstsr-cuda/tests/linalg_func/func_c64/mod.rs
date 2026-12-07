@@ -24,6 +24,9 @@ use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 mod cho_factor;
 mod cho_solve;
 mod cholesky;
+mod eigh;
+mod eigvalsh;
+mod generalized_eigh;
 mod solve_triangular;
 
 /// A failed factorization raises only under the `linalg_check_info` flag;
