@@ -8,6 +8,7 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 | [`lapack_solve::potrf`](lapack_solve::potrf) | the `potrf` builder (cuSOLVER) |
 | [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolvers (cuSOLVER): the FFI entry, the `_work` tier with the layout branch, the driver tier, the builder |
 | `layout` | the row-major bridge of the `_work` tiers: the pack and the write-back (the `lapack/` `RowMajor` arm of the BLAS devices) |
+| `kernels/transpose.rs` | the relayout kernel behind `layout`: one 2-D tile copied between two storages of the same matrix, each side through its own strides |
 | [`ref_impl_blas`] | the per-matrix reference impls the entries loop over (`rstsr_linalg_traits::ref_impl_blas` minus its LAPACK half) |
 | [`func_impl`] | the `rt::linalg` entries: the `LinalgAPI` impls for `DeviceCuda`, one file per function |
 | [`info`], [`poison`], `kernels/poison.rs` | the info contract |
@@ -46,7 +47,7 @@ bound is narrowed.
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)?`: enqueued on the handle's stream under the handle lock, at the handle's own math mode |
 | `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | the workspace-size query (a host call, made on every call), then `T::potrf(&handle, uplo_call, n, a, lda, workspace, lwork, info)?`: enqueued, `info` written to device memory |
 | `B::driver_syevd(order, jobz, uplo, n, a, lda, w) -> info` | `driver_syevd(&device, order, jobz, uplo, n, &mut a, w, &info)?` (and `driver_sygvd(.., &mut a, &mut b, ..)`): the two tiers of the CPU vendor file, `info` the builder's slot |
-| the `RowMajor` arm of `driver_impl/lapack/<family>/<routine>.rs`: `a_t` from `uninitialized_vec`, `orderchange_out_r2c/c2r_ix2_cpu_serial` | `layout`: `pack_r2c` (a `CudaBuffer` scratch, the `relayout2d` kernel) and `unpack_c2r` (the same kernel, the write-back) |
+| the `RowMajor` arm of `driver_impl/lapack/<family>/<routine>.rs`: `a_t` from `uninitialized_vec`, `orderchange_out_r2c/c2r_ix2_cpu_serial` | `layout`: `pack_r2c` (a `CudaBuffer` scratch, the `relayout2d` kernel) and `unpack_c2r` (the same kernel, the write-back) — the CPU bridge packs a full-matrix output, so this one packs; the flag-flip route of the one-triangle builders does not serve one |
 | `if *info != 0 { return *info; }` before the back-transpose | the write-back kernel reads the slot on the device and returns early on a nonzero `info`: the rule without a host wait |
 | `lwork_from_query` / `MAX(1, ·)` clamps | `usize` from the query (i32 at the FFI boundary, checked), `.max(1)` |
 | `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
@@ -63,8 +64,9 @@ enum conversions live with the machine layer (`cublas_wrap::flags`,
 ## Layout
 
 The CPU builders' own logic, unchanged: a row-major slice is the
-column-major reading of the same bytes (`Aᵀ`), served by views and flag
-flips, never by a copy. The library is always called column-major; the
+column-major reading of the same bytes (`Aᵀ`). `potrf` and `trsm` serve it
+by views and flag flips, never by a copy; the eigensolvers pack it, as the
+CPU's `lapack/` arm does. The library is always called column-major; the
 default `uplo` follows the device order (`Lower` under row-major, `Upper`
 under column-major).
 
@@ -74,6 +76,15 @@ under column-major).
   branch does the same, then presents `aᵀ` (`a.t()`), reverses `b`, and
   flips `side` and `uplo` for the presentation (the result is reversed
   back).
+- `syevd`/`sygvd` (the `_work` tiers): the pack bridge (`layout`,
+  `kernels/transpose.rs`). A row-major operand is relaid out into a tight
+  column-major scratch (`ld = n.max(1)`), the routine is called with the
+  caller's `uplo` — no flip, the scratch holds the same matrix — and the
+  result is written back only when `info == 0`, which the kernel reads on
+  the device. A column-major operand is served in place. The first draft's
+  view trick (`uplo.flip()` plus one in-place conjugate-transpose of `V`
+  for `RowMajor && 'V'`) is not what landed: the CPU bridge packs, so this
+  one packs.
 - `ConjTrans` on a factor outside the preferred order materializes
   `conj(Aᵀ)`, as the CPU does. The `cho_solve` reference impl avoids that
   copy for an off-order factor: `trsm_in_place` runs the conjugated step as
@@ -82,10 +93,11 @@ under column-major).
 ## Memory contract
 
 As on the CPU: nothing extra for a mutable input already in the branch
-order (either storage order); one contiguous copy when the input is
-immutable or its layout disagrees with the branch order, written back by
-`clone_to_mut`. The builders are per matrix as on the CPU; the stack loop
-belongs to the entry. The `alloc_trace` feature counts the live buffers
+order (either storage order) — except the eigensolvers, whose full-matrix
+output packs a row-major operand (the last four rows below); one
+contiguous copy when the input is immutable or its layout disagrees with
+the branch order, written back by `clone_to_mut`. The builders are per
+matrix as on the CPU; the stack loop belongs to the entry. The `alloc_trace` feature counts the live buffers
 (`rstsr_cuda::buffer::alloc_trace_delta`); the tests assert the input-copy
 column.
 
@@ -102,13 +114,24 @@ returns):
 | `trsm`, immutable `b` | 1 (the fresh result) | +1 | — | — | +1 copy |
 | `trsm`, `b` mutable off the branch order | 1 (work, written back) | +1 | — | — | +2 copies |
 | `trsm`, `ConjTrans` on an out-of-order `a` | 1 (`conj(Aᵀ)`) | +1 | — | — | +1 copy |
+| `syevd`, column-major operand | 0 | 3: `w`, workspace, info slot | 1 (4 B: the info slot) | 0 | 2 (one poison per output) |
+| `syevd`, row-major operand | 1 (the pack scratch of `a`, written back) | +1 | — | — | +2 (the pack, the write-back) |
+| `sygvd`, column-major operands | 0 | 3: `w`, workspace, info slot | 1 (4 B: the info slot) | 0 | 2 (one poison per output) |
+| `sygvd`, row-major operands | 2 (the pack scratches of `a` and `b`, written back) | +2 | — | — | +4 (two packs, two write-backs) |
+
+Both eigensolvers query the workspace size on the host on every call (no
+buffer, no copy) and allocate it from the stream pool: about 4.2 n²
+elements in the matrix dtype, `sygvd` with a 2²¹-element floor at small n.
+`eigvalsh` asks the same builders for eigenvalues only (`jobz = 'N'`), so
+its rows are the same: the pack and the write-back do not depend on
+`jobz`.
 
 Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
 scratch allocation and upload), `cho_factor` the same when `clean`,
 `cho_solve` two `trsm` calls (and two `conj` launches for an out-of-order
-`ConjTrans` step), `solve_triangular` one. Under `linalg_check_info` the
-poison launch is replaced by one D2H copy of the info slot and one stream
-wait.
+`ConjTrans` step), `solve_triangular` one. Under `linalg_check_info` each
+report reads the info slot back instead — one D2H copy and one stream wait
+per output — so an eigensolver call pays two.
 
 ## Info and poison (`info.rs`, `poison.rs`)
 
@@ -168,3 +191,24 @@ CPU's bound order (`T` scalar, then the `D` bounds; the `LapackDriverAPI`
 bound has no counterpart). A failed generalized slice is NaN in both
 outputs: the report runs on the eigenvector buffer and on the fresh `w`
 stack alike.
+
+## Drivers
+
+`eigh` picks its branch by the problem, not by the driver name: a call with
+`b` is the generalized form, without it the standard form. The name then
+selects the routine inside the branch, and only the `*d` drivers are bound:
+
+| form | `driver` | routine |
+|---|---|---|
+| standard | `"evd"` (default) | `syevd` |
+| standard | `"ev"` | refused, `InvalidValue`: the plain `syev` driver has no cuSOLVER binding |
+| generalized | `"gvd"` (default) | `sygvd` |
+| generalized | `"gv"` | refused, `InvalidValue`, same reason |
+| either | any other name | refused, `InvalidValue` |
+
+The remaining refusals are the problem form (a standard call carrying `b`,
+a generalized one without it: `InvalidValue`), the subset request
+(`UnImplemented`, as the CPU refuses it) and, in the generalized form,
+`itype` outside `1..=3` (the enum conversion, `InvalidValue`); the standard
+form ignores `eig_type`, as the CPU does. `eigvalsh` takes no driver name:
+it asks the same two builders for eigenvalues only.

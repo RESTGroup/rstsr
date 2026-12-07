@@ -43,3 +43,7 @@ Re-exported at the module root: `check` and `CusolverHandle`
   query it per call and hand the buffer straight to the call — the query
   itself is host-only and accepts null pointers, but a call with a null
   workspace segfaults rather than returning an error.
+- `syevj`/`sygvj` are bound by cudarc but unused: the entries follow the
+  CPU's `evd`/`gvd` drivers. Their `params = NULL` segfaults as well (the
+  query accepts it), so a later Jacobi arm needs an RAII `SyevjInfo` per
+  call, at the library defaults.
