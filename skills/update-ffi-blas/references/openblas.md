@@ -3,7 +3,8 @@
 Upstream: [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS). The crate
 generates two modules, `blas` (the Fortran interface from `common_interface.h`)
 and `cblas`; the `lapack` and `lapacke` modules are **not** generated here - by
-design their source files are symlinks into `rstsr-lapack-ffi`.
+design only their `ffi_content.rs` is a git symlink into `rstsr-lapack-ffi`,
+while their `mod.rs` and `loader.rs` are generated here and load OpenBLAS.
 
 ## Upstream checkout
 
@@ -49,10 +50,16 @@ cd rstsr-openblas-ffi/scripts
 <python> perform_bindgen.py
 ```
 
-It regenerates the files under `src/blas/` and `src/cblas/` and runs
-`cargo fmt -p rstsr-openblas-ffi`. `scripts/tmp/` and `src/*/mod_template.rs`
-are gitignored scratch. Generation requires a Linux host (the Linux-only
-affinity API pulls in `<sched.h>`).
+It regenerates the three files under `src/blas/` and `src/cblas/`, rewrites
+`mod.rs` and `loader.rs` for the shared `src/lapack/` and `src/lapacke/`
+(keeping their `ffi_content.rs` symlinks), and runs `cargo fmt -p
+rstsr-openblas-ffi`. `scripts/tmp/` is gitignored scratch. Generation requires
+a Linux host (the Linux-only affinity API pulls in `<sched.h>`).
+
+`python3 perform_bindgen.py --check` regenerates into `scripts/tmp/` and
+compares the committed output (rustfmt-normalized), including the two symlink
+targets; it needs the `rstsr-lapack-ffi` output. Non-zero exit on drift. CI
+runs it in `.github/workflows/clippy.yml` (`bindings-drift`).
 
 Toolchain: `bindgen` CLI (0.73.2 at last run; it reproduced the pre-existing
 bindings byte-for-byte except the version stamp), Python with `tree_sitter` +
@@ -67,9 +74,10 @@ the pattern in the generator - never edit the generated files.
 
 Upstream declares `openblas_getaffinity` / `openblas_setaffinity` (and pulls
 `<sched.h>` for `cpu_set_t`) under `#ifdef OPENBLAS_OS_LINUX`. The generator
-defines that macro so the pair is bound, then gates the generated items with
-`#[cfg(target_os = "linux")]` in all generated files (including the dyload
-trio); `cpu_set_t` / `__cpu_mask` are gated too. The define must stay
+defines that macro so the pair is bound, then gates the generated items in
+`ffi_content.rs` with `#[cfg(target_os = "linux")]`; `cpu_set_t` /
+`__cpu_mask` are gated too (the loader chooses its versioned candidate with
+`cfg!(target_os = "linux")`). The define must stay
 *valueless* - a valued `#define OPENBLAS_OS_LINUX 1` leaks into bindgen output
 as a `pub const`. When the runtime library lacks the symbols, dynamic loading
 yields `None` for them.
@@ -84,10 +92,12 @@ for f in blas cblas lapack lapacke; do
 done
 cargo check -p rstsr-openblas-ffi                                     # default: blas, cblas, lapack
 cargo check -p rstsr-openblas-ffi --features dynamic_loading,ilp64
+cargo check -p rstsr-openblas-ffi --features dynamic_loading,lp64_as_int
 cargo check -p rstsr-openblas-ffi --no-default-features --features "blas,cblas,lapack,lapacke,dynamic_loading,ilp64"
 cargo check -p rstsr-openblas-ffi --no-default-features --features blas,quad_precision    # and ex_precision
-cargo clippy --all-targets --all-features -- -D warnings              # CI
+cargo clippy -p rstsr-openblas-ffi --all-targets --all-features -- -D warnings   # CI
 cargo fmt --all -- --check                                            # CI
+cd rstsr-openblas-ffi/scripts && python3 perform_bindgen.py --check   # drift gate
 ```
 
 - `cargo check --all-features` fails on purpose: `quad_precision` +
@@ -97,10 +107,12 @@ cargo fmt --all -- --check                                            # CI
 - The crate has no test suite. For a runtime smoke, use a scratch example
   (e.g. `cblas::openblas_get_config` + a `dgemm_` product) run with
   `--features dynamic_loading` against the system OpenBLAS, then delete it.
-- No automated checker yet, and the lapack checker is not applicable. Do the
-  header diff above, a symbol set-diff of `src/{blas,cblas}/ffi_extern.rs`
-  against the headers, and grep for leftovers (`blasint`, local `blas_int`
-  alias, local `CBLAS_*` enum definitions, `CBLAS_LAYOUT`).
+- No automated coverage checker; `--check` only proves the regeneration is
+  reproducible. Do the header diff above, a symbol set-diff of
+  `src/{blas,cblas}/ffi_content.rs` against the headers, and grep for leftovers
+  (`blasint`, local `blas_int` alias, local `CBLAS_*` enum definitions,
+  `CBLAS_LAYOUT`). The shared `lapack`/`lapacke` bodies are the same files as
+  in `rstsr-lapack-ffi`, so its coverage audit applies to them.
 
 ## Pitfalls
 

@@ -30,7 +30,7 @@ rstsr-agents/
     ├── api-cheatsheet-conventions/ # RSTSR<->NumPy/SciPy cheat-sheet pages, parity tests, spec-page refresh
     ├── rstsr-faer-py-tests/   #   grade rstsr-faer-py (rstsr_faer.api) against array-api-tests (self-contained scripts/)
     ├── crate-publish/         #   rstsr release via release-plz
-    ├── update-ffi-blas/       #   rstsr-ffi binding updates (references/lapack.md, openblas.md, mkl.md, aocl.md + checker)
+    ├── update-ffi-blas/       #   rstsr-ffi binding updates (references/ for all seven crates + lapack checker)
     ├── lapacke-translation/  #   translate/retrofit LAPACK drivers in rstsr-blas-traits (policy: ADR-0009)
     ├── update-ffi-dlpack/     #   dlpack-ffi binding updates (checker script; check/update modes)
     ├── git-commit-coauthor/   #   commit trailers + attribution (+ coauthor.sh)

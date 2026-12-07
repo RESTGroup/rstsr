@@ -51,41 +51,42 @@ new install and byte-verify (any difference beyond the ones upstream really
 changed is a sign of a hand edit or a stale copy).
 
 Until 2026-10 the crate also vendored `header/symbol_table.txt` (a 2.5 MB
-`nm -D` dump of `libmkl_rt.so`) that `gen_lapack.py` asserted against. It was
+`nm -D` dump of `libmkl_rt.so`) for a generator-side coverage assert. It was
 removed as repository noise; the library-coverage check now lives in this
-procedure (see Verification) instead of in the generator.
+procedure (see Verification).
 
 ## Generator
 
-Six jupytext-style scripts under `rstsr-mkl-ffi/scripts/`, run as plain Python
-from that directory (cwd matters - paths are built from `os.getcwd()`), with
-the Python that carries `tree_sitter` + `tree_sitter_rust` and the `bindgen`
-CLI on PATH:
+Two jupytext-style scripts under `rstsr-mkl-ffi/scripts/`: `perform_bindgen.py`
+generates the five modules, and `gen_types.py` produces the generated half of
+`src/mkl_types.rs`. Run them as plain Python from that directory (cwd matters -
+paths are built from `os.getcwd()`), with the Python that carries
+`tree_sitter` + `tree_sitter_rust` and the `bindgen` CLI on PATH:
 
 ```bash
 cd rstsr-mkl-ffi/scripts
-python gen_types.py && python gen_blas.py && python gen_cblas.py \
-    && python gen_lapack.py && python gen_lapacke.py && python gen_service.py
+python3 perform_bindgen.py      # five modules: three files each + cargo fmt
+python3 gen_types.py            # only the generated half of src/mkl_types.rs
 ```
 
-- `gen_types.py` **must run first**: it writes `scripts/tmp/mkl_types_rstsr.h`
-  by rewriting object-like `#define`s in `mkl_types.h` into `typedef`s, and
-  every other preprocessed header includes it. It is the only script that does
-  not touch `src/`.
-- Each other script: copy `header/` -> `scripts/tmp/`, write
-  `tmp/<X>_rstsr.h`, run bindgen, post-process (tree-sitter name normalization;
-  `gen_lapack` folds `*_64` onto the canonical name and asserts symbol-table
-  coverage), split with `util_dyload.dyload_main`, copy the six generated files
-  into `src/<dir>/`, then `cargo fmt -p rstsr-mkl-ffi`. `src/lib.rs` and each
-  `src/<dir>/mod.rs` are hand-written and never overwritten.
-- `src/mkl_types.rs` is half hand-written and its generated part must be
-  merged by hand after `gen_types.py`: keep the preamble (imports,
-  cfg-selected `MKL_INT`/`MKL_UINT`/`MKL_LONG`, fixed-width aliases) and append
-  the regenerated part, dropping the `_MKL_Complex8/16` structs and the
-  generated `MKL_INT*`/`MKL_UINT*`/`MKL_LONG`/`MKL_F16`/`MKL_BF16`/`MKL_E5M2`/
-  `MKL_E4M3` aliases (the preamble defines them), and stripping `::core::ffi::`
-  prefixes. A merge-only change is invisible to the other scripts, so it is
-  easy to forget - diff `src/mkl_types.rs` explicitly.
+- `perform_bindgen.py` copies `header/` -> `scripts/tmp/`, writes
+  `tmp/mkl_types_rstsr.h` (the `#define`-to-`typedef` pre-processing that
+  `gen_types.py` also needs), runs bindgen for `blas`, `cblas`, `lapack`,
+  `lapacke` and `service`, applies the tree-sitter post-processing, and emits
+  exactly three files per module from `LOADER_BY_MODULE`: `mod.rs` (crate-owned
+  glue), `ffi_content.rs` (the bindings) and `loader.rs` (crate-local loader
+  facts: `mkl_rt`, the `MKL_ROOT`/`MKLROOT`/home candidates, probes, panic
+  texts). It then runs `cargo fmt -p rstsr-mkl-ffi`.
+- `gen_types.py` writes `scripts/tmp/mkl_types_rstsr.h` and
+  `scripts/tmp/mkl_types.rs`; it touches no file under `src/`. `src/mkl_types.rs`
+  is half hand-written and its generated part must be merged by hand after
+  `gen_types.py`: keep the preamble (imports, cfg-selected
+  `MKL_INT`/`MKL_UINT`/`MKL_LONG`, fixed-width aliases) and append the
+  regenerated part, dropping the `_MKL_Complex8/16` structs and the generated
+  `MKL_INT*`/`MKL_UINT*`/`MKL_LONG`/`MKL_F16`/`MKL_BF16`/`MKL_E5M2`/`MKL_E4M3`
+  aliases (the preamble defines them), and stripping `::core::ffi::` prefixes.
+  A merge-only change is invisible to `perform_bindgen.py`, so it is easy to
+  forget - diff `src/mkl_types.rs` explicitly.
 - **Recheck the hand-merge every run.** Diff the raw bindgen output
   (`scripts/tmp/mkl_types.rs`) against the committed `src/mkl_types.rs`: every
   difference must be either an upstream change or one of the adaptations listed
@@ -93,39 +94,48 @@ python gen_types.py && python gen_blas.py && python gen_cblas.py \
   adaptation no longer fits; when that happens, edit `src/mkl_types.rs`
   accordingly - and update this reference, so the next run inherits the
   knowledge.
+- `--check`: `python3 perform_bindgen.py --check` regenerates into
+  `scripts/tmp/` and compares the committed three files per module
+  (rustfmt-normalized); non-zero exit on drift. It does not cover the
+  hand-merged `src/mkl_types.rs` or `gen_types.py`. CI runs it in
+  `.github/workflows/clippy.yml` (`bindings-drift`).
 
-No generator asserts a text patch (the old `gen_lapack.py` symbol-coverage
-assert went with the vendored table), so review the diff - not the exit status -
-for every module.
+The only text-patch assertion left in `perform_bindgen.py` is the `MKLVersion`
+block; the old symbol-coverage assert went with the vendored table. Review the
+diff - not the exit status - for every module.
 
 ## Verification
 
 ```bash
 cd rstsr-ffi
-cargo check -p rstsr-mkl-ffi --no-default-features
-for f in blas cblas lapack lapacke; do
-    cargo check -p rstsr-mkl-ffi --no-default-features --features "$f"
+crate=rstsr-mkl-ffi
+modules=blas,cblas,lapack,lapacke
+for features in "$modules" "dynamic_loading,$modules" \
+                "dynamic_loading,ilp64,$modules" \
+                "dynamic_loading,lp64_as_int,$modules" \
+                "ilp64,$modules"; do
+    cargo check -p "$crate" --all-targets --features "$features"
+    cargo clippy -p "$crate" --all-targets --features "$features" -- -D warnings
 done
-cargo check -p rstsr-mkl-ffi                                     # default: blas, cblas, lapack
-cargo check -p rstsr-mkl-ffi --features dynamic_loading
-cargo check -p rstsr-mkl-ffi --features ilp64                     # and lp64_as_int
-cargo check -p rstsr-mkl-ffi --no-default-features --features "blas,cblas,lapack,lapacke,dynamic_loading,ilp64"
-cargo clippy -p rstsr-mkl-ffi --all-targets --all-features -- -D warnings
+cargo clippy -p "$crate" --all-targets --all-features -- -D warnings   # clippy only
+cargo check -p "$crate" --all-targets --no-default-features
+cargo clippy -p "$crate" --all-targets --no-default-features -- -D warnings
 cargo fmt --all -- --check
+cd rstsr-mkl-ffi/scripts && python3 perform_bindgen.py --check
 ```
 
-- The crate has no test suite. For a runtime smoke, use a scratch example
-  (`--features dynamic_loading`) that prints `service::MKL_Get_Version` and
-  runs a `cblas_dgemm`. `$HOME/intel/oneapi/mkl/latest/lib` is already one of
-  the dyload candidates, so the user install is found without setting
-  `RSTSR_DYLOAD_MKL`; delete the example afterwards. A threaded routine may
-  first fail with `undefined symbol: omp_get_num_procs` - see the pitfalls.
+- For a runtime smoke, use a scratch example (`--features dynamic_loading`)
+  that prints `service::MKL_Get_Version` and runs a `cblas_dgemm`.
+  `$HOME/intel/oneapi/mkl/latest/lib` is already one of the dyload candidates,
+  so the user install is found without setting `RSTSR_DYLOAD_MKL`; delete the
+  example afterwards. A threaded routine may first fail with `undefined
+  symbol: omp_get_num_procs` - see the pitfalls.
 - **Library-coverage audit** (this is what the removed vendored symbol table
   used to enforce): every lapack name the generator binds must be exported by
   the runtime library, as both `<name>` and `<name>_`. With the install at hand:
 
   ```bash
-  # <install tree> = the one recorded in CLAUDE.local.md, e.g. ~/intel/oneapi/mkl/2026.1
+  # <install tree> = the one recorded in CLAUDE.local.md, e.g. ~/intel/oneapi/mkl/2026.2
   nm -D <install tree>/lib/libmkl_rt.so | awk '{print $NF}' | LC_ALL=C sort -u > /tmp/mkl_exports.txt
   grep -oE '^void[[:space:]]+[A-Za-z_][A-Za-z0-9_]*' rstsr-mkl-ffi/header/mkl_lapack.h \
       | awk '{print tolower($2)}' | sed -e 's/_64$//' -e 's/_$//' | LC_ALL=C sort -u > /tmp/mkl_names.txt
@@ -137,15 +147,16 @@ cargo fmt --all -- --check
   locale order, and mixing the two silently reports phantom missing symbols.
   (`_64` declarations are folded onto the canonical name by the generator; the
   uppercase spelling is a Rust-level alias, so it needs no extra symbol.)
-- No automated checker beyond that. Diff review: the post-update diff should be
-  limited to the headers that changed upstream, `src/mkl_types.rs`, and the
-  modules whose headers changed.
+- No automated coverage checker beyond that; `--check` only proves the
+  regeneration reproduces the committed output. Diff review: the post-update
+  diff should be limited to the headers that changed upstream,
+  `src/mkl_types.rs`, and the modules whose headers changed.
 
 ## Pitfalls
 
-- **Ordering**: `gen_types.py` must run first - it produces
-  `scripts/tmp/mkl_types_rstsr.h`, which every other preprocessed header
-  includes.
+- **Ordering**: `perform_bindgen.py` writes its own `mkl_types_rstsr.h` into
+  `scripts/tmp/`, so the module run no longer depends on `gen_types.py`;
+  `gen_types.py` is needed only for the `src/mkl_types.rs` half.
 - **OpenMP runtime**: `dynamic_loading` users can hit
   `libmkl_intel_thread.so.3: undefined symbol: omp_get_num_procs` on the first
   threaded call - a plain Rust binary loads no OpenMP runtime, and MKL's

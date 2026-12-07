@@ -31,11 +31,12 @@ RSTSR_LAPACK_REPO=<checkout> <python> perform_bindgen.py
 ```
 
 It copies every `.h`/`.h.in` from `CBLAS/include` + `LAPACKE/include` into
-`header/` (renaming the two `*_mangling_with_flags.h.in`), regenerates the five
-files under each `src/<module>/`, and runs `cargo fmt -p rstsr-lapack-ffi`.
+`header/` (renaming the two `*_mangling_with_flags.h.in`), regenerates the
+three files under each `src/<module>/` (`mod.rs`, `ffi_content.rs`,
+`loader.rs`), and runs `cargo fmt -p rstsr-lapack-ffi`.
 Test and internal headers (`cblas_test.h`, `lapacke_test.h`, `*_64.h`,
 `cblas_xerbla_internal.h`, ...) are vendored on purpose; do not prune them by
-hand. `scripts/tmp/` and `src/*/mod_template.rs` are gitignored scratch.
+hand. `scripts/tmp/` is gitignored scratch.
 
 Toolchain: `bindgen` CLI, Python with `tree_sitter` + `tree_sitter_rust`,
 `clang`, and the nightly toolchain pinned by `rust-toolchain.toml` (for
@@ -46,39 +47,55 @@ stamp, so a toolchain bump alone is a stamp-only diff.
 
 ## Checker
 
+The drift gate is the generator's own check:
+
 ```bash
-python3 <rstsr-agents>/skills/update-ffi-blas/scripts/check_lapack_bindings.py \
-    --repo <rstsr-ffi> --upstream <checkout>
+cd rstsr-lapack-ffi/scripts
+python3 perform_bindgen.py --check
 ```
 
-It verifies per module that every symbol declared in the vendored headers is
-bound (and nothing is stale), that the four dyload files carry the same
-function set as `ffi_extern.rs`, that the generated code uses the
-feature-dependent `lapack_int` / `blas_int` aliases from `rstsr-cblas-base`
-(no local alias definitions, no hard-coded integers, LAPACKE constants
-retyped), and that every vendored header is byte-identical to the checkout.
-Run it **while the checkout is still at the chosen tag** - against a different
-revision the parity check will (correctly) report the upstream drift.
+It regenerates into `scripts/tmp/`, compares each module's three files with the
+committed output (rustfmt-normalized), and exits non-zero on drift. It also
+refreshes `header/` from `RSTSR_LAPACK_REPO` first, so point it at the pinned
+tag. CI runs it in `.github/workflows/clippy.yml` (`bindings-drift`) with the
+v3.12.1 checkout and follows it with
+`git diff --exit-code -- rstsr-lapack-ffi/header`, which fails if the refreshed
+headers differ from the committed ones.
+
+`skills/update-ffi-blas/scripts/check_lapack_bindings.py` is the coverage +
+header-parity checker, but it still reads the retired `ffi_base.rs` /
+`ffi_extern.rs` / per-module dyload files; **port it to `ffi_content.rs`
+before using it**. Its header-parity half is still the way to verify every
+vendored header byte-for-byte, and must run while the checkout is at the
+chosen tag - against a different revision it will (correctly) report upstream
+drift.
 
 ## Verification
 
 ```bash
 cd rstsr-ffi
-cargo check -p rstsr-lapack-ffi --no-default-features               # modules are feature-gated
-for f in blas cblas lapack lapacke lapacke_utils; do
-    cargo check -p rstsr-lapack-ffi --no-default-features --features "$f"
+crate=rstsr-lapack-ffi
+modules=blas,cblas,lapack,lapacke,lapacke_utils
+for features in "$modules" "dynamic_loading,$modules" \
+                "dynamic_loading,ilp64,$modules" \
+                "dynamic_loading,lp64_as_int,$modules" \
+                "ilp64,$modules"; do
+    cargo check -p "$crate" --all-targets --features "$features"
+    cargo clippy -p "$crate" --all-targets --features "$features" -- -D warnings
 done
-cargo check -p rstsr-lapack-ffi --all-features                       # ilp64 + lp64_as_int + dynamic_loading
-cargo clippy --all-targets --all-features -- -D warnings             # CI
-cargo fmt --all -- --check                                           # CI
-cargo test -p rstsr-lapack-ffi --features dynamic_loading --lib      # runtime dyload smoke
+cargo clippy -p "$crate" --all-targets --all-features -- -D warnings   # clippy only
+cargo check -p "$crate" --all-targets --no-default-features
+cargo clippy -p "$crate" --all-targets --no-default-features -- -D warnings
+cargo fmt --all -- --check
+cargo test -p rstsr-lapack-ffi --features dynamic_loading --test playground
+cd rstsr-lapack-ffi/scripts && python3 perform_bindgen.py --check
 ```
 
-Known pre-existing smoke failure: `blas::playground` panics at
-`src/blas/dyload_compatible.rs` in the `ddotsub_` wrapper on distro BLAS builds
-that ship only the function form of `ddot`/`dnrm2` (e.g. Ubuntu `libblas.so.3`
-lacks `ddotsub_`). `cblas::playground` and `lapack::playground` must pass;
-treat only new failures as regressions.
+Known pre-existing smoke failure: the `blas` playground panics in the
+`ddotsub_` wrapper (`src/blas/ffi_content.rs`) on distro BLAS builds that ship
+only the function form of `ddot`/`dnrm2` (e.g. Ubuntu `libblas.so.3` lacks
+`ddotsub_`). `cblas::playground` and `lapack::playground` must pass; treat only
+new failures as regressions.
 
 ## Pitfalls
 
@@ -88,13 +105,15 @@ treat only new failures as regressions.
   the LAPACKE constant retypes). Patches that must fire assert that they did,
   so an upstream reformat fails the run loudly instead of silently emitting
   wrong bindings; if an assert fires, update the pattern in the generator -
-  never skip the patch. The checker independently verifies the
-  feature-dependent aliases (`lapack_int` / `blas_int`) actually flow into the
-  generated signatures.
-- **Bindgen version stamps.** Each `ffi_base.rs` records the bindgen version
-  used; report the version in the hand-off. Changing it without a binding
-  change is at most a patch-level concern - the openblas crate kept such a
-  regeneration as its own commit.
+  never skip the patch. Until the checker is ported, confirm the alias
+  plumbing by reviewing that `ffi_content.rs` defines no local
+  `pub type lapack_int` / `pub type blas_int` and that signatures use the
+  aliases imported from `rstsr-cblas-base`.
+- **Bindgen version stamps.** Each `ffi_content.rs` records the bindgen
+  version used (the `automatically generated by rust-bindgen` line); report
+  the version in the hand-off. Changing it without a binding change is at most
+  a patch-level concern - the openblas crate kept such a regeneration as its
+  own commit.
 - **Dynamic-loading candidates lack versioned SONAMEs** (`liblapack.so.3`
   etc.); on runtime-only installs without the `-dev` symlinks, loading falls
   back to `RSTSR_DYLOAD_*`. The openblas crate has the versioned-SONAME fix
