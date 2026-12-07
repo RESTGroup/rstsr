@@ -136,8 +136,8 @@ stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
-The four entries `cholesky`, `cho_factor`, `cho_solve` and
-`solve_triangular` are line-for-line twins of
+The six entries `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh` and `eigvalsh` are line-for-line twins of
 `rstsr_linalg_traits::blas_impl` (the API traits are in
 `rstsr_linalg_traits::traits_def`; `rt::linalg` is
 `rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
@@ -153,3 +153,18 @@ position in the stack. It is a thread-local because the shared stack
 helpers take a closure that knows nothing of the entry; the guard resets it
 on drop, including on an early `?` return. The solve entries carry no `info`
 and skip it.
+
+The eigh entries carry every argument form the CPU template does (the
+tuples, the in-place forms, the generalized pencils with the broadcast
+`b`, `EighArgs`/`EighArgs_`), generated from it by the substitution table
+above plus one split the CUDA driver tier needs: the CPU's one
+`ref_impl_eigh_simple_f` is generic over the driver API, the CUDA pair is
+bound per routine, so the reference impl comes as a standard form
+(`ref_impl_eigh_simple_f`, on the `syevd` scalar), a generalized one
+(`ref_impl_eigh_generalized_f`, on the `sygvd` scalar) and the dispatcher
+`ref_impl_eigh_f` for the argument forms, which may carry either problem.
+The stack functions and their impls call the one of their problem, in the
+CPU's bound order (`T` scalar, then the `D` bounds; the `LapackDriverAPI`
+bound has no counterpart). A failed generalized slice is NaN in both
+outputs: the report runs on the eigenvector buffer and on the fresh `w`
+stack alike.

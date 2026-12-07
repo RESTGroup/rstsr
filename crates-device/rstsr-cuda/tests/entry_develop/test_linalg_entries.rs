@@ -306,3 +306,305 @@ fn entries_own_what_the_cpu_result_owns() {
         rt::linalg::solve_triangular((a().view(), bm.view_mut(), Lower))
     );
 }
+
+/* #region the eigh entries */
+
+/// A symmetric stack slot (the lower triangle of `matrix`, mirrored) so the
+/// residual `A V = V Λ` holds for the whole matrix.
+fn sym(ok: bool, k: usize, n: usize) -> Vec<f64> {
+    let m = matrix(ok, k, n);
+    (0..n * n).map(|idx| m[(idx / n).max(idx % n) * n + (idx / n).min(idx % n)]).collect()
+}
+
+/// `max |A V − V Λ|` over every slot of a stack, in the device order.
+fn eigh_residual(a: &[Vec<f64>], w: &[f64], v: &[f64], n: usize, batch: usize, order: FlagOrder) -> f64 {
+    let mut worst = 0.0f64;
+    for k in 0..batch {
+        for i in 0..n {
+            for j in 0..n {
+                let wk = match order {
+                    RowMajor => w[k * n + j],
+                    ColMajor => w[j * batch + k],
+                };
+                let vk = |r: usize, c: usize| match order {
+                    RowMajor => v[k * n * n + r * n + c],
+                    ColMajor => v[r * n * batch + c * batch + k],
+                };
+                let avj: f64 = (0..n).map(|t| a[k][i * n + t] * vk(t, j)).sum();
+                worst = worst.max((avj - vk(i, j) * wk).abs());
+            }
+        }
+    }
+    worst
+}
+
+/// The stack entries under both device orders: `eigenvalues` carries the batch
+/// shape, every slot satisfies `A V = V Λ`, `eigvalsh` returns the same
+/// spectrum, and the in-place form writes `V` into the caller's buffer.
+#[test]
+fn eigh_entries_stack_both_orders() {
+    require_cuda!();
+    let (n, batch) = (5usize, 3usize);
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let slots: Vec<Vec<f64>> = (0..batch).map(|k| sym(true, k, n)).collect();
+        let a = stack(&dev, &slots, n);
+
+        let res = rt::linalg::eigh_f(a.view()).expect("eigh");
+        let w_shape = match order {
+            RowMajor => vec![batch, n],
+            ColMajor => vec![n, batch],
+        };
+        assert_eq!(res.eigenvalues.shape().as_slice(), w_shape.as_slice(), "eigenvalues shape, {order:?}");
+        assert_eq!(res.eigenvectors.shape().as_slice(), a.shape().as_slice(), "eigenvectors shape, {order:?}");
+        let w: Vec<f64> = host_nd(&res.eigenvalues);
+        let v: Vec<f64> = host_nd(&res.eigenvectors);
+        let resid = eigh_residual(&slots, &w, &v, n, batch, order);
+        assert!(resid < 1e-11, "eigh residual {resid}, {order:?}");
+        for k in 0..batch {
+            let slot_w: Vec<f64> = match order {
+                RowMajor => w[k * n..(k + 1) * n].to_vec(),
+                ColMajor => (0..n).map(|j| w[j * batch + k]).collect(),
+            };
+            assert!(slot_w.windows(2).all(|p| p[0] <= p[1]), "ascending spectrum, slot {k}, {order:?}");
+        }
+
+        // eigvalsh: the same spectrum, no eigenvectors
+        let w2: Vec<f64> = host_nd(&rt::linalg::eigvalsh_f(a.view()).expect("eigvalsh"));
+        let err = w.iter().zip(&w2).map(|(x, y)| (x - y).abs()).fold(0.0f64, f64::max);
+        assert!(err < 1e-11, "eigvalsh disagrees with eigh by {err}, {order:?}");
+
+        // the input is intact after the read-only forms
+        let a_after: Vec<f64> = host_nd(&a);
+        let a_before: Vec<f64> = host_nd(&stack(&dev, &slots, n));
+        assert_eq!(a_after, a_before, "a read-only input is not overwritten, {order:?}");
+
+        // the in-place form: the caller's buffer holds V afterwards
+        let mut a_in = stack(&dev, &slots, n);
+        let res = rt::linalg::eigh_f((a_in.view_mut(), Lower)).expect("in-place eigh");
+        drop(res);
+        let v_in: Vec<f64> = host_nd(&a_in);
+        let err = v_in.iter().zip(&v).map(|(x, y)| (x - y).abs()).fold(0.0f64, f64::max);
+        assert!(err < 1e-12, "the mutable form must write V into its buffer ({err}), {order:?}");
+        assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "a clean stack records nothing, {order:?}");
+    }
+}
+
+/// The generalized entries: `a v = λ b v` with the batch of `b` broadcast
+/// against `a`'s (a `(1)` batch), for the three pencils; the residual is
+/// checked per itype.
+#[test]
+fn generalized_eigh_entries_broadcast_b() {
+    require_cuda!();
+    let (n, batch) = (5usize, 3usize);
+    let mut dev = DeviceCuda::default().new_stream();
+    dev.set_default_order(RowMajor);
+    let a_slots: Vec<Vec<f64>> = (0..batch).map(|k| sym(true, k, n)).collect();
+    // a positive-definite b: Aᵀ A + n I on the slot-0 matrix
+    let m = sym(true, 0, n);
+    let b_slot: Vec<f64> = (0..n * n)
+        .map(|idx| {
+            let (i, j) = (idx / n, idx % n);
+            (0..n).map(|t| m[t * n + i] * m[t * n + j]).sum::<f64>() + if i == j { n as f64 } else { 0.0 }
+        })
+        .collect();
+    let a = stack(&dev, &a_slots, n);
+    let b = stack(&dev, std::slice::from_ref(&b_slot), n);
+    assert_eq!(b.shape().as_slice(), &[1, n, n]);
+
+    for itype in [1, 2, 3] {
+        let res = rt::linalg::eigh_f((a.view(), b.view(), Lower, itype)).expect("generalized eigh");
+        assert_eq!(res.eigenvalues.shape().as_slice(), &[batch, n], "itype {itype}");
+        assert_eq!(res.eigenvectors.shape().as_slice(), &[batch, n, n], "itype {itype}");
+        let w: Vec<f64> = host_nd(&res.eigenvalues);
+        let v: Vec<f64> = host_nd(&res.eigenvectors);
+        let mut worst = 0.0f64;
+        for k in 0..batch {
+            let vk = |r: usize, c: usize| v[k * n * n + r * n + c];
+            for i in 0..n {
+                for j in 0..n {
+                    let bv = |r: usize| (0..n).map(|t| b_slot[r * n + t] * vk(t, j)).sum::<f64>();
+                    let lhs = match itype {
+                        1 => (0..n).map(|t| a_slots[k][i * n + t] * vk(t, j)).sum::<f64>(),
+                        2 => (0..n).map(|t| a_slots[k][i * n + t] * bv(t)).sum::<f64>(),
+                        _ => (0..n)
+                            .map(|t| b_slot[i * n + t] * (0..n).map(|u| a_slots[k][t * n + u] * vk(u, j)).sum::<f64>())
+                            .sum::<f64>(),
+                    };
+                    let rhs = if itype == 1 { bv(i) } else { vk(i, j) };
+                    worst = worst.max((lhs - rhs * w[k * n + j]).abs());
+                }
+            }
+        }
+        assert!(worst < 1e-9, "generalized eigh itype {itype}: residual {worst}");
+        let w2: Vec<f64> =
+            host_nd(&rt::linalg::eigvalsh_f((a.view(), b.view(), Lower, itype)).expect("generalized eigvalsh"));
+        let err = w.iter().zip(&w2).map(|(x, y)| (x - y).abs()).fold(0.0f64, f64::max);
+        assert!(err < 1e-9, "generalized eigvalsh disagrees with eigh ({err}), itype {itype}");
+    }
+    // itype outside 1..=3 is refused before any call
+    let err = rt::linalg::eigh_f((a.view(), b.view(), Lower, 0)).err().expect("itype 0 refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+    let err = rt::linalg::eigvalsh_f((a.view(), b.view(), Lower, 4)).expect_err("itype 4 refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+}
+
+/// A non-positive-definite `b` fails the generalized eigensolver: the first
+/// failed slice is recorded by index, its eigenvalues AND eigenvectors are
+/// NaN, the earlier slots are intact; under `linalg_check_info` the call
+/// raises naming the slice.
+#[test]
+fn generalized_eigh_info_contract_through_the_entries() {
+    require_cuda!();
+    let (n, batch) = (4usize, 4usize);
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &(0..batch).map(|k| sym(true, k, n)).collect::<Vec<_>>(), n);
+        // slots 1 and 3 of b are not positive definite (a negative second pivot)
+        let b = stack(&dev, &(0..batch).map(|k| sym(k != 1 && k != 3, k, n)).collect::<Vec<_>>(), n);
+
+        let res = rt::linalg::eigh_f((a.view(), b.view(), Lower, 1)).expect("the default policy returns");
+        let w: Vec<f64> = host_nd(&res.eigenvalues);
+        let v: Vec<f64> = host_nd(&res.eigenvectors);
+        let poison = rt::cuda::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+        assert_eq!((poison.routine, poison.slice), ("Lapack SYGVD", 1), "{order:?}");
+        assert!(poison.info > 0, "{order:?}");
+        assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "the query clears the record, {order:?}");
+        for k in 0..batch {
+            // the eigenvalues are a 1-D slot (batch axis first under RowMajor,
+            // last under ColMajor), the eigenvectors a 2-D one
+            let w_k: Vec<f64> = (0..n)
+                .map(|j| match order {
+                    RowMajor => w[k * n + j],
+                    ColMajor => w[j * batch + k],
+                })
+                .collect();
+            let v_k: Vec<f64> = host_nd(&slot(&res.eigenvectors, k, order));
+            if k == 1 || k == 3 {
+                assert!(w_k.iter().all(|x| x.is_nan()), "NaN eigenvalues, slot {k}, {order:?}");
+                assert!(v_k.iter().all(|x| x.is_nan()), "NaN eigenvectors, slot {k}, {order:?}");
+            } else {
+                assert!(w_k.iter().all(|x| x.is_finite()), "finite eigenvalues, slot {k}, {order:?}");
+            }
+        }
+        drop((w, v));
+
+        // the flag raises instead, naming the slice
+        let mut flags = CudaRuntimeFlags::default();
+        flags.linalg_check_info = true;
+        let dev_ci = dev.clone().with_flags(flags);
+        let a = stack(&dev_ci, &(0..batch).map(|k| sym(true, k, n)).collect::<Vec<_>>(), n);
+        let b = stack(&dev_ci, &(0..batch).map(|k| sym(k != 1 && k != 3, k, n)).collect::<Vec<_>>(), n);
+        let err = rt::linalg::eigh_f((a.view(), b.view(), Lower, 1)).err().expect("raised");
+        assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+        let msg = format!("{err}");
+        assert!(msg.contains("Lapack SYGVD") && msg.contains("slice 1"), "{msg}");
+        assert!(rt::cuda::poisoned_f(&dev_ci).unwrap().is_none(), "the check path records nothing, {order:?}");
+        // eigvalsh through the same failing pencil
+        let err = rt::linalg::eigvalsh_f((a.view(), b.view(), Lower, 1)).expect_err("raised through eigvalsh");
+        assert!(format!("{err}").contains("slice 1"), "{err}");
+    }
+}
+
+/// The argument forms: a set subset is refused, `"ev"`/`"gv"` (drivers the
+/// device does not have) are `InvalidValue`, the `eigvals_only` mismatch of
+/// each form is `InvalidValue`.
+#[test]
+fn eigh_argument_forms_refuse_what_the_cpu_refuses() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 4usize;
+    let a_data = sym(true, 0, n);
+    let b_data = sym(true, 1, n);
+    let a = || rt::asarray((a_data.clone(), [n, n].c(), &dev)).into_dim::<Ix2>();
+    let b = || rt::asarray((b_data.clone(), [n, n].c(), &dev)).into_dim::<Ix2>();
+
+    let err =
+        rt::linalg::eigh_f(rt::linalg::EighArgs::default().a(a().view()).subset_by_index((0, 1)).build().unwrap())
+            .err()
+            .expect("subset refused");
+    assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+    let err = rt::linalg::eigvalsh_f(
+        rt::linalg::EighArgs::default().a(a().view()).eigvals_only(true).subset_by_value((-1.0, 1.0)).build().unwrap(),
+    )
+    .map(|_| ())
+    .expect_err("subset refused");
+    assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+
+    for driver in ["ev", "syev", ""] {
+        let err = rt::linalg::eigh_f(rt::linalg::EighArgs::default().a(a().view()).driver(driver).build().unwrap())
+            .err()
+            .expect("driver refused");
+        assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{driver:?}: {err:?}");
+    }
+    for driver in ["gv", "sygv", "x"] {
+        let err = rt::linalg::eigh_f(
+            rt::linalg::EighArgs::default().a(a().view()).b(b().view()).driver(driver).build().unwrap(),
+        )
+        .err()
+        .expect("driver refused");
+        assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{driver:?}: {err:?}");
+    }
+
+    // the eigvals_only mismatch of each form
+    let err = rt::linalg::eigh_f(rt::linalg::EighArgs::default().a(a().view()).eigvals_only(true).build().unwrap())
+        .err()
+        .expect("eigh refuses eigvals_only");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+    let err =
+        rt::linalg::eigvalsh_f(rt::linalg::EighArgs::default().a(a().view()).eigvals_only(false).build().unwrap())
+            .expect_err("eigvalsh refuses eigvals_only = false");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+
+    // the defaults go through: driver unset, eigvals_only false for eigh;
+    // the returned eigenvectors borrow `a`, so it outlives them
+    let a0 = a();
+    let res = rt::linalg::eigh_f(rt::linalg::EighArgs::default().a(a0.view()).build().unwrap())
+        .expect("eigh through EighArgs");
+    assert_eq!(res.eigenvalues.shape().as_slice(), &[n]);
+    let v: Vec<f64> = host_nd(&res.eigenvectors.view());
+    let resid = eigh_residual(std::slice::from_ref(&a_data), &host_nd(&res.eigenvalues), &v, n, 1, RowMajor);
+    assert!(resid < 1e-11, "EighArgs eigh residual {resid}");
+    drop(res);
+    let a0 = a();
+    let res = rt::linalg::eigvalsh_f(rt::linalg::EighArgs::default().a(a0.view()).eigvals_only(true).build().unwrap())
+        .expect("eigvalsh through EighArgs");
+    assert_eq!(res.shape().as_slice(), &[n]);
+    // the EighArgs_ form (the built struct)
+    let a0 = a();
+    let args = rt::linalg::EighArgs::default().a(a0.view()).build().unwrap();
+    let res = rt::linalg::eigh_f(args).expect("eigh through EighArgs_");
+    assert_eq!(res.eigenvalues.shape().as_slice(), &[n]);
+}
+
+/// The ownership witness (live buffers with the result alive): `eigh` returns
+/// `w` and (for a read-only input) the copy that became `V`; a consumed
+/// mutable input is `V` itself, so `w` is the only new buffer. `eigvalsh`
+/// returns `w` only either way — its scratch copy is released inside the call.
+#[cfg(feature = "alloc_trace")]
+#[test]
+fn eigh_entries_own_what_the_cpu_result_owns() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let n = 5usize;
+    let a_data = sym(true, 0, n);
+    let b_data = sym(true, 1, n);
+    let a = || rt::asarray((a_data.clone(), [n, n].c(), &dev)).into_dim::<Ix2>();
+    let b = || rt::asarray((b_data.clone(), [n, n].c(), &dev)).into_dim::<Ix2>();
+    // warm-up: the first poisons-mode call creates the stream's record slot
+    drop(rt::linalg::eigh_f(a().view()));
+
+    witness!(2, "eigh, immutable a: w + the copy that is V", rt::linalg::eigh_f(a().view()));
+    let mut am = a();
+    witness!(1, "eigh, mutable a: w only", rt::linalg::eigh_f((am.view_mut(), Lower)));
+    // the scratch copy of a read-only `a` does not survive the call: only `w` is returned
+    witness!(1, "eigvalsh, immutable a: w only (the scratch copy is released)", rt::linalg::eigvalsh_f(a().view()));
+    let mut am = a();
+    witness!(1, "eigvalsh, mutable a: w only", rt::linalg::eigvalsh_f((am.view_mut(), Lower)));
+    // the generalized form allocates both stacks; b is read-only
+    witness!(2, "generalized eigh: the w and v stacks", rt::linalg::eigh_f((a().view(), b().view(), Lower, 1)));
+    witness!(1, "generalized eigvalsh: the w stack", rt::linalg::eigvalsh_f((a().view(), b().view(), Lower, 1)));
+}
+/* #endregion */

@@ -8,8 +8,11 @@
 
 use crate::device::DeviceCuda;
 use crate::linalg::blas3::trsm::{CublasTrsmScalar, TRSM};
+use crate::linalg::lapack_eigh::syevd::{CusolverSyevdScalar, SYEVD};
+use crate::linalg::lapack_eigh::sygvd::{CusolverSygvdScalar, SYGVD};
 use crate::linalg::lapack_solve::potrf::{CusolverPotrfScalar, POTRF};
 use crate::prelude_dev::*;
+use rstsr_linalg_traits::prelude_dev::EighArgs_;
 
 /* #region cholesky */
 
@@ -96,6 +99,84 @@ where
     }
     // a mutable off-order b gets the solution written back
     Ok(y.clone_to_mut())
+}
+
+/* #endregion */
+
+/* #region eigh */
+
+/// What one eigensolver call returns: the real eigenvalues, and the
+/// eigenvectors in `a`'s buffer unless only the values were asked for.
+type EighOutput<'a, T> =
+    (Tensor<<T as num::complex::ComplexFloat>::Real, DeviceCuda, Ix1>, Option<TensorMutable<'a, T, DeviceCuda, Ix2>>);
+
+/// Diagonalize one standard matrix slice (the standard branch of the CPU
+/// `ref_impl_eigh_simple_f`): the driver by name (`"evd"` default; any other
+/// name is refused). With `eigvals_only`, `a` is scratch; otherwise the
+/// eigenvectors are returned in `a`'s buffer. A failed matrix is NaN-filled
+/// and recorded, or raised under the `linalg_check_info` flag.
+pub fn ref_impl_eigh_simple_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
+where
+    T: CusolverSyevdScalar,
+{
+    let EighArgs_ { a, b: _, uplo, eigvals_only, eig_type: _, subset_by_index, subset_by_value, driver } = eigh_args;
+    // the builder accepts a subset, but no driver computes one: refuse it rather than discard it
+    rstsr_assert!(
+        subset_by_index.is_none() && subset_by_value.is_none(),
+        UnImplemented,
+        "eigh: `subset_by_index` and `subset_by_value` are not implemented"
+    )?;
+
+    let jobz = if eigvals_only { 'N' } else { 'V' };
+    let driver = driver.unwrap_or("evd");
+    let (w, v) = match driver {
+        "evd" => SYEVD::default().a(a).jobz(jobz).uplo(uplo).build()?.run()?,
+        _ => rstsr_invalid!(driver)?,
+    };
+    match eigvals_only {
+        true => Ok((w, None)),
+        false => Ok((w, Some(v.clone_to_mut()))),
+    }
+}
+
+/// Diagonalize one generalized slice `a v = λ b v` (the generalized branch of
+/// the CPU `ref_impl_eigh_simple_f`); the driver by name (`"gvd"` default).
+pub fn ref_impl_eigh_generalized_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
+where
+    T: CusolverSygvdScalar,
+{
+    let EighArgs_ { a, b, uplo, eigvals_only, eig_type, subset_by_index, subset_by_value, driver } = eigh_args;
+    // the builder accepts a subset, but no driver computes one: refuse it rather than discard it
+    rstsr_assert!(
+        subset_by_index.is_none() && subset_by_value.is_none(),
+        UnImplemented,
+        "eigh: `subset_by_index` and `subset_by_value` are not implemented"
+    )?;
+
+    let jobz = if eigvals_only { 'N' } else { 'V' };
+    let driver = driver.unwrap_or("gvd");
+    let (w, v) = match driver {
+        "gvd" => SYGVD::default().a(a).b(b.unwrap()).jobz(jobz).itype(eig_type).uplo(uplo).build()?.run()?,
+        _ => rstsr_invalid!(driver)?,
+    };
+    match eigvals_only {
+        true => Ok((w, None)),
+        false => Ok((w, Some(v.clone_to_mut()))),
+    }
+}
+
+/// Diagonalize one slice of either problem: by the presence of `b`, as the
+/// CPU `ref_impl_eigh_simple_f` dispatches (the argument forms may carry
+/// either).
+pub fn ref_impl_eigh_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
+where
+    T: CusolverSyevdScalar + CusolverSygvdScalar,
+{
+    if eigh_args.b.is_some() {
+        ref_impl_eigh_generalized_f(eigh_args)
+    } else {
+        ref_impl_eigh_simple_f(eigh_args)
+    }
 }
 
 /* #endregion */
