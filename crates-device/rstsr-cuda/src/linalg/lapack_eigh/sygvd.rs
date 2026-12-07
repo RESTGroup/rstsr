@@ -1,21 +1,31 @@
-//! The CUDA `sygvd` builder, a line-for-line twin of
-//! `rstsr_blas_traits::lapack_eigh::sygvd` (the CPU builder cannot be shared:
-//! its `BlasDriverBaseAPI` pins `Raw = Vec<T>` and its driver packs a row-major
-//! operand into a column-major scratch).
+//! The CUDA `sygvd` translation: the twin of `driver_impl/lapack/eigh/sygvd.rs`
+//! (ADR-0009) and `lapack_eigh::sygvd` (ADR-0010) of the BLAS devices, tier
+//! for tier — the typed FFI entry ([`CusolverSygvdScalar`]), the `_work`
+//! tier with the layout branch (`sygvd_work`), the high tier with the
+//! query, the workspace and the compute call as two statements
+//! (`driver_sygvd`), and the builder calling the driver tier and mapping
+//! `info` (the CPU's `map_lapack_info` is the info contract here: a failed
+//! matrix is NaN-filled and recorded in the stream's poison slot, or raised
+//! under the `linalg_check_info` flag).
 //!
-//! The substitutions: the driver enqueues `cusolverDn<t>sygvd` on the stream and
-//! writes `info` to device memory; `map_lapack_info` becomes the info contract —
-//! a failed matrix is NaN-filled and recorded in the stream's poison slot, or
-//! raised under the `linalg_check_info` flag. A row-major buffer is served
-//! through the `potrf` `uplo.flip()` instead of the CPU's packing, and the
-//! eigenvectors it leaves behind are transposed back in place.
+//! The substitutions the device forces: `info` is device memory, owned by
+//! the builder's [`InfoSlot`] and read by the kernel that writes the
+//! row-major result back — the CPU thunk's `if *info != 0 { return }`
+//! before the write-back, decided on the device with no host wait; and the
+//! operands pass as tensor views rather than pointers, which is what the
+//! stream-ordered bridge copies need. The layout branch itself is the
+//! CPU's: a row-major pair is relaid out into tight column-major scratches
+//! (`lda_t = ldb_t = n.max(1)`), the routine is called with `uplo` as
+//! given, and both operands are written back only on `info == 0` (the CPU
+//! bridge transposes both back; `b` is destroyed by the routine, so the
+//! builder reports `info` on `a` and `w` only).
 
 use crate::buffer::CudaBuffer;
 use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
-use crate::kernels::transpose::transpose_conj_in_place;
 use crate::linalg::info::InfoSlot;
+use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{
     cusolverDnChegvd, cusolverDnChegvd_bufferSize, cusolverDnDsygvd, cusolverDnDsygvd_bufferSize, cusolverDnSsygvd,
@@ -28,7 +38,7 @@ use num::Complex;
 /// The scalars the `cusolverDn<t>(sygvd|hegvd)` pair covers: one routine per
 /// dtype, the complex stem being `he`. The FFI atom is
 /// [`CusolverScalar::Atom`], a fact of the library, not of the routine.
-pub trait CusolverSygvdScalar: CudaBlasFloat + CusolverScalar {
+pub trait CusolverSygvdScalar: CudaBlasFloat<Real: CudaDType> + CusolverScalar {
     /// `cusolverDn<t>sygvd_bufferSize`: the workspace in elements.
     ///
     /// # Safety
@@ -178,21 +188,143 @@ where
     pub uplo: Option<FlagUpLo>,
 }
 
+/// The LAPACKE `_work` tier of `sygvd`: the layout branch of the CPU
+/// thunk. Column-major: the caller's buffers through their `lda`/`ldb`.
+/// Row-major: an illegal leading dimension is the `-5`/`-7` of Fortran
+/// argument numbering (written to `info`, as the thunk writes it); the pair
+/// is relaid out into tight column-major scratches, the routine is called
+/// on them with `uplo` as given, and both operands are written back — on
+/// `info == 0` only, which the kernels read on the device.
+///
+/// # Safety
+/// `a`, `b` live `[n, n]` operands on the device; `w` `n` reals; `workspace`
+/// `lwork` atoms; all on the device's stream.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn sygvd_work<T: CusolverSygvdScalar>(
+    device: &DeviceCuda,
+    order: FlagOrder,
+    itype: i32,
+    jobz: char,
+    uplo: FlagUpLo,
+    n: usize,
+    a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    b: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    w: *mut T::Real,
+    workspace: *mut T::Atom,
+    lwork: usize,
+    info: &InfoSlot,
+) -> Result<()> {
+    let handle = device
+        .stream()
+        .cusolver()
+        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+    // Check leading dimension(s): the CPU thunk's `-5`/`-7` are host checks
+    // here, raised as the builder's `testify_ld` raises them (device memory
+    // is not written from the host)
+    if order == RowMajor {
+        rstsr_assert!(
+            a.view().ld(RowMajor).is_none_or(|lda| lda >= n),
+            InvalidLayout,
+            "Lapack SYGVD: illegal leading dimension of A (Fortran argument 7)"
+        )?;
+        rstsr_assert!(
+            b.view().ld(RowMajor).is_none_or(|ldb| ldb >= n),
+            InvalidLayout,
+            "Lapack SYGVD: illegal leading dimension of B (Fortran argument 9)"
+        )?;
+    }
+    // Allocate memory for temporary array(s) and transpose input matrices
+    let mut packed_a = pack_r2c(device, order, a.view_mut(), "A")?;
+    let mut packed_b = pack_r2c(device, order, b.view_mut(), "B")?;
+    T::sygvd(
+        handle,
+        itype,
+        jobz,
+        uplo,
+        n,
+        packed_a.ptr(),
+        packed_a.ld(),
+        packed_b.ptr(),
+        packed_b.ld(),
+        w,
+        workspace,
+        lwork,
+        info.device_ptr(),
+    )?;
+    // Transpose output matrices (the CPU thunk: only on `info == 0`; both
+    // operands, as the CPU bridge does)
+    unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)?;
+    unpack_c2r(device, order, &packed_b, b.view_mut(), "B", info)?;
+    drop((packed_a, packed_b));
+    Ok(())
+}
+
+/// The LAPACKE high tier of `sygvd`: the workspace query (cuSOLVER's
+/// `bufferSize` entry), the workspace, then the compute call through the
+/// `_work` tier — two separate statements.
+///
+/// # Safety
+/// As `sygvd_work`; the query reads `a`, `b` and `w` for alignment only.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn driver_sygvd<T: CusolverSygvdScalar>(
+    device: &DeviceCuda,
+    order: FlagOrder,
+    itype: i32,
+    jobz: char,
+    uplo: FlagUpLo,
+    n: usize,
+    a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    b: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    w: *mut T::Real,
+    info: &InfoSlot,
+) -> Result<()> {
+    let handle = device
+        .stream()
+        .cusolver()
+        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+    // Query optimal working array(s) size: no packing needed (the CPU thunk's
+    // query short-circuit; a Hermitian buffer read in the other order is its
+    // conjugate transpose, of the same workspace)
+    let (lda_query, ldb_query) = match order {
+        ColMajor => (a.view().testify_ld(ColMajor, "A")?, b.view().testify_ld(ColMajor, "B")?),
+        RowMajor => (n.max(1), n.max(1)),
+    };
+    let mut lwork = 0;
+    T::sygvd_buffer_size(
+        handle,
+        itype,
+        jobz,
+        uplo,
+        n,
+        a.view().as_ptr(),
+        lda_query,
+        b.view().as_ptr(),
+        ldb_query,
+        w,
+        &mut lwork,
+    )?;
+    // the queried size, floored at one element (the CPU's `MAX(1, ·)` clamp)
+    let lwork = lwork.max(1);
+    // allocate memory for work arrays
+    // (a failed allocation is the CPU's `-1010`, raised as a `MemoryError`)
+    let mut workspace = CudaBuffer::<T::Atom>::new_f(device.stream(), lwork)?;
+    // call the routine
+    sygvd_work(device, order, itype, jobz, uplo, n, a, b, w, workspace.device_ptr_mut(), lwork, info)
+}
+
 impl<'a, T> SYGVD_<'a, '_, T>
 where
     T: CusolverSygvdScalar,
-    T::Real: CudaDType,
 {
     /// The generalized Hermitian eigenpairs of `(a, b)` (the CPU builder's
-    /// contract): `w` ascending and `a` overwritten with the eigenvectors, one
-    /// per column; `b` is consumed as scratch and never written back. A mutable
-    /// input is written through for every layout; an immutable one is solved
-    /// from a copy. A c-prefer buffer is served through its transposed view
-    /// (`uplo` flipped) and the eigenvectors are restored in place. The call is
-    /// enqueued, never waited for: by default a failed matrix is NaN-filled
-    /// (both outputs) and the first failure is recorded in the stream's poison
-    /// slot ([`crate::linalg::poisoned`]); under the `linalg_check_info` flag
-    /// the call raises instead.
+    /// contract): `w` ascending and `a` overwritten with the eigenvectors,
+    /// one per column; `b` is consumed as scratch and never written back. A
+    /// mutable input is written through for every layout; an immutable one
+    /// is solved from a copy. The call is enqueued, never waited for: by
+    /// default a failed matrix is NaN-filled (both outputs) and the first
+    /// failure is recorded in the stream's poison slot
+    /// ([`crate::linalg::poisoned`]); under the `linalg_check_info` flag the
+    /// call raises instead.
     pub fn internal_run(self) -> Result<SygvdOutput<'a, T>> {
         let Self { a, b, itype, jobz, uplo } = self;
 
@@ -216,53 +348,13 @@ where
             return Ok((w, a.clone_to_mut()));
         }
 
-        let lda = a.view().testify_ld(order, "A")?;
-        let ldb = b.view().testify_ld(order, "B")?;
         let mut w = unsafe { empty_f(([n].c(), &device))?.into_dim::<Ix1>() };
-        let ptr_a = a.view_mut().as_mut_ptr();
-        let ptr_b = b.view_mut().as_mut_ptr();
         let ptr_w = w.as_mut_ptr();
-
-        // a c-prefer buffer is served through its transposed view (see the docstring)
-        let uplo_call = match order {
-            ColMajor => uplo,
-            RowMajor => uplo.flip(),
-        };
-        let handle = device
-            .stream()
-            .cusolver()
-            .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-        let mut lwork = 0;
-        // SAFETY: `a`, `b` and `w` are live device pointers (alignment only)
-        unsafe { T::sygvd_buffer_size(handle, itype, jobz, uplo_call, n, ptr_a, lda, ptr_b, ldb, ptr_w, &mut lwork)? };
-        // the queried size, floored at one element
-        let lwork = lwork.max(1);
-        let mut workspace = CudaBuffer::<T>::new_f(device.stream(), lwork)?;
         let info = InfoSlot::new_f(device.stream(), "Lapack SYGVD")?;
-        // SAFETY: `a`/`b` are live n x n buffers with leading dimensions `lda`/
-        // `ldb` (checked above); `w` is n long; the workspace is sized by the query
-        unsafe {
-            T::sygvd(
-                handle,
-                itype,
-                jobz,
-                uplo_call,
-                n,
-                ptr_a,
-                lda,
-                ptr_b,
-                ldb,
-                ptr_w,
-                workspace.device_ptr_mut() as *mut T::Atom,
-                lwork,
-                info.device_ptr(),
-            )?
-        };
 
-        // the transposed view leaves Vᵀ / Vᴴ behind: restore V in place
-        if order == RowMajor && jobz == 'V' {
-            transpose_conj_in_place(&device, a.view())?;
-        }
+        // run driver
+        // SAFETY: `a` and `b` are live n x n operands, `w` is n long
+        unsafe { driver_sygvd(&device, order, itype, jobz, uplo, n, &mut a, &mut b, ptr_w, &info)? };
 
         // the info contract (the CPU's `map_lapack_info`), one report per output
         info.report(&device, a.view())?;

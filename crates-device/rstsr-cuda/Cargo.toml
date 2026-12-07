@@ -16,6 +16,8 @@ rstsr-common = { workspace = true, features = ["std"] }
 rstsr-dtype-traits = { workspace = true, features = ["half"] }
 # the linalg API traits the entries implement (`rt::linalg` on CUDA tensors)
 rstsr-linalg-traits = { workspace = true }
+# the scalar marker the linalg argument types are bound on (`BlasFloat`)
+rstsr-blas-traits = { workspace = true }
 derive_builder = { workspace = true }
 duplicate = { workspace = true }
 num = { workspace = true }

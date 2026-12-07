@@ -6,6 +6,7 @@ pub mod func_impl;
 pub mod info;
 pub mod lapack_eigh;
 pub mod lapack_solve;
+pub(crate) mod layout;
 pub mod outer;
 pub mod poison;
 pub mod ref_impl_blas;

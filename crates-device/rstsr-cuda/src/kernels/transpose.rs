@@ -1,137 +1,130 @@
-//! The in-place conjugate-transpose kernel: the square matrix buffer of `a`
-//! turned into its own conjugate transpose (`a ← aᴴ`), stride-aware, with the
-//! conjugation the identity for the real dtypes. It is the row-major
-//! `jobz = 'V'` fix-up of `eigh`: served through the `potrf` `uplo` flip, the
-//! library writes the eigenvectors of the conjugate matrix, which the buffer
-//! reads transposed; this pass restores them.
+//! The relayout kernel of the row-major bridge (`linalg::layout`): one 2-D
+//! block copied between two storages of the **same logical content**, each
+//! side through its own (row, column) strides. It is what the CPU bridges of
+//! `lapack/` do with `orderchange_out_{r2c,c2r}_ix2`: a row-major operand
+//! becomes a column-major scratch holding the same matrix (the pack), and
+//! the routine's column-major output becomes the same matrix in the caller's
+//! row-major buffer (the unpack). The transposition lives in the strides,
+//! not in the element mapping.
 
 use crate::device::DeviceCuda;
-use crate::dtype::{is_complex_cname, CudaDType};
-use crate::kernel::FlatLaunch;
+use crate::dtype::CudaDType;
+use crate::kernel::{order_input, order_output, FlatLaunch};
 use crate::prelude_dev::*;
 
-/// The in-place exchange `a ← aᴴ`, one thread per element over the whole
-/// matrix: the lower triangle swapped with the upper, the diagonal
-/// conjugated. Launch-bound sizes only (the tiled entry below takes over
-/// from `TILED_FROM`).
-const FLAT_BODY: &str = r#"
-extern "C" __global__ void rstsr_linalg_conj_transpose_inplace_flat(@T@* data,
-    rstsr_usz n, rstsr_usz stride_row, rstsr_usz stride_col)
-{
-    for (rstsr_usz k = (rstsr_usz)blockIdx.x * blockDim.x + threadIdx.x; k < n * n;
-         k += (rstsr_usz)gridDim.x * blockDim.x) {
-        rstsr_usz i = k / n;
-        rstsr_usz j = k - i * n;
-        @T@* p = data + i * stride_row + j * stride_col;
-        if (j > i) {
-            @T@* q = data + j * stride_row + i * stride_col;
-            @T@ t = *p;
-            *p = @CONJ@(*q);
-            *q = @CONJ@(t);
-        } else if (j == i) {
-            *p = @CONJ@(*p);
-        }
-    }
-}
-"#;
-
-/// The tiled exchange: the matrix in 32 × 32 tiles, one block per tile
-/// pair. A block reads its two tiles coalesced into shared memory (the
-/// `+ 1` pad keeps the banks conflict-free) and writes both back
-/// transposed, so every global access is a full line on each side — the
-/// scattered column access of the flat form is what kept that one at half
-/// the bandwidth. A diagonal block transposes its single tile in place.
-/// Measured on an RTX 5070 Laptop at 4096² (µs): flat 2093, this 834,
-/// a same-size clone 829 (f64); 3541 / 1654 / 1677 (c64).
-const TILED_BODY: &str = r#"
+/// One 32 × 32 tile per block: read through the source strides into shared
+/// memory (the `+ 1` pad keeps the banks conflict-free), write each element
+/// back at its own `(r, c)` through the destination strides. Either side may
+/// be the fast one; the tile makes both passes sector-sequential whichever
+/// (measured at the copy roof for both directions; see the trajectory's P8).
+const BODY: &str = r#"
 #define RSTSR_TILE 32
-extern "C" __global__ void rstsr_linalg_conj_transpose_inplace_tiled(@T@* data,
-    rstsr_usz n, rstsr_usz stride_row, rstsr_usz stride_col)
+// the write-back of a bridged call: skipped when the routine's `info` is
+// nonzero (the CPU thunk's `if *info != 0 { return }`, read on the device)
+extern "C" __global__ void rstsr_relayout2d(@T@* out, const @T@* in,
+    rstsr_usz nrow, rstsr_usz ncol,
+    rstsr_usz out_stride_row, rstsr_usz out_stride_col,
+    rstsr_usz in_stride_row, rstsr_usz in_stride_col, const int* info)
 {
-    __shared__ @T@ tile_a[RSTSR_TILE][RSTSR_TILE + 1];
-    __shared__ @T@ tile_b[RSTSR_TILE][RSTSR_TILE + 1];
-    rstsr_usz bi = blockIdx.y, bj = blockIdx.x;
-    rstsr_usz r0 = bi * RSTSR_TILE, c0 = bj * RSTSR_TILE;
+    if (info != 0 && info[0] != 0) {
+        return;
+    }
+    __shared__ @T@ tile[RSTSR_TILE][RSTSR_TILE + 1];
+    rstsr_usz r0 = (rstsr_usz)blockIdx.y * RSTSR_TILE;
+    rstsr_usz c0 = (rstsr_usz)blockIdx.x * RSTSR_TILE;
     rstsr_usz tx = threadIdx.x, ty = threadIdx.y;
+    // `tx` is a source column while reading
     rstsr_usz r = r0 + ty, c = c0 + tx;
-    if (bi == bj) {
-        if (r < n && c < n) tile_a[ty][tx] = data[r * stride_row + c * stride_col];
-        __syncthreads();
-        if (r < n && c < n)
-            data[(r0 + tx) * stride_row + (c0 + ty) * stride_col] = @CONJ@(tile_a[ty][tx]);
-    } else if (bi < bj) {
-        if (r < n && c < n) tile_a[ty][tx] = data[r * stride_row + c * stride_col];
-        if (r < n && c < n) tile_b[ty][tx] = data[c * stride_row + r * stride_col];
-        __syncthreads();
-        if (r < n && c < n) data[r * stride_row + c * stride_col] = @CONJ@(tile_b[ty][tx]);
-        if (r < n && c < n) data[c * stride_row + r * stride_col] = @CONJ@(tile_a[ty][tx]);
+    if (r < nrow && c < ncol) {
+        tile[ty][tx] = in[r * in_stride_row + c * in_stride_col];
+    }
+    __syncthreads();
+    // `tx` is a destination row while writing; the tile entry read by the
+    // mirrored thread holds this element at its own (r, c)
+    r = r0 + tx, c = c0 + ty;
+    if (r < nrow && c < ncol) {
+        out[r * out_stride_row + c * out_stride_col] = tile[tx][ty];
     }
 }
 "#;
 
-/// Threads per block of the flat entry.
-const BLOCK: usize = 256;
-/// The tile side of the tiled entry.
+/// The tile side; `blockIdx.y` is capped at 65535 tiles of this many rows.
 const TILE: usize = 32;
-/// Below this order the flat entry runs: one or a few tiles, where the
-/// block's barrier costs more than the coalescing saves (n = 64: flat 1.6 µs,
-/// tiled 2.3 µs; at 1024 the tiled entry is ahead).
-const TILED_FROM: usize = 64;
-/// Grid cap of the flat entry; the grid-stride loop covers anything larger.
-const MAX_BLOCKS: usize = 1 << 20;
+const MAX_TILES_Y: usize = 65535;
 
-/// `a ← aᴴ` in place on the square matrix buffer of `a` (its own strides; a
-/// real dtype conjugates by identity). Enqueues only; nothing waits.
-pub(crate) fn transpose_conj_in_place<T: CudaDType>(
+/// `out(r, c) ← in(r, c)` for a logical `[nrow, ncol]` block, each side
+/// through its own (row, column) strides from its own base offset — a
+/// relayout, not a transpose. Enqueues only; nothing waits. With `info`,
+/// the copy is a write-back that the routine's nonzero `info` cancels (read
+/// on the device, in stream order after the routine). The row count is
+/// limited to `65535 · 32` by the grid (every LAPACK operand of this tier
+/// is square; a taller one is refused rather than silently truncated).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn relayout2d<T>(
     device: &DeviceCuda,
-    a: TensorView<'_, T, DeviceCuda, Ix2>,
-) -> Result<()> {
-    let n = a.nrow();
-    rstsr_assert_eq!(n, a.ncol(), InvalidLayout, "the conjugate transpose requires a square matrix")?;
-    if n == 0 {
+    out: &mut CudaBuffer<T>,
+    out_offset: usize,
+    out_strides: [usize; 2],
+    input: &CudaBuffer<T>,
+    in_offset: usize,
+    in_strides: [usize; 2],
+    shape: [usize; 2],
+    info: Option<&CudaBuffer<i32>>,
+) -> Result<()>
+where
+    T: CudaDType,
+{
+    let [nrow, ncol] = shape;
+    if nrow == 0 || ncol == 0 {
         return Ok(());
     }
-    let stride = a.layout().stride();
-    let ptr = a.as_ptr() as u64;
-    let (sr, sc) = (stride[0] as u64, stride[1] as u64);
-    if n < TILED_FROM {
-        let f = function::<T>(device, false)?;
-        let grid = (n * n / BLOCK + 1).min(MAX_BLOCKS) as u32;
-        // SAFETY: `a` is a live view; the launch orders on `exec` only
-        FlatLaunch::new(device.stream(), &f, 0)
-            .explicit_shape((grid, 1, 1), (BLOCK as u32, 1, 1))
-            .arg_u64(ptr)
-            .arg_u64(n as u64)
-            .arg_u64(sr)
-            .arg_u64(sc)
-            .launch()
-    } else {
-        let f = function::<T>(device, true)?;
-        let tiles = n.div_ceil(TILE) as u32;
-        // half of the blocks (the lower tile pairs) return at once; the
-        // diagonal is handled by the block (i, i)
-        // SAFETY: `a` is a live view; the launch orders on `exec` only
-        FlatLaunch::new(device.stream(), &f, 0)
-            .explicit_shape((tiles, tiles, 1), (TILE as u32, TILE as u32, 1))
-            .arg_u64(ptr)
-            .arg_u64(n as u64)
-            .arg_u64(sr)
-            .arg_u64(sc)
-            .launch()
-    }
+    rstsr_assert!(
+        nrow <= MAX_TILES_Y * TILE,
+        InvalidLayout,
+        "relayout2d: {} rows exceed the grid's {}-row limit",
+        nrow,
+        MAX_TILES_Y * TILE
+    )?;
+    let f = function::<T>(device)?;
+    let exec = device.stream();
+    // both operands' allocation streams before the launch, the destination's
+    // published for host reads after it (no-ops on the allocation stream)
+    let _go = order_input(out, exec)?;
+    let _gi = order_input(input, exec)?;
+    let _ki = match info {
+        Some(buf) => Some(order_input(buf, exec)?),
+        None => None,
+    };
+    let grid = (ncol.div_ceil(TILE) as u32, nrow.div_ceil(TILE) as u32, 1);
+    // the warp index takes the fast axis of each side: the source's while
+    // reading, the destination's while writing
+    // the destination is written, so its pointer is taken mutably; the
+    // source through the read guard
+    let out_ptr = unsafe { out.device_ptr_mut().add(out_offset) };
+    // SAFETY: both buffers are live for the `[nrow, ncol]` block through the
+    // given offsets and strides (the caller's layouts); the launch orders on
+    // `exec` only
+    FlatLaunch::new(exec, &f, 0)
+        .explicit_shape(grid, (TILE as u32, TILE as u32, 1))
+        .arg_u64(out_ptr as u64)
+        .arg_ptr(input, in_offset)
+        .arg_usize(nrow)
+        .arg_usize(ncol)
+        .arg_usize(out_strides[0])
+        .arg_usize(out_strides[1])
+        .arg_usize(in_strides[0])
+        .arg_usize(in_strides[1])
+        .arg_ptr_opt(info, 0)
+        .launch()?;
+    let _publish = order_output(out, exec)?;
+    Ok(())
 }
 
 /// The compiled entry, interned per dtype on the ordinal (no source hashing
-/// on the call path); `tiled` picks the entry.
-fn function<T: CudaDType>(device: &DeviceCuda, tiled: bool) -> Result<std::sync::Arc<cudarc::driver::CudaFunction>> {
-    let conj = if is_complex_cname(T::CNAME) { "rstsr_cconj" } else { "" };
-    let (name, body) = if tiled {
-        ("rstsr_linalg_conj_transpose_inplace_tiled", TILED_BODY)
-    } else {
-        ("rstsr_linalg_conj_transpose_inplace_flat", FLAT_BODY)
-    };
-    crate::kernels::elementwise::planned_function(device, name, T::INCLUDES, &format!("{}|{conj}", T::CNAME), || {
-        body.replace("@T@", T::CNAME).replace("@CONJ@", conj)
+/// on the call path).
+fn function<T: CudaDType>(device: &DeviceCuda) -> Result<std::sync::Arc<cudarc::driver::CudaFunction>> {
+    crate::kernels::elementwise::planned_function(device, "rstsr_relayout2d", T::INCLUDES, T::CNAME, || {
+        BODY.replace("@T@", T::CNAME)
     })
 }
 
@@ -152,99 +145,124 @@ mod tests {
         DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap()
     }
 
-    /// Render with real substitutions and read it: the real dtypes must take
-    /// the identity path (their source cannot name a function the complex
-    /// header does not bring), the complex ones the conjugate at every
-    /// conjugation site, and nothing may stay unsubstituted.
+    /// The rendered source names no unsubstituted token and one shared tile.
     #[test]
     fn rendered_source_is_complete() {
-        for (cname, complex) in [("double", false), ("rstsr_c64", true)] {
-            let conj = if complex { "rstsr_cconj" } else { "" };
-            for body in [FLAT_BODY, TILED_BODY] {
-                let body = body.replace("@T@", cname).replace("@CONJ@", conj);
-                let src = crate::kernel::assemble_source(&[], &body);
-                assert!(!body.contains('@'), "{cname}: unsubstituted token");
-                let sites = if body.contains("RSTSR_TILE") { TILED_BODY } else { FLAT_BODY }.matches("@CONJ@").count();
-                let calls = src.matches("rstsr_cconj(").count();
-                assert_eq!(calls, if complex { sites } else { 0 }, "{cname}: {calls} conjugate calls, {sites} sites");
-            }
+        for cname in ["double", "rstsr_c64"] {
+            let body = BODY.replace("@T@", cname);
+            let src = crate::kernel::assemble_source(&[], &body);
+            assert!(!body.contains('@'), "{cname}: unsubstituted token");
+            assert_eq!(src.matches("__shared__").count(), 1, "{cname}");
         }
     }
 
-    /// A padded leading dimension: the strides are the caller's, so both
-    /// entries must read the logical matrix through them (the `ld > n` branch
-    /// of the builders serves a padded block in place).
+    /// A non-symmetric `[nrow, ncol]` matrix (so a transpose would be caught):
+    /// the bridge's pack (row-major, padded `ld`, into a tight column-major
+    /// scratch), the unpack back, every shape and tile margin, both dtypes.
     #[test]
-    fn conj_transpose_honours_the_strides() {
+    fn relayout2d_pack_and_unpack() {
         if !crate::registry::is_available() {
             eprintln!("skipping: no CUDA device visible");
             return;
         }
         use rstsr::prelude::*;
         let device = DeviceCuda::new(0);
-        for &(n, ld) in &[(9usize, 13usize), (100, 104)] {
-            let data: Vec<f64> = (0..n * ld).map(|k| (k as f64) * 0.25 - 1.0).collect();
-            let mut block = rt::asarray((data, [n, ld].f(), &device)).into_dim::<Ix2>();
-            let before = host_nd(&block);
-            let slot = block.i_mut((..n, ..n)).into_dim::<Ix2>();
-            transpose_conj_in_place(&device, slot.view()).rstsr_unwrap();
-            drop(slot);
-            let after = host_nd(&block);
-            let mut max_err = 0.0f64;
-            for i in 0..n {
-                for j in 0..n {
-                    max_err = max_err.max((after[i * ld + j] - before[j * ld + i]).abs());
+        // (nrow, ncol, source ld)
+        for &(nrow, ncol, ld) in &[
+            (1usize, 1usize, 1usize),
+            (2, 3, 3),
+            (3, 5, 5),
+            (5, 3, 7),
+            (17, 17, 17),
+            (31, 33, 40),
+            (64, 64, 64),
+            (65, 65, 65),
+            (100, 100, 103),
+        ] {
+            // M(i, j) = i + 10 j: distinct in both indices
+            let data: Vec<f64> = (0..nrow * ld).map(|k| (k / ld) as f64 + 10.0 * (k % ld) as f64).collect();
+            let src = rt::asarray((data.clone(), [nrow, ld].c(), &device)).into_dim::<Ix2>();
+            let mut scratch = crate::buffer::CudaBuffer::<f64>::new_f(device.stream(), nrow * ncol).rstsr_unwrap();
+            let block = src.i((..nrow, ..ncol)).into_dim::<Ix2>();
+            // the scratch is M column-major [nrow, ncol], leading dimension nrow
+            relayout2d(&device, &mut scratch, 0, [1, nrow], block.raw(), 0, [ld, 1], [nrow, ncol], None).rstsr_unwrap();
+            let got: Vec<f64> = crate::transfer::d2h_full(&scratch).rstsr_unwrap();
+            // M(r, c) at r + nrow * c
+            for r in 0..nrow {
+                for c in 0..ncol {
+                    assert_eq!(got[r + nrow * c], data[r * ld + c], "pack M({r}, {c}) of {nrow}x{ncol} ld {ld}");
                 }
             }
-            assert!(max_err < 1e-15, "padded slot n = {n}, ld = {ld}: {max_err}");
+            // the unpack: the column-major scratch (the routine's output, still
+            // M here) into a padded row-major buffer, at the same (r, c)
+            let mut back = rt::zeros(([nrow, ncol + 2].c(), &device)).into_dim::<Ix2>();
+            let mut back_block = back.i_mut((..nrow, ..ncol)).into_dim::<Ix2>();
+            relayout2d(&device, back_block.raw_mut(), 0, [ncol + 2, 1], &scratch, 0, [1, nrow], [nrow, ncol], None)
+                .rstsr_unwrap();
+            drop(back_block);
+            let got = host_nd(&back);
+            for r in 0..nrow {
+                for c in 0..ncol {
+                    assert_eq!(got[r * (ncol + 2) + c], data[r * ld + c], "unpack M({r}, {c}) of {nrow}x{ncol}");
+                }
+            }
+        }
+        // the complex dtype is a plain copy (no conjugation)
+        let (n, ld) = (9usize, 11usize);
+        let data: Vec<Complex<f64>> = (0..n * ld).map(|k| Complex::new((k / ld) as f64, (k % ld) as f64)).collect();
+        let src = rt::asarray((data.clone(), [n, ld].c(), &device)).into_dim::<Ix2>();
+        let mut scratch = crate::buffer::CudaBuffer::<Complex<f64>>::new_f(device.stream(), n * n).rstsr_unwrap();
+        let block = src.i((..n, ..n)).into_dim::<Ix2>();
+        relayout2d(&device, &mut scratch, 0, [1, n], block.raw(), 0, [ld, 1], [n, n], None).rstsr_unwrap();
+        let got: Vec<Complex<f64>> = crate::transfer::d2h_full(&scratch).rstsr_unwrap();
+        for r in 0..n {
+            for c in 0..n {
+                assert_eq!(got[r + n * c], data[r * ld + c], "c64 M({r}, {c}): a plain copy");
+            }
         }
     }
 
-    /// The logical matrix must read `aᴴ`: element `(i, j)` gains `conj` of the
-    /// original `(j, i)`, in both matrix orders (the strides differ, the
-    /// semantics do not) and for the real and complex dtypes; the sizes cover
-    /// the flat entry, the tile margins (orders off the 32 grid) and a large
-    /// matrix deep in the tiled regime.
+    /// The write-back guard: with a nonzero `info` the destination is left
+    /// as it was; with a zero `info` (and with no slot) it is written.
     #[test]
-    fn conj_transpose_matches_the_host() {
+    fn relayout2d_write_back_only_on_zero_info() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
             return;
         }
-        use rstsr::prelude::*;
         let device = DeviceCuda::new(0);
-        for &n in &[1usize, 2, 3, 17, 63, 64, 65, 96, 257, 2048] {
-            for order in [RowMajor, ColMajor] {
-                let layout = match order {
-                    RowMajor => [n, n].c(),
-                    ColMajor => [n, n].f(),
-                };
-                let data: Vec<f64> = (0..n * n).map(|k| (k as f64) * 0.5 - 3.0).collect();
-                let a = rt::asarray((data, layout, &device));
-                let before = host_nd(&a);
-                transpose_conj_in_place(&device, a.view().into_dim::<Ix2>()).rstsr_unwrap();
-                let after = host_nd(&a);
-                for i in 0..n {
-                    for j in 0..n {
-                        let got = after[i * n + j];
-                        let want = before[j * n + i];
-                        assert!((got - want).abs() < 1e-12, "f64 n = {n} {order:?} ({i}, {j}): {got} vs {want}");
-                    }
-                }
+        let (n, ld) = (5usize, 7usize);
+        let src = crate::transfer::h2d_full(&device, (0..n * ld).map(|k| k as f64).collect()).rstsr_unwrap();
+        let mut scratch = crate::buffer::CudaBuffer::<f64>::new_f(device.stream(), n * n).rstsr_unwrap();
+        relayout2d(&device, &mut scratch, 0, [1, n], &src, 0, [ld, 1], [n, n], None).rstsr_unwrap();
+        // the slot as the routine leaves it: zero on success, positive on failure
+        for v in [0i32, 3] {
+            let mut info = crate::linalg::info::InfoSlot::new_f(device.stream(), "Lapack TEST").rstsr_unwrap();
+            let mut back = crate::transfer::h2d_full(&device, vec![-1.0f64; n * ld]).rstsr_unwrap();
+            if v != 0 {
+                let slot = crate::transfer::h2d_full(&device, vec![v]).rstsr_unwrap();
+                // SAFETY: a one-element layout over a one-element buffer
+                let one = unsafe { Layout::new_unchecked([1], [1], 0) };
+                crate::kernels::elementwise::copy_launch(&device, info.buf_mut(), &one, &slot, &one, "a[ia]")
+                    .rstsr_unwrap();
             }
-            let data: Vec<Complex<f64>> =
-                (0..n * n).map(|k| Complex::new(k as f64 - 2.0, (k as f64) * 0.25 + 1.0)).collect();
-            let a = rt::asarray((data, [n, n].c(), &device));
-            let before = host_nd(&a);
-            transpose_conj_in_place(&device, a.view().into_dim::<Ix2>()).rstsr_unwrap();
-            let after = host_nd(&a);
-            for i in 0..n {
-                for j in 0..n {
-                    let got = after[i * n + j];
-                    let want = before[j * n + i].conj();
-                    assert!((got - want).norm() < 1e-12, "c64 n = {n} ({i}, {j}): {got} vs {want}");
-                }
-            }
+            relayout2d(&device, &mut back, 0, [ld, 1], &scratch, 0, [1, n], [n, n], Some(info.buf())).rstsr_unwrap();
+            let got: Vec<f64> = crate::transfer::d2h_full(&back).rstsr_unwrap();
+            let written = got[..n].iter().any(|&x| x != -1.0);
+            assert_eq!(written, v == 0, "info = {v}: written back = {written}");
         }
+    }
+
+    /// A source taller than the grid's limit is refused, not truncated.
+    #[test]
+    fn relayout2d_refuses_a_tall_block() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let buf = crate::buffer::CudaBuffer::<f64>::new_f(device.stream(), 4).rstsr_unwrap();
+        let mut out = crate::buffer::CudaBuffer::<f64>::new_f(device.stream(), 4).rstsr_unwrap();
+        let err = relayout2d(&device, &mut out, 0, [1, 1], &buf, 0, [1, 1], [MAX_TILES_Y * TILE + 1, 2], None)
+            .expect_err("refused");
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
     }
 }

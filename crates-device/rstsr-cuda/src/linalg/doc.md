@@ -6,7 +6,8 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 |---|---|
 | [`blas3::trsm`](blas3::trsm) | the `trsm` builder (cuBLAS) |
 | [`lapack_solve::potrf`](lapack_solve::potrf) | the `potrf` builder (cuSOLVER) |
-| [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolver builders (cuSOLVER) |
+| [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolvers (cuSOLVER): the FFI entry, the `_work` tier with the layout branch, the driver tier, the builder |
+| `layout` | the row-major bridge of the `_work` tiers: the pack and the write-back (the `lapack/` `RowMajor` arm of the BLAS devices) |
 | [`ref_impl_blas`] | the per-matrix reference impls the entries loop over (`rstsr_linalg_traits::ref_impl_blas` minus its LAPACK half) |
 | [`func_impl`] | the `rt::linalg` entries: the `LinalgAPI` impls for `DeviceCuda`, one file per function |
 | [`info`], [`poison`], `kernels/poison.rs` | the info contract |
@@ -17,9 +18,19 @@ A routine is one file at the same path as in `rstsr-blas-traits`, and the
 file is a line-for-line twin of the CPU builder: same fields, same `run()`
 / `internal_run()` body, the same flag types and the same device-generic
 helpers (`get_output_order`, `overwritable_convert`, `flip_trans` — all
-three in `rstsr-core`). Only the driver line and what it needs differ:
-the handle lookup, and for `potrf` the workspace, the info slot and the
-one call that applies the info policy.
+three in `rstsr-core`). Only the driver line and what it needs differ.
+
+The eigensolvers are translated in the CPU's two tiers (ADR-0009, the
+`lapacke-translation` recipe), in the builder's file: the typed FFI entry
+(`CusolverXxxScalar`, the `lapack_ffi::lapack::func_` of a CPU vendor
+file), the `_work` tier (`syevd_work`, `sygvd_work`) carrying the layout
+branch — a row-major operand relaid out into a tight column-major scratch
+through `layout`, the call with the flags as given, the write-back on
+`info == 0` only — and the driver tier (`driver_syevd`, `driver_sygvd`)
+doing the workspace query, the workspace and the compute call as two
+statements. `potrf` and `trsm` have no `_work` tier: their CPU builders
+call the driver with `ColMajor` and a flipped flag on the real buffer, so
+there is no layout branch to twin.
 
 ## Why twins
 
@@ -34,6 +45,10 @@ bound is narrowed.
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)?`: enqueued on the handle's stream under the handle lock, at the handle's own math mode |
 | `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | the workspace-size query (a host call, made on every call), then `T::potrf(&handle, uplo_call, n, a, lda, workspace, lwork, info)?`: enqueued, `info` written to device memory |
+| `B::driver_syevd(order, jobz, uplo, n, a, lda, w) -> info` | `driver_syevd(&device, order, jobz, uplo, n, &mut a, w, &info)?` (and `driver_sygvd(.., &mut a, &mut b, ..)`): the two tiers of the CPU vendor file, `info` the builder's slot |
+| the `RowMajor` arm of `driver_impl/lapack/<family>/<routine>.rs`: `a_t` from `uninitialized_vec`, `orderchange_out_r2c/c2r_ix2_cpu_serial` | `layout`: `pack_r2c` (a `CudaBuffer` scratch, the `relayout2d` kernel) and `unpack_c2r` (the same kernel, the write-back) |
+| `if *info != 0 { return *info; }` before the back-transpose | the write-back kernel reads the slot on the device and returns early on a nonzero `info`: the rule without a host wait |
+| `lwork_from_query` / `MAX(1, ·)` clamps | `usize` from the query (i32 at the FFI boundary, checked), `.max(1)` |
 | `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar`: a scalar trait per routine, carrying the routine's library functions only. The dtype selects the routine; the FFI atom (cudarc's complex pair) is a fact of the library's scalar trait, `CublasScalar::Atom` resp. `CusolverScalar::Atom`, not of the routine |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |

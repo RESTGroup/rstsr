@@ -216,9 +216,20 @@ pub fn is_signed_int_cname(t: &str) -> bool {
 /// native CUDA arithmetic (the CUDA analogue of `BlasFloat` — one bound the
 /// `derive_builder` types can carry). [`num::complex::ComplexFloat`] names
 /// the real type behind a scalar, `T::Real`: an eigensolver writes real
-/// eigenvalues for a complex Hermitian input, as the CPU builders do.
+/// eigenvalues for a complex Hermitian input, as the CPU builders do. It is
+/// also `BlasFloat`, so the device-generic linalg argument types
+/// (`rstsr_linalg_traits::EighArgs_`) name a CUDA scalar.
 pub trait CudaBlasFloat:
-    CudaArith + CudaComplexFrom + num::complex::ComplexFloat + num::Num + num::NumCast + Clone + Send + Sync + 'static
+    CudaArith
+    + CudaComplexFrom
+    + num::complex::ComplexFloat
+    + num::Num
+    + num::NumCast
+    + Clone
+    + Send
+    + Sync
+    + 'static
+    + rstsr_blas_traits::blas_scalar::BlasFloat
 {
 }
 

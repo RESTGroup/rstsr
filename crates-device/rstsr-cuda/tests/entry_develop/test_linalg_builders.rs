@@ -779,3 +779,48 @@ fn eigh_builders_own_what_the_cpu_result_owns() {
         SYGVD::default().a(a.view_mut()).b(b.view_mut()).build().unwrap().run().unwrap()
     );
 }
+
+/// A failed row-major call under the check-info flag raises and leaves the
+/// caller's mutable operand as it was (no poison fill follows the raise).
+/// The rule behind it — the write-back runs only on `info == 0` — is pinned
+/// at the tier boundary in the crate (`lapack_eigh::syevd`'s test), where a
+/// failing call's scratch can be made to differ from the input; here the
+/// routine fails on `b` before touching `a`'s scratch, so the buffer would
+/// read as untouched either way — the cell pins the user-visible contract,
+/// not the guard.
+#[test]
+fn sygvd_failed_row_major_call_leaves_the_operand_untouched() {
+    require_cuda!();
+    let mut flags = DeviceCuda::default().flags();
+    flags.linalg_check_info = true;
+    let dev = DeviceCuda::default().with_flags(flags);
+    let n = 6;
+    // a non-symmetric `a` as an owned row-major tensor (the leading
+    // [n, n] block of a padded source, so its values are not a pattern)
+    let ld = n + 2;
+    let data: Vec<f64> = (0..n * ld).map(|k| ((k * 11 + 5) % 17) as f64 - 8.0).collect();
+    let mut block = Vec::with_capacity(n * n);
+    for i in 0..n {
+        for j in 0..n {
+            block.push(data[i * ld + j]);
+        }
+    }
+    let mut a =
+        rt::asarray((block, [n, n].c(), &dev)).into_dim::<Ix2>().to_contig(RowMajor).into_owned().into_dim::<Ix2>();
+    let before = host_nd(&a.view());
+    // non-symmetric: some (i, j) differs from (j, i)
+    assert!((0..n * n).any(|k| before[k] != before[(k % n) * n + k / n]));
+    let b = indefinite_f64(&dev, n).into_contig(RowMajor).into_dim::<Ix2>();
+    let err = SYGVD::default()
+        .a(a.view_mut())
+        .b(b.view())
+        .uplo(Lower)
+        .build()
+        .unwrap()
+        .run()
+        .map(|_| ())
+        .expect_err("a non-PD b must be raised under the flag");
+    assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+    let after = host_nd(&a.view());
+    assert_eq!(after, before, "the failed row-major operand must be left as it was");
+}

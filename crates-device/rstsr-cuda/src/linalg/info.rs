@@ -24,6 +24,17 @@ impl InfoSlot {
         Ok(Self { buf, routine })
     }
 
+    /// The slot as a buffer, for a kernel that reads it on the device.
+    pub(crate) fn buf(&self) -> &CudaBuffer<i32> {
+        &self.buf
+    }
+
+    /// The slot as a buffer, for a kernel that writes it (tests).
+    #[cfg(test)]
+    pub(crate) fn buf_mut(&mut self) -> &mut CudaBuffer<i32> {
+        &mut self.buf
+    }
+
     /// The device pointer the library writes `info` through.
     pub(crate) fn device_ptr(&self) -> *mut i32 {
         self.buf.device_ptr() as *mut i32
