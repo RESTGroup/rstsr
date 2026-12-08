@@ -60,8 +60,8 @@ alpha, so a default change does not need a compatibility staging release.
    returns PTX. A private `kernel::compile` module owns every raw NVRTC call:
    the program, the version and supported-arch queries, and
    `nvrtcGetCUBIN`/`nvrtcGetCUBINSize`; `unsafe` stays there. It checks the
-   program log and an empty CUBIN. No cudarc upstream change, no
-   `nvcc`/`ptxas` subprocess, and no new public API.
+   program log and an empty CUBIN. No cudarc upstream change and no
+   `nvcc`/`ptxas` subprocess; the helper itself stays private.
 
 5. **Cache format.** `FORMAT_VERSION` becomes 5 and the NVRTC version enters
    the cache key; the resolved target is already hashed, so `auto` and `cubin`
@@ -70,6 +70,15 @@ alpha, so a default change does not need a compatibility staging release.
    are not deleted. `RSTSR_CUDA_LOG=1` prints one first-kernel diagnostic line
    per ordinal. The canonical record is this ADR; the stale user guide is not
    updated.
+
+6. **The kernel facade is public.** `kernel::{KernelKey, KernelArch,
+   make_key}` and `CudaOrdinalObj::kernel_function` are public for crates
+   that depend on `rstsr-cuda`, and `cudarc` is re-exported so callers can
+   name `CudaFunction`. They share the per-ordinal memory cache, the resolved
+   target, the disk cache and the process-wide `RSTSR_CUDA_ARCH` /
+   `RSTSR_CUDA_CACHE*` policy. `KernelKey` is `#[non_exhaustive]` and
+   constructed through `make_key`; the facade adds no cache or compiler of
+   its own.
 
 ## Considered
 
