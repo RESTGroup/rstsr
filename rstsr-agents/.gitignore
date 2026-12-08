@@ -22,7 +22,7 @@ tmp*
 __pycache__/
 
 # CLAUDE.md at root directory
-# This repository uses AGENTS.md (usual agent file).
+# This directory uses AGENTS.md (usual agent file).
 # For Claude Code users, you need to create a symlink from AGENTS.md.
 /CLAUDE.md
 

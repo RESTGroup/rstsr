@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0008 - Uninitialized allocation contract
+sidebar_position: 8
 rstsr_meta:
   date: 2026-09-17
   rstsr_version: "0.8.0"

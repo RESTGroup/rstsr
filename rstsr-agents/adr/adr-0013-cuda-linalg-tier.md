@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0013 - CUDA linalg tier
+sidebar_position: 13
 rstsr_meta:
   date: 2026-12-07
   rstsr_version: "0.10.4"
@@ -115,8 +117,9 @@ the CPU builder addresses by flipping `uplo` instead of copying.
 
 By default an info-bearing call does not read `info` back and does not
 synchronize. Right after the library call, one fused kernel per output
-NaN-fills a failed slice and records the first failure — `{poisoned,
-routine, slice, info}` — in a per-stream poison slot; `poisoned()` reads
+NaN-fills a failed slice and records the first failure —
+`{poisoned, routine, slice, info}` — in a per-stream poison slot;
+`poisoned()` reads
 and clears that slot in one launch and is the only synchronization of the
 policy. The eigensolvers are the two-output case: `eigh` fills the
 eigenvector matrix and the eigenvalues, `eigvalsh` the eigenvalues — but

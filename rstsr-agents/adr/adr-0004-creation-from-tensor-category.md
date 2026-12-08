@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0004 - creation_from_tensor test category
+sidebar_position: 4
 rstsr_meta:
   date: 2026-08-09
   rstsr_version: "0.7.9"

@@ -156,7 +156,7 @@ You are welcomed to raise problems or suggestions in github repo issues or discu
 
 ## For AI Code Agents
 
-Shared coding-agent instructions (instructions entry, skills, rules) live in the sibling repository [rstsr-agents](https://github.com/RESTGroup/rstsr-agents) and are consumed through symlinks (`.claude`, `.agents`, `CLAUDE.md`, `AGENTS.md`). Local agent state and per-developer configurations are gitignored (the `*.local` convention); setup is documented in the `README.md` of rstsr-agents.
+Shared coding-agent instructions (instructions entry, skills, rules, ADRs) live in [`rstsr-agents/`](rstsr-agents/) in this repository and are consumed through symlinks (`.claude`, `.agents`, `CLAUDE.md`, `AGENTS.md`). The directory was formerly the standalone [RESTGroup/rstsr-agents](https://github.com/RESTGroup/rstsr-agents) repository; its history was imported with `git subtree` and the old repository is archived. Local agent state and per-developer configurations are gitignored (the `*.local` convention); setup is documented in [`rstsr-agents/README.md`](rstsr-agents/README.md).
 
-The symlinks are not git-tracked. In the standard pack layout (rstsr, rstsr-ffi, rstsr-agents as sibling directories; the book is inside this repository as `book/`), run `../rstsr-agents/skills/agent-setup/scripts/link.sh` in this directory once (the `agent-setup` skill). Standalone checkouts and per-agent notes are covered by the same README.
+The symlinks are not git-tracked. From this checkout, run `rstsr-agents/skills/agent-setup/scripts/link.sh` (the `agent-setup` skill). From `book/`, run `../rstsr-agents/skills/agent-setup/scripts/link.sh`; from a sibling repository (e.g. `rstsr-ffi`), the target is `../rstsr/rstsr-agents`, so that checkout needs `rstsr` beside it. The script auto-detects these layouts; standalone checkouts are covered by the same README.
 

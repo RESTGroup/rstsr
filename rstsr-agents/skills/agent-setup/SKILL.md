@@ -1,39 +1,50 @@
 ---
 name: agent-setup
-description: Bootstrap or repair the rstsr agent symlinks (.claude, .agents, CLAUDE.md, AGENTS.md -> rstsr-agents) in a repository checkout or pack root. Use when setting up a new checkout, when skills or instructions are not discovered, or when links dangle after moving or renaming directories.
+description: Bootstrap or repair the rstsr agent symlinks (.claude, .agents, CLAUDE.md, AGENTS.md -> the rstsr-agents/ directory in rstsr) in a repository checkout or pack root. Use when setting up a new checkout, when skills or instructions are not discovered, or when links dangle after moving or renaming directories.
 ---
 
 # agent-setup: symlink bootstrap for the rstsr agent workflow
 
-Every rstsr repository carries four gitignored symlinks pointing at the sibling
-`rstsr-agents` repository; this skill creates and repairs them with its script.
+Every rstsr checkout carries four gitignored symlinks pointing at the
+`rstsr-agents/` directory in the `rstsr` repository; this skill creates and
+repairs them with its script.
 
 | Symlink | Points to | Consumer |
 | --- | --- | --- |
-| `.claude` | `rstsr-agents` | Claude Code: skill discovery, `settings.json` |
-| `.agents` | `rstsr-agents` | agent-agnostic convention |
-| `CLAUDE.md` | `rstsr-agents/AGENTS.md` | Claude Code instruction entry |
-| `AGENTS.md` | `rstsr-agents/AGENTS.md` | Codex, OpenCode, other AGENTS.md-aware tools |
+| `.claude` | `rstsr-agents` (relative to the checkout) | Claude Code: skill discovery, `settings.json` |
+| `.agents` | `rstsr-agents` (relative to the checkout) | agent-agnostic convention |
+| `CLAUDE.md` | `<target>/AGENTS.md` | Claude Code instruction entry |
+| `AGENTS.md` | `<target>/AGENTS.md` | Codex, OpenCode, other AGENTS.md-aware tools |
 
-Relative links keep the pack directory movable as a whole. Full rationale and
-troubleshooting: `README.md` of rstsr-agents.
+The target depends on the checkout: `rstsr-agents` from `rstsr`,
+`../rstsr-agents` from `book/`, `../rstsr/rstsr-agents` from a sibling
+repository, and `rstsr/rstsr-agents` from the pack root. Relative links keep
+the pack directory movable as a whole. Full rationale and troubleshooting:
+`rstsr-agents/README.md`.
 
 ## Usage
 
 ```bash
-# in a repository of the standard pack layout (rstsr-agents as a sibling):
-../rstsr-agents/skills/agent-setup/scripts/link.sh
-
-# at the pack root (auto-detects ./rstsr-agents):
+# from the rstsr checkout (root)
 rstsr-agents/skills/agent-setup/scripts/link.sh
 
-# standalone checkout (rstsr-agents cloned anywhere):
-bash /path/to/rstsr-agents/skills/agent-setup/scripts/link.sh --source /path/to/rstsr-agents
+# from book/
+../rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# from a sibling repository (needs the rstsr checkout beside it)
+../rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# at the pack root
+rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# standalone: point at the rstsr-agents directory explicitly
+bash /path/to/rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh \
+  --source /path/to/rstsr/rstsr-agents
 ```
 
-Run it once per repository, and once at the pack root if sessions are opened
-there. It is idempotent: correct links are skipped, foreign symlinks are
-re-pointed with a report, `--check` dry-runs.
+Run it once per checkout (including `book/`) and once at the pack root if
+sessions are opened there. It is idempotent: correct links are skipped,
+foreign symlinks are re-pointed with a report, `--check` dry-runs.
 
 ## Safety rules
 
@@ -47,5 +58,7 @@ re-pointed with a report, `--check` dry-runs.
 - Skills or instructions not discovered: `ls .claude/skills/` through the
   symlink; if it fails, re-run this script (it repoints dangling links), then
   restart the agent session.
-- After moving or renaming the pack directory: re-run this script per
-  repository with `--check` first.
+- After moving or renaming a checkout (the `rstsr` checkout relative to the
+  consumer): re-run this script per repository with `--check` first.
+- Links still point at the old standalone `../rstsr-agents`: re-run the script
+  from the consumer; it repoints foreign symlinks to the new target.

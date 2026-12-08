@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0002 - Entry-binary test matrix
+sidebar_position: 2
 rstsr_meta:
   date: 2026-08-08
   rstsr_version: "0.7.9"
@@ -8,7 +10,8 @@ rstsr_meta:
 # ADR 0002 - All tests run on all devices via per-(order, device) entry binaries
 
 > **Deprecated (2026-10-20)** - superseded by
-> [ADR-0012](../adr-0012-entry-binary-test-matrix.md). The decision text below
+> [ADR-0012](https://github.com/RESTGroup/rstsr/blob/main/rstsr-agents/adr/adr-0012-entry-binary-test-matrix.md).
+> The decision text below
 > is kept for its original rationale; where it conflicts with ADR-0012,
 > ADR-0012 governs.
 

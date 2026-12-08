@@ -1,15 +1,15 @@
 # API Doc Conventions (rstsr-core) — router
 
 The normative rstsr-core API docstring policy lives in the skill
-**`api-doc-conventions`** (`skills/api-doc-conventions/SKILL.md` of this
-repository), which agent sessions load automatically when a documentation task
+**`api-doc-conventions`** (`rstsr-agents/skills/api-doc-conventions/SKILL.md`),
+which agent sessions load automatically when a documentation task
 matches. This file only routes you there — policy content is never duplicated
 here.
 
 Quick orientation (details in the skill):
 
 - Terminology (anchor function, variant, alias, doc_draft twin, ...):
-  `CONTEXT.md` at this repository's root.
+  `rstsr-agents/CONTEXT.md`.
 - Campaign plan (wholesale retrofit, batches 0–6): `plans/2026-09-api-doc-campaign.md`
   (local-only, gitignored — if absent in this checkout, ask the maintainer).
 - Tracking: `rstsr-core/tests/tracking/doc_coverage.csv`.

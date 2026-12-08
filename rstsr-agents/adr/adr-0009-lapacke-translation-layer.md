@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0009 - LAPACKE translation layer
+sidebar_position: 9
 rstsr_meta:
   date: 2026-10-11
   rstsr_version: "0.10.0-alpha.1"

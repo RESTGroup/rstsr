@@ -4,8 +4,8 @@ The normative testing policy for the rstsr ecosystem: what test categories
 exist, where each lives, and the process around them. This file is policy
 only — exact commands live in the skills it routes to (rules rank above
 skills; a skill may restate policy for its own context). Terminology is
-fixed in `CONTEXT.md` at this repository's root (testing section); design
-rationale in `adr/` (ADR-0012 for the entry-binary matrix). Maintained by
+fixed in `rstsr-agents/CONTEXT.md` (testing section); design
+rationale in `rstsr-agents/adr/` (ADR-0012 for the entry-binary matrix). Maintained by
 the maintainer: update the tier × device matrix and the surface table when
 a backend or category is added.
 

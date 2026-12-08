@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0005 - Axis and index errors
+sidebar_position: 5
 rstsr_meta:
   date: 2026-08-12
   rstsr_version: "0.7.9"

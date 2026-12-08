@@ -1,11 +1,13 @@
 ---
+sidebar_label: 0014 - Unified FFI module layout
+sidebar_position: 14
 rstsr_meta:
   date: 2026-12-07
   rstsr_version: "0.10.4"
   ai_generated: true
 ---
 
-# ADR 0013 - Unified FFI module layout: three generated files, lazy per-symbol loading
+# ADR 0014 - Unified FFI module layout: three generated files, lazy per-symbol loading
 
 ## Context
 

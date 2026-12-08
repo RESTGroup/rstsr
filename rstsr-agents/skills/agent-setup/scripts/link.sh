@@ -2,18 +2,24 @@
 # Create the AI-agent symlinks for the RSTSR workflow (rstsr-agents convention).
 #
 # Creates, idempotently, relative to the target directory:
-#   .claude   -> rstsr-agents            (Claude Code: skills + settings)
-#   .agents   -> rstsr-agents            (agent-agnostic convention)
-#   CLAUDE.md -> rstsr-agents/AGENTS.md  (Claude Code instruction entry)
-#   AGENTS.md -> rstsr-agents/AGENTS.md  (Codex/OpenCode instruction entry)
+#   .claude   -> <source>            (Claude Code: skills + settings)
+#   .agents   -> <source>            (agent-agnostic convention)
+#   CLAUDE.md -> <source>/AGENTS.md  (Claude Code instruction entry)
+#   AGENTS.md -> <source>/AGENTS.md  (Codex/OpenCode instruction entry)
+#
+# The source is the rstsr-agents/ directory of a rstsr checkout. Usual targets:
+#   rstsr root:     rstsr-agents
+#   rstsr/book:     ../rstsr-agents
+#   sibling repo:   ../rstsr/rstsr-agents
+#   pack root:      rstsr/rstsr-agents
 #
 # Usage:
 #   link.sh [--target DIR] [--source DIR] [--check] [--force]
 #
 #   --target DIR   directory to place links in (default: current directory)
-#   --source DIR   path to the rstsr-agents checkout. Default: `rstsr-agents`
-#                  in the target directory, else `../rstsr-agents` (standard
-#                  pack layout), else error.
+#   --source DIR   path to the rstsr-agents directory. Default: `rstsr-agents`
+#                  in the target, `rstsr/rstsr-agents`, `../rstsr-agents`, or
+#                  `../rstsr/rstsr-agents` (the layouts above), else error.
 #   --check        report what would be done, change nothing
 #   --force        if a link name is taken by a REAL file/directory (e.g. the
 #                  developer's own CLAUDE.md), move it to `<name>.agents-backup`
@@ -34,7 +40,7 @@ while [[ $# -gt 0 ]]; do
     --source) source_dir="${2:?}"; shift 2 ;;
     --check)  check=1; shift ;;
     --force)  force=1; shift ;;
-    -h|--help) sed -n '2,16p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,/^# Exit codes:/p' "$0"; exit 0 ;;
     *) echo "link.sh: unknown argument: $1 (see -h)" >&2; exit 2 ;;
   esac
 done
@@ -47,19 +53,24 @@ target="$(cd "$target" && pwd)"
 
 # Resolve the rstsr-agents source.
 if [[ -z "$source_dir" ]]; then
-  if [[ -d "$target/rstsr-agents" ]]; then
+  if [[ -d "$target/rstsr/rstsr-agents" ]]; then
+    source_dir="$target/rstsr/rstsr-agents"
+  elif [[ -d "$target/rstsr-agents" ]]; then
     source_dir="$target/rstsr-agents"
+  elif [[ -d "$target/../rstsr/rstsr-agents" ]]; then
+    source_dir="$target/../rstsr/rstsr-agents"
   elif [[ -d "$target/../rstsr-agents" ]]; then
     source_dir="$target/../rstsr-agents"
   else
-    echo "link.sh: cannot find rstsr-agents in '$target' or its parent;" \
-         "pass --source /path/to/rstsr-agents" >&2
+    echo "link.sh: cannot find rstsr-agents in '$target' (looked at" \
+         "rstsr-agents, rstsr/rstsr-agents, ../rstsr-agents," \
+         "../rstsr/rstsr-agents); pass --source /path/to/rstsr-agents" >&2
     exit 2
   fi
 fi
 source_dir="$(cd "$source_dir" && pwd)"
 if [[ ! -f "$source_dir/AGENTS.md" ]]; then
-  echo "link.sh: '$source_dir' does not look like rstsr-agents (no AGENTS.md)" >&2
+  echo "link.sh: '$source_dir' does not look like the rstsr-agents directory (no AGENTS.md)" >&2
   exit 2
 fi
 

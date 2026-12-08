@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0000 - What an ADR records
+sidebar_position: 0
 rstsr_meta:
   date: 2026-10-20
   rstsr_version: "0.10.3"
@@ -65,6 +67,13 @@ replaces. Avoid silent rewrites that erase the original reasoning. A record
 so heavily amended that it no longer states one rule is two records; split
 it. Superseded records move to `adr/deprecated/`, carrying a dated deprecation
 notice that points at the successor; the successor stays in `adr/`.
+
+## Rendering and publication
+
+The corpus is published by the book (`book/dev/adr/*.mdx` symlink to these
+files) and rendered by GitHub. Write MDX-safe Markdown: escape `<` and `{`
+outside code (e.g. `&lt;`), keep inline code spans on one line, and use
+absolute URLs for links that do not resolve inside `book/dev/adr/`.
 
 ## Discipline
 

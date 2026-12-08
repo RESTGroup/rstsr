@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0010 - LAPACK interface layer
+sidebar_position: 10
 rstsr_meta:
   date: 2026-10-12
   rstsr_version: "0.10.0-alpha.1"

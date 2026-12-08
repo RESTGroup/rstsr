@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0006 - OpenMP as default for the OpenBLAS device
+sidebar_position: 6
 rstsr_meta:
   date: 2026-08-14
   rstsr_version: "0.8.0"

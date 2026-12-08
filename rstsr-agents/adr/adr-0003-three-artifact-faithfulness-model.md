@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0003 - Three-artifact faithfulness model
+sidebar_position: 3
 rstsr_meta:
   date: 2026-08-08
   rstsr_version: "0.7.9"

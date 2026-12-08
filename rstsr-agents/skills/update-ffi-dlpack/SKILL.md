@@ -11,8 +11,8 @@ check; the gate is header parity, regeneration reproducibility, and the ABI/owne
 tests under `tests/`.
 
 **Purity rule**: never add "rstsr"/"rest" references to the dlpack-ffi repository
-(content, docs, code, metadata). This skill lives in rstsr-agents and operates on the
-crate from outside.
+(content, docs, code, metadata). This skill lives in `rstsr-agents/` (inside
+`rstsr`) and operates on the crate from outside.
 
 Paths are per-developer: upstream checkout `~/Git-Others/dlpack`, crate checkout
 `~/rstsr_pack/dlpack-ffi` (recorded in the pack `CLAUDE.local.md`, "Resources and

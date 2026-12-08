@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0011 - Zero-size layout policy
+sidebar_position: 11
 rstsr_meta:
   date: 2026-10-19
   rstsr_version: "0.10.2"
@@ -149,7 +151,7 @@ the zero-right-hand-side tests are muted on the older libraries.
   protects direct driver users.
 - Empty views may still carry nonzero strides; assuming the zero-stride
   convention outside constructor output is incorrect.
-- `gesv` with `nrhs == 0` returns an unfactored A on OpenBLAS <= 0.3.31
+- `gesv` with `nrhs == 0` returns an unfactored A on OpenBLAS &lt;= 0.3.31
   (library behavior, fixed upstream); rstsr does not compensate.
 - Order selection, ownership conversion and error mapping are unchanged from
   ADR-0010; this ADR adds the empty-operand boundary and, for `nrhs == 0`,

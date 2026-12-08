@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0012 - Entry-binary test matrix
+sidebar_position: 12
 rstsr_meta:
   date: 2026-10-20
   rstsr_version: "0.10.3"
@@ -7,7 +9,7 @@ rstsr_meta:
 
 # ADR 0012 - Entry-binary test matrix: naming, sharing sets, and device exceptions
 
-Supersedes [ADR-0002](deprecated/adr-0002-entry-binary-test-matrix.md).
+Supersedes [ADR-0002](https://github.com/RESTGroup/rstsr/blob/main/rstsr-agents/adr/deprecated/adr-0002-entry-binary-test-matrix.md).
 
 ## Context
 

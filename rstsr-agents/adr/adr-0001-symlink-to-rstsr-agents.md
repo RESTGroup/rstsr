@@ -1,4 +1,6 @@
 ---
+sidebar_label: 0001 - Symlink to rstsr-agents
+sidebar_position: 1
 rstsr_meta:
   date: 2026-08-08
   rstsr_version: "0.7.9"
@@ -45,3 +47,34 @@ simplicity.
   settings placed inside rstsr-agents).
 - See the AI Agent Workflow page of rstsr-book (`dev/agent-workflow.mdx`, online:
   https://restgroup.github.io/rstsr-book/dev/agent-workflow) for setup.
+
+## Amendment (2026-12-08) - the workflow moved into rstsr
+
+The canonical home is now `rstsr-agents/` inside the `rstsr` repository
+([rstsr-agents](https://github.com/RESTGroup/rstsr/tree/main/rstsr-agents));
+the standalone `RESTGroup/rstsr-agents` repository is archived and kept
+read-only for its history. The decision above is unchanged: every repository
+still consumes one symlinked source. The targets are now relative to the
+checkout that contains it:
+
+| Consumer | `.claude` / `.agents` target |
+| --- | --- |
+| `rstsr` | `rstsr-agents` |
+| `rstsr/book` | `../rstsr-agents` |
+| a sibling repository | `../rstsr/rstsr-agents` |
+| pack root | `rstsr/rstsr-agents` |
+
+`CLAUDE.md` and `AGENTS.md` point at the `AGENTS.md` of the same target. A
+sibling-repository checkout therefore needs an `rstsr` checkout to use the
+workflow. The `agent-setup` skill's script detects these layouts and remains
+the supported way to create or repair the links.
+
+The book no longer keeps copies of the ADR corpus: `book/dev/adr/*.mdx` are
+symlinks to `rstsr-agents/adr/*.md`, and the book build sets
+`resolve.symlinks: false` so Docusaurus keeps the symlink path as the document
+identity. The 2026-09-06 pointer to the old `rstsr-book` site is now
+[the AI Agent Workflow page](https://restgroup.github.io/rstsr/dev/agent-workflow).
+
+Consequence: the workflow now arrives with an `rstsr` update rather than as an
+independent repository, and a workflow change can only be reverted through
+`rstsr` history.
