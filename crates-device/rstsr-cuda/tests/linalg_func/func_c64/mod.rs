@@ -16,8 +16,8 @@ macro_rules! c64 {
     };
 }
 
-// the host copy of a result, for the tests' element reads
-pub(crate) use super::{called_triangle, host, other_triangle, stack_tensor, stacked};
+// test helpers: host copies, leading blocks, stacking
+pub(crate) use super::{called_triangle, host, leading_block, other_triangle, stack_tensor, stacked};
 use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
 // the entries CUDA implements; the other modules of the shared body are not compiled
