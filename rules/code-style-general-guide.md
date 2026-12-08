@@ -4,7 +4,7 @@
 
 - **Limit or no temporary names**: 
   - Do not reference files that are at local directory, or git untracked temporary files. But git tracked files of rstsr, rstsr-agents, or rstsr/book are allowed.
-  - Do not reference temporary decisions ID. ADR numbers or existing skills/rules are allowed; Other cases, state decision by very very short plain language, not referenced. The contents in rstsr-improve-trajectory or other logging of AI assistant should not involved.
+  - Do not reference temporary decision, plan, probe, wave or task IDs (not only "decisions"), and do not reference `rstsr-improve-trajectory` or other AI logs. ADR numbers or existing skills/rules are allowed; any other case states the reason in very short plain language. This holds for code comments, module docs and commit messages alike.
 
 - **On fallible function**:
   - For public and non-utility functions, especially tensor operations, use `<func>_f -> Result<...>` suffix for fallible functions. If function have no `_f` suffix, they are generally not failable (panic by something like `<func>_f().rstsr_unwrap()`).

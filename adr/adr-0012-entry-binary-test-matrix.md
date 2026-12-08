@@ -44,7 +44,10 @@ choices.
    `[[test]] required-features = ["row_major"]` (or `col_major`); device-crate
    entries build under the crate's default configuration. The
    `tests_driver_impl.rs` / `tests_linalg_func.rs` entries are named after the
-   shared body they pull and keep those names.
+   shared body they pull and keep those names. A device whose conformance
+   body is the shared linalg body names its entry `entry_linalg_<device>.rs`
+   (`entry_linalg_cuda`, with the `tests/linalg_func/` symlink set), not
+   `entry_<order>_<device>.rs`: the entry runs every storage order.
 
 2. **The core body is one device-agnostic unit** (`core_func/`, `doc_draft/`,
    `test_issues/`, `test_utils/`) shared by all core entries. Layout and

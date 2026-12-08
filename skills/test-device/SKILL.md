@@ -83,5 +83,6 @@ See skill `cargo-inst` for the full command set; the device specifics:
 
 Follow `rules/testing.md` "Adding a new entry" - device entry checklist:
 entry file, symlink set, `tests/README.md`, CI tier + `tier<N>-<surface>.yml`,
-rule matrix update (maintainer). A non-BLAS device (e.g. CUDA) skips the
-conformance bodies but follows the rest.
+rule matrix update (maintainer). A device with a library of its own (CUDA)
+still runs the shared linalg body (`entry_linalg_cuda`, the per-file symlink
+set) and skips only the BLAS driver body; see its `tests/README.md`.

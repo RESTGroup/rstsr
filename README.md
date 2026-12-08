@@ -32,6 +32,8 @@ rstsr-agents/
     ├── crate-publish/         #   rstsr release via release-plz
     ├── update-ffi-blas/       #   rstsr-ffi binding updates (references/ for all seven crates + lapack checker)
     ├── lapacke-translation/  #   translate/retrofit LAPACK drivers in rstsr-blas-traits (policy: ADR-0009)
+    ├── driver-translation-parity/ #  the device twin's mechanical rule: same tree/tiers/flow, exceptions declared (policy: ADR-0013)
+    ├── cuda-linalg-translation/    #  translate/retrofit BLAS/LAPACK routines + linalg entries on rstsr-cuda (policy: ADR-0013)
     ├── update-ffi-dlpack/     #   dlpack-ffi binding updates (checker script; check/update modes)
     ├── git-commit-coauthor/   #   commit trailers + attribution (+ coauthor.sh)
     └── pr-writeup/            #   PR title and two-part body (changes + details)

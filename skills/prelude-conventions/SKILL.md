@@ -181,6 +181,10 @@ The facade contains no code — its public surface *is* `rstsr/src/prelude.rs`. 
 7. The book's configuration note still says "The OpenBLAS backend is not yet integrated into the
    `rstsr` library's prelude" — stale; it is (`#[cfg(feature = "openblas")]` in
    `rstsr/src/prelude.rs`).
+8. The facade's `rstsr_structs` glob includes the **functions**
+   `overwritable_convert`/`overwritable_convert_with_order` (they belong in `rstsr_funcs` per §2).
+   Accepted by the maintainer 2026-12-07: their argument types are the structs beside them and every
+   caller imports the two together. Do not move without the maintainer's word.
 
 ## 6. Checklist — add a new function to the prelude
 
