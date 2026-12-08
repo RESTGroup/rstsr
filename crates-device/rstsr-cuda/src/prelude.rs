@@ -11,8 +11,10 @@
 //! - [`rstsr_structs`]: the device and buffer types ([`DeviceCuda`], [`CudaStreamObj`],
 //!   [`CudaEvent`], [`PinnedBuffer`], ...).
 //! - [`rstsr_funcs`]: free functions (`device`, `device_count`, `is_available`, `synchronize`,
-//!   `poisoned`, `poisoned_f`, ...), not globbed into the root (the `rstsr-core`/`rstsr`
-//!   convention); through the `rstsr` facade they are reachable as `rt::cuda::*`.
+//!   ...), not globbed into the root (the `rstsr-core`/`rstsr` convention); through the `rstsr`
+//!   facade they are reachable as `rt::cuda::*`.
+//! - [`linalg`]: the linalg-side free functions (`poisoned`, `poisoned_f`), reachable through the
+//!   `rstsr` facade as `rt::cuda::linalg::*`.
 //!
 //! The `rstsr` facade crate forwards these namespaces under its `cuda` feature.
 
@@ -49,9 +51,12 @@ pub mod rstsr_funcs {
         tensordot_with_output_f,
     };
     pub use crate::flags::{default_flags, set_default_flags};
-    pub use crate::linalg::{poisoned, poisoned_f};
     pub use crate::registry::{device_count, is_available};
     pub use crate::sync::{synchronize, synchronize_f, synchronize_tensor, synchronize_tensor_f};
+}
+
+pub mod linalg {
+    pub use crate::linalg::{poisoned, poisoned_f};
 }
 
 // final re-exports

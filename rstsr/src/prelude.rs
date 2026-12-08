@@ -172,6 +172,10 @@ pub mod cuda {
     pub use rstsr_cuda::prelude::rstsr_structs::*;
     pub use rstsr_cuda::prelude::rstsr_traits::*;
 
+    pub mod linalg {
+        pub use rstsr_cuda::prelude::linalg::*;
+    }
+
     #[cfg(feature = "cutensor")]
     pub use rstsr_cuda::cutensor_wrap;
 }

@@ -46,6 +46,28 @@ const MAX_BLOCKS: usize = 1 << 20;
 /// Threads per block of the fill loop.
 const BLOCK: usize = 256;
 
+const READ_AND_CLEAR_BODY: &str = r#"
+extern "C" __global__ void rstsr_linalg_poison_read_and_clear(int* slot, int* out)
+{
+    if (blockIdx.x == 0 && threadIdx.x == 0) {
+        for (int i = 0; i < 4; ++i) { out[i] = slot[i]; }
+        for (int i = 0; i < 4; ++i) { slot[i] = 0; }
+    }
+}
+"#;
+
+/// Read the slot into `out` and clear it in one launch: a marker enqueued
+/// before this launch is returned, one enqueued after it survives for the
+/// next query. Enqueues only; the caller's D2H copy waits.
+pub(crate) fn read_and_clear(device: &DeviceCuda, slot: &CudaBuffer<i32>, out: &CudaBuffer<i32>) -> Result<()> {
+    let exec = device.stream();
+    let src = assemble_source(&[], READ_AND_CLEAR_BODY);
+    let key = make_key(device.ordinal_obj(), "rstsr_linalg_poison_read_and_clear", &src, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    // SAFETY: both buffers are live; the launch orders on `exec` only
+    FlatLaunch::new(exec, &f, 0).explicit_shape((1, 1, 1), (1, 1, 1)).arg_buf(slot).arg_buf(out).launch()
+}
+
 /// Launch the fused poison-and-mark on `a`: a failure NaN-fills every visible
 /// element and records the stack slice `slice_base`. A 2-D view keeps its own
 /// strides; a contiguous view of any other rank is one row of `len` columns

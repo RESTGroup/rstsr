@@ -159,9 +159,12 @@ the eigensolvers fill both of their outputs) and the first failure is
 atomically recorded into the per-stream
 `PoisonSlot` (4 × `i32`: `{poisoned, routine, slice, info}`), fully async;
 a stream whose slot could not be allocated gets no poison launch.
-`poisoned_f(&device)` is the only sync point: one D2H copy of the slot,
-then an async clear, so `Ok(None)` means no failure since the previous
-query.
+`poisoned_f(&device)` is the only sync point: one launch copies the slot to
+a scratch buffer and clears it, then one D2H copy reads that buffer. The
+read and the clear are one launch, so no marker can slip between them.
+`Ok(None)` means no failure since the previous query. The slot is per
+ordinal and shared by the process's host threads: any thread may query it,
+and a failure is returned to the first query that observes it.
 A call with two outputs reports each of them: the eigensolvers'
 eigenvector matrix keeps its `2-D` strides and the fresh `w` is one contiguous
 row.
@@ -183,11 +186,11 @@ The six entries `cholesky`, `cho_factor`, `cho_solve`,
 crate. The substitution table is the builders'
 plus `R: DataAPI<Data = Vec<T>>` → `R: DataAPI<Data = CudaBuffer<T>>`, and no
 `LapackDriverAPI` bound (the `potrf` scalar bound is on the reference impl).
-The stack loop is the shared one (`rstsr_linalg_traits::stack`), and in
-`cholesky` and `cho_factor` each slice's call runs inside
-`with_slice_index(i, ..)`: a thread-local the poison kernel and the check
-read as the base slice index, so a failure in a stack is reported by its
-position in the stack. It is a thread-local because the shared stack
+The stack loop is the shared one (`rstsr_linalg_traits::stack`), and each
+slice's call runs inside `with_slice_index(i, ..)` in the four entries with
+a poison report (`cholesky`, `cho_factor`, `eigh`, `eigvalsh`): a
+thread-local the poison kernel and the check read as the base slice index,
+so a failure in a stack is reported by its position in the stack. It is a thread-local because the shared stack
 helpers take a closure that knows nothing of the entry; the guard resets it
 on drop, including on an early `?` return. The solve entries carry no `info`
 and skip it.

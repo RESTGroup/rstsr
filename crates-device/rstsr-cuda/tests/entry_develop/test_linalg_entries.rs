@@ -80,9 +80,9 @@ fn entries_record_the_first_failed_slice() {
             RowMajor => Lower,
             ColMajor => Upper,
         });
-        let poison = rt::cuda::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
         assert_eq!((poison.routine, poison.slice, poison.info), ("Lapack POTRF", 1, 2), "{order:?}");
-        assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "the query clears the record, {order:?}");
+        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the query clears the record, {order:?}");
 
         // the failed slices are NaN in the factored triangle only; the others are factored
         for k in 0..batch {
@@ -108,10 +108,10 @@ fn entries_record_the_first_failed_slice() {
         // a clean call leaves no record, and the mutable form poisons its caller's buffer
         let good = stack(&dev, &(0..batch).map(|k| matrix(true, k, n)).collect::<Vec<_>>(), n);
         rt::linalg::cho_factor_f(good.view()).unwrap();
-        assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "a clean stack, {order:?}");
+        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "a clean stack, {order:?}");
         let mut bad = stack(&dev, &slots, n);
         rt::linalg::cholesky(bad.view_mut());
-        let poison = rt::cuda::poisoned_f(&dev).unwrap().expect("recorded through cholesky");
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("recorded through cholesky");
         assert_eq!(poison.slice, 1, "{order:?}");
         let c = host_nd(&slot(&bad, 1, order));
         assert!(c[0].is_nan() && c[n + 1].is_nan(), "the diagonal of the failed slice, {order:?}");
@@ -138,17 +138,17 @@ fn check_info_flag_raises_through_the_entries() {
     assert!(msg.contains("slice 2") && msg.contains("info = 2"), "{msg}");
     let err = rt::linalg::cholesky_f(a.view()).expect_err("raised through cholesky");
     assert!(format!("{err}").contains("info = 2"), "{err}");
-    assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
 
     // the flag is the device's: the same stream under the default policy poisons
     let a = stack(&dev, &slots, n);
     rt::linalg::cho_factor_f(a.view()).expect("no error under the default policy");
-    assert_eq!(rt::cuda::poisoned_f(&dev).unwrap().unwrap().slice, 2);
+    assert_eq!(rt::cuda::linalg::poisoned_f(&dev).unwrap().unwrap().slice, 2);
 
     // a good stack raises nothing under the flag
     let good = stack(&dev_ci, &(0..batch).map(|k| matrix(true, k, n)).collect::<Vec<_>>(), n);
     rt::linalg::cho_factor_f(good.view()).unwrap();
-    assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none());
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none());
 }
 
 /// `f32` and `c32` go through the same entries (the shared body is f64/c64).
@@ -225,7 +225,7 @@ fn failed_f32_and_c32_slices_are_nan_in_both_components() {
         got.iter().all(|v| v.re.is_nan() && v.im.is_nan()),
         "c32: a failed factor is NaN in both components, got {got:?}"
     );
-    let record = rt::cuda::poisoned_f(&dev).unwrap().expect("the failures are recorded");
+    let record = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failures are recorded");
     assert_eq!((record.slice, record.info), (0, 3));
 }
 
@@ -244,9 +244,9 @@ fn non_pd_c64_default_policy_and_flag() {
     let zero = Complex::new(0.0, 0.0);
     // (1, 0) lies in the factored triangle, (0, 1) in the cleaned one
     assert!(c[n].is_nan() && c[1] == zero, "non-PD is NaN-filled in the factored triangle: {c:?}");
-    let poison = rt::cuda::poisoned_f(&dev).unwrap().expect("non-PD is recorded");
+    let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("non-PD is recorded");
     assert_eq!((poison.routine, poison.slice, poison.info), ("Lapack POTRF", 0, 2));
-    assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "the query clears the record");
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the query clears the record");
 
     let mut flags = CudaRuntimeFlags::default();
     flags.linalg_check_info = true;
@@ -268,7 +268,7 @@ fn solve_entries_are_silent_on_a_singular_factor() {
     let b = rt::asarray((vec![1.0f64; n], [n].c(), &dev)).into_dim::<Ix1>();
     let x = rt::linalg::solve_triangular_f((a.view(), b.view(), Lower));
     assert!(x.is_ok(), "{x:?}");
-    assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "no record from the solve entries");
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "no record from the solve entries");
 }
 
 /// What the results own, the CPU's cells: an input consumed in place borrows
@@ -403,7 +403,7 @@ fn eigh_entries_stack_both_orders() {
         let v_in: Vec<f64> = host_nd(&a_in);
         let err = v_in.iter().zip(&v).map(|(x, y)| (x - y).abs()).fold(0.0f64, f64::max);
         assert!(err < 1e-12, "the mutable form must write V into its buffer ({err}), {order:?}");
-        assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "a clean stack records nothing, {order:?}");
+        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "a clean stack records nothing, {order:?}");
     }
 }
 
@@ -534,10 +534,10 @@ fn generalized_eigh_info_contract_through_the_entries() {
         let res = rt::linalg::eigh_f((a.view(), b.view(), Lower, 1)).expect("the default policy returns");
         let w: Vec<f64> = host_nd(&res.eigenvalues);
         let v: Vec<f64> = host_nd(&res.eigenvectors);
-        let poison = rt::cuda::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
         assert_eq!((poison.routine, poison.slice), ("Lapack SYGVD", 1), "{order:?}");
         assert!(poison.info > 0, "{order:?}");
-        assert!(rt::cuda::poisoned_f(&dev).unwrap().is_none(), "the query clears the record, {order:?}");
+        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the query clears the record, {order:?}");
         for k in 0..batch {
             // the eigenvalues are a 1-D slot (batch axis first under RowMajor,
             // last under ColMajor), the eigenvectors a 2-D one
@@ -567,7 +567,7 @@ fn generalized_eigh_info_contract_through_the_entries() {
         assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
         let msg = format!("{err}");
         assert!(msg.contains("Lapack SYGVD") && msg.contains("slice 1"), "{msg}");
-        assert!(rt::cuda::poisoned_f(&dev_ci).unwrap().is_none(), "the check path records nothing, {order:?}");
+        assert!(rt::cuda::linalg::poisoned_f(&dev_ci).unwrap().is_none(), "the check path records nothing, {order:?}");
         // eigvalsh through the same failing pencil
         let err = rt::linalg::eigvalsh_f((a.view(), b.view(), Lower, 1)).expect_err("raised through eigvalsh");
         assert!(format!("{err}").contains("slice 1"), "{err}");
@@ -607,7 +607,7 @@ fn failed_c32_pencil_is_nan_in_both_components() {
         "c32: a failed pencil is NaN in both components, got {:?}",
         &v[..4]
     );
-    let record = rt::cuda::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+    let record = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
     assert_eq!((record.routine, record.slice), ("Lapack SYGVD", 0));
     assert!(record.info > 0);
 }

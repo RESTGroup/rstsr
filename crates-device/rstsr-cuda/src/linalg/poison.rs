@@ -1,10 +1,11 @@
 //! The per-stream poison slot: one 4 × `i32` device record
 //! `{poisoned, routine, slice, info}`, marked by the fused poison kernel
-//! and read-and-cleared by [`poisoned`] — the only synchronization point of
+//! and read-and-cleared by [`poisoned_f`] — the only synchronization point of
 //! the no-read-back policy.
 
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
+use crate::kernels::poison::read_and_clear;
 use crate::prelude_dev::*;
 use crate::transfer::{d2h_full, memset_zero};
 use std::cell::Cell;
@@ -43,9 +44,9 @@ thread_local! {
 }
 
 /// Run `f` as the call on stack slice `i`: a matrix failing inside is reported
-/// by [`poisoned_f`] with that index (the builders add it to the slice index
-/// they pass the poison kernel, `0` for a single-matrix call). The previous
-/// index is restored on return, including on an early `?`.
+/// by [`poisoned_f`] with that index. The entries set it and the poison report
+/// reads it ([`slice_index`]); the previous index is restored on return,
+/// including on an early `?`.
 pub(crate) fn with_slice_index<R>(i: usize, f: impl FnOnce() -> R) -> R {
     struct Restore(usize);
     impl Drop for Restore {
@@ -93,18 +94,25 @@ pub struct LinalgPoison {
     pub info: i32,
 }
 
-/// Query and clear the device's poison state: one synchronized read of
-/// four integers, then an async re-zero.
+/// Query and clear the device's poison state: one synchronized read of four
+/// integers. The read and the clear are one kernel launch, so a marker is
+/// either returned here or kept for the next query — the two cannot be
+/// separated by another thread's marker.
+///
+/// The slot is per ordinal and shared by the host threads of the process:
+/// any thread may query it, a failure is returned to the first query that
+/// observes it, and nothing is reported twice.
 /// `Ok(None)` = no failure on this stream since the previous query.
 pub fn poisoned_f(device: &DeviceCuda) -> Result<Option<LinalgPoison>> {
     let slot = device
         .stream()
         .linalg_poison()
         .ok_or_else(|| rstsr_error!(DeviceError, "cuda linalg: the poison slot could not be allocated"))?;
-    let vals = d2h_full(slot.buf())?;
-    // the clear is ordered on the stream after the read, so a later poison
-    // marker keeps its ordering
-    memset_zero(slot.buf())?;
+    // the host cannot read the slot in place: the kernel copies it to this
+    // buffer and clears it in the same launch
+    let out = CudaBuffer::<i32>::new_f(device.stream(), 4)?;
+    read_and_clear(device, slot.buf(), &out)?;
+    let vals = d2h_full(&out)?;
     if vals[0] != 0 {
         Ok(Some(LinalgPoison { routine: routine_name(vals[1])?, slice: vals[2].max(0) as usize, info: vals[3] }))
     } else {
@@ -113,8 +121,8 @@ pub fn poisoned_f(device: &DeviceCuda) -> Result<Option<LinalgPoison>> {
 }
 
 /// The infallible convenience form of [`poisoned_f`]: `None` when the stream
-/// is clean, and also when the record could not be read (an unavailable slot
-/// or an unknown routine reads as `None`).
+/// is clean, and a raise when the record cannot be read (an unavailable slot
+/// or an unknown routine) — a read error is not "no failure".
 pub fn poisoned(device: &DeviceCuda) -> Option<LinalgPoison> {
-    poisoned_f(device).ok().flatten()
+    poisoned_f(device).rstsr_unwrap()
 }
