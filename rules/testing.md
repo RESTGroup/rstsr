@@ -134,7 +134,10 @@ Every testing surface, with its routing line:
 - `rstsr-faer-py`: skill `rstsr-faer-py-tests` (`tier3-faer-py-wheel`).
 - no_std builds: `tier3-no-std`.
 - Benchmarks: `crates-bench/` (future; T4; no skill yet).
-- CUDA (future): onboards via the device-entry checklist above; tier likely
-  T3 → T2 with a GPU CI vendor.
+- `rstsr-cuda`: onboarded (`tier3-cuda.yml`) — host-side `--lib` tests,
+  compiling the hardware suite, the facade `cuda` feature, the pinned-cfg
+  check and the `alloc_trace` job; the hardware tests run on a rented GPU,
+  not in CI. Entries `entry_row_cuda`, `entry_linalg_cuda` and
+  `entry_develop`.
 - rstsr-ffi: no tests of its own; verified through the device crates.
 - rstsr-book: documentation build only; no test surface.

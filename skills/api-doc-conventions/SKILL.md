@@ -91,6 +91,11 @@ Type-level docstrings are deliberately **free-form** - no template. The floor:
 - Macro-generated operator traits (`OpAddAPI`, `OpSinAPI`, ... ~200 items from
   `#[duplicate_item]` / `trait_reduction!` / `trait_unary!`). Their modules carry
   a `//!` explaining the generation pattern and pointing to the anchors (§9).
+- Device-internal helpers that only select an output order
+  (`rstsr-core/src/tensor/manipulation/output_order.rs`, the CUDA builders'
+  `get_output_order`): the module keeps its doctest but has no `doc_draft` twin.
+  The ordering contract is the device's concern, not a user-facing manipulation;
+  its `doc_coverage.csv` row is `utility`/`na`.
 
 ## 2. Anchor and variants
 

@@ -28,9 +28,12 @@ rstsr-blas-traits/
 │     XxxDriverAPI<T> trait + builder struct XX_<'a,B,T> (+ aliases S/D/C/ZXX)
 ├── driver_impl/lapack/                          # LAPACKE translation layer (ADR-0009, PRIMARY)
 │     <family>/<routine>.rs                      # shared by vendor crates via symlinks
-├── driver_impl/lapacke/                         # LAPACKE translation layer, passthrough (openblas+mkl only)
-└── src/util/{util_tensor.rs,util_layout.rs,util_eig.rs}   # overwritable_convert, get_output_order, eig assembly
+└── driver_impl/lapacke/                         # LAPACKE translation layer, passthrough (openblas+mkl only)
 ```
+
+`overwritable_convert`, `get_output_order`, `flip_trans` and `TensorMutable`
+moved to `rstsr-core` (a device without a BLAS library calls them); `util/`
+keeps the LAPACK-only helpers.
 
 The `XxxDriverAPI` trait (defined in `src/lapack_*`) is the seam between the
 two layers: the builders call it, the `driver_impl/` trees implement it.

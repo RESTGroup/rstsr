@@ -294,8 +294,10 @@ needs no bridge). Under this rule:
   text on the device; the call is `driver_potrf(&device, ColMajor,
   uplo_call, n, &mut a, &info)?`;
 - the **translation** still carries the full two-branch `_work`, because
-  the CPU file does. The `RowMajor` arm is reachable only by a direct
-  call; it was probed on both sides (P11): the CPU arm reconstructs `A`
+  the CPU file does. The builder never packs `potrf`: it passes
+  `ColMajor`, so the `RowMajor` arm's pack bridge is never entered from
+  the builder. That arm is reachable only by a direct call; it was probed
+  on both sides (P11): the CPU arm reconstructs `A`
   to 8.9e-16, and the device arm through the pack bridge passes every
   `potrf` cell. **Do not special-case it.** (P9's "trap 3" that the bridge
   corrupts `potrf` was an artifact of a transposing kernel since replaced

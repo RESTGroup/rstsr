@@ -31,8 +31,10 @@ rstsr-cuda/src/
 ├── linalg/
 │   ├── blas3/trsm.rs                 # builder twins at the CPU crate's paths (rstsr-blas-traits/src/...)
 │   ├── lapack_solve/potrf.rs         #   one file per routine: the XX_<'a, T> builder and its seam trait
+│   ├── lapack_eigh/{syevd,sygvd}.rs  #   (the eigensolver wave)
 │   ├── ref_impl_blas.rs              # the per-matrix reference impls the entries loop over
-│   ├── func_impl/<entry>.rs          # the rt::linalg entries, one file per function
+│   ├── func_impl/<entry>.rs          # the rt::linalg entries (the CPU's blas_impl/<entry>.rs, renamed)
+│   ├── layout.rs, util.rs            # shared layout helpers (the CPU's util/), nan_words
 │   ├── info.rs, poison.rs            # the info contract
 │   └── doc.md                        # the developer doc of the tier
 ├── driver_impl/                      # the translations at the CPU crate's paths
@@ -40,6 +42,7 @@ rstsr-cuda/src/
 │   └── cusolver/{eigh/{syevd,sygvd},  #   scalar trait, _work tier with the layout branch,
 │       solve/potrf}.rs               #   driver tier, the seam impl
 ├── kernels/poison.rs                 # the fused NaN-fill-and-mark kernel
+├── kernels/transpose.rs              # the relayout kernel of the pack bridge
 ├── kernels/tri.rs                    # tril/triu
 └── dtype.rs                          # CudaBlasFloat, the BlasFloat analogue
 ```
@@ -57,10 +60,12 @@ cuSOLVER handle is a unit test of `stream.rs`.
 
 `DeviceCuda` implements no CPU `*DriverAPI` trait and reuses no CPU builder:
 `BlasDriverBaseAPI<T>` pins `Raw = Vec<T>`, and no bound is narrowed. A
-twin has the CPU file's name and path, the same fields, the same `run()` /
-`internal_run()` body, the same flag types, and calls the same
-device-generic helpers. The differences are the substitution table, and
-only it:
+twin has the CPU file's name and path (entries excepted: `func_impl/<entry>.rs`
+is the CPU's `blas_impl/<entry>.rs`, under the owner's name), the same fields,
+the same `run()` / `internal_run()` body, the same flag types, and calls the
+same device-generic helpers. Beyond the entry twin's file name, the
+differences are the substitution table, and only it (the short form below;
+the closed list is `driver-translation-parity` §5):
 
 | CPU | CUDA |
 |---|---|
@@ -96,8 +101,9 @@ House rules from the owner's reviews:
 - Flag → enum conversions are free functions in `cublas_wrap::flags` /
   `cusolver_wrap::flags` (`From` impls are impossible: both sides are
   foreign types, and the two libraries' fill-mode enums are distinct).
-- No decision numbers in rstsr code: comments name the reason, never a
-  `D..` id.
+- No decision, plan, probe or wave ids in rstsr code: comments, module docs
+  and commit messages name the reason, never a `D..`/`P..` id or a trajectory
+  reference (rule `code-style-general-guide`).
 
 ## 3. The scalar traits: one fact per trait
 
@@ -228,19 +234,28 @@ info.report(&device, a.view())?;
   `{poisoned, routine, slice, info}`, 4 × `i32` in the stream's
   `PoisonSlot`. A failed `potrf` may leave its buffer *unchanged* (probe
   P4: the exactly-singular case returns a plausible factor), so this
-  kernel is the guarantee that a failed slice is NaN. It stays.
-- `rt::cuda::poisoned_f(&device) -> Result<Option<LinalgPoison>>` is the
-  only synchronization of the policy: one read, then an async clear —
-  `Ok(None)` means no failure since the previous query.
-  `rt::cuda::poisoned(&device)` is the infallible form. Per stream.
+  kernel is what makes a failed slice NaN. It runs unless the stream has
+  no slot: a stream whose poison slot could not be allocated gets neither
+  fill nor record.
+- `rt::cuda::linalg::poisoned_f(&device) -> Result<Option<LinalgPoison>>`
+  is the only synchronization of the policy: one kernel reads the slot into
+  a scratch buffer and clears it, then one D2H copy reads that buffer —
+  `Ok(None)` means no failure since the previous query, and no marker can
+  slip between the read and the clear. `rt::cuda::linalg::poisoned(&device)`
+  is the infallible form (a read error raises, never reads as "clean"). The
+  slot is per stream and shared by the process's host threads; a failure
+  goes to the first query that observes it.
 - The opt-in flag `linalg_check_info` (`CudaRuntimeFlags`, default off)
-  reads the info back once per call (one D2H copy and one stream wait) and
+  reads the info back once per output (two D2H copies for `eigh`) and
   raises what the CPU raises: `InvalidValue`, naming the slice.
 - **One report per output, any rank.** `report` takes a `TensorView<D>` of
   any rank: `eigh` reports on the 2-D eigenvector matrix and on the 1-D
-  `w` stack, `eigvalsh` on `w` only — a failed generalized slice is NaN in
-  both outputs, and `b` (consumed scratch) is not reported.
-- In a stack, the `potrf` and `eigh` entries run each slice's call inside
+  `w` stack; `eigvalsh` on its scratch `a` and on `w` — every output
+  reports, so an eigenvalues-only call still costs two launches (and two
+  kernels). A failed generalized slice is NaN in both outputs, and `b`
+  (consumed scratch) is not reported.
+- In a stack, the four entries with a report (`cholesky`, `cho_factor`,
+  `eigh`, `eigvalsh`) run each slice's call inside
   `poison::with_slice_index(i, ..)` — a thread-local, restored on drop —
   so a failure is reported by its index in the stack. (`cho_solve` and
   `solve_triangular` carry no `info`.)
@@ -286,7 +301,6 @@ info.report(&device, a.view())?;
 - **The shared conformance body comes first.** `tests/entry_linalg_cuda.rs`
   runs `rstsr-blas-traits/src/blas_tests_impl/linalg_func` for the entries
   CUDA implements, every test file a symlink as in the BLAS crates. The
-  CUDA implements, every test file a symlink as in the BLAS crates. The
   shared body is device-neutral by construction: a result moves to the host
   as a tensor (`host(&t)`, a row-major `DeviceCpuSerial` copy), triangles
   are compared with `rt::tril` / `rt::triu` and `rt::allclose` on it, and
@@ -296,6 +310,9 @@ info.report(&device, a.view())?;
   the device has no `solve_general`; the residual is then the check). A
   device crate's real `func_*/mod.rs` lists the modules it implements and
   provides the hooks; every fingerprint stays the CPU's.
+- **The `_work`-tier unit tests are an exception to the placement below**:
+  they live in the translation file's `#[cfg(test)] mod tests` (the tier is
+  `pub(crate)`, an integration test cannot reach it).
 - **CUDA-specific contracts** go to `tests/entry_develop/`: the builder
   alone in `test_linalg_builders.rs` (the layout cells, the write-back of
   mutable inputs, the info contract), through the entry in
@@ -331,7 +348,8 @@ info.report(&device, a.view())?;
 3. The scalar trait and its `#[duplicate_item]` table (§3), in the
    routine's translation file under `driver_impl/`; with it the `_work`
    tier and the driver tier (the seam impl included) — the CPU vendor
-   file, tier for tier.
+   file, tier for tier. A `_work` arm that packs carries the pack bridge
+   (`pack_r2c`/`unpack_c2r`, skill `driver-translation-parity` §7).
 4. The builder twin: the CPU builder at the same path under `linalg/`,
    its seam trait above it, the driver line replaced by the seam call, the
    normalized diff (§2).

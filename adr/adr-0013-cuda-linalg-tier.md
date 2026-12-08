@@ -35,8 +35,12 @@ builder; no bound of a CPU trait is narrowed for it. What is shared: the
 device-generic helpers of `rstsr-core` — `overwritable_convert[_with_order]`
 and `TensorMutable`, `get_output_order`, `flip_trans` (the last three moved
 from `rstsr-blas-traits` into core so that a device without a BLAS library
-can call them). `rstsr-cuda` depends on `rstsr-core` and
-`rstsr-linalg-traits` only.
+can call them). `rstsr-cuda` depends on `rstsr-core`, `rstsr-linalg-traits`
+and `rstsr-blas-traits` — the last for the scalar marker `BlasFloat`, which
+the shared entry traits are written against (`CudaBlasFloat: BlasFloat`).
+The edge is accepted, not a violation of this boundary: re-exporting the
+marker from `rstsr-linalg-traits` would move the same dependency one crate
+along (owner, 2026-12-07).
 
 ### 2. Twins, not parameterized builders
 
@@ -49,7 +53,10 @@ entry (`linalg/func_impl/<entry>.rs`, with the per-matrix reference impls
 in `linalg/ref_impl_blas.rs` — the eigensolvers split one CPU function by
 routine: `ref_impl_eigh_simple_f`, `ref_impl_eigh_generalized_f` and the
 `b`-dispatching `ref_impl_eigh_f`) is a **line-for-line twin** of its CPU
-file, under the CPU tree's path and name. The mechanical rule is skill
+file. A builder and a translation keep the CPU tree's path and name; an
+entry twin is `linalg/func_impl/<entry>.rs` (the CPU's
+`rstsr-linalg-traits/src/blas_impl/<entry>.rs`, under the name the owner
+chose). The mechanical rule is skill
 `driver-translation-parity`; its path test
 (`rstsr-cuda/tests/entry_develop/test_path_parity.rs`) is the ratchet and
 its §5 table plus declared exceptions the closed difference list. A
@@ -59,17 +66,13 @@ stripped; `DeviceCuda` mapped to the CPU device parameter) must leave
 its immediate consequences only (the seam call; the info slot and the
 report where the CPU maps `info`; the workspace and the workspace query
 inside the translation). The permitted differences are the substitution
-table:
-
-| CPU | CUDA |
-|---|---|
-| `B::driver_xxx(..)` — blocking, returns `info` | `DeviceCuda::driver_xxx(..)?` (the seam, implemented in the translation) → `T::xxx(&handle, ..)?` — enqueued on the handle's stream, `info` written to device memory |
-| `map_lapack_info(info, "<what>")` | the info contract with the same rule and the same name (§4) |
-| `T: BlasFloat`, `B: XxxDriverAPI<T>` | `T: CudaBlasFloat`, `T: XxxScalar` (a scalar trait per routine, carrying the routine's library functions only) plus `DeviceCuda: CudaXxxDriverAPI<T>` (the seam: one implementor by construction, the builder/translation boundary — the builder names no library atom). `T::Real` comes from `CudaBlasFloat` (through `num::complex::ComplexFloat`, as `BlasFloat` has it); the FFI atom is a fact of the library's scalar trait (`CublasScalar::Atom`, `CusolverScalar::Atom`), not of the routine |
-| `blas_int` | `usize` in the builder; `i32::try_from(..)?` at the FFI boundary — refused, never clamped |
-| reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
-| reference impls: `conj_elem`, a host loop over the raw buffer (`trsm_in_place`) | `conj_in_place`: the device's `OpConjAPI::op_muta` kernel, one launch |
-| entries: `R: DataAPI<Data = Vec<T>>`, a `LapackDriverAPI` bound | `R: DataAPI<Data = CudaBuffer<T>>`, no driver bound and no driver list: the CPU's `trait_def.rs` has no device twin (`DeviceCuda` is the one device type) |
+table of skill `driver-translation-parity` §5 (rows T, F, J, R, D, S, P,
+P′, N, I′, I, K, A, Q, W, H, M, X, U, L and the declared exceptions). This
+ADR does not duplicate it. Two rows worth naming here: the CPU's
+`LapackDriverAPI` bound disappears — the seam trait is the bound, one
+implementor by construction, and the builder names no library atom; and
+`blas_int` becomes `usize` in the builder with `i32::try_from(..)?` at the
+FFI boundary, refused rather than clamped.
 
 No argument structs or derivation enums are introduced: the builder
 reuses the existing flag types, and per-dtype impls are `duplicate_item`
@@ -103,29 +106,41 @@ into a tight column-major scratch and written back only on a successful
 `lapack/` bridge's own price (LAPACKE's `?ge_trans`), and paying it is the
 decision: the first draft's view trick — `uplo.flip()` plus one in-place
 conjugate-transpose of `V` for a row-major `jobz = 'V'` — would have been
-cheaper and was reversed, because a device-only route that the CPU bridge
-does not take is better than parity, not parity. The one-triangle builders
+cheaper, and was reversed: a device-only route would have been better
+than parity, which is not this rule. The one-triangle builders
 keep the flip route: their result is a triangle or a right-hand side, which
 the CPU builder addresses by flipping `uplo` instead of copying.
 
-### 4. Failure reporting — the one divergence
+### 4. Failure reporting — the divergences that remain
 
 By default an info-bearing call does not read `info` back and does not
 synchronize. Right after the library call, one fused kernel per output
 NaN-fills a failed slice and records the first failure — `{poisoned,
 routine, slice, info}` — in a per-stream poison slot; `poisoned()` reads
-and clears that slot and is the only synchronization of the policy. (The
-eigensolvers are the two-output case: `eigh` fills the eigenvector matrix
-and the eigenvalues, `eigvalsh` the eigenvalues; for a complex `T`, both
-components of both outputs.) The opt-in runtime flag
-`linalg_check_info` reads the `info` array back once per call and raises
-what the CPU raises. The NaN fill is a guarantee, not a convenience: a
-failed `potrf` may leave its buffer unchanged (the exactly-singular case
-returns a plausible factor). Calls without an `info` (`trsm`) stay fully
-asynchronous and record nothing. The eigensolvers could afford a read-back
-— their cuSOLVER calls block the host, so the information is there — and
-the policy is still the uniform one: a free read-back is not a reason for
-a second error contract in the tier.
+and clears that slot in one launch and is the only synchronization of the
+policy. The eigensolvers are the two-output case: `eigh` fills the
+eigenvector matrix and the eigenvalues, `eigvalsh` the eigenvalues — but
+`eigvalsh` reports on both its scratch `a` and its `w`, because every
+output reports; for a complex `T`, both components of both outputs. The
+opt-in runtime flag `linalg_check_info` reads the `info` array back once
+per output (two for `eigh`) and raises what the CPU raises.
+
+The NaN fill is the policy, not a promise in every circumstance: a failed
+`potrf` may leave its buffer unchanged (the exactly-singular case returns
+a plausible factor), a stream whose poison slot could not be allocated
+gets neither fill nor record, and the record is read once — a failure is
+returned to the first query that observes it, whichever host thread
+issues it. Calls without an `info` (`trsm`) stay fully asynchronous and
+record nothing. The eigensolvers could afford a read-back — their
+cuSOLVER calls block the host, so the information is there — and the
+policy is still the uniform one: a free read-back is not a reason for a
+second error contract in the tier.
+
+The other recorded divergence is the driver-name set: the CPU accepts
+`eig`'s `"ev"`/`"evj"` and `eigvals`'s `"gv"`/`"gvj"`; CUDA has no
+`eig`/`eigvals`, so every name outside the bound routines' set is refused
+with `InvalidValue` (skill `driver-translation-parity` §7 owns the class,
+and `tests/entry_develop/test_linalg_entries.rs` tests it).
 
 ### 5. Machine layer
 
@@ -150,11 +165,13 @@ overload (view input, explicit `uplo`, the generalized `(a, b)` pair with
 `itype`, f32/f64/c32/c64, both storage orders); the five previously
 unverified shared linalg bodies (`eigh`, `eigvalsh`, the c64
 `generalized_eigh`) run on CUDA through symlinks, green at 47/47
-`entry_linalg_cuda` and 228/228 OpenBLAS `entry_develop` at rstsr
-`9be5c755`. No batched library entry in either wave (the per-slice loop,
-as on the CPU; the owner put small-matrix stacks out of scope for now,
-2026-12-07). `eig`, `eigvals`, `schur`, the matrix functions and `lstsq`
-are declared absent on CUDA, with no hop to the host.
+`entry_linalg_cuda`; the OpenBLAS shared bodies are green too —
+`tests_linalg_func` 405 and `tests_driver_impl` 132 (the CUDA
+`entry_develop` body is 230 at rstsr `961dd914`). No batched library
+entry in either wave (the per-slice loop, as on the CPU; the owner put
+small-matrix stacks out of scope for now, 2026-12-07). `eig`, `eigvals`,
+`schur`, the matrix functions and `lstsq` are declared absent on CUDA,
+with no hop to the host.
 
 ## Considered
 
