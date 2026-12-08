@@ -17,7 +17,7 @@ rstsr-agents/
 ├── rules/                     # reference material agents read on demand
 │   └── code-concepts.md       #   rstsr-core types & naming conventions
 ├── adr/                       # architectural decision records (canonical home)
-│   ├── adr-NNNN-*.md          #   transferred from rstsr-book/dev/adr/
+│   ├── adr-NNNN-*.md          #   transferred from rstsr/book/dev/adr/
 │   └── deprecated/            #   superseded records (kept for their original rationale)
 └── skills/                    # task-dependent instructions (SKILL.md each)
     ├── agent-setup/           #   bootstrap the symlinks (scripts/link.sh) - see "Setup"
@@ -30,10 +30,10 @@ rstsr-agents/
     ├── api-cheatsheet-conventions/ # RSTSR<->NumPy/SciPy cheat-sheet pages, parity tests, spec-page refresh
     ├── rstsr-faer-py-tests/   #   grade rstsr-faer-py (rstsr_faer.api) against array-api-tests (self-contained scripts/)
     ├── crate-publish/         #   rstsr release via release-plz
-    ├── update-ffi-blas/       #   rstsr-ffi binding updates (references/lapack.md, openblas.md, mkl.md, aocl.md + checker)
+    ├── update-ffi-blas/       #   rstsr-ffi binding updates (references/ for all seven crates + lapack checker)
     ├── lapacke-translation/  #   translate/retrofit LAPACK drivers in rstsr-blas-traits (policy: ADR-0009)
-    ├── driver-translation-parity/ # the device twin's mechanical rule: same tree/tiers/flow, exceptions declared (policy: ADR-0013)
-    ├── cuda-linalg-translation/  #   translate/retrofit BLAS/LAPACK routines + linalg entries on rstsr-cuda (policy: ADR-0013)
+    ├── driver-translation-parity/ #  the device twin's mechanical rule: same tree/tiers/flow, exceptions declared (policy: ADR-0013)
+    ├── cuda-linalg-translation/    #  translate/retrofit BLAS/LAPACK routines + linalg entries on rstsr-cuda (policy: ADR-0013)
     ├── update-ffi-dlpack/     #   dlpack-ffi binding updates (checker script; check/update modes)
     ├── git-commit-coauthor/   #   commit trailers + attribution (+ coauthor.sh)
     └── pr-writeup/            #   PR title and two-part body (changes + details)
@@ -63,21 +63,22 @@ Put the repositories as siblings in one folder:
 ```
 rstsr-pack/
 ├── rstsr/
+│   └── book/
 ├── rstsr-ffi/
-├── rstsr-book/
 ├── rstsr-agents/
 └── (your notes, workspace file, ...)
 ```
 
-Then, once per repository **and** once at the pack root. The bootstrap is
+Then, once per checkout directory (the repositories and the book) **and** once at the pack root. The bootstrap is
 packaged as the `agent-setup` skill - Claude Code users can simply invoke that
 skill; the script lives at `skills/agent-setup/scripts/link.sh`:
 
 ```bash
 link=../rstsr-agents/skills/agent-setup/scripts/link.sh
+book_link=../../rstsr-agents/skills/agent-setup/scripts/link.sh
 cd rstsr-pack/rstsr      && $link
-cd rstsr-pack/rstsr-book && $link
 cd rstsr-pack/rstsr-ffi  && $link
+cd rstsr-pack/rstsr/book && $book_link   # if you open the book as a standalone project
 cd rstsr-pack && rstsr-agents/skills/agent-setup/scripts/link.sh   # pack root
 ```
 
@@ -96,7 +97,7 @@ git clone https://github.com/RESTGroup/rstsr-agents.git ../somewhere/rstsr-agent
 ../somewhere/rstsr-agents/skills/agent-setup/scripts/link.sh --target .
 ```
 
-Note for standalone use: cross-repo references shrink. `../rstsr-book/` paths
+Note for standalone use: cross-repo references shrink. `../rstsr/book/` paths
 assume the pack layout and will not resolve standalone. Reference-checkout
 locations (NumPy/SciPy/array-api clones, used by the test skills) are
 per-developer in any layout: record yours in `AGENTS.local.md` (e.g.

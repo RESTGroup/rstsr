@@ -140,4 +140,4 @@ Every testing surface, with its routing line:
   not in CI. Entries `entry_row_cuda`, `entry_linalg_cuda` and
   `entry_develop`.
 - rstsr-ffi: no tests of its own; verified through the device crates.
-- rstsr-book: documentation build only; no test surface.
+- rstsr book (`book/`): documentation build and listing smoke tests only; not part of the core test matrix.

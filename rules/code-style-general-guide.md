@@ -3,7 +3,7 @@
 - **Prefer duplicate_item over macro_rules**: Using crate duplicate usually equilvant to macro_rules, but better identation and IDE support.
 
 - **Limit or no temporary names**: 
-  - Do not reference files that are at local directory, or git untracked temporary files. But git tracked files of rstsr or rstsr-agents or rstsr-book are allowed.
+  - Do not reference files that are at local directory, or git untracked temporary files. But git tracked files of rstsr, rstsr-agents, or rstsr/book are allowed.
   - Do not reference temporary decision, plan, probe, wave or task IDs (not only "decisions"), and do not reference `rstsr-improve-trajectory` or other AI logs. ADR numbers or existing skills/rules are allowed; any other case states the reason in very short plain language. This holds for code comments, module docs and commit messages alike.
 
 - **On fallible function**:

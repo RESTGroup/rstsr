@@ -10,7 +10,7 @@ exposes): how an item travels from its defining module into it, and how a member
 into the `rstsr` facade's prelude. It describes the tree as of 2026-10-03 (branch
 `261003/rstsr-cpu-dlpack`); §5 lists the deviations that exist today — do not "fix" one blindly.
 
-- User-facing documentation (import side): `rstsr-book/docs/fundamentals/00-installation.mdx`,
+- User-facing documentation (import side): `rstsr/book/docs/fundamentals/00-installation.mdx`,
   "Prelude Import Guide" — four groups, `rt`, naming-conflict guidance.
 - Docstring policy for the items you export: skill `api-doc-conventions`.
 - Paths below are relative to the rstsr workspace root (the facade crate lives in `rstsr/`).
