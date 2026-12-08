@@ -13,6 +13,9 @@
 //!   `DeviceCpuSerial` views ([`pinned::TensorPinnedHostViewAPI`]).
 //! - [`event::CudaEvent`] / [`sync::CudaSyncAPI`]: user-side cross-stream ordering and an explicit
 //!   "data is ready" wait.
+//! - [`kernel`]: NVRTC compilation to CUBIN/PTX with a per-ordinal memory and disk cache; a crate
+//!   that depends on this crate can load its own generated kernels through [`kernel::make_key`] and
+//!   [`registry::CudaOrdinalObj::kernel_function`].
 //!
 //! Execution model: every op is issued on the device value's stream and
 //! returns immediately; host reads (`to_vec`, `to_scalar`, `Display`, ...)
@@ -160,27 +163,49 @@
 //! - `RSTSR_CUDA_STRICT_FP=1` compiles with `--fmad=false`, removing FMA contraction from the
 //!   kernels that can use it (`l2_norm`, `var`, `vecdot`). See the numerics section above for what
 //!   this does and does not recover.
-//! - `RSTSR_CUDA_ARCH=compute_80` compiles for an arch other than the card's own. Diagnostic only:
-//!   PTX is forward-compatible, so an sm_86 card will host `compute_75`/`compute_80`/`compute_86`
-//!   and an sm_90 will host everything below it. That is what makes an arch matrix possible from a
-//!   single GPU — see below.
+//! - `RSTSR_CUDA_ARCH` selects the generated-kernel target and artifact: unset/`auto` uses the
+//!   native `sm_<major><minor>` CUBIN when NVRTC supports it, else compiles `compute_` PTX for
+//!   NVRTC's highest supported arch and warns; `cubin` forces the native CUBIN and fails when NVRTC
+//!   cannot target the device; `ptx` uses the native `compute_<major><minor>` and lets the driver
+//!   JIT it; `sm_XY`/`compute_XY` force an explicit target. A malformed value warns once and falls
+//!   back to `auto`. CUBIN is the default because it needs no driver PTX-ISA negotiation; `ptx`
+//!   remains the forward-compatible/diagnostic path and still fails on a driver older than the
+//!   toolkit's PTX ISA.
+//! - `RSTSR_CUDA_LOG=1` (or `true`) prints one diagnostic line at the first generated kernel of
+//!   each ordinal: device, raw value, resolved target/artifact, cache directory and NVRTC version.
+//!   It is off by default.
+//! - `RSTSR_CUDA_CACHE=off` disables the disk cache; `RSTSR_CUDA_CACHE_DIR` relocates it. Entries
+//!   are keyed by source, resolved target, options and NVRTC version; artifacts from an older
+//!   format or toolkit are left in place, so remove the directory to reclaim that space. Cold
+//!   compiles of the same key are not locked: concurrent threads or MPI ranks may compile it twice,
+//!   but each writes a temporary file and renames atomically, so the entry stays correct.
 //!
-//! # Kernel compilation has two accept/reject points, not one
+//! # The PTX path has a second accept/reject gate
 //!
-//! `NVRTC` compiles the generated source to PTX; the **driver** then loads that PTX and JITs it for
-//! the actual device. Both can refuse, independently, and only the first happens on the machine
-//! that wrote the kernel. Reference case: `max.NaN.f64` is accepted by NVRTC and rejected by one
-//! driver's JIT with `CUDA_ERROR_INVALID_PTX`.
+//! NVRTC compiles the generated source to CUBIN for an `sm_` target or to PTX
+//! for a `compute_` target; CUBIN is loaded directly, while the **driver**
+//! loads PTX and JITs it for the actual device. PTX therefore has a second gate
+//! that can refuse code NVRTC accepted; CUBIN has none. Reference case:
+//! `max.NaN.f64` is accepted by NVRTC and rejected by one driver's JIT with
+//! `CUDA_ERROR_INVALID_PTX`.
 //!
-//! So "it compiled here" says nothing about the second gate, and the failure surfaces at first use,
-//! on the user's machine, as a launch error. The mitigation is to move the arch flag rather than
-//! the code: `RSTSR_CUDA_ARCH=compute_NN cargo test -p rstsr-cuda` exercises the whole suite —
-//! hence every kernel it touches — compiled for a different arch, with the disk cache keyed on that
-//! arch so the runs do not collide. Four runs on one card cover the four arches that card can host.
+//! So "it compiled here" says nothing about the PTX gate, and the failure
+//! surfaces at first use, on the user's machine, as a launch error. CUBIN
+//! removes that gate for the native device; PTX remains available for
+//! forward-compatible targets and for the arch matrix below. A driver older
+//! than the toolkit's PTX ISA rejects the PTX with
+//! `CUDA_ERROR_UNSUPPORTED_PTX_VERSION`; use the default CUBIN path there.
 //!
-//! What this does **not** cover: different driver versions (the driver JIT is host-side, so that
-//! needs a second host), and arches above the card's own (`compute_89`/`compute_90` need those
-//! cards).
+//! The mitigation is to move the arch flag rather than the code:
+//! `RSTSR_CUDA_ARCH=compute_NN cargo test -p rstsr-cuda` exercises the whole
+//! suite — hence every kernel it touches — compiled for a different PTX arch,
+//! with the disk cache keyed on that arch so the runs do not collide. Four
+//! runs on one card cover the four arches that card can host.
+//!
+//! What this does **not** cover: different driver versions (the PTX JIT is
+//! host-side, so that needs a second host), and arches above the card's own
+//! (`compute_89`/`compute_90` need those cards). The default run exercises
+//! native CUBIN instead of PTX.
 //!
 //! `scripts/arch-matrix.sh` runs that loop: it derives the arch list from the card, gives each run
 //! its own cache directory, and **refuses to report a pass that compiled nothing** — a run served
@@ -224,6 +249,10 @@ pub mod scan_ops;
 pub mod stream;
 pub mod sync;
 pub mod transfer;
+
+/// Re-exported driver and NVRTC types, so a crate that depends on this crate
+/// can name `cudarc::driver::CudaFunction` at the matching version.
+pub use cudarc;
 
 // the build script's own tests run here: `cargo test` does not execute `build.rs` as a target
 #[cfg(test)]
