@@ -134,8 +134,8 @@ pub(crate) struct KernelKey {
     pub name: String,
     /// Full generated source (prelude + kernel).
     pub source: String,
-    /// `sm_<major><minor>` (CUBIN) or `compute_<major><minor>` (PTX) target.
-    pub arch: String,
+    /// Resolved target: CUBIN (`sm_`) or PTX (`compute_`).
+    pub arch: KernelArch,
     /// Compile options as passed to NVRTC (joined, order-fixed).
     pub options: String,
 }
@@ -165,7 +165,7 @@ enum KernelImage {
 }
 
 impl KernelImage {
-    fn into_ptx(self) -> Ptx {
+    fn into_module_image(self) -> Ptx {
         match self {
             Self::Ptx(src) => Ptx::from_src(src),
             Self::Cubin(bytes) => Ptx::from_binary(bytes),
@@ -245,8 +245,8 @@ enum ArchRequest {
 }
 
 /// A resolved target: the NVRTC arch and the artifact it produces.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum KernelArch {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum KernelArch {
     Cubin(u32),
     Ptx(u32),
 }
@@ -258,6 +258,25 @@ impl KernelArch {
             Self::Ptx(n) => format!("compute_{n}"),
         }
     }
+
+    fn number(self) -> u32 {
+        match self {
+            Self::Cubin(n) | Self::Ptx(n) => n,
+        }
+    }
+
+    fn artifact_extension(self) -> &'static str {
+        match self {
+            Self::Cubin(_) => "cubin",
+            Self::Ptx(_) => "ptx",
+        }
+    }
+}
+
+impl core::fmt::Display for KernelArch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.as_str())
+    }
 }
 
 /// Unset uses the native CUBIN; `RSTSR_CUDA_ARCH` overrides it.
@@ -268,18 +287,20 @@ const DEFAULT_REQUEST: ArchRequest = ArchRequest::Auto;
 /// Read before anything is compiled, so it is a `OnceLock`: a process
 /// compiles for one target. An unparsable value warns once and falls back to
 /// `auto`; an empty value is `auto` without noise.
-fn arch_override() -> Option<ArchRequest> {
-    static OV: OnceLock<Option<ArchRequest>> = OnceLock::new();
+fn arch_override() -> ArchRequest {
+    static OV: OnceLock<ArchRequest> = OnceLock::new();
     *OV.get_or_init(|| {
-        let raw = std::env::var("RSTSR_CUDA_ARCH").ok()?;
+        let Ok(raw) = std::env::var("RSTSR_CUDA_ARCH") else {
+            return DEFAULT_REQUEST;
+        };
         match parse_arch_override(&raw) {
-            Some(a) => Some(a),
+            Some(a) => a,
             None => {
                 eprintln!(
                     "rstsr-cuda: ignoring RSTSR_CUDA_ARCH={raw:?}; expected auto, cubin, ptx, \
                      sm_XY, or compute_XY; using auto"
                 );
-                Some(ArchRequest::Auto)
+                DEFAULT_REQUEST
             },
         }
     })
@@ -316,20 +337,18 @@ fn arch_digits(digits: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// `sm_80`/`compute_80` -> `80`, for the "is this arch even hostable here" check.
-fn arch_number(arch: &str) -> Option<u32> {
-    match parse_arch_override(arch)? {
-        ArchRequest::Sm(n) | ArchRequest::Compute(n) => Some(n),
-        ArchRequest::Auto | ArchRequest::Cubin | ArchRequest::Ptx => None,
+/// Empty query results are an error; `None` means the query itself failed.
+fn non_empty(archs: Option<&[u32]>) -> core::result::Result<Option<&[u32]>, String> {
+    match archs {
+        Some([]) => Err("NVRTC reports no supported architectures".to_string()),
+        other => Ok(other),
     }
 }
 
-fn artifact_extension(arch: &str) -> &'static str {
-    if arch.starts_with("sm_") {
-        "cubin"
-    } else {
-        "ptx"
-    }
+fn arch_bounds(archs: &[u32]) -> (u32, u32) {
+    let min = *archs.iter().min().expect("non-empty");
+    let max = *archs.iter().max().expect("non-empty");
+    (min, max)
 }
 
 /// Resolve `auto` without touching the driver.
@@ -338,33 +357,26 @@ fn artifact_extension(arch: &str) -> &'static str {
 /// newer than NVRTC, cap to NVRTC's highest arch and use PTX; if the device is
 /// older than every supported arch, no safe target exists.
 fn auto_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<KernelArch, String> {
-    let Some(archs) = supported else {
+    let Some(archs) = non_empty(supported)? else {
         return Ok(KernelArch::Cubin(device));
     };
-    if archs.is_empty() {
-        return Err("NVRTC reports no supported architectures".to_string());
-    }
     if archs.contains(&device) {
         return Ok(KernelArch::Cubin(device));
     }
-    let max = *archs.iter().max().expect("non-empty");
+    let (min, max) = arch_bounds(archs);
     if device > max {
         return Ok(KernelArch::Ptx(max));
     }
     if let Some(best) = archs.iter().copied().filter(|&a| a <= device).max() {
         return Ok(KernelArch::Ptx(best));
     }
-    let min = *archs.iter().min().expect("non-empty");
     Err(format!("device compute_{device} is older than every arch supported by NVRTC (sm_{min}..sm_{max})"))
 }
 
 fn cubin_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<KernelArch, String> {
-    if let Some(archs) = supported {
-        if archs.is_empty() {
-            return Err("NVRTC reports no supported architectures".to_string());
-        }
+    if let Some(archs) = non_empty(supported)? {
         if !archs.contains(&device) {
-            let max = archs.iter().max().copied().unwrap_or(0);
+            let (_, max) = arch_bounds(archs);
             return Err(format!("NVRTC does not support sm_{device} (highest supported sm_{max}); use auto or ptx"));
         }
     }
@@ -443,7 +455,7 @@ impl CudaOrdinalObj {
             return Ok(f);
         }
         let image = self.load_or_compile_image(key)?;
-        let module = self.context().load_module(image.into_ptx()).map_err(|e| {
+        let module = self.context().load_module(image.into_module_image()).map_err(|e| {
             if e.0 == CUresult::CUDA_ERROR_UNSUPPORTED_PTX_VERSION {
                 self.unsupported_ptx_error(key)
             } else {
@@ -459,38 +471,20 @@ impl CudaOrdinalObj {
 
     /// The driver refused a PTX image; for an `auto` cap, name both limits.
     fn unsupported_ptx_error(&self, key: &KernelKey) -> Error {
-        let capped = match (arch_number(&key.arch), self.device_number().ok()) {
-            (Some(n), Some(d)) if matches!(arch_override().unwrap_or(DEFAULT_REQUEST), ArchRequest::Auto) => {
-                (n != d).then_some((n, d))
+        let raw = std::env::var("RSTSR_CUDA_ARCH").unwrap_or_else(|_| "<unset>".to_string());
+        let capped = match self.device_number().ok() {
+            Some(d) if matches!(arch_override(), ArchRequest::Auto) && key.arch.number() != d => {
+                Some((key.arch.number(), d))
             },
             _ => None,
         };
-        if let Some((n, d)) = capped {
-            return rstsr_error!(
-                DeviceError,
-                "the CUDA driver cannot load PTX for kernel `{}` (target `{}`): NVRTC cannot \
-                 target this device natively (it supports at most `compute_{n}`, not `sm_{d}`), \
-                 and this driver is older than the PTX ISA NVRTC emits. No generated-kernel \
-                 target is available; install a driver that supports the toolkit's PTX ISA, or \
-                 a toolkit whose NVRTC supports sm_{d}.",
-                key.name,
-                key.arch
-            );
-        }
-        rstsr_error!(
-            DeviceError,
-            "the CUDA driver cannot load PTX for kernel `{}` (target `{}`): the toolkit's PTX ISA \
-             is newer than this driver supports. Use RSTSR_CUDA_ARCH=cubin (or unset) for a \
-             native CUBIN.",
-            key.name,
-            key.arch
-        )
+        rstsr_error!(DeviceError, "{}", unsupported_ptx_message(&key.name, key.arch, &raw, capped))
     }
 
     /// Disk-cache lookup (CUBIN or PTX), else NVRTC compile; stores on miss.
     fn load_or_compile_image(&self, key: &KernelKey) -> Result<KernelImage> {
         let hash = key.disk_hash();
-        let extension = artifact_extension(&key.arch);
+        let extension = key.arch.artifact_extension();
         if let Some(dir) = cache_dir() {
             let path = dir.join(format!("k_{hash:016x}.{extension}"));
             if let Some(image) = read_cached_image(&path, extension) {
@@ -509,30 +503,31 @@ impl CudaOrdinalObj {
 
     fn compile_now(&self, key: &KernelKey) -> Result<KernelImage> {
         let options: Vec<String> = key.options.split('\u{1}').map(|s| s.to_string()).collect();
-        if key.arch.starts_with("sm_") {
-            let cubin = compile::compile_cubin(&key.source, &key.arch, &options).map_err(|e| {
-                rstsr_error!(DeviceError, "NVRTC CUBIN compile failed for kernel `{}` ({}): {e}", key.name, key.arch)
+        let arch = key.arch.as_str();
+        if matches!(key.arch, KernelArch::Cubin(_)) {
+            let cubin = compile::compile_cubin(&key.source, &arch, &options).map_err(|e| {
+                rstsr_error!(DeviceError, "NVRTC CUBIN compile failed for kernel `{}` ({}): {e}", key.name, arch)
             })?;
             return Ok(KernelImage::Cubin(cubin));
         }
-        let arch = arch_static(&key.arch);
+        let arch = arch_static(&arch);
         let opts = CompileOptions { arch: Some(arch), options, ..Default::default() };
         let ptx = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts)
             .map_err(|e| rstsr_error!(DeviceError, "NVRTC compile failed for kernel `{}`: {e:?}", key.name))?;
         Ok(KernelImage::Ptx(ptx.to_src()))
     }
 
-    /// `sm_<major><minor>` (CUBIN) or `compute_<major><minor>` (PTX) target of
-    /// this ordinal; `auto` is cached after the first driver query.
-    pub(crate) fn arch_string(&self) -> Result<String> {
-        // One choke point: the returned string becomes the NVRTC flag, part of the key, and part of
+    /// Resolved target of this ordinal; `auto` is cached after the first
+    /// driver query.
+    pub(crate) fn arch_target(&self) -> Result<KernelArch> {
+        // One choke point: the resolved target becomes the NVRTC flag, part of the key, and part of
         // the disk-cache hash, so overriding it here cannot leave the three out of step.
-        let request = arch_override().unwrap_or(DEFAULT_REQUEST);
+        let request = arch_override();
         let (target, hostability_check) = match request {
             ArchRequest::Auto => {
-                let cached = self.arch_slot.get_or_init(|| self.resolve_auto_string());
+                let cached = self.arch_slot.get_or_init(|| self.resolve_auto_target());
                 let target = match cached {
-                    Ok(s) => s.clone(),
+                    Ok(t) => *t,
                     Err(e) => return Err(rstsr_error!(DeviceError, "arch query failed: {e}")),
                 };
                 (target, None)
@@ -541,7 +536,7 @@ impl CudaOrdinalObj {
                 let device = self.device_number()?;
                 let target = resolve_arch(request, device, compile::supported_archs())
                     .map_err(|e| rstsr_error!(DeviceError, "RSTSR_CUDA_ARCH=cubin: {e}"))?;
-                (target.as_str(), None)
+                (target, None)
             },
             request => {
                 let device = self.device_number()?;
@@ -551,10 +546,10 @@ impl CudaOrdinalObj {
                     ArchRequest::Sm(n) | ArchRequest::Compute(n) => Some(n),
                     _ => None,
                 };
-                (target.as_str(), hostability_check)
+                (target, hostability_check)
             },
         };
-        self.note_arch(&target, hostability_check);
+        self.note_arch(target, hostability_check);
         Ok(target)
     }
 
@@ -563,24 +558,23 @@ impl CudaOrdinalObj {
         Ok((major as u32) * 10 + (minor as u32))
     }
 
-    fn resolve_auto_string(&self) -> Result<String> {
+    fn resolve_auto_target(&self) -> Result<KernelArch> {
         let device = self.device_number()?;
         let target = auto_target(device, compile::supported_archs()).map_err(|e| rstsr_error!(DeviceError, "{e}"))?;
         if let KernelArch::Ptx(n) = target {
             eprintln!("rstsr-cuda: NVRTC cannot target native sm_{device}; compiling compute_{n} PTX instead");
         }
-        Ok(target.as_str())
+        Ok(target)
     }
 
-    fn note_arch(&self, target: &str, hostability_check: Option<u32>) {
+    fn note_arch(&self, target: KernelArch, hostability_check: Option<u32>) {
         self.arch_notice_slot.get_or_init(|| {
             if let Some(n) = hostability_check {
-                debug_assert_eq!(arch_number(target), Some(n));
+                debug_assert_eq!(target.number(), n);
                 if let Ok((major, minor)) = self.compute_capability_f() {
-                    let hostable = if target.starts_with("sm_") {
-                        n / 10 == major as u32 && n % 10 <= minor as u32
-                    } else {
-                        n <= (major as u32) * 10 + (minor as u32)
+                    let hostable = match target {
+                        KernelArch::Cubin(n) => n / 10 == major as u32 && n % 10 <= minor as u32,
+                        KernelArch::Ptx(n) => n <= (major as u32) * 10 + (minor as u32),
                     };
                     if !hostable {
                         eprintln!(
@@ -600,7 +594,7 @@ impl CudaOrdinalObj {
                 .unwrap_or_else(|_| "<unknown>".to_string());
             let name = self.context().name().unwrap_or_else(|_| "<unknown>".to_string());
             let cache = cache_dir().map(|p| p.display().to_string()).unwrap_or_else(|| "<off>".to_string());
-            let artifact = if target.starts_with("sm_") { "cubin" } else { "ptx" };
+            let artifact = target.artifact_extension();
             eprintln!(
                 "rstsr-cuda: kernel target: ordinal={} device={name:?} cc={device} raw={raw:?} \
                  target={target} artifact={artifact} cache={cache} nvrtc={}",
@@ -609,6 +603,25 @@ impl CudaOrdinalObj {
             );
         });
     }
+}
+
+/// The load-failure message; `capped` is `(nvrtc, device)` when `auto` had
+/// to fall back to PTX on a newer device.
+fn unsupported_ptx_message(name: &str, arch: KernelArch, raw: &str, capped: Option<(u32, u32)>) -> String {
+    if let Some((n, d)) = capped {
+        return format!(
+            "the CUDA driver cannot load PTX for kernel `{name}` (target `{arch}`): NVRTC cannot \
+             target this device natively (it supports at most `compute_{n}`, not `sm_{d}`), and \
+             this driver is older than the PTX ISA NVRTC emits. No generated-kernel target is \
+             available; install a driver that supports the toolkit's PTX ISA, or a toolkit whose \
+             NVRTC supports sm_{d} (RSTSR_CUDA_ARCH={raw:?})."
+        );
+    }
+    format!(
+        "the CUDA driver cannot load PTX for kernel `{name}` (target `{arch}`): the toolkit's PTX ISA \
+         is newer than this driver supports. Use RSTSR_CUDA_ARCH=cubin (or unset) for a native \
+         CUBIN (RSTSR_CUDA_ARCH={raw:?})."
+    )
 }
 
 fn read_cached_image(path: &Path, extension: &str) -> Option<KernelImage> {
@@ -645,7 +658,7 @@ pub(crate) fn make_key(ordinal: &CudaOrdinalObj, name: &str, source: &str, extra
              the launch would fail with `named symbol not found`"
         )?,
     }
-    let arch = ordinal.arch_string()?;
+    let arch = ordinal.arch_target()?;
     let options = compile_options(extra).join("\u{1}");
     Ok(KernelKey { name: name.to_string(), source: source.to_string(), arch, options })
 }
@@ -967,12 +980,10 @@ mod tests {
 
     #[test]
     fn arch_numbers_compare_like_capabilities() {
-        assert_eq!(arch_number("compute_80"), Some(80));
-        assert_eq!(arch_number("sm_120"), Some(120));
-        assert!(arch_number("compute_86") > arch_number("compute_80"));
-        assert!(arch_number("compute_86") < arch_number("compute_90"));
-        assert_eq!(arch_number("compute_x"), None);
-        assert_eq!(arch_number("auto"), None);
+        assert_eq!(KernelArch::Ptx(80).number(), 80);
+        assert_eq!(KernelArch::Cubin(120).number(), 120);
+        assert!(KernelArch::Ptx(86).number() > KernelArch::Ptx(80).number());
+        assert!(KernelArch::Ptx(86).number() < KernelArch::Ptx(90).number());
     }
 
     #[test]
@@ -1020,19 +1031,33 @@ mod tests {
         let key = KernelKey {
             name: "k".to_string(),
             source: "void k() {}".to_string(),
-            arch: "sm_86".to_string(),
+            arch: KernelArch::Cubin(86),
             options: String::new(),
         };
         assert_ne!(key.disk_hash_with("12.6"), key.disk_hash_with("12.8"));
         assert_eq!(key.disk_hash_with("12.6"), key.disk_hash_with("12.6"));
         let mut other = key.clone();
-        other.arch = "compute_86".to_string();
+        other.arch = KernelArch::Ptx(86);
         assert_ne!(key.disk_hash_with("12.6"), other.disk_hash_with("12.6"));
     }
 
     #[test]
-    fn artifact_extension_follows_target_prefix() {
-        assert_eq!(artifact_extension("sm_86"), "cubin");
-        assert_eq!(artifact_extension("compute_86"), "ptx");
+    fn unsupported_ptx_message_names_both_limits_only_when_capped() {
+        let capped = unsupported_ptx_message("k", KernelArch::Ptx(86), "auto", Some((86, 89)));
+        for needle in ["compute_86", "sm_89", "RSTSR_CUDA_ARCH=\"auto\""] {
+            assert!(capped.contains(needle), "{capped}");
+        }
+        let explicit = unsupported_ptx_message("k", KernelArch::Ptx(86), "ptx", None);
+        assert!(explicit.contains("RSTSR_CUDA_ARCH=cubin"));
+        assert!(explicit.contains("RSTSR_CUDA_ARCH=\"ptx\""));
+        assert!(!explicit.contains("NVRTC cannot target"));
+    }
+
+    #[test]
+    fn artifact_kind_and_rendering_follow_the_target() {
+        assert_eq!(KernelArch::Cubin(86).artifact_extension(), "cubin");
+        assert_eq!(KernelArch::Ptx(86).artifact_extension(), "ptx");
+        assert_eq!(KernelArch::Cubin(86).to_string(), "sm_86");
+        assert_eq!(KernelArch::Ptx(86).to_string(), "compute_86");
     }
 }

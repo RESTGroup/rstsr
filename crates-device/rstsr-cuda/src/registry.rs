@@ -25,8 +25,8 @@ pub struct CudaOrdinalObj {
     pub(crate) kernel_cache_slot: OnceLock<crate::kernel::KernelCachePublic>,
     /// Per-ordinal intern map of planned elementwise specializations.
     pub(crate) planned_cache_slot: OnceLock<crate::kernel::PlannedCache>,
-    /// Cached arch string (one driver query per ordinal).
-    pub(crate) arch_slot: OnceLock<core::result::Result<String, rstsr_core::prelude_dev::Error>>,
+    /// Cached resolved target (one driver query per ordinal).
+    pub(crate) arch_slot: OnceLock<core::result::Result<crate::kernel::KernelArch, rstsr_core::prelude_dev::Error>>,
     /// One-time arch warning/log for this ordinal.
     pub(crate) arch_notice_slot: OnceLock<()>,
     /// The cuBLASLt handle and heuristic cache, or a cached "not available".

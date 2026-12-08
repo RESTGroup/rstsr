@@ -173,7 +173,9 @@
 //!   It is off by default.
 //! - `RSTSR_CUDA_CACHE=off` disables the disk cache; `RSTSR_CUDA_CACHE_DIR` relocates it. Entries
 //!   are keyed by source, resolved target, options and NVRTC version; artifacts from an older
-//!   format or toolkit are left in place, so remove the directory to reclaim that space.
+//!   format or toolkit are left in place, so remove the directory to reclaim that space. Cold
+//!   compiles of the same key are not locked: concurrent threads or MPI ranks may compile it twice,
+//!   but each writes a temporary file and renames atomically, so the entry stays correct.
 //!
 //! # The PTX path has a second accept/reject gate
 //!

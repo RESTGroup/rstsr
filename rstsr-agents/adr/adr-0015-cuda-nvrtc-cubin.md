@@ -100,7 +100,12 @@ alpha, so a default change does not need a compatibility staging release.
   `.ptx`/`.cubin` files remain on disk until manually removed.
 - `CUDA_ERROR_UNSUPPORTED_PTX_VERSION` now means the explicit PTX path was
   chosen (or `auto` had to fall back to PTX); the error names the NVRTC cap
-  and the driver's PTX-ISA limit when `auto` capped, and points at
-  `RSTSR_CUDA_ARCH=cubin`/unset otherwise.
+  and the driver's PTX-ISA limit when `auto` capped, quotes the
+  `RSTSR_CUDA_ARCH` value it saw, and points at `RSTSR_CUDA_ARCH=cubin`/unset
+  otherwise.
+- Compilation is not locked per key or across processes. Two threads or MPI
+  ranks may compile the same cold key at the same time; each writes through a
+  temporary file and an atomic rename, so the cache stays correct and later
+  processes hit one entry.
 - The `book/` user guide is stale and deliberately unchanged; this ADR is the
   canonical documentation of the behavior.
