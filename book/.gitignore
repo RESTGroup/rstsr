@@ -69,10 +69,11 @@ Cargo.lock
 
 # >>> Code Agent <<< #
 
-# Shared agent workflow (instructions entry, skills, rules) is maintained in repository
-# `RESTGroup/rstsr-agents`; symlink it into place - see its README.md, or simply run
-# `rstsr-agents/skills/agent-setup/scripts/link.sh` (skill `agent-setup`) in this
-# directory. The symlinks below are local-only, not git-tracked.
+# Shared agent workflow (instructions entry, skills, rules, ADRs) lives in
+# `../rstsr-agents/` of the `rstsr` checkout; symlink it into place - see
+# `../rstsr-agents/README.md`, or run
+# `../rstsr-agents/skills/agent-setup/scripts/link.sh` (skill `agent-setup`) in
+# this directory. The symlinks below are local-only, not git-tracked.
 
 # Agent directory
 .claude
@@ -89,7 +90,7 @@ Cargo.lock
 .roo/
 
 # Catch-all for local-only files (e.g. *.local.toml, *.local.md, settings.local.json);
-# see the "Local configuration" section of rstsr-agents/README.md
+# see the "Local configuration" section of ../rstsr-agents/README.md
 *.local*
 
 # CLAUDE.md or AGENTS.md at root directory (normally symlinks into rstsr-agents;

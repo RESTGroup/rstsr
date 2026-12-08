@@ -43,10 +43,11 @@ Cargo.lock
 
 # >>> Code Agent <<< #
 
-# Shared agent workflow (instructions entry, skills, rules) is maintained in repository
-# `RESTGroup/rstsr-agents`; symlink it into place - see its README.md, or simply run
-# `rstsr-agents/skills/agent-setup/scripts/link.sh` (skill `agent-setup`) in this
-# directory. The symlinks below are local-only, not git-tracked.
+# Shared agent workflow (instructions entry, skills, rules, ADRs) lives in this
+# repository at `rstsr-agents/`; symlink it into place - see
+# `rstsr-agents/README.md`, or run `rstsr-agents/skills/agent-setup/scripts/link.sh`
+# (skill `agent-setup`) in this directory. The symlinks below are local-only, not
+# git-tracked.
 
 # Agent directory
 .claude

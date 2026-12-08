@@ -2,8 +2,8 @@
 sidebar_label: 安装指南 (开发者)
 sidebar_position: 1
 rstsr_meta:
-  date: 2026-08-03
-  rstsr_version: "0.7.9"
+  date: 2026-12-08
+  rstsr_version: "0.10.4"
   ai_generated: false
 ---
 
@@ -83,14 +83,29 @@ RSTSR 可以是单独的一个项目，但如果要使用 AI 作辅助开发，�
 - rstsr: https://github.com/RESTGroup/rstsr
   - RSTSR 核心项目，所有重要的代码都在那边开发，同时用于 docs.rs 的 API 文档也写在对应程序里。
   - 文档项目位于该仓库的 `book/` 目录（独立的 Cargo workspace，依赖已发布的 crate）：https://github.com/RESTGroup/rstsr/tree/main/book
-- rstsr-agents: https://github.com/RESTGroup/rstsr-agents
-  - RSTSR 的 code agent 项目。目前该项目仍然在开发中，将包含 `AGENTS.md` 与 `.agents` 等 AI 协助开发所需要的标准部件。
+  - 共享的 code agent 工作流位于该仓库的 `rstsr-agents/` 目录：https://github.com/RESTGroup/rstsr/tree/main/rstsr-agents。它不再是独立仓库；原独立的 `rstsr-agents` 仓库已归档，其历史已导入本仓库。
 - rstsr-ffi: https://github.com/RESTGroup/rstsr-ffi
   - RSTSR 的 FFI 项目，它包含与 C/C++ 库的绑定代码。
 
-若要配置共享的智能体工作流，请参阅专门的 [AI 智能体工作流](agent-workflow.mdx) 页面。简而言之：在每个仓库中运行一次 `../rstsr-agents/skills/agent-setup/scripts/link.sh`，共享的指令 (`AGENTS.md`/`CLAUDE.md`)、技能 (skills) 与规则 (rules) 即对你的 code agent 生效。我们目前对 AI 在 RSTSR 的应用还处于探索阶段，基调是允许但谨慎，除测试、FFI 绑定与 C 代码翻译以外的部分一般需要明确的审核 (另见 `AGENTS.md` 中的说明)。
+若要配置共享的智能体工作流，请参阅专门的 [AI 智能体工作流](agent-workflow.mdx) 页面。简而言之，在每个检出中运行一次引导脚本：
 
-**整个 RSTSR 项目** (除 rstsr-agents 外) **都将常见的 AI 协助开发文件路径加入到 .gitignore 中**。开发者可以依据自己的需求 (遵循 `*.local` 约定) 配置 local AI agent 设置，而不会影响其他开发者。
+```bash
+# 在 rstsr/ 中
+rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# 在 book/ 中
+../rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# 在同级仓库（rstsr-ffi）中
+../rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# 在 pack 根目录
+rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
+```
+
+共享的指令 (`AGENTS.md`/`CLAUDE.md`)、技能 (skills)、规则 (rules) 与 ADR 即对你的 code agent 生效。我们目前对 AI 在 RSTSR 的应用还处于探索阶段，基调是允许但谨慎，除测试、FFI 绑定与 C 代码翻译以外的部分一般需要明确的审核 (另见 `AGENTS.md` 中的说明)。
+
+**RSTSR 各仓库（包括 `book/`，但不包括受跟踪的 `rstsr-agents/` 目录本身）都将本地智能体符号链接加入 .gitignore**。开发者可以依据自己的需求 (遵循 `*.local` 约定) 配置 local AI agent 设置，而不会影响其他开发者。
 
 ## BLAS 后端与 OpenBLAS 的使用
 
@@ -131,8 +146,8 @@ Crate rstsr-openblas 目前默认不开启 feature `openmp`；这是因为在 co
 
 需要注意的是
 - 请在 VS Code 中安装 rust-analyzer 插件。
-- 请将 rstsr, rstsr-ffi, rstsr-agents 放在同一个文件夹下 (譬如 `rstsr-pack`)，将下述 json 配置文件保存为 `rstsr-pack.code-workspace`，然后在 VS Code 中打开该 workspace 文件。文档项目位于 `rstsr/book/`，它是独立的 Cargo workspace；若需要 rust-analyzer 索引其中的 listings，请单独打开该目录。
-- 对于使用 AI code agent 的开发者，请在 workspace 目录下、以及每个仓库内各运行一次 `rstsr-agents/skills/agent-setup/scripts/link.sh`；详情见 [AI 智能体工作流](agent-workflow.mdx) 页面。
+- 请将 rstsr 与 rstsr-ffi 放在同一个文件夹下 (譬如 `rstsr-pack`)，将下述 json 配置文件保存为 `rstsr-pack.code-workspace`，然后在 VS Code 中打开该 workspace 文件。文档项目位于 `rstsr/book/`，智能体工作流位于 `rstsr/rstsr-agents/`；二者都在 `rstsr` 目录内。文档项目是独立的 Cargo workspace；若需要 rust-analyzer 索引其中的 listings，请单独打开该目录。
+- 对于使用 AI code agent 的开发者，请在每个检出中运行一次引导脚本（见 [AI 智能体工作流](agent-workflow.mdx) 页面）；智能体工作流在 `rstsr` 内，不是单独的 workspace 文件夹。
 
 对下述配置文件的说明：
 - `RAYON_NUM_THREADS` 设置为物理核心数 (而不是逻辑核心数)，以避免线程调度竞争。
@@ -147,8 +162,7 @@ Crate rstsr-openblas 目前默认不开启 feature `openmp`；这是因为在 co
 {
   "folders": [
     {"path": "rstsr"},
-    {"path": "rstsr-ffi"},
-    {"path": "rstsr-agents"}
+    {"path": "rstsr-ffi"}
   ],
   "settings": {
     "rust-analyzer.server.extraEnv": {

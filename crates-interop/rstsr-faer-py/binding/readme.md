@@ -44,8 +44,8 @@ maturin build --release -i "$TEST_PY" -o /tmp/wheels
 ```
 
 Grading (suite checkout and pins, gap files, red-map runs) is documented in
-skill `rstsr-faer-py-tests` of the `rstsr-agents` repository; run reports land
-in a scratch directory, never in this repository.
+skill `rstsr-faer-py-tests` of the `rstsr-agents/` directory (inside `rstsr`);
+run reports land in a scratch directory, never in this repository.
 
 [`rstsr`]: https://crates.io/crates/rstsr
 [`array-api-tests`]: https://github.com/data-apis/array-api-tests
