@@ -1,11 +1,43 @@
 //! CUBIN emission through the low-level NVRTC API.
 //!
 //! cudarc's safe `compile_ptx*` always returns PTX; CUBIN needs
-//! `nvrtcGetCUBIN`, so this module owns the one raw NVRTC program and keeps
-//! the unsafe calls behind [`compile_cubin`].
+//! `nvrtcGetCUBIN`, so this module owns every raw NVRTC call: the program,
+//! the version and supported-arch queries, and the unsafe calls behind safe
+//! helpers.
 
 use cudarc::nvrtc::{result, sys};
 use std::ffi::CString;
+use std::sync::OnceLock;
+
+/// NVRTC's `major.minor`, cached; `"unknown"` when the query fails.
+pub(crate) fn nvrtc_version() -> &'static str {
+    static VERSION: OnceLock<String> = OnceLock::new();
+    VERSION.get_or_init(|| {
+        let (mut major, mut minor) = (0i32, 0i32);
+        match unsafe { sys::nvrtcVersion(&mut major, &mut minor) }.result() {
+            Ok(()) => format!("{major}.{minor}"),
+            Err(_) => "unknown".to_string(),
+        }
+    })
+}
+
+/// NVRTC's supported arches (`10 * major + minor`), cached; `None` when the
+/// query fails.
+pub(crate) fn supported_archs() -> Option<&'static [u32]> {
+    static ARCHS: OnceLock<Option<Vec<u32>>> = OnceLock::new();
+    ARCHS
+        .get_or_init(|| {
+            let mut count = 0i32;
+            unsafe { sys::nvrtcGetNumSupportedArchs(&mut count) }.result().ok()?;
+            if count <= 0 {
+                return None;
+            }
+            let mut raw = vec![0i32; count as usize];
+            unsafe { sys::nvrtcGetSupportedArchs(raw.as_mut_ptr()) }.result().ok()?;
+            Some(raw.into_iter().filter(|a| *a > 0).map(|a| a as u32).collect())
+        })
+        .as_deref()
+}
 
 /// Owns an `nvrtcProgram`; destroyed even when compilation fails.
 struct Program(sys::nvrtcProgram);

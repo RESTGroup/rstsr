@@ -1,7 +1,8 @@
 # rstsr-cuda tests
 
 This crate has two conformance entries, `entry_row_cuda` and
-`entry_linalg_cuda`, and one development entry, `entry_develop`. `entry_row_cuda`
+`entry_linalg_cuda`, one development entry, `entry_develop`, and one
+issue-regression entry, `tests_issues`. `entry_row_cuda`
 runs the device-agnostic `core_func/` body shared with `rstsr-core`, plus
 selected shared issue regressions; `entry_linalg_cuda` runs the shared linalg
 body for the six entries that have one (`cholesky`, `cho_factor`,
@@ -13,6 +14,7 @@ conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
 | `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the six shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files) | CUDA-only development/hardware tests; add new CUDA development tests here |
+| `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
 `tests/entry_develop/main.rs` is the development entry, and its modules live
 beside it. A positional filter selects one module, for example
@@ -94,6 +96,14 @@ residual/orthogonality checks on 5 x 5 stacks.
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_mean`, `test_nanargmax`, `test_nanargmin`, `test_std`, `test_var` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
+
+## Issue regressions
+
+CUDA-specific issue regressions live in `tests/issues/`, one file per issue,
+declared in `tests/issues/mod.rs` and run by the `tests_issues` target. This
+follows the device-crate `tests/issues/` convention (ADR-0012) rather than the
+shared `core_func` body; the shared `test_issues/` table above is for issues
+that exercise the device-agnostic body.
 
 ## Compile-time exclusions
 

@@ -161,26 +161,27 @@
 //!   kernels that can use it (`l2_norm`, `var`, `vecdot`). See the numerics section above for what
 //!   this does and does not recover.
 //! - `RSTSR_CUDA_ARCH` selects the generated-kernel target and artifact: unset/`auto` uses the
-//!   native `sm_<major><minor>` and loads CUBIN; `cubin` forces that native CUBIN; `ptx` uses the
-//!   native `compute_<major><minor>` and lets the driver JIT it; `sm_XY`/`compute_XY` force an
-//!   explicit target. A malformed value warns once and falls back to `auto`. CUBIN is the default
-//!   because it needs no driver PTX-ISA negotiation; `ptx` remains the
-//!   forward-compatible/diagnostic path and still fails on a driver older than the toolkit's PTX
-//!   ISA.
-//! - `RSTSR_CUDA_LOG=1` prints one diagnostic line at the first generated kernel of each ordinal:
-//!   device, raw value, resolved target/artifact, cache directory and NVRTC version. It is off by
-//!   default.
+//!   native `sm_<major><minor>` CUBIN when NVRTC supports it, else compiles `compute_` PTX for
+//!   NVRTC's highest supported arch and warns; `cubin` forces the native CUBIN and fails when NVRTC
+//!   cannot target the device; `ptx` uses the native `compute_<major><minor>` and lets the driver
+//!   JIT it; `sm_XY`/`compute_XY` force an explicit target. A malformed value warns once and falls
+//!   back to `auto`. CUBIN is the default because it needs no driver PTX-ISA negotiation; `ptx`
+//!   remains the forward-compatible/diagnostic path and still fails on a driver older than the
+//!   toolkit's PTX ISA.
+//! - `RSTSR_CUDA_LOG=1` (or `true`) prints one diagnostic line at the first generated kernel of
+//!   each ordinal: device, raw value, resolved target/artifact, cache directory and NVRTC version.
+//!   It is off by default.
 //! - `RSTSR_CUDA_CACHE=off` disables the disk cache; `RSTSR_CUDA_CACHE_DIR` relocates it. Entries
 //!   are keyed by source, resolved target, options and NVRTC version; artifacts from an older
 //!   format or toolkit are left in place, so remove the directory to reclaim that space.
 //!
-//! # Kernel compilation has two accept/reject points, not one
+//! # The PTX path has a second accept/reject gate
 //!
 //! NVRTC compiles the generated source to CUBIN for an `sm_` target or to PTX
 //! for a `compute_` target; CUBIN is loaded directly, while the **driver**
 //! loads PTX and JITs it for the actual device. PTX therefore has a second gate
-//! that can refuse code NVRTC accepted. Reference case: `max.NaN.f64` is
-//! accepted by NVRTC and rejected by one driver's JIT with
+//! that can refuse code NVRTC accepted; CUBIN has none. Reference case:
+//! `max.NaN.f64` is accepted by NVRTC and rejected by one driver's JIT with
 //! `CUDA_ERROR_INVALID_PTX`.
 //!
 //! So "it compiled here" says nothing about the PTX gate, and the failure

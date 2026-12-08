@@ -57,23 +57,19 @@ alpha, so a default change does not need a compatibility staging release.
    them.
 
 4. **The compile helper is local.** cudarc's safe `Program::compile` only
-   returns PTX. A private `kernel::compile` module owns the NVRTC program and
-   uses the public low-level `cudarc::nvrtc::result` functions plus
+   returns PTX. A private `kernel::compile` module owns every raw NVRTC call:
+   the program, the version and supported-arch queries, and
    `nvrtcGetCUBIN`/`nvrtcGetCUBINSize`; `unsafe` stays there. It checks the
-   program log and an empty CUBIN, and has one RAII program guard. No cudarc
-   upstream change, no `nvcc`/`ptxas` subprocess, and no new public API.
+   program log and an empty CUBIN. No cudarc upstream change, no
+   `nvcc`/`ptxas` subprocess, and no new public API.
 
-5. **Cache format and evidence.** `FORMAT_VERSION` becomes 5 and the NVRTC
-   version enters the cache key; the resolved target is already hashed, so
-   `auto` and `cubin` share a native-`sm_` entry and `ptx` and
-   `compute_<device>` share a `compute_` entry. CUBIN is stored as `.cubin`,
-   PTX as `.ptx`; old entries are not deleted. The default flip ships in the
-   same PR as the capability, as two commits (capability, then default), and
-   is validated by the local full `entry_develop` suite in both modes plus the
-   issue's kernels. The reporter's older-driver run is preferred evidence, not
-   a hard gate under alpha. `RSTSR_CUDA_LOG=1` prints one first-kernel
-   diagnostic line per ordinal. The canonical record is this ADR; the stale
-   user guide is not updated.
+5. **Cache format.** `FORMAT_VERSION` becomes 5 and the NVRTC version enters
+   the cache key; the resolved target is already hashed, so `auto` and `cubin`
+   share a native-`sm_` entry and `ptx` and `compute_<device>` share a
+   `compute_` entry. CUBIN is stored as `.cubin`, PTX as `.ptx`; old entries
+   are not deleted. `RSTSR_CUDA_LOG=1` prints one first-kernel diagnostic line
+   per ordinal. The canonical record is this ADR; the stale user guide is not
+   updated.
 
 ## Considered
 
@@ -103,7 +99,8 @@ alpha, so a default change does not need a compatibility staging release.
 - A toolkit upgrade invalidates the cache through the NVRTC-version key. Old
   `.ptx`/`.cubin` files remain on disk until manually removed.
 - `CUDA_ERROR_UNSUPPORTED_PTX_VERSION` now means the explicit PTX path was
-  chosen (or `auto` had to fall back to PTX); the error points at
-  `RSTSR_CUDA_ARCH=cubin`/unset.
+  chosen (or `auto` had to fall back to PTX); the error names the NVRTC cap
+  and the driver's PTX-ISA limit when `auto` capped, and points at
+  `RSTSR_CUDA_ARCH=cubin`/unset otherwise.
 - The `book/` user guide is stale and deliberately unchanged; this ADR is the
   canonical documentation of the behavior.
