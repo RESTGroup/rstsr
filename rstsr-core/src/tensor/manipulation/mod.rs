@@ -3,9 +3,11 @@
 pub mod broadcast;
 pub mod expand_dims;
 pub mod flip;
+pub mod flip_trans;
 pub mod into_compatible_shape;
 pub mod into_dim;
 pub mod moveaxis;
+pub mod output_order;
 pub mod repeat;
 pub mod reshape;
 pub mod roll;
@@ -21,9 +23,11 @@ pub mod exports {
     pub use broadcast::*;
     pub use expand_dims::*;
     pub use flip::*;
+    pub use flip_trans::*;
     pub use into_compatible_shape::*;
     pub use into_dim::*;
     pub use moveaxis::*;
+    pub use output_order::*;
     pub use repeat::*;
     pub use reshape::*;
     pub use roll::*;

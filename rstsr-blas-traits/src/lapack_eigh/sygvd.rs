@@ -75,6 +75,10 @@ where
         let ptr_w = w.as_mut_ptr();
 
         // run driver
+        // Deferred improvement, recorded not done: row-major `a`/`b` pay the
+        // driver's pack, while reading a Hermitian `a`/`b` the other way needs no
+        // scratch; parity evidence on every BLAS device comes first (the pack
+        // bridge row of the driver-translation-parity substitution table).
         let info = unsafe { B::driver_sygvd(order, itype, jobz, uplo, n, ptr_a, lda, ptr_b, ldb, ptr_w) };
         map_lapack_info(info, "Lapack SYGVD")?;
 

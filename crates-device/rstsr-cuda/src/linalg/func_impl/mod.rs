@@ -1,0 +1,12 @@
+//! The linalg API entries of the CUDA device: one file per function, each a
+//! line-for-line twin of `blas_impl/<function>.rs` in `rstsr-linalg-traits`
+//! (the function names are the CPU's).
+//! The BLAS devices include those files by symlink; here they are real files,
+//! since the bodies name the CUDA builders and the CUDA device type.
+
+pub mod cho_factor;
+pub mod cho_solve;
+pub mod cholesky;
+pub mod eigh;
+pub mod eigvalsh;
+pub mod solve_triangular;

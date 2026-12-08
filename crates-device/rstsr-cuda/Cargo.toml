@@ -14,6 +14,11 @@ readme = "readme.md"
 rstsr-core = { workspace = true, features = ["std"] }
 rstsr-common = { workspace = true, features = ["std"] }
 rstsr-dtype-traits = { workspace = true, features = ["half"] }
+# the linalg API traits the entries implement (`rt::linalg` on CUDA tensors)
+rstsr-linalg-traits = { workspace = true }
+# the scalar marker the linalg argument types are bound on (`BlasFloat`)
+rstsr-blas-traits = { workspace = true }
+derive_builder = { workspace = true }
 duplicate = { workspace = true }
 num = { workspace = true }
 half = { workspace = true }
@@ -24,6 +29,7 @@ cudarc = { version = "0.19", default-features = false, features = [
     "nvrtc",
     "cublas",
     "cublaslt",
+    "cusolver",
     "cutensor",
     "cuda-version-from-build-system",
     "fallback-dynamic-loading",
@@ -33,9 +39,12 @@ cudarc = { version = "0.19", default-features = false, features = [
 # the facade with our own feature: circular dev-dependency (rstsr optionally
 # depends back on this crate), so tests and doctests exercise the user surface
 # (`use rstsr::prelude::*` + `cuda::...`) the way downstream writes it
-rstsr = { path = "../../rstsr", default-features = false, features = ["cuda", "cutensor"] }
+rstsr = { path = "../../rstsr", default-features = false, features = ["cuda", "cutensor", "linalg"] }
+# golden data of the shared linalg conformance body
+rstsr-test-manifest = { workspace = true }
 
 [features]
+alloc_trace = []
 # docs.rs has no CUDA toolkit; pin the cudarc ABI so its build script does not call nvcc.
 # The explicit version feature takes precedence over `cuda-version-from-build-system`.
 docs = ["cudarc/cuda-12060"]

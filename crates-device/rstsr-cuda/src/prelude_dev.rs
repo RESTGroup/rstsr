@@ -7,6 +7,7 @@ pub use crate::buffer::CudaBuffer;
 #[cfg(cutensor_bindings)]
 pub use crate::cutensor_wrap;
 pub use crate::device::DeviceCuda;
+pub use crate::dtype::CudaBlasFloat;
 #[cfg(cutensor_bindings)]
 pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F, CutensorComputeMode};
 pub use crate::event::CudaEvent;

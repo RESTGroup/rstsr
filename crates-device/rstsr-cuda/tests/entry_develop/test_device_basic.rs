@@ -317,3 +317,20 @@ fn format_strided_views_match_cpu() {
     let ap_cpu = ap0_cpu.i(1..);
     assert_eq!(format!("{ap}"), format!("{ap_cpu}"));
 }
+
+/// The allocation witness counts a deep copy like a fresh buffer: one live
+/// buffer per `CudaBuffer`, whatever its origin (`alloc_trace` feature; the
+/// counter is process-global — run with `--test-threads=1`).
+#[cfg(feature = "alloc_trace")]
+#[test]
+fn alloc_trace_counts_a_cloned_buffer() {
+    require_cuda!();
+    let live = rstsr_cuda::buffer::alloc_trace_delta;
+    let dev = DeviceCuda::default();
+    let buf = rstsr_cuda::buffer::CudaBuffer::<f64>::new(dev.stream(), 4);
+    let before = live();
+    let copy = buf.clone_f().unwrap();
+    assert_eq!(live() - before, 1, "a deep copy is one more live buffer");
+    drop(copy);
+    assert_eq!(live() - before, 0, "dropping it gives the count back");
+}

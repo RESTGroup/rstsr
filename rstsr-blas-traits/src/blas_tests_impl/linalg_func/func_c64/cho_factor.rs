@@ -69,23 +69,11 @@ fn check_factor_triangle(
     tol: f64,
     at: &str,
 ) {
-    let n = reference.shape()[0];
-    for i in 0..n {
-        for j in 0..n {
-            if match uplo {
-                Lower => i >= j,
-                Upper => i <= j,
-            } {
-                let diff = (c[[i, j]] - reference[[i, j]]).norm();
-                assert!(
-                    diff <= tol + tol * reference[[i, j]].norm(),
-                    "({i}, {j}): {} vs {}, {at}",
-                    c[[i, j]],
-                    reference[[i, j]]
-                );
-            }
-        }
-    }
+    let (c, reference) = (called_triangle(&c, uplo), called_triangle(&reference, uplo));
+    assert!(
+        rt::allclose(c.view(), reference.view(), (tol, tol)),
+        "the called triangle differs from the reference factor, {at}"
+    );
 }
 
 #[test]
@@ -93,22 +81,16 @@ fn test_cho_factor() {
     let device = DeviceBLAS::default();
     // the factor's manifest is `b` (as for cholesky)
     let b_vec = get_vec::<c64>('b');
-    let a = rt::asarray((&b_vec[..1024 * 1024], [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((b_vec[..1024 * 1024].to_vec(), [1024, 1024].c(), &device)).into_dim::<Ix2>();
 
     // default (the device order's triangle: Lower on a row-major device)
     let factors = rt::linalg::cho_factor(&a);
     assert_eq!(factors.uplo, Lower);
     assert!((fingerprint(&factors.c) - c64!(62.894940653939656, -73.4705544337455)).norm() < 1e-8);
     // the other triangle is cleaned for an immutable input
-    let c = &factors.c;
-    for i in 0..1024 {
-        for j in 0..1024 {
-            if i < j {
-                assert_eq!(c[[i, j]], c64::new(0.0, 0.0), "cleaned ({i}, {j})");
-            }
-        }
-    }
-    let l = c.view();
+    let zero = vec![c64::new(0.0, 0.0); 1024 * 1024];
+    assert_eq!(other_triangle(&factors.c, factors.uplo), zero, "cleaned");
+    let l = factors.c.view();
     let lc = l.view().conj();
     let lh = lc.t();
     let llh = &l % lh;
@@ -150,53 +132,33 @@ fn test_cho_factor_relations() {
             let tag = format!("{order:?}, {uplo:?}");
             let reference =
                 rt::linalg::cholesky((rt::asarray((a.clone(), [n, n].c(), &device)).into_dim::<Ix2>().view(), uplo));
-            let other = |i: usize, j: usize| match uplo {
-                Lower => i < j,
-                Upper => i > j,
-            };
+            // the triangle a factor leaves, with the input's values
+            let a_other = other_triangle(&mk(&a, n, n, order), uplo);
 
             // read-only input: fresh buffer, cleaned
             let buf = mk(&a, n, n, order);
             let factors = rt::linalg::cho_factor((buf.view(), uplo));
             assert_eq!(factors.uplo, uplo, "flag, {tag}");
             check_factor_triangle(factors.c.view(), reference.view(), uplo, 1e-11, &format!("factor, {tag}"));
-            for i in 0..n {
-                for j in 0..n {
-                    if other(i, j) {
-                        assert_eq!(factors.c[[i, j]], zero, "other triangle cleaned ({i}, {j}), {tag}");
-                    }
-                }
-            }
+            assert_eq!(other_triangle(&factors.c, uplo), vec![zero; n * n], "other triangle cleaned, {tag}");
 
             // owned input in the device order: consumed in place, the other
             // triangle keeps the input's values
             let owned = mk(&a, n, n, order);
             let factors = rt::linalg::cho_factor((owned, uplo));
             check_factor_triangle(factors.c.view(), reference.view(), uplo, 1e-11, &format!("owned factor, {tag}"));
-            for i in 0..n {
-                for j in 0..n {
-                    if other(i, j) {
-                        assert_eq!(factors.c[[i, j]], a[i * n + j], "owned other triangle ({i}, {j}), {tag}");
-                    }
-                }
-            }
+            assert_eq!(other_triangle(&factors.c, uplo), a_other, "owned other triangle, {tag}");
 
             // mutable input in the device order: factored in place, the result
             // aliases the input buffer, the other triangle keeps the input's
             // values
             let mut buf = mk(&a, n, n, order);
-            let ptr = buf.raw().as_ptr();
+            let ptr = buf.storage().as_ptr();
             let factors = rt::linalg::cho_factor((buf.view_mut(), uplo));
-            assert_eq!(factors.c.raw().as_ptr(), ptr, "in place, {tag}");
+            assert_eq!(factors.c.storage().as_ptr(), ptr, "in place, {tag}");
             check_factor_triangle(factors.c.view(), reference.view(), uplo, 1e-11, &format!("in-place factor, {tag}"));
             drop(factors);
-            for i in 0..n {
-                for j in 0..n {
-                    if other(i, j) {
-                        assert_eq!(buf[[i, j]], a[i * n + j], "in-place other triangle ({i}, {j}), {tag}");
-                    }
-                }
-            }
+            assert_eq!(other_triangle(&buf, uplo), a_other, "in-place other triangle, {tag}");
 
             // padded mutable view in the device order: factored in place, the
             // NaN padding is untouched
@@ -204,12 +166,13 @@ fn test_cho_factor_relations() {
             let nan = c64::new(f64::NAN, f64::NAN);
             let mut padded = mk(&vec![nan; p * p], p, p, order);
             padded.i_mut((0..n, 0..n)).assign_f(mk(&a, n, n, order).view()).unwrap();
-            let ptr = padded.raw().as_ptr();
+            let ptr = padded.storage().as_ptr();
             let view = padded.i_mut((0..n, 0..n)).into_dim::<Ix2>();
             let factors = rt::linalg::cho_factor((view, uplo));
-            assert_eq!(factors.c.raw().as_ptr(), ptr, "padded in place, {tag}");
+            assert_eq!(factors.c.storage().as_ptr(), ptr, "padded in place, {tag}");
             check_factor_triangle(factors.c.view(), reference.view(), uplo, 1e-11, &format!("padded factor, {tag}"));
             drop(factors);
+            let padded = host(&padded);
             for i in 0..p {
                 for j in 0..p {
                     if i >= n || j >= n {
@@ -313,9 +276,9 @@ fn test_cho_factor_overloads() {
     let r = rt::linalg::cho_factor(a.clone());
     check_factor_triangle(r.c.view(), reference.c.view(), reference.uplo, 1e-11, "owned");
     let mut a_m = a.clone();
-    let ptr = a_m.raw().as_ptr();
+    let ptr = a_m.storage().as_ptr();
     let r = rt::linalg::cho_factor(a_m.view_mut());
-    assert_eq!(r.c.raw().as_ptr(), ptr, "view_mut");
+    assert_eq!(r.c.storage().as_ptr(), ptr, "view_mut");
     check_factor_triangle(r.c.view(), reference.c.view(), reference.uplo, 1e-11, "view_mut");
 
     // the result destructures as (c, uplo)
@@ -334,16 +297,17 @@ fn test_cho_factor_errors_zero() {
     let a_vec = get_vec::<c64>('a');
 
     // 1-D input
-    let a1 = rt::asarray((&a_vec[..6], [6].c(), &device)).into_dim::<Ix1>();
+    let a1 = rt::asarray((a_vec[..6].to_vec(), [6].c(), &device)).into_dim::<Ix1>();
     let msg = format!("{}", rt::linalg::cho_factor_f(a1.view()).err().expect("1-D must fail"));
     assert!(msg.contains("at least 2 dimensions") || msg.contains("must be square"), "{msg}");
 
     // non-square input
-    let a_rect = rt::asarray((&a_vec[..24], [6usize, 4].c(), &device)).into_dim::<Ix2>();
+    let a_rect = rt::asarray((a_vec[..24].to_vec(), [6usize, 4].c(), &device)).into_dim::<Ix2>();
     let msg = format!("{}", rt::linalg::cho_factor_f(a_rect.view()).err().expect("non-square must fail"));
     assert!(msg.contains("must be square"), "{msg}");
 
     // not positive definite: the POTRF error with the info
+    let device = raising_device(&device);
     let a = rt::asarray((vec![c64!(1.0), c64!(2.0), c64!(2.0), c64!(1.0)], [2usize, 2].c(), &device)).into_dim::<Ix2>();
     let msg = format!("{}", rt::linalg::cho_factor_f(a.view()).err().expect("non-PD must fail"));
     assert!(msg.contains("info = 2"), "{msg}");

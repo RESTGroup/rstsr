@@ -390,7 +390,9 @@ impl ReducePlan {
 /// the caller only gets to assume *constant* stride, not unit stride.
 ///
 /// `None` when the block has a gap (strides `[16, 1]` over `[8, 8]`), a repeated stride, or when
-/// the axes disagree about direction.
+/// the axes disagree about direction. Size-1 axes impose no order and any stride of them is
+/// admissible: they are left out of the walk and of the reported order, so a part of size-1
+/// axes only is one element (walked with step 1).
 fn block_run(l: &Layout<IxD>) -> Option<(isize, Vec<usize>)> {
     let n = l.ndim();
     if n == 0 {
@@ -398,7 +400,10 @@ fn block_run(l: &Layout<IxD>) -> Option<(isize, Vec<usize>)> {
     }
     // Innermost axis first, by absolute stride; the *order* of the axes is exactly what we are
     // allowed to ignore, so sorting is the whole point rather than a convenience.
-    let mut order: Vec<usize> = (0..n).collect();
+    let mut order: Vec<usize> = (0..n).filter(|&k| l.shape()[k] > 1).collect();
+    if order.is_empty() {
+        return Some((1, order));
+    }
     order.sort_by_key(|&k| l.stride()[k].unsigned_abs());
 
     let step = l.stride()[order[0]];
@@ -660,6 +665,14 @@ mod tests {
         assert_eq!(block_step(&layout(&[8, 8], &[16, 1], 0)), None);
         // a hole inside the outer axis
         assert_eq!(block_step(&layout(&[8, 8], &[9, 1], 0)), None);
+        // a size-1 axis imposes no order: whatever its stride, the block is the other axis
+        assert_eq!(block_step(&layout(&[3, 1], &[1, 1], 0)), Some(1));
+        assert_eq!(block_step(&layout(&[3, 1], &[1, 7], 0)), Some(1));
+        assert_eq!(block_step(&layout(&[1, 3], &[9, 2], 0)), Some(2));
+        // size-1 axes only: one element
+        assert_eq!(block_step(&layout(&[1, 1], &[5, 3], 0)), Some(1));
+        // the gap rule is unchanged next to a size-1 axis
+        assert_eq!(block_step(&layout(&[1, 8, 8], &[1, 16, 1], 0)), None);
         // rank 0 has nothing to walk
         assert_eq!(block_step(&layout(&[], &[], 0)), None);
     }
@@ -684,6 +697,9 @@ mod tests {
             Case { shape: &[8, 8], stride: &[1, 8], want: Some((1, &[0, 1])) },
             Case { shape: &[8, 8], stride: &[16, 2], want: Some((2, &[1, 0])) },
             Case { shape: &[8, 8], stride: &[16, 1], want: None },
+            // size-1 axes are left out of the reported order
+            Case { shape: &[3, 1], stride: &[1, 1], want: Some((1, &[0])) },
+            Case { shape: &[1, 8, 8], stride: &[9, 8, 1], want: Some((1, &[2, 1])) },
         ];
 
         for c in &cases {

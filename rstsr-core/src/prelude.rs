@@ -56,7 +56,9 @@ pub mod rstsr_structs {
     pub use crate::device_faer::device::DeviceFaer;
     pub use crate::DeviceCpu;
 
-    pub use crate::tensor::tensor_mutable::TensorMutable;
+    pub use crate::tensor::tensor_mutable::{
+        overwritable_convert, overwritable_convert_with_order, TensorMutable, TensorMutable1, TensorMutable2,
+    };
     pub use crate::{
         Tensor, TensorAny, TensorArc, TensorBase, TensorCow, TensorMut, TensorRef, TensorReference, TensorView,
         TensorViewMut,

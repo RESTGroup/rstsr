@@ -113,9 +113,9 @@ pub(crate) fn fill_zeros<T: CutensorDType>(
     if out.size() == 0 {
         return Ok(());
     }
-    let mut raw = CudaBuffer::<T>::new_f(dev.stream(), 1)?;
+    let raw = CudaBuffer::<T>::new_f(dev.stream(), 1)?;
     // A contiguous byte memset is the zero element of every served dtype.
-    crate::transfer::memset_zero(&mut raw)?;
+    crate::transfer::memset_zero(&raw)?;
     let zeros = Tensor::new_f(Storage::new(DataOwned::from(raw), dev.clone()), contig_layout(dev, &[1]))?;
     TensorAssignAPI::assign_f(&mut out, zeros.view())
 }
@@ -123,8 +123,8 @@ pub(crate) fn fill_zeros<T: CutensorDType>(
 /// A zeros tensor of `shape` (contiguous).
 pub(crate) fn zeros_tensor<T: CutensorDType>(dev: &DeviceCuda, shape: &[usize]) -> Result<Tensor<T, DeviceCuda, IxD>> {
     let n: usize = shape.iter().product();
-    let mut raw = CudaBuffer::<T>::new_f(dev.stream(), n)?;
-    crate::transfer::memset_zero(&mut raw)?;
+    let raw = CudaBuffer::<T>::new_f(dev.stream(), n)?;
+    crate::transfer::memset_zero(&raw)?;
     Tensor::new_f(Storage::new(DataOwned::from(raw), dev.clone()), contig_layout(dev, shape))
 }
 

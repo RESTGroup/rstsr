@@ -59,6 +59,9 @@ pub mod core_func {
 
         #[path = "test_zeros.rs"]
         pub mod test_zeros;
+
+        #[path = "test_tril_triu.rs"]
+        pub mod test_tril_triu;
     }
     pub mod creation_from_tensor {
         pub static CATEGORY: &str = "creation_from_tensor";

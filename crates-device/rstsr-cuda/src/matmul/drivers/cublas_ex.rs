@@ -13,6 +13,7 @@ use cudarc::cublas::sys;
 
 use super::cublas::{status_verdict, with_gemm_call};
 use super::{scale, AlignedScale, CublasGemmTypes, CublasPlan, Problem, Refusal, Verdict};
+use crate::cublas_wrap::with_math_mode;
 use crate::matmul::cublas_args::CublasArgs;
 use crate::matmul::mode::ComputeType16F;
 use crate::prelude_dev::*;
@@ -197,11 +198,12 @@ where
         return Ok(Verdict::Declined(Refusal::Cannot("no cuBLAS problem for this type triple")));
     };
     with_gemm_call(&u, p, |blas, args, ptrs| {
-        let _api = blas.lock();
         // SAFETY: the pointers are the buffers' bases folded with the layouts' own offsets, and
         // `args` was derived from the same `geom` those offsets came from.
         let (alpha, beta) = (AlignedScale(alpha), AlignedScale(beta));
-        let status = unsafe { S::gemm_ex(*blas.blas().handle(), args, st, compute, &alpha.0, &beta.0, ptrs) };
+        // the compute type is an argument here: no math mode, the lock only
+        let status =
+            with_math_mode(blas, None, |h| unsafe { S::gemm_ex(h, args, st, compute, &alpha.0, &beta.0, ptrs) })?;
         Ok(status_verdict(status))
     })
 }

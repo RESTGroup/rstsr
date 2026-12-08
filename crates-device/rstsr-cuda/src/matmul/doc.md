@@ -22,8 +22,8 @@ consequences of the device being asynchronous: a call returns as soon as the pro
 and the host waits only where it reads a result back (`Display`, `to_scalar`, `to_device` to a CPU
 device, [`synchronize`](crate::sync::CudaSyncAPI::synchronize)). The examples below skip on a
 machine without a CUDA device, on which [`DeviceCuda::new`](crate::device::DeviceCuda::new)
-panics; the probe is wrapped in `catch_unwind` because `is_available` panics too when `libcuda`
-itself is missing.
+panics; `is_available` already catches the loader panic of a missing `libcuda`
+(`registry::device_count`), so the `catch_unwind` around it in the examples is only a guard.
 
 ## A plain product
 
@@ -311,8 +311,8 @@ let device = DeviceCuda::new(0).with_flags(flags);
 flags.matmul_drivers = MatMulDrivers::CUBLAS_EX;
 let device = DeviceCuda::new(0).with_flags(flags);
 
-// or everything but cuBLASLt (which also switches the symmetric form off)
-flags.matmul_drivers = MatMulDrivers::all() - MatMulDrivers::CUBLAS_LT;
+// or everything but the classic entries (which also switches the symmetric form off)
+flags.matmul_drivers = MatMulDrivers::all() - MatMulDrivers::CUBLAS;
 let device = DeviceCuda::new(0).with_flags(flags);
 # let _ = (device, flags);
 ```
@@ -477,19 +477,23 @@ tensor has to be given in column-major positions.
 
 # Resources and thread safety
 
-The cuBLAS drivers share one handle per stream, kept behind a lock: a `cublasHandle_t` is not
-thread-safe, and every `DeviceCuda::new(0)` of a process runs on one default stream, so two host
-threads may enter a `gemm` on one handle at the same time. The classic driver takes the lock
-around the call and sets a handle math mode inside it, restoring the previous mode before the
-lock is released; serializing the entries costs nothing measurable, since a `gemm` returns after
-enqueueing onto the stream the work was ordered on anyway. cuBLASLt keeps one handle and one
+The cuBLAS drivers share one handle per stream (`cublas_wrap::CublasHandle`), kept behind a
+lock: a `cublasHandle_t` is not thread-safe, and every `DeviceCuda::new(0)` of a process runs on
+one default stream, so two host threads may enter a `gemm` on one handle at the same time. The
+lock is taken by `cublas_wrap::with_math_mode`, which the classic driver and the symmetric form
+call: it sets a handle math mode inside the lock and restores the previous mode before the lock
+is released (`cublasGemmEx` goes through the same function with no mode); serializing the entries
+costs nothing measurable, since a `gemm` returns after enqueueing onto the stream the work was
+ordered on anyway. The linalg `trsm` builder enters the same handle through `with_math_mode` as
+well, with no mode.
+cuBLASLt keeps one handle and one
 heuristic cache per ordinal behind a lock of its own, held across the call (a problem is described
 to it once, keyed by every descriptor field and the low address bits of the three pointers, since
 an algorithm states an alignment requirement per matrix; up to 1024 entries, dropped whole when
 full), and one 32 MiB workspace per stream, allocated on the first matmul that stream runs
 through it: the kernels' scratch memory, so two streams of one ordinal never share it. A missing
-`libcublas` or `libcublasLt` is probed once per stream and cached: the drivers decline from then
-on, and the only signal is one panic message on stderr.
+`libcublas` is probed once per stream and a missing `libcublasLt` once per ordinal, both cached:
+the drivers decline from then on, and the only signal is one panic message on stderr.
 
 # Numerics
 

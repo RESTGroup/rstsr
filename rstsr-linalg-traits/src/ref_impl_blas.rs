@@ -114,7 +114,13 @@ where
     T: BlasFloat,
     B: LapackDriverAPI<T>,
 {
-    let EighArgs_ { a, b, uplo, eigvals_only, eig_type, subset_by_index: _, subset_by_value: _, driver } = eigh_args;
+    let EighArgs_ { a, b, uplo, eigvals_only, eig_type, subset_by_index, subset_by_value, driver } = eigh_args;
+    // the builder accepts a subset, but no driver computes one: refuse it rather than discard it
+    rstsr_assert!(
+        subset_by_index.is_none() && subset_by_value.is_none(),
+        UnImplemented,
+        "eigh: `subset_by_index` and `subset_by_value` are not implemented"
+    )?;
     let device = a.device().clone();
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
 

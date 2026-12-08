@@ -664,12 +664,12 @@ pub(crate) fn gather_to_host<T: Copy>(device: &DeviceCuda, raw: &CudaBuffer<T>, 
 /// one async upload on the launch stream). Allocated on that stream so the
 /// stream-ordered free lands after the kernel; keep it alive until the
 /// launch is enqueued.
-struct KernelScratch {
+pub(crate) struct KernelScratch {
     buf: CudaBuffer<u8>,
 }
 
 impl KernelScratch {
-    fn new(exec: &Arc<CudaStreamObj>, bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn new(exec: &Arc<CudaStreamObj>, bytes: &[u8]) -> Result<Self> {
         let mut buf = CudaBuffer::<u8>::new_f(exec, bytes.len().max(1))?;
         if !bytes.is_empty() {
             let stream = buf.as_bytes().stream().clone();
@@ -685,7 +685,7 @@ impl KernelScratch {
     }
 
     /// Device pointer to byte `offset` inside the scratch (8-aligned).
-    fn ptr_at(&self, offset: usize) -> u64 {
+    pub(crate) fn ptr_at(&self, offset: usize) -> u64 {
         (self.buf.device_ptr() as u64) + offset as u64
     }
 }

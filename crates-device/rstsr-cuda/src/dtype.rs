@@ -55,8 +55,8 @@ impl CudaDType for T {
 }
 
 /// Types with native CUDA C arithmetic (`+ - * /`); the fill/copy/free
-/// families do not need this, kernel math does. Half is excluded (needs
-/// explicit promotion wrappers; a later wave).
+/// families do not need this, kernel math does. Half is excluded: it needs
+/// explicit promotion wrappers.
 pub trait CudaArith: CudaDType {}
 #[duplicate_item(
     T;
@@ -66,8 +66,8 @@ pub trait CudaArith: CudaDType {}
 )]
 impl CudaArith for T {}
 
-/// Float types with CUDA C transcendental functions (f32/f64; a later wave
-/// adds half via float promotion and complex via a complex-math prelude).
+/// Float types with CUDA C transcendental functions (f32/f64); half would
+/// need float promotion and complex a complex-math prelude.
 pub trait CudaFloat: CudaArith {}
 impl CudaFloat for f32 {}
 impl CudaFloat for f64 {}
@@ -211,3 +211,29 @@ pub fn is_unsigned_cname(t: &str) -> bool {
 pub fn is_signed_int_cname(t: &str) -> bool {
     is_int_cname(t) && !is_unsigned_cname(t)
 }
+
+/// The scalars the linalg builders cover: the real and complex floats with
+/// native CUDA arithmetic (the CUDA analogue of `BlasFloat` — one bound the
+/// `derive_builder` types can carry). [`num::complex::ComplexFloat`] names
+/// the real type behind a scalar, `T::Real`: an eigensolver writes real
+/// eigenvalues for a complex Hermitian input, as the CPU builders do. It is
+/// also `BlasFloat`, so the device-generic linalg argument types
+/// (`rstsr_linalg_traits::EighArgs_`) name a CUDA scalar.
+pub trait CudaBlasFloat:
+    CudaArith
+    + CudaComplexFrom
+    + num::complex::ComplexFloat
+    + num::Num
+    + num::NumCast
+    + Clone
+    + Send
+    + Sync
+    + 'static
+    + rstsr_blas_traits::blas_scalar::BlasFloat
+{
+}
+
+impl CudaBlasFloat for f32 {}
+impl CudaBlasFloat for f64 {}
+impl CudaBlasFloat for Complex<f32> {}
+impl CudaBlasFloat for Complex<f64> {}

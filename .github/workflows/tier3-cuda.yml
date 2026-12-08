@@ -4,7 +4,7 @@
 #
 #   1. runs the host-side tests (`--lib`), which are where most of this crate's logic lives: the
 #      reduction plan, the kernel-token substitution checks, the cuBLAS argument derivation, the
-#      index/scan addressing rules. 68 tests, no device required.
+#      index/scan addressing rules. 180 tests, no device required.
 #   2. compiles the hardware test suite (`tests/*.rs`) so a change that breaks their *signatures*
 #      fails here rather than on the first rented A100.
 #   3. checks, for each pinned CUDA version, that the `cfg`s `build.rs` derives from the cudarc
@@ -13,6 +13,8 @@
 #   4. compiles and runs the facade (`rstsr`) with the `cuda` feature, so the `rt::cuda` prelude
 #      wiring cannot rot silently; its wiring test prints "skipping: no CUDA device visible"
 #      without a device, but every cfg-gated re-export still has to compile.
+#   5. re-runs the unit tests and the linalg builder/entry tests under `--features alloc_trace`, the
+#      live-buffer witness: an entry that leaks a buffer or drops one twice fails there.
 #
 # It does not *run* the hardware suite. Those tests start with `require_cuda!()` and print
 # "skipping: no CUDA device visible" when there is no driver, so running them on this runner would
@@ -29,6 +31,18 @@ env:
   RUSTUP_TOOLCHAIN: stable
 
 jobs:
+  alloc-trace:
+    runs-on: ubuntu-latest
+    env:
+      CUDARC_CUDA_VERSION: "12060"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: host-side unit tests with the live-buffer witness
+        run: cargo test -p rstsr-cuda --lib --release --features alloc_trace
+      - name: linalg builders and entries with the witness (device cases skip without a GPU)
+        run: cargo test -p rstsr-cuda --test entry_develop test_linalg --release --features alloc_trace
+
   host-tests:
     runs-on: ubuntu-latest
     strategy:

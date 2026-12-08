@@ -20,17 +20,18 @@
 use cudarc::cublas::sys;
 
 use super::{scale, AlignedScale, Buffers, CublasPlan, Problem, Refusal, Verdict};
-use crate::dtype::CudaDType;
+use crate::cublas_wrap::{with_math_mode, CublasHandle, CublasScalar, MathMode};
 use crate::kernel::{order_input, order_output};
 use crate::matmul::cublas_args;
 use crate::matmul::mode::{ComputeType32F, ComputeType64F};
 use crate::prelude_dev::*;
-use crate::stream::CublasHandle;
 use num::Complex;
 use std::sync::Arc;
 
-/// The types cuBLAS's typed `gemm` entries cover: the real and complex floats.
-pub(crate) trait CublasScalar: CudaDType {
+/// The GEMM-specific entries over the shared scalar facts
+/// ([`CublasScalar`], from [`crate::cublas_wrap`]): the typed `gemm`,
+/// `gemmStridedBatched` and `syrk` of the classic driver.
+pub(crate) trait CublasGemmScalar: CublasScalar {
     /// # Safety
     /// `a`, `b`, `c` must be device pointers of at least the extents implied by
     /// `m, n, k, lda, ldb, ldc`, on the stream the handle is bound to.
@@ -95,12 +96,12 @@ pub(crate) trait CublasScalar: CudaDType {
     ) -> sys::cublasStatus_t;
 }
 
-macro_rules! impl_cublas_scalar {
+macro_rules! impl_cublas_gemm_scalar {
     ($t:ty, $gemm:ident, $gemm_sb:ident, $syrk:ident) => {
-        impl_cublas_scalar!($t, $gemm, $gemm_sb, $syrk, $t);
+        impl_cublas_gemm_scalar!($t, $gemm, $gemm_sb, $syrk, $t);
     };
     ($t:ty, $gemm:ident, $gemm_sb:ident, $syrk:ident, $cx:path) => {
-        impl CublasScalar for $t {
+        impl CublasGemmScalar for $t {
             unsafe fn gemm(
                 handle: sys::cublasHandle_t,
                 transa: sys::cublasOperation_t,
@@ -214,45 +215,16 @@ macro_rules! impl_cublas_scalar {
     };
 }
 
-impl_cublas_scalar!(f32, cublasSgemm_v2, cublasSgemmStridedBatched, cublasSsyrk_v2);
-impl_cublas_scalar!(f64, cublasDgemm_v2, cublasDgemmStridedBatched, cublasDsyrk_v2);
-impl_cublas_scalar!(Complex<f32>, cublasCgemm_v2, cublasCgemmStridedBatched, cublasCsyrk_v2, sys::cuFloatComplex);
-impl_cublas_scalar!(Complex<f64>, cublasZgemm_v2, cublasZgemmStridedBatched, cublasZsyrk_v2, sys::cuDoubleComplex);
+impl_cublas_gemm_scalar!(f32, cublasSgemm_v2, cublasSgemmStridedBatched, cublasSsyrk_v2);
+impl_cublas_gemm_scalar!(f64, cublasDgemm_v2, cublasDgemmStridedBatched, cublasDsyrk_v2);
+impl_cublas_gemm_scalar!(Complex<f32>, cublasCgemm_v2, cublasCgemmStridedBatched, cublasCsyrk_v2, sys::cuFloatComplex);
+impl_cublas_gemm_scalar!(Complex<f64>, cublasZgemm_v2, cublasZgemmStridedBatched, cublasZsyrk_v2, sys::cuDoubleComplex);
 
 pub(super) fn op(t: bool) -> sys::cublasOperation_t {
     if t {
         sys::cublasOperation_t::CUBLAS_OP_T
     } else {
         sys::cublasOperation_t::CUBLAS_OP_N
-    }
-}
-
-/// A compute mode as the classic entries take it: a math mode of the handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum MathMode {
-    /// `CUBLAS_PEDANTIC_MATH`: the effect of the matching `_PEDANTIC` compute type.
-    Pedantic,
-    /// `CUBLAS_TENSOR_OP_MATH` (deprecated): the effect of `CUBLAS_COMPUTE_32F_FAST_16F`.
-    TensorOp,
-    /// `CUBLAS_TF32_TENSOR_OP_MATH`.
-    Tf32TensorOp,
-    /// `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH`.
-    Fp64EmulatedFixedPoint,
-}
-
-impl MathMode {
-    #[cfg(cublas_math_mode)]
-    fn cublas(self) -> sys::cublasMath_t {
-        use sys::cublasMath_t as M;
-        match self {
-            Self::Pedantic => M::CUBLAS_PEDANTIC_MATH,
-            Self::TensorOp => M::CUBLAS_TENSOR_OP_MATH,
-            Self::Tf32TensorOp => M::CUBLAS_TF32_TENSOR_OP_MATH,
-            #[cfg(cublas_fixedpoint_math)]
-            Self::Fp64EmulatedFixedPoint => M::CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH,
-            #[cfg(not(cublas_fixedpoint_math))]
-            Self::Fp64EmulatedFixedPoint => unreachable!("refused by `bound` before any launch"),
-        }
     }
 }
 
@@ -307,69 +279,6 @@ pub(super) fn bound(ask: Ask) -> Ask {
     }
 }
 
-/// Set the handle's math mode and return the mode it had before.
-///
-/// # Safety
-/// The handle must be live and its lock held.
-#[cfg(cublas_math_mode)]
-unsafe fn replace_math_mode(
-    handle: sys::cublasHandle_t,
-    mode: MathMode,
-) -> core::result::Result<sys::cublasMath_t, sys::cublasStatus_t> {
-    let mut previous = sys::cublasMath_t::CUBLAS_DEFAULT_MATH;
-    let status = unsafe { sys::cublasGetMathMode(handle, &mut previous) };
-    if status != sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
-        return Err(status);
-    }
-    let status = unsafe { sys::cublasSetMathMode(handle, mode.cublas()) };
-    if status == sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
-        Ok(previous)
-    } else {
-        Err(status)
-    }
-}
-
-/// Run `call` on the handle with `math` set, the previous mode restored afterwards.
-///
-/// The handle's lock is taken here and held for the whole call: a `cublasHandle_t` is not
-/// thread-safe, and this stream's handle is shared by every thread that uses the ordinal (see
-/// [`CublasHandle`]). A failure to set the mode comes back as the status — nothing was enqueued;
-/// the only [`Err`] is a handle that could not be put back after the product was enqueued, which
-/// would leak the mode into later calls of this crate.
-pub(super) fn with_math_mode(
-    blas: &CublasHandle,
-    math: Option<MathMode>,
-    call: impl FnOnce(sys::cublasHandle_t) -> sys::cublasStatus_t,
-) -> Result<sys::cublasStatus_t> {
-    let _api = blas.lock();
-    let handle = *blas.blas().handle();
-    // Nothing is enqueued yet, so a failure to set the mode is a plain refusal.
-    #[cfg(not(cublas_math_mode))]
-    let _ = math;
-    #[cfg(cublas_math_mode)]
-    let previous = match math {
-        None => None,
-        Some(mode) => match unsafe { replace_math_mode(handle, mode) } {
-            Ok(previous) => Some(previous),
-            Err(status) => return Ok(status),
-        },
-    };
-    let status = call(handle);
-    // The product is enqueued by now: a handle left in the asked mode would leak the mode into
-    // later calls, which is an error rather than a fall-through.
-    #[cfg(cublas_math_mode)]
-    if let Some(previous) = previous {
-        let restored = unsafe { sys::cublasSetMathMode(handle, previous) };
-        if restored != sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
-            rstsr_raise!(
-                RuntimeError,
-                "cuda matmul: cuBLAS status {restored:?} while restoring the handle math mode after the call"
-            )?;
-        }
-    }
-    Ok(status)
-}
-
 /// Issue the `gemm`. Returns the cuBLAS status; the caller hands the problem to the next driver on
 /// any non-success, because a returned status is a launch-time validation failure and nothing has
 /// been enqueued. The only [`Err`] is a handle that could not be put back after the product was
@@ -390,17 +299,17 @@ pub(super) fn with_math_mode(
 /// random with values larger than the operands could produce — the stray writes landing in whatever
 /// the caching allocator had placed next.
 ///
-/// The handle's lock is taken **here** rather than by the caller: a `cublasHandle_t` is not
-/// thread-safe, and this stream's handle is shared by every thread that uses the ordinal, so this
-/// is the one call that has to be serialized and the one place a guard cannot be forgotten. See
-/// [`CublasHandle`]. A math mode is set inside that lock and the previous one restored before it
-/// is released, so no other call of this crate ever sees it.
+/// The handle's lock is taken by `with_math_mode` below rather than by the caller: a
+/// `cublasHandle_t` is not thread-safe, and this stream's handle is shared by every thread that
+/// uses the ordinal, so this is the one call that has to be serialized and the one place a guard
+/// cannot be forgotten. See [`CublasHandle`]. A math mode is set inside that lock and the previous
+/// one restored before it is released, so no other call of this crate ever sees it.
 ///
 /// # Safety
 /// The three pointers must be valid for `geom`'s extents on the handle's stream, including the
 /// batch range `batchCount * stride` reaches.
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn launch<T: CublasScalar>(
+pub(crate) unsafe fn launch<T: CublasGemmScalar>(
     blas: &CublasHandle,
     a: &cublas_args::CublasArgs,
     math: Option<MathMode>,
@@ -415,7 +324,7 @@ pub(crate) unsafe fn launch<T: CublasScalar>(
 
 /// The `gemm` call proper, on a handle whose lock is held.
 #[allow(clippy::too_many_arguments)]
-unsafe fn gemm_unchecked<T: CublasScalar>(
+unsafe fn gemm_unchecked<T: CublasGemmScalar>(
     handle: sys::cublasHandle_t,
     a: &cublas_args::CublasArgs,
     alpha: &T,
@@ -548,7 +457,8 @@ where
 /// Prepare one `gemm` call and run `f` with what a cuBLAS driver needs.
 ///
 /// Declines with [`Refusal::NoCublas`] when `libcublas` is not loadable; otherwise `f` gets the
-/// handle (unlocked: `f` takes the lock), the arguments and the pointers of [`prepare`].
+/// handle (unlocked: `f` calls it through `cublas_wrap::with_math_mode`, which takes the lock),
+/// the arguments and the pointers of [`prepare`].
 pub(crate) fn with_gemm_call<A, B, C, TA, TB, TC, TBuf, F>(
     u: &Buffers<'_, A, B, C>,
     p: &Problem<'_, TA, TB, TC, TBuf>,
@@ -644,7 +554,7 @@ where
 }
 
 /// Derive the arguments, decline on anything cuBLAS cannot express, launch.
-fn typed<T: CublasScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
+fn typed<T: CublasGemmScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
 where
     TA: 'static,
     TB: 'static,

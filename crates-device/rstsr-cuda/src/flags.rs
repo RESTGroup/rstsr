@@ -56,6 +56,13 @@ pub struct CudaRuntimeFlags {
     /// time and any retries.
     #[cfg(cutensor_bindings)]
     pub trace_einsum: bool,
+    /// Opt-in check of the linalg `info` values: when set, every
+    /// info-bearing linalg entry reads its info array back and raises what
+    /// the CPU raises, instead of the default poison-and-continue policy
+    /// (a failed matrix is NaN-filled and the failure recorded; see
+    /// `linalg::poisoned`). Costs one synchronization per call for those who
+    /// ask.
+    pub linalg_check_info: bool,
 }
 
 impl Default for CudaRuntimeFlags {
@@ -75,6 +82,7 @@ impl Default for CudaRuntimeFlags {
             cutensor_compute_64f: crate::einsum::CutensorCompute64F::F64,
             #[cfg(cutensor_bindings)]
             trace_einsum: false,
+            linalg_check_info: false,
         }
     }
 }
@@ -94,6 +102,7 @@ static CUDA_FLAGS_DEFAULT: RwLock<CudaRuntimeFlags> = RwLock::new(CudaRuntimeFla
     cutensor_compute_64f: crate::einsum::CutensorCompute64F::F64,
     #[cfg(cutensor_bindings)]
     trace_einsum: false,
+    linalg_check_info: false,
 });
 
 /// Read the process-global default flags.

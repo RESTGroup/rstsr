@@ -1,5 +1,6 @@
 use super::*;
-use rstsr::prelude::linalg::EighResult;
+use rstsr::prelude::linalg::{EighArgs, EighResult};
+use rstsr_core::prelude_dev::RSTSRError;
 
 #[test]
 fn test_eigh() {
@@ -31,6 +32,26 @@ fn test_eigh() {
     let (w, _) = rt::linalg::eigh(a.view_mut()).into();
     assert!((fingerprint(&w) - -71.4747209499407).abs() < 1e-8);
     assert!((fingerprint(&a.abs()) - -9.903934930318247).abs() < 1e-8);
+}
+
+#[test]
+fn test_eigh_subset_refused() {
+    // the builder accepts a subset; no driver computes one, so it is refused, not discarded
+    let device = DeviceBLAS::default();
+    let a = rt::asarray((
+        vec![4.0, 1.0, 0.0, 0.0, 1.0, 3.0, 1.0, 0.0, 0.0, 1.0, 2.0, 1.0, 0.0, 0.0, 1.0, 1.0],
+        [4, 4].c(),
+        &device,
+    ))
+    .into_dim::<Ix2>();
+
+    let args = EighArgs::default().a(a.view()).subset_by_index((0, 1)).build().unwrap();
+    let err = rt::linalg::eigh_f(args).map(|_| ()).expect_err("a subset must be refused");
+    assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err}");
+
+    let args = EighArgs::default().a(a.view()).eigvals_only(true).subset_by_value((-1.0, 1.0)).build().unwrap();
+    let err = rt::linalg::eigvalsh_f(args).map(|_| ()).expect_err("a subset must be refused");
+    assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err}");
 }
 
 #[test]

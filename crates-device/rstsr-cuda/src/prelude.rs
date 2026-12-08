@@ -13,6 +13,8 @@
 //! - [`rstsr_funcs`]: free functions (`device`, `device_count`, `is_available`, `synchronize`,
 //!   ...), not globbed into the root (the `rstsr-core`/`rstsr` convention); through the `rstsr`
 //!   facade they are reachable as `rt::cuda::*`.
+//! - [`linalg`]: the linalg-side free functions (`poisoned`, `poisoned_f`), reachable through the
+//!   `rstsr` facade as `rt::cuda::linalg::*`.
 //!
 //! The `rstsr` facade crate forwards these namespaces under its `cuda` feature.
 
@@ -31,6 +33,7 @@ pub mod rstsr_structs {
     pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F};
     pub use crate::event::CudaEvent;
     pub use crate::flags::CudaRuntimeFlags;
+    pub use crate::linalg::LinalgPoison;
     pub use crate::matmul::{
         ComputeType16F, ComputeType32F, ComputeType64F, CudaMatMulMode, GemmDriver, MatMulDrivers, MatMulUseSyrk,
         WithMode,
@@ -50,6 +53,10 @@ pub mod rstsr_funcs {
     pub use crate::flags::{default_flags, set_default_flags};
     pub use crate::registry::{device_count, is_available};
     pub use crate::sync::{synchronize, synchronize_f, synchronize_tensor, synchronize_tensor_f};
+}
+
+pub mod linalg {
+    pub use crate::linalg::{poisoned, poisoned_f};
 }
 
 // final re-exports

@@ -1,19 +1,24 @@
 # rstsr-cuda tests
 
-This crate has one conformance entry, `entry_row_cuda`, and one development
-entry, `entry_develop`. The conformance entry runs the device-agnostic
-`core_func/` body shared with `rstsr-core`, plus selected shared issue
-regressions; the BLAS driver and linalg conformance bodies do not apply to a
-non-BLAS backend.
+This crate has two conformance entries, `entry_row_cuda` and
+`entry_linalg_cuda`, and one development entry, `entry_develop`. `entry_row_cuda`
+runs the device-agnostic `core_func/` body shared with `rstsr-core`, plus
+selected shared issue regressions; `entry_linalg_cuda` runs the shared linalg
+body for the six entries that have one (`cholesky`, `cho_factor`,
+`cho_solve`, `solve_triangular`, `eigh`, `eigvalsh`). The BLAS driver
+conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 
 | Target | Body | Notes |
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
+| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the six shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files) | CUDA-only development/hardware tests; add new CUDA development tests here |
 
 `tests/entry_develop/main.rs` is the development entry, and its modules live
 beside it. A positional filter selects one module, for example
-`--test entry_develop test_kernels`.
+`--test entry_develop test_kernels`. The entry also carries what its modules
+share: the `require_cuda!` skip, the row-major host gather `host_nd`, and
+the `witness!` cell of the ownership tests.
 
 ## Development tests
 
@@ -49,11 +54,37 @@ This layout is deliberate for the incomplete CUDA backend (see ADR-0012 for the
 general per-file rule). It keeps the shared source tree complete and makes the
 compiled subset explicit in one entry file.
 
-## Enabled subset (243 tests)
+## Linalg conformance body
+
+`entry_linalg_cuda` runs the shared `rt::linalg` body (47 tests, real and
+complex) for `cholesky`, `cho_factor`, `cho_solve`, `solve_triangular`,
+`eigh` and `eigvalsh`. Every test file of `linalg_func/` is a symlink to the
+shared source (`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in
+the BLAS crates: the shared body moves a result to the host as a tensor
+(`host`: a row-major `DeviceCpuSerial` copy, one device read) and checks a
+triangle with `rt::tril`/`rt::triu` on it, so a change to a shared file
+reaches CUDA directly. The eigensolver files carry no device hook: their
+cells are the BLAS devices' fingerprint values (1024 x 1024) and the
+residual/orthogonality checks on 5 x 5 stacks.
+
+- `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
+  (the dedicated-file exception of ADR-0012): they list the shared-body
+  modules — six in `func_f64`, and in `func_c64` the same set plus the
+  shared `generalized_eigh` — and carry the device hooks of the shared
+  tests —
+  `raising_device` (a failed factorization raises only under the
+  `linalg_check_info` flag) and the solve oracles (`None`: CUDA has no
+  `solve_general`/`solve_symmetric`, the residual is the check there).
+- The default failure policy (NaN fill and a record, no error) cannot be
+  asserted by the shared body, which expects the error, and the body is
+  `f64`/`c64` only: those contracts (the first failed slice by index, the
+  NaN fill, `f32`/`c32`) are in `entry_develop::test_linalg_entries`.
+
+## Enabled subset (249 tests)
 
 | Category | Shared files |
 |---|---|
-| `creation` | `test_arange`, `test_eye`, `test_full`, `test_linspace`, `test_ones`, `test_zeros` |
+| `creation` | `test_arange`, `test_eye`, `test_full`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
 | `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer` |
@@ -72,7 +103,6 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | Category | Shared files | Reason |
 |---|---|---|
 | `creation` | `test_from_scalar` | mixed-dtype `where` promotion is not implemented |
-| `creation` | `test_tril_triu` | `triu`/`tril` are not implemented |
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
@@ -113,9 +143,10 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
 - Run with one test thread (the core body and the device share one GPU):
 
   ```bash
-  CUDARC_CUDA_VERSION=13020 cargo test -p rstsr-cuda --test entry_row_cuda -- --test-threads=1
-  CUDARC_CUDA_VERSION=13020 cargo test -p rstsr-cuda --test entry_develop -- --test-threads=1
-  CUDARC_CUDA_VERSION=13020 cargo test -p rstsr-cuda --test entry_develop test_kernels -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_row_cuda -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_linalg_cuda -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_kernels -- --test-threads=1
   ```
 
   Set `CUDARC_CUDA_VERSION` to the installed toolkit's pin when it differs;

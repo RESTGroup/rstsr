@@ -1,0 +1,232 @@
+# linalg
+
+The linalg drivers, laid out like `rstsr-blas-traits`:
+
+| path | content |
+|---|---|
+| [`blas3::trsm`](blas3::trsm) | the `trsm` builder (cuBLAS) and its seam trait |
+| [`lapack_solve::potrf`](lapack_solve::potrf) | the `potrf` builder (cuSOLVER) and its seam trait |
+| [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolver builders (cuSOLVER) and their seam traits |
+| [`crate::driver_impl`] | the translations at the CPU `driver_impl/{cblas,lapack}/` paths: the typed FFI entry, the `_work` tier with the layout branch, the driver tier, the seam impl |
+| `layout` | the row-major bridge of the `_work` tiers: the pack and the write-back (the `lapack/` `RowMajor` arm of the BLAS devices) |
+| `kernels/transpose.rs` | the relayout kernel behind `layout`: one 2-D tile copied between two storages of the same matrix, each side through its own strides |
+| [`ref_impl_blas`] | the per-matrix reference impls the entries loop over (`rstsr_linalg_traits::ref_impl_blas` minus its LAPACK half) |
+| [`func_impl`] | the `rt::linalg` entries: the `LinalgAPI` impls for `DeviceCuda`, one file per function |
+| [`info`], [`poison`], `kernels/poison.rs` | the info contract |
+| [`util`] | shared helpers: the NaN fill pattern |
+| [`outer`], [`cross`] | the device-generic expression impls |
+
+A routine is two files at the CPU tree's paths (ADR-0013, skill
+`driver-translation-parity`): the builder at `linalg/<family>/<routine>.rs`,
+a line-for-line twin of the CPU builder (same fields, same `run()` /
+`internal_run()` body, the same flag types and the same device-generic
+helpers: `get_output_order`, `overwritable_convert`, `flip_trans`, all three
+in `rstsr-core`), and the translation at
+`driver_impl/{cublas,cusolver}/<family>/<routine>.rs`, the twin of the CPU's
+vendor file (the typed FFI entry, the `_work` tier, the driver tier). The
+seam between them is the CPU's `<ROUTINE>DriverAPI`, redeclared beside the
+builder and implemented for `DeviceCuda` in the translation. Only the driver
+line and what it needs differ.
+
+The eigensolvers are translated in the CPU's three tiers (ADR-0009, the
+`lapacke-translation` recipe), in the routine's translation file: the typed
+FFI entry (`CusolverXxxScalar`, the `lapack_ffi::lapack::func_` of a CPU
+vendor file), the `_work` tier (`syevd_work`, `sygvd_work`) carrying the
+layout branch — a row-major operand relaid out into a tight column-major
+scratch through `layout`, the call with the flags as given, the write-back
+on `info == 0` only — and the driver tier (`driver_syevd`, `driver_sygvd`)
+doing the workspace query, the workspace and the compute call as two
+statements. `potrf` carries its `_work` tier too (the CPU thunk's
+`ColMajor` arm and the `-4` check of its `RowMajor` arm); its builder still
+takes the flip route, so only a direct call reaches the row-major arm.
+`trsm` has no `_work` tier, as its CPU vendor file has none (cblas takes
+row-major natively).
+
+## Why twins
+
+`BlasDriverBaseAPI<T>` pins `Raw = Vec<T>` for every dtype, so
+`DeviceCuda` cannot implement the CPU driver traits. A twin duplicates the
+builder body only; nothing is shared below the `LinalgAPI` traits and no
+bound is narrowed.
+
+## The substitutions
+
+| CPU | CUDA |
+|---|---|
+| `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in the translation: enqueued on the handle's stream under the handle lock, at the handle's own math mode, the leading dimensions derived from the operands |
+| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in the translation the workspace-size query (a host call, made on every call), the workspace, then `T::potrf(&handle, uplo_call, n, ptr_a, lda, workspace, lwork, info)?` through `potrf_work`: enqueued, `info` written to device memory |
+| `B::driver_syevd(order, jobz, uplo, n, a, lda, w) -> info` | `DeviceCuda::driver_syevd(&device, order, jobz, uplo, n, &mut a, w, &info)?` (the seam; `driver_sygvd(.., &mut a, &mut b, ..)`): `lda` derived from the operand in the translation, the two tiers of the CPU vendor file, `info` the builder's slot |
+| the `RowMajor` arm of `driver_impl/lapack/<family>/<routine>.rs`: `a_t` from `uninitialized_vec`, `orderchange_out_r2c/c2r_ix2_cpu_serial` | `layout`: `pack_r2c` (a `CudaBuffer` scratch, the `relayout2d` kernel) and `unpack_c2r` (the same kernel, the write-back) — the CPU bridge packs a full-matrix output, so this one packs; the flag-flip route of the one-triangle builders does not serve one |
+| `if *info != 0 { return *info; }` before the back-transpose | the write-back kernel reads the slot on the device and returns early on a nonzero `info`: the rule without a host wait |
+| `lwork_from_query` / `MAX(1, ·)` clamps | `usize` from the query (i32 at the FFI boundary, checked), `.max(1)` |
+| `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
+| `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar` (the capability: a scalar trait per routine, carrying the routine's library functions only) and `DeviceCuda: XDriverAPI<T>` (the device seam). The dtype selects the routine; the FFI atom (cudarc's complex pair) is a fact of the library's scalar trait, `CublasScalar::Atom` resp. `CusolverScalar::Atom`, not of the routine |
+| `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
+| reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
+| reference impls: `conj_elem`, a host loop over the raw buffer (`trsm_in_place`) | `conj_in_place`: the device's `OpConjAPI::op_muta` kernel, one launch |
+
+The capability is bound on the scalar (`CusolverXxxScalar`): one vendor
+library behind one device type, and the dtype is what varies. The builder
+adds the device seam (`DeviceCuda: CusolverXxxDriverAPI<T>`); it has one
+implementor by construction and exists so the builder names no library atom
+(no `cudarc`, no handle, no `CusolverScalar`), not as a device abstraction.
+The CPU's `LapackDriverAPI`/`BlasDriverAPI` lists have no device twin. The
+flag → enum conversions live with the machine layer (`cublas_wrap::flags`,
+`cusolver_wrap::flags`), the twin of `cblas_flags.rs`.
+
+## Layout
+
+The CPU builders' own logic, unchanged: a row-major slice is the
+column-major reading of the same bytes (`Aᵀ`). `potrf` and `trsm` serve it
+by views and flag flips, never by a copy; the eigensolvers pack it, as the
+CPU's `lapack/` arm does. The library is always called column-major; the
+default `uplo` follows the device order (`Lower` under row-major, `Upper`
+under column-major).
+
+- `potrf`: `uplo.flip()` for a row-major `a`, and `lda` derived from the
+  layout order, as the CPU builder derives it.
+- `trsm`: `get_output_order` follows `b`. The column-major branch applies
+  `flip_trans` and flips `uplo` when that changed `trans`; the row-major
+  branch does the same, then presents `aᵀ` (`a.t()`), reverses `b`, and
+  flips `side` and `uplo` for the presentation (the result is reversed
+  back).
+- `syevd`/`sygvd`/`potrf` (the `_work` tiers): the pack bridge (`layout`,
+  `kernels/transpose.rs`). A row-major operand is relaid out into a tight
+  column-major scratch (`ld = n.max(1)`), the routine is called with the
+  caller's `uplo` — no flip, the scratch holds the same matrix — and the
+  result is written back only when `info == 0`, which the kernel reads on
+  the device. A column-major operand is served in place. The first draft's
+  view trick (`uplo.flip()` plus one in-place conjugate-transpose of `V`
+  for `RowMajor && 'V'`) is not what landed: the CPU bridge packs, so this
+  one packs. `potrf`'s arm is reached only by a direct call — its builder
+  flips instead — and keeps the CPU thunk's `-4` leading-dimension check.
+- `ConjTrans` on a factor outside the preferred order materializes
+  `conj(Aᵀ)`, as the CPU does. The `cho_solve` reference impl avoids that
+  copy for an off-order factor: `trsm_in_place` runs the conjugated step as
+  conj `y`, `Trans`, conj `y`, as the CPU's does.
+
+## Memory contract
+
+As on the CPU: nothing extra for a mutable input already in the branch
+order (either storage order) — except the eigensolvers, whose full-matrix
+output packs a row-major operand (the last four rows below); one
+contiguous copy when the input is immutable or its layout disagrees with
+the branch order, written back by `clone_to_mut`. The builders are per
+matrix as on the CPU; the stack loop belongs to the entry. The `alloc_trace` feature counts the live buffers
+(`rstsr_cuda::buffer::alloc_trace_delta`); the tests assert the input-copy
+column.
+
+What one builder call enqueues under the default policy, besides the
+library call (every buffer is stream-ordered and dies before `run`
+returns):
+
+| call | input buffers | allocations | memsets | H2D | kernel / copy launches |
+|---|---|---|---|---|---|
+| `potrf`, mutable input in the branch order | 0 | 2: workspace, info slot | 1 (4 B: the info slot) | 0 | 1 (poison) |
+| `potrf`, immutable input | 1 (the fresh result) | +1 | — | — | +1 copy |
+| `potrf`, mutable input off the branch order | 1 (work, written back) | +1 | — | — | +2 copies |
+| `trsm`, `b` mutable in the branch order | 0 | 0 | 0 | 0 | 0 |
+| `trsm`, immutable `b` | 1 (the fresh result) | +1 | — | — | +1 copy |
+| `trsm`, `b` mutable off the branch order | 1 (work, written back) | +1 | — | — | +2 copies |
+| `trsm`, `ConjTrans` on an out-of-order `a` | 1 (`conj(Aᵀ)`) | +1 | — | — | +1 copy |
+| `syevd`, column-major operand | 0 | 3: `w`, workspace, info slot | 1 (4 B: the info slot) | 0 | 2 (one poison per output) |
+| `syevd`, row-major operand | 1 (the pack scratch of `a`, written back) | +1 | — | — | +2 (the pack, the write-back) |
+| `sygvd`, column-major operands | 0 | 3: `w`, workspace, info slot | 1 (4 B: the info slot) | 0 | 2 (one poison per output) |
+| `sygvd`, row-major operands | 2 (the pack scratches of `a` and `b`, written back) | +2 | — | — | +4 (two packs, two write-backs) |
+
+Both eigensolvers query the workspace size on the host on every call (no
+buffer, no copy) and allocate it from the stream pool: about 4.2 n²
+elements in the matrix dtype, `sygvd` with a 2²¹-element floor at small n.
+`eigvalsh` asks the same builders for eigenvalues only (`jobz = 'N'`), so
+its rows are the same: the pack and the write-back do not depend on
+`jobz`.
+
+Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
+scratch allocation and upload), `cho_factor` the same when `clean`,
+`cho_solve` two `trsm` calls (and two `conj` launches for an out-of-order
+`ConjTrans` step), `solve_triangular` one. Under `linalg_check_info` each
+report reads the info slot back instead — one D2H copy and one stream wait
+per output — so an eigensolver call pays two.
+
+## Info and poison (`info.rs`, `poison.rs`)
+
+The `InfoSlot` of a call carries its routine's name (`"Lapack POTRF"`) and
+one zeroed `i32`; after the library call, `report` applies the policy to
+the `info` the library wrote (nonzero is a failure). By default the fused poison
+kernel runs right after the driver: a failed matrix is NaN-filled whole
+(`cholesky`, and `cho_factor` with `clean`, then zero the other triangle;
+the eigensolvers fill both of their outputs) and the first failure is
+atomically recorded into the per-stream
+`PoisonSlot` (4 × `i32`: `{poisoned, routine, slice, info}`), fully async;
+a stream whose slot could not be allocated gets no poison launch.
+`poisoned_f(&device)` is the only sync point: one launch copies the slot to
+a scratch buffer and clears it, then one D2H copy reads that buffer. The
+read and the clear are one launch, so no marker can slip between them.
+`Ok(None)` means no failure since the previous query. The slot is per
+ordinal and shared by the process's host threads: any thread may query it,
+and a failure is returned to the first query that observes it.
+A call with two outputs reports each of them: the eigensolvers'
+eigenvector matrix keeps its `2-D` strides and the fresh `w` is one contiguous
+row.
+`LinalgPoison.routine` is the name the builder passed; the slot stores a
+small integer assigned on first use, so there is no closed list of routines
+to maintain. Under the opt-in `linalg_check_info` flag the info value is
+read back instead, and the call raises the CPU's error kind
+(`InvalidValue`), the message naming the routine, the slice's index in the
+stack and the `info` value.
+
+## Entries (`func_impl/`)
+
+The six entries `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh` and `eigvalsh` are line-for-line twins of
+`rstsr_linalg_traits::blas_impl` (the API traits are in
+`rstsr_linalg_traits::traits_def`; `rt::linalg` is
+`rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
+`blas_impl_*_f`); the impls sit here because `DeviceCuda` is local to this
+crate. The substitution table is the builders'
+plus `R: DataAPI<Data = Vec<T>>` → `R: DataAPI<Data = CudaBuffer<T>>`, and no
+`LapackDriverAPI` bound (the `potrf` scalar bound is on the reference impl).
+The stack loop is the shared one (`rstsr_linalg_traits::stack`), and each
+slice's call runs inside `with_slice_index(i, ..)` in the four entries with
+a poison report (`cholesky`, `cho_factor`, `eigh`, `eigvalsh`): a
+thread-local the poison kernel and the check read as the base slice index,
+so a failure in a stack is reported by its position in the stack. It is a thread-local because the shared stack
+helpers take a closure that knows nothing of the entry; the guard resets it
+on drop, including on an early `?` return. The solve entries carry no `info`
+and skip it.
+
+The eigh entries carry every argument form the CPU template does (the
+tuples, the in-place forms, the generalized pencils with the broadcast
+`b`, `EighArgs`/`EighArgs_`), generated from it by the substitution table
+above plus one split the CUDA driver tier needs: the CPU's one
+`ref_impl_eigh_simple_f` is generic over the driver API, the CUDA pair is
+bound per routine, so the reference impl comes as a standard form
+(`ref_impl_eigh_simple_f`, on the `syevd` scalar), a generalized one
+(`ref_impl_eigh_generalized_f`, on the `sygvd` scalar) and the dispatcher
+`ref_impl_eigh_f` for the argument forms, which may carry either problem.
+The stack functions and their impls call the one of their problem, in the
+CPU's bound order (`T` scalar, then the `D` bounds; the `LapackDriverAPI`
+bound has no counterpart). A failed generalized slice is NaN in both
+outputs: the report runs on the eigenvector buffer and on the fresh `w`
+stack alike.
+
+## Drivers
+
+`eigh` picks its branch by the problem, not by the driver name: a call with
+`b` is the generalized form, without it the standard form. The name then
+selects the routine inside the branch, and only the `*d` drivers are bound:
+
+| form | `driver` | routine |
+|---|---|---|
+| standard | `"evd"` (default) | `syevd` |
+| standard | `"ev"` | refused, `InvalidValue`: the plain `syev` driver has no cuSOLVER binding |
+| generalized | `"gvd"` (default) | `sygvd` |
+| generalized | `"gv"` | refused, `InvalidValue`, same reason |
+| either | any other name | refused, `InvalidValue` |
+
+The remaining refusals are the problem form (a standard call carrying `b`,
+a generalized one without it: `InvalidValue`), the subset request
+(`UnImplemented`, as the CPU refuses it) and, in the generalized form,
+`itype` outside `1..=3` (the enum conversion, `InvalidValue`); the standard
+form ignores `eig_type`, as the CPU does. `eigvalsh` takes no driver name:
+it asks the same two builders for eigenvalues only.
