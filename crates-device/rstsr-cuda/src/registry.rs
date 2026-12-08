@@ -27,6 +27,8 @@ pub struct CudaOrdinalObj {
     pub(crate) planned_cache_slot: OnceLock<crate::kernel::PlannedCache>,
     /// Cached arch string (one driver query per ordinal).
     pub(crate) arch_slot: OnceLock<core::result::Result<String, rstsr_core::prelude_dev::Error>>,
+    /// One-time arch warning/log for this ordinal.
+    pub(crate) arch_notice_slot: OnceLock<()>,
     /// The cuBLASLt handle and heuristic cache, or a cached "not available".
     pub(crate) cublaslt_slot: OnceLock<Option<Arc<CublasLtHandle>>>,
     /// The cuTENSOR handle, or a cached "not available".
@@ -49,6 +51,7 @@ impl CudaOrdinalObj {
             kernel_cache_slot: OnceLock::new(),
             planned_cache_slot: OnceLock::new(),
             arch_slot: OnceLock::new(),
+            arch_notice_slot: OnceLock::new(),
             cublaslt_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
             cutensor_slot: OnceLock::new(),
