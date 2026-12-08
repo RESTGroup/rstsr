@@ -13,6 +13,9 @@
 //!   `DeviceCpuSerial` views ([`pinned::TensorPinnedHostViewAPI`]).
 //! - [`event::CudaEvent`] / [`sync::CudaSyncAPI`]: user-side cross-stream ordering and an explicit
 //!   "data is ready" wait.
+//! - [`kernel`]: NVRTC compilation to CUBIN/PTX with a per-ordinal memory and disk cache; a crate
+//!   that depends on this crate can load its own generated kernels through [`kernel::make_key`] and
+//!   [`registry::CudaOrdinalObj::kernel_function`].
 //!
 //! Execution model: every op is issued on the device value's stream and
 //! returns immediately; host reads (`to_vec`, `to_scalar`, `Display`, ...)
@@ -246,6 +249,10 @@ pub mod scan_ops;
 pub mod stream;
 pub mod sync;
 pub mod transfer;
+
+/// Re-exported driver and NVRTC types, so a crate that depends on this crate
+/// can name `cudarc::driver::CudaFunction` at the matching version.
+pub use cudarc;
 
 // the build script's own tests run here: `cargo test` does not execute `build.rs` as a target
 #[cfg(test)]

@@ -7,6 +7,33 @@
 //! elementwise/copy/gather/sequence kernels; other kernel classes
 //! (reductions, GEMM, scans) get their own geometry. Marshaling is plain
 //! bytes, so no cudarc dtype trait is on our path.
+//!
+//! # Loading a kernel from another crate
+//!
+//! [`make_key`] and [`CudaOrdinalObj::kernel_function`] are the public entry
+//! points for crates that take this crate as a dependency. Get the ordinal
+//! object from [`crate::device::DeviceCuda::ordinal_obj`], build a key, then
+//! load the function; the per-ordinal memory cache, the resolved target, and
+//! the disk cache are shared with this crate's own kernels.
+//!
+//! ```no_run
+//! use rstsr_cuda::cudarc::driver::CudaFunction;
+//! use rstsr_cuda::device::DeviceCuda;
+//! use rstsr_cuda::kernel;
+//!
+//! # fn main() {
+//! let dev = DeviceCuda::new(0);
+//! let src = r#"extern "C" __global__ void ext_k(float* p) { p[0] = 1.0f; }"#;
+//! let key = kernel::make_key(dev.ordinal_obj(), "ext_k", src, &[]).unwrap();
+//! let _target = key.arch.as_str();
+//! let function: std::sync::Arc<CudaFunction> = dev.ordinal_obj().kernel_function(&key).unwrap();
+//! let _ = function;
+//! # }
+//! ```
+//!
+//! The source must define `void <name>(...)`; the process-wide
+//! `RSTSR_CUDA_ARCH` target and cache settings apply to every crate in the
+//! process.
 
 use crate::buffer::CudaBuffer;
 use crate::error::{map_driver_error, map_driver_result};
@@ -128,15 +155,20 @@ __device__ long long rstsr_ipow(long long base, long long exp_in) {
 "#;
 
 /// Cache key of one compiled kernel specialization.
+///
+/// Construct with [`make_key`]; the fields are public for inspection. Do not
+/// build one by hand: `make_key` resolves the target and fixes the option
+/// order that the in-memory cache and the disk hash agree on.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub(crate) struct KernelKey {
+#[non_exhaustive]
+pub struct KernelKey {
     /// Kernel entry-point name.
     pub name: String,
     /// Full generated source (prelude + kernel).
     pub source: String,
-    /// Resolved target: CUBIN (`sm_`) or PTX (`compute_`).
+    /// Resolved target; set by [`make_key`].
     pub arch: KernelArch,
-    /// Compile options as passed to NVRTC (joined, order-fixed).
+    /// NVRTC options including the library defaults; set by [`make_key`].
     pub options: String,
 }
 
@@ -246,13 +278,14 @@ enum ArchRequest {
 
 /// A resolved target: the NVRTC arch and the artifact it produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum KernelArch {
+pub enum KernelArch {
     Cubin(u32),
     Ptx(u32),
 }
 
 impl KernelArch {
-    fn as_str(self) -> String {
+    /// The NVRTC target spelling: `sm_<n>` or `compute_<n>`.
+    pub fn as_str(self) -> String {
         match self {
             Self::Cubin(n) => format!("sm_{n}"),
             Self::Ptx(n) => format!("compute_{n}"),
@@ -446,7 +479,17 @@ impl CudaOrdinalObj {
     }
 
     /// Compile (or fetch) the function for `key` on this ordinal.
-    pub(crate) fn kernel_function(&self, key: &KernelKey) -> Result<Arc<CudaFunction>> {
+    ///
+    /// The function is cached in memory per ordinal and on disk. Concurrent
+    /// cold loads may compile the same key twice; the cache write is atomic,
+    /// so later loads see one entry. The returned handle is shared through an
+    /// `Arc`.
+    ///
+    /// # Errors
+    ///
+    /// The target cannot be resolved, NVRTC compilation fails, or the driver
+    /// rejects or cannot load the module.
+    pub fn kernel_function(&self, key: &KernelKey) -> Result<Arc<CudaFunction>> {
         if let Some(f) = {
             let cache = self.kernel_cache();
             let entries = cache.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -637,10 +680,19 @@ fn read_cached_image(path: &Path, extension: &str) -> Option<KernelImage> {
     }
 }
 
-/// Build a key for `name` compiled from `source` on `ordinal`. Callers
-/// with static source pass a cached assembled string (see
+/// Build a [`KernelKey`] for `name` compiled from `source` on `ordinal`.
+///
+/// `source` must define `void name(...)`; `extra` is appended to the
+/// library's NVRTC options. The target is resolved once per ordinal from
+/// `RSTSR_CUDA_ARCH` and recorded in the key, so the key, the NVRTC flag and
+/// the disk-cache hash cannot disagree. This does not compile; pass the key
+/// to [`CudaOrdinalObj::kernel_function`] to load it.
+///
+/// Callers with static source pass a cached assembled string (see
 /// `kernels_ops::*_assembled`); dtype-specialized callers build it per call.
-pub(crate) fn make_key(ordinal: &CudaOrdinalObj, name: &str, source: &str, extra: &[&str]) -> Result<KernelKey> {
+///
+/// [`CudaOrdinalObj::kernel_function`]: crate::registry::CudaOrdinalObj::kernel_function
+pub fn make_key(ordinal: &CudaOrdinalObj, name: &str, source: &str, extra: &[&str]) -> Result<KernelKey> {
     // `name` is the symbol `kernel_function` will look up in the module, so it has to appear in the
     // source as a definition. Checked here because the alternative is discovering the mismatch as
     // `CUDA_ERROR_NOT_FOUND, "named symbol not found"` on hardware, which names neither the kernel

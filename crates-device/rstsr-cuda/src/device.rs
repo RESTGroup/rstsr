@@ -99,6 +99,9 @@ impl DeviceCuda {
 
     /// The shared per-ordinal object (context, default stream, later BLAS
     /// handles / kernel cache / allocator config).
+    ///
+    /// Use with [`crate::kernel::make_key`] and
+    /// [`CudaOrdinalObj::kernel_function`] to load generated kernels.
     pub fn ordinal_obj(&self) -> &Arc<CudaOrdinalObj> {
         &self.ordinal
     }
