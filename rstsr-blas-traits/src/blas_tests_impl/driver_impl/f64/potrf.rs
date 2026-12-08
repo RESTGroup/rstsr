@@ -113,19 +113,21 @@ fn test_dpotrf() {
     let device = DeviceBLAS::default();
     let b = rt::asarray((get_vec::<f64>('b'), [1024, 1024].c(), &device)).into_dim::<Ix2>();
 
-    // default
-    let driver = DPOTRF::default().a(b.view()).build().unwrap();
-    let c = driver.run().unwrap();
-    let c = c.into_owned();
-    println!("fingerprint {:?}", fingerprint(&c));
-    assert!((fingerprint(&c) - 35.17266259472725).abs() < 1e-8);
-
-    // upper
-    let driver = DPOTRF::default().a(b.view()).uplo(Upper).build().unwrap();
-    let c = driver.run().unwrap();
-    let c = c.into_owned();
-    println!("fingerprint {:?}", fingerprint(&c));
-    assert!((fingerprint(&c) - -53.53353704132017).abs() < 1e-8);
+    // Only the `uplo` triangle is specified by LAPACK; what the opposite
+    // triangle holds is library-specific (OpenBLAS preserves the input,
+    // Accelerate leaves residuals inside the diagonal blocks), so the
+    // fingerprint covers the requested triangle only.
+    for (uplo, golden) in [(Lower, 43.21904478556188), (Upper, -25.92565512481477)] {
+        let driver = DPOTRF::default().a(b.view()).uplo(uplo).build().unwrap();
+        let c = driver.run().unwrap();
+        let c = c.into_owned();
+        let tri = match uplo {
+            Lower => rt::tril((&c, 0)),
+            Upper => rt::triu((&c, 0)),
+        };
+        println!("fingerprint {uplo:?} {:?}", fingerprint(&tri));
+        assert!((fingerprint(&tri) - golden).abs() < 1e-8);
+    }
 }
 
 #[test]

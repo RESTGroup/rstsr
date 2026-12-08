@@ -78,7 +78,7 @@ fn link_openblas(dirs: &[PathBuf]) {
     for d in dirs {
         for s in suffixes {
             if d.join(format!("libopenblas{s}")).exists() {
-                println!("cargo:rustc-link-lib=openblas");
+                link_lib("openblas");
                 return;
             }
         }
@@ -123,7 +123,18 @@ fn link_openblas(dirs: &[PathBuf]) {
         "cargo:warning=RSTSR_DEV set but libopenblas was not found in \
          LD_LIBRARY_PATH/DYLD_LIBRARY_PATH/LIBRARY_PATH/REST_EXT_DIR"
     );
-    println!("cargo:rustc-link-lib=openblas");
+    link_lib("openblas");
+}
+
+/// Emit `-l<name>` as a native library and again as a trailing link arg.
+///
+/// rustc places build-script native libraries before the Rust rlibs; under
+/// `--as-needed` (Ubuntu's default) the linker drops them when the symbols they
+/// provide are only referenced from those rlibs, which fails the lib-test link on
+/// arm64. The trailing copy is seen after the rlibs, so the symbols resolve either way.
+fn link_lib(name: &str) {
+    println!("cargo:rustc-link-lib={name}");
+    println!("cargo:rustc-link-arg=-l{name}");
 }
 
 /// Choose the OpenMP runtime library name for this platform.
@@ -173,6 +184,6 @@ fn main() {
     // (via the FFI extern declarations); link the runtime then and only then.
     if cfg!(feature = "openmp") {
         let omp = omp_lib_name();
-        println!("cargo:rustc-link-lib={omp}");
+        link_lib(&omp);
     }
 }

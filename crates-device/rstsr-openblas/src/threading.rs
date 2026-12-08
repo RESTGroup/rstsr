@@ -54,8 +54,9 @@ pub fn get_parallel() -> OpenBLASParallel {
 /// that pin spins forever in `inner_thread` (OpenBLAS issue #5806). The flag is
 /// not in the public headers (so not in the FFI crate either) and is resolved
 /// by name at runtime: from the global scope when linked, from the loaded
-/// library under `dynamic_loading` (`libloading` opens it `RTLD_LOCAL`, which
-/// `dlsym(RTLD_DEFAULT)` cannot see). An absent symbol (older OpenBLAS,
+/// library under `dynamic_loading` through the FFI crate's `try_lookup_ptr`
+/// (`libloading` opens it `RTLD_LOCAL`, which `dlsym(RTLD_DEFAULT)` cannot
+/// see). An absent symbol (older OpenBLAS,
 /// statically linked OpenBLAS, the stock macOS export list, unsupported
 /// platform) means "no pin" to this guard; with the stock macOS dylib the
 /// symbol is not exported, so the guard is inert and callers must follow the
@@ -70,11 +71,11 @@ mod openmp_pin {
     #[cfg(feature = "dynamic_loading")]
     fn flag_addr() -> Option<*const c_int> {
         static ADDR: OnceLock<Option<usize>> = OnceLock::new();
-        let addr = ADDR.get_or_init(|| unsafe {
-            let lib = rstsr_openblas_ffi::cblas::dyload_lib();
-            // libloading hands out a pointer-typed `Symbol` whose value is the symbol's address
-            let sym = lib.__libraries.first()?.get::<*const c_int>(FLAG.to_bytes_with_nul()).ok()?;
-            Some(*sym as usize)
+        let addr = ADDR.get_or_init(|| {
+            // resolve inside the library the loader opened; it is opened `RTLD_LOCAL`, so
+            // `dlsym(RTLD_DEFAULT)` cannot see it
+            let name = FLAG.to_str().ok()?;
+            rstsr_openblas_ffi::cblas::try_lookup_ptr(name).map(|ptr| ptr as usize)
         });
         addr.map(|addr| addr as *const c_int)
     }

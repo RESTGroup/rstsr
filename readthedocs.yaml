@@ -1,0 +1,17 @@
+version: 2
+
+# Read the Docs reads this file from the repository root only. The actual
+# Docusaurus project lives in book/, so every job changes into that directory.
+build:
+  os: ubuntu-24.04
+  tools:
+    nodejs: "22"
+  jobs:
+    install:
+      - cd book && npm ci
+    build:
+      html:
+        - cd book && RSTSR_DOCS_URL=https://rstsr-book.readthedocs.io RSTSR_DOCS_BASE_URL=/latest/ npm run build
+    post_build:
+      - mkdir --parents $READTHEDOCS_OUTPUT/html/
+      - cp --recursive book/build/* $READTHEDOCS_OUTPUT/html/

@@ -10,6 +10,7 @@ members = [
     "rstsr-native-impl",
     "rstsr-sci-traits",
     "crates-device/rstsr-openblas",
+    "crates-device/rstsr-accelerate",
     "crates-device/rstsr-cuda",
     "crates-device/rstsr-mkl",
     "crates-device/rstsr-blis",
@@ -32,6 +33,9 @@ members = [
     "crates-interop/rstsr-faer-py/ops-compare-ord",
     "crates-interop/rstsr-faer-py/ops-reduce",
 ]
+# The book is a separate Cargo workspace (book/Cargo.toml); keep it out of the
+# root workspace's package graph and default cargo commands.
+exclude = ["book"]
 
 [workspace.package]
 version = "0.10.4"
@@ -61,6 +65,7 @@ rstsr-cuda = { path = "./crates-device/rstsr-cuda", default-features = false, ve
 rstsr-blis = { path = "./crates-device/rstsr-blis", default-features = false, version = "0.10.4" }
 rstsr-aocl = { path = "./crates-device/rstsr-aocl", default-features = false, version = "0.10.4" }
 rstsr-kml = { path = "./crates-device/rstsr-kml", default-features = false, version = "0.10.4" }
+rstsr-accelerate = { path = "./crates-device/rstsr-accelerate", default-features = false, version = "0.10.4" }
 # members (plugin)
 rstsr-tblis = { path = "./crates-plugin/rstsr-tblis", default-features = false, version = "0.10.4" }
 # members (interop)
@@ -82,11 +87,12 @@ rstsr-test-manifest = { path = "./rstsr-test-manifest", default-features = false
 # ffi dependencies
 dlpark = { version = "0.9", default-features = false }
 rstsr-cblas-base = { version = "0.1" }
-rstsr-openblas-ffi = { version = "0.6", default-features = false, features = ["blas", "cblas", "lapack"] }
-rstsr-mkl-ffi = { version = "0.3", default-features = false, features = ["blas", "cblas", "lapack"] }
-rstsr-blis-ffi = { version = "0.2", default-features = false, features = ["lapack"] }
-rstsr-aocl-ffi = { version = "0.4", default-features = false, features = ["blis", "lapack"] }
-rstsr-kml-ffi = { version = "0.2", default-features = false, features = ["kblas", "lapack"] }
+rstsr-openblas-ffi = { version = "0.7", default-features = false, features = ["blas", "cblas", "lapack"] }
+rstsr-mkl-ffi = { version = "0.4", default-features = false, features = ["blas", "cblas", "lapack"] }
+rstsr-blis-ffi = { version = "0.3", default-features = false, features = ["lapack"] }
+rstsr-aocl-ffi = { version = "0.5", default-features = false, features = ["blis", "lapack"] }
+rstsr-kml-ffi = { version = "0.3", default-features = false, features = ["kblas", "lapack"] }
+rstsr-accelerate-ffi = { version = "0.2", default-features = false, features = ["blas", "cblas", "lapack", "thread_api"] }
 # basic dependencies
 num = { version = "0.4", default-features = false, features = ["alloc", "libm"] }
 itertools = { version = "0.15", default-features = false, features = ["use_alloc"] }
@@ -136,6 +142,10 @@ opt-level = 0
 debug = false
 
 [profile.dev.package.rstsr-kml-ffi]
+opt-level = 0
+debug = false
+
+[profile.dev.package.rstsr-accelerate-ffi]
 opt-level = 0
 debug = false
 
