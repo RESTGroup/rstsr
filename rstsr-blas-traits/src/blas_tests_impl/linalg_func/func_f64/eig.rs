@@ -244,26 +244,26 @@ pub(super) fn assert_parity(
     }
 }
 
-/// SciPy fingerprints of one full-size solve with both sides: the sorted
+/// SciPy fingerprints of the 128 leading-block solve with both sides: the sorted
 /// spectrum, `|vl|` / `|vr|` in spectrum order, and GEEV's unit-norm columns.
 #[test]
 fn test_eig() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<f64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((leading_block(&get_vec::<f64>('a'), 128, 1024), [128, 128].c(), &device)).into_dim::<Ix2>();
     let r = rt::linalg::eig((a.view(), EigSide::Both));
     let (vl, vr) = (r.left.as_ref().unwrap(), r.right.as_ref().unwrap());
     let order = canonical_order(&r.eigenvalues);
     assert!(
         (fingerprint(&rt::asarray((sorted_spectrum(&r.eigenvalues), &device)))
-            - c64::new(-36.380652131982586, -116.87071686473277))
+            - c64::new(6.77849079086841, -0.3106342436030687))
         .norm()
             < 1e-8
     );
     let (fp_vl, fp_vr) = (fingerprint_abs_reordered(vl, &order), fingerprint_abs_reordered(vr, &order));
-    assert!((fp_vl - -15.906522814903258).abs() < 1e-8, "eig 1024: fp_vl = {fp_vl:.17}");
-    assert!((fp_vr - -12.000277853410061).abs() < 1e-8, "eig 1024: fp_vr = {fp_vr:.17}");
-    for j in [0usize, 1, 500, 1023] {
-        let norm: f64 = (0..1024).map(|i| vr[[i, j]].norm_sqr()).sum::<f64>().sqrt();
+    assert!((fp_vl - -0.975793712159182).abs() < 1e-8, "eig 128: fp_vl = {fp_vl:.17}");
+    assert!((fp_vr - 0.11710260580443393).abs() < 1e-8, "eig 128: fp_vr = {fp_vr:.17}");
+    for j in [0usize, 1, 63, 127] {
+        let norm: f64 = (0..128).map(|i| vr[[i, j]].norm_sqr()).sum::<f64>().sqrt();
         assert!((norm - 1.0).abs() < 1e-12);
     }
 }

@@ -89,3 +89,12 @@ where
     .raw()
     .clone()
 }
+
+/// Row-major `n x n` leading principal block of a `full x full` matrix.
+pub(crate) fn leading_block<T: Copy>(flat: &[T], n: usize, full: usize) -> Vec<T> {
+    let mut out = Vec::with_capacity(n * n);
+    for i in 0..n {
+        out.extend_from_slice(&flat[i * full..i * full + n]);
+    }
+    out
+}

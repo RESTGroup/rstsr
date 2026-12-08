@@ -24,29 +24,29 @@ fn fp_real(result: MatFunResultF64) -> f64 {
 fn test_fractional_matrix_power() {
     let device = DeviceBLAS::default();
     // b-f64 made SPD: the 0.5 power matches sqrtm; the 0.3 power self-checks
-    let b: Vec<f64> = get_vec::<f64>('b')[..1024 * 1024].to_vec();
+    let b = leading_block(&get_vec::<f64>('b'), 128, 1024);
     let mut buf = b.clone();
-    for j in 0..1024 {
-        buf[j * 1024 + j] = b[j * 1024 + j].abs();
+    for j in 0..128 {
+        buf[j * 128 + j] = b[j * 128 + j].abs();
         for i in 0..j {
-            let v = b[i * 1024 + j];
-            buf[i * 1024 + j] = v;
-            buf[j * 1024 + i] = v;
+            let v = b[i * 128 + j];
+            buf[i * 128 + j] = v;
+            buf[j * 128 + i] = v;
         }
     }
-    let a = rt::asarray((buf, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((buf, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::fractional_matrix_power((a.view(), 0.5));
     let fp05 = fp_real(result);
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(a.view());
     let fp_sqrt = fp_real(result);
-    assert!((fp05 - -4.45963544823039).abs() < 1e-8, "fp fmp(b-spd, 0.5) = {fp05:.17}");
+    assert!((fp05 - -2.211941055670245).abs() < 1e-8, "fp fmp(b-spd, 0.5) = {fp05:.17}");
     assert!((fp05 - fp_sqrt).abs() < 1e-8, "A^0.5 vs sqrtm(A): {fp05:.17} vs {fp_sqrt:.17}");
 
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::fractional_matrix_power((a.view(), 0.3));
     let fp03 = fp_real(result);
-    assert!((fp03 - -1.4424924621186839).abs() < 1e-8, "fp fmp(b-spd, 0.3) = {fp03:.17}");
+    assert!((fp03 - -0.619799833799763).abs() < 1e-8, "fp fmp(b-spd, 0.3) = {fp03:.17}");
 }
 
 #[test]

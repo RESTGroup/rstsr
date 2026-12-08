@@ -4,8 +4,8 @@ pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
-// the host copy of a result, for the tests' element reads
-pub(crate) use super::{called_triangle, host, other_triangle, stack_tensor, stacked};
+// test helpers: host copies, leading blocks, stacking
+pub(crate) use super::{called_triangle, host, leading_block, other_triangle, stack_tensor, stacked};
 
 #[allow(non_camel_case_types)]
 type c64 = num::Complex<f64>;

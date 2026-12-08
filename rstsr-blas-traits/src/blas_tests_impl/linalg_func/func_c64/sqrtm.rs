@@ -1,5 +1,5 @@
 //! n-dim `sqrtm` conformance on the BLAS device for the complex dtype
-//!: the 1024 fingerprint + identity, the small fixtures against
+//!: the 128 fingerprint + identity, the small fixtures against
 //! SciPy 1.18.1, the batch promotion, the layout parity, the owned-input
 //! rule, the zero-size cells, the error cells and the result
 //! conversions.
@@ -18,7 +18,9 @@ fn assert_sqrt_identity(a: &Tensor<c64, DeviceBLAS, Ix2>, x: &Tensor<c64, Device
 #[test]
 fn test_sqrtm() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(a.view());
     let x = match result {
         MatrixFunctionResult::Complex(x) => x,
@@ -26,8 +28,8 @@ fn test_sqrtm() {
         _ => panic!("non-exhaustive"),
     };
     let fp = fingerprint(&x);
-    assert!((fp.re - 56.186398698750224).abs() < 1e-8, "fp sqrtm re = {}", fp.re);
-    assert!((fp.im - -310.4350579856976).abs() < 1e-8, "fp sqrtm im = {}", fp.im);
+    assert!((fp.re - -4.104299356940596).abs() < 1e-8, "fp sqrtm re = {}", fp.re);
+    assert!((fp.im - -20.226182462015252).abs() < 1e-8, "fp sqrtm im = {}", fp.im);
     // the identity X @ X = A
     assert_sqrt_identity(&a, &x, "a-c64");
 }

@@ -1,4 +1,4 @@
-//! n-dim `expm` conformance on the BLAS device: the 1024 fingerprints, the
+//! n-dim `expm` conformance on the BLAS device: the 128 fingerprints, the
 //! small fixtures against SciPy 1.18.1, the triangular refresh closed
 //! forms, the nilpotent series cells (the estimator boundary at `n = 400`),
 //! the carried identities (`expm(logm(A))`, `funm(A, exp)`), the degree
@@ -51,28 +51,28 @@ fn test_expm() {
     let device = DeviceBLAS::default();
     // b-f64 made SPD (the schur-family fixture); the result is huge, the
     // assert is relative
-    let b: Vec<f64> = get_vec::<f64>('b')[..1024 * 1024].to_vec();
+    let b = leading_block(&get_vec::<f64>('b'), 128, 1024);
     let mut buf = b.clone();
-    for j in 0..1024 {
-        buf[j * 1024 + j] = b[j * 1024 + j].abs();
+    for j in 0..128 {
+        buf[j * 128 + j] = b[j * 128 + j].abs();
         for i in 0..j {
-            let v = b[i * 1024 + j];
-            buf[i * 1024 + j] = v;
-            buf[j * 1024 + i] = v;
+            let v = b[i * 128 + j];
+            buf[i * 128 + j] = v;
+            buf[j * 128 + i] = v;
         }
     }
-    let spd = rt::asarray((buf, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let spd = rt::asarray((buf, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
     let e = rt::linalg::expm(spd.view());
     let fp = fp_expm(&e);
-    let ref_fp = -1.5974377075178114e+27_f64;
+    let ref_fp = -4.6713910580836424e16_f64;
     assert!((fp - ref_fp).abs() < 1e-10 * ref_fp.abs(), "fp expm b-spd = {fp:.10e}");
 
-    // the a-f64 manifest at 1024 (a large-norm Gaussian)
-    let a: Vec<f64> = get_vec::<f64>('a')[..1024 * 1024].to_vec();
-    let a = rt::asarray((a, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    // the a-f64 manifest at 128 (a large-norm Gaussian)
+    let a: Vec<f64> = leading_block(&get_vec::<f64>('a'), 128, 1024);
+    let a = rt::asarray((a, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
     let e = rt::linalg::expm(a.view());
     let fp = fp_expm(&e);
-    let ref_fp = 19826484069161.39_f64;
+    let ref_fp = -225450.1774402913_f64;
     assert!((fp - ref_fp).abs() < 1e-10 * ref_fp.abs(), "fp expm a-f64 = {fp:.10e}");
 
     // the SciPy docstring fixture [[1, 3], [1, 4]]

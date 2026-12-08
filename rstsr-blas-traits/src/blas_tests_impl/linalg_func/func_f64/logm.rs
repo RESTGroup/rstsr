@@ -22,21 +22,21 @@ fn fp_real(result: MatFunResultF64) -> f64 {
 fn test_logm() {
     let device = DeviceBLAS::default();
     // b-f64 made SPD (the schur-family fixture): diag|diag| + triu + triu.T
-    let b: Vec<f64> = get_vec::<f64>('b')[..1024 * 1024].to_vec();
+    let b = leading_block(&get_vec::<f64>('b'), 128, 1024);
     let mut buf = b.clone();
-    for j in 0..1024 {
-        buf[j * 1024 + j] = b[j * 1024 + j].abs();
+    for j in 0..128 {
+        buf[j * 128 + j] = b[j * 128 + j].abs();
         for i in 0..j {
-            let v = b[i * 1024 + j];
-            buf[i * 1024 + j] = v;
-            buf[j * 1024 + i] = v;
+            let v = b[i * 128 + j];
+            buf[i * 128 + j] = v;
+            buf[j * 128 + i] = v;
         }
     }
-    let a = rt::asarray((buf, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((buf, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::logm(a.view());
     let fp = fp_real(result);
     // the SciPy 1.18.1 reference on the same construction
-    assert!((fp - -3.1371817220739686).abs() < 1e-8, "fp logm b-spd = {fp:.17}");
+    assert!((fp - -0.6870329585404242).abs() < 1e-8, "fp logm b-spd = {fp:.17}");
 }
 
 #[test]

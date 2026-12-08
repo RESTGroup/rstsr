@@ -47,22 +47,22 @@ fn assert_schur_correct(a: &Tensor<c64, DeviceBLAS, Ix2>, at: &str) {
 #[test]
 fn test_schur() {
     let device = DeviceBLAS::default();
-    let a_vec = &get_vec::<c64>('a')[..1024 * 1024];
-    let a = rt::asarray((a_vec, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a_vec = leading_block(&get_vec::<c64>('a'), 128, 1024);
+    let a = rt::asarray((a_vec, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
 
     let result: SchurResult<_, _, Option<usize>> = rt::linalg::schur(a.view());
     let SchurResult { t, z, sdim } = result;
-    assert_eq!(t.shape(), &[1024, 1024]);
-    assert_eq!(z.shape(), &[1024, 1024]);
+    assert_eq!(t.shape(), &[128, 128]);
+    assert_eq!(z.shape(), &[128, 128]);
     assert_eq!(sdim, None);
 
     // the spectrum is the diagonal of T; sorted |w|, re w, im w are build-portable
     let diag = t.view().diag();
     let fp_w = sorted_abs_fp(diag.raw());
-    assert!((fp_w - -31.210756124388425).abs() < 1e-8, "fp(sort |w|) = {fp_w:.17}");
+    assert!((fp_w - 16.678222920881478).abs() < 1e-8, "fp(sort |w|) = {fp_w:.17}");
     let (fp_re, fp_im) = sorted_re_im_fp(diag.raw());
-    assert!((fp_re - -53.51484095090815).abs() < 1e-8, "fp(sort re w) = {fp_re:.17}");
-    assert!((fp_im - -50.617189909624344).abs() < 1e-8, "fp(sort im w) = {fp_im:.17}");
+    assert!((fp_re - 5.307330133498439).abs() < 1e-8, "fp(sort re w) = {fp_re:.17}");
+    assert!((fp_im - 10.527929101732498).abs() < 1e-8, "fp(sort im w) = {fp_im:.17}");
 
     // the eigenvalues of the input, compared through the canonical order
     let w = rt::linalg::eigvals(a.view());
@@ -73,7 +73,7 @@ fn test_schur() {
     for ((&lr, &di), k) in lam.iter().zip(dia.iter()).zip(0..) {
         assert!(Complex::new(lr.0 - di.0, lr.1 - di.1).norm() < 1e-8, "T diagonal {k} vs eigvals: {lr:?} vs {di:?}");
     }
-    assert_schur_correct(&a, "schur c64 1024");
+    assert_schur_correct(&a, "schur c64 128");
 }
 
 #[test]

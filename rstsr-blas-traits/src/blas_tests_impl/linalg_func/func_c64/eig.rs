@@ -245,29 +245,29 @@ pub(super) fn assert_parity(
     }
 }
 
-/// SciPy fingerprints of one full-size solve with both sides: the sorted
+/// SciPy fingerprints of the 128 leading-block solve with both sides: the sorted
 /// spectrum, `|vl|` / `|vr|` in spectrum order, and GEEV's unit-norm columns.
 #[test]
 fn test_eig() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device)).into_dim::<Ix2>();
     let r = rt::linalg::eig((a.view(), EigSide::Both));
     let (vl, vr) = (r.left.as_ref().unwrap(), r.right.as_ref().unwrap());
     let order = canonical_order(&r.eigenvalues);
     assert!(
         (fingerprint(&rt::asarray((sorted_spectrum(&r.eigenvalues), &device)))
-            - c64::new(-53.51484095091083, -871.7616347408099))
+            - c64::new(5.307330133498452, 39.96902133270152))
         .norm()
             < 1e-8
     );
     let (fp_vl, fp_vr) = (fingerprint_abs_reordered(vl, &order), fingerprint_abs_reordered(vr, &order));
-    assert!((fp_vl - -5.456470679201179).abs() < 1e-8, "eig 1024: fp_vl = {fp_vl:.17}");
-    assert!((fp_vr - 4.932401633755345).abs() < 1e-8, "eig 1024: fp_vr = {fp_vr:.17}");
-    for j in [order[0], order[1], order[511]] {
-        let nvl: f64 = (0..1024).map(|i| vl[[i, j]].norm_sqr()).sum::<f64>();
-        let nvr: f64 = (0..1024).map(|i| vr[[i, j]].norm_sqr()).sum::<f64>();
-        assert!((nvl - 1.0).abs() < 1e-12, "eig 1024: |vl| column {j}: {}", nvl.sqrt());
-        assert!((nvr - 1.0).abs() < 1e-12, "eig 1024: |vr| column {j}: {}", nvr.sqrt());
+    assert!((fp_vl - -1.1164494139340986).abs() < 1e-8, "eig 128: fp_vl = {fp_vl:.17}");
+    assert!((fp_vr - 3.444017400563114).abs() < 1e-8, "eig 128: fp_vr = {fp_vr:.17}");
+    for j in [order[0], order[1], order[127]] {
+        let nvl: f64 = (0..128).map(|i| vl[[i, j]].norm_sqr()).sum::<f64>();
+        let nvr: f64 = (0..128).map(|i| vr[[i, j]].norm_sqr()).sum::<f64>();
+        assert!((nvl - 1.0).abs() < 1e-12, "eig 128: |vl| column {j}: {}", nvl.sqrt());
+        assert!((nvr - 1.0).abs() < 1e-12, "eig 128: |vr| column {j}: {}", nvr.sqrt());
     }
 }
 

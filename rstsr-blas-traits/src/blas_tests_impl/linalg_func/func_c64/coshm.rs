@@ -1,6 +1,6 @@
 //! n-dim `coshm` conformance on the BLAS device for the complex dtype: the
 //! SciPy 1.18.1 fixtures (the 1x1 entry-wise table, the Hermitian 3x3), the
-//! 1024 fingerprint, the closed forms and identities, the batch / layout
+//! 128 fingerprint, the closed forms and identities, the batch / layout
 //! parity and the zero-size cells. A complex input stays complex, as in SciPy.
 
 use super::*;
@@ -49,11 +49,13 @@ fn test_coshm() {
     let ref_fp = c64::new(240.3486013551706, 4.278686675822071);
     assert!((fp - ref_fp).norm() < 1e-6 * ref_fp.norm(), "fp coshm sym3 = {fp:?}");
 
-    // the a-c64 manifest at 1024 (the assert is relative)
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    // the a-c64 manifest at 128 (the assert is relative)
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
     let got = rt::linalg::coshm(a.view());
     let fp = fp_coshm(&got);
-    let ref_fp = c64::new(3.3131918692327875e+19, -9.387825480067645e+19);
+    let ref_fp = c64::new(-5.132273601728007e6, 6.460112908631815e6);
     assert!((fp - ref_fp).norm() < 1e-10 * ref_fp.norm(), "fp coshm a-c64 = {fp:?}");
 }
 

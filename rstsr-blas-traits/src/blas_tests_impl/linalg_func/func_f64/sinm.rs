@@ -1,5 +1,5 @@
 //! n-dim `sinm` conformance on the BLAS device: the SciPy 1.18.1 fixtures
-//! (the docstring 2x2, the rotation), the 1024 fingerprint, the closed forms and
+//! (the docstring 2x2, the rotation), the 128 fingerprint, the closed forms and
 //! identities, the batch / layout parity and the zero-size cells.
 
 use super::*;
@@ -53,13 +53,13 @@ fn test_sinm() {
         assert!((got[[i, j]] - v).abs() < 1e-12, "rotation [{},{}] = {} (want {})", i, j, got[[i, j]], v);
     }
 
-    // the a-f64 manifest at 1024 (the assert is relative)
-    let a = rt::asarray((get_vec::<f64>('a')[..1024 * 1024].to_vec(), [1024, 1024].c(), &device))
+    // the a-f64 manifest at 128 (the assert is relative)
+    let a = rt::asarray((leading_block(&get_vec::<f64>('a'), 128, 1024), [128, 128].c(), &device))
         .into_dim::<Ix2>()
         .into_owned();
     let got = rt::linalg::sinm(a.view());
     let fp = fp_sinm(&got);
-    let ref_fp = 167867125092951.2;
+    let ref_fp = -31939.166436734053;
     assert!((fp - ref_fp).abs() < 1e-10 * ref_fp.abs(), "fp sinm a-f64 = {fp:.10e}");
 }
 

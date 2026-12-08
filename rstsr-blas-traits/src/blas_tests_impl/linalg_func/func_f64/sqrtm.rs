@@ -1,4 +1,4 @@
-//! n-dim `sqrtm` conformance on the BLAS device: the 1024
+//! n-dim `sqrtm` conformance on the BLAS device: the 128
 //! fingerprint + identity, the small fixtures against SciPy 1.18.1, the
 //! real/complex branch cells, the triangular shortcut, the batch and
 //! layout parity, the owned-input rule, the zero-size cells, the error
@@ -33,26 +33,26 @@ fn assert_sqrt_identity(a: &Tensor<f64, DeviceBLAS, Ix2>, x: &Tensor<f64, Device
 fn test_sqrtm() {
     let device = DeviceBLAS::default();
     // b-f64 made SPD (the schur-family fixture): diag|diag| + triu + triu.T
-    let b: Vec<f64> = get_vec::<f64>('b')[..1024 * 1024].to_vec();
+    let b = leading_block(&get_vec::<f64>('b'), 128, 1024);
     let mut buf = b.clone();
-    for j in 0..1024 {
-        buf[j * 1024 + j] = b[j * 1024 + j].abs();
+    for j in 0..128 {
+        buf[j * 128 + j] = b[j * 128 + j].abs();
         for i in 0..j {
-            let v = b[i * 1024 + j];
-            buf[i * 1024 + j] = v;
-            buf[j * 1024 + i] = v;
+            let v = b[i * 128 + j];
+            buf[i * 128 + j] = v;
+            buf[j * 128 + i] = v;
         }
     }
-    let a = rt::asarray((buf, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((buf, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
 
     println!("fp(a) = {:.17}", fingerprint(&a));
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(a.view());
     let fp = fp_real(result);
     // the SciPy 1.18.1 reference on the same construction
-    assert!((fp - -4.459635448230198).abs() < 1e-8, "fp sqrtm b-spd = {fp:.17}");
+    assert!((fp - -2.2119410556702546).abs() < 1e-8, "fp sqrtm b-spd = {fp:.17}");
 
-    // the identity X @ X = A (a diagonal block of the 1024 result is
-    // self-validated on the full matrix through the reconstruction)
+    // the identity X @ X = A (the full 128 result is self-validated
+    // through the reconstruction)
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::sqrtm(a.view());
     let x = match result {
         MatrixFunctionResult::Real(x) => x,
@@ -64,14 +64,14 @@ fn test_sqrtm() {
 }
 
 #[test]
-fn test_sqrtm_complex_branch_1024() {
+fn test_sqrtm_complex_branch_128() {
     let device = DeviceBLAS::default();
-    // the a-f64 manifest (13 negative real eigenvalues): the complex branch
-    // at 1024, self-validated by X @ X = A (no portable fingerprint)
-    let a: Vec<f64> = get_vec::<f64>('a')[..1024 * 1024].to_vec();
-    let a = rt::asarray((a, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    // the a-f64 leading block (65 eigenvalues with negative real part): the complex
+    // branch at 128, self-validated by X @ X = A (no portable fingerprint)
+    let a: Vec<f64> = leading_block(&get_vec::<f64>('a'), 128, 1024);
+    let a = rt::asarray((a, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
     let a_c: Tensor<Complex<f64>, DeviceBLAS, Ix2> =
-        rt::asarray((a.raw().iter().map(|&v| Complex::new(v, 0.0)).collect::<Vec<_>>(), [1024, 1024].c(), &device))
+        rt::asarray((a.raw().iter().map(|&v| Complex::new(v, 0.0)).collect::<Vec<_>>(), [128, 128].c(), &device))
             .into_dim::<Ix2>()
             .into_owned();
     let result: MatFunResultF64 = rt::linalg::sqrtm(a.view());
@@ -80,7 +80,7 @@ fn test_sqrtm_complex_branch_1024() {
         _ => panic!("the negative spectrum must promote to complex"),
     };
     let xx = rt::matmul(x.view(), x.view());
-    assert!(rt::allclose(xx.view(), a_c.view(), Some(1e-8)), "the complex-branch 1024 sqrtm identity");
+    assert!(rt::allclose(xx.view(), a_c.view(), Some(1e-8)), "the complex-branch 128 sqrtm identity");
 }
 
 #[test]

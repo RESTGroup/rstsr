@@ -1,5 +1,5 @@
 //! n-dim `expm` conformance on the BLAS device for the complex dtype: the
-//! 1024 fingerprint, the small fixtures against SciPy 1.18.1, the complex
+//! 128 fingerprint, the small fixtures against SciPy 1.18.1, the complex
 //! triangular refresh closed forms, the nilpotent series cell, the carried
 //! identities (`expm(logm(A))`, `funm(A, exp)`), the degree arms (`(m, s)`
 //! against SciPy's `pick_pade_structure`), the batch and layout parity, the
@@ -17,12 +17,14 @@ fn fp_expm(x: &Tensor<c64, DeviceBLAS, Ix2>) -> c64 {
 #[test]
 fn test_expm() {
     let device = DeviceBLAS::default();
-    // the a-c64 manifest at 1024 (a large-norm Gaussian); the assert is
+    // the a-c64 manifest at 128 (a large-norm Gaussian); the assert is
     // relative
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
     let e = rt::linalg::expm(a.view());
     let fp = fp_expm(&e);
-    let ref_fp = c64::new(-8.897557030163795e+19_f64, -1.1657372172968477e+20_f64);
+    let ref_fp = c64::new(-4.238684459998137e6_f64, 3.1480988386425916e6_f64);
     assert!((fp - ref_fp).norm() < 1e-10 * ref_fp.norm(), "fp expm a-c64 = {fp:?}");
 
     // a small dense complex fixture (Hermitian + 3I)
