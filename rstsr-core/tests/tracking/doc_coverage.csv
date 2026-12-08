@@ -24,6 +24,7 @@ tensor/manipulation/into_dim.rs,manipulation,full,done,P,variants remain minimal
 tensor/manipulation/moveaxis.rs,manipulation,full,done,P,order one-liner added (postfix)
 tensor/manipulation/squeeze.rs,manipulation,full,done,P,order one-liner added; Panics moved after Examples (postfix)
 tensor/manipulation/to_contig.rs,manipulation,full,done,P,# Arguments renamed; order one-liner added (postfix); view check aligned with c_contig()/f_contig() + singleton stride reset (see numpy_differences_resolved.md)
+tensor/manipulation/output_order.rs,manipulation,na,na,na,device-internal order helper (rstsr-cuda builders): a doctest, no doc_draft twin - exemption in api-doc-conventions §1.3
 tensor/manipulation/to_layout.rs,manipulation,full,done,P,headings renamed; stale example output corrected; order one-liner added (postfix)
 tensor/manipulation/repeat.rs,manipulation,full,done,na,anchor full; Overloads Table before Parameters + Overload List; doc_draft twin doc_repeat
 tensor/manipulation/roll.rs,manipulation,full,done,na,anchor full; Overloads Table before Parameters + Overload List; doc_draft twin doc_roll
@@ -59,7 +60,7 @@ tensor/iterator_axes.rs,utility,full,done,4,axes_iter anchor + axes_iter_mut min
 tensor/iterator_elem.rs,utility,full,done,4,iter anchor full; iter_mut/indexed_iter minimal-plus; with_order variants minimal; order notice
 tensor/assignment.rs,utility,full,done,4,assign (b, broadcast) and fill (a) full; traits and methods minimal
 tensor/tensor2_impl.rs,utility,full,done,4,module //! + nrow/ncol/ld docs
-tensor/tensor_mutable.rs,utility,full,done,4,module + enum + variant docs (utility surface is small)
+tensor/tensor_mutable.rs,utility,full,done,4,module + enum + variant docs; TensorMutable1/2 alias summaries (utility surface is small)
 tensor/tensor_view_list.rs,utility,full,done,4,module + trait docs pre-exist (floor satisfied)
 tensor/device_conversion.rs,utility,full,done,4,module //! + TensorDeviceChangeAPI trait/method docs
 tensor/ext_conversion.rs,utility,full,done,4,module //! pre-existed; IntoRSTSR trait doc

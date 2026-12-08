@@ -15,8 +15,7 @@ use crate::prelude_dev::*;
 /// One 32 × 32 tile per block: read through the source strides into shared
 /// memory (the `+ 1` pad keeps the banks conflict-free), write each element
 /// back at its own `(r, c)` through the destination strides. Either side may
-/// be the fast one; the tile makes both passes sector-sequential whichever
-/// (measured at the copy roof for both directions; see the trajectory's P8).
+/// be the fast one; the tile makes both passes sector-sequential whichever.
 const BODY: &str = r#"
 #define RSTSR_TILE 32
 // the write-back of a bridged call: skipped when the routine's `info` is
@@ -96,8 +95,6 @@ where
         None => None,
     };
     let grid = (ncol.div_ceil(TILE) as u32, nrow.div_ceil(TILE) as u32, 1);
-    // the warp index takes the fast axis of each side: the source's while
-    // reading, the destination's while writing
     // the destination is written, so its pointer is taken mutably; the
     // source through the read guard
     let out_ptr = unsafe { out.device_ptr_mut().add(out_offset) };

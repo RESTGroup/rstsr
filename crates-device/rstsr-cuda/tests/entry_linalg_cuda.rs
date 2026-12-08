@@ -7,4 +7,8 @@
 // device alias for the shared test sources
 pub use rstsr_cuda::prelude::DeviceCuda as DeviceBLAS;
 
+/// The shared n-D generalized `eigvalsh` test runs unless the device's
+/// generalized `eigvalsh` is 2-D only (KML's is; see its `tests/README.md`).
+pub const GENERALIZED_ND_EIGVALSH: bool = true;
+
 mod linalg_func;

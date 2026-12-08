@@ -169,7 +169,9 @@ where
 
 /* #region overwritable_convert */
 
+/// A one-dimensional [`TensorMutable`].
 pub type TensorMutable1<'a, T, B> = TensorMutable<'a, T, B, Ix1>;
+/// A two-dimensional [`TensorMutable`].
 pub type TensorMutable2<'a, T, B> = TensorMutable<'a, T, B, Ix2>;
 
 /// Materialize an owned copy of `tensor` contiguous in `order` without requiring

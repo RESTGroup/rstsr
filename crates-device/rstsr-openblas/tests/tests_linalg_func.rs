@@ -2,4 +2,7 @@
 #[cfg(feature = "linalg")]
 pub use rstsr_openblas::DeviceOpenBLAS as DeviceBLAS;
 #[cfg(feature = "linalg")]
+pub const GENERALIZED_ND_EIGVALSH: bool = true;
+
+#[cfg(feature = "linalg")]
 mod linalg_func;

@@ -75,13 +75,10 @@ where
         let ptr_w = w.as_mut_ptr();
 
         // run driver
-        // Deferred improvement, recorded not done: a row-major operand pays the
-        // driver's pack (two n x n scratches, four transpositions). A Hermitian `a`
-        // read as column-major is `a` (conj-augmented), so calling the routine
-        // on the caller's buffer with `uplo` flipped needs no scratch; the
-        // eigenvectors come back transposed and need one more in-place pass.
-        // A deviation from the LAPACKE bridge for a triangle-inconsistent `a`;
-        // wants parity evidence on every BLAS device first.
+        // Deferred improvement, recorded not done: row-major `a`/`b` pay the
+        // driver's pack, while reading a Hermitian `a`/`b` the other way needs no
+        // scratch; parity evidence on every BLAS device comes first (the pack
+        // bridge row of the driver-translation-parity substitution table).
         let info = unsafe { B::driver_sygvd(order, itype, jobz, uplo, n, ptr_a, lda, ptr_b, ldb, ptr_w) };
         map_lapack_info(info, "Lapack SYGVD")?;
 

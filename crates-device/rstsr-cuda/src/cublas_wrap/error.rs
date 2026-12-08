@@ -1,4 +1,4 @@
-//! cuBLAS status mapping and availability for the non-GEMM consumers.
+//! cuBLAS status mapping for the non-GEMM consumers.
 
 use crate::prelude_dev::*;
 use cudarc::cublas::sys;

@@ -16,3 +16,11 @@ Dedicated-file exception (ADR-0012 §5):
   returns a non-unique `U` at zero singular values, so the shared test's
   `U` fingerprint check cannot apply; this copy drops it (see
   https://github.com/ajz34/issue-kml/tree/master/issue-dgesvd-full).
+
+- n-D generalized `eigvalsh` - KML has not been extended to batched pencils:
+  `src/linalg_spec_impl/eigvalsh.rs` asserts 2-D operands ("Currently we can
+  only handle 2-D matrix."). `tests_linalg_func.rs` sets
+  `GENERALIZED_ND_EIGVALSH = false`, so the shared
+  `func_f64/eigvalsh.rs::test_eigvalsh_nd_generalized` skips instead of
+  failing; other BLAS devices run that cell. Remove the flag when KML gains
+  the batched path.

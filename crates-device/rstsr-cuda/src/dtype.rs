@@ -55,8 +55,8 @@ impl CudaDType for T {
 }
 
 /// Types with native CUDA C arithmetic (`+ - * /`); the fill/copy/free
-/// families do not need this, kernel math does. Half is excluded (needs
-/// explicit promotion wrappers; a later wave).
+/// families do not need this, kernel math does. Half is excluded: it needs
+/// explicit promotion wrappers.
 pub trait CudaArith: CudaDType {}
 #[duplicate_item(
     T;
@@ -66,8 +66,8 @@ pub trait CudaArith: CudaDType {}
 )]
 impl CudaArith for T {}
 
-/// Float types with CUDA C transcendental functions (f32/f64; a later wave
-/// adds half via float promotion and complex via a complex-math prelude).
+/// Float types with CUDA C transcendental functions (f32/f64); half would
+/// need float promotion and complex a complex-math prelude.
 pub trait CudaFloat: CudaArith {}
 impl CudaFloat for f32 {}
 impl CudaFloat for f64 {}

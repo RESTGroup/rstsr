@@ -1,8 +1,9 @@
-//! The `POTRF_`/`TRSM_` builder twins on hardware, validated by construction
-//! (the LAPACK test-suite model): the factor must reproduce `A` in the
-//! factored triangle, the solve must recover a chosen `X` from `B = op(A)·X`.
-//! Both storage orders, both triangles/sides, and the info contract (NaN
-//! poison by default, an error under `linalg_check_info`).
+//! The linalg builder twins on hardware, validated by construction (the
+//! LAPACK test-suite model): the factor must reproduce `A` in the factored
+//! triangle, the solve must recover a chosen `X` from `B = op(A)·X`, and the
+//! eigensolvers must meet the residual and normalization oracles. Both
+//! storage orders, both triangles/sides, every `itype`, and the info contract
+//! (NaN poison by default, an error under `linalg_check_info`).
 
 use num::{Complex, One, Zero};
 use rstsr::prelude::*;

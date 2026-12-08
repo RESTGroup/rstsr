@@ -148,8 +148,9 @@ impl CusolverSyevdScalar for T {
 
 /// The LAPACKE `_work` tier of `syevd`: the layout branch of the CPU
 /// thunk. Column-major: the caller's buffer through its `lda`. Row-major:
-/// `lda < n` is the `-5` of Fortran argument numbering (written to `info`,
-/// as the thunk writes it); the operand is relaid out into a tight
+/// `lda < n` is the `-5` of Fortran argument numbering (a host check raised
+/// as `InvalidLayout`, as the builder's `testify_ld`); the operand is relaid
+/// out into a tight
 /// column-major scratch (`lda_t = n.max(1)`), the routine is called on it
 /// with `uplo` as given, and the eigenvectors are written back — on
 /// `info == 0` only, which the kernel reads on the device.
@@ -235,8 +236,8 @@ mod tests {
 
     /// The leading-dimension check of the `_work` tier, the CPU thunk's
     /// `-5`: an operand whose row stride is below `n` is refused on the host
-    /// before anything is enqueued (the builder's own `testify_ld` would
-    /// refuse it earlier; the tier keeps the CPU thunk's check).
+    /// before anything is enqueued (the builder path reaches the tier's
+    /// check for a row-major operand; the tier keeps the CPU thunk's check).
     #[test]
     fn work_tier_refuses_a_short_leading_dimension() {
         if !crate::registry::is_available() {

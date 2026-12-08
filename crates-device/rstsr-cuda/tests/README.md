@@ -68,8 +68,10 @@ cells are the BLAS devices' fingerprint values (1024 x 1024) and the
 residual/orthogonality checks on 5 x 5 stacks.
 
 - `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
-  (the dedicated-file exception of ADR-0012): they list the six shared-body
-  modules and carry the device hooks of the shared tests —
+  (the dedicated-file exception of ADR-0012): they list the shared-body
+  modules — six in `func_f64`, and in `func_c64` the same set plus the
+  shared `generalized_eigh` — and carry the device hooks of the shared
+  tests —
   `raising_device` (a failed factorization raises only under the
   `linalg_check_info` flag) and the solve oracles (`None`: CUDA has no
   `solve_general`/`solve_symmetric`, the residual is the check there).
@@ -141,10 +143,10 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
 - Run with one test thread (the core body and the device share one GPU):
 
   ```bash
-  CUDARC_CUDA_VERSION=13020 cargo test -p rstsr-cuda --test entry_row_cuda -- --test-threads=1
-  CUDARC_CUDA_VERSION=13020 cargo test -p rstsr-cuda --test entry_linalg_cuda -- --test-threads=1
-  CUDARC_CUDA_VERSION=13020 cargo test -p rstsr-cuda --test entry_develop -- --test-threads=1
-  CUDARC_CUDA_VERSION=13020 cargo test -p rstsr-cuda --test entry_develop test_kernels -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_row_cuda -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_linalg_cuda -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop -- --test-threads=1
+  CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_kernels -- --test-threads=1
   ```
 
   Set `CUDARC_CUDA_VERSION` to the installed toolkit's pin when it differs;

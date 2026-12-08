@@ -97,6 +97,12 @@ fn test_eigvalsh_nd_col_major() {
 
 #[test]
 fn test_eigvalsh_nd_generalized() {
+    // KML's generalized `eigvalsh` still asserts 2-D operands (its
+    // `linalg_spec_impl/eigvalsh.rs`); the entry says so
+    if !crate::GENERALIZED_ND_EIGVALSH {
+        println!("skipping: this device's generalized eigvalsh accepts 2-D operands only");
+        return;
+    }
     let mut device = DeviceBLAS::default();
     device.set_default_order(RowMajor);
     let n = 5;
