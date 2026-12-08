@@ -1,8 +1,8 @@
 //! Kernel compilation, caching, and launch.
 //!
 //! Sources are generated CUDA C; compilation goes through NVRTC, to CUBIN
-//! for a native `sm_` target or to PTX for a `compute_` target. Compiled
-//! functions are cached per ordinal in memory and on disk.
+//! for a native `sm_` target (the default) or to PTX for a `compute_`
+//! target. Compiled functions are cached per ordinal in memory and on disk.
 //! `FlatLaunch` is the flat one-element-per-thread launcher for
 //! elementwise/copy/gather/sequence kernels; other kernel classes
 //! (reductions, GEMM, scans) get their own geometry. Marshaling is plain
@@ -268,9 +268,8 @@ impl KernelArch {
     }
 }
 
-/// Capability-only step: unset keeps PTX; the next commit flips this to
-/// `Auto` (native CUBIN).
-const DEFAULT_REQUEST: ArchRequest = ArchRequest::Ptx;
+/// Unset uses the native CUBIN; `RSTSR_CUDA_ARCH` overrides it.
+const DEFAULT_REQUEST: ArchRequest = ArchRequest::Auto;
 
 /// `RSTSR_CUDA_ARCH`: one process-wide target/format selector.
 ///
@@ -369,6 +368,9 @@ fn auto_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<K
 
 fn cubin_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<KernelArch, String> {
     if let Some(archs) = supported {
+        if archs.is_empty() {
+            return Err("NVRTC reports no supported architectures".to_string());
+        }
         if !archs.contains(&device) {
             let max = archs.iter().max().copied().unwrap_or(0);
             return Err(format!("NVRTC does not support sm_{device} (highest supported sm_{max}); use auto or ptx"));
@@ -545,12 +547,7 @@ impl CudaOrdinalObj {
         let device = self.device_number()?;
         let target = auto_target(device, nvrtc_supported_archs()).map_err(|e| rstsr_error!(DeviceError, "{e}"))?;
         if let KernelArch::Ptx(n) = target {
-            if n != device {
-                eprintln!(
-                    "rstsr-cuda: NVRTC supports up to sm_{n}; compiling compute_{n} PTX instead \
-                     of native sm_{device} CUBIN"
-                );
-            }
+            eprintln!("rstsr-cuda: NVRTC cannot target native sm_{device}; compiling compute_{n} PTX instead");
         }
         Ok(target.as_str())
     }
@@ -981,6 +978,7 @@ mod tests {
         assert_eq!(cubin_target(86, Some(&[70, 86])), Ok(KernelArch::Cubin(86)));
         assert_eq!(cubin_target(86, None), Ok(KernelArch::Cubin(86)));
         assert!(cubin_target(89, Some(&[70, 86])).is_err());
+        assert!(cubin_target(86, Some(&[])).is_err());
     }
 
     #[test]
