@@ -2,8 +2,8 @@
 sidebar_label: Installation (dev)
 sidebar_position: 1
 rstsr_meta:
-  date: 2026-08-03
-  rstsr_version: "0.7.9"
+  date: 2026-12-08
+  rstsr_version: "0.10.4"
   ai_generated: translated
   translated: zh-hans
 ---
@@ -86,14 +86,29 @@ RSTSR can be used as a standalone project, but if you want to use AI for assiste
 - rstsr: https://github.com/RESTGroup/rstsr
   - The core RSTSR project, where all the important code is developed; the API documentation for docs.rs is also written in the corresponding programs.
   - The documentation project is in the `book/` directory of this repository (a separate Cargo workspace with released-crate dependencies): https://github.com/RESTGroup/rstsr/tree/main/book
-- rstsr-agents: https://github.com/RESTGroup/rstsr-agents
-  - The code agent project of RSTSR. This project is still under development and will include standard components needed for AI-assisted development, such as `AGENTS.md` and `.agents`.
+  - The shared code-agent workflow is in the `rstsr-agents/` directory: https://github.com/RESTGroup/rstsr/tree/main/rstsr-agents. It is no longer a separate repository; the former standalone `rstsr-agents` repository is archived and its history was imported into this one.
 - rstsr-ffi: https://github.com/RESTGroup/rstsr-ffi
   - The FFI project of RSTSR, which contains binding code for C/C++ libraries.
 
-To set up the shared agent workflow, follow the dedicated [AI Agent Workflow](agent-workflow.mdx) page. In short: run `../rstsr-agents/skills/agent-setup/scripts/link.sh` in each repository once, and the shared instructions (`AGENTS.md`/`CLAUDE.md`), skills, and rules become available to your code agent. Our application of AI to RSTSR is still in an exploratory stage; the general stance is permissive but cautious, and parts other than testing, FFI binding, and C-code translation generally require explicit review (see also the notices in `AGENTS.md`).
+To set up the shared agent workflow, follow the dedicated [AI Agent Workflow](agent-workflow.mdx) page. In short, run the bootstrap once per checkout:
 
-**The entire RSTSR project** (except rstsr-agents) **gitignores the common AI-assisted development file paths**. Developers can configure their local AI agent settings per their own needs (the `*.local` convention) without affecting other developers.
+```bash
+# from rstsr/
+rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# from book/
+../rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# from a sibling repository (rstsr-ffi)
+../rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
+
+# from the pack root
+rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
+```
+
+The shared instructions (`AGENTS.md`/`CLAUDE.md`), skills, rules, and ADRs then become available to your code agent. Our application of AI to RSTSR is still in an exploratory stage; the general stance is permissive but cautious, and parts other than testing, FFI binding, and C-code translation generally require explicit review (see also the notices in `AGENTS.md`).
+
+**The RSTSR repositories (including `book/`, but not the tracked `rstsr-agents/` directory itself) gitignore the local agent symlinks.** Developers can configure their local AI agent settings per their own needs (the `*.local` convention) without affecting other developers.
 
 ## BLAS Backends and Using OpenBLAS
 
@@ -134,8 +149,8 @@ Below is an example workspace configuration file, which developers can refer to 
 
 Note that
 - Please install the rust-analyzer extension in VS Code.
-- Please put rstsr, rstsr-ffi, and rstsr-agents in the same folder (e.g., `rstsr-pack`), save the json configuration file below as `rstsr-pack.code-workspace`, and then open this workspace file in VS Code. The book is at `rstsr/book/` and is a separate Cargo workspace; open that directory separately if you need rust-analyzer to index the listings.
-- For developers using AI code agents, run `rstsr-agents/skills/agent-setup/scripts/link.sh` once in the workspace directory, and once in each repository; see the [AI Agent Workflow](agent-workflow.mdx) page for details.
+- Please put rstsr and rstsr-ffi in the same folder (e.g., `rstsr-pack`), save the json configuration file below as `rstsr-pack.code-workspace`, and then open this workspace file in VS Code. The book is at `rstsr/book/` and the agent workflow at `rstsr/rstsr-agents/`; both are inside the `rstsr` folder. The book is a separate Cargo workspace; open that directory separately if you need rust-analyzer to index the listings.
+- For developers using AI code agents, run the bootstrap once per checkout (see the [AI Agent Workflow](agent-workflow.mdx) page); the agent workflow is inside `rstsr`, not a separate workspace folder.
 
 Notes on the configuration file below:
 - `RAYON_NUM_THREADS` is set to the number of physical cores (rather than logical cores), to avoid thread scheduling contention.
@@ -150,8 +165,7 @@ Notes on the configuration file below:
 {
   "folders": [
     {"path": "rstsr"},
-    {"path": "rstsr-ffi"},
-    {"path": "rstsr-agents"}
+    {"path": "rstsr-ffi"}
   ],
   "settings": {
     "rust-analyzer.server.extraEnv": {

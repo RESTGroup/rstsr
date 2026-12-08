@@ -2,16 +2,17 @@
 sidebar_label: AI Agent Workflow
 sidebar_position: 2
 rstsr_meta:
-  date: 2026-09-06
-  rstsr_version: "0.8.0"
+  date: 2026-12-08
+  rstsr_version: "0.10.4"
   ai_generated: true
   reviewed: true
 ---
 
 # AI Agent Workflow
 
-RSTSR uses a shared, cross-repository AI code-agent workflow, maintained in the
-[rstsr-agents](https://github.com/RESTGroup/rstsr-agents) repository. It contains:
+RSTSR uses a shared, cross-repository AI code-agent workflow, maintained in
+[`rstsr-agents/`](https://github.com/RESTGroup/rstsr/tree/main/rstsr-agents)
+of the `rstsr` repository. It contains:
 
 - `AGENTS.md` - the instruction entry that agents read first (ecosystem map,
   notices, developer-resource pointers). Claude Code reads it as `CLAUDE.md`.
@@ -19,27 +20,33 @@ RSTSR uses a shared, cross-repository AI code-agent workflow, maintained in the
   authoring, release, commit conventions).
 - `rules/` - reference material agents read on demand (e.g. rstsr-core code
   concepts).
+- `adr/` - the canonical architectural decision records; the book publishes
+  them through symlinks (see "ADRs" below).
 - `settings.json` - a committed, conservative Claude Code permission baseline.
 - the `agent-setup` skill - a bootstrap script (with instructions) that creates
   the symlinks described below.
 
-This page explains how the pieces fit together. Operational details live in the
-`README.md` of rstsr-agents, which stays authoritative when the two differ.
+The directory was the standalone `RESTGroup/rstsr-agents` repository until
+2026-12-08. Its history was imported into `rstsr` with `git subtree`, and the
+old repository is archived. This page explains how the pieces fit together;
+operational details live in `rstsr-agents/README.md`, which stays authoritative
+when the two differ.
 
 ## Pack layout and standalone checkouts
 
-The recommended setup keeps all repositories as siblings in one folder:
+The recommended setup keeps the repositories as siblings in one folder, with
+the agent workflow inside `rstsr`:
 
 ```
 rstsr-pack/
-├── rstsr/           # core workspace (rstsr-core, device crates, ...)
-│   └── book/        # this documentation project (separate Cargo workspace)
-├── rstsr-ffi/       # FFI bindings to C BLAS/LAPACK libraries
-├── rstsr-agents/    # the shared agent workflow
+├── rstsr/                 # core workspace (rstsr-core, device crates, ...)
+│   ├── book/              # this documentation project (separate Cargo workspace)
+│   └── rstsr-agents/      # the shared agent workflow
+├── rstsr-ffi/             # FFI bindings to C BLAS/LAPACK libraries
 └── (your notes, workspace file, ...)
 ```
 
-Each repository also works standalone. The only difference is that cross-repo
+A checkout works standalone too. The only difference is that cross-repo
 references (for example `../rstsr/book/` design docs from a sibling repository)
 only resolve in the pack layout.
 Reference checkouts of NumPy/SciPy/array-api - used by the test skills - are a
@@ -48,29 +55,53 @@ per-developer convention rather than a fixed layout: record their location in
 
 ## Symlinks
 
-Every rstsr repository carries the same four gitignored symlinks, pointing
-directly at the sibling `rstsr-agents`:
+Every checkout carries the same four gitignored symlinks. Their target depends
+on the checkout:
 
 | Symlink | Points to | Consumer |
 | --- | --- | --- |
-| `.claude` | `rstsr-agents` | Claude Code: skill discovery, `settings.json` |
-| `.agents` | `rstsr-agents` | agent-agnostic convention |
-| `CLAUDE.md` | `rstsr-agents/AGENTS.md` | Claude Code instruction entry |
-| `AGENTS.md` | `rstsr-agents/AGENTS.md` | Codex, OpenCode, other AGENTS.md-aware tools |
+| `.claude` | `rstsr-agents` (relative to the checkout) | Claude Code: skill discovery, `settings.json` |
+| `.agents` | `rstsr-agents` (relative to the checkout) | agent-agnostic convention |
+| `CLAUDE.md` | the target's `AGENTS.md` | Claude Code instruction entry |
+| `AGENTS.md` | the target's `AGENTS.md` | Codex, OpenCode, other AGENTS.md-aware tools |
 
-Relative links keep the pack directory movable as a whole. Create (or repair)
-them with the bootstrap script - run it once per repository, and once at the
-pack root if you open sessions there:
+| Consumer | `.claude` / `.agents` target |
+| --- | --- |
+| `rstsr` root | `rstsr-agents` |
+| `rstsr/book` | `../rstsr-agents` |
+| sibling repository (e.g. `rstsr-ffi`) | `../rstsr/rstsr-agents` |
+| pack root | `rstsr/rstsr-agents` |
+
+Relative links keep the pack directory movable as a whole. A sibling-repository
+checkout needs the `rstsr` checkout beside it, because its target includes
+`rstsr/rstsr-agents`; there is no separate agents clone anymore. Create (or
+repair) the links with the bootstrap script - run it once per checkout
+(including `book/`) and once at the pack root if you open sessions there:
 
 ```bash
-cd rstsr-pack/rstsr && ../rstsr-agents/skills/agent-setup/scripts/link.sh
-cd rstsr-pack && rstsr-agents/skills/agent-setup/scripts/link.sh
+cd rstsr-pack/rstsr      && rstsr-agents/skills/agent-setup/scripts/link.sh
+cd rstsr-pack/rstsr/book && ../rstsr-agents/skills/agent-setup/scripts/link.sh
+cd rstsr-pack/rstsr-ffi  && ../rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
+cd rstsr-pack            && rstsr/rstsr-agents/skills/agent-setup/scripts/link.sh
 ```
 
 The script is packaged as the `agent-setup` skill (Claude Code users can invoke
 the skill by name). It is idempotent; it refuses to overwrite a real file (your
 own `CLAUDE.md`, for instance) unless `--force`, which moves it aside.
 Standalone checkouts pass `--source /path/to/rstsr-agents`.
+
+## ADRs
+
+The canonical records live in `rstsr-agents/adr/`. The book does not keep
+copies: `book/dev/adr/*.mdx` are tracked symlinks to the canonical `.md` files,
+and the build sets `resolve.symlinks: false` so Docusaurus keeps the symlink
+path as the document identity. Editing the canonical file updates both GitHub
+and the book. Superseded records live under `adr/deprecated/` and appear under
+the "Deprecated" section of the book sidebar.
+
+Because ADRs are rendered by both GitHub and MDX, they must stay MDX-safe:
+escape `<` and `{` outside code (e.g. `&lt;`), keep inline code spans on one
+line, and use absolute URLs for cross-ADR links. ADR-0000 records the rule.
 
 ## Local configuration: the `*.local` convention
 
@@ -79,9 +110,9 @@ suffixed `.local` is yours alone and never committed. The workflow uses this in
 two places:
 
 - `settings.local.json` - personal Claude Code settings, dropped into
-  `rstsr-agents/` itself; through the `.claude` symlink it is read as
-  `.claude/settings.local.json`. Extend permissions locally rather than in the
-  committed baseline.
+  `rstsr-agents/` inside the `rstsr` checkout; through the `.claude` symlink it
+  is read as `.claude/settings.local.json`. Extend permissions locally rather
+  than in the committed baseline.
 - `AGENTS.local.md` - a per-developer supplement (or, where explicitly stated,
   override) placed at any repository root. `AGENTS.md` tells agents to read it
   when present; `AGENTS.md`/`CLAUDE.md` is always read first. It is also the
@@ -92,26 +123,29 @@ two places:
 
 Skills are discovered by Claude Code through `.claude/skills/`; users of other
 agents can simply have the agent read the corresponding `SKILL.md`. The catalog
-(with scope and prerequisites) is listed in the rstsr-agents `README.md`.
+(with scope and prerequisites) is listed in `rstsr-agents/README.md`.
 Notably:
 
 - `agent-setup` - bootstrapping and repairing the workflow symlinks (see the
   Symlinks section above).
 - `cargo-inst` - build, test, doc, fmt, and clippy commands.
-- `test-conventions` + `core-test` (+ `core-issue-regression`, `core-numpy-sync`)
-  - authoring rstsr-core parity tests, doc tests, and API docstrings.
+- `test-core`, `test-core-issues`, `test-core-numpy-sync`, and
+  `api-doc-conventions` - authoring rstsr-core parity tests, doc tests, issue
+  regressions, and API docstrings.
 - `git-commit-coauthor` - commit trailers and the pull-request template.
 - `crate-publish` - releasing the `rstsr` workspace via release-plz.
 
 ## Updating the workflow
 
-The workflow evolves in the rstsr-agents repository independently of the code
-repositories: pull that repository (and restart open agent sessions) to pick up
-changes. To contribute, follow its "Adding a skill" notes - one directory, one
-`SKILL.md` with `name`/`description` frontmatter, single-purpose, referencing
-shared skills instead of duplicating them.
+The workflow now evolves with `rstsr`: changing a skill, rule, or ADR is a
+change to `rstsr-agents/`, reviewed in the same pull request as the code it
+affects. Pull `rstsr` (and restart open agent sessions) to pick up changes. To
+contribute, follow the "Adding a skill" notes in `rstsr-agents/README.md` - one
+directory, one `SKILL.md` with `name`/`description` frontmatter, single-purpose,
+referencing shared skills instead of duplicating them.
 
 ## See also
 
-- ADR-0001: why a single symlinked source instead of per-repo copies.
-- The rstsr-agents `README.md`: authoritative setup and troubleshooting notes.
+- ADR-0001: why a single symlinked source instead of per-repo copies, and the
+  2026-12-08 amendment recording the move into `rstsr`.
+- `rstsr-agents/README.md`: authoritative setup and troubleshooting notes.

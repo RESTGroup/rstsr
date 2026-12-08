@@ -33,6 +33,18 @@ function getSiteTagline() {
   }
 }
 
+// Keep webpack from resolving the book's ADR symlinks to their canonical files
+// outside book/. Docusaurus derives document metadata paths from the symlink
+// path, so resolving them makes the SSG look up a path it never registered.
+function resolveSymlinkedDocs() {
+  return {
+    name: 'rstsr-resolve-symlinks',
+    configureWebpack() {
+      return { resolve: { symlinks: false } };
+    },
+  };
+}
+
 /** @type {import('@docusaurus/types').Config} */
 const config = {
   title: getSiteTitle(),
@@ -106,6 +118,19 @@ const config = {
     ],
   ],
   plugins: [
+    resolveSymlinkedDocs,
+    // ADR-0002 moved under deprecated/ on 2026-12-08; keep the old URL working.
+    [
+      '@docusaurus/plugin-client-redirects',
+      {
+        redirects: [
+          {
+            from: '/dev/adr/adr-0002-entry-binary-test-matrix',
+            to: '/dev/adr/deprecated/adr-0002-entry-binary-test-matrix',
+          },
+        ],
+      },
+    ],
     [
       '@docusaurus/plugin-content-docs',
       {
