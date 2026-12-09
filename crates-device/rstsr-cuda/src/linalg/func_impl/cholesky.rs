@@ -4,8 +4,9 @@
 //! NaN-filled and recorded ([`crate::linalg::poisoned`]); under the
 //! `linalg_check_info` flag the call raises the `POTRF` error as the CPU does.
 
+use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
-use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
+use crate::dtype::CudaBlasFloat;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
@@ -30,7 +31,7 @@ pub fn blas_impl_cholesky_f<T>(
     uplo: Option<FlagUpLo>,
 ) -> Result<TensorMutable<'_, T, DeviceCuda, IxD>>
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     let device = a.device().clone();
     let order = device.default_order();
@@ -64,7 +65,7 @@ where
 )]
 impl<ImplType> CholeskyAPI<DeviceCuda> for (Tr, Option<FlagUpLo>)
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
 {
     type Out = Tensor<T, DeviceCuda, D>;
@@ -81,7 +82,7 @@ where
 )]
 impl<ImplType> CholeskyAPI<DeviceCuda> for (Tr, Option<FlagUpLo>)
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
 {
     type Out = Tr;
@@ -121,7 +122,7 @@ where
 )]
 impl<ImplType> CholeskyAPI<DeviceCuda> for Tr
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
     (Tr, Option<FlagUpLo>): CholeskyAPI<DeviceCuda>,
 {

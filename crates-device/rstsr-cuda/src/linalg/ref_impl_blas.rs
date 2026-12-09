@@ -16,7 +16,6 @@ use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
 use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
-use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
 use crate::dtype::CudaDType;
 use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
@@ -35,7 +34,7 @@ pub fn ref_impl_cholesky_f<T>(
     uplo: Option<FlagUpLo>,
 ) -> Result<TensorMutable<T, DeviceCuda, Ix2>>
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     let device = a.device().clone();
     let uplo = uplo.unwrap_or_else(|| match device.default_order() {
@@ -63,7 +62,7 @@ pub fn ref_impl_cho_factor_f<T>(
     clean: bool,
 ) -> Result<TensorMutable<T, DeviceCuda, Ix2>>
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     let task = || POTRF::default().a(a).uplo(uplo).build()?.run();
     let mut result = task()?;

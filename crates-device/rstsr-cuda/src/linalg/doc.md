@@ -39,6 +39,8 @@ doing the workspace query, the workspace and the compute call as two
 statements. `potrf` carries its `_work` tier too (the CPU thunk's
 `ColMajor` arm and the `-4` check of its `RowMajor` arm); its builder still
 takes the flip route, so only a direct call reaches the row-major arm.
+`syevd` and `potrf` call the 64-bit generic entry (`cusolverDnX<routine>`),
+so they have no per-routine scalar trait: one call covers the four dtypes.
 `trsm` has no `_work` tier, as its CPU vendor file has none (cblas takes
 row-major natively).
 
@@ -54,19 +56,21 @@ bound is narrowed.
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in the translation: enqueued on the handle's stream under the handle lock, at the handle's own math mode, the leading dimensions derived from the operands |
-| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in the translation the workspace-size query (a host call, made on every call), the workspace, then `T::potrf(&handle, uplo_call, n, ptr_a, lda, workspace, lwork, info)?` through `potrf_work`: enqueued, `info` written to device memory |
+| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in the translation the workspace-size query (a host call, made on every call), the (device, host) byte workspace pair, then `cusolverDnXpotrf(handle, params, uplo, n, dataTypeA, ptr_a, lda, computeType, ..)` through `potrf_work`: enqueued, `info` written to device memory. The route is the generic entry, ungated on every supported toolkit |
 | `B::driver_syevd(order, jobz, uplo, n, a, lda, w) -> info` | `DeviceCuda::driver_syevd(&device, order, jobz, uplo, n, &mut a, w, &info)?` (the seam; `driver_sygvd(.., &mut a, &mut b, ..)`): `lda` derived from the operand in the translation, the two tiers of the CPU vendor file, `info` the builder's slot |
 | the `RowMajor` arm of `driver_impl/lapack/<family>/<routine>.rs`: `a_t` from `uninitialized_vec`, `orderchange_out_r2c/c2r_ix2_cpu_serial` | `layout`: `pack_r2c` (a `CudaBuffer` scratch, the `relayout2d` kernel) and `unpack_c2r` (the same kernel, the write-back) — the CPU bridge packs a full-matrix output, so this one packs; the flag-flip route of the one-triangle builders does not serve one |
 | `if *info != 0 { return *info; }` before the back-transpose | the write-back kernel reads the slot on the device and returns early on a nonzero `info`: the rule without a host wait |
 | `lwork_from_query` / `MAX(1, ·)` clamps | `usize` from the query (i32 at the FFI boundary, checked), `.max(1)` |
 | `map_lapack_info(info, "Lapack POTRF")` | the info contract below |
-| `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar` (the capability: a scalar trait per routine, carrying the routine's library functions only) and `DeviceCuda: XDriverAPI<T>` (the device seam). The dtype selects the routine; the FFI atom (cudarc's complex pair) is a fact of the library's scalar trait, `CublasScalar::Atom` resp. `CusolverScalar::Atom`, not of the routine |
+| `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar` (the capability: the routine's scalar trait, or `CusolverScalar` where one generic call serves every dtype) and `DeviceCuda: XDriverAPI<T>` (the device seam). The dtype selects the routine; the FFI atom (cudarc's complex pair) is a fact of the library's scalar trait, `CublasScalar::Atom` resp. `CusolverScalar::Atom`, not of the routine |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
 | reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
 | reference impls: `conj_elem`, a host loop over the raw buffer (`trsm_in_place`) | `conj_in_place`: the device's `OpConjAPI::op_muta` kernel, one launch |
 
-The capability is bound on the scalar (`CusolverXxxScalar`): one vendor
-library behind one device type, and the dtype is what varies. The builder
+The capability is bound on the scalar (`CusolverXxxScalar`, or the
+machine-layer `CusolverScalar` where the generic entry serves every dtype
+from one call): one vendor library behind one device type, and the dtype is
+what varies. The builder
 adds the device seam (`DeviceCuda: CusolverXxxDriverAPI<T>`); it has one
 implementor by construction and exists so the builder names no library atom
 (no `cudarc`, no handle, no `CusolverScalar`), not as a device abstraction.

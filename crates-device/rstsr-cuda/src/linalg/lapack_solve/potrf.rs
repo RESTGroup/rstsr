@@ -5,6 +5,7 @@
 //! tier — is `driver_impl/cusolver/solve/potrf.rs`; the seam trait below is the
 //! CPU's `POTRFDriverAPI`, redeclared beside the builder (ADR-0013).
 
+use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::{InfoRule, InfoSlot};
@@ -48,7 +49,7 @@ where
 
 impl<'a, T> POTRF_<'a, T>
 where
-    T: CudaBlasFloat,
+    T: CudaBlasFloat + CusolverScalar,
     DeviceCuda: CusolverPotrfDriverAPI<T>,
 {
     /// Factor the Hermitian matrix `a` in place (the CPU builder's contract):
