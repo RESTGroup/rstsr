@@ -13,23 +13,21 @@
 //! slot's rule is [`InfoRule::NegativeOnly`] and the write-back runs on
 //! `info >= 0`.
 //!
-//! The route is the typed legacy entry `cusolverDn<t>sytrf`: the generic
-//! `cusolverDnXsytrf` needs CUDA 13.4 and this crate supports 13.2 (R7 tier
-//! 2 — prefer the legacy entry when the X entry is gated and the legacy one
-//! is not).
-//!
-//! Semantics, measured (`the_complex_factorization_is_the_symmetric_one`):
-//! the complex `?sytrf` factors `P A P^T = L D L^T` with no conjugation, as
-//! the library documents — a Hermitian complex `A` comes back as the
-//! factorization of `conj(A)`, so its solve is the transpose system's answer,
-//! not `A x = b`. There is no legacy `?hetrf` to serve the Hermitian form
-//! (`cusolverDnXhetrf` needs CUDA 13.4), so the Hermitian complex form is
-//! refused here rather than silently answered wrong; real dtypes are
-//! unaffected (a real symmetric matrix is Hermitian).
+//! Routes, in the order [`generic_entry_available`] puts them: the generic
+//! `cusolverDnXsytrf` (CUDA 13.4, `xsytrf.rs`) where the loadable library
+//! exports it, the typed legacy `cusolverDn<t>sytrf` otherwise. The Hermitian
+//! complex form has only the generic route — there is no legacy `?hetrf`, and
+//! the legacy complex `?sytrf` factors the *symmetric* matrix
+//! (`P A P^T = L D L^T`, no conjugation; measured, as the library documents),
+//! whose solve is the transpose system's answer, not `A x = b` — so that form
+//! is refused on a library without `cusolverDnXhetrf` rather than answered
+//! wrong. Real dtypes are unaffected: a real symmetric matrix is Hermitian.
 
 use crate::buffer::CudaBuffer;
 use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
 use crate::device::DeviceCuda;
+use crate::driver_impl::cusolver::solve::xhetrf::{xhetrf_available, xhetrf_factor};
+use crate::driver_impl::cusolver::solve::xsytrf::{xsytrf_available, xsytrf_factor};
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
 use crate::linalg::lapack_solve::sytrf::CusolverSytrfDriverAPI;
@@ -198,13 +196,6 @@ where
         ipiv: &mut Tensor<i32, DeviceCuda, Ix1>,
         info: &InfoSlot,
     ) -> Result<()> {
-        // the Hermitian complex form: the legacy `?sytrf` is the symmetric one
-        rstsr_assert!(
-            !(HERMI && T::IS_COMPLEX),
-            UnImplemented,
-            "cusolver: the Hermitian (complex) factorization is not available: the legacy `?sytrf` is \
-             the complex-symmetric one and `cusolverDnXhetrf` needs CUDA 13.4"
-        )?;
         // Check leading dimension(s): the CPU thunk's `-5` is a host check here
         if order == RowMajor {
             rstsr_assert!(
@@ -217,8 +208,34 @@ where
         // SAFETY: `a` is a live operand block
         let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
         // Call LAPACK function and adjust info
-        // SAFETY: `packed` is the operand as the routine sees it
-        unsafe { sytrf_factor(device, uplo, n, packed.ptr(), packed.ld(), ipiv.as_mut_ptr(), info)? };
+        let hermitian = HERMI && T::IS_COMPLEX;
+        if hermitian {
+            // the Hermitian form has no legacy route
+            rstsr_assert!(
+                xhetrf_available(),
+                UnImplemented,
+                "cusolver: the Hermitian (complex) factorization needs `cusolverDnXhetrf` (CUDA 13.4), \
+                 which this cuSOLVER library does not export; the legacy `?sytrf` factors the \
+                 symmetric matrix, not the Hermitian one"
+            )?;
+        }
+        if hermitian || xsytrf_available() {
+            let mut pivots: Tensor<i64, DeviceCuda, Ix1> = zeros_f(([n], device))?.into_dim::<Ix1>();
+            // SAFETY: `packed` is the operand as the routine sees it
+            unsafe {
+                if hermitian {
+                    xhetrf_factor(device, uplo, n, packed.ptr(), packed.ld(), pivots.as_mut_ptr(), info)?;
+                } else {
+                    xsytrf_factor(device, uplo, n, packed.ptr(), packed.ld(), pivots.as_mut_ptr(), info)?;
+                }
+            }
+            // the seam carries the legacy pair's i32 pivots: narrowed from the
+            // generic entry's 64-bit ones (indices into `1..=n`), never widened
+            *ipiv = pivots.view().astype::<i32>().into_owned();
+        } else {
+            // SAFETY: `packed` is the operand as the routine sees it
+            unsafe { sytrf_factor(device, uplo, n, packed.ptr(), packed.ld(), ipiv.as_mut_ptr(), info)? };
+        }
         // Transpose output matrix (the CPU thunk: on `info >= 0` only)
         // SAFETY: `packed` borrows `a`, which is unchanged in layout
         unsafe { unpack_c2r(device, order, &packed, a.view_mut(), "A", info) }
@@ -228,6 +245,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cusolver_wrap::version::{forced_gate, Gate};
     use crate::linalg::info::InfoRule;
     use num::Complex;
     use rstsr::prelude::*;
@@ -264,11 +282,12 @@ mod tests {
         assert_eq!(pivots, [1, 2]);
     }
 
-    /// The Hermitian complex form has no route on this toolkit: the legacy
-    /// complex `?sytrf` is the symmetric factorization, so the driver refuses
-    /// it instead of answering `A x = b` with the transpose system.
+    /// The Hermitian complex form factors through `cusolverDnXhetrf` where the
+    /// library exports it. `A = [[2, 1+i], [1-i, 3]]` is Hermitian with no
+    /// interchange (`|A21| < |A11|`): the factors are `D = diag(2, 2)` and
+    /// `L = [[1, 0], [0.5-0.5i, 1]]`, written to the lower triangle.
     #[test]
-    fn hermitian_complex_is_refused() {
+    fn hermitian_complex_is_factored_through_the_generic_entry() {
         if !crate::registry::is_available() {
             return;
         }
@@ -283,12 +302,74 @@ mod tests {
         let mut ipiv = rt::asarray((vec![0i32; 2], [2].c(), &device)).into_dim::<Ix1>();
         let info = InfoSlot::new_f(device.stream(), "Lapack HETRF", InfoRule::NegativeOnly).rstsr_unwrap();
         // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
-        let err = unsafe {
+        unsafe {
             <DeviceCuda as CusolverSytrfDriverAPI<Complex<f64>, true>>::driver_sytrf(
-                &device, ColMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
+                &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
             )
         }
-        .expect_err("the Hermitian complex form must be refused");
+        .rstsr_unwrap();
+        info.report(&device, a.view()).rstsr_unwrap();
+        let view = a.view();
+        let contig = view.to_contig(RowMajor);
+        let host = DeviceToCpuAPI::<Complex<f64>>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+        assert!((host[0] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+        assert!((host[2] - Complex::new(0.5, -0.5)).norm() < 1e-14, "{host:?}");
+        assert!((host[3] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(pivots, [1, 2]);
+    }
+
+    /// The pinned legacy arm, as on a library without the generic entry: the
+    /// real factorization is the typed `?sytrf` call (the same factors, i32
+    /// pivots) and the Hermitian complex form is refused.
+    #[test]
+    fn the_legacy_arm_is_the_typed_entry() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((vec![2.0f64, 1.0, 1.0, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let mut ipiv = rt::asarray((vec![0i32; 2], [2].c(), &device)).into_dim::<Ix1>();
+        let info = InfoSlot::new_f(device.stream(), "Lapack SYTRF", InfoRule::NegativeOnly).rstsr_unwrap();
+        {
+            let _pin = forced_gate(Gate::Legacy);
+            // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
+            unsafe {
+                <DeviceCuda as CusolverSytrfDriverAPI<f64, true>>::driver_sytrf(
+                    &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
+                )
+            }
+            .rstsr_unwrap();
+        }
+        info.report(&device, a.view()).rstsr_unwrap();
+        let view = a.view();
+        let contig = view.to_contig(RowMajor);
+        let host = DeviceToCpuAPI::<f64>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+        assert!((host[0] - 2.0).abs() < 1e-14, "{host:?}");
+        assert!((host[2] - 0.5).abs() < 1e-14, "{host:?}");
+        assert!((host[3] - 2.5).abs() < 1e-14, "{host:?}");
+        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(pivots, [1, 2]);
+        // the Hermitian complex form has no legacy route
+        let a = rt::asarray((
+            vec![Complex::new(2.0, 0.0), Complex::new(1.0, 1.0), Complex::new(1.0, -1.0), Complex::new(3.0, 0.0)],
+            [2, 2].c(),
+            &device,
+        ))
+        .into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let info = InfoSlot::new_f(device.stream(), "Lapack HETRF", InfoRule::NegativeOnly).rstsr_unwrap();
+        let err = {
+            let _pin = forced_gate(Gate::Legacy);
+            // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
+            unsafe {
+                <DeviceCuda as CusolverSytrfDriverAPI<Complex<f64>, true>>::driver_sytrf(
+                    &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
+                )
+            }
+        }
+        .expect_err("the legacy arm has no Hermitian route");
         assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
     }
 }

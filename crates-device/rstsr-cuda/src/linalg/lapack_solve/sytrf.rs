@@ -12,12 +12,12 @@
 //! error. The CPU reads `info` back to tell the two apart; here the slot's
 //! [`InfoRule::NegativeOnly`] does, with no host wait.
 //!
-//! `HERMI` selects the CPU's `?hetrf` for a Hermitian complex operand. The
-//! legacy cuSOLVER API has no `?hetrf` (the generic `cusolverDnXhetrf` needs
-//! CUDA 13.4) and its complex `?sytrf` is the symmetric factorization (no
-//! conjugation), so the Hermitian complex form has no route here and the
-//! driver refuses it as `UnImplemented`; real dtypes are unaffected (a real
-//! symmetric matrix is Hermitian).
+//! `HERMI` selects the CPU's `?hetrf` for a Hermitian complex operand: the
+//! generic `cusolverDnXhetrf` (CUDA 13.4) where the loaded library exports it,
+//! a refusal as `UnImplemented` otherwise — the legacy family has no `?hetrf`,
+//! and its complex `?sytrf` is the symmetric factorization (no conjugation).
+//! Real dtypes are unaffected: a real symmetric matrix is Hermitian, so the
+//! symmetric route serves them.
 
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
@@ -69,7 +69,8 @@ where
 {
     /// Bunch–Kaufman factorization without the singularity check: the packed
     /// factors (`?SYTRF` / `?HETRF`), LAPACK's signed `ipiv` and `info`. The
-    /// complex `HERMI` form is refused (see the module doc).
+    /// complex `HERMI` form needs the generic `cusolverDnXhetrf` (see the
+    /// module doc).
     ///
     /// `info > 0` reports `D(info, info)` exactly zero: the factorization is
     /// complete and the factors are valid, `D` is singular.

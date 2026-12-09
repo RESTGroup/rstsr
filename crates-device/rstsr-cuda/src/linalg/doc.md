@@ -34,10 +34,19 @@ line and what it needs differ.
 An X entry is preferred where it is ungated on every supported toolkit: it
 covers the four dtypes in one call, so the routine needs no per-routine scalar
 trait. Where the X entry needs a newer toolkit than the legacy typed entry
-does, the legacy one is taken, with the reason in the routine's translation
-doc. So `syevd` and `potrf` call `cusolverDnX<routine>`; `sytrf` takes the
-legacy typed factor (`cusolverDnXsytrf` is CUDA 13.4) and pairs it with the
-ungated `cusolverDnXsytrs`; `sygvd` (13.2) stays on the legacy typed call.
+does, the routine asks [`cusolver_wrap::version`] at run time: the generic
+entry where the loaded library exports it, the legacy typed one otherwise,
+and the reason is in the routine's translation doc. `syevd` and `potrf` have
+only the generic form and call it outright; `sygvd` (13.2) stays on the legacy
+typed call for now.
+
+`sytrf` and `sysv` carry both: the generic `Xsytrf` (CUDA 13.4) and the
+legacy typed `?sytrf` as its fallback, with the solve `Xsytrs`, whose pivots
+are the generic API's `i64` (the legacy arm widens them with `astype`). The
+Hermitian complex form is `Xhetrf` + `Xhetrs` or a refusal: no legacy
+`?hetrf` exists, and the legacy complex `?sytrf` factors the *symmetric*
+matrix. `RSTSR_CUDA_GATE=x` or `legacy` pins one arm for a test or a caller
+who wants the conservative route.
 
 The eigensolvers are translated in the CPU's three tiers (ADR-0009, the
 `lapacke-translation` recipe), in the routine's translation file: the typed
@@ -52,13 +61,13 @@ statements. `potrf` carries its `_work` tier too (the CPU thunk's
 takes the flip route, so only a direct call reaches the row-major arm.
 `syevd` and `potrf` call the 64-bit generic entry (`cusolverDnX<routine>`),
 so they have no per-routine scalar trait: one call covers the four dtypes.
-`sytrf` and `sysv` route by the gate (see above): the legacy typed `?sytrf`
-is ungated where `cusolverDnXsytrf` needs CUDA 13.4, so the factorization is
-the legacy entry (one `CusolverSytrfScalar` body per dtype,
-with the host `lwork` query — the CPU vendor file's shape), and the solve is
-`cusolverDnXsytrs`, the generic entry, whose pivots are `i64`: the
-composition widens them with `astype` and gives the solve its own slot.
-There is no legacy `?hetrf`, so the Hermitian complex form is refused.
+`sytrf` and `sysv` route by the gate (see above): the file named after the
+CPU routine holds the dispatch, and the `x`-prefixed neighbours hold the
+generic routes. The legacy typed `?sytrf` keeps the CPU vendor file's shape
+(one `CusolverSytrfScalar` body per dtype, with the host `lwork` query); the
+generic factorizations are one `dataTypeA` call for the four dtypes, and the
+solve's `i64` pivots are the generic API's own (the legacy arm widens them
+with `astype`, and the seam narrows them back to the CPU's `i32`).
 `trsm` has no `_work` tier, as its CPU vendor file has none (cblas takes
 row-major natively).
 

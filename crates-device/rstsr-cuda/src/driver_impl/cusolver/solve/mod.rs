@@ -3,5 +3,8 @@
 // routes with the dispatch that picks between them.
 pub mod sysv;
 pub mod sytrf;
+pub mod xhetrf;
+pub mod xhetrs;
 pub mod xpotrf;
+pub mod xsytrf;
 pub mod xsytrs;

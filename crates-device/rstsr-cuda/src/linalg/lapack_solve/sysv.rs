@@ -1,15 +1,15 @@
 //! The CUDA `SYSV_` builder, a line-for-line twin of
 //! `rstsr_blas_traits::lapack_solve::sysv` (the CPU builder cannot be shared:
 //! its `BlasDriverBaseAPI` pins `Raw = Vec<T>`). The translation it calls —
-//! the composed `?sytrf` + `cusolverDnXsytrs` pair — is
+//! the composed factorization + solve pair — is
 //! `driver_impl/cusolver/solve/sysv.rs`; the seam trait below is the CPU's
 //! `SYSVDriverAPI`, redeclared beside the builder (ADR-0013).
 //!
 //! The `info` contract is the CPU builder's: a singular (or otherwise
 //! failing) call fails both outputs, which are NaN-filled and recorded, or
 //! raised under the `linalg_check_info` flag. As in the `sytrf` builder, the
-//! Hermitian complex form is refused (the legacy complex factorization is the
-//! symmetric one).
+//! Hermitian complex form is the generic `Xhetrf` + `Xhetrs` pair (CUDA 13.4)
+//! or a refusal.
 
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;

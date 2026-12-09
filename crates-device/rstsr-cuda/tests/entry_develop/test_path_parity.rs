@@ -76,11 +76,24 @@ const EXPRESSED_ELSEWHERE: &[(&str, &str)] = &[
 
 /// Device translations with no CPU source, and the reason (the reverse check's
 /// escape hatch: a device-only tier is a declared deviation, not an orphan).
-const DEVICE_ONLY: &[(&str, &str)] = &[(
-    "src/driver_impl/cusolver/solve/xsytrs.rs",
-    "the generic Xsytrs solve has no CPU twin: `?sytrs` is not a builder on either tree, and its \
-     pivots are the generic entry's i64, so the composition lives in `solve/sysv.rs`",
-)];
+const DEVICE_ONLY: &[(&str, &str)] = &[
+    (
+        "src/driver_impl/cusolver/solve/xhetrf.rs",
+        "the CPU tree translates no `?hetrf`: the Hermitian indefinite form reaches it only through \
+         `?sysv`'s internal choice, and the generic entry serves the complex Hermitian form the \
+         legacy symmetric `?sytrf` cannot",
+    ),
+    (
+        "src/driver_impl/cusolver/solve/xhetrs.rs",
+        "the CPU tree translates no `?hetrs`, and no CPU routine takes the generic entry's 64-bit \
+         pivots; the composition that uses it is `solve/sysv.rs`",
+    ),
+    (
+        "src/driver_impl/cusolver/solve/xsytrs.rs",
+        "the generic Xsytrs solve has no CPU twin: `?sytrs` is not a builder on either tree, and its \
+         pivots are the generic entry's i64, so the composition lives in `solve/sysv.rs`",
+    ),
+];
 
 /// The CPU linalg entries (`rstsr-linalg-traits/src/blas_impl/<name>.rs`) and
 /// their device twins (`src/linalg/func_impl/<name>.rs`): one file per entry,

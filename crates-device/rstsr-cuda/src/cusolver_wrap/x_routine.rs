@@ -2,11 +2,16 @@
 //! the (device, host) byte workspace pair the X routines take.
 
 use crate::buffer::CudaBuffer;
-use crate::cusolver_wrap::check;
+use crate::cusolver_wrap::{check, flags, CusolverScalar};
 use crate::device::DeviceCuda;
+use crate::dtype::CudaBlasFloat;
+use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 use core::ffi::c_void;
-use cudarc::cusolver::sys::{cusolverDnCreateParams, cusolverDnDestroyParams, cusolverDnParams_t};
+use cudarc::cusolver::sys::{
+    cusolverDnCreateParams, cusolverDnDestroyParams, cusolverDnParams_t, cusolverDnXhetrf, cusolverDnXhetrf_bufferSize,
+    cusolverDnXsytrf, cusolverDnXsytrf_bufferSize,
+};
 
 /// The generic-API options (`cusolverDnCreateParams`), dropped on scope exit.
 /// A fresh structure selects the library's default algorithm: the
@@ -68,4 +73,108 @@ impl XWorkspace {
     pub(crate) fn host_bytes(&self) -> usize {
         self.host_bytes
     }
+}
+
+/// The generic indeterminate factorization the two entries share
+/// (`cusolverDnXsytrf`, `cusolverDnXhetrf`): the workspace query, the byte
+/// workspace pair and the call. `HERMITIAN` selects the entry; either way the
+/// pivots are the generic API's 64-bit ones and the solve is `Xsytrs`/`Xhetrs`
+/// with the same width.
+///
+/// # Safety
+/// `a` is an `[n, n]` column-major operand through `lda` and `ipiv` has `n`
+/// entries; both, and `info`, live on the device's stream.
+pub(crate) unsafe fn factorize_indefinite<T, const HERMITIAN: bool>(
+    device: &DeviceCuda,
+    uplo: FlagUpLo,
+    n: usize,
+    a: *mut T,
+    lda: usize,
+    ipiv: *mut i64,
+    info: &InfoSlot,
+) -> Result<()>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let routine = if HERMITIAN { "hetrf" } else { "sytrf" };
+    let handle = device
+        .stream()
+        .cusolver()
+        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+    let params = Params::new_f()?;
+    let (mut device_bytes, mut host_bytes) = (0usize, 0usize);
+    // SAFETY: the caller guarantees live operands; the sizes are host outputs
+    // (the pointers are read for alignment only)
+    let status = unsafe {
+        if HERMITIAN {
+            cusolverDnXhetrf_bufferSize(
+                handle.cu(),
+                params.cu(),
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_COMPUTE_TYPE,
+                &mut device_bytes,
+                &mut host_bytes,
+            )
+        } else {
+            cusolverDnXsytrf_bufferSize(
+                handle.cu(),
+                params.cu(),
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_COMPUTE_TYPE,
+                &mut device_bytes,
+                &mut host_bytes,
+            )
+        }
+    };
+    check(if HERMITIAN { "hetrf buffer size" } else { "sytrf buffer size" }, status)?;
+    let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+    // SAFETY: the caller guarantees live operands and the workspace pair
+    let status = unsafe {
+        if HERMITIAN {
+            cusolverDnXhetrf(
+                handle.cu(),
+                params.cu(),
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_COMPUTE_TYPE,
+                workspace.device_ptr_mut(),
+                workspace.device_bytes(),
+                workspace.host_ptr_mut(),
+                workspace.host_bytes(),
+                info.device_ptr(),
+            )
+        } else {
+            cusolverDnXsytrf(
+                handle.cu(),
+                params.cu(),
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_COMPUTE_TYPE,
+                workspace.device_ptr_mut(),
+                workspace.device_bytes(),
+                workspace.host_ptr_mut(),
+                workspace.host_bytes(),
+                info.device_ptr(),
+            )
+        }
+    };
+    check(routine, status)
 }
