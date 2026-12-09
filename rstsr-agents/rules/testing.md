@@ -76,8 +76,8 @@ clippy/rustfmt run outside the tiers (always, on every PR).
   push to main; on PRs only when the `ci:full` label is added (or when a
   future device-path filter matches).
 - **T3 — pre-release**: `tier3-no-std` (push to main + manual),
-  `tier3-faer-py-wheel` (manual). CUDA conformance will land here, moving to
-  T2 if a GPU-capable CI vendor becomes available.
+  `tier3-faer-py-wheel` (manual), and CUDA conformance (`tier3-cuda.yml`),
+  which moves to T2 if a GPU-capable CI vendor becomes available.
 - **T4 — manual / big-version-change**: benchmarks (when they exist), and
   MKL / BLIS / AOCL / KML for now (no CI; exercised locally via
   `RSTSR_DEV=1` + the dev `build.rs`, see each crate's `tests/README.md`).
@@ -96,7 +96,14 @@ Release process runs the T3/T4 checklists (skill `crate-publish`).
 2. Symlink set: `core_func/`, `test_utils/`, `test_issues/` from
    rstsr-core. BLAS device crates additionally symlink `driver_impl/` +
    `linalg_func/` from `rstsr-blas-traits/src/blas_tests_impl/` and declare
-   the `tests_driver_impl` / `tests_linalg_func` conformance entries.
+   the `tests_driver_impl` / `tests_linalg_func` conformance entries. A
+   non-BLAS device (`rstsr-cuda`) instead keeps its own `src/driver_impl/`
+   tree and symlinks the `linalg_func` files it implements one by one under
+   `tests/linalg_func/`, with a real `func_{f64,c64}/mod.rs` listing them
+   and providing the hooks. Its entries are the auto-discovered
+   `tests/entry_linalg_cuda.rs` (the conformance body) and
+   `tests/entry_develop/` (the device contracts); it has no `[[test]]`
+   section and no `tests_driver_impl` / `tests_linalg_func` target.
 3. Divergences: a dedicated real file may replace one individual symlink only
    when device semantics genuinely differ (KML `gesvd.rs` precedent). Record
    the crate's entry set and every divergence in its `tests/README.md`.

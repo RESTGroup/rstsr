@@ -105,9 +105,9 @@ rstsr-blas-traits/                         rstsr-cuda/src/
 │   ├── trait_def.rs        driver lists   │   └── (no twin: one device, no lists — row S)
 │   └── util/{util_error,util_layout,..}   │   └── util/                 (§5 row U)
 ├── driver_impl/                           ├── driver_impl/
-│   ├── mod.rs              (symlinked)    │   ├── mod.rs                the device's impls (`pub`)
-│   ├── cblas/blas3/trsm.rs                │   ├── cublas/blas3/trsm.rs  ← cblas/ → cublas/
-│   └── lapack/{solve/potrf, eigh/syevd..} │   └── cusolver/{solve/potrf, eigh/syevd..}
+│   ├── cblas/blas3/trsm.rs                │   ├── mod.rs                the device's own (`pub`)
+│   └── lapack/{solve/potrf, eigh/syevd..} │   ├── cublas/blas3/trsm.rs  ← cblas/ → cublas/
+│                                          │   └── cusolver/{solve/potrf, eigh/syevd..}
 └── (rstsr-native-impl/cpu_serial/         └── kernels/transpose.rs      ← the orderchange kernels
      transpose.rs: orderchange_out_*)
 ```
@@ -195,8 +195,8 @@ optional outputs (P′).
 | **S** | `pub trait SYEVDDriverAPI<T>` in `src/lapack_eigh/syevd.rs`, listed in `LapackDriverAPI` | `pub trait CusolverSyevdDriverAPI<T>` in `linalg/lapack_eigh/syevd.rs`; **not listed anywhere** | same name + `Cusolver`/`Cublas` prefix. The CPU's `trait_def.rs` list has no device twin: there is one device type, so the builder bounds its own seam (`DeviceCuda: CusolverSyevdDriverAPI<T>`) and a list would be a second registry of the same fact |
 | **P** | `a: *mut T, lda: usize` (and `b`, `c`, ..) | `a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>` — `lda` derived inside through `testify_ld`/`ld` | §4(2); the builder's `overwritable_convert` result is passed as is. **The one signature change.** A `*mut T` seam is possible only by dropping the ordering guards; see §10. Exception: `potrf`'s seam also carries `lda` — its builder flips `uplo` and passes `ColMajor`, so the call's `ld` is not derivable from the seam's `order`; the CPU builder's `testify_ld(layout_order)` line stays in the device builder |
 | **P′** | `u: *mut T, ldu: usize` with `null_mut()` when the job produces nothing (`gesvd`'s `u_f.as_mut().map_or(null_mut, ..)`) | `u: Option<&mut TensorMutable<'_, T, DeviceCuda, Ix2>>` | the optional output of a job-flag routine: `None` is the CPU's null pointer; the thunk skips the output's scratch and write-back under `if let Some(u)` where the CPU has `if !u.is_null()` / `jobu != 'N'` |
-| **N** | a non-square operand: `lda_t = m.max(1)`, `ldu_t = nrows_u.max(1)`, `Layout::new_unchecked([m, n], [lda, 1], 0)` | `pack_r2c`/`unpack_c2r` over `[nrow, ncol]` with `ld_t = nrow.max(1)` (the kernel is already general; the bridge wrapper takes the shape) | the scratch is the operand **relaid out**, `[nrow, ncol]` column-major; found walking `gesvd`, not `syevd` |
-| **I′** | `if *info != 0 { return *info; }` — or, for a routine whose `info > 0` is a valid result, `if *info < 0 { return *info; }` (`getrf`: the factors are handed out by `lu`) | the write-back guard's comparison, per routine: `Guard::Zero` / `Guard::NonNegative` passed with the slot | the skill's §3 exception, carried as a parameter of row I rather than a second mechanism |
+| **N** | a non-square operand: `lda_t = m.max(1)`, `ldu_t = nrows_u.max(1)`, `Layout::new_unchecked([m, n], [lda, 1], 0)` | `pack_r2c`/`unpack_c2r` with the operand's `[nrow, ncol]` and `ld_t = nrow.max(1)`. **The wrapper is square-only today** (`let [n, _] = *a.shape()`, `linalg/layout.rs`); a rectangular operand generalises it — an addition, not a substitution | the scratch is the operand **relaid out**, `[nrow, ncol]` column-major; found walking `gesvd`, not `syevd` |
+| **I′** | `if *info != 0 { return *info; }` — or, for a routine whose `info > 0` is a valid result, `if *info < 0 { return *info; }` (`getrf`: the factors are handed out by `lu`) | the write-back guard is the routine's `InfoSlot`: `unpack_c2r(.., info)` hands `Some(info.buf())` to the kernel, which returns early on a nonzero slot. A routine whose `info > 0` is *valid* needs a per-routine comparison on the slot (`InfoRule`); **not built yet** — today `report` fails any nonzero, and `getrf` is the first routine that needs the rule | the skill's §3 exception, carried as a parameter of row I rather than a second mechanism |
 | **I** | `info: *mut blas_int` / `return blas_int`; `*info = -5`; `if *info != 0 { return *info; }` | `info: &InfoSlot`; a host-side check `rstsr_assert!(..)` raising `InvalidLayout`/`MemoryError`; the write-back kernel takes `Some(info.buf())` and returns early on a nonzero slot | §4(1). **Never write the slot from the host** (an illegal access — P10). The CPU's integer codes are a `blas_int` convention; a `Result`-returning tier reports with `Err`, and `map_lapack_info`'s mapping is reached directly |
 | **K** | `orderchange_out_r2c_ix2_cpu_serial(&mut a_t, &la_t, a_slice, &la)` / `orderchange_out_c2r_ix2_cpu_serial(a_slice, &la, &a_t, &la_t)` | `pack_r2c(device, order, a.view_mut(), "A")` → `Packed` / `unpack_c2r(device, order, &packed, a.view_mut(), "A", guard)` | the same primitive: a **relayout** of the same logical matrix (not a transpose — P9). The `Packed` is the CPU's `a_t` + `lda_t` + the borrowed-or-owned pointer, in one value. **Every** bridged write-back — the input's and each output's (`gesvd`: `a`, `u`, `vt`) — carries the same guard, as the CPU's single `return` precedes them all |
 | **A** | `uninitialized_vec(lda_t * n.max(1))`, `Err(_) => return -1011` | `CudaBuffer::<T>::new_f(device.stream(), lda_t * n.max(1))?` | the scratch; a failed allocation is `-1011` on the CPU, `MemoryError` here (row I) |
@@ -381,11 +381,10 @@ The test's lists are reviewed state:
   that tier's file: the cblas GEMM rows are the matmul tier's
   (`src/matmul/drivers/cublas.rs`), which predates this tree.
 
-A listed path that gains a twin fails the test, as does a path listed
-twice or an entry without a reason; the second test walks the device roots
-back and fails an orphan translation. Adding a routine to the CPU tree
-without a device twin or a declared entry fails here, not in a reader's
-memory.
+A listed path that gains a twin fails the test, as does an entry without a
+reason; the second test walks the device roots back and fails an orphan
+translation. Adding a routine to the CPU tree without a device twin or a
+declared entry fails here, not in a reader's memory.
 
 ## 10. Open points (the owner's rulings)
 

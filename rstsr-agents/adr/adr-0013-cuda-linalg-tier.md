@@ -139,11 +139,13 @@ cuSOLVER calls block the host, so the information is there — and the
 policy is still the uniform one: a free read-back is not a reason for a
 second error contract in the tier.
 
-The other recorded divergence is the driver-name set: the CPU accepts
-`eig`'s `"ev"`/`"evj"` and `eigvals`'s `"gv"`/`"gvj"`; CUDA has no
-`eig`/`eigvals`, so every name outside the bound routines' set is refused
-with `InvalidValue` (skill `driver-translation-parity` §7 owns the class,
-and `tests/entry_develop/test_linalg_entries.rs` tests it).
+The other recorded divergence is the driver-name set: the CPU's `eigh`
+accepts `"ev"`/`"evd"` (standard) and `"gv"`/`"gvd"` (generalized), and its
+`svd` accepts `"gesdd"`/`"gesvd"`; CUDA binds `syevd`/`sygvd` only, so
+`"ev"` and `"gv"` are refused with `InvalidValue` (skill
+`driver-translation-parity` §7 owns the class, and
+`tests/entry_develop/test_linalg_entries.rs` tests it). `eig`/`eigvals`
+have no driver set on either side: they are absent from the device.
 
 ### 5. Machine layer
 

@@ -311,8 +311,9 @@ info.report(&device, a.view())?;
   device crate's real `func_*/mod.rs` lists the modules it implements and
   provides the hooks; every fingerprint stays the CPU's.
 - **The `_work`-tier unit tests are an exception to the placement below**:
-  they live in the translation file's `#[cfg(test)] mod tests` (the tier is
-  `pub(crate)`, an integration test cannot reach it).
+  they live in the translation file's `#[cfg(test)] mod tests`, beside the
+  raw-pointer branch they pin. The tiers are `pub` (the builders reach
+  them), so this is a placement choice, not a visibility constraint.
 - **CUDA-specific contracts** go to `tests/entry_develop/`: the builder
   alone in `test_linalg_builders.rs` (the layout cells, the write-back of
   mutable inputs, the info contract), through the entry in
