@@ -208,6 +208,14 @@ factorization and its solve; `solve_general` `gesv`'s two calls;
 `matrix_power` one `inv` for a negative power plus the squaring chain of
 `matmul` calls per slice.
 
+The QR and SVD builders follow the `potrf` rows: on a column-major operand
+the workspace (queried on the host, as the eigensolvers' are) and the info
+slot, then one poison launch; on a row-major one the pack scratch of `a`
+(written back) and, for `gesvd`, one scratch per requested factor, each with
+its own pack and write-back. `gesvd` also allocates the builder's own
+results — `s`, the zero-filled `superb` slot, and the `u`/`vt` buffers the
+caller does not pass — and `geqrf`/`orgqr` the `tau` vector.
+
 Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
 scratch allocation and upload), `cho_factor` the same when `clean`,
 `cho_solve` two `trsm` calls (and two `conj` launches for an out-of-order
@@ -246,10 +254,11 @@ stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
-The seventeen entries `cholesky`, `cho_factor`, `cho_solve`,
+The twenty-three entries `cholesky`, `cho_factor`, `cho_solve`,
 `solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`,
 `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
-`inv` and `vector_norm` are line-for-line twins of
+`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
+`matrix_norm` are line-for-line twins of
 `rstsr_linalg_traits::blas_impl` (the API traits are in
 `rstsr_linalg_traits::traits_def`; `rt::linalg` is
 `rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
@@ -297,11 +306,24 @@ The C5/C6 entries carry the deviations their routines force:
 - `matrix_power` composes the device's own `inv` and the generic `matmul`
   driver for integer powers, and refuses a negative power of a singular
   slice. It is real-typed only: the inverse it builds on is a real fold.
-- `vector_norm` reduces with the device's `sum`/`max`/`min`/`pow` and the
-  fused L2 kernel (`ReduceAcc`). The L2 fold is real, so the entry is bound on
-  `CudaBlasFloat<Real = T>` and complex input is a declared gap; `matrix_norm`
-  is a gap too (its `±2` and `'nuc'` orders need `svdvals`), which is why the
-  shared `norm` corpus body lands with the matrix half.
+- `qr` is the CPU twin down to the `Reduced`/`Complete` modes; `geqrf` takes
+  the generic `Xgeqrf` and `orgqr` the typed `?orgqr`/`?ungqr` pair (cuSOLVER
+  has no generic `orgqr`), both through the layout branch.
+- `svd`, `svdvals`, `pinv` and `matrix_rank` build on one `gesvd` seam, which
+  takes the generic `Xgesvd`. Two deviations are declared at the driver: the
+  entry has no `superb` (the bidiagonal data stays in its workspace, so the
+  builder's slot is zero-filled at the CPU's shape), and `Xgesvd` refuses a
+  wide operand (`m < n`), so the driver factors the conjugate transpose and
+  relays both factors back (`A = (VT')^H S (U')^H`). `pinv` keeps the CPU's
+  `take_while` rank rule; `matrix_rank` folds the singular-value mask on the
+  host (the device has no `bool` reduce), one read for the stack.
+- `vector_norm` and `matrix_norm` reduce with the device's
+  `sum`/`max`/`min`/`pow` and the fused L2 kernel (`ReduceAcc`);
+  `matrix_norm`'s `±2` and `'nuc'` orders ask the device's `svdvals`. The L2
+  fold is real, so both entries are bound on `CudaBlasFloat<Real = T>` and
+  complex input is a declared gap (the shared `norm` corpus body lands for
+  `f64` only), and a strided operand is materialized first: the reduce kernel
+  contracts one contiguous block, where the CPU reduces in place.
 
 ## Drivers
 

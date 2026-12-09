@@ -26,6 +26,7 @@ mod lu_factor;
 mod lu_solve;
 mod matrix_power;
 mod matrix_rank;
+mod norm;
 mod pinv;
 mod qr;
 mod slogdet;

@@ -67,12 +67,12 @@ fn test_matrix_norm_nd() {
 
     let n = rt::linalg::matrix_norm((stacked.view(), "nuc"));
     assert_eq!(n.shape(), &[2]);
-    assert!((n[[0]] - 10.0).abs() < 1e-12);
-    assert!((n[[1]] - 20.0).abs() < 1e-12);
+    assert!((n.i(0).to_scalar() - 10.0).abs() < 1e-12);
+    assert!((n.i(1).to_scalar() - 20.0).abs() < 1e-12);
 
     let f = rt::linalg::matrix_norm((stacked.view(), "fro"));
-    assert!((f[[0]] - 84f64.sqrt()).abs() < 1e-12);
-    assert!((f[[1]] - 2.0 * 84f64.sqrt()).abs() < 1e-12);
+    assert!((f.i(0).to_scalar() - 84f64.sqrt()).abs() < 1e-12);
+    assert!((f.i(1).to_scalar() - 2.0 * 84f64.sqrt()).abs() < 1e-12);
 
     let k = rt::linalg::matrix_norm((stacked.view(), ("nuc", true)));
     assert_eq!(k.shape(), &[2, 1, 1]);
@@ -95,8 +95,8 @@ fn test_matrix_norm_nd_colmajor() {
     let stacked = rt::asarray((vec![1.0f64, 5.0, 3.0, 7.0, 2.0, 10.0, 6.0, 14.0], [2, 2, 2], &device));
     let n = rt::linalg::matrix_norm((stacked.view(), "nuc"));
     assert_eq!(n.shape(), &[2]);
-    assert!((n[[0]] - 10.0).abs() < 1e-12);
-    assert!((n[[1]] - 20.0).abs() < 1e-12);
+    assert!((n.i(0).to_scalar() - 10.0).abs() < 1e-12);
+    assert!((n.i(1).to_scalar() - 20.0).abs() < 1e-12);
 }
 
 // every norm order agrees with the per-slot 2-D call on stacks stored in both
@@ -146,8 +146,8 @@ fn test_matrix_norm_layouts() {
             let nd = rt::linalg::matrix_norm((stacked.view(), nrm));
             let d0: f64 = rt::linalg::matrix_norm((s0.view(), nrm)).to_scalar();
             let d1: f64 = rt::linalg::matrix_norm((s1.view(), nrm)).to_scalar();
-            assert!((nd[[0]] - d0).abs() <= 1e-12 + 1e-12 * d0.abs(), "{nrm:?} slot 0");
-            assert!((nd[[1]] - d1).abs() <= 1e-12 + 1e-12 * d1.abs(), "{nrm:?} slot 1");
+            assert!((nd.i(0).to_scalar() - d0).abs() <= 1e-12 + 1e-12 * d0.abs(), "{nrm:?} slot 0");
+            assert!((nd.i(1).to_scalar() - d1).abs() <= 1e-12 + 1e-12 * d1.abs(), "{nrm:?} slot 1");
         }
 
         // off-order storage: same logical stack, the other memory order, every
@@ -161,8 +161,8 @@ fn test_matrix_norm_layouts() {
             let nd = rt::linalg::matrix_norm((stacked_off.view(), nrm));
             let d0: f64 = rt::linalg::matrix_norm((s0.view(), nrm)).to_scalar();
             let d1: f64 = rt::linalg::matrix_norm((s1.view(), nrm)).to_scalar();
-            assert!((nd[[0]] - d0).abs() <= 1e-12 + 1e-12 * d0.abs(), "off-order {nrm:?} slot 0");
-            assert!((nd[[1]] - d1).abs() <= 1e-12 + 1e-12 * d1.abs(), "off-order {nrm:?} slot 1");
+            assert!((nd.i(0).to_scalar() - d0).abs() <= 1e-12 + 1e-12 * d0.abs(), "off-order {nrm:?} slot 0");
+            assert!((nd.i(1).to_scalar() - d1).abs() <= 1e-12 + 1e-12 * d1.abs(), "off-order {nrm:?} slot 1");
         }
 
         // a strided stack: every second slot of a 4-slot buffer (slots {0, 2}
@@ -201,8 +201,8 @@ fn test_matrix_norm_layouts() {
         let ref2 = rt::asarray((slot(0).iter().map(|x| 3.0 * x).collect::<Vec<f64>>(), [2, 2].c(), &device));
         let d0: f64 = rt::linalg::matrix_norm((ref0.view(), "nuc")).to_scalar();
         let d1: f64 = rt::linalg::matrix_norm((ref2.view(), "nuc")).to_scalar();
-        assert!((nd[[0]] - d0).abs() <= 1e-12 + 1e-12 * d0.abs());
-        assert!((nd[[1]] - d1).abs() <= 1e-12 + 1e-12 * d1.abs());
+        assert!((nd.i(0).to_scalar() - d0).abs() <= 1e-12 + 1e-12 * d0.abs());
+        assert!((nd.i(1).to_scalar() - d1).abs() <= 1e-12 + 1e-12 * d1.abs());
     }
 }
 
@@ -255,9 +255,9 @@ fn test_vector_norm_axis() {
     // axis = 0 -> column-wise 2-norms
     let n = rt::linalg::vector_norm((x.view(), (2, AxesIndex::Val(0))));
     assert_eq!(n.shape(), &[3]);
-    assert!((n[[0]] - 45f64.sqrt()).abs() < 1e-12);
-    assert!((n[[1]] - 66f64.sqrt()).abs() < 1e-12);
-    assert!((n[[2]] - 93f64.sqrt()).abs() < 1e-12);
+    assert!((n.i(0).to_scalar() - 45f64.sqrt()).abs() < 1e-12);
+    assert!((n.i(1).to_scalar() - 66f64.sqrt()).abs() < 1e-12);
+    assert!((n.i(2).to_scalar() - 93f64.sqrt()).abs() < 1e-12);
 
     // axis = None (the default) flattens; keepdims keeps both axes
     assert!((rt::linalg::vector_norm(x.view()).to_scalar() - 204f64.sqrt()).abs() < 1e-12);

@@ -34,12 +34,7 @@ struct Pair {
 
 /// CPU entry functions with no device twin, and why (a whole function, not a
 /// statement: the device surface has not reached it yet).
-const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[(
-    "src/linalg/func_impl/norm.rs",
-    "blas_impl_matrix_norm_f",
-    "declared gap: the matrix norm's `±2` and `'nuc'` orders need `svdvals`, which is not translated; \
-     the vector half is served",
-)];
+const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[];
 
 /// One declared difference of a pair: the CPU statements it removes, the
 /// device statements that replace them, and why.
@@ -633,7 +628,41 @@ const PAIRS: &[Pair] = &[
             },
         ],
     },
-    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/norm.rs", dev: "src/linalg/func_impl/norm.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/norm.rs",
+        dev: "src/linalg/func_impl/norm.rs",
+        exceptions: &[
+            // the device's reduce kernel contracts one contiguous block, so a
+            // strided operand is materialized first (the CPU reduces in place)
+            Exception {
+                cpu: &[],
+                dev: &[
+                    "let owned;",
+                    "let a = if a.layout().c_contig() || a.layout().f_contig() {",
+                    "a",
+                    "} else {",
+                    "owned = to_contig_f(&a, device.default_order())?.into_owned();",
+                    "owned.view().into_dyn()",
+                    "};",
+                ],
+                reason: "row S: the device's reduce kernel contracts one contiguous block; a strided \
+                         operand is materialized first (the CPU reduces it in place)",
+            },
+            Exception {
+                cpu: &[],
+                dev: &[
+                    "let owned;",
+                    "let a = if a.layout().c_contig() || a.layout().f_contig() {",
+                    "a",
+                    "} else {",
+                    "owned = to_contig_f(&a, device.default_order())?.into_owned();",
+                    "owned.view().into_dyn()",
+                    "};",
+                ],
+                reason: "row S: the same materialization in the vector half",
+            },
+        ],
+    },
     Pair {
         cpu: "rstsr-linalg-traits/src/blas_impl/solve_general.rs",
         dev: "src/linalg/func_impl/solve_general.rs",

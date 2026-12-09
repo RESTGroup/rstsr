@@ -25,7 +25,9 @@ use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
 // the entries CUDA implements; the other modules of the shared body are not
 // compiled. The `det` family reads its results through `to_scalar` and the LU
-// family through `raw_vec`, both one D2H copy on the device.
+// family through `raw_vec`, both one D2H copy on the device. `norm` is not
+// wired here: the device's norm reductions fold reals only, so the complex
+// arms are a declared gap (`src/linalg/func_impl/norm.rs`).
 mod cho_factor;
 mod cho_solve;
 mod cholesky;
