@@ -46,6 +46,28 @@ where
     DeviceToCpuAPI::<T>::to_cpu_vec(t.storage()).rstsr_unwrap()
 }
 
+/// The `usize` values of a result (`perm`, `piv`, ...) as host values.
+pub(crate) fn perm_vec<'a, R, D>(t: &'a TensorAny<R, usize, DeviceBLAS, D>) -> Vec<usize>
+where
+    D: DimAPI,
+    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<usize>>::Raw>,
+    DeviceBLAS: DeviceStorageAPI<usize> + DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>,
+    <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>>::ReprTo: DataIntoCowAPI<'a>,
+{
+    host_row_major(t).raw().to_vec()
+}
+
+/// The `usize` values of a result as host `f64` values, for `fingerprint`.
+pub(crate) fn perm_vec_f64<'a, R, D>(t: &'a TensorAny<R, usize, DeviceBLAS, D>) -> Tensor<f64, DeviceCpuSerial, D>
+where
+    D: DimAPI,
+    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<usize>>::Raw>,
+    DeviceBLAS: DeviceStorageAPI<usize> + DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>,
+    <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>>::ReprTo: DataIntoCowAPI<'a>,
+{
+    host_row_major(t).map(|&v| v as f64)
+}
+
 /// Shape of a stack in the axis convention of the device order `order`
 /// (matrix axes last under `RowMajor`, first under `ColMajor`).
 pub(crate) fn stacked(batch: &[usize], inner: &[usize], order: FlagOrder) -> Vec<usize> {

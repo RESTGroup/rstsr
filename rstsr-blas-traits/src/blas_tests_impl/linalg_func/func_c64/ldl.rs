@@ -7,26 +7,14 @@ type LdlTupleC = (Tensor<c64, DeviceBLAS, Ix2>, Tensor<c64, DeviceBLAS, Ix2>, Te
 
 /// Hermitian matrix (`n`, `n`) from `a`: `a + aᴴ`.
 fn hermitize(a: TensorView<'_, c64, DeviceBLAS, Ix2>) -> Tensor<c64, DeviceBLAS, Ix2> {
-    let n = a.shape()[0];
-    let mut h = a.view().to_owned();
-    for i in 0..n {
-        for j in 0..n {
-            h[[i, j]] = a[[i, j]] + a[[j, i]].conj();
-        }
-    }
-    h
+    let t = rt::conj(a.view().into_reverse_axes()).into_owned();
+    a.to_owned() + t
 }
 
 /// Symmetric matrix (`n`, `n`) from `a`: `a + aᵀ`.
 fn symmetrize(a: TensorView<'_, c64, DeviceBLAS, Ix2>) -> Tensor<c64, DeviceBLAS, Ix2> {
-    let n = a.shape()[0];
-    let mut s = a.view().to_owned();
-    for i in 0..n {
-        for j in 0..n {
-            s[[i, j]] = a[[i, j]] + a[[j, i]];
-        }
-    }
-    s
+    let t = a.view().into_reverse_axes().to_owned();
+    a.to_owned() + t
 }
 
 /// Self-validation of one Hermitian result: `lu[perm, :]` unit triangular,
@@ -45,13 +33,15 @@ fn check_ldl(
     assert_eq!(lu.shape(), &[n, n], "lu shape, {at}");
     assert_eq!(d.shape(), &[n, n], "d shape, {at}");
     assert_eq!(perm.shape(), &[n], "perm shape, {at}");
-    let mut sorted = perm.raw().to_vec();
+    let perm_vals = perm_vec(perm);
+    let mut sorted = perm_vals.clone();
     sorted.sort_unstable();
     assert_eq!(sorted, (0..n).collect::<Vec<_>>(), "perm is a permutation, {at}");
-    for row in 0..n {
-        let src = perm[[row]];
+    let lu_h = host_row_major(lu);
+    let d_h = host_row_major(d);
+    for (row, &src) in perm_vals.iter().enumerate() {
         for col in 0..n {
-            let v = lu[[src, col]];
+            let v = lu_h[[src, col]];
             if col == row {
                 assert!((v - c64!(1.0, 0.0)).norm() < 1e-13, "unit diagonal of lu[perm] ({src}, {col}), {at}");
             } else if (lower && col > row) || (!lower && col < row) {
@@ -62,14 +52,14 @@ fn check_ldl(
     for i in 0..n {
         for j in 0..n {
             if (i as isize - j as isize).abs() >= 2 {
-                assert_eq!(d[[i, j]], c64!(0.0, 0.0), "d band ({i}, {j}), {at}");
+                assert_eq!(d_h[[i, j]], c64!(0.0, 0.0), "d band ({i}, {j}), {at}");
             }
         }
     }
     let mut blocks = 0;
     let mut k = 0;
     while k + 1 < n {
-        let off = if lower { d[[k + 1, k]] } else { d[[k, k + 1]] };
+        let off = if lower { d_h[[k + 1, k]] } else { d_h[[k, k + 1]] };
         if off != c64!(0.0, 0.0) {
             blocks += 1;
             k += 2;
@@ -79,8 +69,8 @@ fn check_ldl(
     }
     for i in 0..n {
         for j in (i + 1)..n {
-            let expected = if hermitian { d[[j, i]].conj() } else { d[[j, i]] };
-            assert_eq!(d[[i, j]], expected, "d Hermitian/symmetric ({i}, {j}), {at}");
+            let expected = if hermitian { d_h[[j, i]].conj() } else { d_h[[j, i]] };
+            assert_eq!(d_h[[i, j]], expected, "d Hermitian/symmetric ({i}, {j}), {at}");
         }
     }
     let prod = rt::matmul(rt::matmul(lu.view(), d.view()), conj_transpose_for(lu, hermitian).view());
@@ -89,21 +79,19 @@ fn check_ldl(
 
 /// `luᴴ` for the Hermitian form, `luᵀ` for the symmetric one.
 fn conj_transpose_for(a: &Tensor<c64, DeviceBLAS, Ix2>, hermitian: bool) -> Tensor<c64, DeviceBLAS, Ix2> {
-    let n = a.shape()[0];
-    let mut t = a.view().to_owned();
-    for i in 0..n {
-        for j in 0..n {
-            t[[i, j]] = if hermitian { a[[j, i]].conj() } else { a[[j, i]] };
-        }
+    let t = a.view().into_reverse_axes().to_owned();
+    if hermitian {
+        rt::conj(t.view()).into_owned()
+    } else {
+        t
     }
-    t
 }
 
 #[test]
 fn test_ldl() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<c64>('a');
-    let base = rt::asarray((&a_vec[..1024 * 1024], [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let base = rt::asarray((a_vec[..1024 * 1024].to_vec(), [1024, 1024].c(), &device)).into_dim::<Ix2>();
     let h = hermitize(base.view());
 
     // Hermitian lower (the default)
@@ -112,14 +100,14 @@ fn test_ldl() {
     assert_eq!(result.perm.shape(), &[1024], "perm shape");
     assert!((fingerprint(&result.lu.abs()) - -40.081477868486445).abs() < 1e-8, "fp(lu)");
     assert!((fingerprint(&result.d.abs()) - -755.7217236720919).abs() < 1e-8, "fp(d)");
-    assert!((fingerprint(&result.perm.map(|&v| v as f64)) - -5295.552240978868).abs() < 1e-8, "fp(perm)");
+    assert!((fingerprint(&perm_vec_f64(&result.perm)) - -5295.552240978868).abs() < 1e-8, "fp(perm)");
     check_ldl(&h, &result.lu, &result.d, &result.perm, true, true, "hermitian lower");
 
     // Hermitian upper
     let result: LdlOutC = rt::linalg::ldl((h.view(), Upper));
     assert!((fingerprint(&result.lu.abs()) - 51.80872092720819).abs() < 1e-8, "fp(lu), upper");
     assert!((fingerprint(&result.d.abs()) - -180.08681799670805).abs() < 1e-8, "fp(d), upper");
-    assert!((fingerprint(&result.perm.map(|&v| v as f64)) - 2583.421176397793).abs() < 1e-8, "fp(perm), upper");
+    assert!((fingerprint(&perm_vec_f64(&result.perm)) - 2583.421176397793).abs() < 1e-8, "fp(perm), upper");
     check_ldl(&h, &result.lu, &result.d, &result.perm, false, true, "hermitian upper");
 
     // complex symmetric (hermitian = false), lower
@@ -127,7 +115,7 @@ fn test_ldl() {
     let result: LdlOutC = rt::linalg::ldl((s.view(), false));
     assert!((fingerprint(&result.lu.abs()) - 33.91460680449423).abs() < 1e-8, "fp(lu), symmetric");
     assert!((fingerprint(&result.d.abs()) - 184.86531997112618).abs() < 1e-8, "fp(d), symmetric");
-    assert!((fingerprint(&result.perm.map(|&v| v as f64)) - 1695.0944808739519).abs() < 1e-8, "fp(perm), symmetric");
+    assert!((fingerprint(&perm_vec_f64(&result.perm)) - 1695.0944808739519).abs() < 1e-8, "fp(perm), symmetric");
     check_ldl(&s, &result.lu, &result.d, &result.perm, true, false, "symmetric lower");
 }
 
@@ -136,7 +124,7 @@ fn test_ldl_relations() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<c64>('a');
     for n in [1usize, 2, 3, 5, 6] {
-        let base = rt::asarray((&a_vec[..n * n], [n, n].c(), &device)).into_dim::<Ix2>();
+        let base = rt::asarray((a_vec[..n * n].to_vec(), [n, n].c(), &device)).into_dim::<Ix2>();
         let h = hermitize(base.view());
         let s = symmetrize(base.view());
         for lower in [true, false] {
@@ -162,28 +150,35 @@ fn test_ldl_2x2_blocks() {
         let uplo = if lower { Lower } else { Upper };
         let at = format!("hermitian 2x2, {}", if lower { "lower" } else { "upper" });
         let result: LdlOutC = rt::linalg::ldl((a.view(), uplo));
-        assert_eq!(result.perm.raw().to_vec(), vec![0, 1], "perm, {at}");
-        assert_eq!(result.d[[0, 0]], c64!(0.0, 0.0), "d[0, 0], {at}");
-        assert_eq!(result.d[[1, 1]], c64!(0.0, 0.0), "d[1, 1], {at}");
-        assert_eq!(result.d[[0, 1]], c64!(1.0, 1.0), "d[0, 1], {at}");
-        assert_eq!(result.d[[1, 0]], c64!(1.0, -1.0), "d[1, 0], {at}");
+        assert_eq!(perm_vec(&result.perm), vec![0, 1], "perm, {at}");
+        let d = host_row_major(&result.d);
+        let lu = host_row_major(&result.lu);
+        assert_eq!(d[[0, 0]], c64!(0.0, 0.0), "d[0, 0], {at}");
+        assert_eq!(d[[1, 1]], c64!(0.0, 0.0), "d[1, 1], {at}");
+        assert_eq!(d[[0, 1]], c64!(1.0, 1.0), "d[0, 1], {at}");
+        assert_eq!(d[[1, 0]], c64!(1.0, -1.0), "d[1, 0], {at}");
         for i in 0..2 {
             for j in 0..2 {
                 let expected = if i == j { c64!(1.0, 0.0) } else { c64!(0.0, 0.0) };
-                assert_eq!(result.lu[[i, j]], expected, "lu = I, {at} ({i}, {j})");
+                assert_eq!(lu[[i, j]], expected, "lu = I, {at} ({i}, {j})");
             }
         }
     }
     // the same input under the symmetric form: no conjugation
     let result: LdlOutC = rt::linalg::ldl((a.view(), false, Lower));
-    assert_eq!(result.d[[0, 1]], c64!(1.0, -1.0), "d[0, 1], symmetric 2x2 lower");
-    assert_eq!(result.d[[1, 0]], c64!(1.0, -1.0), "d[1, 0], symmetric 2x2 lower");
+    let d = host_row_major(&result.d);
+    assert_eq!(d[[0, 1]], c64!(1.0, -1.0), "d[0, 1], symmetric 2x2 lower");
+    assert_eq!(d[[1, 0]], c64!(1.0, -1.0), "d[1, 0], symmetric 2x2 lower");
     let result: LdlOutC = rt::linalg::ldl((a.view(), false, Upper));
-    assert_eq!(result.d[[0, 1]], c64!(1.0, 1.0), "d[0, 1], symmetric 2x2 upper");
-    assert_eq!(result.d[[1, 0]], c64!(1.0, 1.0), "d[1, 0], symmetric 2x2 upper");
+    let d = host_row_major(&result.d);
+    assert_eq!(d[[0, 1]], c64!(1.0, 1.0), "d[0, 1], symmetric 2x2 upper");
+    assert_eq!(d[[1, 0]], c64!(1.0, 1.0), "d[1, 0], symmetric 2x2 upper");
 
-    // a complex diagonal is ignored for the Hermitian form: the result equals
-    // the factorization of the real-diagonal matrix
+    // a complex diagonal is ignored for the Hermitian form: the factors
+    // reconstruct the matrix with the diagonal's imaginary part dropped. The
+    // pivot order is a library choice (a backend may read the dropped value
+    // when choosing interchanges), so the factors are not pinned to a second
+    // factorization here.
     let complex =
         rt::asarray((vec![c64!(1.0, 5.0), c64!(2.0, 1.0), c64!(2.0, -1.0), c64!(3.0, 7.0)], [2usize, 2].c(), &device))
             .into_dim::<Ix2>();
@@ -191,13 +186,16 @@ fn test_ldl_2x2_blocks() {
         rt::asarray((vec![c64!(1.0, 0.0), c64!(2.0, 1.0), c64!(2.0, -1.0), c64!(3.0, 0.0)], [2usize, 2].c(), &device))
             .into_dim::<Ix2>();
     let result: LdlOutC = rt::linalg::ldl(complex.view());
-    let reference: LdlOutC = rt::linalg::ldl(real_diag.view());
-    assert!(rt::allclose(result.lu.view(), reference.lu.view(), Some(1e-14)), "lu, complex diagonal ignored");
-    assert!(rt::allclose(result.d.view(), reference.d.view(), Some(1e-14)), "d, complex diagonal ignored");
-    assert_eq!(result.perm.raw().to_vec(), reference.perm.raw().to_vec(), "perm, complex diagonal ignored");
+    let prod = rt::matmul(rt::matmul(result.lu.view(), result.d.view()), conj_transpose_for(&result.lu, true).view());
+    assert!(
+        rt::allclose(prod.view(), real_diag.view(), Some(1e-14)),
+        "the factors reconstruct the real-diagonal matrix"
+    );
+    check_ldl(&real_diag, &result.lu, &result.d, &result.perm, true, true, "complex diagonal ignored");
     // the diagonal of `d` is stored real
+    let d = host_row_major(&result.d);
     for k in 0..2 {
-        assert_eq!(result.d[[k, k]].im, 0.0, "real diagonal of d, k = {k}");
+        assert_eq!(d[[k, k]].im, 0.0, "real diagonal of d, k = {k}");
     }
 }
 
@@ -206,15 +204,13 @@ fn test_ldl_singular() {
     let device = DeviceBLAS::default();
     let a = rt::zeros_f(([3usize, 3], &device)).unwrap().into_dim::<Ix2>();
     let result: LdlOutC = rt::linalg::ldl(a.view());
-    assert_eq!(result.perm.raw().to_vec(), vec![0, 1, 2], "perm, zeros");
+    assert_eq!(perm_vec(&result.perm), vec![0, 1, 2], "perm, zeros");
+    let lu = host_row_major(&result.lu);
+    let d = host_row_major(&result.d);
     for i in 0..3 {
         for j in 0..3 {
-            assert_eq!(
-                result.lu[[i, j]],
-                if i == j { c64!(1.0, 0.0) } else { c64!(0.0, 0.0) },
-                "lu = I, zeros ({i}, {j})"
-            );
-            assert_eq!(result.d[[i, j]], c64!(0.0, 0.0), "d = 0, zeros ({i}, {j})");
+            assert_eq!(lu[[i, j]], if i == j { c64!(1.0, 0.0) } else { c64!(0.0, 0.0) }, "lu = I, zeros ({i}, {j})");
+            assert_eq!(d[[i, j]], c64!(0.0, 0.0), "d = 0, zeros ({i}, {j})");
         }
     }
 }
@@ -272,7 +268,7 @@ fn test_ldl_batch() {
                     let single: LdlOutC = rt::linalg::ldl(a_ij.view());
                     check_ldl(&a_ij, &single.lu, &single.d, &single.perm, true, true, &at);
                     assert!(rt::allclose(lu_ij, single.lu.view(), Some(1e-14)), "lu, {at}");
-                    assert_eq!(perm_ij.to_vec(), single.perm.raw().to_vec(), "perm, {at}");
+                    assert_eq!(perm_vec(&perm_ij), perm_vec(&single.perm), "perm, {at}");
                 }
             }
             // owned and reference inputs give the same result as the view call
@@ -282,7 +278,7 @@ fn test_ldl_batch() {
                 ("view_mut", rt::linalg::ldl(make().view_mut())),
             ] {
                 assert!(rt::allclose(candidate.lu.view(), result.lu.view(), Some(1e-14)), "lu, {at}, {tag}");
-                assert_eq!(candidate.perm.raw().to_vec(), result.perm.raw().to_vec(), "perm, {at}, {tag}");
+                assert_eq!(perm_vec(&candidate.perm), perm_vec(&result.perm), "perm, {at}, {tag}");
             }
         }
     }
@@ -313,24 +309,24 @@ fn test_ldl_inplace() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<c64>('a');
     let n = 5;
-    let base = rt::asarray((&a_vec[..n * n], [n, n].c(), &device)).into_dim::<Ix2>();
+    let base = rt::asarray((a_vec[..n * n].to_vec(), [n, n].c(), &device)).into_dim::<Ix2>();
     let h = hermitize(base.view());
     let reference: LdlOutC = rt::linalg::ldl(h.view());
 
     let result: LdlOutC = rt::linalg::ldl(h.clone());
     assert!(rt::allclose(result.lu.view(), reference.lu.view(), Some(1e-14)), "lu, owned");
     let mut m = h.clone();
-    let ptr = m.raw().as_ptr();
+    let ptr = storage_id(&m);
     let result: LdlOutC = rt::linalg::ldl(m.view_mut());
     assert!(rt::allclose(result.lu.view(), reference.lu.view(), Some(1e-14)), "lu, view_mut");
-    assert_eq!(m.raw().as_ptr(), ptr, "the input buffer is retained");
-    assert!(m.raw().iter().zip(h.raw().iter()).any(|(x, y)| x != y), "the input content is destroyed");
+    assert_eq!(storage_id(&m), ptr, "the input buffer is retained");
+    assert_ne!(raw_vec(&m), raw_vec(&h), "the input content is destroyed");
     // off-order mutable input untouched (an f-contig copy of the same values)
     let buf_f = h.view().to_contig_f(ColMajor).unwrap().into_owned().into_dim::<Ix2>();
     let mut m = buf_f.clone();
     let result: LdlOutC = rt::linalg::ldl(m.view_mut());
     assert!(rt::allclose(result.lu.view(), reference.lu.view(), Some(1e-14)), "lu, off-order view_mut");
-    assert_eq!(m.raw().to_vec(), buf_f.raw().to_vec(), "the off-order input is untouched");
+    assert_eq!(raw_vec(&m), raw_vec(&buf_f), "the off-order input is untouched");
 }
 
 #[test]
@@ -338,7 +334,7 @@ fn test_ldl_overloads() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<c64>('a');
     let n = 4;
-    let base = rt::asarray((&a_vec[..n * n], [n, n].c(), &device)).into_dim::<Ix2>();
+    let base = rt::asarray((a_vec[..n * n].to_vec(), [n, n].c(), &device)).into_dim::<Ix2>();
     let h = hermitize(base.view());
     let make_owned = || h.clone();
 
@@ -369,11 +365,11 @@ fn test_ldl_overloads() {
             let reference = if explicit_uplo { &reference } else { &reference_default };
             assert!(rt::allclose(candidate.lu.view(), reference.lu.view(), Some(1e-14)), "lu, {at}");
             assert!(rt::allclose(candidate.d.view(), reference.d.view(), Some(1e-14)), "d, {at}");
-            assert_eq!(candidate.perm.raw().to_vec(), reference.perm.raw().to_vec(), "perm, {at}");
+            assert_eq!(perm_vec(&candidate.perm), perm_vec(&reference.perm), "perm, {at}");
             let (lu, d, perm): LdlTupleC = candidate.into();
             assert!(rt::allclose(lu.view(), reference.lu.view(), Some(1e-14)), "tuple lu, {at}");
             assert!(rt::allclose(d.view(), reference.d.view(), Some(1e-14)), "tuple d, {at}");
-            assert_eq!(perm.raw().to_vec(), reference.perm.raw().to_vec(), "tuple perm, {at}");
+            assert_eq!(perm_vec(&perm), perm_vec(&reference.perm), "tuple perm, {at}");
         }
     }
 }
@@ -395,32 +391,28 @@ fn test_ldl_layouts() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<c64>('a');
     let n = 6;
-    let base = rt::asarray((&a_vec[..n * n], [n, n].c(), &device)).into_dim::<Ix2>();
+    let base = rt::asarray((a_vec[..n * n].to_vec(), [n, n].c(), &device)).into_dim::<Ix2>();
     let h = hermitize(base.view());
     let reference: LdlOutC = rt::linalg::ldl(h.view());
 
     // f-contig input of the same matrix
     let buf_f = h.view().to_contig_f(ColMajor).unwrap().into_owned().into_dim::<Ix2>();
     let result: LdlOutC = rt::linalg::ldl(buf_f.view());
-    assert_eq!(result.lu.raw().to_vec(), reference.lu.raw().to_vec(), "lu, f-contig");
-    assert_eq!(result.perm.raw().to_vec(), reference.perm.raw().to_vec(), "perm, f-contig");
+    assert_eq!(raw_vec(&result.lu), raw_vec(&reference.lu), "lu, f-contig");
+    assert_eq!(perm_vec(&result.perm), perm_vec(&reference.perm), "perm, f-contig");
 
     // padded buffer (rows), the visible block is the matrix
     let mut padded = rt::zeros_f(([n + 4, n + 4], &device)).unwrap().into_dim::<Ix2>();
     padded.i_mut((0..n, 0..n)).assign_f(h.view()).unwrap();
     let result: LdlOutC = rt::linalg::ldl(padded.i((0..n, 0..n)).into_dim::<Ix2>());
-    assert_eq!(result.lu.raw().to_vec(), reference.lu.raw().to_vec(), "lu, padded");
+    assert_eq!(raw_vec(&result.lu), raw_vec(&reference.lu), "lu, padded");
 
     // strided view: every second row and column of a double-size buffer
     let mut wide = rt::zeros_f(([2 * n, 2 * n], &device)).unwrap().into_dim::<Ix2>();
-    for i in 0..n {
-        for j in 0..n {
-            wide[[2 * i, 2 * j]] = h[[i, j]];
-        }
-    }
+    wide.i_mut((slice!(0, 2 * n, 2), slice!(0, 2 * n, 2))).assign_f(h.view()).unwrap();
     let result: LdlOutC = rt::linalg::ldl(wide.i((slice!(0, 2 * n, 2), slice!(0, 2 * n, 2))).into_dim::<Ix2>());
-    assert_eq!(result.lu.raw().to_vec(), reference.lu.raw().to_vec(), "lu, strided");
-    assert_eq!(result.perm.raw().to_vec(), reference.perm.raw().to_vec(), "perm, strided");
+    assert_eq!(raw_vec(&result.lu), raw_vec(&reference.lu), "lu, strided");
+    assert_eq!(perm_vec(&result.perm), perm_vec(&reference.perm), "perm, strided");
 }
 
 /// Only the selected triangle is read: garbage (NaN) in the other triangle
@@ -430,20 +422,21 @@ fn test_ldl_unreferenced_triangle() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<c64>('a');
     let n = 5;
-    let base = rt::asarray((&a_vec[..n * n], [n, n].c(), &device)).into_dim::<Ix2>();
+    let base = rt::asarray((a_vec[..n * n].to_vec(), [n, n].c(), &device)).into_dim::<Ix2>();
     let h = hermitize(base.view());
     let reference: LdlOutC = rt::linalg::ldl((h.view(), Lower));
     // NaN in the strictly upper triangle (the diagonal is read in both)
-    let mut garbage = h.clone();
+    let mut values = host_row_major(&h).raw().clone();
     for i in 0..n {
         for j in (i + 1)..n {
-            garbage[[i, j]] = c64!(f64::NAN, f64::NAN);
+            values[i * n + j] = c64!(f64::NAN, f64::NAN);
         }
     }
+    let garbage = rt::asarray((values, [n, n].c(), &device)).into_dim::<Ix2>();
     let result: LdlOutC = rt::linalg::ldl((garbage.view(), Lower));
-    assert_eq!(result.lu.raw().to_vec(), reference.lu.raw().to_vec(), "lu, NaN upper triangle");
-    assert_eq!(result.d.raw().to_vec(), reference.d.raw().to_vec(), "d, NaN upper triangle");
-    assert_eq!(result.perm.raw().to_vec(), reference.perm.raw().to_vec(), "perm, NaN upper triangle");
+    assert_eq!(raw_vec(&result.lu), raw_vec(&reference.lu), "lu, NaN upper triangle");
+    assert_eq!(raw_vec(&result.d), raw_vec(&reference.d), "d, NaN upper triangle");
+    assert_eq!(perm_vec(&result.perm), perm_vec(&reference.perm), "perm, NaN upper triangle");
 }
 
 #[test]

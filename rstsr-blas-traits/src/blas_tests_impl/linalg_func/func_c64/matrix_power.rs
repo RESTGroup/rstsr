@@ -115,10 +115,10 @@ fn test_matrix_power_inplace() {
 
     // an in-order owned input: the power lands in the same buffer
     let owned_in = rt::asarray((a_vec.clone(), [4, 4].c(), &device));
-    let ptr_owned = owned_in.raw().as_ptr();
+    let ptr_owned = storage_id(&owned_in);
     let expected = rt::linalg::matrix_power((owned_in.view(), 2));
     let owned_out = rt::linalg::matrix_power((owned_in, 2));
-    assert_eq!(owned_out.raw().as_ptr(), ptr_owned, "owned input is raised in place");
+    assert_eq!(storage_id(&owned_out), ptr_owned, "owned input is raised in place");
     assert!(rt::allclose(&owned_out, &expected, (1e-12, 1e-12)));
 
     // a mutable view: the power lands in the viewed storage
@@ -136,16 +136,17 @@ fn test_matrix_power_inplace() {
     }
     let mut c = rt::asarray((a_col_vec, [4, 4].f(), &device));
     assert!(c.f_contig() && !c.c_contig(), "the fixture must not be in-place-eligible");
-    let ptr_c = c.raw().as_ptr();
+    let ptr_c = storage_id(&c);
     rt::linalg::matrix_power((c.view_mut(), 2));
-    assert_eq!(c.raw().as_ptr(), ptr_c, "off-order write-back stays in the input buffer");
+    assert_eq!(storage_id(&c), ptr_c, "off-order write-back stays in the input buffer");
     assert!(rt::allclose(c.view(), &expected, (1e-12, 1e-12)));
 }
 
 // a singular base with n < 0 errors (GETRF info > 0) where faer returns NaN
 #[test]
 fn test_matrix_power_singular_negative() {
-    let device = DeviceBLAS::default();
+    // the raising policy: a memory device fills NaN and records by default
+    let device = raising_device(&DeviceBLAS::default());
     // a real exactly singular matrix embedded in the complex dtype
     let a = rt::asarray((vec![c64!(1.0), c64!(2.0), c64!(2.0), c64!(4.0)], [2, 2].c(), &device));
     let err = rt::linalg::matrix_power_f((a.view(), -1)).unwrap_err();

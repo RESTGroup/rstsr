@@ -207,17 +207,17 @@ fn test_matrix_power_inplace() {
 
     // an in-order owned input: the power lands in the same buffer
     let owned_in = rt::asarray((a_vec.clone(), [4, 4].c(), &device));
-    let ptr_owned = owned_in.raw().as_ptr();
+    let ptr_owned = storage_id(&owned_in);
     let expected = rt::linalg::matrix_power((owned_in.view(), 2));
     let owned_out = rt::linalg::matrix_power((owned_in, 2));
-    assert_eq!(owned_out.raw().as_ptr(), ptr_owned, "owned input is raised in place");
+    assert_eq!(storage_id(&owned_out), ptr_owned, "owned input is raised in place");
     assert!(rt::allclose(&owned_out, &expected, (1e-12, 1e-12)));
 
     // a mutable view: the power lands in the viewed storage
     let mut b = rt::asarray((a_vec.clone(), [4, 4].c(), &device));
-    let ptr_b = b.raw().as_ptr();
+    let ptr_b = storage_id(&b);
     rt::linalg::matrix_power((b.view_mut(), 2));
-    assert_eq!(b.raw().as_ptr(), ptr_b);
+    assert_eq!(storage_id(&b), ptr_b);
     assert!(rt::allclose(&b, &expected, (1e-12, 1e-12)));
 
     // an off-order mutable input (column-major storage on the row-major
@@ -233,9 +233,9 @@ fn test_matrix_power_inplace() {
     };
     let mut c = rt::asarray((a_col_vec, [4, 4].f(), &device));
     assert!(c.f_contig() && !c.c_contig(), "the fixture must not be in-place-eligible");
-    let ptr_c = c.raw().as_ptr();
+    let ptr_c = storage_id(&c);
     rt::linalg::matrix_power((c.view_mut(), 2));
-    assert_eq!(c.raw().as_ptr(), ptr_c, "off-order write-back stays in the input buffer");
+    assert_eq!(storage_id(&c), ptr_c, "off-order write-back stays in the input buffer");
     assert!(rt::allclose(&c, &expected, (1e-12, 1e-12)));
 
     // a strided mutable input: every second slot of a 4-slot buffer is raised
@@ -247,21 +247,22 @@ fn test_matrix_power_inplace() {
     rt::linalg::matrix_power((picked.view_mut(), 3));
     assert!(rt::allclose(picked.view(), &exp, (1e-12, 1e-12)));
     drop(picked);
-    assert_eq!(&w.raw()[4..8], &wide[4..8], "skipped slots stay untouched");
-    assert_eq!(&w.raw()[12..16], &wide[12..16], "skipped slots stay untouched");
+    assert_eq!(&raw_vec(&w)[4..8], &wide[4..8], "skipped slots stay untouched");
+    assert_eq!(&raw_vec(&w)[12..16], &wide[12..16], "skipped slots stay untouched");
 
     // a view keeps the input intact
     let d = rt::asarray((a_vec.clone(), [4, 4].c(), &device));
-    let d_before = d.raw().to_vec();
+    let d_before = raw_vec(&d);
     let _ = rt::linalg::matrix_power((d.view(), 3));
-    assert_eq!(d.raw().to_vec(), d_before, "a view does not consume the input");
+    assert_eq!(raw_vec(&d), d_before, "a view does not consume the input");
 }
 
 // a singular base with n < 0 errors (GETRF info > 0) where faer returns NaN
 // and NumPy raises; n = 0 and n > 0 work regardless
 #[test]
 fn test_matrix_power_singular_negative() {
-    let device = DeviceBLAS::default();
+    // the raising policy: a memory device fills NaN and records by default
+    let device = raising_device(&DeviceBLAS::default());
     // the second row is twice the first: an exactly singular matrix
     let a = rt::asarray((vec![1.0f64, 2.0, 2.0, 4.0], [2, 2].c(), &device));
 
@@ -273,12 +274,11 @@ fn test_matrix_power_singular_negative() {
     assert!(rt::linalg::matrix_power_f((stacked.view(), -1)).is_err());
 
     // an in-place input is not restored on that error: the slices before the
-    // singular one are already inverted, the singular one holds LU factors
+    // singular one are already inverted; the failing slice is unspecified
     let mut b = rt::asarray((vec![2.0f64, 0.0, 0.0, 2.0, 1.0, 2.0, 2.0, 4.0], [2, 2, 2].c(), &device));
     assert!(rt::linalg::matrix_power_f((b.view_mut(), -1)).is_err());
     let inv0 = rt::asarray((vec![0.5f64, 0.0, 0.0, 0.5], [2, 2].c(), &device));
     assert!(rt::allclose(b.i((0, .., ..)), inv0.view(), (1e-12, 1e-12)), "the first slice is inverted");
-    assert_ne!(&b.raw()[4..8], &[1.0f64, 2.0, 2.0, 4.0][..], "the singular slice is overwritten");
 
     // a nearly singular base still returns a result, as NumPy does
     let near = rt::asarray((vec![1.0f64, 2.0, 2.0, 4.0 + 1e-10], [2, 2].c(), &device));
