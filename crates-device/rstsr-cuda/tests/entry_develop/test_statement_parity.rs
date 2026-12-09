@@ -422,6 +422,64 @@ const PAIRS: &[Pair] = &[
         ],
     },
     Pair { cpu: "rstsr-linalg-traits/src/blas_impl/lu_solve.rs", dev: "src/linalg/func_impl/lu_solve.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/det.rs",
+        dev: "src/linalg/func_impl/det.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let mut out: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;",
+                    "let mut out_offsets = IterLayout::new(out.layout(), TensorIterOrder::C)?;",
+                    "for i in 0..stack.len() {",
+                ],
+                dev: &[
+                    "let n = stack.len();",
+                    "let mut out: Tensor<T, DeviceBLAS, Ix1> = zeros_f(([n], &device))?.into_dim::<Ix1>();",
+                    "for i in 0..n {",
+                ],
+                reason: "row M: the CPU writes the per-slice value through a host offset table; the device stages \
+                    the values flat in the batch's C order and shapes them at the end",
+            },
+            Exception {
+                cpu: &[
+                    "let (sign, logabsdet) = ref_impl_slogdet_f(slice.into())?;",
+                    "out.raw_mut()[out_offsets.next().unwrap_or(i)] = sign * logabsdet.exp();",
+                ],
+                dev: &[
+                    "let value = ref_impl_det_f(slice.into())?;",
+                    "out.i_mut(i).assign_f(value.view().into_dim::<IxD>())?;",
+                ],
+                reason: "row M: the value is a device scalar (the determinant kernel computes the CPU's \
+                    `sign * logabsdet.exp()` in one launch), so the slice writes it with a copy kernel",
+            },
+            Exception {
+                cpu: &["Ok(out)"],
+                dev: &["out.into_shape_f(stack.batch_shape())"],
+                reason: "row M: the flat staging becomes the batch-shaped output (a layout change, no copy)",
+            },
+        ],
+    },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/slogdet.rs", dev: "src/linalg/func_impl/slogdet.rs", exceptions: &[] },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/slogdet.rs", dev: "src/linalg/func_impl/slogdet.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/inv.rs",
+        dev: "src/linalg/func_impl/inv.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let task = || -> Result<()> {",
+                ],
+                dev: &["let mut task = || -> Result<()> {"],
+                reason: "the device has no thread pool; calling the loop in place needs a mutable binding",
+            },
+            Exception {
+                cpu: &["device.with_blas_num_threads(nthreads, task)?;"],
+                dev: &["task()?;"],
+                reason: "the device has no thread pool; the slice loop runs in place",
+            },
+        ],
+    },
 ];
 
 fn crate_dir() -> PathBuf {

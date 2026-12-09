@@ -21,10 +21,12 @@ use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
 use crate::linalg::lapack_eigh::sygvd::SYGVD;
 use crate::linalg::lapack_solve::getrf::GETRF;
+use crate::linalg::lapack_solve::getri::GETRI;
 use crate::linalg::lapack_solve::potrf::POTRF;
-use crate::linalg::pivots::{lu_permutation, lu_pl_into, permute_rows};
+use crate::linalg::pivots::{lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
 use crate::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
+use rstsr_linalg_traits::stack::{stack_slice_at, StackLayout};
 
 /* #region cholesky */
 
@@ -383,6 +385,123 @@ where
     lu_solve_in_place(l, u, ipiv, trans, swaps_first, y.view_mut())?;
     // a mutable off-order b gets the solution written back
     Ok(y.clone_to_mut())
+}
+
+/* #endregion */
+
+/* #region det */
+
+/// Determinant of one 2-D slice: `?getrf` then the one-thread `slogdet`
+/// kernel, which writes the CPU `blas_impl_det_f`'s
+/// `sign * logabsdet.exp()` — the value stays a device scalar (the CPU
+/// computes it on the host).
+pub fn ref_impl_det_f<T>(a: TensorReference<'_, T, DeviceCuda, Ix2>) -> Result<Tensor<T, DeviceCuda, Ix0>>
+where
+    T: CudaBlasFloat + CusolverScalar,
+    T::Real: CudaDType,
+{
+    let device = a.device().clone();
+    let mut out: Tensor<T, DeviceCuda, Ix0> = zeros_f(([], &device))?.into_dim::<Ix0>();
+    let n = a.shape()[0];
+    // an empty matrix has determinant one (the CPU's empty product)
+    if n == 0 {
+        out.view_mut().fill(T::one());
+        return Ok(out);
+    }
+    let (lu, ipiv) = GETRF::default().a(a).build()?.run()?;
+    // SAFETY: `out` is a live device scalar of this stream
+    unsafe { slogdet_from_factors(&device, lu.view(), ipiv.view(), None, None, Some(out.view_mut().as_mut_ptr())) }?;
+    Ok(out)
+}
+
+/// Sign and log-absolute determinant of one 2-D slice: the twin of the CPU
+/// `ref_impl_slogdet_f`, with both values as device scalars (the CPU returns
+/// host values; the device keeps them for the stacking entry).
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_slogdet_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+) -> Result<(Tensor<T, DeviceCuda, Ix0>, Tensor<T::Real, DeviceCuda, Ix0>)>
+where
+    T: CudaBlasFloat + CusolverScalar,
+    T::Real: CudaDType,
+{
+    let device = a.device().clone();
+    let mut sign: Tensor<T, DeviceCuda, Ix0> = zeros_f(([], &device))?.into_dim::<Ix0>();
+    let mut logabs: Tensor<T::Real, DeviceCuda, Ix0> = zeros_f(([], &device))?.into_dim::<Ix0>();
+    let n = a.shape()[0];
+    // an empty matrix: sign one, log-determinant zero
+    if n == 0 {
+        sign.view_mut().fill(T::one());
+        return Ok((sign, logabs));
+    }
+    let (lu, ipiv) = GETRF::default().a(a).build()?.run()?;
+    // SAFETY: both outputs are live device scalars of this stream
+    unsafe {
+        slogdet_from_factors(
+            &device,
+            lu.view(),
+            ipiv.view(),
+            Some(sign.view_mut().as_mut_ptr()),
+            Some(logabs.view_mut().as_mut_ptr()),
+            None,
+        )
+    }?;
+    Ok((sign, logabs))
+}
+
+/// n-dim `slogdet` over the batch dims (the twin of the CPU
+/// `ref_impl_slogdet_nd_f`): the per-slice scalars are staged flat in the
+/// batch's C order and reshaped, so no host value is involved.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_slogdet_nd_f<T>(
+    a: TensorView<'_, T, DeviceCuda, IxD>,
+) -> Result<(Tensor<T, DeviceCuda, IxD>, Tensor<T::Real, DeviceCuda, IxD>)>
+where
+    T: CudaBlasFloat + CusolverScalar,
+    T::Real: CudaDType,
+{
+    let device = a.device().clone();
+    let order = device.default_order();
+    let stack = StackLayout::new(a.layout(), 2, order)?;
+    let inner_shape = stack.inner_shape();
+    rstsr_assert_eq!(
+        inner_shape[0],
+        inner_shape[1],
+        InvalidLayout,
+        "linalg: expected square matrices, got {}x{}",
+        inner_shape[0],
+        inner_shape[1]
+    )?;
+
+    let batch_shape = stack.batch_shape().to_vec();
+    let n = stack.len();
+    let mut sign_flat: Tensor<T, DeviceCuda, Ix1> = zeros_f(([n], &device))?.into_dim::<Ix1>();
+    let mut log_flat: Tensor<T::Real, DeviceCuda, Ix1> = zeros_f(([n], &device))?.into_dim::<Ix1>();
+    for i in 0..n {
+        let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
+        let (s, l) = ref_impl_slogdet_f(slice.into())?;
+        sign_flat.i_mut(i).assign_f(s.view().into_dim::<IxD>())?;
+        log_flat.i_mut(i).assign_f(l.view().into_dim::<IxD>())?;
+    }
+    Ok((sign_flat.into_shape_f(batch_shape.as_slice())?, log_flat.into_shape_f(batch_shape.as_slice())?))
+}
+
+/* #endregion */
+
+/* #region inv */
+
+/// Invert one 2-D slice (the twin of the CPU `ref_impl_inv_f`): `?getrf` then
+/// `?getri` on the same factor.
+pub fn ref_impl_inv_f<T>(a: TensorReference<'_, T, DeviceCuda, Ix2>) -> Result<TensorMutable<'_, T, DeviceCuda, Ix2>>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let task = || {
+        let (mut a, ipiv) = GETRF::default().a(a).build()?.run()?;
+        GETRI::default().a(a.view_mut()).ipiv(ipiv.view()).build()?.run()?;
+        Ok(a.clone_to_mut())
+    };
+    task()
 }
 
 /* #endregion */

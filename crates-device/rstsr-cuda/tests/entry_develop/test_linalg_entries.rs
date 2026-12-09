@@ -742,6 +742,18 @@ type CuPiv = Tensor<usize, DeviceCuda, Ix1>;
 type CuMatD = Tensor<f64, DeviceCuda, IxD>;
 type CuPivD = Tensor<usize, DeviceCuda, IxD>;
 
+/// `inv` of [`lu_matrix`] (SciPy).
+const INV_REF: [f64; 9] = [1.5, -0.5, 0.0, -3.0, 2.5, -0.5, 1.0, -1.5, 0.5];
+
+/// The `n x n` identity on the device.
+fn eye(dev: &DeviceCuda, n: usize) -> Tensor<f64, DeviceCuda, Ix2> {
+    let mut flat = vec![0.0; n * n];
+    for i in 0..n {
+        flat[i * n + i] = 1.0;
+    }
+    rt::asarray((flat, [n, n].c(), dev)).into_dim::<Ix2>()
+}
+
 /// `[[2, 1, 1], [4, 3, 3], [8, 7, 9]]`, whose `?getrf` swaps rows (0, 2) and
 /// then (1, 2): the LAPACK (SciPy) reference factors are `A = L[P] @ U`.
 const LU_P: [usize; 3] = [1, 2, 0];
@@ -858,5 +870,124 @@ fn lu_family_stack_matches_the_slices() {
         ColMajor => vec![3, 2, 2],
     };
     assert_eq!(x.shape(), want.as_slice());
+}
+/* #endregion */
+
+/* #region det family */
+
+/// `[[1 + i, 2], [3, 4]]`'s inverse (NumPy), the complex case.
+const INV_C64: [(f64, f64); 4] = [(-0.4, -0.8), (0.2, 0.4), (0.3, 0.6), (0.1, -0.3)];
+
+/// `det`, `slogdet` and `inv` agree with the dense reference: three values of
+/// the same matrix, the four factor-entry points of `inv` checked through
+/// `A A^-1 = I`, and the complex sign.
+#[test]
+fn det_slogdet_and_inv_match_the_reference() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+
+    let det = host_nd(&rt::linalg::det(a.view()));
+    assert!((det[0] - 4.0).abs() < 1e-13, "det {}", det[0]);
+
+    let res = rt::linalg::slogdet(a.view());
+    let sign = host_nd(&res.sign);
+    let logabs = host_nd(&res.logabsdet);
+    assert!((sign[0] - 1.0).abs() < 1e-13, "sign {}", sign[0]);
+    assert!((logabs[0] - 4.0f64.ln()).abs() < 1e-13, "logabsdet {}", logabs[0]);
+
+    let inv: Vec<f64> = host_nd(&rt::linalg::inv(a.view()));
+    assert_close(&inv, &INV_REF, "inv");
+    let inv_t = rt::asarray((inv, [3, 3].c(), &dev)).into_dim::<Ix2>();
+    let resid = (rt::matmul(a.view(), inv_t.view()) - eye(&dev, 3)).abs().max_f().unwrap();
+    assert!(resid < 1e-13, "A A^-1 residual {resid}");
+
+    // the complex sign: det = -2 + 4i of [[1 + i, 2], [3, 4]]
+    let z = rt::asarray((
+        vec![Complex::new(1.0, 1.0), Complex::new(2.0, 0.0), Complex::new(3.0, 0.0), Complex::new(4.0, 0.0)],
+        [2, 2].c(),
+        &dev,
+    ))
+    .into_dim::<Ix2>();
+    let zres = rt::linalg::slogdet(z.view());
+    let zsign: Vec<Complex<f64>> = host_nd(&zres.sign);
+    let zlog: Vec<f64> = host_nd(&zres.logabsdet);
+    let want_sign = Complex::new(-2.0, 4.0) / 20.0f64.sqrt();
+    let (ds, dl) = ((zsign[0] - want_sign).norm(), (zlog[0] - 20.0f64.sqrt().ln()).abs());
+    assert!(ds < 1e-13 && dl < 1e-13, "complex slogdet {ds} {dl}");
+    let zdet: Vec<Complex<f64>> = host_nd(&rt::linalg::det(z.view()));
+    assert!((zdet[0] - Complex::new(-2.0, 4.0)).norm() < 1e-13, "complex det {}", zdet[0]);
+    let zinv: Vec<Complex<f64>> = host_nd(&rt::linalg::inv(z.view()));
+    for (k, (re, im)) in INV_C64.into_iter().enumerate() {
+        let got = zinv[k];
+        assert!((got - Complex::new(re, im)).norm() < 1e-13, "complex inv [{k}] {got}");
+    }
+
+    // a singular slice is `?getrf`'s `info = 2`; under the default policy the
+    // poison kernel records it instead of syncing, and the entry still returns
+    let sdev = DeviceCuda::default().new_stream();
+    let sing = rt::asarray((vec![1.0, 2.0, 2.0, 4.0], [2, 2].c(), &sdev)).into_dim::<Ix2>();
+    let _ = rt::linalg::det_f(sing.view());
+    let record = rt::cuda::linalg::poisoned_f(&sdev).unwrap();
+    assert!(record.is_some(), "the singular factor is recorded");
+    let msg = format!("{record:?}");
+    assert!(msg.contains("Lapack GETRF") && msg.contains("info: 2"), "{msg}");
+
+    // a non-square input is refused before any driver call
+    let rect = rt::asarray((vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3].c(), &dev)).into_dim::<Ix2>();
+    assert!(rt::linalg::det_f(rect.view()).is_err(), "det of a 2x3 matrix");
+    assert!(rt::linalg::inv_f(rect.view()).is_err(), "inv of a 2x3 matrix");
+}
+
+/// A mutable input is inverted in place; a read-only one leaves the input
+/// untouched.
+#[test]
+fn inv_consumes_an_owned_input_and_spares_a_view() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+    let before: Vec<f64> = host_nd(&a);
+    let mut owned = lu_matrix(&dev);
+    let out = rt::linalg::inv(owned.view_mut());
+    assert_close(&host_nd(&out), &INV_REF, "in place");
+    assert_close(&host_nd(&owned), &INV_REF, "the buffer");
+    // the view overload only reads
+    let inv = rt::linalg::inv(a.view());
+    assert_close(&host_nd(&inv), &INV_REF, "view");
+    assert_close(&host_nd(&a), &before, "input untouched");
+}
+
+/// The stacked entries follow the device order: every slice is the 2-D result,
+/// and the batch output keeps the batch shape.
+#[test]
+fn det_family_stack_matches_the_slices() {
+    require_cuda!();
+    let slots =
+        vec![vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0], vec![0.0, 1.0, 0.0, 2.0, 3.0, 0.0, 0.0, 0.0, 4.0]];
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &slots, 3);
+
+        let det: Vec<f64> = host_nd(&rt::linalg::det(a.view()));
+        let res = rt::linalg::slogdet(a.view());
+        let (sign, logabs): (Vec<f64>, Vec<f64>) = (host_nd(&res.sign), host_nd(&res.logabsdet));
+        let inv = rt::linalg::inv(a.view());
+        assert_eq!(det.len(), 2, "det batch shape, {order:?}");
+        assert_eq!((sign.len(), logabs.len()), (2, 2), "slogdet batch shape, {order:?}");
+        assert_eq!(inv.shape().as_slice(), a.shape().as_slice(), "inv shape, {order:?}");
+
+        for (k, data) in slots.iter().enumerate() {
+            let slice = rt::asarray((data.clone(), [3, 3].c(), &dev)).into_dim::<Ix2>();
+            let det_k: Vec<f64> = host_nd(&rt::linalg::det(slice.view()));
+            assert!((det[k] - det_k[0]).abs() < 1e-13, "det slot {k}, {order:?}");
+            let res_k = rt::linalg::slogdet(slice.view());
+            let (s_k, l_k): (Vec<f64>, Vec<f64>) = (host_nd(&res_k.sign), host_nd(&res_k.logabsdet));
+            assert!((sign[k] - s_k[0]).abs() < 1e-13, "sign slot {k}, {order:?}");
+            assert!((logabs[k] - l_k[0]).abs() < 1e-13, "logabsdet slot {k}, {order:?}");
+            let inv_k: Vec<f64> = host_nd(&rt::linalg::inv(slice.view()));
+            assert_close(&host_nd(&slot(&inv, k, order)), &inv_k, &format!("inv slot {k}, {order:?}"));
+        }
+    }
 }
 /* #endregion */

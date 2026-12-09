@@ -196,7 +196,13 @@ rows gathered when `permute_l`), plus `getrf`'s pack on a row-major device;
 `lu_factor` one `astype` (the pivots to the CPU's `usize`); `lu_solve` two
 `trsm` calls per slice and, on the factor form, one `perm_to_ipiv` scan (the
 row indices back into the swap sequence) — the pivots never leave the
-device.
+device. `det` and `slogdet` add `?getrf` and the one-thread `slogdet` kernel
+per slice: both values stay device scalars, `det`'s being the kernel's
+bucket (`sign * exp(logabsdet)`, the CPU's arithmetic in one launch), and
+the stacking entry stages them flat in the batch's C order and shapes the
+result (a layout change, no copy, no read-back). `inv` adds `?getri` on the
+factor `?getrf` already produced, with its identity upload and `relayout2d`
+write-back.
 
 Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
 scratch allocation and upload), `cho_factor` the same when `clean`,
@@ -236,9 +242,9 @@ stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
-The nine entries `cholesky`, `cho_factor`, `cho_solve`,
-`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor` and `lu_solve` are
-line-for-line twins of
+The twelve entries `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `det`,
+`slogdet` and `inv` are line-for-line twins of
 `rstsr_linalg_traits::blas_impl` (the API traits are in
 `rstsr_linalg_traits::traits_def`; `rt::linalg` is
 `rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
@@ -253,7 +259,8 @@ thread-local the poison kernel and the check read as the base slice index,
 so a failure in a stack is reported by its position in the stack. It is a thread-local because the shared stack
 helpers take a closure that knows nothing of the entry; the guard resets it
 on drop, including on an early `?` return. The solve entries carry no `info`
-and skip it.
+and skip it; `det`, `slogdet` and `inv` factor with `?getrf`'s `AnyNonzero`
+rule, so a singular slice fails (the CPU's `GETRF::run`).
 
 The eigh entries carry every argument form the CPU template does (the
 tuples, the in-place forms, the generalized pencils with the broadcast

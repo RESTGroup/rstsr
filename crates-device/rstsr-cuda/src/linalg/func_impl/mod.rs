@@ -7,9 +7,12 @@
 pub mod cho_factor;
 pub mod cho_solve;
 pub mod cholesky;
+pub mod det;
 pub mod eigh;
 pub mod eigvalsh;
+pub mod inv;
 pub mod lu;
 pub mod lu_factor;
 pub mod lu_solve;
+pub mod slogdet;
 pub mod solve_triangular;

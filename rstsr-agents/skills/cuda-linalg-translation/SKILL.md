@@ -195,7 +195,7 @@ flips for `potrf`/`trsm`; the eigensolver builders pack, as the CPU's
 | `trsm` · `a` off-order, `ConjTrans`, through `cho_solve` | 0 | conj `y`, `Trans`, conj `y` (`trsm_in_place`, the CPU's own reference impl) |
 | `trsm` · `a` off-order, `ConjTrans`, by a direct builder call | 1·N | `conj(Aᵀ)` materialized, as the CPU builder does |
 | `trsm` · `b` with one unit stride | 0 | in place; a row-major `b` by reversed axes with `side` and `uplo` flipped (the role swap), the result reversed back |
-| general class (`getrf`, `geqrf`, `gesvd`, …) | `getrf` (and the `lu`/`lu_factor`/`lu_solve` entries) landed; the rest not translated yet | the CPU thunk's per-slice pack (`pack_r2c`/`unpack_c2r` over `relayout2d`, tight col-major scratch) is the route — `getrf` is the reference translation, see `lapack_solve/xgetrf.rs` and doc.md's memory contract |
+| general class (`getrf`, `geqrf`, `gesvd`, …) | `getrf`/`getri` (and the `lu`, `lu_factor`, `lu_solve`, `det`, `slogdet`, `inv` entries) landed; the rest not translated yet | the CPU thunk's per-slice pack (`pack_r2c`/`unpack_c2r` over `relayout2d`, tight col-major scratch) is the route — `getrf` is the reference translation, see `lapack_solve/xgetrf.rs` and doc.md's memory contract |
 
 The full-matrix-output row is the one class where a row-major operand is
 copied in both directions: the routine's result is the whole matrix, so
@@ -403,6 +403,13 @@ info.report(&device, a.view())?;
   the swap sequence with the one-thread `perm_to_ipiv` kernel, and `lu`'s
   `permute_l` is the `lu_pl_into` kernel (the gather is a kernel; the CPU's
   host loop has no twin).
+- `det`/`slogdet`/`inv` are the LU family's consumers. Their per-slice value
+  is a **device scalar**, never a host one: `slogdet_from_factors` writes
+  `sign`/`log|det|`/`det` (the CPU's `sign * exp(logabsdet)`) into 0-d
+  tensors, so `det`'s entry stages the values flat in the batch's C order
+  and shapes the result (a layout change, no copy). They factor with
+  `GETRF::run()` (`AnyNonzero`), so a singular slice fails as on the CPU —
+  unlike the `lu` family, which uses `run_with_info` (`NegativeOnly`).
 - **The eigensolvers' driver names are the bound routines' set.** `eigh`
   takes the CPU's defaults, `"evd"` (standard form) and `"gvd"`
   (generalized); `"ev"`/`"gv"` are refused with `InvalidValue` because
