@@ -36,6 +36,7 @@ agent_canonical() {
     "opencode")    echo "OpenCode" ;;
     "zcode")       echo "ZCode" ;;
     "deepseek harness") echo "DeepSeek Harness" ;;
+    "step"|"stepfun"|"step code") echo "Step Code" ;;
     *)             echo "$1" ;;
   esac
 }
@@ -46,9 +47,10 @@ agent_email() {
   case "$a" in
     "claude code") echo "noreply@anthropic.com" ;;
     "codex")       echo "noreply@openai.com" ;;
-    "opencode")    echo "support@open-code.ai" ;;
+    "opencode")    echo "219766164+opencode-agent[bot]@users.noreply.github.com" ;;
     "zcode")       echo "service@zhipuai.cn" ;;
     "deepseek harness") echo "service@deepseek.com" ;;
+    "step"|"stepfun"|"step code") echo "opensource@stepfun.com" ;;
     *)             echo "" ;;
   esac
 }
@@ -58,10 +60,11 @@ model_email() {
   m="$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')"
   case "$m" in
     glm*)       echo "service@zhipuai.cn" ;;
-    qwen*)      echo "qianwen_opensource@alibabacloud.com" ;;
+    qwen*)      echo "qwen-coder@alibabacloud.com" ;;
     minimax*)   echo "model@minimax.io" ;;
     deepseek*)  echo "service@deepseek.com" ;;
-    kimi*)      echo "growth@moonshot.cn" ;;
+    kimi*)      echo "support@moonshot.ai" ;;
+    step*)      echo "opensource@stepfun.com" ;;
     claude*)    echo "noreply@anthropic.com" ;;
     gpt*)       echo "noreply@openai.com" ;;
     *)          echo "" ;;
