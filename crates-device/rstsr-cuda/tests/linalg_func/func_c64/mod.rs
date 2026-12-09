@@ -22,15 +22,20 @@ use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
 // the entries CUDA implements; the other modules of the shared body are not
 // compiled. The LU family (`lu`, `lu_factor`, `lu_solve`) is not here yet: its
-// shared bodies read the raw buffers on the host, so they are not device
-// neutral; `tests/entry_develop/test_linalg_entries.rs` carries its device
-// coverage until the bodies are converted (a gap notice in the plan).
+// shared bodies read the raw backend buffers on the host (`raw()`, `iter()`),
+// so they are not device neutral; `tests/entry_develop/test_linalg_entries.rs`
+// carries its device coverage until the bodies are converted (a gap notice in
+// the plan). The `det` family is here: it only reads through `to_scalar`,
+// which the device serves by a D2H copy.
 mod cho_factor;
 mod cho_solve;
 mod cholesky;
+mod det;
 mod eigh;
 mod eigvalsh;
 mod generalized_eigh;
+mod inv;
+mod slogdet;
 mod solve_triangular;
 
 /// A failed factorization raises only under the `linalg_check_info` flag;
