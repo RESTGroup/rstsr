@@ -1,0 +1,465 @@
+//! Statement parity of the twin bodies (skill `driver-translation-parity` §5,
+//! §6): every entry and builder with a device twin is the CPU's text after the
+//! declared normalizations below, or its differences are rows of the pair's
+//! exception list with the reason the device cannot carry the CPU's statement.
+//!
+//! A drift on either side fails here (an unlisted difference), and so does a
+//! stale row: the list is reviewed state, not an escape hatch.
+//!
+//! Scope: the bodies of the public functions — the substance of a pair. The
+//! API boilerplate (`duplicate_item` tables, the impl blocks that forward to
+//! them) is exercised on both devices by the shared conformance suite. The
+//! translation files are out of scope: the CPU carries one arm per dtype where
+//! the device carries one generic body (§5 rows F and R2), so their parity is
+//! §6's side-by-side review, not a line diff.
+
+use std::path::{Path, PathBuf};
+
+/// §5's normalizations, applied to both sides before the diff: the other
+/// crate's vocabulary for the same statement.
+const SUBSTITUTIONS: &[(&str, &str)] = &[("DeviceCuda", "DeviceBLAS"), ("CudaBuffer<T>", "Vec<T>")];
+
+/// CPU-only lines that carry no statement (row R2: the device bounds the
+/// scalar, the CPU names the driver API).
+const DROPPED_LINES: &[&str] = &["DeviceBLAS: LapackDriverAPI<T>,"];
+
+/// A CPU entry or builder and its device twin.
+struct Pair {
+    /// workspace-relative, under `rstsr-linalg-traits` or `rstsr-blas-traits`
+    cpu: &'static str,
+    /// crate-relative
+    dev: &'static str,
+    exceptions: &'static [Exception],
+}
+
+/// One declared difference of a pair: the CPU statements it removes, the
+/// device statements that replace them, and why.
+struct Exception {
+    cpu: &'static [&'static str],
+    dev: &'static [&'static str],
+    reason: &'static str,
+}
+
+const PAIRS: &[Pair] = &[
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/cholesky.rs", dev: "src/linalg/func_impl/cholesky.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/cho_factor.rs",
+        dev: "src/linalg/func_impl/cho_factor.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let task = || -> Result<()> {",
+                ],
+                dev: &[],
+                reason: "the device has no thread pool; the CPU runs every slice under `with_blas_num_threads`",
+            },
+            Exception {
+                cpu: &["Ok(())", "};", "device.with_blas_num_threads(nthreads, task)?;"],
+                dev: &[],
+                reason: "the device has no thread pool; the CPU runs every slice under `with_blas_num_threads`",
+            },
+        ],
+    },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/cho_solve.rs", dev: "src/linalg/func_impl/cho_solve.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/solve_triangular.rs",
+        dev: "src/linalg/func_impl/solve_triangular.rs",
+        exceptions: &[],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/eigh.rs",
+        dev: "src/linalg/func_impl/eigh.rs",
+        exceptions: &[Exception {
+            cpu: &["let (w_i, v_i) = ref_impl_eigh_simple_f(eigh_args)?;"],
+            dev: &["let (w_i, v_i) = ref_impl_eigh_generalized_f(eigh_args)?;"],
+            reason: "row D: the device binds one driver per routine, so the generalized arm has its own reference impl",
+        }],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/eigvalsh.rs",
+        dev: "src/linalg/func_impl/eigvalsh.rs",
+        exceptions: &[Exception {
+            cpu: &["let (w_i, _) = ref_impl_eigh_simple_f(eigh_args)?;"],
+            dev: &["let (w_i, _) = ref_impl_eigh_generalized_f(eigh_args)?;"],
+            reason: "row D: the device binds one driver per routine, so the generalized arm has its own reference impl",
+        }],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/blas3/trsm.rs",
+        dev: "src/linalg/blas3/trsm.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["let lda = a.testify_ld(ColMajor, \"A\")?;"],
+                dev: &[],
+                reason: "row P: the seam takes tensors; the leading dimensions are derived in the driver",
+            },
+            Exception {
+                cpu: &[
+                    "let ptr_a = a.as_ptr();",
+                    "let mut b_view = b.view_mut();",
+                    "let ldb = b_view.testify_ld(ColMajor, \"B\")?;",
+                    "let ptr_b = b_view.as_mut_ptr();",
+                    "unsafe { B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb) };",
+                ],
+                dev: &[
+                    "unsafe {",
+                    "DeviceBLAS::driver_trsm(a.device(), ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?;",
+                    "}",
+                ],
+                reason: "row P: the seam takes the tensors and the device; the pointer arithmetic is the driver's",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_solve/potrf.rs",
+        dev: "src/linalg/lapack_solve/potrf.rs",
+        exceptions: &[Exception {
+            cpu: &[
+                "let ptr_a = a.view_mut().as_mut_ptr();",
+                "let info = unsafe { B::driver_potrf(ColMajor, uplo_call, n, ptr_a, lda) };",
+                "map_lapack_info(info, \"Lapack POTRF\")?;",
+            ],
+            dev: &[
+                "let info = InfoSlot::new_f(device.stream(), \"Lapack POTRF\")?;",
+                "unsafe { DeviceBLAS::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)? };",
+                "info.report(&device, a.view())?;",
+            ],
+            reason: "rows M and P: the info contract is the `InfoSlot`, and the seam returns `Result`",
+        }],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_eigh/syevd.rs",
+        dev: "src/linalg/lapack_eigh/syevd.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["let lda = a.view().testify_ld(order, \"A\")?;"],
+                dev: &[],
+                reason: "row P: the leading dimension is derived from the tensor in the driver",
+            },
+            Exception {
+                cpu: &["let ptr_a = a.view_mut().as_mut_ptr();"],
+                dev: &[],
+                reason: "row P: the operand pointer is taken in the driver from the tensor",
+            },
+            Exception {
+                cpu: &[
+                    "let info = unsafe { B::driver_syevd(order, jobz, uplo, n, ptr_a, lda, ptr_w) };",
+                    "map_lapack_info(info, \"Lapack SYEVD\")?;",
+                ],
+                dev: &[
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack SYEVD\")?;",
+                    "unsafe { DeviceBLAS::driver_syevd(&device, order, jobz, uplo, n, &mut a, ptr_w, &info)? };",
+                    "info.report(&device, a.view())?;",
+                    "info.report(&device, w.view())?;",
+                ],
+                reason: "rows M and P: the info is the slot, and both outputs report it",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_eigh/sygvd.rs",
+        dev: "src/linalg/lapack_eigh/sygvd.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["let lda = a.view().testify_ld(order, \"A\")?;", "let ldb = b.view().testify_ld(order, \"B\")?;"],
+                dev: &[],
+                reason: "row P: the leading dimensions are derived from the tensors in the driver",
+            },
+            Exception {
+                cpu: &["let ptr_a = a.view_mut().as_mut_ptr();", "let ptr_b = b.view_mut().as_mut_ptr();"],
+                dev: &[],
+                reason: "row P: the operand pointers are taken in the driver from the tensors",
+            },
+            Exception {
+                cpu: &[
+                    "let info = unsafe { B::driver_sygvd(order, itype, jobz, uplo, n, ptr_a, lda, ptr_b, ldb, ptr_w) };",
+                    "map_lapack_info(info, \"Lapack SYGVD\")?;",
+                ],
+                dev: &[
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack SYGVD\")?;",
+                    "unsafe { DeviceBLAS::driver_sygvd(&device, order, itype, jobz, uplo, n, &mut a, &mut b, ptr_w, &info)? };",
+                    "info.report(&device, a.view())?;",
+                    "info.report(&device, w.view())?;",
+                ],
+                reason: "rows M and P: the info is the slot, and both outputs report it",
+            },
+        ],
+    },
+];
+
+fn crate_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).to_path_buf()
+}
+
+fn manifest(relative: &str) -> PathBuf {
+    crate_dir().join(relative)
+}
+
+fn read(relative: &str) -> String {
+    let path = manifest(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
+fn cpu_read(relative: &str) -> String {
+    let path = manifest("../../").join(relative);
+    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
+}
+
+/// The public functions of a file: their name and body statements.
+fn pub_fns(src: &str) -> Vec<(String, Vec<String>)> {
+    let mut out = Vec::new();
+    let mut offset = 0;
+    for line in src.split_inclusive('\n') {
+        if let Some(name) = pub_fn_name(line) {
+            if let Some(open) = src[offset..].find('{') {
+                let open = offset + open;
+                let close = matching_brace(src, open);
+                out.push((name, statements(&src[open + 1..close])));
+            }
+        }
+        offset += line.len();
+    }
+    out
+}
+
+fn pub_fn_name(line: &str) -> Option<String> {
+    let rest = line.trim_start().strip_prefix("pub ")?;
+    let rest = rest.strip_prefix("unsafe ").unwrap_or(rest);
+    let rest = rest.strip_prefix("fn ")?;
+    let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn matching_brace(src: &str, open: usize) -> usize {
+    let bytes = src.as_bytes();
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+            },
+            b'/' if bytes.get(i + 1) == Some(&b'/') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            },
+            b'{' => depth += 1,
+            b'}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i;
+                }
+            },
+            _ => {},
+        }
+        i += 1;
+    }
+    panic!("unbalanced braces");
+}
+
+fn statements(body: &str) -> Vec<String> {
+    body.lines().filter_map(normalize_line).collect()
+}
+
+fn normalize_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with("//") {
+        return None;
+    }
+    let mut s = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (from, to) in SUBSTITUTIONS {
+        s = s.replace(from, to);
+    }
+    if DROPPED_LINES.contains(&s.as_str()) {
+        return None;
+    }
+    Some(unwrap_poison(&s))
+}
+
+/// `with_slice_index(i, || f(..))?;` is the device's `f(..)?;`: the wrapper
+/// only carries the slice index to the poison slot.
+fn unwrap_poison(line: &str) -> String {
+    const NEEDLE: &str = "with_slice_index(i, || ";
+    let Some(start) = line.find(NEEDLE) else {
+        return line.to_string();
+    };
+    let open = start + "with_slice_index".len();
+    let inner_start = start + NEEDLE.len();
+    let mut depth = 0usize;
+    let mut close = None;
+    for (i, c) in line[open..].char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(open + i);
+                    break;
+                }
+            },
+            _ => {},
+        }
+    }
+    let Some(close) = close else {
+        return line.to_string();
+    };
+    format!("{}{}{}", &line[..start], &line[inner_start..close], &line[close + 1..])
+}
+
+#[derive(Default)]
+struct Hunk {
+    removed: Vec<String>,
+    added: Vec<String>,
+}
+
+impl Hunk {
+    fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty()
+    }
+}
+
+/// The difference of two statement lists, as the edit script's runs.
+fn lcs_hunks(a: &[String], b: &[String]) -> Vec<Hunk> {
+    let (n, m) = (a.len(), b.len());
+    let mut dp = vec![vec![0usize; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a[i] == b[j] { dp[i + 1][j + 1] + 1 } else { dp[i + 1][j].max(dp[i][j + 1]) };
+        }
+    }
+    let mut hunks = Vec::new();
+    let mut cur = Hunk::default();
+    let (mut i, mut j) = (0, 0);
+    while i < n && j < m {
+        if a[i] == b[j] {
+            if !cur.is_empty() {
+                hunks.push(std::mem::take(&mut cur));
+            }
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            cur.removed.push(a[i].clone());
+            i += 1;
+        } else {
+            cur.added.push(b[j].clone());
+            j += 1;
+        }
+    }
+    cur.removed.extend_from_slice(&a[i..]);
+    cur.added.extend_from_slice(&b[j..]);
+    if !cur.is_empty() {
+        hunks.push(cur);
+    }
+    hunks
+}
+
+fn same(declared: &[&str], found: &[String]) -> bool {
+    declared.len() == found.len() && declared.iter().zip(found).all(|(a, b)| *a == b.as_str())
+}
+
+fn render(pair: &Pair, name: &str, hunk: &Hunk) -> String {
+    let mut s = format!("\n{}: `pub fn {name}`\n  cpu: &[\n", pair.cpu);
+    for line in &hunk.removed {
+        s.push_str(&format!("      {line:?},\n"));
+    }
+    s.push_str("  ],\n  dev: &[\n");
+    for line in &hunk.added {
+        s.push_str(&format!("      {line:?},\n"));
+    }
+    s.push_str("  ],\n");
+    s
+}
+
+#[test]
+fn the_twin_bodies_are_statement_for_statement() {
+    let mut failures = String::new();
+    for pair in PAIRS {
+        let cpu_src = cpu_read(pair.cpu);
+        let dev_src = read(pair.dev);
+        let cpu_fns = pub_fns(&cpu_src);
+        let dev_fns = pub_fns(&dev_src);
+        let mut used = vec![false; pair.exceptions.len()];
+
+        for (name, _) in &cpu_fns {
+            if !dev_fns.iter().any(|(dev, _)| dev == name) {
+                failures.push_str(&format!("\n{}: the twin has no `pub fn {name}`\n", pair.cpu));
+            }
+        }
+        for (name, dev_body) in &dev_fns {
+            let Some((_, cpu_body)) = cpu_fns.iter().find(|(cpu, _)| cpu == name) else {
+                failures.push_str(&format!("\n{}: `pub fn {name}` has no CPU source\n", pair.cpu));
+                continue;
+            };
+            for hunk in lcs_hunks(cpu_body, dev_body) {
+                let matched = pair
+                    .exceptions
+                    .iter()
+                    .enumerate()
+                    .position(|(i, e)| !used[i] && same(e.cpu, &hunk.removed) && same(e.dev, &hunk.added));
+                match matched {
+                    Some(i) => used[i] = true,
+                    None => failures.push_str(&render(pair, name, &hunk)),
+                }
+            }
+        }
+
+        for (i, exception) in pair.exceptions.iter().enumerate() {
+            if !used[i] {
+                failures.push_str(&format!(
+                    "\n{}: stale exception ({}), neither side has it any more\n",
+                    pair.cpu, exception.reason
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "the twin bodies drifted:{failures}");
+}
+
+/// Every device entry and builder has a row above, and every row's files exist.
+#[test]
+fn every_device_entry_and_builder_has_a_parity_row() {
+    let mut device = Vec::new();
+    let entries = manifest("src/linalg/func_impl");
+    collect(&entries, &mut device);
+    let linalg = manifest("src/linalg");
+    for family in std::fs::read_dir(&linalg).expect("cannot read src/linalg") {
+        let family = family.expect("cannot read src/linalg");
+        let name = family.file_name().into_string().expect("a directory name");
+        let builder = name == "blas3" || name.starts_with("lapack_");
+        if family.path().is_dir() && builder {
+            collect(&family.path(), &mut device);
+        }
+    }
+
+    for path in &device {
+        assert!(
+            PAIRS.iter().any(|pair| pair.dev == path),
+            "{path}: a device twin without a statement-parity row (add it to PAIRS)"
+        );
+    }
+    for pair in PAIRS {
+        assert!(manifest(pair.dev).is_file(), "{}: the row's device file is missing", pair.dev);
+        assert!(manifest("../../").join(pair.cpu).is_file(), "{}: the row's CPU file is missing", pair.cpu);
+    }
+}
+
+/// Crate-relative paths of the `*.rs` files under `dir`, `mod.rs` excluded.
+fn collect(dir: &Path, out: &mut Vec<String>) {
+    for entry in std::fs::read_dir(dir).unwrap_or_else(|_| panic!("cannot read {}", dir.display())) {
+        let entry = entry.expect("a directory entry");
+        let name = entry.file_name().into_string().expect("a file name");
+        let path = entry.path();
+        if path.is_dir() {
+            collect(&path, out);
+        } else if name.ends_with(".rs") && name != "mod.rs" {
+            out.push(
+                path.strip_prefix(crate_dir()).expect("under the crate root").to_string_lossy().replace('\\', "/"),
+            );
+        }
+    }
+}

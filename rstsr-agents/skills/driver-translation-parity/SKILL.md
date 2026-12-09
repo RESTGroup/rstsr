@@ -364,7 +364,7 @@ function's doc comment and the dispatcher carries the CPU entry's
 ## 9. The path-parity test (keeps R1 true over time)
 
 The rule is only "mechanical" if a drift on the CPU side fails the device
-build. One test, in `rstsr-cuda`
+build. A test, in `rstsr-cuda`
 (`tests/entry_develop/test_path_parity.rs`, pure file walk, no GPU), reads
 the workspace-relative tree `rstsr-blas-traits/src/{blas2,blas3,lapack_*}/`
 and `rstsr-blas-traits/driver_impl/{cblas,lapack}/` (symlinks resolved for
@@ -381,10 +381,28 @@ The test's lists are reviewed state:
   that tier's file: the cblas GEMM rows are the matmul tier's
   (`src/matmul/drivers/cublas.rs`), which predates this tree.
 
-A listed path that gains a twin fails the test, as does an entry without a
-reason; the second test walks the device roots back and fails an orphan
-translation. Adding a routine to the CPU tree without a device twin or a
-declared entry fails here, not in a reader's memory.
+A listed path that gains a twin fails the test, as does a path listed
+twice or an entry without a reason; the second test walks the device roots
+back and fails an orphan translation. Adding a routine to the CPU tree
+without a device twin or a declared entry fails here, not in a reader's
+memory.
+
+The linalg entries are matched the same way, in the same file:
+`rstsr-linalg-traits/src/blas_impl/<name>.rs` against
+`src/linalg/func_impl/<name>.rs`, with `ENTRY_UNIMPLEMENTED` as the
+reviewed list (and no duplicate rows either). A device entry without a CPU
+source is an orphan and fails.
+
+**Statement parity.** `tests/entry_develop/test_statement_parity.rs`
+compares the public bodies of every entry and builder twin after a
+declared normalization — §5's rows in executable form (`DeviceCuda` →
+`DeviceBLAS`, `CudaBuffer<T>` → `Vec<T>`, the poison wrapper, the
+CPU-only driver bounds) — and fails on any unlisted difference, and on an
+exception row that no longer matches either side. An exception names the
+§5 row and why the device cannot carry the CPU's statement. The
+translation files are out of scope: the CPU carries one arm per dtype
+where the device carries one generic body (rows F and R2), so their parity
+is §6's side-by-side review.
 
 ## 10. Open points (the owner's rulings)
 

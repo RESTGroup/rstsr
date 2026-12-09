@@ -61,4 +61,5 @@ mod test_matmul_tiled;
 mod test_ops_wave;
 mod test_path_parity;
 mod test_pinned;
+mod test_statement_parity;
 mod test_tri;
