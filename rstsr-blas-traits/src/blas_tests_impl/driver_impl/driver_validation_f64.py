@@ -324,9 +324,9 @@ fingerprint(np.sort(np.abs(wc))), fingerprint(np.sort(wc.real)), fingerprint(np.
 # ### trsyl
 # the ?TRSYL solution is not build-portable (it is fed by build-dependent
 # Schur forms), so no fingerprint is pinned here. This section validates the
-# same quantity the Rust test asserts: the Sylvester residual of the 1024
-# case (A, B the Schur forms of the two manifest matrices, C built from
-# both), through SciPy's own solve_sylvester.
+# same quantity the Rust test asserts, for the 1024 manifest case (A, B the
+# Schur forms of the two manifest matrices, C built from both), through
+# SciPy's own solve_sylvester; the 128 conformance case is checked below.
 
 a = a_raw.copy().reshape(1024, 1024)
 b = b_raw.copy().reshape(1024, 1024)
@@ -337,3 +337,60 @@ x = scipy.linalg.solve_sylvester(T1, T2, c)
 resid = np.abs(T1 @ x + x @ T2 - c).max()
 assert resid < 1e-10 * np.abs(c).max()
 resid
+
+# ## 128 leading-block references (the conformance test size)
+# The 128 blocks below are the conformance sizes; the 1024 sections above
+# remain full-manifest provenance.
+
+a128 = a_raw.reshape(1024, 1024)[:128, :128].copy()
+b128 = b_raw.reshape(1024, 1024)[:128, :128].copy()
+
+
+def _close128(name, got, want, rtol=1e-10, atol=1e-8):
+    assert np.allclose(got, want, rtol=rtol, atol=atol), (name, got, want)
+    print(f"{name:30s}", got)
+
+
+_w, _v, _ = scipy.linalg.lapack.dsyevd(a128, lower=True)
+_close128("dsyev L w 128", fingerprint(_w), 12.86498753393692, rtol=0)
+_close128("dsyev L |v| 128", fingerprint(np.abs(_v)), -0.5886799106626028, rtol=0)
+_w, _v, _ = scipy.linalg.lapack.dsyevd(a128, lower=False)
+_close128("dsyev U w 128", fingerprint(_w), 10.227052325015304, rtol=0)
+_close128("dsyev U |v| 128", fingerprint(np.abs(_v)), 4.560611093903164, rtol=0)
+
+_w, _v, _ = scipy.linalg.lapack.dsygvd(a128, b128, uplo="L")
+_close128("dsygv 1L w 128", fingerprint(_w), 0.41813321641622125, rtol=0)
+_close128("dsygv 1L |v| 128", fingerprint(np.abs(_v)), -1.2784048526909415, rtol=0)
+_w, _v, _ = scipy.linalg.lapack.dsygvd(a128, b128, uplo="U")
+_close128("dsygv 1U w 128", fingerprint(_w), 0.44686123482949547, rtol=0)
+_close128("dsygv 1U |v| 128", fingerprint(np.abs(_v)), 0.9945554572884631, rtol=0)
+_w, _v, _ = scipy.linalg.lapack.dsygvd(a128, b128, uplo="L", itype=2)
+_close128("dsygv 2L w 128", fingerprint(_w), 295.52074295162356, rtol=0)
+_close128("dsygv 2L |v| 128", fingerprint(np.abs(_v)), -0.41016493600592974, rtol=0)
+_w, _v, _ = scipy.linalg.lapack.dsygvd(a128, b128, uplo="L", itype=3)
+_close128("dsygv 3L w 128", fingerprint(_w), 295.52074295162356, rtol=0)
+_close128("dsygv 3L |v| 128", fingerprint(np.abs(_v)), -6.979571885408188, rtol=0)
+
+_wr, _wi, _vl, _vr, _ = scipy.linalg.lapack.dgeev(a128, compute_vl=1, compute_vr=1)
+_w = _wr + 1j * _wi
+_order = np.argsort(_w)
+_vl = _unpack_real_eigvecs(_vl, _wi)
+_vr = _unpack_real_eigvecs(_vr, _wi)
+_close128("dgeev spectrum 128", fingerprint(np.sort(_w)), 6.77849079086841 - 0.3106342436030687j)
+_close128("dgeev |vl| 128", fingerprint(np.abs(_vl[:, _order])), -0.9757937121591793, rtol=0)
+_close128("dgeev |vr| 128", fingerprint(np.abs(_vr[:, _order])), 0.1171026058044316, rtol=0)
+
+_ac128 = np.load(f"{root}/a-c64.npy").reshape(1024, 1024)[:128, :128].copy()
+_w, _vl, _vr, _ = scipy.linalg.lapack.zgeev(_ac128, compute_vl=1, compute_vr=1)
+_order = np.argsort(_w)
+_close128("zgeev spectrum 128", fingerprint(np.sort(_w)), 5.307330133498452 + 39.96902133270152j)
+_close128("zgeev |vl| 128", fingerprint(np.abs(_vl[:, _order])), -1.1164494139340948, rtol=0)
+_close128("zgeev |vr| 128", fingerprint(np.abs(_vr[:, _order])), 3.4440174005631192, rtol=0)
+
+_T1 = scipy.linalg.schur(a128, check_finite=False)[0]
+_T2 = scipy.linalg.schur(b128, check_finite=False)[0]
+_C = 0.5 * a128 + 0.25 * b128
+_X = scipy.linalg.solve_sylvester(_T1, _T2, _C)
+_resid = np.abs(_T1 @ _X + _X @ _T2 - _C).max()
+assert _resid < 1e-10 * np.abs(_C).max()
+print(f"{'dtrsyl residual 128':30s}", _resid)

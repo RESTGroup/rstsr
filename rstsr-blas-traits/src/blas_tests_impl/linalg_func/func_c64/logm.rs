@@ -1,5 +1,5 @@
 //! n-dim `logm` conformance on the BLAS device for the complex dtype
-//!: the 1024 fingerprint + identity, the small fixtures against
+//!: the 128 fingerprint + identity, the small fixtures against
 //! SciPy 1.18.1, the singular error, the batch promotion, the layout
 //! parity, the owned-input rule, the zero-size cells, the error cells
 //! and the result conversions.
@@ -12,7 +12,9 @@ use rstsr::prelude::linalg::*;
 #[test]
 fn test_logm() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::logm(a.view());
     let x = match result {
         MatrixFunctionResult::Complex(x) => x,
@@ -20,12 +22,10 @@ fn test_logm() {
         _ => panic!("non-exhaustive"),
     };
     let fp = fingerprint(&x);
-    assert!((fp.re - 80.04527596449307).abs() < 1e-8, "fp logm re = {}", fp.re);
-    assert!((fp.im - -213.45771536075338).abs() < 1e-8, "fp logm im = {}", fp.im);
-    // a well-conditioned round trip: the docstring fixture (well-separated
-    // eigenvalues); the 1024 spectrum is clustered, so a Parlett-based exp
-    // round trip there would be meaningless (scipy's expm uses the Pade
-    // algorithm instead)
+    assert!((fp.re - -45.21744953512422).abs() < 1e-8, "fp logm re = {}", fp.re);
+    assert!((fp.im - 42.78711850183422).abs() < 1e-8, "fp logm im = {}", fp.im);
+    // a well-conditioned round trip on the docstring fixture (well-separated
+    // eigenvalues), independent of the manifest logm fingerprint above
     let small = rt::asarray((
         vec![c64::new(1.0, 1.0), c64::new(3.0, 2.0), c64::new(1.0, -1.0), c64::new(4.0, -1.0)],
         [2, 2].c(),

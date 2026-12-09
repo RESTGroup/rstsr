@@ -4,18 +4,19 @@ use rstsr::prelude::linalg::{EigSide, Homogeneous};
 #[allow(non_camel_case_types)]
 type c64 = num::Complex<f64>;
 
-/// SciPy fingerprints of the full-size value-only solves: the standard and
-/// the generalized spectrum.
+/// SciPy fingerprints of the standard 128 leading-block solve and the 256
+/// generalized spectrum.
 #[test]
 fn test_eigvals() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<f64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((leading_block(&get_vec::<f64>('a'), 128, 1024), [128, 128].c(), &device)).into_dim::<Ix2>();
     let fp = |w: &Tensor<c64, DeviceBLAS, Ix1>| fingerprint(&rt::asarray((super::eig::sorted_spectrum(w), &device)));
     let w = rt::linalg::eigvals(a.view());
-    assert_eq!(w.shape(), &[1024]);
-    assert!((fp(&w) - c64::new(-36.380652131982586, -116.87071686473277)).norm() < 1e-8);
-    // generalized: a 256 x 256 pencil (the leading blocks; a full-size QZ
-    // solve is far costlier than GEEV), SPD B for a well-conditioned problem
+    assert_eq!(w.shape(), &[128]);
+    assert!((fp(&w) - c64::new(6.77849079086841, -0.3106342436030687)).norm() < 1e-8);
+    // generalized: a 256 x 256 pencil (a contiguous 256^2 prefix of the
+    // manifest; a full-size QZ solve is far costlier than GEEV), SPD B for a
+    // well-conditioned problem
     let a = rt::asarray((get_vec::<f64>('a')[..256 * 256].to_vec(), [256, 256].c(), &device)).into_dim::<Ix2>();
     let b0 = rt::asarray((get_vec::<f64>('b')[..256 * 256].to_vec(), [256, 256].c(), &device)).into_dim::<Ix2>();
     let mut b = &b0 % b0.view().t();

@@ -106,8 +106,8 @@ fingerprint(np.abs(vl[:, order])), fingerprint(np.abs(vr[:, order]))
 
 
 # ### eig (generalized A v = lambda B v; SciPy rescales the vectors to unit 2-norm)
-# 256 x 256 leading blocks of the manifest arrays: a full-size QZ solve is
-# far costlier than GEEV (the standard problem above keeps 1024 x 1024)
+# 256 x 256 contiguous blocks of the manifest arrays: a full-size QZ solve is
+# far costlier than GEEV (the standard problem above uses the 128 leading block)
 
 # the sorted complex order is not robust when distinct eigenvalues share a real
 # part, so the spectrum is fingerprinted as the independently sorted real and
@@ -920,3 +920,59 @@ assert np.allclose(th, sh @ np.linalg.inv(ch), atol=1e-11)
 assert np.allclose(scipy.linalg.sinm(-a5), -s, atol=1e-12)
 assert np.allclose(scipy.linalg.sinhm(-a5), -sh, atol=1e-10)
 print("trig identities       ", "ok")
+
+# ## 128 leading-block references (the conformance test size)
+# The 128 blocks below are the conformance sizes; the 1024 sections above
+# remain full-manifest provenance.
+
+a128 = a_raw.reshape(1024, 1024)[:128, :128].copy()
+b128 = b_raw.reshape(1024, 1024)[:128, :128].copy()
+spd128 = b128.copy()
+for j in range(128):
+    spd128[j, j] = abs(b128[j, j])
+    for i in range(j):
+        spd128[i, j] = b128[i, j]
+        spd128[j, i] = b128[i, j]
+
+
+def _close128(name, got, want, rtol=1e-10, atol=1e-8):
+    assert np.allclose(got, want, rtol=rtol, atol=atol), (name, got, want)
+    print(f"{name:30s}", got)
+
+
+_close128("logm b-spd 128", fingerprint(scipy.linalg.logm(spd128)), -0.6870329585404242)
+_close128("sqrtm b-spd 128", fingerprint(scipy.linalg.sqrtm(spd128)), -2.2119410556702546)
+_close128("fmp b-spd 0.5 128", fingerprint(scipy.linalg.fractional_matrix_power(spd128, 0.5)), -2.211941055670245)
+_close128("fmp b-spd 0.3 128", fingerprint(scipy.linalg.fractional_matrix_power(spd128, 0.3)), -0.619799833799763)
+_close128("expm b-spd 128", fingerprint(scipy.linalg.expm(spd128)), -4.6713910580836424e16)
+_close128("expm a-f64 128", fingerprint(scipy.linalg.expm(a128)), -225450.1774402913)
+_close128("sinm a-f64 128", fingerprint(scipy.linalg.sinm(a128)), -31939.166436734053)
+_close128("cosm a-f64 128", fingerprint(scipy.linalg.cosm(a128)), 21470.59986516196)
+_close128("sinhm a-f64 128", fingerprint(scipy.linalg.sinhm(a128)), -61171.54717143883)
+_close128("coshm a-f64 128", fingerprint(scipy.linalg.coshm(a128)), -164278.6302688526)
+
+_s128 = scipy.linalg.sqrtm(a128.astype(complex))
+assert np.allclose(_s128 @ _s128, a128, atol=1e-8)
+
+_t128, _z128 = scipy.linalg.schur(a128, output="real")
+_w128 = []
+_j = 0
+while _j < 128:
+    if _j == 127 or _t128[_j + 1, _j] == 0.0:
+        _w128.append(complex(_t128[_j, _j], 0.0))
+        _j += 1
+    else:
+        _b, _c = _t128[_j, _j + 1], _t128[_j + 1, _j]
+        _im = np.sqrt(-_b * _c)
+        _w128.append(complex(_t128[_j, _j], _im))
+        _w128.append(complex(_t128[_j, _j], -_im))
+        _j += 2
+_close128("schur f64 re w 128", fingerprint(np.sort([x.real for x in _w128])), 6.778490790868409, rtol=0)
+_close128("schur f64 |im w| 128", fingerprint(np.sort([abs(x.imag) for x in _w128])), 11.875732647594008, rtol=0)
+
+_w128, _vl128, _vr128 = scipy.linalg.eig(a128, left=True, right=True)
+_order128 = np.argsort(_w128)
+_close128("eig f64 spectrum 128", fingerprint(np.sort(_w128)), 6.77849079086841 - 0.3106342436030687j)
+_close128("eig f64 |vl| 128", fingerprint(np.abs(_vl128[:, _order128])), -0.975793712159182, rtol=0)
+_close128("eig f64 |vr| 128", fingerprint(np.abs(_vr128[:, _order128])), 0.11710260580443393, rtol=0)
+_close128("eigvals f64 128", fingerprint(np.sort(np.linalg.eigvals(a128))), 6.77849079086841 - 0.3106342436030687j)

@@ -156,8 +156,8 @@ fingerprint(np.abs(vl[:, order])), fingerprint(np.abs(vr[:, order]))
 
 
 # ### eig (generalized A v = lambda B v; SciPy rescales the vectors to unit 2-norm)
-# 256 x 256 leading blocks of the manifest arrays: a full-size QZ solve is
-# far costlier than GEEV (the standard problem above keeps 1024 x 1024)
+# 256 x 256 contiguous blocks of the manifest arrays: a full-size QZ solve is
+# far costlier than GEEV (the standard problem above uses the 128 leading block)
 
 # the sorted complex order is not robust when distinct eigenvalues share a real
 # part, so the spectrum is fingerprinted as the independently sorted real and
@@ -831,3 +831,69 @@ assert np.allclose(scipy.linalg.tanm(a5), s @ np.linalg.inv(c), atol=1e-11)
 assert np.allclose(scipy.linalg.tanhm(a5), sh @ np.linalg.inv(ch), atol=1e-11)
 assert np.allclose(scipy.linalg.sinhm(-a5), -sh, atol=1e-10)
 print("trig c64 identities   ", "ok")
+
+# ## 128 leading-block references (the conformance test size)
+# The 128 blocks below are the conformance sizes; the 1024 sections above
+# remain full-manifest provenance.
+
+a128 = a_raw.reshape(1024, 1024)[:128, :128].copy()
+b128 = b_raw.reshape(1024, 1024)[:128, :128].copy()
+
+
+def _close128(name, got, want, rtol=1e-10, atol=1e-8):
+    assert np.allclose(got, want, rtol=rtol, atol=atol), (name, got, want)
+    print(f"{name:30s}", got)
+
+
+e128 = scipy.linalg.expm(a128)
+_close128("expm a-c64 128", fingerprint(e128), -4238684.459998137 + 3148098.8386425916j)
+assert np.allclose(scipy.linalg.funm(a128, np.exp), e128, rtol=1e-10, atol=1e-8)
+l128 = scipy.linalg.logm(a128)
+_close128("logm a-c64 128", fingerprint(l128), -45.21744953512422 + 42.78711850183422j)
+s128 = scipy.linalg.sqrtm(a128)
+_close128("sqrtm a-c64 128", fingerprint(s128), -4.104299356940596 - 20.226182462015252j)
+assert np.allclose(s128 @ s128, a128, atol=1e-8)
+f128 = scipy.linalg.fractional_matrix_power(a128, 0.5)
+assert np.allclose(f128 @ f128, a128, atol=1e-8)
+_close128("sinm a-c64 128", fingerprint(scipy.linalg.sinm(a128)), 6603047.815852527 - 2162651.6348927915j)
+_close128("cosm a-c64 128", fingerprint(scipy.linalg.cosm(a128)), -2555511.322985538 - 7021960.927576802j)
+_close128("sinhm a-c64 128", fingerprint(scipy.linalg.sinhm(a128)), 893589.1417298735 - 3312014.069989222j)
+_close128("coshm a-c64 128", fingerprint(scipy.linalg.coshm(a128)), -5132273.601728007 + 6460112.908631815j)
+
+t128, _z128 = scipy.linalg.schur(a128)
+d128 = np.diag(t128)
+_close128("schur c64 |w| 128", fingerprint(np.sort(np.abs(d128))), 16.678222920881478, rtol=0)
+_close128("schur c64 re w 128", fingerprint(np.sort(d128.real)), 5.307330133498439, rtol=0)
+_close128("schur c64 im w 128", fingerprint(np.sort(d128.imag)), 10.527929101732498, rtol=0)
+
+w128, vl128, vr128 = scipy.linalg.eig(a128, left=True, right=True)
+order128 = np.argsort(w128)
+_close128("eig c64 spectrum 128", fingerprint(np.sort(w128)), 5.307330133498452 + 39.96902133270152j)
+_close128("eig c64 |vl| 128", fingerprint(np.abs(vl128[:, order128])), -1.1164494139340986, rtol=0)
+_close128("eig c64 |vr| 128", fingerprint(np.abs(vr128[:, order128])), 3.444017400563114, rtol=0)
+_close128("eigvals c64 128", fingerprint(np.sort(np.linalg.eigvals(a128))), 5.307330133498452 + 39.96902133270152j)
+
+for _itype, _lower, _w, _v in [
+    (1, True, 0.44559845728378444, 0.46117976421370516),
+    (1, False, 0.47549133960465095, 0.8277832670328191),
+    (2, True, 503.6175306776663, 0.2458138309309002),
+    (2, False, 605.6818694835073, -0.5159720668225359),
+    (3, True, 503.6175306776663, 4.6420707558612335),
+    (3, False, 605.6818694835073, -21.39883513683179),
+]:
+    _wv, _vv = scipy.linalg.eigh(a128, b128, type=_itype, lower=_lower)
+    _close128(f"eigh c64 {_itype} {'L' if _lower else 'U'} w", fingerprint(_wv), _w, rtol=0)
+    _close128(f"eigh c64 {_itype} {'L' if _lower else 'U'} |v|", fingerprint(np.abs(_vv)), _v, rtol=0)
+
+_close128(
+    "eigvalsh c64 1L 128",
+    fingerprint(scipy.linalg.eigh(a128, b128, type=1, lower=True)[0]),
+    0.44559845728378444,
+    rtol=0,
+)
+_close128(
+    "eigvalsh c64 3U 128",
+    fingerprint(scipy.linalg.eigh(a128, b128, type=3, lower=False)[0]),
+    605.6818694835073,
+    rtol=0,
+)

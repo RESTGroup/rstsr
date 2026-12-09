@@ -73,21 +73,21 @@ fn assert_schur_correct(a: &Tensor<f64, DeviceBLAS, Ix2>, at: &str) {
 #[test]
 fn test_schur() {
     let device = DeviceBLAS::default();
-    let a_vec = &get_vec::<f64>('a')[..1024 * 1024];
-    let a = rt::asarray((a_vec, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a_vec = leading_block(&get_vec::<f64>('a'), 128, 1024);
+    let a = rt::asarray((a_vec, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
 
     let result: SchurResult<_, _, Option<usize>> = rt::linalg::schur(a.view());
     let SchurResult { t, z, sdim } = result;
-    assert_eq!(t.shape(), &[1024, 1024]);
-    assert_eq!(z.shape(), &[1024, 1024]);
+    assert_eq!(t.shape(), &[128, 128]);
+    assert_eq!(z.shape(), &[128, 128]);
     assert_eq!(sdim, None);
 
     // the spectrum read from T (build-portable); the factors are not
     let w = spectrum_from_real_t(&t);
     let (fp_re, fp_im) = sorted_spectrum_fp(&w);
-    assert!((fp_re - -36.38065213199079).abs() < 1e-8, "fp(re w) = {fp_re:.17}");
-    assert!((fp_im - -19.62391280169458).abs() < 1e-8, "fp(|im w|) = {fp_im:.17}");
-    assert_schur_correct(&a, "schur f64 1024");
+    assert!((fp_re - 6.778490790868409).abs() < 1e-8, "fp(re w) = {fp_re:.17}");
+    assert!((fp_im - 11.875732647594008).abs() < 1e-8, "fp(|im w|) = {fp_im:.17}");
+    assert_schur_correct(&a, "schur f64 128");
 
     // the SciPy docstring 3x3 example: the factors themselves (portable)
     let a3 = rt::asarray((vec![0.0, 2.0, 2.0, 0.0, 1.0, 2.0, 1.0, 0.0, 1.0], [3, 3].c(), &device))

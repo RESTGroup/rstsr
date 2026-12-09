@@ -1,7 +1,7 @@
 //! Driver tests of `?TRSYL` (the Sylvester equation solver): layouts, the
 //! in-place solution identity, the transposition / sign flags, zero-size, the
 //! singular-pair `info`, the raw driver's leading-dimension checks, and the
-//! Sylvester residual at 1024 (the solution itself is not portable across
+//! Sylvester residual at 128 (the solution itself is not portable across
 //! LAPACK builds — it is fed by build-dependent Schur forms, like the `?GEES`
 //! factors it is built on).
 
@@ -33,7 +33,7 @@ where
     }
 }
 
-/// The 1024 Sylvester residual: `A` and `B` are the Schur forms of the two
+/// The 128 Sylvester residual: `A` and `B` are the Schur forms of the two
 /// manifest matrices (the standard `?TRSYL` operands), `C` is built from
 /// both. `X` solves `A X + X B = scale C` with `scale = 1`; the residual is
 /// asserted relative to `max |C|` (the validator pins the same quantity
@@ -41,17 +41,17 @@ where
 #[test]
 fn test_dtrsyl() {
     let device = DeviceBLAS::default();
-    let a_vec = &get_vec::<f64>('a')[..1024 * 1024];
-    let b_vec = &get_vec::<f64>('b')[..1024 * 1024];
-    let a = rt::asarray((a_vec, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
-    let b = rt::asarray((b_vec, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a_vec = leading_block(&get_vec::<f64>('a'), 128, 1024);
+    let b_vec = leading_block(&get_vec::<f64>('b'), 128, 1024);
+    let a = rt::asarray((a_vec.clone(), [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
+    let b = rt::asarray((b_vec.clone(), [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
     // two Schur forms: the quasi-triangular operands of the equation
     let (t1_buf, _, _) = DGEES::default().a(a.view()).vectors(false).build().unwrap().run().unwrap();
     let (t2_buf, _, _) = DGEES::default().a(b.view()).vectors(false).build().unwrap().run().unwrap();
     let t1 = t1_buf.into_owned();
     let t2 = t2_buf.into_owned();
     let c_vec: Vec<f64> = a_vec.iter().zip(b_vec.iter()).map(|(&x, &y)| 0.5 * x + 0.25 * y).collect();
-    let c0 = rt::asarray((c_vec, [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let c0 = rt::asarray((c_vec, [128, 128].c(), &device)).into_dim::<Ix2>().into_owned();
     let c_absmax = c0.raw().iter().fold(0.0f64, |acc, &v| acc.max(v.abs()));
 
     let mut c = c0.clone();

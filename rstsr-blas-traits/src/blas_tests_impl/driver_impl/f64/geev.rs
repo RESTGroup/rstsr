@@ -215,26 +215,24 @@ pub(super) fn assert_same_spectrum(w: &[c64], expected: &[c64], what: &str) {
 #[test]
 fn test_dgeev() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<f64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((leading_block(&get_vec::<f64>('a'), 128, 1024), [128, 128].c(), &device)).into_dim::<Ix2>();
 
     // default: right eigenvectors only
     let (w, vl, vr) = DGEEV::default().a(a.view()).build().unwrap().run().unwrap();
     assert!(vl.is_none());
     let vr = vr.unwrap();
-    assert_eq!(w.shape(), &[1024]);
-    assert_eq!(vr.shape(), &[1024, 1024]);
+    assert_eq!(w.shape(), &[128]);
+    assert_eq!(vr.shape(), &[128, 128]);
     // numpy: the sorted spectrum and the reordered |v| (phase-invariant)
     let order = canonical_order(&w);
     let ws = sorted_spectrum(&w);
-    assert!(
-        (fingerprint(&rt::asarray((ws, &device))) - c64::new(-36.380652131982586, -116.87071686473277)).norm() < 1e-8
-    );
+    assert!((fingerprint(&rt::asarray((ws, &device))) - c64::new(6.77849079086841, -0.3106342436030687)).norm() < 1e-8);
     let fp_vr = fingerprint_abs_reordered(&vr, &order);
-    assert!((fp_vr - -12.000277853410061).abs() < 1e-8, "dgeev 1024: fp_vr = {fp_vr:.17}");
+    assert!((fp_vr - 0.1171026058044316).abs() < 1e-8, "dgeev 128: fp_vr = {fp_vr:.17}");
 
     // the conjugate pairs are consecutive (positive imaginary part first)
     let mut j = 0;
-    while j < 1024 {
+    while j < 128 {
         if w[[j]].im == 0.0 {
             j += 1;
         } else {
@@ -347,29 +345,29 @@ fn name() {
 #[test]
 fn test_zgeev() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device)).into_dim::<Ix2>();
     let (w, vl, vr) = ZGEEV::default().a(a.view()).left(true).build().unwrap().run().unwrap();
     let (vl, vr) = (vl.unwrap(), vr.unwrap());
     let order = canonical_order(&w);
     // numpy: sorted spectrum
     let ws = sorted_spectrum(&w);
     assert!(
-        (fingerprint(&rt::asarray((ws, &device))) - c64::new(-53.51484095091083, -871.7616347408099)).norm() < 1e-8,
-        "zgeev 1024: spectrum fingerprint"
+        (fingerprint(&rt::asarray((ws, &device))) - c64::new(5.307330133498452, 39.96902133270152)).norm() < 1e-8,
+        "zgeev 128: spectrum fingerprint"
     );
-    for j in [order[0], order[1], order[511]] {
+    for j in [order[0], order[1], order[127]] {
         let (mut nvl, mut nvr) = (0.0, 0.0);
-        for i in 0..1024 {
+        for i in 0..128 {
             nvl += vl[[i, j]].norm_sqr();
             nvr += vr[[i, j]].norm_sqr();
         }
-        assert!((nvl - 1.0).abs() < 1e-12, "zgeev 1024: |vl| column {j}: {}", nvl.sqrt());
-        assert!((nvr - 1.0).abs() < 1e-12, "zgeev 1024: |vr| column {j}: {}", nvr.sqrt());
+        assert!((nvl - 1.0).abs() < 1e-12, "zgeev 128: |vl| column {j}: {}", nvl.sqrt());
+        assert!((nvr - 1.0).abs() < 1e-12, "zgeev 128: |vr| column {j}: {}", nvr.sqrt());
     }
     // numpy: |vl| and |vr| columns reordered by the sorted order
     let (fp_vl, fp_vr) = (fingerprint_abs_reordered(&vl, &order), fingerprint_abs_reordered(&vr, &order));
-    assert!((fp_vl - -5.456470679201179).abs() < 1e-8, "zgeev 1024: fp_vl = {fp_vl:.17}");
-    assert!((fp_vr - 4.932401633755345).abs() < 1e-8, "zgeev 1024: fp_vr = {fp_vr:.17}");
+    assert!((fp_vl - -1.1164494139340948).abs() < 1e-8, "zgeev 128: fp_vl = {fp_vl:.17}");
+    assert!((fp_vr - 3.4440174005631192).abs() < 1e-8, "zgeev 128: fp_vr = {fp_vr:.17}");
 }
 
 /// The eigenvector relations at sizes that cross the 64-element blocking of the

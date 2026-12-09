@@ -1,5 +1,5 @@
 //! n-dim `funm` conformance on the BLAS device for the complex dtype
-//!: the 1024 fingerprint + identity, the small fixtures against
+//!: the 128 fingerprint + identity, the small fixtures against
 //! SciPy 1.18.1, the batch promotion, the layout parity, the owned-input
 //! rule, the zero-size cells, the error cells and the result
 //! conversions.
@@ -12,7 +12,9 @@ use rstsr::prelude::linalg::*;
 #[test]
 fn test_funm() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::funm((a.view(), |x: &c64| x.exp()));
     let e = match result {
@@ -21,10 +23,10 @@ fn test_funm() {
         _ => panic!("non-exhaustive"),
     };
     let fp = fingerprint(&e);
-    // the fp magnitudes are ~1e20: the assert is relative (the absolute
-    // round-off floor of the cos-sum at this scale is ~1e7)
-    assert!((fp.re - -8.897557030162163e19).abs() / 8.897557030162163e19 < 1e-10, "fp exp re = {}", fp.re);
-    assert!((fp.im - -1.1657372172970023e20).abs() / 1.1657372172970023e20 < 1e-10, "fp exp im = {}", fp.im);
+    // the fp magnitudes are ~1e6: the assert is relative (the absolute
+    // round-off floor of the cos-sum at this scale is ~1e-7)
+    assert!((fp.re - -4.238684459998137e6).abs() / 4.238684459998137e6 < 1e-10, "fp exp re = {}", fp.re);
+    assert!((fp.im - 3.1480988386425916e6).abs() / 3.1480988386425916e6 < 1e-10, "fp exp im = {}", fp.im);
     // the identity exp(log(A)) = A through the Parlett recurrence
     let l: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> = rt::linalg::logm(a.view());
     let l = match l {

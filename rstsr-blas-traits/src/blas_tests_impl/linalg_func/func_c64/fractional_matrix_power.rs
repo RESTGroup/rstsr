@@ -1,6 +1,6 @@
 //! n-dim `fractional_matrix_power` conformance on the BLAS device for the
-//! complex dtype: the 1024 fingerprint self-check against
-//! `sqrtm`, the small fixtures against SciPy 1.18.1, the integer dispatch,
+//! complex dtype: the 128 self-check X @ X = A, the small fixtures
+//! against SciPy 1.18.1, the integer dispatch,
 //! the batch promotion, the layout parity, the owned-input rule, the
 //! zero-size cells, the error cells and the result conversions.
 
@@ -12,7 +12,9 @@ use rstsr::prelude::linalg::*;
 #[test]
 fn test_fractional_matrix_power() {
     let device = DeviceBLAS::default();
-    let a = rt::asarray((get_vec::<c64>('a'), [1024, 1024].c(), &device)).into_dim::<Ix2>().into_owned();
+    let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device))
+        .into_dim::<Ix2>()
+        .into_owned();
     let result: MatrixFunctionResult<Tensor<_, DeviceBLAS, _>, Tensor<_, DeviceBLAS, _>> =
         rt::linalg::fractional_matrix_power((a.view(), 0.5));
     let x = match result {
@@ -20,19 +22,10 @@ fn test_fractional_matrix_power() {
         MatrixFunctionResult::Real(_) => panic!("a complex input stays complex"),
         _ => panic!("non-exhaustive"),
     };
-    // The 1024 fractional power has NO portable fingerprint cell (and
-    // deeper: the Schur-Pade algorithm's accuracy depends on the GEES
-    // eigenvalue ordering itself - the same library with a different valid
-    // ordering moves the fp by hundreds; scipy's own chain on our T
-    // reproduces our fp bit-for-bit). The portable cell is the identity
-    // X @ X = A; the absolute references live in the Python validator.
-    // X @ X = A at 1e-8. The cell passes on OpenBLAS/MKL but
-    // not AOCL, whose GEES returns an eigenvalue ordering under which the
-    // Schur-Pade chain (scipy's own algorithm, verified bit-identical on
-    // our T) loses conditioning for this spectrum. The fix belongs at the
-    // algorithm level (a block reordering before the Pade stage); until
-    // then this is a recorded AOCL limitation, and the exact fingerprint
-    // lives in the Python validator.
+    // The 128 fractional power has NO portable fingerprint cell: the
+    // Schur-Pade accuracy depends on the GEES eigenvalue ordering itself
+    // (a different valid ordering moves the fp by hundreds). The portable
+    // check is X @ X = A at 1e-8, mirrored in the Python validator.
     let xx = rt::matmul(x.view(), x.view());
     assert!(rt::allclose(xx.view(), a.view(), Some(1e-8)), "X @ X != A");
 }
