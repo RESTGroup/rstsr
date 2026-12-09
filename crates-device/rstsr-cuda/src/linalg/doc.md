@@ -320,10 +320,11 @@ The C5/C6 entries carry the deviations their routines force:
 - `vector_norm` and `matrix_norm` reduce with the device's
   `sum`/`max`/`min`/`pow` and the fused L2 kernel (`ReduceAcc`);
   `matrix_norm`'s `±2` and `'nuc'` orders ask the device's `svdvals`. The L2
-  fold is real, so both entries are bound on `CudaBlasFloat<Real = T>` and
-  complex input is a declared gap (the shared `norm` corpus body lands for
-  `f64` only), and a strided operand is materialized first: the reduce kernel
-  contracts one contiguous block, where the CPU reduces in place.
+  fold takes the operand's real part, so a complex operand is served too: the
+  entries are bound on `CudaBlasFloat` with `T::Real: ReduceAcc`, and the
+  shared `norm` corpus body lands for both dtypes. A strided operand is
+  materialized first: the reduce kernel contracts one contiguous block, where
+  the CPU reduces in place.
 
 ## Drivers
 

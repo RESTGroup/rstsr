@@ -71,6 +71,9 @@ template <typename T>
 __device__ rstsr_complex<T> rstsr_make_complex(T re, T im) { return rstsr_complex<T>(re, im); }
 using rstsr_c32 = rstsr_complex<float>;
 using rstsr_c64 = rstsr_complex<double>;
+// Squared magnitude: the L2 fold's element op, overloaded by the complex header.
+__device__ float rstsr_abs2(float x) { return x * x; }
+__device__ double rstsr_abs2(double x) { return x * x; }
 "#;
 
 /// Bump when generated-source semantics or the disk payload change.

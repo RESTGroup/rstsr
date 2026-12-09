@@ -1,0 +1,126 @@
+//! Complex fold rows of the reduction kernel: `sum`/`prod`/`mean` accumulate in a struct, `l2_norm`
+//! in the operand's real part. Every case is checked against the CPU device on the same fixture,
+//! with a tolerance, because the tree reorders the folds.
+
+use rstsr::prelude::*;
+use rstsr_cuda::prelude_dev::*;
+
+#[allow(non_camel_case_types)]
+type c64 = num::Complex<f64>;
+
+/// Host values of a device reduction result, the same single D2H copy the linalg corpus uses.
+fn host_vec<T, R, D>(t: &TensorAny<R, T, DeviceCuda, D>) -> Vec<T>
+where
+    T: rstsr_cuda::dtype::CudaDType,
+    R: DataAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw>,
+    D: DimAPI,
+    DeviceCuda: DeviceToCpuAPI<T>,
+{
+    DeviceToCpuAPI::<T>::to_cpu_vec(t.storage()).rstsr_unwrap()
+}
+
+fn data_c64() -> Vec<c64> {
+    vec![
+        c64::new(1.0, 2.0),
+        c64::new(-3.0, 0.5),
+        c64::new(0.25, -1.5),
+        c64::new(4.0, 0.0),
+        c64::new(-0.75, 2.25),
+        c64::new(1.5, -0.5),
+        c64::new(-2.0, -2.0),
+        c64::new(0.5, 3.0),
+        c64::new(3.25, -0.25),
+        c64::new(-1.0, 1.0),
+        c64::new(2.5, 0.75),
+        c64::new(-4.0, -1.25),
+    ]
+}
+
+fn close_c64(name: &str, got: c64, want: c64) {
+    let scale = 1.0 + want.norm();
+    assert!((got - want).norm() <= 1e-12 * scale, "{name}: got {got:?}, want {want:?}");
+}
+
+fn close_f64(name: &str, got: f64, want: f64) {
+    let scale = 1.0 + want.abs();
+    assert!((got - want).abs() <= 1e-12 * scale, "{name}: got {got}, want {want}");
+}
+
+#[test]
+fn reduce_complex_matches_cpu() {
+    if !rstsr_cuda::registry::is_available() {
+        eprintln!("skip: no CUDA device");
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let data = data_c64();
+    let a = rt::asarray((data.clone(), [3, 4].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [3, 4].c(), &cpu)).into_dim::<Ix2>();
+
+    let sum: c64 = rt::sum_f(a.view()).rstsr_unwrap();
+    let sum_cpu: c64 = rt::sum_f(b.view()).rstsr_unwrap();
+    close_c64("sum", sum, sum_cpu);
+    let prod: c64 = rt::prod_f(a.view()).rstsr_unwrap();
+    let prod_cpu: c64 = rt::prod_f(b.view()).rstsr_unwrap();
+    close_c64("prod", prod, prod_cpu);
+    let mean: c64 = rt::mean_f(a.view()).rstsr_unwrap();
+    let mean_cpu: c64 = rt::mean_f(b.view()).rstsr_unwrap();
+    close_c64("mean", mean, mean_cpu);
+    let l2: f64 = rt::l2_norm_f(a.view()).rstsr_unwrap();
+    let l2_cpu: f64 = rt::l2_norm_f(b.view()).rstsr_unwrap();
+    close_f64("l2_norm", l2, l2_cpu);
+
+    // axes forms: one output per surviving index, so the keep map and the strided plan are used
+    let s0 = host_vec(&rt::sum_with_args_f(a.view(), (0, false)).rstsr_unwrap());
+    let s0_cpu = rt::sum_with_args_f(b.view(), (0, false)).rstsr_unwrap().to_vec();
+    for (i, (g, w)) in s0.iter().zip(s0_cpu.iter()).enumerate() {
+        close_c64(&format!("sum axis 0 [{i}]"), *g, *w);
+    }
+    let p1 = host_vec(&rt::prod_with_args_f(a.view(), (1, false)).rstsr_unwrap());
+    let p1_cpu = rt::prod_with_args_f(b.view(), (1, false)).rstsr_unwrap().to_vec();
+    for (i, (g, w)) in p1.iter().zip(p1_cpu.iter()).enumerate() {
+        close_c64(&format!("prod axis 1 [{i}]"), *g, *w);
+    }
+    let m0 = host_vec(&rt::mean_with_args_f(a.view(), (0, false)).rstsr_unwrap());
+    let m0_cpu = rt::mean_with_args_f(b.view(), (0, false)).rstsr_unwrap().to_vec();
+    for (i, (g, w)) in m0.iter().zip(m0_cpu.iter()).enumerate() {
+        close_c64(&format!("mean axis 0 [{i}]"), *g, *w);
+    }
+
+    // a strided operand (transposed view) folds the same values
+    let l2_t: f64 = rt::l2_norm_f(a.view().t()).rstsr_unwrap();
+    let l2_t_cpu: f64 = rt::l2_norm_f(b.view().t()).rstsr_unwrap();
+    close_f64("l2_norm transposed", l2_t, l2_t_cpu);
+    let sum_t: c64 = rt::sum_f(a.view().t()).rstsr_unwrap();
+    let sum_t_cpu: c64 = rt::sum_f(b.view().t()).rstsr_unwrap();
+    close_c64("sum transposed", sum_t, sum_t_cpu);
+
+    // the empty-input mean is 0/0, on both devices
+    let z = rt::zeros_f(([0, 3].c(), &dev)).unwrap().into_dim::<Ix2>();
+    let z_cpu = rt::zeros_f(([0, 3].c(), &cpu)).unwrap().into_dim::<Ix2>();
+    let got: c64 = rt::mean_f(z.view()).rstsr_unwrap();
+    let want: c64 = rt::mean_f(z_cpu.view()).rstsr_unwrap();
+    assert!(got.is_nan() && want.is_nan(), "empty mean: got {got:?}, want {want:?}");
+}
+
+#[test]
+fn reduce_complex_f32_matches_cpu() {
+    if !rstsr_cuda::registry::is_available() {
+        eprintln!("skip: no CUDA device");
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let data: Vec<num::Complex<f32>> =
+        data_c64().into_iter().map(|z| num::Complex::new(z.re as f32, z.im as f32)).collect();
+    let a = rt::asarray((data.clone(), [3, 4].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [3, 4].c(), &cpu)).into_dim::<Ix2>();
+
+    let sum: num::Complex<f32> = rt::sum_f(a.view()).rstsr_unwrap();
+    let sum_cpu: num::Complex<f32> = rt::sum_f(b.view()).rstsr_unwrap();
+    assert!((sum - sum_cpu).norm() <= 1e-5 * (1.0 + sum_cpu.norm()), "c32 sum: got {sum:?}, want {sum_cpu:?}");
+    let l2: f32 = rt::l2_norm_f(a.view()).rstsr_unwrap();
+    let l2_cpu: f32 = rt::l2_norm_f(b.view()).rstsr_unwrap();
+    assert!((l2 - l2_cpu).abs() <= 1e-5 * (1.0 + l2_cpu.abs()), "c32 l2_norm: got {l2}, want {l2_cpu}");
+}

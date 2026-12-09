@@ -12,7 +12,7 @@
 //! sum      0         A + X                   A + B         V
 //! prod     1         A * X                   A * B         V
 //! mean     0         A + X                   A + B         V / n_contract
-//! l2_norm  0         A + X*X                 A + B         sqrt(V)
+//! l2_norm  0         A + abs2(X)             A + B         sqrt(V)
 //! min      +inf      RSTSR_MIN(A, X)         RSTSR_MIN     V
 //! max      -inf      RSTSR_MAX(A, X)         RSTSR_MAX     V
 //! all      1         A & X                   A & B         V != 0
@@ -24,6 +24,11 @@
 //! an `int` and `count_nonzero` into an `unsigned long long`, which is why the accumulator travels
 //! as an [`AccSpec`] value rather than being inferred from `T`.
 //!
+//! `sum`, `prod` and `mean` also run with a complex accumulator (a struct: shuffled as two real
+//! halves, identities constructed rather than cast, `mean` divided by a helper), and `l2_norm`
+//! folds `|x|^2` into the operand's real part. The ordered rows, `all`/`any` and the counting rows
+//! stay real or integer.
+//!
 //! # Three types, not one
 //!
 //! `@TIN@` is what is loaded, `@TACC@` is what the tree adds up, `@TOUT@` is what is stored. They
@@ -33,9 +38,9 @@
 //!   which is what `into_cast` means on the CPU side. Every fold casts the element **explicitly**
 //!   (`(@TACC@)(X)`) rather than relying on C++'s implicit promotion, because `acc + x` with mixed
 //!   types rounds to the wider type first and then narrows on assignment — one rounding too many.
-//! - `l2_norm` accumulates a *real* quantity from a possibly complex operand. Only real dtypes are
-//!   wired up here (`Real = Self`), so the three names coincide; a complex operand needs `|x|^2` in
-//!   the fold and is not supported yet.
+//! - `l2_norm` accumulates a *real* quantity from a possibly complex operand: `@TIN@` is the
+//!   complex pair, `@TACC@` and `@TOUT@` its real part, and the fold's `rstsr_abs2` overload is
+//!   what makes the same text compile for both.
 //!
 //! # The identity is what makes the guard safe
 //!
@@ -67,18 +72,19 @@ use std::sync::Arc;
 use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
 use crate::dtype::CudaDType;
 use cudarc::driver::CudaFunction;
+use num::Complex;
 
 /// Largest number of warps a block can contain, assuming a warp is at least 32 lanes.
 ///
 /// Shared with [`super::reduce_arg`], which sizes its per-warp shared array with the same bound.
 pub(super) const MAX_WARPS_PER_BLOCK: usize = BLOCK / 32;
 
-/// The three strings the accumulator type contributes to the generated source.
+/// The strings the accumulator type contributes to the generated source.
 ///
 /// Carried **by value** into the launcher rather than as a type parameter. A phantom `TAcc` cannot
 /// be inferred at the call site — nothing in the argument list mentions it — so every caller would
 /// need an explicit turbofish, and the one that forgets gets `E0283`. A value has no such problem
-/// and costs three `&'static str` in the launch, not in the kernel.
+/// and costs a handful of `&'static str` in the launch, not in the kernel.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AccSpec {
     /// C name of the accumulator — the same spelling `CudaDType::CNAME` gives this type, so the
@@ -87,32 +93,70 @@ pub(crate) struct AccSpec {
     /// `+inf`/`-inf`, spelled with compiler builtins rather than `INFINITY`.
     pub pos_inf: &'static str,
     pub neg_inf: &'static str,
+    /// The tree's shuffle for this accumulator: the scalar builtin, or the two-half helper from
+    /// the complex header when `cname` is a struct.
+    pub shfl: &'static str,
+    /// `POST` text for `mean`, whose divisor is the one row that depends on the accumulator: a
+    /// struct cannot be cast from `n_contract`.
+    pub mean_post: &'static str,
+    /// Additive identity, and the `prod`/`all` identity, including the `@TACC@` token: a struct
+    /// accumulator is constructed component-wise, a scalar one is cast from `int`.
+    pub zero: &'static str,
+    pub one: &'static str,
 }
+
+/// Shuffle macro of an accumulator that `__shfl_down_sync` takes by value.
+const SHFL_SCALAR: &str = "RSTSR_SHFL_SCALAR";
+/// Shuffle macro of a complex accumulator, moved as two real halves.
+const SHFL_COMPLEX: &str = "RSTSR_SHFL_COMPLEX";
 
 impl AccSpec {
     /// Accumulator for the predicates: `all`/`any` fold into an `int`, not a `bool`, because
     /// `__shfl_down_sync` has no `bool` overload and an integer promotion in the overload set is
     /// one silent conversion more than this needs.
-    pub(crate) const INT: AccSpec = AccSpec { cname: "int", pos_inf: "", neg_inf: "" };
+    pub(crate) const INT: AccSpec = AccSpec {
+        cname: "int",
+        pos_inf: "",
+        neg_inf: "",
+        shfl: SHFL_SCALAR,
+        mean_post: "",
+        zero: SCALAR_ZERO,
+        one: SCALAR_ONE,
+    };
 
     /// Accumulator for the counting rows (`count_nonzero`, `sum` over `bool`). `usize` and `u64`
     /// are both `unsigned long long` on the device, which is what `CudaDType` gives them.
-    pub(crate) const U64: AccSpec = AccSpec { cname: "unsigned long long", pos_inf: "", neg_inf: "" };
+    pub(crate) const U64: AccSpec = AccSpec {
+        cname: "unsigned long long",
+        pos_inf: "",
+        neg_inf: "",
+        shfl: SHFL_SCALAR,
+        mean_post: "",
+        zero: SCALAR_ZERO,
+        one: SCALAR_ONE,
+    };
 }
 
 /// The accumulator types the fold table can be written in.
 ///
 /// This exists for the two infinities, not for the name: NVRTC is not assumed to provide
-/// `<math.h>`'s `INFINITY` without an include path. `f32`/`f64` are the only rows, which is also
-/// the honest statement of which dtypes the table supports — a complex accumulator would need
-/// `@TACC@` to be a struct.
+/// `<math.h>`'s `INFINITY` without an include path. `f32`/`f64` are the scalar rows; the complex
+/// pairs are the struct rows, which the tree moves with [`SHFL_COMPLEX`] and which `sum`, `prod`
+/// and `mean` serve (the ordered rows, `all`/`any` and the counting rows stay real-only).
 pub(crate) trait ReduceAcc {
     const SPEC: AccSpec;
 }
 
 impl ReduceAcc for f32 {
-    const SPEC: AccSpec =
-        AccSpec { cname: "float", pos_inf: "(__int_as_float(0x7f800000))", neg_inf: "(__int_as_float(0xff800000))" };
+    const SPEC: AccSpec = AccSpec {
+        cname: "float",
+        pos_inf: "(__int_as_float(0x7f800000))",
+        neg_inf: "(__int_as_float(0xff800000))",
+        shfl: SHFL_SCALAR,
+        mean_post: MEAN_POST_REAL,
+        zero: SCALAR_ZERO,
+        one: SCALAR_ONE,
+    };
 }
 
 impl ReduceAcc for f64 {
@@ -120,8 +164,50 @@ impl ReduceAcc for f64 {
         cname: "double",
         pos_inf: "(__longlong_as_double(0x7ff0000000000000LL))",
         neg_inf: "(__longlong_as_double(0xfff0000000000000LL))",
+        shfl: SHFL_SCALAR,
+        mean_post: MEAN_POST_REAL,
+        zero: SCALAR_ZERO,
+        one: SCALAR_ONE,
     };
 }
+
+impl ReduceAcc for Complex<f32> {
+    const SPEC: AccSpec = AccSpec {
+        cname: "rstsr_c32",
+        pos_inf: "",
+        neg_inf: "",
+        shfl: SHFL_COMPLEX,
+        mean_post: MEAN_POST_COMPLEX,
+        zero: COMPLEX_ZERO,
+        one: COMPLEX_ONE,
+    };
+}
+
+impl ReduceAcc for Complex<f64> {
+    const SPEC: AccSpec = AccSpec {
+        cname: "rstsr_c64",
+        pos_inf: "",
+        neg_inf: "",
+        shfl: SHFL_COMPLEX,
+        mean_post: MEAN_POST_COMPLEX,
+        zero: COMPLEX_ZERO,
+        one: COMPLEX_ONE,
+    };
+}
+
+/// Identities of a scalar accumulator, cast from `int`.
+const SCALAR_ZERO: &str = "(@TACC@)0";
+const SCALAR_ONE: &str = "(@TACC@)1";
+/// Identities of a complex accumulator: a struct has no cast from `int`, so it is constructed.
+const COMPLEX_ZERO: &str = "@TACC@(0.0, 0.0)";
+const COMPLEX_ONE: &str = "@TACC@(1.0, 0.0)";
+
+/// `mean`'s `POST` for a scalar accumulator: divide by the contracted size in the accumulator's
+/// own type.
+const MEAN_POST_REAL: &str = "((V) / (@TACC@)n_contract)";
+/// `mean`'s `POST` for a complex accumulator: component-wise division by the count, which is what
+/// the CPU's `Complex<T> / T` does. No base-type name is needed, so the text is dtype-free.
+const MEAN_POST_COMPLEX: &str = "rstsr_cdiv_count((V), n_contract)";
 
 /// The reduction to perform. One variant per row of the table in the module docs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -156,17 +242,15 @@ impl UnaryOp {
     /// Source text for the accumulator's initial value. Must be the operation's identity — see the
     /// module docs.
     ///
-    /// `acc` is the accumulator's C name; `pos_inf`/`neg_inf` are only read by `Min`/`Max`, and the
-    /// caller supplies them from [`ReduceAcc`] because they are type-dependent. `n_contract` is not
-    /// needed here, only in [`Self::post`].
-    fn init(self, acc: &str, pos_inf: &str, neg_inf: &str) -> String {
+    /// Every field is read from the accumulator spec: the identities and the infinities are
+    /// type-dependent, and a struct accumulator is the reason they cannot be a `format!` here.
+    /// `n_contract` is not needed here, only in [`Self::post`].
+    fn init(self, acc: &AccSpec) -> String {
         match self {
-            Self::Sum | Self::Mean | Self::L2Norm | Self::Any | Self::CountNonZero => {
-                format!("({acc})0")
-            },
-            Self::Prod | Self::All => format!("({acc})1"),
-            Self::Min => pos_inf.to_string(),
-            Self::Max => neg_inf.to_string(),
+            Self::Sum | Self::Mean | Self::L2Norm | Self::Any | Self::CountNonZero => acc.zero.to_string(),
+            Self::Prod | Self::All => acc.one.to_string(),
+            Self::Min => acc.pos_inf.to_string(),
+            Self::Max => acc.neg_inf.to_string(),
         }
     }
 
@@ -177,7 +261,7 @@ impl UnaryOp {
             Self::Prod => "((A) * (@TACC@)(X))",
             Self::Min => "RSTSR_MIN((A), (@TACC@)(X))",
             Self::Max => "RSTSR_MAX((A), (@TACC@)(X))",
-            Self::L2Norm => "((A) + (@TACC@)(X) * (@TACC@)(X))",
+            Self::L2Norm => "((A) + (@TACC@)rstsr_abs2(X))",
             // `(int)(X)` on a `bool` is 0/1, so `&` and `|` are the folds and the tree stays
             // integer.
             Self::All => "((A) & (@TACC@)(X))",
@@ -203,12 +287,13 @@ impl UnaryOp {
 
     /// `@TOUT@` value produced from the finished accumulator. Applied once, at the writer, never
     /// inside the tree — otherwise `mean` would divide on every level.
-    fn post(self) -> &'static str {
+    fn post(self, acc: &AccSpec) -> &'static str {
         match self {
             Self::Sum | Self::Prod | Self::Min | Self::Max => "(V)",
             // `n_contract` is the contracted size, which is exactly the divisor the CPU uses
-            // (`layout_axes.size()`), and the cast keeps the division in the accumulator's type.
-            Self::Mean => "((V) / (@TACC@)n_contract)",
+            // (`layout_axes.size()`). The spelling lives in the accumulator spec: a scalar can be
+            // cast from the count, a complex pair cannot.
+            Self::Mean => acc.mean_post,
             Self::L2Norm => "sqrt(V)",
             // The tree ran in `int`; the output dtype is `bool`.
             Self::All | Self::Any => "((V) != 0)",
@@ -246,6 +331,9 @@ impl UnaryOp {
 const REDUCE_UNARY_ENTRY: &str = r#"
 @KEEP_MAP@
 @PREAMBLE@
+#define RSTSR_SHFL_SCALAR(M, V, O) __shfl_down_sync((M), (V), (O))
+#define RSTSR_SHFL_COMPLEX(M, V, O) rstsr_cshfl_down((M), (V), (O))
+#define RSTSR_SHFL(M, V, O) (@SHFL@(M, V, O))
 #define RSTSR_INIT        (@INIT@)
 #define RSTSR_FOLD(A, X)  (@FOLD@)
 #define RSTSR_COMB(A, B)  (@COMB@)
@@ -316,7 +404,7 @@ extern "C" __global__ void @NAME@(
     __syncwarp();
     const int ws = warpSize;
     for (int off = (@LANES@ <= 32 ? (@LANES@ >> 1) : (ws >> 1)); off > 0; off >>= 1) {
-        @TACC@ other = __shfl_down_sync(__activemask(), acc, off);
+        @TACC@ other = RSTSR_SHFL(__activemask(), acc, off);
         acc = (((rstsr_usz)off + lane < @LANES@) ? RSTSR_COMB(acc, other) : acc);
     }
 
@@ -332,7 +420,7 @@ extern "C" __global__ void @NAME@(
         if (wid % nw == 0) {
             @TACC@ v = (tl < nw) ? wpart[(wid / nw) * nw + tl] : RSTSR_INIT;
             for (int off = nw >> 1; off > 0; off >>= 1) {
-                @TACC@ o = __shfl_down_sync(__activemask(), v, off);
+                @TACC@ o = RSTSR_SHFL(__activemask(), v, off);
                 v = (((int)tl + off < nw) ? RSTSR_COMB(v, o) : v);
             }
             if (tl == 0) { RSTSR_STORE(v); }
@@ -347,6 +435,9 @@ extern "C" __global__ void @NAME@(
 /// Warp-per-output combine; [`combine_geometry`] decides when it is used.
 const REDUCE_UNARY_COMBINE_WARP: &str = r#"
 @PREAMBLE@
+#define RSTSR_SHFL_SCALAR(M, V, O) __shfl_down_sync((M), (V), (O))
+#define RSTSR_SHFL_COMPLEX(M, V, O) rstsr_cshfl_down((M), (V), (O))
+#define RSTSR_SHFL(M, V, O) (@SHFL@(M, V, O))
 #define RSTSR_INIT        (@INIT@)
 #define RSTSR_COMB(A, B)  (@COMB@)
 #define RSTSR_POST(V)     (@POST@)
@@ -365,7 +456,7 @@ extern "C" __global__ void @NAME@(
         acc = RSTSR_COMB(acc, (@TACC@)partial[cta * n_out + j]);
     }
     for (int off = 16; off > 0; off >>= 1) {
-        @TACC@ o = __shfl_down_sync(0xffffffffu, acc, off);
+        @TACC@ o = RSTSR_SHFL(0xffffffffu, acc, off);
         acc = ((lane + off < 32) ? RSTSR_COMB(acc, o) : acc);
     }
     if (lane == 0) c[j] = (@TOUT@)RSTSR_POST(acc);
@@ -489,7 +580,7 @@ where
     let name = format!("rstsr_reduce_{}", op.name());
     let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
     let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, acc.cname, TOut::CNAME);
-    let init = op.init(acc.cname, acc.pos_inf, acc.neg_inf);
+    let init = op.init(&acc);
 
     // A mixed-dtype instantiation may need both types' includes; the same-dtype case is a no-op.
     let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
@@ -514,9 +605,10 @@ where
             ("@NAME@", name.as_str()),
             ("@FOLD@", op.fold()),
             ("@COMB@", op.comb()),
-            ("@POST@", op.post()),
+            ("@POST@", op.post(&acc)),
             ("@PARTIAL@", op.partial()),
             ("@INIT@", init.as_str()),
+            ("@SHFL@", acc.shfl),
             ("@TIN@", TIn::CNAME),
             ("@TACC@", acc.cname),
             ("@TOUT@", TOut::CNAME),
@@ -569,8 +661,9 @@ where
                 ("@PREAMBLE@", op.preamble()),
                 ("@NAME@", name2.as_str()),
                 ("@COMB@", op.comb()),
-                ("@POST@", op.post()),
+                ("@POST@", op.post(&acc)),
                 ("@INIT@", init.as_str()),
+                ("@SHFL@", acc.shfl),
                 ("@TACC@", acc.cname),
                 ("@TOUT@", TOut::CNAME),
             ])
@@ -594,6 +687,11 @@ mod tests {
     use super::super::reduce_plan::{classify_reduce_k, MAX_LANES};
     use super::*;
 
+    /// A scalar accumulator for the checks that must hold for every row.
+    const SCALAR_ACC: AccSpec = <f64 as ReduceAcc>::SPEC;
+    /// A struct accumulator, for the rows whose text is allowed to differ with it.
+    const COMPLEX_ACC: AccSpec = <Complex<f64> as ReduceAcc>::SPEC;
+
     /// Every row of the table, so a new op cannot be added without the checks below seeing it.
     const ALL_OPS: [UnaryOp; 9] = [
         UnaryOp::Sum,
@@ -616,22 +714,25 @@ mod tests {
     #[test]
     fn op_table_is_well_formed() {
         for op in ALL_OPS {
-            let init = op.init("double", "POSINF", "NEGINF");
+            let init = op.init(&SCALAR_ACC);
             assert!(!init.is_empty(), "{:?}: empty init", op);
             // `fold` and `comb` must consume both macro parameters, or the C macro fails to expand.
             assert!(op.fold().contains("(A)"), "{:?}: fold must use the accumulator", op);
             assert!(op.fold().contains("(X)"), "{:?}: fold must use the element", op);
             assert!(op.comb().contains("(A)") && op.comb().contains("(B)"), "{:?}: comb", op);
-            assert!(op.post().contains("(V)"), "{:?}: post must use the accumulator", op);
+            assert!(op.post(&SCALAR_ACC).contains("(V)"), "{:?}: post must use the accumulator", op);
             assert!(!op.name().contains('@'), "{:?}: unresolved token in the name", op);
         }
 
         // The rows that sum the element itself must cast it to the accumulator; relying on C++
         // promotion would round to the wider type first and narrow on assignment. `count_nonzero`
         // is excluded on purpose: its cast wraps the predicate, not the element.
-        for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean, UnaryOp::L2Norm, UnaryOp::Min, UnaryOp::Max] {
+        for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean, UnaryOp::Min, UnaryOp::Max] {
             assert!(op.fold().contains("(@TACC@)(X)"), "{:?}: fold must cast the element to the accumulator", op);
         }
+        // `l2_norm` folds the squared magnitude instead, which keeps the element in its own type
+        // for a complex operand and lands in the real accumulator.
+        assert!(UnaryOp::L2Norm.fold().contains("rstsr_abs2(X)"));
     }
 
     /// Every token that appears in the template or in a table row must have a substitution, and the
@@ -668,6 +769,7 @@ mod tests {
             "@POST@",
             "@PARTIAL@",
             "@INIT@",
+            "@SHFL@",
             "@TIN@",
             "@TACC@",
             "@TOUT@",
@@ -679,8 +781,14 @@ mod tests {
         ];
 
         for op in ALL_OPS {
-            for text in [op.fold(), op.comb(), op.post(), op.partial(), op.preamble()] {
-                for t in tokens(text) {
+            for text in [
+                op.fold().to_string(),
+                op.comb().to_string(),
+                op.post(&SCALAR_ACC).to_string(),
+                op.partial().to_string(),
+                op.preamble().to_string(),
+            ] {
+                for t in tokens(&text) {
                     assert!(order.contains(&t), "{op:?}: {t} has no substitution");
                 }
             }
@@ -690,7 +798,7 @@ mod tests {
         }
         for t in tokens(REDUCE_UNARY_COMBINE) {
             assert!(
-                matches!(t, "@PREAMBLE@" | "@NAME@" | "@COMB@" | "@POST@" | "@TOUT@"),
+                matches!(t, "@PREAMBLE@" | "@NAME@" | "@COMB@" | "@POST@" | "@SHFL@" | "@TOUT@"),
                 "combine template uses {t}, which is not substituted"
             );
         }
@@ -711,11 +819,12 @@ mod tests {
     /// actually use them — a `0` there would make every negative result wrong.
     #[test]
     fn extremes_start_from_the_infinities() {
-        assert_eq!(UnaryOp::Min.init("double", "POSINF", "NEGINF"), "POSINF");
-        assert_eq!(UnaryOp::Max.init("double", "POSINF", "NEGINF"), "NEGINF");
+        let sentinel = AccSpec { pos_inf: "POSINF", neg_inf: "NEGINF", ..SCALAR_ACC };
+        assert_eq!(UnaryOp::Min.init(&sentinel), "POSINF");
+        assert_eq!(UnaryOp::Max.init(&sentinel), "NEGINF");
         // The others ignore them entirely.
         for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean, UnaryOp::L2Norm] {
-            assert!(!op.init("f", "POSINF", "NEGINF").contains("INF"), "{op:?}");
+            assert!(!op.init(&sentinel).contains("INF"), "{op:?}");
         }
         // Both spellings must be header-free builtins, or NVRTC fails to compile the kernel.
         for inf in [<f64 as ReduceAcc>::SPEC.pos_inf, <f32 as ReduceAcc>::SPEC.neg_inf] {
@@ -726,9 +835,12 @@ mod tests {
     /// The post-step is applied once, at the writer; `mean`'s divisor is the contracted size.
     #[test]
     fn mean_divides_once_by_the_contraction() {
-        assert_eq!(UnaryOp::Mean.post(), "((V) / (@TACC@)n_contract)");
-        // The identity of `mean` is a sum, not a mean: the divisor is applied after the tree.
-        assert_eq!(UnaryOp::Mean.init("double", "P", "N"), "(double)0");
+        assert_eq!(UnaryOp::Mean.post(&SCALAR_ACC), "((V) / (@TACC@)n_contract)");
+        assert_eq!(UnaryOp::Mean.post(&COMPLEX_ACC), "rstsr_cdiv_count((V), n_contract)");
+        // The identity of `mean` is a sum, not a mean: the divisor is applied after the tree, and
+        // the identity is the accumulator's own zero text (a token the render substitutes).
+        assert_eq!(UnaryOp::Mean.init(&SCALAR_ACC), SCALAR_ACC.zero);
+        assert_eq!(UnaryOp::Mean.init(&COMPLEX_ACC), COMPLEX_ACC.zero);
     }
 
     /// A unary reduction owns its output buffer, so the plan needs no second-operand strides.

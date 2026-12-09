@@ -126,6 +126,20 @@ __device__ T rstsr_cabs(rstsr_complex<T> a) {
 }
 
 template <typename T>
+__device__ T rstsr_abs2(rstsr_complex<T> a) {
+    // CPU reference: num-complex `(x * x.conj()).re` = re^2 + im^2
+    return a.re * a.re + a.im * a.im;
+}
+
+// `__shfl_down_sync` has no struct overload; the complex accumulator moves as two real halves.
+template <typename T>
+__device__ rstsr_complex<T> rstsr_cshfl_down(unsigned mask, rstsr_complex<T> v, unsigned off) {
+    T re = __shfl_down_sync(mask, v.re, off);
+    T im = __shfl_down_sync(mask, v.im, off);
+    return rstsr_complex<T>(re, im);
+}
+
+template <typename T>
 __device__ rstsr_complex<T> rstsr_cmul(rstsr_complex<T> a, rstsr_complex<T> b) {
     return rstsr_complex<T>(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re);
 }
@@ -145,6 +159,12 @@ __device__ rstsr_complex<T> rstsr_cdiv(rstsr_complex<T> a, rstsr_complex<T> b) {
         denom = b.im + b.re * ratio;
         return rstsr_complex<T>((a.re * ratio + a.im) / denom, (a.im * ratio - a.re) / denom);
     }
+}
+
+// Complex / real-count, the spelling `mean` needs for `acc / T::from_usize(size)` on the CPU.
+template <typename T>
+__device__ rstsr_complex<T> rstsr_cdiv_count(rstsr_complex<T> a, rstsr_usz n) {
+    return rstsr_cdiv(a, rstsr_complex<T>((T)n, (T)0));
 }
 
 // --- remainder (num-complex semantics) --------------------------------------

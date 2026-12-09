@@ -500,7 +500,7 @@ mod tests {
     /// rented GPU instead of here.
     #[test]
     fn every_token_is_substituted() {
-        let acc = AccSpec { cname: "double", pos_inf: "", neg_inf: "" };
+        let acc = <f64 as crate::kernels::reduce_unary::ReduceAcc>::SPEC;
         let src = render(REDUCE_PAIR_ENTRY, &[
             ("@KEEP_MAP@", KEEP_MAP_STRUCT),
             ("@NAME@", "k"),

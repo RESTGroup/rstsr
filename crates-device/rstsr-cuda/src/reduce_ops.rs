@@ -3,10 +3,10 @@
 //!
 //! | trait | op | acc | identity | note |
 //! |---|---|---|---|---|
-//! | `OpSumAPI` | `Sum` | `T` | `0` | |
-//! | `OpProdAPI` | `Prod` | `T` | `1` | |
+//! | `OpSumAPI` | `Sum` | `T` | `0` | complex accumulator for a complex `T` |
+//! | `OpProdAPI` | `Prod` | `T` | `1` | complex accumulator for a complex `T` |
 //! | `OpMeanAPI` | `Mean` | `T` | NaN | empty input divides 0/0, like the CPU |
-//! | `OpL2NormAPI` | `L2Norm` | `T` | `0` | real dtypes only (`Real = Self`) |
+//! | `OpL2NormAPI` | `L2Norm` | `T::Real` | `0` | the squared magnitude lands in the real part |
 //! | `OpMinAPI` | `Min` | `T` | `+inf` | NaN-propagating; empty input raises |
 //! | `OpMaxAPI` | `Max` | `T` | `-inf` | NaN-propagating; empty input raises |
 //! | `OpSumDtypeAPI` | `Sum` | `TOut` | `0` | `f32 → f64`, `i32 → f64` accumulate |
@@ -55,6 +55,8 @@
 #![allow(clippy::type_complexity)]
 
 use core::mem::MaybeUninit;
+
+use num::{complex::ComplexFloat, Zero};
 
 use crate::dtype::{CudaArith, CudaReal};
 use crate::kernels::reduce_pair::{reduce_pair_launch, PairOp};
@@ -225,20 +227,27 @@ where
     }
 }
 
+/// Empty-input fill of `mean`, which is `0/0` — NaN for a real and a complex accumulator alike,
+/// and the same expression the CPU's `f_out` evaluates on an empty input.
+fn mean_nan<T: Zero + core::ops::Div<Output = T>>() -> T {
+    T::zero() / T::zero()
+}
+
 impl<T, D> OpMeanAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
         + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
         + DeviceCreationAnyAPI<T>
         + DeviceToCpuAPI<T>,
-    // `Float` covers the empty-input fill: an empty mean is `0/0`, and the CPU returns NaN too.
-    T: CudaDType + ReduceAcc + num::Float,
+    // `ComplexFloat` covers the empty-input fill: an empty mean is `0/0`, and the CPU returns NaN
+    // too. It is the wider bound: a real `T` is a `ComplexFloat` of its own.
+    T: CudaDType + ReduceAcc + ComplexFloat,
     D: DimAPI,
 {
     type TOut = T;
 
     fn mean_all(&self, a: &CudaBuffer<T>, la: &Layout<D>) -> Result<T> {
-        reduce_all_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, T::nan())
+        reduce_all_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, mean_nan::<T>())
     }
 
     fn mean_axes(
@@ -247,26 +256,30 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        reduce_axes_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::nan())
+        reduce_axes_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, axes, mean_nan::<T>())
     }
 }
 
 impl<T, D> OpL2NormAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
-        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
-        + DeviceCreationAnyAPI<T>
-        + DeviceToCpuAPI<T>,
-    // `Real = Self`, so the accumulator and the output are the operand's own type. A complex
-    // operand needs `|x|²` in the fold and a real output buffer: not wired up, and refused at the
-    // call site because `Complex` is not `Float`.
-    T: CudaDType + ReduceAcc + num::Float,
+        + DeviceRawAPI<T::Real, Raw = CudaBuffer<T::Real>>
+        + DeviceRawAPI<MaybeUninit<T::Real>, Raw = CudaBuffer<MaybeUninit<T::Real>>>
+        + DeviceCreationAnyAPI<T::Real>
+        + DeviceToCpuAPI<T::Real>,
+    // The fold squares the magnitude element by element, so a complex operand accumulates in its
+    // real part and a real one in itself; `T::Real` is the output type either way. One impl over
+    // both kinds: `ComplexFloat` is the bound that covers both, and two impls keyed on
+    // `Float`/`ComplexFloat` would overlap because the compiler cannot rule out a type
+    // implementing both.
+    T: CudaDType + ComplexFloat,
+    T::Real: CudaDType + ReduceAcc + num::Zero,
     D: DimAPI,
 {
-    type TOut = T;
+    type TOut = T::Real;
 
-    fn l2_norm_all(&self, a: &CudaBuffer<T>, la: &Layout<D>) -> Result<T> {
-        reduce_all_impl(self, UnaryOp::L2Norm, T::SPEC, a, &la.to_dim::<IxD>()?, T::zero())
+    fn l2_norm_all(&self, a: &CudaBuffer<T>, la: &Layout<D>) -> Result<T::Real> {
+        reduce_all_impl(self, UnaryOp::L2Norm, T::Real::SPEC, a, &la.to_dim::<IxD>()?, T::Real::zero())
     }
 
     fn l2_norm_axes(
@@ -275,7 +288,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        reduce_axes_impl(self, UnaryOp::L2Norm, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::zero())
+        reduce_axes_impl(self, UnaryOp::L2Norm, T::Real::SPEC, a, &la.to_dim::<IxD>()?, axes, T::Real::zero())
     }
 }
 
@@ -348,6 +361,9 @@ where
 // into it, which is what `into_cast` does on the CPU. The cast happens in the kernel, so the host
 // never touches a value — hence no `Add`/`Mul`/`Clone` bound on `T`, and `T` need not implement
 // `ReduceAcc`: only the accumulator type does.
+//
+// `T` and `TOut` are real here: the fold casts the element, and a complex accumulator (now a
+// `ReduceAcc` row) is a struct with no cast from another type. `sum_bool` has its own row.
 
 impl<T, TOut, D> OpSumDtypeAPI<T, TOut, D> for DeviceCuda
 where
@@ -355,8 +371,8 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType,
-    TOut: CudaDType + ReduceAcc + num::Zero,
+    T: CudaDType + CudaReal,
+    TOut: CudaDType + CudaReal + ReduceAcc + num::Zero,
     D: DimAPI,
 {
     fn sum_axes_dtype(
@@ -375,8 +391,8 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType,
-    TOut: CudaDType + ReduceAcc + num::One,
+    T: CudaDType + CudaReal,
+    TOut: CudaDType + CudaReal + ReduceAcc + num::One,
     D: DimAPI,
 {
     fn prod_axes_dtype(
@@ -395,8 +411,8 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType,
-    TOut: CudaDType + ReduceAcc + num::Float,
+    T: CudaDType + CudaReal,
+    TOut: CudaDType + CudaReal + ReduceAcc + num::Float,
     D: DimAPI,
 {
     fn mean_axes_dtype(

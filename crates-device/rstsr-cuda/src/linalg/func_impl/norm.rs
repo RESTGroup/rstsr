@@ -9,16 +9,18 @@
 //!
 //! A normed region with a zero-size dimension yields `0`.
 //!
-//! Complex input is a declared gap: the device's L2 reduction is real-only
-//! (`ReduceAcc` covers `f32`/`f64`), so the entries are bound on
-//! `CudaBlasFloat<Real = T>`; the `c32`/`c64` norms wait for a complex L2
-//! fold.
+//! Complex input is served: an `ord` that reduces `|x|` absorbs in the real
+//! type, the fused L2 fold squares the magnitude into a real accumulator
+//! (`OpL2NormAPI` is `TOut = T::Real`), and `'nuc'`/`±2` consume the real
+//! singular values. The entries are bound on `CudaBlasFloat` with
+//! `T::Real: ReduceAcc`, not on `Real = T`.
 
 use crate::device::DeviceCuda;
 use crate::kernels::reduce_unary::ReduceAcc;
 use crate::linalg::lapack_svd::gesvd::CusolverGesvdDriverAPI;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
+use num::FromPrimitive;
 use rstsr_linalg_traits::stack::{stack_shape, stack_split_shape};
 use rstsr_linalg_traits::traits_def::{MatrixNormAPI, MatrixNormArgs, NormOrd, VectorNormAPI, VectorNormArgs};
 
@@ -53,7 +55,10 @@ pub(crate) fn blas_impl_matrix_norm_f<T>(
     keepdims: bool,
 ) -> Result<Tensor<T::Real, DeviceCuda, IxD>>
 where
-    T: CudaBlasFloat<Real = T> + ReduceAcc + num::Float,
+    T: CudaBlasFloat,
+    // The real operand of every intermediate reduction: `CudaBlasFloat` is the bundle that
+    // satisfies `abs_f`/`sign_f`/`pow_f`, `ReduceAcc` the fold, `Float` the ordered rows.
+    T::Real: CudaBlasFloat + ReduceAcc + num::Float,
     DeviceCuda: CusolverGesvdDriverAPI<T>,
 {
     let ord = ord.resolve_matrix()?;
@@ -135,7 +140,8 @@ where
 )]
 impl<ImplType> MatrixNormAPI<DeviceCuda> for Tr
 where
-    T: CudaBlasFloat<Real = T> + ReduceAcc + num::Float,
+    T: CudaBlasFloat,
+    T::Real: CudaBlasFloat + ReduceAcc + num::Float,
     D: DimAPI,
     DeviceCuda: CusolverGesvdDriverAPI<T>,
 {
@@ -153,7 +159,8 @@ where
 )]
 impl<ImplType, A> MatrixNormAPI<DeviceCuda> for (Tr, A)
 where
-    T: CudaBlasFloat<Real = T> + ReduceAcc + num::Float,
+    T: CudaBlasFloat,
+    T::Real: CudaBlasFloat + ReduceAcc + num::Float,
     D: DimAPI,
     DeviceCuda: CusolverGesvdDriverAPI<T>,
     A: TryInto<MatrixNormArgs>,
@@ -184,7 +191,8 @@ pub(crate) fn blas_impl_vector_norm_f<T>(
     keepdims: bool,
 ) -> Result<Tensor<T::Real, DeviceCuda, IxD>>
 where
-    T: CudaBlasFloat<Real = T> + ReduceAcc + num::Float,
+    T: CudaBlasFloat,
+    T::Real: CudaBlasFloat + ReduceAcc + num::Float,
 {
     let ord = ord.resolve_vector()?;
     let device = a.device().clone();
@@ -258,7 +266,8 @@ where
 )]
 impl<ImplType> VectorNormAPI<DeviceCuda> for Tr
 where
-    T: CudaBlasFloat<Real = T> + ReduceAcc + num::Float,
+    T: CudaBlasFloat,
+    T::Real: CudaBlasFloat + ReduceAcc + num::Float,
     D: DimAPI,
 {
     type Out = Tensor<T::Real, DeviceCuda, IxD>;
@@ -275,7 +284,8 @@ where
 )]
 impl<ImplType, A> VectorNormAPI<DeviceCuda> for (Tr, A)
 where
-    T: CudaBlasFloat<Real = T> + ReduceAcc + num::Float,
+    T: CudaBlasFloat,
+    T::Real: CudaBlasFloat + ReduceAcc + num::Float,
     D: DimAPI,
     A: TryInto<VectorNormArgs>,
     A::Error: Into<Error>,
