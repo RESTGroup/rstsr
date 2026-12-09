@@ -350,7 +350,14 @@ info.report(&device, a.view())?;
    routine's translation file under `driver_impl/`; with it the `_work`
    tier and the driver tier (the seam impl included) — the CPU vendor
    file, tier for tier. A `_work` arm that packs carries the pack bridge
-   (`pack_r2c`/`unpack_c2r`, skill `driver-translation-parity` §7).
+   (`pack_r2c`/`unpack_c2r`, skill `driver-translation-parity` §7), and
+   the driver tier's **workspace query sizes the operand the call
+   actually receives**: on the row-major arm that is the packed scratch's
+   leading dimension (`m.max(1)` resp. `n.max(1)`), not the caller's row
+   stride. The query is the one tier the CPU has no counterpart for, so
+   nothing else catches a wrong argument: `getrf` and `potrf` both passed
+   `lda`, and the tall row-major `getrf` failed its query with
+   `CUSOLVER_STATUS_INVALID_VALUE` before computing anything.
 4. The builder twin: the CPU builder at the same path under `linalg/`,
    its seam trait above it, the driver line replaced by the seam call, the
    normalized diff (§2).

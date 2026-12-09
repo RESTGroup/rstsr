@@ -136,6 +136,12 @@ where
             .cusolver()
             .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
         let params = Params::new_f()?;
+        // the row-major arm factors the tight packed scratch (`lda_t = n`), so the
+        // query must size for that leading dimension, not the caller's row stride
+        let lda_query = match order {
+            RowMajor => n.max(1),
+            _ => lda,
+        };
         let mut device_bytes = 0;
         let mut host_bytes = 0;
         // SAFETY: live operands; the sizes are host outputs (the pointer is
@@ -148,7 +154,7 @@ where
                 i64::try_from(n)?,
                 T::CUDA_DATA_TYPE,
                 a.view().as_ptr().cast::<core::ffi::c_void>(),
-                i64::try_from(lda)?,
+                i64::try_from(lda_query)?,
                 T::CUDA_COMPUTE_TYPE,
                 &mut device_bytes,
                 &mut host_bytes,
