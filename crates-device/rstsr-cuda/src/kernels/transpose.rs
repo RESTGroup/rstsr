@@ -233,7 +233,12 @@ mod tests {
         relayout2d(&device, &mut scratch, 0, [1, n], &src, 0, [ld, 1], [n, n], None).rstsr_unwrap();
         // the slot as the routine leaves it: zero on success, positive on failure
         for v in [0i32, 3] {
-            let mut info = crate::linalg::info::InfoSlot::new_f(device.stream(), "Lapack TEST").rstsr_unwrap();
+            let mut info = crate::linalg::info::InfoSlot::new_f(
+                device.stream(),
+                "Lapack TEST",
+                crate::linalg::info::InfoRule::AnyNonzero,
+            )
+            .rstsr_unwrap();
             let mut back = crate::transfer::h2d_full(&device, vec![-1.0f64; n * ld]).rstsr_unwrap();
             if v != 0 {
                 let slot = crate::transfer::h2d_full(&device, vec![v]).rstsr_unwrap();

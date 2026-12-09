@@ -14,6 +14,9 @@ pub(crate) mod exprs;
 pub(crate) mod isclose;
 pub(crate) mod ops_binary_extra;
 pub(crate) mod ops_ternary;
+// the kit's callers land in C3; the allow goes with them
+#[allow(dead_code)]
+pub(crate) mod pivots;
 pub(crate) mod plan;
 pub(crate) mod poison;
 pub(crate) mod reduce;

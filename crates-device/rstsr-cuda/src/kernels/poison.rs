@@ -1,25 +1,25 @@
 //! The fused linalg poison-and-mark kernel: a failed matrix is NaN-filled
 //! and the failure is atomically recorded into the per-stream poison slot
 //! (the first one of a stream wins) — one launch, fully async, no host read.
-//! A nonzero `info` is a failure; no routine translated has a positive
-//! `info` that is a valid result (`getrf` would need a rule).
+//! What a nonzero `info` means is the slot's [`InfoRule`].
 
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
 use crate::dtype::CudaDType;
 use crate::kernel::{assemble_source, make_key, FlatLaunch};
+use crate::linalg::info::InfoRule;
 use crate::linalg::util::nan_words;
 use crate::prelude_dev::*;
 
 const POISON_BODY: &str = r#"
 extern "C" __global__ void rstsr_linalg_poison(
-    const int* info, @T@* data, rstsr_usz n_slice, rstsr_usz cols,
+    const int* info, int negative_only, @T@* data, rstsr_usz n_slice, rstsr_usz cols,
     rstsr_usz stride_row, rstsr_usz stride_col,
     int routine, int* slot,
     rstsr_u64 nan_a, rstsr_u64 nan_b, rstsr_usz slice_base)
 {
     int v = info[0];
-    if (v == 0) return;
+    if (negative_only ? (v >= 0) : (v == 0)) return;
     // first failure wins: only the thread that flips 0 -> 1 records details
     if (blockIdx.x == 0 && threadIdx.x == 0 && atomicExch(&slot[0], 1) == 0) {
         slot[1] = routine;
@@ -80,6 +80,7 @@ pub(crate) fn poison_and_mark<T: CudaDType, D: DimAPI>(
     routine: i32,
     slot: &CudaBuffer<i32>,
     slice_base: usize,
+    rule: InfoRule,
 ) -> Result<()> {
     let exec = device.stream();
     let src = assemble_source(T::INCLUDES, &POISON_BODY.replace("@T@", T::CNAME));
@@ -103,6 +104,7 @@ pub(crate) fn poison_and_mark<T: CudaDType, D: DimAPI>(
     FlatLaunch::new(exec, &f, 0)
         .explicit_shape((grid, 1, 1), (BLOCK as u32, 1, 1))
         .arg_buf(info)
+        .arg_i32((rule == InfoRule::NegativeOnly) as i32)
         .arg_u64(a.as_ptr() as u64)
         .arg_u64(n_slice as u64)
         .arg_u64(cols as u64)

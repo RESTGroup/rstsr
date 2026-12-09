@@ -121,7 +121,7 @@ const PAIRS: &[Pair] = &[
                 "map_lapack_info(info, \"Lapack POTRF\")?;",
             ],
             dev: &[
-                "let info = InfoSlot::new_f(device.stream(), \"Lapack POTRF\")?;",
+                "let info = InfoSlot::new_f(device.stream(), \"Lapack POTRF\", InfoRule::AnyNonzero)?;",
                 "unsafe { DeviceBLAS::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)? };",
                 "info.report(&device, a.view())?;",
             ],
@@ -148,7 +148,7 @@ const PAIRS: &[Pair] = &[
                     "map_lapack_info(info, \"Lapack SYEVD\")?;",
                 ],
                 dev: &[
-                    "let info = InfoSlot::new_f(device.stream(), \"Lapack SYEVD\")?;",
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack SYEVD\", InfoRule::AnyNonzero)?;",
                     "unsafe { DeviceBLAS::driver_syevd(&device, order, jobz, uplo, n, &mut a, ptr_w, &info)? };",
                     "info.report(&device, a.view())?;",
                     "info.report(&device, w.view())?;",
@@ -177,7 +177,7 @@ const PAIRS: &[Pair] = &[
                     "map_lapack_info(info, \"Lapack SYGVD\")?;",
                 ],
                 dev: &[
-                    "let info = InfoSlot::new_f(device.stream(), \"Lapack SYGVD\")?;",
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack SYGVD\", InfoRule::AnyNonzero)?;",
                     "unsafe { DeviceBLAS::driver_sygvd(&device, order, itype, jobz, uplo, n, &mut a, &mut b, ptr_w, &info)? };",
                     "info.report(&device, a.view())?;",
                     "info.report(&device, w.view())?;",

@@ -7,7 +7,7 @@
 
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
-use crate::linalg::info::InfoSlot;
+use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::prelude_dev::*;
 use derive_builder::Builder;
 use num::Complex;
@@ -88,7 +88,7 @@ where
         let lda = a.view().testify_ld(layout_order, "A")?;
 
         // run driver
-        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF")?;
+        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF", InfoRule::AnyNonzero)?;
         // SAFETY: `a` is a live n x n operand, `lda` its leading dimension
         unsafe { DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)? };
 

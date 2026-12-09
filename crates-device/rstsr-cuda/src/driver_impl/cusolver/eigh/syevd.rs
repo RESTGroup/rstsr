@@ -233,6 +233,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linalg::info::InfoRule;
 
     /// The leading-dimension check of the `_work` tier, the CPU thunk's
     /// `-5`: an operand whose row stride is below `n` is refused on the host
@@ -255,7 +256,7 @@ mod tests {
         let mut a = TensorMutable::Owned(buf);
         let mut w = unsafe { empty_f(([2].c(), &device)) }.rstsr_unwrap().into_dim::<Ix1>();
         let mut workspace = CudaBuffer::<f64>::new_f(device.stream(), 1).rstsr_unwrap();
-        let info = InfoSlot::new_f(device.stream(), "Lapack SYEVD").rstsr_unwrap();
+        let info = InfoSlot::new_f(device.stream(), "Lapack SYEVD", InfoRule::AnyNonzero).rstsr_unwrap();
         // SAFETY: live buffers; the call must refuse before enqueuing
         let err = unsafe {
             syevd_work(&device, RowMajor, 'N', Lower, 2, &mut a, w.as_mut_ptr(), workspace.device_ptr_mut(), 1, &info)

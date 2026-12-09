@@ -201,6 +201,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linalg::info::InfoRule;
 
     /// The leading-dimension check of the `_work` tier, the CPU thunk's
     /// `-4`: an operand whose row stride is below `n` is refused on the host
@@ -222,7 +223,7 @@ mod tests {
         let buf: Tensor<f64, DeviceCuda, Ix2> = unsafe { TensorBase::new_unchecked(storage, layout) };
         let mut a = TensorMutable::Owned(buf);
         let mut workspace = CudaBuffer::<f64>::new_f(device.stream(), 1).rstsr_unwrap();
-        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF").rstsr_unwrap();
+        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF", InfoRule::AnyNonzero).rstsr_unwrap();
         // SAFETY: live buffers; the call must refuse before enqueuing
         let err = unsafe { potrf_work(&device, RowMajor, Lower, 2, &mut a, 1, workspace.device_ptr_mut(), 1, &info) }
             .expect_err("refused");
@@ -241,7 +242,7 @@ mod tests {
         // A = [[4, 2], [2, 3]], row-major contiguous
         let a = rt::asarray((vec![4.0f64, 2.0, 2.0, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>();
         let mut a = TensorMutable::Owned(a);
-        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF").rstsr_unwrap();
+        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF", InfoRule::AnyNonzero).rstsr_unwrap();
         // SAFETY: `a` is a live 2 x 2 operand
         unsafe { DeviceCuda::driver_potrf(&device, RowMajor, Lower, 2, &mut a, 2, &info) }.rstsr_unwrap();
         let view = a.view();

@@ -2162,9 +2162,7 @@ where
         for j in 0..k {
             l.i_mut((j + 1..m, j)).assign_f(lu.i((j + 1..m, j)))?;
         }
-        for i in 0..k {
-            l[[i, i]] = T::one();
-        }
+        l.diagonal_mut(None).fill(T::one());
     }
     Ok(())
 }
