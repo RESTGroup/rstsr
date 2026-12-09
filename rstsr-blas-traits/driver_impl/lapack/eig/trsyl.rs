@@ -8,8 +8,6 @@ use rstsr_common::prelude_dev::*;
 
 use rstsr_native_impl::prelude_dev::*;
 
-use std::slice::{from_raw_parts, from_raw_parts_mut};
-
 // no workspace, no query: `?TRSYL` takes the three operands, overwrites `C`
 // with the scaled solution and returns `scale`
 
@@ -89,13 +87,13 @@ pub unsafe fn fn_work(
                 Err(_) => return -1011,
             };
 
-            let a_slice = from_raw_parts(a, m * lda);
+            let a_slice = operand_slice(a, m, m, lda);
             let la = Layout::new_unchecked([m, m], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([m, m], [1, lda_t as isize], 0);
-            let b_slice = from_raw_parts(b, n * ldb);
+            let b_slice = operand_slice(b, n, n, ldb);
             let lb = Layout::new_unchecked([n, n], [ldb as isize, 1], 0);
             let lb_t = Layout::new_unchecked([n, n], [1, ldb_t as isize], 0);
-            let c_slice = from_raw_parts_mut(c, m * ldc);
+            let c_slice = operand_slice_mut(c, m, n, ldc);
             let lc = Layout::new_unchecked([m, n], [ldc as isize, 1], 0);
             let lc_t = Layout::new_unchecked([m, n], [1, ldc_t as isize], 0);
             // Transpose input matrices
@@ -216,13 +214,13 @@ pub unsafe fn fn_work(
                 Err(_) => return -1011,
             };
 
-            let a_slice = from_raw_parts(a, m * lda);
+            let a_slice = operand_slice(a, m, m, lda);
             let la = Layout::new_unchecked([m, m], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([m, m], [1, lda_t as isize], 0);
-            let b_slice = from_raw_parts(b, n * ldb);
+            let b_slice = operand_slice(b, n, n, ldb);
             let lb = Layout::new_unchecked([n, n], [ldb as isize, 1], 0);
             let lb_t = Layout::new_unchecked([n, n], [1, ldb_t as isize], 0);
-            let c_slice = from_raw_parts_mut(c, m * ldc);
+            let c_slice = operand_slice_mut(c, m, n, ldc);
             let lc = Layout::new_unchecked([m, n], [ldc as isize, 1], 0);
             let lc_t = Layout::new_unchecked([m, n], [1, ldc_t as isize], 0);
             // Transpose input matrices

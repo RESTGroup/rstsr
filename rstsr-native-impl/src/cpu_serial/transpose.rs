@@ -2,7 +2,38 @@
 
 use crate::prelude_dev::*;
 
+use core::slice::{from_raw_parts, from_raw_parts_mut};
+
 const BLOCK_SIZE: usize = 64;
+
+/// The slice a `[rows, cols]` row-major operand stored through `lda` spans.
+///
+/// The extent is `(rows - 1) * lda + cols`, zero when either dimension is: a
+/// padded operand ends inside its last row, so `rows * lda` may reach past its
+/// allocation. This is the operand the [`orderchange_out_r2c_ix2_cpu_serial`]
+/// family reads and writes; take the shape from the same layout that is handed
+/// to the bridge.
+///
+/// # Safety
+/// `a` points at the operand's first element, the whole extent lies in one
+/// allocation, and no other reference aliases the returned slice.
+pub unsafe fn operand_slice_mut<'a, T>(a: *mut T, rows: usize, cols: usize, lda: usize) -> &'a mut [T] {
+    let len = if rows == 0 || cols == 0 { 0 } else { (rows - 1) * lda + cols };
+    // SAFETY: the caller guarantees the extent and the exclusive borrow
+    from_raw_parts_mut(a, len)
+}
+
+/// The immutable twin of [`operand_slice_mut`]: the same extent, handed to a
+/// bridge that only reads it.
+///
+/// # Safety
+/// `a` points at the operand's first element and the whole extent lies in one
+/// allocation that is not mutated for the returned lifetime.
+pub unsafe fn operand_slice<'a, T>(a: *const T, rows: usize, cols: usize, lda: usize) -> &'a [T] {
+    let len = if rows == 0 || cols == 0 { 0 } else { (rows - 1) * lda + cols };
+    // SAFETY: the caller guarantees the extent and the shared borrow
+    from_raw_parts(a, len)
+}
 
 /// Change order (row/col-major) a matrix out-place using a naive algorithm.
 ///
@@ -152,4 +183,33 @@ where
     let lc = lc.reverse_axes();
     let la = la.reverse_axes();
     orderchange_out_r2c_ix2_cpu_serial(c, &lc, a, &la)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The operand ends inside its last row; the padding after it is not part
+    /// of the slice, so a `[2, 3]` operand through `lda = 4` starting at the
+    /// second row of a 3x4 buffer is exactly the 7 elements left in it.
+    #[test]
+    fn operand_slice_stops_inside_the_last_row() {
+        let mut buf: Vec<f64> = (0..12).map(|x| x as f64).collect();
+        // SAFETY: the operand is the buffer's tail, `[2, 3]` through `lda = 4`
+        let a = unsafe { operand_slice_mut(buf.as_mut_ptr().add(5), 2, 3, 4) };
+        assert_eq!(a.len(), 7);
+        assert_eq!(a[0], 5.0);
+        assert_eq!(a[6], 11.0);
+    }
+
+    #[test]
+    fn operand_slice_of_an_empty_operand_is_empty() {
+        let mut buf = [0.0f64; 4];
+        // SAFETY: zero-length operands span nothing
+        let a = unsafe { operand_slice_mut(buf.as_mut_ptr(), 0, 3, 4) };
+        assert!(a.is_empty());
+        // SAFETY: zero-length operands span nothing
+        let a = unsafe { operand_slice_mut(buf.as_mut_ptr(), 2, 0, 4) };
+        assert!(a.is_empty());
+    }
 }

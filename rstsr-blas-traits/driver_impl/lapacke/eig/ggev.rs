@@ -6,6 +6,8 @@ use num::{Complex, Zero};
 use rstsr_blas_traits::prelude::*;
 use rstsr_blas_traits::util::util_eig::{pack_eigenvalues, unpack_real_eigvecs};
 use rstsr_common::prelude::*;
+
+use rstsr_native_impl::prelude_dev::*;
 use std::slice::from_raw_parts_mut;
 
 #[duplicate_item(
@@ -64,10 +66,10 @@ impl GGEVDriverAPI<T> for DeviceBLAS {
         pack_eigenvalues(&alphar, &alphai, from_raw_parts_mut(alpha, n));
         from_raw_parts_mut(beta, n).copy_from_slice(&beta_real);
         if let Some(vl_real) = vl_real {
-            unpack_real_eigvecs(order, n, ldvl, &vl_real, &alphai, from_raw_parts_mut(vl, n * ldvl));
+            unpack_real_eigvecs(order, n, ldvl, &vl_real, &alphai, operand_slice_mut(vl, n, n, ldvl));
         }
         if let Some(vr_real) = vr_real {
-            unpack_real_eigvecs(order, n, ldvr, &vr_real, &alphai, from_raw_parts_mut(vr, n * ldvr));
+            unpack_real_eigvecs(order, n, ldvr, &vr_real, &alphai, operand_slice_mut(vr, n, n, ldvr));
         }
         info
     }

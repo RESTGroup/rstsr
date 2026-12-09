@@ -126,6 +126,11 @@ Values stay numpy-parity; only strides differ for minority-layout inputs.
   `uplo` flipped, which places the factor in the requested triangle of the
   buffer (real and complex).
 - Bridge failures must surface as `Err` — never `.unwrap()` a bridge result.
+- The slice handed to a bridge spans exactly the operand: `operand_slice_mut(a,
+  rows, cols, lda)` (`operand_slice` for a read-only operand) from
+  `rstsr_native_impl`, never `from_raw_parts_mut(a, rows * lda)`. A padded
+  operand ends inside its last row, so the row stride over-claims past the
+  allocation; take `rows`/`cols` from the layout the same bridge receives.
 
 ## 3. Vendor file shape — translation layer, ADR-0009 (driver_impl/lapack/<family>/<routine>.rs)
 
