@@ -50,7 +50,7 @@
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, `where`, `clip` (same dtype) |
 //! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes) |
-//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute modes by the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `det`, `slogdet`, `inv` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`; failure policy below) |
+//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute modes by the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `vector_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`; failure policy below; `matrix_power` and `vector_norm` are real-typed only) |
 //! | indexing | `index_select`, `index_put` |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, and the standalone `cutensor_compute_*` / `trace_einsum` flags; no fallback engine, so both entries decline by name without `libcutensor` |
@@ -65,10 +65,12 @@
 //!   radix kernel family, not an afternoon.
 //! - `nonzero`: compaction, same shape of work as `mask_select`.
 //! - `cumsum`/`cumprod` `_dtype`, `unraveled_arg*`: small, unimplemented, no caller.
-//! - the `rt::linalg` surface beyond the twelve entries above (`ldl`, `qr`, `svd`, `eig`, `schur`,
-//!   `lstsq`, the matrix functions, the norms): not translated yet. Most have a cuSOLVER routine
-//!   (`eig` only through the 64-bit `X` API); cuSOLVER has no Schur form and no rank-revealing
-//!   least squares (`gelsd`), which need another route.
+//! - the `rt::linalg` surface beyond the seventeen entries above (`qr`, `svd`, `svdvals`, `pinv`,
+//!   `matrix_rank`, `matrix_norm`, `eig`, `schur`, `lstsq`, the matrix functions): not translated
+//!   yet. Most have a cuSOLVER routine (`eig` only through the 64-bit `X` API); cuSOLVER has no
+//!   Schur form and no rank-revealing least squares (`gelsd`), which need another route.
+//! - `matrix_power` and `vector_norm` are real-typed only: the device's `?getrf`-based inverse and
+//!   its L2 reduction are real folds, so `c32`/`c64` wait for a complex reduction.
 //! - `allclose`: `allclose_axes` is `unimplemented!()` on the CPU devices too.
 //! - `mapv` and the `Op_Mut*_Ref*` closure traits: a host closure cannot cross into a kernel, so
 //!   these are unimplementable on any accelerator rather than missing here.

@@ -16,14 +16,18 @@ use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
 use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
+use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
 use crate::dtype::CudaDType;
 use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
 use crate::linalg::lapack_eigh::sygvd::SYGVD;
+use crate::linalg::lapack_solve::gesv::GESV;
 use crate::linalg::lapack_solve::getrf::GETRF;
 use crate::linalg::lapack_solve::getri::GETRI;
 use crate::linalg::lapack_solve::potrf::POTRF;
-use crate::linalg::pivots::{lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
+use crate::linalg::lapack_solve::sysv::SYSV;
+use crate::linalg::lapack_solve::sytrf::SYTRF;
+use crate::linalg::pivots::{ldl_split, lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
 use crate::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
 use rstsr_linalg_traits::stack::{stack_slice_at, StackLayout};
@@ -502,6 +506,87 @@ where
         Ok(a.clone_to_mut())
     };
     task()
+}
+
+/* #endregion */
+
+/* #endregion */
+
+/* #region ldl */
+
+/// Factor one matrix slice and split the factors (the twin of the CPU
+/// `ref_impl_ldl_into_f`). The CPU's host-side pivot loop is the device's
+/// [`ldl_split`] kit, and a singular factor stays data: the slot's
+/// `NegativeOnly` rule fails only an illegal call, and the exactly-zero
+/// pivot on the diagonal of `d` is the `ldl` contract.
+pub fn ref_impl_ldl_into_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    hermitian: bool,
+    uplo: FlagUpLo,
+    mut lu: TensorMut<'_, T, DeviceCuda, Ix2>,
+    mut d: TensorMut<'_, T, DeviceCuda, Ix2>,
+    mut perm: TensorMut<'_, usize, DeviceCuda, Ix1>,
+) -> Result<()>
+where
+    T: CudaBlasFloat + CusolverSytrfScalar,
+{
+    let device = a.device().clone();
+    let (ldu, ipiv) = match hermitian {
+        // `a` is handed over as-is so an in-order mutable slice is factored
+        // in place (a view here would copy and leave the caller's input)
+        false => SYTRF::<_, false>::default().a(a).uplo(uplo).build()?.run_with_info()?,
+        true => SYTRF::<_, true>::default().a(a).uplo(uplo).build()?.run_with_info()?,
+    };
+    let lower = uplo == Lower;
+    ldl_split(&device, ldu.view(), ipiv.view(), lu.view_mut(), d.view_mut(), perm.view_mut(), lower, hermitian)
+}
+
+/* #endregion */
+
+/* #region solve_general */
+
+/// Solve one `a x = b` slice by the composed factorization + solve pair (the
+/// twin of the CPU `ref_impl_solve_general_f`).
+pub fn ref_impl_solve_general_f<'b, T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    b: TensorReference<'b, T, DeviceCuda, Ix2>,
+) -> Result<TensorMutable<'b, T, DeviceCuda, Ix2>>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let device = a.device().clone();
+    rstsr_assert!(device.same_device(b.device()), DeviceMismatch)?;
+    let (_lu, _piv, x) = GESV::default().a(a).b(b).build()?.run()?;
+    Ok(x.clone_to_mut())
+}
+
+/* #endregion */
+
+/* #region solve_symmetric */
+
+/// Solve one symmetric/Hermitian `a x = b` slice (the twin of the CPU
+/// `ref_impl_solve_symmetric_f`): the `SYSV`/`HESV` pair is the builder's
+/// choice, and the default triangle follows the device order.
+pub fn ref_impl_solve_symmetric_f<'b, T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    b: TensorReference<'b, T, DeviceCuda, Ix2>,
+    hermi: bool,
+    uplo: Option<FlagUpLo>,
+) -> Result<TensorMutable<'b, T, DeviceCuda, Ix2>>
+where
+    T: CudaBlasFloat + CusolverSytrfScalar,
+{
+    let device = a.device().clone();
+    rstsr_assert!(device.same_device(b.device()), DeviceMismatch)?;
+    let uplo = uplo.unwrap_or_else(|| match device.default_order() {
+        RowMajor => Lower,
+        ColMajor => Upper,
+    });
+    let (_udut, _piv, x) = match hermi {
+        false => SYSV::<_, false>::default().a(a.view()).b(b).uplo(uplo).build()?.run()?,
+        true => SYSV::<_, true>::default().a(a.view()).b(b).uplo(uplo).build()?.run()?,
+    };
+    Ok(x.clone_to_mut())
 }
 
 /* #endregion */

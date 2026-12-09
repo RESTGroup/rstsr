@@ -272,6 +272,62 @@ fn solve_entries_are_silent_on_a_singular_factor() {
     assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "no record from the solve entries");
 }
 
+/// `vector_norm` through the entry: the orders, the axes, the argument forms
+/// and the refusals. The shared `norm` corpus body covers both `vector_norm`
+/// and `matrix_norm`, so it arrives with the matrix half (a declared gap);
+/// this test is the vector half's coverage until then.
+#[test]
+fn vector_norm_entry_serves_the_orders_and_axes() {
+    require_cuda!();
+    let dev = DeviceCuda::default().new_stream();
+    let near = |got: f64, want: f64| (got - want).abs() < 1e-12;
+    let val = |t: &Tensor<f64, DeviceCuda, IxD>| host_nd(t)[0];
+    let x = rt::asarray((vec![3.0f64, -4.0, 0.0], [3usize].c(), &dev)).into_dim::<Ix1>();
+
+    // the default is the 2-norm, and every argument form reaches it
+    for t in [
+        rt::linalg::vector_norm(&x),
+        rt::linalg::vector_norm(x.view()),
+        rt::linalg::vector_norm(x.clone()),
+        rt::linalg::vector_norm((x.view(), None)),
+    ] {
+        assert!(near(val(&t), 5.0), "2-norm, every argument form");
+    }
+
+    // the orders: 1, 0 (a count of nonzeros), inf, -inf and a general p
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), 1))), 7.0), "1-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), 0))), 2.0), "0-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), f64::INFINITY))), 4.0), "inf-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), f64::NEG_INFINITY))), 0.0), "-inf-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), 3))), 91.0f64.powf(1.0 / 3.0)), "p = 3");
+
+    // axes and keepdims on a matrix: the row sums and the column sums
+    let m = rt::asarray((vec![1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0], [2usize, 3].c(), &dev)).into_dim::<Ix2>();
+    let rows = rt::linalg::vector_norm((m.view(), (1, AxesIndex::Val(1))));
+    assert_eq!(rows.shape(), &[2], "row norms, shape");
+    assert_eq!(host_nd(&rows), vec![6.0, 15.0], "row sums of |x|");
+    let cols = rt::linalg::vector_norm((m.view(), (1, AxesIndex::Val(0), true)));
+    assert_eq!(cols.shape(), &[1, 3], "column norms, keepdims");
+    assert_eq!(host_nd(&cols), vec![5.0, 7.0, 9.0], "column sums of |x|");
+    assert!(near(val(&rt::linalg::vector_norm(m.view())), 91.0f64.sqrt()), "all axes");
+    // a single axis of a 2-D input keeps the other one
+    let inf_each = rt::linalg::vector_norm((m.view(), (f64::INFINITY, AxesIndex::Val(1))));
+    assert_eq!(host_nd(&inf_each), vec![3.0, 6.0], "row maxima");
+
+    // the refusals: the matrix-only orders and a bad axis (even when empty)
+    let fro = format!("{}", rt::linalg::vector_norm_f((x.view(), "fro")).expect_err("'fro' must fail"));
+    assert!(fro.contains("InvalidValue"), "'fro' message: {fro}");
+    let nuc = format!("{}", rt::linalg::vector_norm_f((x.view(), "nuc")).expect_err("'nuc' must fail"));
+    assert!(nuc.contains("InvalidValue"), "'nuc' message: {nuc}");
+    let empty = rt::asarray((Vec::<f64>::new(), [0usize, 3].c(), &dev)).into_dim::<Ix2>();
+    let bad_axis = rt::linalg::vector_norm_f((empty.view(), (2, AxesIndex::Val(9))))
+        .expect_err("axis 9 must fail on an empty input");
+    assert!(format!("{bad_axis}").contains("AxisError"), "bad axis message: {bad_axis}");
+    // a normed region with a zero-size dimension is 0, not an error
+    let zero_size = rt::linalg::vector_norm((empty.view(), (2, AxesIndex::Val(1))));
+    assert_eq!(zero_size.shape(), &[0], "empty batch, shape");
+}
+
 /// What the results own, the CPU's cells: an input consumed in place borrows
 /// its buffer, a read-only input is solved into one fresh buffer.
 #[cfg(feature = "alloc_trace")]

@@ -32,6 +32,15 @@ struct Pair {
     exceptions: &'static [Exception],
 }
 
+/// CPU entry functions with no device twin, and why (a whole function, not a
+/// statement: the device surface has not reached it yet).
+const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[(
+    "src/linalg/func_impl/norm.rs",
+    "blas_impl_matrix_norm_f",
+    "declared gap: the matrix norm's `±2` and `'nuc'` orders need `svdvals`, which is not translated; \
+     the vector half is served",
+)];
+
 /// One declared difference of a pair: the CPU statements it removes, the
 /// device statements that replace them, and why.
 struct Exception {
@@ -480,6 +489,41 @@ const PAIRS: &[Pair] = &[
             },
         ],
     },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/ldl.rs",
+        dev: "src/linalg/func_impl/ldl.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let task = || -> Result<()> {",
+                ],
+                dev: &["let mut task = || -> Result<()> {"],
+                reason: "the device has no thread pool; calling the loop in place needs a mutable binding",
+            },
+            Exception {
+                cpu: &["device.with_blas_num_threads(nthreads, task)?;"],
+                dev: &["task()?;"],
+                reason: "the device has no thread pool; the slice loop runs in place",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/matrix_power.rs",
+        dev: "src/linalg/func_impl/matrix_power.rs",
+        exceptions: &[],
+    },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/norm.rs", dev: "src/linalg/func_impl/norm.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/solve_general.rs",
+        dev: "src/linalg/func_impl/solve_general.rs",
+        exceptions: &[],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/solve_symmetric.rs",
+        dev: "src/linalg/func_impl/solve_symmetric.rs",
+        exceptions: &[],
+    },
 ];
 
 fn crate_dir() -> PathBuf {
@@ -500,7 +544,9 @@ fn cpu_read(relative: &str) -> String {
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()))
 }
 
-/// The public functions of a file: their name and body statements.
+/// The functions of a file whose bodies are the pair's substance: `pub`, and
+/// `pub(crate)` where a crate-private bound (the reduce accumulator) keeps the
+/// twin from being public.
 fn pub_fns(src: &str) -> Vec<(String, Vec<String>)> {
     let mut out = Vec::new();
     let mut offset = 0;
@@ -518,7 +564,8 @@ fn pub_fns(src: &str) -> Vec<(String, Vec<String>)> {
 }
 
 fn pub_fn_name(line: &str) -> Option<String> {
-    let rest = line.trim_start().strip_prefix("pub ")?;
+    let trimmed = line.trim_start();
+    let rest = trimmed.strip_prefix("pub(crate) ").or_else(|| trimmed.strip_prefix("pub "))?;
     let rest = rest.strip_prefix("unsafe ").unwrap_or(rest);
     let rest = rest.strip_prefix("fn ")?;
     let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
@@ -681,7 +728,11 @@ fn the_twin_bodies_are_statement_for_statement() {
 
         for (name, _) in &cpu_fns {
             if !dev_fns.iter().any(|(dev, _)| dev == name) {
-                failures.push_str(&format!("\n{}: the twin has no `pub fn {name}`\n", pair.cpu));
+                let declared =
+                    ABSENT_FUNCTIONS.iter().any(|(dev, f, reason)| *dev == pair.dev && f == name && !reason.is_empty());
+                if !declared {
+                    failures.push_str(&format!("\n{}: the twin has no `pub fn {name}`\n", pair.cpu));
+                }
             }
         }
         for (name, dev_body) in &dev_fns {

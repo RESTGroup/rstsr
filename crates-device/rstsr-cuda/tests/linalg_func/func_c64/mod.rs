@@ -17,7 +17,10 @@ macro_rules! c64 {
 }
 
 // test helpers: host copies, leading blocks, stacking
-pub(crate) use super::{called_triangle, host, leading_block, other_triangle, raw_vec, stack_tensor, stacked};
+pub(crate) use super::{
+    called_triangle, host, host_row_major, leading_block, other_triangle, perm_vec, perm_vec_f64, raw_vec,
+    stack_tensor, stacked,
+};
 use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
 // the entries CUDA implements; the other modules of the shared body are not
@@ -31,11 +34,26 @@ mod eigh;
 mod eigvalsh;
 mod generalized_eigh;
 mod inv;
+mod ldl;
 mod lu;
 mod lu_factor;
 mod lu_solve;
+mod matrix_power;
 mod slogdet;
+mod solve_general;
+mod solve_symmetric;
 mod solve_triangular;
+
+/// The device pointer of a tensor's storage: the in-place checks compare it
+/// before and after the call.
+pub(crate) fn storage_id<T, R, D>(t: &TensorAny<R, T, DeviceBLAS, D>) -> usize
+where
+    R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>,
+    D: DimAPI,
+    T: rstsr_cuda::dtype::CudaDType,
+{
+    t.raw().device_ptr() as usize
+}
 
 /// A failed factorization raises only under the `linalg_check_info` flag;
 /// the default policy (NaN fill and a record) is tested in

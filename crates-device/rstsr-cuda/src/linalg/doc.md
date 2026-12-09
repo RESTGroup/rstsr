@@ -202,7 +202,11 @@ bucket (`sign * exp(logabsdet)`, the CPU's arithmetic in one launch), and
 the stacking entry stages them flat in the batch's C order and shapes the
 result (a layout change, no copy, no read-back). `inv` adds `?getri` on the
 factor `?getrf` already produced, with its identity upload and `relayout2d`
-write-back.
+write-back. `ldl` adds the pivot kit's four launches per slice
+(sanitize, split, interchange, invert); `solve_symmetric` reuses the `sysv`
+factorization and its solve; `solve_general` `gesv`'s two calls;
+`matrix_power` one `inv` for a negative power plus the squaring chain of
+`matmul` calls per slice.
 
 Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
 scratch allocation and upload), `cho_factor` the same when `clean`,
@@ -242,9 +246,10 @@ stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
-The twelve entries `cholesky`, `cho_factor`, `cho_solve`,
-`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `det`,
-`slogdet` and `inv` are line-for-line twins of
+The seventeen entries `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`,
+`solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
+`inv` and `vector_norm` are line-for-line twins of
 `rstsr_linalg_traits::blas_impl` (the API traits are in
 `rstsr_linalg_traits::traits_def`; `rt::linalg` is
 `rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
@@ -276,6 +281,27 @@ CPU's bound order (`T` scalar, then the `D` bounds; the `LapackDriverAPI`
 bound has no counterpart). A failed generalized slice is NaN in both
 outputs: the report runs on the eigenvector buffer and on the fresh `w`
 stack alike.
+
+The C5/C6 entries carry the deviations their routines force:
+
+- `ldl` and `solve_symmetric` route through `sytrf`/`sysv` (`Xsytrf` + `Xhetrf`
+  by the gate, the legacy `?sytrf`/`?sysv` as the fallback) and expand the
+  compact factor through the pivot kit (`ldl_split`): one `ldl_sanitize` scan,
+  one `ldl_split` grid, one `ldl_interchange` grid, one `ldl_perm_invert`
+  scan per slice, no read-back. The CPU twin's `ldl` returns the factorization
+  `info`; the device contract keeps the positive `info` as data (a zero pivot
+  on `d`) and returns `Result<()>`.
+- `solve_general` is the CPU's `?gesv` composition (`Xgetrf` + `Xgetrs`) with
+  the CPU's argument-only `info` slot; a singular slice raises (or fills NaN
+  under the default policy) as the other LU entries do.
+- `matrix_power` composes the device's own `inv` and the generic `matmul`
+  driver for integer powers, and refuses a negative power of a singular
+  slice. It is real-typed only: the inverse it builds on is a real fold.
+- `vector_norm` reduces with the device's `sum`/`max`/`min`/`pow` and the
+  fused L2 kernel (`ReduceAcc`). The L2 fold is real, so the entry is bound on
+  `CudaBlasFloat<Real = T>` and complex input is a declared gap; `matrix_norm`
+  is a gap too (its `±2` and `'nuc'` orders need `svdvals`), which is why the
+  shared `norm` corpus body lands with the matrix half.
 
 ## Drivers
 
