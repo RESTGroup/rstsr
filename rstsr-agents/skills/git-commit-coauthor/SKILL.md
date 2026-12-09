@@ -45,18 +45,20 @@ Agents:
 | --- | --- |
 | Claude Code | noreply@anthropic.com |
 | Codex | noreply@openai.com |
-| OpenCode | support@open-code.ai |
+| OpenCode | 219766164+opencode-agent[bot]@users.noreply.github.com |
 | ZCode | service@zhipuai.cn |
 | DeepSeek Harness | service@deepseek.com |
+| Step Code | opensource@stepfun.com |
 
 Models (match by prefix, case-insensitive):
 | Family | Example | Email |
 | --- | --- | --- |
 | `glm*` | glm-5.2 | service@zhipuai.cn |
 | `deepseek*` | deepseek-v4-pro | service@deepseek.com |
-| `qwen*` | qwen3.5-plus | qianwen_opensource@alibabacloud.com |
+| `qwen*` | qwen3.5-plus | qwen-coder@alibabacloud.com |
 | `minimax*` | MiniMax-M2.5 | model@minimax.io |
-| `kimi*` | kimi-k2.5 | growth@moonshot.cn |
+| `kimi*` | kimi-k2.5 | support@moonshot.ai |
+| `step*` | step-3.5-flash | opensource@stepfun.com |
 | `claude*` | claude-4.6-opus | noreply@anthropic.com |
 | `gpt*` | gpt-5.5 | noreply@openai.com |
 
