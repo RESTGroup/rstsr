@@ -161,9 +161,10 @@ extern "C" __global__ void rstsr_ldl_sanitize(
             pivots[ind] = -1;
         }
     }
-    // the row-interchange sequence read in block order (`_ldl_construct_tri_factor`)
+    // the row-interchange sequence in the order the CPU applies it: the
+    // transpositions do not commute, so the direction matters
     for (rstsr_usz step = 0; step < n; ++step) {
-        rstsr_usz ind = lower ? step : (n - 1 - step);
+        rstsr_usz ind = lower ? (n - 1 - step) : step;
         rstsr_usz s_ind = swap[ind];
         if (s_ind != ind) {
             rstsr_usz t = perm[ind * perm_stride];

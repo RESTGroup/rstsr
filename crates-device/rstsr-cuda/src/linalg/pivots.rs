@@ -237,6 +237,30 @@ mod tests {
             assert!(near(got, want), "entry {k}: {got} against {want}");
         }
 
+        // a 1x1 pivot that interchanges rows: `Bunch-Kaufman` swaps row 1 up
+        // (`|a11| * |a22| >= alpha * a21^2`), so the permutation is not the
+        // identity and the transposition order matters
+        let a_vals = vec![1.0, 2.0, 0.0, 2.0, 4.0, 1.0, 0.0, 1.0, 3.0];
+        let a = rt::asarray((a_vals.clone(), [3, 3].c(), &device)).into_dim::<Ix2>();
+        let (ldu, ipiv) = DSYTRF::default().a(a.view()).uplo(Lower).build().rstsr_unwrap().run().rstsr_unwrap();
+        let (lu, d, perm) = split_f64(&device, ldu.view(), ipiv.view(), true);
+        assert_ne!(perm, [0, 1, 2], "the fixture must interchange");
+        for i in 0..3 {
+            for j in 0..3 {
+                let v = lu[perm[i] * 3 + j];
+                if j > i {
+                    assert!(near(v, 0.0), "interchange, row {i}, column {j}: {v}");
+                } else if j == i {
+                    assert!(near(v, 1.0), "interchange, row {i}, column {j}: {v}");
+                }
+            }
+        }
+        let lud = mm(&lu, &d, 3);
+        let recon = mm(&lud, &transpose(&lu, 3), 3);
+        for (k, (&got, &want)) in recon.iter().zip(a_vals.iter()).enumerate() {
+            assert!(near(got, want), "interchange, entry {k}: {got} against {want}");
+        }
+
         // a hand-built Hermitian 2x2 block: the mirror entry is conjugated
         let v = Complex::new(1.0, -1.0);
         let ldu = rt::asarray((
