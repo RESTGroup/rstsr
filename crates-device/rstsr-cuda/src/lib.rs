@@ -49,7 +49,7 @@
 //! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, `where`, `clip` (same dtype) |
-//! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes) |
+//! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes); `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand |
 //! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute modes by the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`; failure policy below; `matrix_power` is real-typed only; the norms take a real part) |
 //! | indexing | `index_select`, `index_put` |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
@@ -71,9 +71,9 @@
 //!   which need another route.
 //! - `matrix_power` is real-typed only: the inverse it builds on is a real fold. The norms serve
 //!   complex input (their L2 fold and their `abs` reduce into the operand's real part), and the
-//!   complex folds themselves are `sum`/`prod`/`mean`/`l2_norm`; `min`/`max`/`all`/`any`/
-//!   `count_nonzero` and the arg rows stay real or integer, and `var`/`std` are a pair fold that is
-//!   real-only.
+//!   complex folds themselves are `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` — the pair fold
+//!   accumulates `|x|²` in the same pair as `Σx`, so its output is the operand's real part;
+//!   `min`/`max`/`all`/`any`/`count_nonzero` and the arg rows stay real or integer.
 //! - `allclose`: `allclose_axes` is `unimplemented!()` on the CPU devices too.
 //! - `mapv` and the `Op_Mut*_Ref*` closure traits: a host closure cannot cross into a kernel, so
 //!   these are unimplementable on any accelerator rather than missing here.

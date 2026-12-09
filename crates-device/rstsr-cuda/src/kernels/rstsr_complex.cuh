@@ -161,6 +161,18 @@ __device__ rstsr_complex<T> rstsr_cdiv(rstsr_complex<T> a, rstsr_complex<T> b) {
     }
 }
 
+// `|x|^2` in the accumulator's own type: the pair fold's second slot, imaginary part exactly zero,
+// so the pair keeps one accumulator type where the CPU's is `(T, T::Real)`.
+template <typename T>
+__device__ rstsr_complex<T> rstsr_cabs2(rstsr_complex<T> a) {
+    return rstsr_complex<T>(a.re * a.re + a.im * a.im, (T)0.0);
+}
+
+template <typename T>
+__device__ T rstsr_re(rstsr_complex<T> a) {
+    return a.re;
+}
+
 // Complex / real-count, the spelling `mean` needs for `acc / T::from_usize(size)` on the CPU.
 template <typename T>
 __device__ rstsr_complex<T> rstsr_cdiv_count(rstsr_complex<T> a, rstsr_usz n) {

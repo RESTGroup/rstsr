@@ -74,6 +74,15 @@ using rstsr_c64 = rstsr_complex<double>;
 // Squared magnitude: the L2 fold's element op, overloaded by the complex header.
 __device__ float rstsr_abs2(float x) { return x * x; }
 __device__ double rstsr_abs2(double x) { return x * x; }
+// Squared magnitude in the accumulator's own type: the pair fold's second slot.
+__device__ float rstsr_cabs2(float x) { return x * x; }
+__device__ double rstsr_cabs2(double x) { return x * x; }
+// Real part: a bypass for a real value, `.re` for a complex one.
+__device__ double rstsr_re(double x) { return x; }
+__device__ float rstsr_re(float x) { return x; }
+// Divide by the contracted count in the value's own type: `mean`'s post-step, both kinds.
+__device__ float rstsr_cdiv_count(float a, rstsr_usz n) { return a / (float)n; }
+__device__ double rstsr_cdiv_count(double a, rstsr_usz n) { return a / (double)n; }
 "#;
 
 /// Bump when generated-source semantics or the disk payload change.

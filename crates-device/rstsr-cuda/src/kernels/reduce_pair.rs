@@ -19,22 +19,32 @@
 //! lexicographic combine, no joint decision inside the tree.
 //!
 //! ```text
-//! op    INIT1  INIT2  FOLD1(A,X)  FOLD2(A2,X)   COMB1   COMB2   POST(V, V2)
-//! var   0      0      A + X       A2 + X*X      A + B   A + B   V2/n - (V/n)^2
-//! std   0      0      A + X       A2 + X*X      A + B   A + B   sqrt(V2/n - (V/n)^2)
+//! op    INIT1  INIT2  FOLD1(A,X)  FOLD2(A2,X)      COMB1   COMB2   POST(V, V2)
+//! var   0      0      A + X       A2 + |x|^2        A + B   A + B   V2/n - |V/n|^2
+//! std   0      0      A + X       A2 + |x|^2        A + B   A + B   sqrt(V2/n - |V/n|^2)
 //! ```
 //!
 //! `n` is `n_contract`, the same divisor the CPU uses (`layout_axes.size()`).
 //!
-//! # Real dtypes only, for the same reason as `l2_norm`
+//! # One accumulator type for both slots
 //!
 //! The CPU accumulates `(T, T::Real)`: a complex `Σx` beside a real `Σ|x|²`. Here both slots are
-//! the same real type, which is exact for real operands and is why `TOut = T` (`Real = Self`). A
-//! complex operand needs a two-type accumulator — one struct, or a third template — and the call
-//! site refuses it because `Complex` is not `num::Float`.
+//! the accumulator's one type, and a complex operand's second slot holds `(|x|², 0)` — an exactly
+//! zero imaginary part, which every fold and combine preserves, so `rstsr_re` drops it at the
+//! writer without a second accumulator type, a second template or a second partial buffer. The
+//! result is `T::Real`, as on the CPU (`Σx²/n − |Σx/n|²`), and for a real operand the two slots
+//! coincide as they always did.
+//!
+//! The slot bodies therefore name no type: `rstsr_cabs2`, `rstsr_cdiv_count`, `rstsr_re` and
+//! `rstsr_abs2` are overloaded by the complex header, exactly as `l2_norm`'s fold is. The one place
+//! that does need the accumulator's identity is the scratch buffer, whose element type must be the
+//! accumulator's and not the output's, so the launcher takes `TAcc` as a type parameter.
 //!
 //! The empty-input fill is `NaN`, matching the CPU: `0/0 − 0` is `NaN`, so `var([])` is `NaN`
 //! rather than an uninitialised read. Same convention as `mean`.
+//!
+//! The shuffle goes through the same `RSTSR_SHFL` macro pair as the unary kernel: a struct
+//! accumulator moves as two real halves.
 //!
 //! # The tree
 //!
@@ -48,8 +58,9 @@ use std::sync::Arc;
 use cudarc::driver::CudaFunction;
 
 use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
-use super::reduce_unary::{combine_geometry, reduce_unary_function, AccSpec};
+use super::reduce_unary::{combine_geometry, reduce_unary_function};
 use crate::dtype::CudaDType;
+use crate::kernels::reduce_unary::ReduceAcc;
 use crate::prelude_dev::*;
 
 /// Largest number of warps a block can contain, assuming a warp is at least 32 lanes.
@@ -70,11 +81,6 @@ impl PairOp {
         }
     }
 
-    /// Both slots start at zero: the identity of the two additions.
-    fn init(self) -> &'static str {
-        "(@TACC@)0"
-    }
-
     /// `A = FOLD1(A, X)`. `X` is already the accumulator type — the loader casts once.
     fn fold(self) -> &'static str {
         match self {
@@ -82,11 +88,12 @@ impl PairOp {
         }
     }
 
-    /// `A = FOLD2(A, X)`, where `A` is the *second* accumulator. `X*X`, not `X*conj(X)`: the
-    /// operand is real by the impl bound.
+    /// `A = FOLD2(A, X)`, where `A` is the *second* accumulator: the squared magnitude, in the
+    /// accumulator's own type. `rstsr_cabs2` is `x*x` for a real operand and `|x|² + 0i` for a
+    /// complex one, whose imaginary part stays exactly zero through the fold and the combine.
     fn fold2(self) -> &'static str {
         match self {
-            Self::Var | Self::Std => "((A) + (X) * (X))",
+            Self::Var | Self::Std => "((A) + rstsr_cabs2(X))",
         }
     }
 
@@ -105,17 +112,18 @@ impl PairOp {
 
     /// `@TOUT@` value from the finished pair. Applied once, at the writer.
     ///
-    /// The mean appears twice because it is written as an expression; it is the same expression
-    /// both times, so the result is the CPU's `let mean = …; acc_2/size − mean*mean` exactly.
+    /// `Σx²/n − |Σx/n|²`, which is the CPU's `acc_2/size_2 − (mean * mean.conj()).re` exactly: the
+    /// helpers divide and take the modulus in whatever type they are handed, so the mean is formed
+    /// once per term and the second slot's exact zero imaginary part drops out of `rstsr_re`.
     fn post(self) -> &'static str {
         match self {
             Self::Var => {
-                "((V2) / (@TACC@)n_contract \
-                  - ((V) / (@TACC@)n_contract) * ((V) / (@TACC@)n_contract))"
+                "(rstsr_re(rstsr_cdiv_count((V2), n_contract)) \
+                  - rstsr_abs2(rstsr_cdiv_count((V), n_contract)))"
             },
             Self::Std => {
-                "sqrt((V2) / (@TACC@)n_contract \
-                  - ((V) / (@TACC@)n_contract) * ((V) / (@TACC@)n_contract))"
+                "sqrt(rstsr_re(rstsr_cdiv_count((V2), n_contract)) \
+                  - rstsr_abs2(rstsr_cdiv_count((V), n_contract)))"
             },
         }
     }
@@ -123,6 +131,9 @@ impl PairOp {
 
 const REDUCE_PAIR_ENTRY: &str = r#"
 @KEEP_MAP@
+#define RSTSR_SHFL_SCALAR(M, V, O) __shfl_down_sync((M), (V), (O))
+#define RSTSR_SHFL_COMPLEX(M, V, O) rstsr_cshfl_down((M), (V), (O))
+#define RSTSR_SHFL(M, V, O) (@SHFL@(M, V, O))
 #define RSTSR_INIT1       (@INIT@)
 #define RSTSR_INIT2       (@INIT2@)
 #define RSTSR_FOLD1(A, X) (@FOLD@)
@@ -135,15 +146,15 @@ const REDUCE_PAIR_ENTRY: &str = r#"
     if (j < n_out) { \
         if (split == 1) c[j] = (@TOUT@)RSTSR_POST(V, V2); \
         else { \
-            partial[cta * n_out + j] = (@TOUT@)(V); \
-            partial[split * n_out + cta * n_out + j] = (@TOUT@)(V2); \
+            partial[cta * n_out + j] = (V); \
+            partial[split * n_out + cta * n_out + j] = (V2); \
         } \
     } \
 } while (0)
 
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
-    @TOUT@* __restrict__ partial,
+    @TACC@* __restrict__ partial,
     const @TIN@* __restrict__ a,
     rstsr_usz n_out,
     rstsr_usz n_contract,
@@ -200,9 +211,9 @@ extern "C" __global__ void @NAME@(
     __syncwarp();
     const int ws = warpSize;
     for (int off = (@LANES@ <= 32 ? (@LANES@ >> 1) : (ws >> 1)); off > 0; off >>= 1) {
-        @TACC@ other = __shfl_down_sync(__activemask(), acc, off);
+        @TACC@ other = RSTSR_SHFL(__activemask(), acc, off);
         acc = (((rstsr_usz)off + lane < @LANES@) ? RSTSR_COMB1(acc, other) : acc);
-        @TACC@ other2 = __shfl_down_sync(__activemask(), acc2, off);
+        @TACC@ other2 = RSTSR_SHFL(__activemask(), acc2, off);
         acc2 = (((rstsr_usz)off + lane < @LANES@) ? RSTSR_COMB2(acc2, other2) : acc2);
     }
 
@@ -219,8 +230,8 @@ extern "C" __global__ void @NAME@(
             @TACC@ v = (tl < nw) ? wpart[(wid / nw) * nw + tl] : RSTSR_INIT1;
             @TACC@ v2 = (tl < nw) ? wpart2[(wid / nw) * nw + tl] : RSTSR_INIT2;
             for (int off = nw >> 1; off > 0; off >>= 1) {
-                @TACC@ o = __shfl_down_sync(__activemask(), v, off);
-                @TACC@ o2 = __shfl_down_sync(__activemask(), v2, off);
+                @TACC@ o = RSTSR_SHFL(__activemask(), v, off);
+                @TACC@ o2 = RSTSR_SHFL(__activemask(), v2, off);
                 v = (((int)tl + off < nw) ? RSTSR_COMB1(v, o) : v);
                 v2 = (((int)tl + off < nw) ? RSTSR_COMB2(v2, o2) : v2);
             }
@@ -241,18 +252,18 @@ const REDUCE_PAIR_COMBINE: &str = r#"
 
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
-    const @TOUT@* __restrict__ partial,
+    const @TACC@* __restrict__ partial,
     rstsr_usz n_out,
     rstsr_usz n_contract,
     rstsr_usz split)
 {
     const rstsr_usz j = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
     if (j >= n_out) return;
-    @TOUT@ acc = partial[j];
-    @TOUT@ acc2 = partial[split * n_out + j];
+    @TACC@ acc = partial[j];
+    @TACC@ acc2 = partial[split * n_out + j];
     for (rstsr_usz cta = 1; cta < split; ++cta) {
-        acc = (@TOUT@)RSTSR_COMB1(acc, partial[cta * n_out + j]);
-        acc2 = (@TOUT@)RSTSR_COMB2(acc2, partial[split * n_out + cta * n_out + j]);
+        acc = RSTSR_COMB1(acc, partial[cta * n_out + j]);
+        acc2 = RSTSR_COMB2(acc2, partial[split * n_out + cta * n_out + j]);
     }
     c[j] = (@TOUT@)RSTSR_POST(acc, acc2);
 }
@@ -260,6 +271,9 @@ extern "C" __global__ void @NAME@(
 
 /// Warp-per-output combine for a short split output.
 const REDUCE_PAIR_COMBINE_WARP: &str = r#"
+#define RSTSR_SHFL_SCALAR(M, V, O) __shfl_down_sync((M), (V), (O))
+#define RSTSR_SHFL_COMPLEX(M, V, O) rstsr_cshfl_down((M), (V), (O))
+#define RSTSR_SHFL(M, V, O) (@SHFL@(M, V, O))
 #define RSTSR_INIT1       (@INIT@)
 #define RSTSR_INIT2       (@INIT2@)
 #define RSTSR_COMB1(A, B) (@COMB@)
@@ -268,7 +282,7 @@ const REDUCE_PAIR_COMBINE_WARP: &str = r#"
 
 extern "C" __global__ void @NAME@(
     @TOUT@* __restrict__ c,
-    const @TOUT@* __restrict__ partial,
+    const @TACC@* __restrict__ partial,
     rstsr_usz n_out,
     rstsr_usz n_contract,
     rstsr_usz split)
@@ -278,12 +292,12 @@ extern "C" __global__ void @NAME@(
     @TACC@ acc = (@TACC@)(@INIT@);
     @TACC@ acc2 = (@TACC@)(@INIT2@);
     for (rstsr_usz cta = (rstsr_usz)lane; cta < split; cta += 32u) {
-        acc = RSTSR_COMB1(acc, (@TACC@)partial[cta * n_out + j]);
-        acc2 = RSTSR_COMB2(acc2, (@TACC@)partial[split * n_out + cta * n_out + j]);
+        acc = RSTSR_COMB1(acc, partial[cta * n_out + j]);
+        acc2 = RSTSR_COMB2(acc2, partial[split * n_out + cta * n_out + j]);
     }
     for (int off = 16; off > 0; off >>= 1) {
-        @TACC@ o = __shfl_down_sync(0xffffffffu, acc, off);
-        @TACC@ o2 = __shfl_down_sync(0xffffffffu, acc2, off);
+        @TACC@ o = RSTSR_SHFL(0xffffffffu, acc, off);
+        @TACC@ o2 = RSTSR_SHFL(0xffffffffu, acc2, off);
         acc = ((lane + off < 32) ? RSTSR_COMB1(acc, o) : acc);
         acc2 = ((lane + off < 32) ? RSTSR_COMB2(acc2, o2) : acc2);
     }
@@ -302,11 +316,12 @@ fn render(template: &str, subs: &[(&str, &str)]) -> String {
 /// Launch a two-slot reduction for a plan produced by [`super::reduce_plan::classify_reduce_k`].
 ///
 /// Mirrors [`super::reduce_unary::reduce_unary_launch`] argument for argument: the plan is the same
-/// one, and both slots carry the accumulator's type, so `acc` supplies the single C name.
-pub(crate) fn reduce_pair_launch<TIn, TOut>(
+/// one. `TAcc` is a type parameter rather than an [`AccSpec`] value because the split path
+/// allocates an accumulator-typed scratch buffer, and for a complex operand `TAcc` and `TOut`
+/// differ.
+pub(crate) fn reduce_pair_launch<TIn, TAcc, TOut>(
     device: &DeviceCuda,
     op: PairOp,
-    acc: AccSpec,
     c: &mut CudaBuffer<MaybeUninit<TOut>>,
     lc: &Layout<IxD>,
     a: &CudaBuffer<TIn>,
@@ -315,6 +330,7 @@ pub(crate) fn reduce_pair_launch<TIn, TOut>(
 ) -> Result<()>
 where
     TIn: CudaDType,
+    TAcc: CudaDType + ReduceAcc,
     TOut: CudaDType,
 {
     let ReducePlanK { lanes, block, n_contract, con_step, n_out, keep, split, chunk, .. } = *plan;
@@ -336,17 +352,17 @@ where
 
     let name = format!("rstsr_reduce_pair_{}", op.name());
     let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
-    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, acc.cname, TOut::CNAME);
+    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, TAcc::SPEC.cname, TOut::CNAME);
 
-    // A mixed-dtype instantiation may need both types' includes; the same-dtype case is a no-op.
+    // A mixed-dtype instantiation may need every type's includes; the same-dtype case is a no-op.
     let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
-    for inc in TOut::INCLUDES.iter().copied() {
+    for inc in TAcc::INCLUDES.iter().copied().chain(TOut::INCLUDES.iter().copied()) {
         if !includes.contains(&inc) {
             includes.push(inc);
         }
     }
 
-    let init = op.init();
+    let init = TAcc::SPEC.zero;
     let opb = plan.outputs_per_block.to_string();
     let lanes_s = lanes.to_string();
     let log2_s = lanes.trailing_zeros().to_string();
@@ -364,8 +380,9 @@ where
             ("@POST@", op.post()),
             ("@INIT@", init),
             ("@INIT2@", init),
+            ("@SHFL@", TAcc::SPEC.shfl),
             ("@TIN@", TIn::CNAME),
-            ("@TACC@", acc.cname),
+            ("@TACC@", TAcc::SPEC.cname),
             ("@TOUT@", TOut::CNAME),
             ("@LANES@", lanes_s.as_str()),
             ("@LOG2_LANES@", log2_s.as_str()),
@@ -382,7 +399,7 @@ where
 
     let partial = if split > 1 {
         let len = 2 * split as usize * n_out;
-        Some(CudaBuffer::<TOut>::new_f(exec, len)?)
+        Some(CudaBuffer::<TAcc>::new_f(exec, len)?)
     } else {
         None
     };
@@ -406,7 +423,7 @@ where
         let disc2 = format!(
             "{name2}|{}|{}|{}|B{block}|{}",
             TIn::CNAME,
-            acc.cname,
+            TAcc::SPEC.cname,
             TOut::CNAME,
             if warp_combine { "W" } else { "T" }
         );
@@ -419,7 +436,8 @@ where
                 ("@POST@", op.post()),
                 ("@INIT@", init),
                 ("@INIT2@", init),
-                ("@TACC@", acc.cname),
+                ("@SHFL@", TAcc::SPEC.shfl),
+                ("@TACC@", TAcc::SPEC.cname),
                 ("@TOUT@", TOut::CNAME),
             ])
         })?;
@@ -451,7 +469,8 @@ mod tests {
         for op in ALL {
             assert!(op.fold().contains("+"), "{}: fold must add", op.name());
             assert!(op.comb().contains("+"), "{}: comb must add", op.name());
-            assert!(op.fold2().contains('*'), "{}: slot 2 must square", op.name());
+            // The square lives in `rstsr_cabs2`, so the row itself carries no `*`.
+            assert!(op.fold2().contains("rstsr_cabs2(X)"), "{}: slot 2 must square", op.name());
             assert!(op.comb2().contains("+"), "{}: slot 2 comb must add", op.name());
         }
     }
@@ -492,8 +511,20 @@ mod tests {
     #[test]
     fn post_subtracts_the_squared_mean() {
         let p = PairOp::Var.post();
-        assert!(p.contains("(V2) / (@TACC@)n_contract"), "sum of squares over n: {p}");
-        assert!(p.contains("((V) / (@TACC@)n_contract) * ((V) / (@TACC@)n_contract)"), "mean squared: {p}");
+        assert!(p.contains("rstsr_cdiv_count((V2), n_contract)"), "mean square over n: {p}");
+        assert!(p.contains("rstsr_abs2(rstsr_cdiv_count((V), n_contract))"), "squared mean: {p}");
+    }
+
+    /// Neither slot's text may name a type: the rows are shared by a real operand (both slots its
+    /// own type) and a complex one (both slots the pair). A `(@TACC@)` cast would make the complex
+    /// instantiation uncompilable, which is what the first hardware run would have reported.
+    #[test]
+    fn rows_are_type_free() {
+        for op in ALL {
+            for (what, body) in [("fold2", op.fold2()), ("post", op.post())] {
+                assert!(!body.contains("@TACC@"), "{}: {what} names the accumulator type: {body}", op.name());
+            }
+        }
     }
 
     /// Every token the template uses must be substituted, or the source fails inside NVRTC on a
@@ -509,8 +540,9 @@ mod tests {
             ("@COMB@", PairOp::Var.comb()),
             ("@COMB2@", PairOp::Var.comb2()),
             ("@POST@", PairOp::Var.post()),
-            ("@INIT@", PairOp::Var.init()),
-            ("@INIT2@", PairOp::Var.init()),
+            ("@INIT@", acc.zero),
+            ("@INIT2@", acc.zero),
+            ("@SHFL@", acc.shfl),
             ("@TIN@", "double"),
             ("@TACC@", acc.cname),
             ("@TOUT@", "double"),

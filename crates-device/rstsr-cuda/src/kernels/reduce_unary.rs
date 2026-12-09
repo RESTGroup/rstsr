@@ -96,9 +96,6 @@ pub(crate) struct AccSpec {
     /// The tree's shuffle for this accumulator: the scalar builtin, or the two-half helper from
     /// the complex header when `cname` is a struct.
     pub shfl: &'static str,
-    /// `POST` text for `mean`, whose divisor is the one row that depends on the accumulator: a
-    /// struct cannot be cast from `n_contract`.
-    pub mean_post: &'static str,
     /// Additive identity, and the `prod`/`all` identity, including the `@TACC@` token: a struct
     /// accumulator is constructed component-wise, a scalar one is cast from `int`.
     pub zero: &'static str,
@@ -114,15 +111,8 @@ impl AccSpec {
     /// Accumulator for the predicates: `all`/`any` fold into an `int`, not a `bool`, because
     /// `__shfl_down_sync` has no `bool` overload and an integer promotion in the overload set is
     /// one silent conversion more than this needs.
-    pub(crate) const INT: AccSpec = AccSpec {
-        cname: "int",
-        pos_inf: "",
-        neg_inf: "",
-        shfl: SHFL_SCALAR,
-        mean_post: "",
-        zero: SCALAR_ZERO,
-        one: SCALAR_ONE,
-    };
+    pub(crate) const INT: AccSpec =
+        AccSpec { cname: "int", pos_inf: "", neg_inf: "", shfl: SHFL_SCALAR, zero: SCALAR_ZERO, one: SCALAR_ONE };
 
     /// Accumulator for the counting rows (`count_nonzero`, `sum` over `bool`). `usize` and `u64`
     /// are both `unsigned long long` on the device, which is what `CudaDType` gives them.
@@ -131,7 +121,6 @@ impl AccSpec {
         pos_inf: "",
         neg_inf: "",
         shfl: SHFL_SCALAR,
-        mean_post: "",
         zero: SCALAR_ZERO,
         one: SCALAR_ONE,
     };
@@ -153,7 +142,6 @@ impl ReduceAcc for f32 {
         pos_inf: "(__int_as_float(0x7f800000))",
         neg_inf: "(__int_as_float(0xff800000))",
         shfl: SHFL_SCALAR,
-        mean_post: MEAN_POST_REAL,
         zero: SCALAR_ZERO,
         one: SCALAR_ONE,
     };
@@ -165,7 +153,6 @@ impl ReduceAcc for f64 {
         pos_inf: "(__longlong_as_double(0x7ff0000000000000LL))",
         neg_inf: "(__longlong_as_double(0xfff0000000000000LL))",
         shfl: SHFL_SCALAR,
-        mean_post: MEAN_POST_REAL,
         zero: SCALAR_ZERO,
         one: SCALAR_ONE,
     };
@@ -177,7 +164,6 @@ impl ReduceAcc for Complex<f32> {
         pos_inf: "",
         neg_inf: "",
         shfl: SHFL_COMPLEX,
-        mean_post: MEAN_POST_COMPLEX,
         zero: COMPLEX_ZERO,
         one: COMPLEX_ONE,
     };
@@ -189,7 +175,6 @@ impl ReduceAcc for Complex<f64> {
         pos_inf: "",
         neg_inf: "",
         shfl: SHFL_COMPLEX,
-        mean_post: MEAN_POST_COMPLEX,
         zero: COMPLEX_ZERO,
         one: COMPLEX_ONE,
     };
@@ -201,13 +186,6 @@ const SCALAR_ONE: &str = "(@TACC@)1";
 /// Identities of a complex accumulator: a struct has no cast from `int`, so it is constructed.
 const COMPLEX_ZERO: &str = "@TACC@(0.0, 0.0)";
 const COMPLEX_ONE: &str = "@TACC@(1.0, 0.0)";
-
-/// `mean`'s `POST` for a scalar accumulator: divide by the contracted size in the accumulator's
-/// own type.
-const MEAN_POST_REAL: &str = "((V) / (@TACC@)n_contract)";
-/// `mean`'s `POST` for a complex accumulator: component-wise division by the count, which is what
-/// the CPU's `Complex<T> / T` does. No base-type name is needed, so the text is dtype-free.
-const MEAN_POST_COMPLEX: &str = "rstsr_cdiv_count((V), n_contract)";
 
 /// The reduction to perform. One variant per row of the table in the module docs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -287,13 +265,13 @@ impl UnaryOp {
 
     /// `@TOUT@` value produced from the finished accumulator. Applied once, at the writer, never
     /// inside the tree — otherwise `mean` would divide on every level.
-    fn post(self, acc: &AccSpec) -> &'static str {
+    fn post(self) -> &'static str {
         match self {
             Self::Sum | Self::Prod | Self::Min | Self::Max => "(V)",
-            // `n_contract` is the contracted size, which is exactly the divisor the CPU uses
-            // (`layout_axes.size()`). The spelling lives in the accumulator spec: a scalar can be
-            // cast from the count, a complex pair cannot.
-            Self::Mean => acc.mean_post,
+            // `n_contract` is the contracted size, which is the divisor the CPU uses
+            // (`layout_axes.size()`); `rstsr_cdiv_count` divides in the accumulator's own type, so
+            // a scalar and a complex pair share one spelling.
+            Self::Mean => "rstsr_cdiv_count((V), n_contract)",
             Self::L2Norm => "sqrt(V)",
             // The tree ran in `int`; the output dtype is `bool`.
             Self::All | Self::Any => "((V) != 0)",
@@ -605,7 +583,7 @@ where
             ("@NAME@", name.as_str()),
             ("@FOLD@", op.fold()),
             ("@COMB@", op.comb()),
-            ("@POST@", op.post(&acc)),
+            ("@POST@", op.post()),
             ("@PARTIAL@", op.partial()),
             ("@INIT@", init.as_str()),
             ("@SHFL@", acc.shfl),
@@ -661,7 +639,7 @@ where
                 ("@PREAMBLE@", op.preamble()),
                 ("@NAME@", name2.as_str()),
                 ("@COMB@", op.comb()),
-                ("@POST@", op.post(&acc)),
+                ("@POST@", op.post()),
                 ("@INIT@", init.as_str()),
                 ("@SHFL@", acc.shfl),
                 ("@TACC@", acc.cname),
@@ -720,7 +698,7 @@ mod tests {
             assert!(op.fold().contains("(A)"), "{:?}: fold must use the accumulator", op);
             assert!(op.fold().contains("(X)"), "{:?}: fold must use the element", op);
             assert!(op.comb().contains("(A)") && op.comb().contains("(B)"), "{:?}: comb", op);
-            assert!(op.post(&SCALAR_ACC).contains("(V)"), "{:?}: post must use the accumulator", op);
+            assert!(op.post().contains("(V)"), "{:?}: post must use the accumulator", op);
             assert!(!op.name().contains('@'), "{:?}: unresolved token in the name", op);
         }
 
@@ -784,7 +762,7 @@ mod tests {
             for text in [
                 op.fold().to_string(),
                 op.comb().to_string(),
-                op.post(&SCALAR_ACC).to_string(),
+                op.post().to_string(),
                 op.partial().to_string(),
                 op.preamble().to_string(),
             ] {
@@ -835,8 +813,8 @@ mod tests {
     /// The post-step is applied once, at the writer; `mean`'s divisor is the contracted size.
     #[test]
     fn mean_divides_once_by_the_contraction() {
-        assert_eq!(UnaryOp::Mean.post(&SCALAR_ACC), "((V) / (@TACC@)n_contract)");
-        assert_eq!(UnaryOp::Mean.post(&COMPLEX_ACC), "rstsr_cdiv_count((V), n_contract)");
+        // One text for both accumulator kinds: the helper divides in the accumulator's own type.
+        assert_eq!(UnaryOp::Mean.post(), "rstsr_cdiv_count((V), n_contract)");
         // The identity of `mean` is a sum, not a mean: the divisor is applied after the tree, and
         // the identity is the accumulator's own zero text (a token the render substitutes).
         assert_eq!(UnaryOp::Mean.init(&SCALAR_ACC), SCALAR_ACC.zero);

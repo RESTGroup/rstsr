@@ -105,6 +105,54 @@ fn reduce_complex_matches_cpu() {
 }
 
 #[test]
+fn reduce_var_std_complex_matches_cpu() {
+    if !rstsr_cuda::registry::is_available() {
+        eprintln!("skip: no CUDA device");
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let data = data_c64();
+    let a = rt::asarray((data.clone(), [3, 4].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [3, 4].c(), &cpu)).into_dim::<Ix2>();
+
+    // The pair accumulator is the operand's own type; the result is its real part, as on the CPU.
+    let var: f64 = rt::var_all_f(a.view()).rstsr_unwrap();
+    let var_cpu: f64 = rt::var_all_f(b.view()).rstsr_unwrap();
+    close_f64("var", var, var_cpu);
+    let std: f64 = rt::std_all_f(a.view()).rstsr_unwrap();
+    let std_cpu: f64 = rt::std_all_f(b.view()).rstsr_unwrap();
+    close_f64("std", std, std_cpu);
+
+    let v0 = host_vec(&rt::var_axes_f(a.view(), 0).rstsr_unwrap());
+    let v0_cpu = rt::var_axes_f(b.view(), 0).rstsr_unwrap().to_vec();
+    for (i, (g, w)) in v0.iter().zip(v0_cpu.iter()).enumerate() {
+        close_f64(&format!("var axis 0 [{i}]"), *g, *w);
+    }
+
+    // A strided operand and the array-api correction factor take the same path.
+    let vt = host_vec(&rt::std_axes_f(a.view().t(), 1).rstsr_unwrap());
+    let vt_cpu = rt::std_axes_f(b.view().t(), 1).rstsr_unwrap().to_vec();
+    for (i, (g, w)) in vt.iter().zip(vt_cpu.iter()).enumerate() {
+        close_f64(&format!("std axis 1 transposed [{i}]"), *g, *w);
+    }
+    let corr: f64 = rt::var_with_args_f(a.view(), VarArgs { correction: Some(1.0), ..Default::default() })
+        .rstsr_unwrap()
+        .to_scalar();
+    let corr_cpu: f64 = rt::var_with_args_f(b.view(), VarArgs { correction: Some(1.0), ..Default::default() })
+        .rstsr_unwrap()
+        .to_scalar();
+    close_f64("var correction 1", corr, corr_cpu);
+
+    // An empty input is `0/0 - 0` on both sides.
+    let z: Tensor<c64, DeviceCuda, Ix2> = rt::zeros_f(([0, 3].c(), &dev)).unwrap().into_dim::<Ix2>();
+    let z_cpu: Tensor<c64, DeviceCpuSerial, Ix2> = rt::zeros_f(([0, 3].c(), &cpu)).unwrap().into_dim::<Ix2>();
+    let got: f64 = rt::var_all_f(z.view()).rstsr_unwrap();
+    let want: f64 = rt::var_all_f(z_cpu.view()).rstsr_unwrap();
+    assert!(got.is_nan() && want.is_nan(), "empty var: got {got}, want {want}");
+}
+
+#[test]
 fn reduce_complex_f32_matches_cpu() {
     if !rstsr_cuda::registry::is_available() {
         eprintln!("skip: no CUDA device");
