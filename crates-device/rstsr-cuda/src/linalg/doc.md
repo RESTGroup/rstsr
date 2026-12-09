@@ -190,7 +190,13 @@ driver tier narrows the generic entry's `i64` (`astype`, one kernel) and the
 builder shifts them (`ipiv_to_zero_based`/`ipiv_to_one_based`, one kernel).
 `getri` adds one H2D upload (the `n x n` identity) and one `relayout2d`
 launch (the solution into the caller's buffer); `gesv`'s row-major arm packs
-and writes back both operands.
+and writes back both operands. `lu` adds one `lu_permutation` launch (the
+row indices) and one `lu_pl_into` launch (the unit-lower factor, with the
+rows gathered when `permute_l`), plus `getrf`'s pack on a row-major device;
+`lu_factor` one `astype` (the pivots to the CPU's `usize`); `lu_solve` two
+`trsm` calls per slice and, on the factor form, one `perm_to_ipiv` scan (the
+row indices back into the swap sequence) — the pivots never leave the
+device.
 
 Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
 scratch allocation and upload), `cho_factor` the same when `clean`,
@@ -230,8 +236,9 @@ stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
-The six entries `cholesky`, `cho_factor`, `cho_solve`,
-`solve_triangular`, `eigh` and `eigvalsh` are line-for-line twins of
+The nine entries `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor` and `lu_solve` are
+line-for-line twins of
 `rstsr_linalg_traits::blas_impl` (the API traits are in
 `rstsr_linalg_traits::traits_def`; `rt::linalg` is
 `rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU

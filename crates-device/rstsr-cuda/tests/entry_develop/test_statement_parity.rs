@@ -367,6 +367,61 @@ const PAIRS: &[Pair] = &[
             },
         ],
     },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/lu.rs",
+        dev: "src/linalg/func_impl/lu.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let task = || -> Result<()> {",
+                ],
+                dev: &["let mut task = || -> Result<()> {"],
+                reason: "the device has no thread pool; calling the loop in place needs a mutable binding",
+            },
+            Exception {
+                cpu: &["device.with_blas_num_threads(nthreads, task)?;"],
+                dev: &["task()?;"],
+                reason: "the device has no thread pool; the slice loop runs in place",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/lu_factor.rs",
+        dev: "src/linalg/func_impl/lu_factor.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let task = || -> Result<()> {",
+                ],
+                dev: &["let mut task = || -> Result<()> {"],
+                reason: "the device has no thread pool; calling the loop in place needs a mutable binding",
+            },
+            Exception {
+                cpu: &["let (result, ipiv, _info) = ref_impl_lu_factor_f(slice.into())?;"],
+                dev: &["let (result, ipiv) = ref_impl_lu_factor_f(slice.into())?;"],
+                reason: "the device ref impl reads no `info` back (a singular slice is the builder's rule), so \
+                    its tuple carries the pivots alone",
+            },
+            Exception {
+                cpu: &[
+                    "let offsets: Vec<usize> = IterLayout::new(piv_slice.layout(), TensorIterOrder::C)?.collect();",
+                    "for (dst, &src) in offsets.iter().zip(ipiv.iter()) {",
+                    "piv_slice.raw_mut()[*dst] = src;",
+                    "}",
+                ],
+                dev: &["piv_slice.assign_f(ipiv.view())?;"],
+                reason: "row M: the pivots stay on the device; the host offset walk is one strided copy kernel",
+            },
+            Exception {
+                cpu: &["device.with_blas_num_threads(nthreads, task)?;"],
+                dev: &["task()?;"],
+                reason: "the device has no thread pool; the slice loop runs in place",
+            },
+        ],
+    },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/lu_solve.rs", dev: "src/linalg/func_impl/lu_solve.rs", exceptions: &[] },
 ];
 
 fn crate_dir() -> PathBuf {

@@ -6,6 +6,7 @@
 //! (allocation witness).
 
 use num::Complex;
+use rstsr::prelude::linalg::{LuFactorResult, LuResult};
 use rstsr::prelude::*;
 use rstsr_cuda::linalg::ref_impl_blas::{ref_impl_eigh_generalized_f, ref_impl_eigh_simple_f};
 use rstsr_cuda::prelude_dev::*;
@@ -731,5 +732,131 @@ fn eigh_entries_own_what_the_cpu_result_owns() {
     // the generalized form allocates both stacks; b is read-only
     witness!(2, "generalized eigh: the w and v stacks", rt::linalg::eigh_f((a().view(), b().view(), Lower, 1)));
     witness!(1, "generalized eigvalsh: the w stack", rt::linalg::eigvalsh_f((a().view(), b().view(), Lower, 1)));
+}
+/* #endregion */
+
+/* #region lu family */
+
+type CuMat = Tensor<f64, DeviceCuda, Ix2>;
+type CuPiv = Tensor<usize, DeviceCuda, Ix1>;
+type CuMatD = Tensor<f64, DeviceCuda, IxD>;
+type CuPivD = Tensor<usize, DeviceCuda, IxD>;
+
+/// `[[2, 1, 1], [4, 3, 3], [8, 7, 9]]`, whose `?getrf` swaps rows (0, 2) and
+/// then (1, 2): the LAPACK (SciPy) reference factors are `A = L[P] @ U`.
+const LU_P: [usize; 3] = [1, 2, 0];
+const LU_L: [f64; 9] = [1.0, 0.0, 0.0, 0.25, 1.0, 0.0, 0.5, 2.0 / 3.0, 1.0];
+const LU_U: [f64; 9] = [8.0, 7.0, 9.0, 0.0, -0.75, -1.25, 0.0, 0.0, -2.0 / 3.0];
+/// The 0-based `?getrf` pivots of the same matrix, `piv[i] >= i`.
+const LU_PIV: [usize; 3] = [2, 2, 2];
+
+fn lu_matrix(dev: &DeviceCuda) -> Tensor<f64, DeviceCuda, Ix2> {
+    rt::asarray((vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0], [3, 3].c(), dev)).into_dim::<Ix2>()
+}
+
+fn assert_close(got: &[f64], want: &[f64], at: &str) {
+    assert_eq!(got.len(), want.len(), "length, {at}");
+    for (k, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!((g - w).abs() < 1e-13, "{at}[{k}]: {g} vs {w}");
+    }
+}
+
+/// `lu` and `lu_factor` reproduce the LAPACK factors and the 0-based pivots
+/// (`?getrf` on the device), and the packed form carries `L`'s multipliers
+/// below the diagonal of `U`.
+#[test]
+fn lu_family_returns_the_lapack_factors() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+    let (p, l, u): (CuPiv, CuMat, CuMat) = rt::linalg::lu(a.view()).into();
+    assert_eq!(host_nd(&p), LU_P);
+    assert_close(&host_nd(&l), &LU_L, "l");
+    assert_close(&host_nd(&u), &LU_U, "u");
+
+    // permute_l: the permuted unit-lower factor and the same u
+    let (pl, u2): (CuMat, CuMat) = rt::linalg::lu((a.view(), true)).into();
+    let pl_host = host_nd(&pl);
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((pl_host[i * 3 + j] - LU_L[LU_P[i] * 3 + j]).abs() < 1e-13, "pl ({i}, {j})");
+        }
+    }
+    assert_close(&host_nd(&u2), &LU_U, "u (permute_l)");
+
+    let packed: LuFactorResult<CuMat, CuPiv> = rt::linalg::lu_factor(a.view());
+    assert_eq!(host_nd(&packed.piv), LU_PIV);
+    let lu = host_nd(&packed.lu);
+    for i in 0..3 {
+        for j in 0..3 {
+            let want = if i > j { LU_L[i * 3 + j] } else { LU_U[i * 3 + j] };
+            assert!((lu[i * 3 + j] - want).abs() < 1e-13, "packed lu ({i}, {j})");
+        }
+    }
+}
+
+/// Both factor forms of `lu_solve` give the same solution: the packed
+/// `(lu, piv)` and the explicit `(&LuResult, b)`, where the row-index
+/// permutation is turned back into a swap sequence on the device.
+#[test]
+fn lu_solve_serves_both_factor_forms() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+    let b = rt::asarray((vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0], [3, 2].c(), &dev)).into_dim::<Ix2>();
+    let packed: LuFactorResult<CuMat, CuPiv> = rt::linalg::lu_factor(a.view());
+    let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b));
+    assert_close(&host_nd(&x), &[1.5, -0.5, -3.5, 2.0, 1.5, -1.0], "x");
+    let xt = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b, FlagTrans::T));
+    assert_close(&host_nd(&xt), &[2.5, -2.0, -2.0, 1.0, 0.5, 0.0], "x (transposed)");
+
+    let factors: LuResult<Option<CuPiv>, CuMat, CuMat> = rt::linalg::lu(a.view());
+    let xf = rt::linalg::lu_solve((&factors, &b));
+    assert_close(&host_nd(&xf), &host_nd(&x), "factor form");
+    let xft = rt::linalg::lu_solve((&factors, &b, FlagTrans::T));
+    assert_close(&host_nd(&xft), &host_nd(&xt), "factor form (transposed)");
+    // the solution really solves A x = b
+    let residual = (rt::matmul(a.view(), x.view()) - b.view()).abs().max_f().unwrap();
+    assert!(residual < 1e-13, "residual {residual}");
+}
+
+/// The stacked forms follow the device order: every slice is the 2-D result,
+/// and `lu_solve` broadcasts a shared `b` over the factors' batch.
+#[test]
+fn lu_family_stack_matches_the_slices() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let order = dev.default_order();
+    let a0 = vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0];
+    // the second slice has one swap only
+    let a1 = vec![0.0, 1.0, 0.0, 2.0, 3.0, 0.0, 0.0, 0.0, 4.0];
+    let stack = stack(&dev, &[a0.clone(), a1.clone()], 3);
+    let packed: LuFactorResult<CuMatD, CuPivD> = rt::linalg::lu_factor(stack.view());
+    let piv_shape: Vec<usize> = match order {
+        RowMajor => vec![2, 3],
+        ColMajor => vec![3, 2],
+    };
+    assert_eq!(packed.piv.shape(), piv_shape.as_slice());
+    for (k, data) in [a0, a1].into_iter().enumerate() {
+        let slice = rt::asarray((data, [3, 3].c(), &dev)).into_dim::<Ix2>();
+        let single: LuFactorResult<CuMat, CuPiv> = rt::linalg::lu_factor(slice.view());
+        let piv2 = packed.piv.view().into_dim::<Ix2>();
+        let piv: Vec<usize> = match order {
+            RowMajor => host_nd(&piv2.i((k, ..))),
+            ColMajor => host_nd(&piv2.i((.., k))),
+        };
+        assert_eq!(piv, host_nd(&single.piv), "piv slot {k}");
+        assert_close(&host_nd(&slot(&packed.lu, k, order)), &host_nd(&single.lu), &format!("lu slot {k}"));
+    }
+
+    // a shared b over the batch: the explicit factor form of the stack
+    let b = rt::asarray((vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0], [3, 2].c(), &dev)).into_dim::<Ix2>();
+    let factors: LuResult<Option<CuPivD>, CuMatD, _> = rt::linalg::lu(stack.view());
+    let x = rt::linalg::lu_solve((&factors, b.view().i((None, .., ..)), FlagTrans::N));
+    let want: Vec<usize> = match order {
+        RowMajor => vec![2, 3, 2],
+        ColMajor => vec![3, 2, 2],
+    };
+    assert_eq!(x.shape(), want.as_slice());
 }
 /* #endregion */

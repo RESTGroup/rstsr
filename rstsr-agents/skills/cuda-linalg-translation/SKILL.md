@@ -195,7 +195,7 @@ flips for `potrf`/`trsm`; the eigensolver builders pack, as the CPU's
 | `trsm` · `a` off-order, `ConjTrans`, through `cho_solve` | 0 | conj `y`, `Trans`, conj `y` (`trsm_in_place`, the CPU's own reference impl) |
 | `trsm` · `a` off-order, `ConjTrans`, by a direct builder call | 1·N | `conj(Aᵀ)` materialized, as the CPU builder does |
 | `trsm` · `b` with one unit stride | 0 | in place; a row-major `b` by reversed axes with `side` and `uplo` flipped (the role swap), the result reversed back |
-| general class (`getrf`, `geqrf`, `gesvd`, …) | not translated yet | a per-slice pack by device-to-device transpose is the designed route — **gap notice** on the first one |
+| general class (`getrf`, `geqrf`, `gesvd`, …) | `getrf` (and the `lu`/`lu_factor`/`lu_solve` entries) landed; the rest not translated yet | the CPU thunk's per-slice pack (`pack_r2c`/`unpack_c2r` over `relayout2d`, tight col-major scratch) is the route — `getrf` is the reference translation, see `lapack_solve/xgetrf.rs` and doc.md's memory contract |
 
 The full-matrix-output row is the one class where a row-major operand is
 copied in both directions: the routine's result is the whole matrix, so
@@ -393,9 +393,16 @@ info.report(&device, a.view())?;
   reference impl, twinned); the `TRSM` builder itself materializes
   `conj(Aᵀ)` for a direct `ConjTrans`, as the CPU builder does. Moving the
   rewrite into the builder would break the twin.
-- `lu`, `qr`, `svd`, `eig`, `schur`, `lstsq`, the matrix functions and the
-  norms are absent on CUDA (declared gaps in the crate doc); nothing hops
-  to the host. `eigh`/`eigvalsh` are the eigensolver wave's entries.
+- `ldl`, `qr`, `svd`, `eig`, `schur`, `lstsq`, `det`/`slogdet`/`inv`, the
+  matrix functions and the norms are absent on CUDA (declared gaps in the
+  crate doc); nothing hops to the host. `eigh`/`eigvalsh` (eigensolver wave)
+  and `lu`/`lu_factor`/`lu_solve` (the LU family) are translated.
+- The LU family keeps the pivots on the device: `lu_factor`'s public pivots
+  are the CPU's `usize` (one `astype` from the seam's `i32`), `lu` writes
+  them through `to_perm`, the factor form of `lu_solve` inverts them back to
+  the swap sequence with the one-thread `perm_to_ipiv` kernel, and `lu`'s
+  `permute_l` is the `lu_pl_into` kernel (the gather is a kernel; the CPU's
+  host loop has no twin).
 - **The eigensolvers' driver names are the bound routines' set.** `eigh`
   takes the CPU's defaults, `"evd"` (standard form) and `"gvd"`
   (generalized); `"ev"`/`"gv"` are refused with `InvalidValue` because

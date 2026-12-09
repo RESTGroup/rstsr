@@ -8,7 +8,11 @@ pub use rstsr_test_manifest::get_vec;
 pub(crate) use super::{called_triangle, host, other_triangle, stack_tensor, stacked};
 use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
-// the entries CUDA implements; the other modules of the shared body are not compiled
+// the entries CUDA implements; the other modules of the shared body are not
+// compiled. The LU family (`lu`, `lu_factor`, `lu_solve`) is not here yet: its
+// shared bodies read the raw buffers on the host, so they are not device
+// neutral; `tests/entry_develop/test_linalg_entries.rs` carries its device
+// coverage until the bodies are converted (a gap notice in the plan).
 mod cho_factor;
 mod cho_solve;
 mod cholesky;

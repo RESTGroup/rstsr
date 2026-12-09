@@ -25,7 +25,11 @@ where
     B: DeviceAPI<T> + DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D>,
 {
     let contig = t.to_contig(RowMajor);
-    DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap()
+    let v = DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+    // a contiguous view may borrow the whole storage: keep only its window
+    let offset = contig.layout().offset();
+    let size = contig.layout().size();
+    v[offset..offset + size].to_vec()
 }
 
 /// The live-buffer count of the `alloc_trace` witness.

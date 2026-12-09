@@ -41,6 +41,30 @@ extern "C" __global__ void rstsr_pivots_to_perm(
 }
 "#;
 
+const PERM_TO_IPIV_BODY: &str = r#"
+extern "C" __global__ void rstsr_pivots_perm_to_ipiv(
+    const rstsr_usz* perm, rstsr_usz* ipiv, rstsr_usz* arr, rstsr_usz* pos, rstsr_usz n,
+    rstsr_usz perm_stride, rstsr_usz ipiv_stride)
+{
+    // one thread: the scan of `lu_perm_to_ipiv` is sequential
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    for (rstsr_usz i = 0; i < n; ++i) {
+        rstsr_usz v = perm[i * perm_stride];
+        arr[i] = v;
+        pos[v] = i;
+    }
+    for (rstsr_usz i = 0; i < n; ++i) {
+        rstsr_usz j = pos[i];
+        ipiv[i * ipiv_stride] = j;
+        rstsr_usz t = arr[i];
+        arr[i] = arr[j];
+        arr[j] = t;
+        pos[arr[i]] = i;
+        pos[arr[j]] = j;
+    }
+}
+"#;
+
 const APPLY_ROW_PERM_BODY: &str = r#"
 extern "C" __global__ void rstsr_pivots_apply_row_perm(
     const @PIV@* ipiv, @T@* b, rstsr_usz nrhs, rstsr_usz npiv, int forward,
@@ -269,6 +293,108 @@ pub(crate) fn to_perm<P: PivotWidth>(
         .arg_u64(npiv as u64)
         .arg_u64(ipiv.layout().stride()[0] as usize as u64)
         .arg_u64(perm.layout().stride()[0] as usize as u64)
+        .launch()
+}
+
+/// The inverse of [`to_perm`]: the CPU's `lu_perm_to_ipiv(p)`, the 0-based
+/// `?getrf` swap sequence that produces the row indices `p`.
+pub(crate) fn perm_to_ipiv(
+    device: &DeviceCuda,
+    perm: TensorView<'_, usize, DeviceCuda, Ix1>,
+    mut ipiv: TensorViewMut<'_, usize, DeviceCuda, Ix1>,
+) -> Result<()> {
+    let n = perm.shape()[0];
+    if n == 0 {
+        return Ok(());
+    }
+    // SAFETY: the kernel initializes both scratches before reading them
+    let mut arr: Tensor<usize, DeviceCuda, Ix1> = unsafe { empty_f(([n], device))?.into_dim::<Ix1>() };
+    let mut pos: Tensor<usize, DeviceCuda, Ix1> = unsafe { empty_f(([n], device))?.into_dim::<Ix1>() };
+    let src = assemble_source(&[], PERM_TO_IPIV_BODY);
+    let key = make_key(device.ordinal_obj(), "rstsr_pivots_perm_to_ipiv", &src, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    let perm_stride = perm.layout().stride()[0] as usize;
+    let ipiv_stride = ipiv.layout().stride()[0] as usize;
+    // SAFETY: the views and both scratches are live on this device; one thread
+    // plays the sequential scan
+    FlatLaunch::new(device.stream(), &f, 0)
+        .explicit_shape((1, 1, 1), (1, 1, 1))
+        .arg_u64(perm.as_ptr() as u64)
+        .arg_u64(ipiv.as_mut_ptr() as u64)
+        .arg_u64(arr.as_mut_ptr() as u64)
+        .arg_u64(pos.as_mut_ptr() as u64)
+        .arg_u64(n as u64)
+        .arg_u64(perm_stride as u64)
+        .arg_u64(ipiv_stride as u64)
+        .launch()
+}
+
+const LU_PL_INTO_BODY: &str = r#"
+extern "C" __global__ void rstsr_pivots_lu_pl_into(
+    const @T@* src, const rstsr_usz* perm, @T@* dst,
+    rstsr_usz nrow, rstsr_usz ncol, int permute,
+    rstsr_usz sr, rstsr_usz sc, rstsr_usz dr, rstsr_usz dc, rstsr_usz sp,
+    rstsr_usz total)
+{
+    for (rstsr_usz g = (rstsr_usz)blockIdx.x * blockDim.x + threadIdx.x; g < total;
+         g += (rstsr_usz)gridDim.x * blockDim.x) {
+        rstsr_usz i = g / ncol;
+        rstsr_usz j = g - i * ncol;
+        rstsr_usz r = permute ? perm[i * sp] : i;
+        @T@ v = (j < r) ? src[r * sr + j * sc] : ((j == r) ? @ONE@ : @ZERO@);
+        dst[i * dr + j * dc] = v;
+    }
+}
+"#;
+
+/// The unit-lower factor of one slice written from its LU factor: the
+/// multipliers below the diagonal, one on it, zeros above — the rows gathered
+/// by `perm` when it is given (`P L`, the CPU `ref_impl_lu_into_f`'s `l`
+/// writes).
+pub(crate) fn lu_pl_into<T: CudaDType>(
+    device: &DeviceCuda,
+    src: TensorView<'_, T, DeviceCuda, Ix2>,
+    perm: Option<TensorView<'_, usize, DeviceCuda, Ix1>>,
+    mut dst: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+) -> Result<()> {
+    let [m, k] = *dst.shape();
+    if m == 0 || k == 0 {
+        return Ok(());
+    }
+    let t = T::CNAME;
+    let r = crate::kernels::exprs::t_real(t);
+    let complex = crate::dtype::is_complex_cname(t);
+    let body = LU_PL_INTO_BODY
+        .replace("@T@", t)
+        .replace("@ONE@", &if complex { format!("{t}(({r})1, ({r})0)") } else { format!("({t})1") })
+        .replace("@ZERO@", &if complex { format!("{t}(({r})0, ({r})0)") } else { format!("({t})0") });
+    let fsrc = assemble_source(T::INCLUDES, &body);
+    let key = make_key(device.ordinal_obj(), "rstsr_pivots_lu_pl_into", &fsrc, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    let total = m * k;
+    let grid = total.div_ceil(BLOCK).min(MAX_BLOCKS) as u32;
+    let (sr, sc) = (src.layout().stride()[0] as usize as u64, src.layout().stride()[1] as usize as u64);
+    let (dr, dc) = (dst.layout().stride()[0] as usize as u64, dst.layout().stride()[1] as usize as u64);
+    let (perm_ptr, sp, permute) = match perm {
+        Some(p) => (p.as_ptr() as u64, p.layout().stride()[0] as usize as u64, 1),
+        None => (0, 1, 0),
+    };
+    // SAFETY: both views are live on this device; `perm`, when given, is live
+    // and its rows are unmasked by `permute`
+    FlatLaunch::new(device.stream(), &f, 0)
+        .explicit_shape((grid, 1, 1), (BLOCK as u32, 1, 1))
+        .arg_u64(src.as_ptr() as u64)
+        .arg_u64(perm_ptr)
+        .arg_u64(dst.as_mut_ptr() as u64)
+        .arg_u64(m as u64)
+        .arg_u64(k as u64)
+        .arg_i32(permute)
+        .arg_u64(sr)
+        .arg_u64(sc)
+        .arg_u64(dr)
+        .arg_u64(dc)
+        .arg_u64(sp)
+        .arg_u64(total as u64)
         .launch()
 }
 

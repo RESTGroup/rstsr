@@ -20,7 +20,9 @@ use crate::dtype::CudaDType;
 use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
 use crate::linalg::lapack_eigh::sygvd::SYGVD;
+use crate::linalg::lapack_solve::getrf::GETRF;
 use crate::linalg::lapack_solve::potrf::POTRF;
+use crate::linalg::pivots::{lu_permutation, lu_pl_into, permute_rows};
 use crate::prelude_dev::*;
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
 
@@ -269,3 +271,118 @@ where
     let raw = unsafe { &mut *(y.raw_mut() as *mut CudaBuffer<T> as *mut CudaBuffer<MaybeUninit<T>>) };
     OpConjAPI::op_muta(y.device(), raw, y.layout())
 }
+
+/* #region lu */
+
+/// LU factorization of one 2-D slice (the twin of the CPU
+/// `ref_impl_lu_factor_f`): the packed factors and the 0-based pivots as
+/// `usize` (the CPU's public pivot type; one `astype` kernel on the device).
+/// The CPU's third return value, LAPACK's `info`, is the factorization's
+/// own record here: a singular `U` is the `lu`-with-`info` builder's
+/// `NegativeOnly` rule, and this function takes the poison-free `run`.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_lu_factor_f<'a, T>(
+    a: TensorReference<'a, T, DeviceCuda, Ix2>,
+) -> Result<(TensorMutable<'a, T, DeviceCuda, Ix2>, Tensor<usize, DeviceCuda, Ix1>)>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let (lu, ipiv) = GETRF::default().a(a).build()?.run_with_info()?;
+    let piv = ipiv.view().astype::<usize>().into_owned();
+    Ok((lu, piv))
+}
+
+/// `lu` factors of one slice, written into pre-zeroed buffers (the twin of the
+/// CPU `ref_impl_lu_into_f`): the scratch `a` factored in place, the row
+/// indices in `p: (M,)`, `U` in `u: (K, N)` and `L` in `l: (M, K)` — or the
+/// permuted `P L` when `permute_l` is set.
+pub fn ref_impl_lu_into_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    mut p: TensorMut<'_, usize, DeviceCuda, Ix1>,
+    mut l: TensorMut<'_, T, DeviceCuda, Ix2>,
+    mut u: TensorMut<'_, T, DeviceCuda, Ix2>,
+    permute_l: bool,
+) -> Result<()>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let device = a.device().clone();
+    let (lu, ipiv) = ref_impl_lu_factor_f(a)?;
+    let m = p.shape()[0];
+    // SAFETY: `lu_permutation` initializes every entry
+    let mut perm: Tensor<usize, DeviceCuda, Ix1> = unsafe { empty_f(([m], &device))?.into_dim::<Ix1>() };
+    lu_permutation(&device, ipiv.view(), m, perm.view_mut())?;
+    p.assign_f(perm.view())?;
+
+    let k = l.shape()[1];
+    let lu = lu.view();
+    u.assign_f(lu.i((..k, ..)))?;
+    triu(u.view_mut());
+    lu_pl_into(&device, lu, permute_l.then_some(perm.view()), l.view_mut())?;
+    Ok(())
+}
+
+/// The solve of one slice (the twin of the CPU `lu_solve_in_place`).
+fn lu_solve_in_place<T>(
+    l: TensorView<'_, T, DeviceCuda, Ix2>,
+    u: TensorView<'_, T, DeviceCuda, Ix2>,
+    ipiv: TensorView<'_, usize, DeviceCuda, Ix1>,
+    trans: FlagTrans,
+    swaps_first: bool,
+    mut y: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+) -> Result<()>
+where
+    T: CublasTrsmScalar,
+{
+    let device = y.device().clone();
+    if swaps_first {
+        permute_rows(&device, ipiv, y.view_mut(), true)?;
+        trsm_in_place(l, Lower, trans, Unit, y.view_mut())?;
+        trsm_in_place(u, Upper, trans, NonUnit, y.view_mut())?;
+    } else {
+        trsm_in_place(u, Upper, trans, NonUnit, y.view_mut())?;
+        trsm_in_place(l, Lower, trans, Unit, y.view_mut())?;
+        permute_rows(&device, ipiv, y, false)?;
+    }
+    Ok(())
+}
+
+/// Solve from the LU factors of one slice (the twin of the CPU
+/// `ref_impl_lu_solve_f`): `l` unit lower triangular and `u` upper
+/// triangular, `ipiv` the 0-based pivots as `usize`, `b` the `(N, K)`
+/// right-hand side — overwritten in place when mutable and in the device
+/// order, or in a contiguous work buffer written back into `b`. `trans`
+/// selects `A x = b`, `Aᵀ x = b` or `Aᴴ x = b`; a singular `U` gives `inf` /
+/// `NaN`.
+pub fn ref_impl_lu_solve_f<'b, T>(
+    l: TensorView<'_, T, DeviceCuda, Ix2>,
+    u: TensorView<'_, T, DeviceCuda, Ix2>,
+    ipiv: TensorView<'_, usize, DeviceCuda, Ix1>,
+    b: TensorReference<'b, T, DeviceCuda, Ix2>,
+    trans: FlagTrans,
+) -> Result<TensorMutable<'b, T, DeviceCuda, Ix2>>
+where
+    T: CublasTrsmScalar,
+{
+    let device = b.device().clone();
+    rstsr_assert!(
+        device.same_device(l.device()) && device.same_device(u.device()),
+        DeviceMismatch,
+        "lu_solve: the factors and b are on different devices"
+    )?;
+    let swaps_first = match trans {
+        NoTrans => true,
+        Trans | ConjTrans => false,
+        _ => rstsr_invalid!(trans)?,
+    };
+    if b.view().shape()[0] == 0 || b.view().shape()[1] == 0 {
+        return overwritable_convert(b);
+    }
+    let order = device.default_order();
+    let mut y = overwritable_convert_with_order(b, order)?;
+    lu_solve_in_place(l, u, ipiv, trans, swaps_first, y.view_mut())?;
+    // a mutable off-order b gets the solution written back
+    Ok(y.clone_to_mut())
+}
+
+/* #endregion */

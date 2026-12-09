@@ -18,6 +18,7 @@ use crate::prelude_dev::*;
 pub(crate) trait PivotWidth: CudaDType {}
 impl PivotWidth for i32 {}
 impl PivotWidth for i64 {}
+impl PivotWidth for usize {}
 
 /// `ipiv -= 1` in place (the CPU builder's `ipiv -= 1;`).
 pub(crate) fn ipiv_to_zero_based<P: PivotWidth>(
@@ -44,6 +45,26 @@ pub(crate) fn lu_permutation<P: PivotWidth>(
     perm: TensorViewMut<'_, usize, DeviceCuda, Ix1>,
 ) -> Result<()> {
     k::to_perm(device, ipiv, m, perm)
+}
+
+/// The inverse of [`lu_permutation`]: the CPU's `lu_perm_to_ipiv(p)`.
+pub(crate) fn perm_to_ipiv(
+    device: &DeviceCuda,
+    perm: TensorView<'_, usize, DeviceCuda, Ix1>,
+    ipiv: TensorViewMut<'_, usize, DeviceCuda, Ix1>,
+) -> Result<()> {
+    k::perm_to_ipiv(device, perm, ipiv)
+}
+
+/// The unit-lower factor of one slice from its LU factor, optionally
+/// row-gathered by a permutation (`P L`).
+pub(crate) fn lu_pl_into<T: CudaDType>(
+    device: &DeviceCuda,
+    src: TensorView<'_, T, DeviceCuda, Ix2>,
+    perm: Option<TensorView<'_, usize, DeviceCuda, Ix1>>,
+    dst: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+) -> Result<()> {
+    k::lu_pl_into(device, src, perm, dst)
 }
 
 /// The `?getrs` row swaps of a right-hand side: the CPU's
