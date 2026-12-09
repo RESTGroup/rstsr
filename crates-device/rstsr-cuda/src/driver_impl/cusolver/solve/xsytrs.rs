@@ -15,6 +15,9 @@
 //! and the pivot array is i64 by contract. `info` is argument-error only
 //! (`devInfo = -i`), which is why the caller's slot keeps the factorization's
 //! singularity in its own slot.
+//!
+//! The file name carries the route: `xsytrs` calls the generic entry, and a
+//! legacy fallback would be `sytrs.rs`.
 
 use crate::cusolver_wrap::{flags, CusolverScalar, XWorkspace};
 use crate::device::DeviceCuda;

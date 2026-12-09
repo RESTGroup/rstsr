@@ -13,6 +13,9 @@
 //! every supported toolkit: there is no typed `cusolverDn<t>potrf` twin to
 //! prefer. The operand type is `T::CUDA_DATA_TYPE` and the compute type the
 //! same category (`T::CUDA_COMPUTE_TYPE`, complex included).
+//!
+//! The file name carries the route: `xpotrf` calls the generic entry, and a
+//! legacy fallback would be `potrf.rs`.
 
 use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;

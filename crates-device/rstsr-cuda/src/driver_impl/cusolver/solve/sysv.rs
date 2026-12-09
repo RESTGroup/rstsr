@@ -22,7 +22,7 @@
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::solve::sytrf::{sytrf_factor, CusolverSytrfScalar};
-use crate::driver_impl::cusolver::solve::sytrs::sytrs_solve;
+use crate::driver_impl::cusolver::solve::xsytrs::sytrs_solve;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::linalg::lapack_solve::sysv::CusolverSysvDriverAPI;

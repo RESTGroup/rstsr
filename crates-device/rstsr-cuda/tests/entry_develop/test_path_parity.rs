@@ -5,6 +5,12 @@
 //! routine or entry without a device twin (or a reasoned entry) fails here,
 //! not in a reader's memory.
 //!
+//! The device file name says which cuSOLVER API the file calls:
+//! `<routine>.rs` calls the legacy typed entries, `x<routine>.rs` the generic
+//! `cusolverDnX<routine>` ones. A routine whose generic entry is version-gated
+//! carries both, and the file named after the CPU routine (the one with the
+//! seam impl) dispatches.
+//!
 //! The lists are reviewed state, not an escape hatch: a listed path that gains
 //! a twin, or a path listed twice, fails.
 
@@ -71,7 +77,7 @@ const EXPRESSED_ELSEWHERE: &[(&str, &str)] = &[
 /// Device translations with no CPU source, and the reason (the reverse check's
 /// escape hatch: a device-only tier is a declared deviation, not an orphan).
 const DEVICE_ONLY: &[(&str, &str)] = &[(
-    "src/driver_impl/cusolver/solve/sytrs.rs",
+    "src/driver_impl/cusolver/solve/xsytrs.rs",
     "the generic Xsytrs solve has no CPU twin: `?sytrs` is not a builder on either tree, and its \
      pivots are the generic entry's i64, so the composition lives in `solve/sysv.rs`",
 )];
@@ -155,6 +161,22 @@ fn cpu_path(key: &str) -> Option<String> {
     None
 }
 
+/// `src/a/b/potrf.rs` -> `src/a/b/xpotrf.rs`: the file that calls the generic
+/// entry for the same routine.
+fn with_route_prefix(relative: &str) -> String {
+    match relative.rsplit_once('/') {
+        Some((dir, file)) => format!("{dir}/x{file}"),
+        None => format!("x{relative}"),
+    }
+}
+
+/// The inverse, when the stem carries the prefix.
+fn without_route_prefix(relative: &str) -> Option<String> {
+    let (dir, file) = relative.rsplit_once('/')?;
+    let stripped = file.strip_prefix('x')?;
+    Some(format!("{dir}/{stripped}"))
+}
+
 fn manifest(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
 }
@@ -193,10 +215,10 @@ fn every_cpu_builder_and_translation_has_a_device_twin() {
 
     for key in &keys {
         let device = device_path(key).expect("unmapped CPU path");
-        let twin = manifest(&device);
+        let has_twin = manifest(&device).is_file() || manifest(&with_route_prefix(&device)).is_file();
         let unimplemented = UNIMPLEMENTED.iter().find(|(k, _)| k == key);
         let elsewhere = EXPRESSED_ELSEWHERE.iter().find(|(k, _)| k == key);
-        if twin.is_file() {
+        if has_twin {
             assert!(unimplemented.is_none(), "{key}: has a device twin, but is listed unimplemented");
             assert!(elsewhere.is_none(), "{key}: has a device twin, but is listed expressed elsewhere");
         } else if let Some((_, reason)) = unimplemented {
@@ -222,14 +244,20 @@ fn every_device_translation_has_a_cpu_source() {
             continue;
         }
         if let Some(source) = cpu_path(key) {
-            assert!(cpu.join(&source).is_file(), "{key}: orphan device translation, no CPU source at {source}");
+            let stripped = without_route_prefix(&source);
+            let sourced =
+                cpu.join(&source).is_file() || stripped.as_ref().is_some_and(|stripped| cpu.join(stripped).is_file());
+            assert!(sourced, "{key}: orphan device translation, no CPU source at {source}");
         }
     }
     for (key, reason) in DEVICE_ONLY {
         assert!(!reason.is_empty(), "{key}: declared device-only without a reason");
         assert!(manifest(key).is_file(), "{key}: declared device-only, but the file does not exist");
         if let Some(source) = cpu_path(key) {
-            assert!(!cpu.join(&source).is_file(), "{key}: declared device-only, but a CPU source exists at {source}");
+            let stripped = without_route_prefix(&source);
+            let sourced =
+                cpu.join(&source).is_file() || stripped.as_ref().is_some_and(|stripped| cpu.join(stripped).is_file());
+            assert!(!sourced, "{key}: declared device-only, but a CPU source exists at {source}");
         }
     }
 }

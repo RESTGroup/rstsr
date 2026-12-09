@@ -2,7 +2,7 @@
 //! `rstsr_blas_traits::lapack_solve::potrf` (the CPU builder cannot be shared:
 //! its `BlasDriverBaseAPI` pins `Raw = Vec<T>`). The translation it calls — the
 //! typed FFI entry, the `_work` tier with the layout branch and the driver
-//! tier — is `driver_impl/cusolver/solve/potrf.rs`; the seam trait below is the
+//! tier — is `driver_impl/cusolver/solve/xpotrf.rs`; the seam trait below is the
 //! CPU's `POTRFDriverAPI`, redeclared beside the builder (ADR-0013).
 
 use crate::cusolver_wrap::CusolverScalar;

@@ -18,6 +18,9 @@
 //! CPU's: a row-major `A` is relaid out into a tight column-major scratch
 //! (`lda_t = n.max(1)`), the routine is called with `uplo` as given, and
 //! the result is written back only on `info == 0`.
+//!
+//! The file name carries the route: `xsyevd` calls the generic entry, and a
+//! legacy fallback would be `syevd.rs`.
 
 use crate::cusolver_wrap::{flags, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;

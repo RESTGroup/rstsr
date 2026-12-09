@@ -37,8 +37,12 @@ Four rules, in decreasing strength. A translation is done when all four
 hold and the path-parity test (§9) passes.
 
 - **R1 — Same tree.** Every path under the CPU's
-  `rstsr-blas-traits/{src/<builder dirs>, driver_impl/}` has a same-named
-  path under `rstsr-cuda/src/`, and every `mod.rs` lists its modules in the
+  `rstsr-blas-traits/{src/<builder dirs>, driver_impl/}` has a path under
+  `rstsr-cuda/src/` with the same name, or with an `x` prefix on the file
+  stem when that file calls the library's generic 64-bit entry
+  (`xpotrf.rs` calls `cusolverDnXpotrf`, `potrf.rs` the legacy typed one;
+  a routine with both routes keeps the CPU-named file as the one holding
+  the seam impl and the dispatch). Every `mod.rs` lists its modules in the
   same order with the same `pub`/`pub(crate)` visibility. (The CPU vendor
   crates reach the shared tree through symlinks; the device crate owns its
   copy of the tree — §3.)
@@ -370,7 +374,11 @@ the workspace-relative tree `rstsr-blas-traits/src/{blas2,blas3,lapack_*}/`
 and `rstsr-blas-traits/driver_impl/{cblas,lapack}/` (symlinks resolved for
 the vendor crates; for `rstsr-cuda` the source is the sibling path
 `../../rstsr-blas-traits`), and for every `*.rs` with a builder or a
-translation asserts the §2-mapped path exists under `rstsr-cuda/src/`.
+translation asserts the §2-mapped path exists under `rstsr-cuda/src/`, or its
+`x`-prefixed variant (R1). The prefix maps back to the CPU name when the walk
+is reversed, so `xsytrs.rs` — which has no CPU source — is a declared
+`DEVICE_ONLY` row rather than an orphan.
+
 The test's lists are reviewed state:
 
 - `UNIMPLEMENTED` — routines the device library does not provide, or does
