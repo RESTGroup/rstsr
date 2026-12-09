@@ -64,8 +64,9 @@ the BLAS crates: the shared body moves a result to the host as a tensor
 (`host`: a row-major `DeviceCpuSerial` copy, one device read) and checks a
 triangle with `rt::tril`/`rt::triu` on it, so a change to a shared file
 reaches CUDA directly. The eigensolver files carry no device hook: their
-cells are the BLAS devices' fingerprint values (1024 x 1024) and the
-residual/orthogonality checks on 5 x 5 stacks.
+cells are the BLAS devices' fingerprint values (1024 x 1024; the c64
+generalized cells at 128) and the residual/orthogonality checks on 5 x 5
+stacks.
 
 - `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
   (the dedicated-file exception of ADR-0012): they list the shared-body
