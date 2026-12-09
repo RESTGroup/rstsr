@@ -64,8 +64,9 @@ complex) for the twelve entries: `cholesky`, `cho_factor`, `cho_solve`,
 `slogdet` and `inv`. Every test file of `linalg_func/` is a symlink to the
 shared source (`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in
 the BLAS crates: the shared body moves a result to the host as a tensor
-(`host`: a row-major `DeviceCpuSerial` copy, one device read), reads a buffer
-whole with `raw_vec` (one D2H), and checks a triangle with
+(`host`: one device read through `DeviceChangeAPI`, contiguous in the
+device's default order), reads a buffer whole with `raw_vec` (one D2H), and
+checks a triangle with
 `rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
 directly. The eigensolver files carry no device hook: their
 cells are the BLAS devices' fingerprint values (1024 x 1024; the c64

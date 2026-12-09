@@ -302,9 +302,16 @@ info.report(&device, a.view())?;
   runs `rstsr-blas-traits/src/blas_tests_impl/linalg_func` for the entries
   CUDA implements, every test file a symlink as in the BLAS crates. The
   shared body is device-neutral by construction: a result moves to the host
-  as a tensor (`host(&t)`, a row-major `DeviceCpuSerial` copy), triangles
+  as a tensor (`host(&t)`, an owned `DeviceCpuSerial` copy), triangles
   are compared with `rt::tril` / `rt::triu` and `rt::allclose` on it, and
-  aliasing checks use `storage().as_ptr()`. The device is asked through
+  aliasing checks use `storage().as_ptr()`. The host read is
+  `DeviceChangeAPI::to_device(&DeviceCpuSerial::default())` followed by
+  `into_contig` in the operand device's default order; inside these
+  device-generic bodies its bound is stated as
+  `DeviceBLAS: DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>` with
+  `R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>`, which is why
+  every conversion impl keeps its storage bound in the same projection form.
+  The device is asked through
   hooks that live in the per-dtype `mod.rs`: `raising_device` (a device on
   which a failed factorization raises) and the solve oracles (`None` where
   the device has no `solve_general`; the residual is then the check). A
