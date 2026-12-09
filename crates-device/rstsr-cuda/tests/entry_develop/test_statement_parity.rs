@@ -550,6 +550,89 @@ const PAIRS: &[Pair] = &[
         }],
     },
     Pair { cpu: "rstsr-linalg-traits/src/blas_impl/qr.rs", dev: "src/linalg/func_impl/qr.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_svd/gesvd.rs",
+        dev: "src/linalg/lapack_svd/gesvd.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["let mut superb = unsafe { empty_f(([minmn.saturating_sub(1)], &device))?.into_dim::<Ix1>() };"],
+                dev: &["let superb = zeros_f(([minmn.saturating_sub(1)], &device))?.into_dim::<Ix1>();"],
+                reason: "the generic cuSOLVER entry returns no `superb`: the bidiagonal data stays in its \
+                         workspace, so the output is the zero-filled slot of the CPU's shape",
+            },
+            Exception {
+                cpu: &["let info = unsafe {", "B::driver_gesvd("],
+                dev: &[
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack GESVD\", InfoRule::AnyNonzero)?;",
+                    "unsafe {",
+                    "DeviceBLAS::driver_gesvd(",
+                    "&device,",
+                ],
+                reason: "rows M and P: the info contract is the `InfoSlot`, and the seam takes the device",
+            },
+            Exception {
+                cpu: &["a.view_mut().as_mut_ptr(),"],
+                dev: &["&mut a,"],
+                reason: "row P: the operand passes as a tensor, not a pointer",
+            },
+            Exception {
+                cpu: &["s.as_mut_ptr(),", "u_f.as_mut().map_or(std::ptr::null_mut(), |u| u.as_mut_ptr()),"],
+                dev: &["&mut s,", "u_f.as_mut(),"],
+                reason: "row P: the operands pass as tensors; the seam maps the absent ones itself",
+            },
+            Exception {
+                cpu: &["vt_f.as_mut().map_or(std::ptr::null_mut(), |v| v.as_mut_ptr()),"],
+                dev: &["vt_f.as_mut(),"],
+                reason: "row P: see the U operand above",
+            },
+            Exception {
+                cpu: &["superb.as_mut_ptr(),", ")"],
+                dev: &["&info,", ")?"],
+                reason: "row M: the seam ends with the info slot and returns `Result`; `superb` is no operand \
+                         of the generic entry",
+            },
+            Exception {
+                cpu: &["map_lapack_info(info, \"Lapack GESVD\")?;"],
+                dev: &["info.report(&device, a.view())?;"],
+                reason: "row M: the info lives on the device and is reported per output, without a host wait",
+            },
+        ],
+    },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/svd.rs", dev: "src/linalg/func_impl/svd.rs", exceptions: &[] },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/svdvals.rs", dev: "src/linalg/func_impl/svdvals.rs", exceptions: &[] },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/pinv.rs", dev: "src/linalg/func_impl/pinv.rs", exceptions: &[] },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/matrix_rank.rs",
+        dev: "src/linalg/func_impl/matrix_rank.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["let rb = into_broadcast_f(t.view(), batch_shape)?;"],
+                dev: &["let rb = into_broadcast_f(t.view(), batch_shape.clone())?;"],
+                reason: "the device's host-side count below uses the batch shape after the tolerance \
+                         broadcast, so the broadcast borrows a clone",
+            },
+            Exception {
+                cpu: &["mask.sum_with_args_f((k_ax, false))"],
+                dev: &[
+                    "let s_stack = StackLayout::new(s.layout(), 1, order)?;",
+                    "let k = s_stack.inner_shape()[0];",
+                    "let mask_host: Vec<bool> = crate::transfer::d2h_full(mask.view().raw())?;",
+                    "let offsets: Vec<usize> =",
+                    "(0..s_stack.len()).map(|i| s_stack.slice_layout(i).map(|l| l.offset())).collect::<Result<_>>()?;",
+                    "let mut out: Tensor<usize, DeviceBLAS, IxD> = zeros_f((batch_shape.clone(), &device))?;",
+                    "let out_stack = StackLayout::new(out.view().layout(), 0, order)?;",
+                    "for (i, offset) in offsets.iter().enumerate() {",
+                    "let count = (0..k).filter(|&j| mask_host[offset + j]).count();",
+                    "let mut slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?;",
+                    "slice.fill(count);",
+                    "}",
+                    "Ok(out)",
+                ],
+                reason: "the device has no `bool` reduction (`ReduceAcc` covers the floats only): the mask is \
+                         read once and each matrix's count is filled as a scalar",
+            },
+        ],
+    },
     Pair { cpu: "rstsr-linalg-traits/src/blas_impl/norm.rs", dev: "src/linalg/func_impl/norm.rs", exceptions: &[] },
     Pair {
         cpu: "rstsr-linalg-traits/src/blas_impl/solve_general.rs",

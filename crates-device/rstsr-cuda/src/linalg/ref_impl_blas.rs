@@ -12,13 +12,14 @@
 //! `ref_impl_eigh_generalized_f` (the `sygvd` scalar) are the two halves and
 //! `ref_impl_eigh_f` dispatches on `b`.
 
+use crate::buffer::CudaBuffer;
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
 use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
 use crate::driver_impl::cusolver::qr::orgqr::CusolverOrgqrScalar;
 use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
-use crate::dtype::CudaDType;
+use crate::dtype::{CudaArith, CudaDType};
 use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
 use crate::linalg::lapack_eigh::sygvd::SYGVD;
@@ -30,11 +31,14 @@ use crate::linalg::lapack_solve::getri::GETRI;
 use crate::linalg::lapack_solve::potrf::POTRF;
 use crate::linalg::lapack_solve::sysv::SYSV;
 use crate::linalg::lapack_solve::sytrf::SYTRF;
+use crate::linalg::lapack_svd::gesvd::{CusolverGesvdDriverAPI, GESVD_Builder, GESVD};
 use crate::linalg::pivots::{ldl_split, lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
+use crate::matmul::matmul_with_mode_f;
 use crate::prelude_dev::*;
+use num::{Float, FromPrimitive, Zero};
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
 use rstsr_linalg_traits::stack::{stack_slice_at, StackLayout};
-use rstsr_linalg_traits::traits_def::QrMode;
+use rstsr_linalg_traits::traits_def::{PinvResult, QrMode, SVDArgs_};
 
 /* #region cholesky */
 
@@ -664,6 +668,87 @@ where
         q
     };
     Ok((q, r))
+}
+
+/* #endregion */
+
+/* #region svd */
+
+/// Single-slice GESVD behind the entries (the twin of the CPU
+/// `ref_impl_svd_simple_f`): the CPU thread-pool pin has no counterpart, and
+/// `gesdd` has no cuSOLVER counterpart — asking for it is the declared
+/// absence, not a silent fallback to `gesvd`.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_svd_simple_f<'a, T>(
+    svd_args: SVDArgs_<'a, DeviceCuda, T>,
+) -> Result<(Option<Tensor<T, DeviceCuda, Ix2>>, Tensor<T::Real, DeviceCuda, Ix1>, Option<Tensor<T, DeviceCuda, Ix2>>)>
+where
+    T: CudaBlasFloat<Real: CudaDType>,
+    DeviceCuda: CusolverGesvdDriverAPI<T>,
+{
+    let SVDArgs_ { a, full_matrices, driver } = svd_args;
+    let (full_matrices, compute_uv) = match full_matrices {
+        Some(true) => (true, true),
+        Some(false) => (false, true),
+        None => (false, false),
+    };
+
+    let driver = driver.unwrap_or("gesvd");
+    match driver {
+        "gesvd" => {
+            let (s, u, vt, _) =
+                GESVD::default().a(a.view()).full_matrices(full_matrices).compute_uv(compute_uv).build()?.run()?;
+            Ok((u, s, vt))
+        },
+        "gesdd" => rstsr_raise!(UnImplemented, "cuSOLVER has no divide-and-conquer `gesdd`; ask for `gesvd`")?,
+        _ => rstsr_invalid!(driver)?,
+    }
+}
+
+/// Single-slice Moore-Penrose pseudoinverse (the twin of the CPU
+/// `ref_impl_pinv_f`): the CPU thread-pool pin has no counterpart, the rank
+/// count reads the singular values from the host (a data-dependent count;
+/// the device has no bool reduce), and the product is the device matmul entry
+/// rather than the CPU's `GEMM` builder.
+pub fn ref_impl_pinv_f<T>(
+    a: TensorView<T, DeviceCuda, Ix2>,
+    atol: Option<T::Real>,
+    rtol: Option<T::Real>,
+) -> Result<PinvResult<Tensor<T, DeviceCuda, Ix2>>>
+where
+    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T::Real: FromPrimitive + CudaArith,
+    DeviceCuda: CusolverGesvdDriverAPI<T>,
+{
+    let device = a.device().clone();
+    // compute rcond value
+    let atol = atol.unwrap_or(T::Real::zero());
+    let rtol = rtol.unwrap_or({
+        let [m, n] = *a.shape();
+        let mnmax = T::Real::from_usize(m.max(n)).unwrap();
+        mnmax * T::Real::epsilon()
+    });
+    let a_ref: TensorReference<'_, T, DeviceCuda, Ix2> = a.into();
+    if let (s, Some(u), Some(vt), _) = GESVD_Builder::<T>::default().a(a_ref).full_matrices(false).build()?.run()? {
+        // the rank count and the scale are a data-dependent host fold: the
+        // device has no bool reduce, and both read the same singular values
+        let s_host: Vec<T::Real> = crate::transfer::d2h_full(s.view().raw())?;
+        let maxs = s_host.iter().copied().fold(T::Real::neg_infinity(), T::Real::max);
+        let val = atol + rtol * maxs;
+        let rank = s_host.iter().take_while(|&&x| x > val).count();
+
+        let u_scaled: Tensor<T, DeviceCuda, IxD> = u.view().i((.., ..rank)) / s.view().i((None, ..rank));
+        let a_pinv: Tensor<T, DeviceCuda, IxD> = matmul_with_mode_f::<T, T, T, _, _, _>(
+            vt.view().i((..rank, ..)).into_reverse_axes(),
+            u_scaled.view().t(),
+            num::One::one(),
+            T::matmul_mode(&device.flags()),
+        )?;
+        let pinv: Tensor<T, DeviceCuda, Ix2> = a_pinv.into_dim::<Ix2>().conj();
+        Ok(PinvResult { pinv, rank })
+    } else {
+        unreachable!()
+    }
 }
 
 /* #endregion */

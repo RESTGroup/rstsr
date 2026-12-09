@@ -374,6 +374,78 @@ fn qr_entry_serves_both_device_orders() {
     dev.set_default_order(RowMajor);
 }
 
+/// `svd`, `svdvals`, `pinv` and `matrix_rank` under both device orders: the
+/// matrix axes follow the order, so a stack's batch sits at opposite ends, and
+/// every slice meets its identity (`svdvals` the values of `svd`, `A A^+ A = A`
+/// for the pseudo-inverse, the value count for the rank).
+#[test]
+fn svd_family_entries_serve_both_device_orders() {
+    require_cuda!();
+    let mut dev = DeviceCuda::default().new_stream();
+    // a wide stack: the arm the device's `Xgesvd` reaches through the
+    // conjugate transpose
+    let (m, n, batch) = (3usize, 4usize, 2usize);
+    let k = m.min(n);
+    let data: Vec<f64> = (0..m * n * batch).map(|j| ((j * 7 + 3) % 11) as f64 - 5.0).collect();
+    for order in [RowMajor, ColMajor] {
+        dev.set_default_order(order);
+        let shape = match order {
+            RowMajor => vec![batch, m, n],
+            _ => vec![m, n, batch],
+        };
+        let a = rt::asarray((data.clone(), shape, &dev)).into_dim::<Ix3>();
+        let svd = rt::linalg::svd((a.view(), false));
+        let expected = match order {
+            RowMajor => (vec![batch, k], vec![batch, m, k], vec![batch, k, n]),
+            _ => (vec![k, batch], vec![m, k, batch], vec![k, n, batch]),
+        };
+        assert_eq!(svd.s.shape(), &expected.0[..], "s shape, {order:?}");
+        assert_eq!(svd.u.shape(), &expected.1[..], "u shape, {order:?}");
+        assert_eq!(svd.vt.shape(), &expected.2[..], "vt shape, {order:?}");
+        let values = rt::linalg::svdvals(a.view());
+        assert_eq!(values.shape(), svd.s.shape(), "svdvals shape, {order:?}");
+        let pinv = rt::linalg::pinv(a.view());
+        let pinv_shape = match order {
+            RowMajor => vec![batch, n, m],
+            _ => vec![n, m, batch],
+        };
+        assert_eq!(pinv.pinv.shape(), &pinv_shape[..], "pinv shape, {order:?}");
+        let rank = rt::linalg::matrix_rank((a.view(), None));
+        assert_eq!(rank.shape(), &[batch][..], "matrix_rank shape, {order:?}");
+        let mut max_rank = 0;
+        for kk in 0..batch {
+            let (s_k, vals_k, a_k, u_k, vt_k, pinv_k) = match order {
+                RowMajor => (
+                    svd.s.i((kk, ..)),
+                    values.i((kk, ..)),
+                    a.i((kk, .., ..)),
+                    svd.u.i((kk, .., ..)),
+                    svd.vt.i((kk, .., ..)),
+                    pinv.pinv.i((kk, .., ..)),
+                ),
+                _ => (
+                    svd.s.i((.., kk)),
+                    values.i((.., kk)),
+                    a.i((.., .., kk)),
+                    svd.u.i((.., .., kk)),
+                    svd.vt.i((.., .., kk)),
+                    pinv.pinv.i((.., .., kk)),
+                ),
+            };
+            assert!(rt::allclose(&vals_k, &s_k, Some(1e-14)), "svdvals meets svd, slice {kk}, {order:?}");
+            let rebuild = rt::matmul(rt::matmul(&u_k, rt::diag(&s_k)), &vt_k);
+            assert!(rt::allclose(&rebuild, &a_k, Some(1e-11)), "A = U S Vt, slice {kk}, {order:?}");
+            let apa = rt::matmul(rt::matmul(&a_k, &pinv_k), &a_k);
+            assert!(rt::allclose(&apa, &a_k, Some(1e-10)), "A A^+ A = A, slice {kk}, {order:?}");
+            let r = rank.i(kk).to_scalar();
+            assert!(r <= k, "rank at most {k}, slice {kk}, {order:?}: {r}");
+            max_rank = max_rank.max(r);
+        }
+        assert_eq!(pinv.rank, max_rank, "the pseudo-inverse reports the largest slice rank, {order:?}");
+    }
+    dev.set_default_order(RowMajor);
+}
+
 /// What the results own, the CPU's cells: an input consumed in place borrows
 /// its buffer, a read-only input is solved into one fresh buffer.
 #[cfg(feature = "alloc_trace")]

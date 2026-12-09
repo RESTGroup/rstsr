@@ -25,11 +25,15 @@ mod lu;
 mod lu_factor;
 mod lu_solve;
 mod matrix_power;
+mod matrix_rank;
+mod pinv;
 mod qr;
 mod slogdet;
 mod solve_general;
 mod solve_symmetric;
 mod solve_triangular;
+mod svd;
+mod svdvals;
 
 /// The device pointer of a tensor's storage: the in-place checks compare it
 /// before and after the call.

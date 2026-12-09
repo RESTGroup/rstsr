@@ -71,14 +71,14 @@ fn test_matrix_rank_layouts() {
             let stacked = stack_tensor(&v, &[2], &[2, 2], order, stored, &device);
             let r = rt::linalg::matrix_rank(stacked.view());
             assert_eq!(r.shape(), &[2]);
-            assert_eq!((r[[0]], r[[1]]), (1, 2), "{order:?}/{stored:?}");
+            assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar()), (1, 2), "{order:?}/{stored:?}");
         }
 
         // per-matrix rtol: rtol = 1 collapses slot 0 only
         let stacked = stack_tensor(&v, &[2], &[2, 2], order, order, &device);
         let rtol = rt::asarray((vec![1.0f64, 1e-8], [2].c(), &device));
         let r = rt::linalg::matrix_rank((stacked.view(), rtol));
-        assert_eq!((r[[0]], r[[1]]), (0, 2), "{order:?}");
+        assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar()), (0, 2), "{order:?}");
 
         // strided batch: every second slot of a 4-slot buffer (slots {0, 2}
         // hold slot 0 scaled by 1 and 3 — both rank 1; the data sits at the
@@ -113,7 +113,7 @@ fn test_matrix_rank_layouts() {
         };
         let r = rt::linalg::matrix_rank(picked.view());
         assert_eq!(r.shape(), &[2]);
-        assert_eq!((r[[0]], r[[1]]), (1, 1));
+        assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar()), (1, 1));
     }
 }
 
@@ -129,8 +129,8 @@ fn test_matrix_rank_nd_colmajor() {
     ));
     let r = rt::linalg::matrix_rank(stacked.view());
     assert_eq!(r.shape(), &[2]);
-    assert_eq!(r[[0]], 2);
-    assert_eq!(r[[1]], 1);
+    assert_eq!(r.i(0).to_scalar(), 2);
+    assert_eq!(r.i(1).to_scalar(), 1);
 
     // an empty batch stays empty (the batch axis trails under ColMajor); a
     // zero-size matrix axis gives rank 0
@@ -139,7 +139,7 @@ fn test_matrix_rank_nd_colmajor() {
     let za = rt::asarray((Vec::<c64>::new(), [0, 2, 3].c(), &device));
     let r = rt::linalg::matrix_rank(za.view());
     assert_eq!(r.shape(), &[3]);
-    assert_eq!((r[[0]], r[[1]], r[[2]]), (0, 0, 0));
+    assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar(), r.i(2).to_scalar()), (0, 0, 0));
 
     // the rtol array is validated before the empty short-circuit
     let bad = rt::asarray((vec![1e-8f64; 4], [4].c(), &device));

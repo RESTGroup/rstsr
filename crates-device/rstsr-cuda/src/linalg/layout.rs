@@ -93,6 +93,19 @@ where
     }
 }
 
+/// A blank tight column-major scratch of `[nrow, ncol]` for a routine
+/// *output* the CPU thunk allocates itself (`?gesvd`'s `u_t`/`vt_t`): the
+/// routine writes the scratch, [`unpack_c2r`] relays it into the caller's
+/// operand. Leading dimension `nrow.max(1)`, as [`pack_r2c`] gives it.
+pub(crate) fn output_scratch<T>(device: &DeviceCuda, nrow: usize, ncol: usize) -> Result<Packed<T>>
+where
+    T: CudaDType,
+{
+    let ld = nrow.max(1);
+    let mut scratch = CudaBuffer::<T>::new_f(device.stream(), ld * ncol.max(1))?;
+    Ok(Packed { ptr: scratch.device_ptr_mut(), ld, scratch: Some(scratch) })
+}
+
 /// Unpack: relay the column-major scratch's content into the caller's
 /// row-major operand (the same matrix, in the caller's storage); a
 /// column-major operand is left as the routine wrote it. The write-back is

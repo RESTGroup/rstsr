@@ -7,6 +7,7 @@ pub mod info;
 pub mod lapack_eigh;
 pub mod lapack_qr;
 pub mod lapack_solve;
+pub mod lapack_svd;
 pub(crate) mod layout;
 // the kit's callers land in C3; the allow goes with them
 pub mod outer;

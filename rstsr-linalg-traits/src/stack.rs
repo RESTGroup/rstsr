@@ -43,6 +43,8 @@ pub fn stack_split_layout(
     rstsr_assert!(ndim >= inner_ndim, InvalidLayout, "linalg: expected at least {inner_ndim} dimensions, got {ndim}")?;
     let axis = inner_ndim as isize;
     match order {
+        // a stack with no inner axes is all batch; `-0` would split at the front
+        RowMajor if inner_ndim == 0 => layout.dim_split_at(ndim as isize),
         RowMajor => layout.dim_split_at(-axis),
         ColMajor => {
             let (inner, batch) = layout.dim_split_at(axis)?;
@@ -411,6 +413,20 @@ mod tests {
             let s = stack_slice_at(a.view(), &stack, i).unwrap().into_dim::<Ix2>();
             assert_eq!(s[[0, 0]], 12.0 * i as f64);
             assert_eq!(s[[2, 3]], 12.0 * i as f64 + 11.0);
+        }
+    }
+
+    // a stack with no inner axes keeps every axis in the batch, in both orders
+    #[test]
+    fn no_inner_axes_is_all_batch() {
+        for order in [RowMajor, ColMajor] {
+            let device = device(order);
+            let a: Tensor<f64, _, IxD> =
+                rt::asarray(((0..24).map(|i| i as f64).collect::<Vec<_>>(), [2, 3, 4].c(), &device));
+            let stack = StackLayout::new(a.layout(), 0, order).unwrap();
+            assert_eq!(stack.batch_shape(), &[2, 3, 4], "{order:?}");
+            assert_eq!(stack.inner_shape(), &[] as &[usize], "{order:?}");
+            assert_eq!(stack.len(), 24, "{order:?}");
         }
     }
 

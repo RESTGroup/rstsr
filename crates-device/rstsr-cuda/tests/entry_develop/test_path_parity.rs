@@ -25,7 +25,9 @@ const TRANSLATION_ROOTS: &[(&str, &str)] =
 const DEVICE_ROOTS: &[&str] = &[
     "src/linalg/blas3",
     "src/linalg/lapack_eigh",
+    "src/linalg/lapack_qr",
     "src/linalg/lapack_solve",
+    "src/linalg/lapack_svd",
     "src/driver_impl/cublas",
     "src/driver_impl/cusolver",
 ];
@@ -42,7 +44,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("src/lapack_eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
     ("src/lapack_lstsq/gelsd.rs", "not translated (general-class gap notice)"),
     ("src/lapack_svd/gesdd.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_svd/gesvd.rs", "not translated (general-class gap notice)"),
     ("driver_impl/cblas/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
     ("driver_impl/cblas/blas3/syhemm.rs", "no syhemm builder or entry on the device (declared gap)"),
     ("driver_impl/lapack/eig/gees.rs", "no general-eigensolver binding is translated"),
@@ -53,7 +54,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("driver_impl/lapack/eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
     ("driver_impl/lapack/lstsq/gelsd.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/svd/gesdd.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/svd/gesvd.rs", "not translated (general-class gap notice)"),
 ];
 
 /// Routines served by another device tier, and that tier's file (a declared
@@ -103,14 +103,10 @@ const ENTRY_UNIMPLEMENTED: &[(&str, &str)] = &[
     ("funm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("logm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("lstsq.rs", "declared absent: no SVD-based least-squares driver on the device"),
-    ("matrix_rank.rs", "not yet translated: the twin lands with its routine's translation"),
-    ("pinv.rs", "not yet translated: the twin lands with its routine's translation"),
     ("schur.rs", "declared absent: no Schur decomposition on the device"),
     ("sinhm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("sinm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("sqrtm.rs", "declared absent: a matrix function, not in the device linalg surface"),
-    ("svd.rs", "not yet translated: the twin lands with its routine's translation"),
-    ("svdvals.rs", "not yet translated: the twin lands with its routine's translation"),
     ("tanhm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("tanm.rs", "declared absent: a matrix function, not in the device linalg surface"),
 ];
