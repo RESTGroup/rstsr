@@ -34,9 +34,10 @@ line and what it needs differ.
 An X entry is preferred where it is ungated on every supported toolkit: it
 covers the four dtypes in one call, so the routine needs no per-routine scalar
 trait. Where the X entry needs a newer toolkit than the legacy typed entry
-does, the routine asks [`cusolver_wrap::version`] at run time: the generic
-entry where the loaded library exports it, the legacy typed one otherwise,
-and the reason is in the routine's translation doc. `syevd` and `potrf` have
+does, the routine asks the loaded library at run time
+(`cusolver_wrap::x_symbol`): the generic entry where the library exports its
+symbol, the legacy typed one otherwise, and the reason is in the routine's
+translation doc. `syevd` and `potrf` have
 only the generic form and call it outright; `sygvd` (13.2) stays on the legacy
 typed call for now.
 

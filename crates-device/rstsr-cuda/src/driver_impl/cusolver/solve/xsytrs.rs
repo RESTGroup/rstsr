@@ -8,7 +8,7 @@
 //! entry is ungated on every supported toolkit but has no `params` argument
 //! and no device/host workspace choice to make: the pair of byte workspaces
 //! is sized by its `bufferSize` entry and floored at one byte, as
-//! [`XWorkspace`] does for the other generic entries.
+//! `XWorkspace` does for the other generic entries.
 //!
 //! `dataTypeA` and `dataTypeB` are both the operand type
 //! ([`CusolverScalar::CUDA_DATA_TYPE`]); the library requires them equal,

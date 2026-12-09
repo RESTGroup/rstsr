@@ -6,13 +6,13 @@
 //! legacy family has no `?hetrs`. Unlike `Xsytrs`, this entry takes the
 //! generic API's option structure (`params`).
 
+use crate::cusolver_wrap::x_symbol::hermitian_solve_entry;
 use crate::cusolver_wrap::{check, flags, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 use core::ffi::c_void;
-use cudarc::cusolver::sys::{cusolverDnXhetrs, cusolverDnXhetrs_bufferSize};
 
 /// Solve `A X = B` for the `Xhetrf` factors of `A`: the workspace query, the
 /// pair of byte workspaces, then the call — enqueued on the device's stream;
@@ -36,6 +36,7 @@ pub(crate) unsafe fn hetrs_solve<T: CudaBlasFloat + CusolverScalar>(
     ldb: usize,
     info: &InfoSlot,
 ) -> Result<()> {
+    let entry = hermitian_solve_entry()?;
     let handle = device
         .stream()
         .cusolver()
@@ -46,7 +47,7 @@ pub(crate) unsafe fn hetrs_solve<T: CudaBlasFloat + CusolverScalar>(
     // SAFETY: live operands; the sizes are host outputs (the pointers are
     // read for alignment only)
     let status = unsafe {
-        cusolverDnXhetrs_bufferSize(
+        (entry.buffer_size)(
             handle.cu(),
             params.cu(),
             flags::uplo(uplo),
@@ -69,7 +70,7 @@ pub(crate) unsafe fn hetrs_solve<T: CudaBlasFloat + CusolverScalar>(
     // call the routine
     // SAFETY: the caller guarantees live operands and the workspace pair
     let status = unsafe {
-        cusolverDnXhetrs(
+        (entry.solve)(
             handle.cu(),
             params.cu(),
             flags::uplo(uplo),

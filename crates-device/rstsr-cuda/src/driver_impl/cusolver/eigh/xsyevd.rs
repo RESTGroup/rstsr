@@ -1,6 +1,7 @@
 //! The CUDA `syevd` translation: the twin of `driver_impl/lapack/eigh/syevd.rs`
-//! (ADR-0009), tier for tier — the typed FFI entry ([`CusolverSyevdScalar`],
-//! the `lapack_ffi::lapack::func_` of the CPU file), the `_work` tier with the
+//! (ADR-0009), tier for tier — the generic 64-bit entry (`dataTypeA` and the
+//! compute type select the scalar, where the CPU file calls one typed FFI
+//! entry per dtype), the `_work` tier with the
 //! layout branch ([`syevd_work`]) and the driver tier with query, workspace
 //! and the compute call as two statements (the [`CusolverSyevdDriverAPI`]
 //! impl for [`DeviceCuda`]). The builder above it

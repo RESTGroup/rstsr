@@ -8,18 +8,18 @@
 //! The factors are `P A P^T = L D L^H` for Hermitian `A`; the pivots are the
 //! generic API's 64-bit ones, which `Xhetrs` takes unchanged.
 
-use crate::cusolver_wrap::{factorize_indefinite, generic_entry_available, CusolverScalar};
+use crate::cusolver_wrap::x_symbol::{indefinite_available, indefinite_entry};
+use crate::cusolver_wrap::{factorize_indefinite, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 
-/// The CUDA toolkit that added `cusolverDnXhetrf`.
-const MIN_CUDA: u32 = 13_040;
-
-/// Whether this process can call the generic entry.
+/// Whether this process can call the generic factorization (the solve's
+/// `Xhetrs` is
+/// [`hermitian_solve_available`](crate::cusolver_wrap::x_symbol::hermitian_solve_available)).
 pub(crate) fn xhetrf_available() -> bool {
-    generic_entry_available(MIN_CUDA, b"cusolverDnXhetrf\0")
+    indefinite_available(true)
 }
 
 /// Factor `P A P^T = L D L^H` of a Hermitian complex `A` (a real symmetric `A`
@@ -39,6 +39,8 @@ pub(crate) unsafe fn xhetrf_factor<T: CudaBlasFloat + CusolverScalar>(
     ipiv: *mut i64,
     info: &InfoSlot,
 ) -> Result<()> {
+    // resolve here so the error names the missing entry before any query
+    indefinite_entry(true)?;
     // SAFETY: the caller's contract is this function's
     unsafe { factorize_indefinite::<T, true>(device, uplo, n, a, lda, ipiv, info) }
 }

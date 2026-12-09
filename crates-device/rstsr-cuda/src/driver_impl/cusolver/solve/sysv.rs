@@ -3,7 +3,7 @@
 //! combined entry, so the device composes the two halves the generic API
 //! splits — the typed `?sytrf` factorization ([`crate::driver_impl::cusolver
 //! ::solve::sytrf::sytrf_factor`], i32 pivots, the call's own `info`) and the
-//! generic `cusolverDnXsytrs` solve ([`sytrs_solve`], i64 pivots, argument-only
+//! generic `cusolverDnXsytrs` solve (`sytrs_solve`, i64 pivots, argument-only
 //! `info`) — under the CPU thunk's layout branch: a row-major pair is relaid
 //! out into tight column-major scratches once, both calls run on them, and
 //! both operands are written back on a non-failing `info`.
@@ -23,6 +23,7 @@
 //! `b`; and `nrhs == 0` skips the solve altogether instead of passing a dummy
 //! `B` that `?sysv` would ignore.
 
+use crate::cusolver_wrap::x_symbol::hermitian_solve_available;
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::solve::sytrf::{sytrf_factor, CusolverSytrfScalar};
@@ -59,9 +60,9 @@ where
 {
     let hermitian = HERMITIAN && T::IS_COMPLEX;
     let generic = if hermitian {
-        // no legacy `?hetrf`: the generic entry or a refusal
+        // the Hermitian route is the generic pair: both entries or a refusal
         rstsr_assert!(
-            xhetrf_available(),
+            xhetrf_available() && hermitian_solve_available(),
             UnImplemented,
             "cusolver: the Hermitian (complex) factorization needs `cusolverDnXhetrf` (CUDA 13.4), \
              which this cuSOLVER library does not export; the legacy `?sytrf` factors the symmetric \
@@ -169,7 +170,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cusolver_wrap::version::{forced_gate, Gate};
+    use crate::cusolver_wrap::route::{forced_gate, Gate};
     use crate::linalg::lapack_solve::sysv::{ZHESV, ZSYSV};
     use num::Complex;
     use rstsr::prelude::*;

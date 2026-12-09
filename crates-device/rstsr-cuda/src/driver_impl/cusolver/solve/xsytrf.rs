@@ -8,18 +8,16 @@
 //! The generic entry writes the generic API's 64-bit pivots, which `Xsytrs`
 //! takes unchanged: `sysv`'s generic arm hands them over without conversion.
 
-use crate::cusolver_wrap::{factorize_indefinite, generic_entry_available, CusolverScalar};
+use crate::cusolver_wrap::x_symbol::{indefinite_available, indefinite_entry};
+use crate::cusolver_wrap::{factorize_indefinite, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 
-/// The CUDA toolkit that added `cusolverDnXsytrf`.
-const MIN_CUDA: u32 = 13_040;
-
 /// Whether this process can call the generic entry.
 pub(crate) fn xsytrf_available() -> bool {
-    generic_entry_available(MIN_CUDA, b"cusolverDnXsytrf\0")
+    indefinite_available(false)
 }
 
 /// Factor `P A P^T = L D L^T` of a real symmetric or complex symmetric `A`,
@@ -39,6 +37,8 @@ pub(crate) unsafe fn xsytrf_factor<T: CudaBlasFloat + CusolverScalar>(
     ipiv: *mut i64,
     info: &InfoSlot,
 ) -> Result<()> {
+    // resolve here so the error names the missing entry before any query
+    indefinite_entry(false)?;
     // SAFETY: the caller's contract is this function's
     unsafe { factorize_indefinite::<T, false>(device, uplo, n, a, lda, ipiv, info) }
 }

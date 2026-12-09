@@ -10,10 +10,11 @@
 //! contract: a negative value is an illegal argument (or a failed row-major
 //! bridge) and fails the factors; a positive value is `D(info, info)` exactly
 //! zero with the factorization complete, which `ldl` needs as data, so the
-//! slot's rule is [`InfoRule::NegativeOnly`] and the write-back runs on
+//! slot's rule is `InfoRule::NegativeOnly` and the write-back runs on
 //! `info >= 0`.
 //!
-//! Routes, in the order [`generic_entry_available`] puts them: the generic
+//! Routes, in the order the route gate (`cusolver_wrap::x_symbol`) puts them:
+//! the generic
 //! `cusolverDnXsytrf` (CUDA 13.4, `xsytrf.rs`) where the loadable library
 //! exports it, the typed legacy `cusolverDn<t>sytrf` otherwise. The Hermitian
 //! complex form has only the generic route — there is no legacy `?hetrf`, and
@@ -179,7 +180,7 @@ pub(crate) unsafe fn sytrf_factor<T: CudaBlasFloat + CusolverSytrfScalar>(
 /// host check here), relays the operand out into a tight column-major
 /// scratch (`lda_t = n.max(1)`), calls the routine with `uplo` as given and
 /// writes the factor back — on a non-failing `info` only (the slot's
-/// [`InfoRule`], read on the device: `?sytrf`'s positive value is a complete
+/// `InfoRule`, read on the device: `?sytrf`'s positive value is a complete
 /// factorization).
 impl<T, const HERMI: bool> CusolverSytrfDriverAPI<T, HERMI> for DeviceCuda
 where
@@ -245,7 +246,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cusolver_wrap::version::{forced_gate, Gate};
+    use crate::cusolver_wrap::route::{forced_gate, Gate};
     use crate::linalg::info::InfoRule;
     use num::Complex;
     use rstsr::prelude::*;
