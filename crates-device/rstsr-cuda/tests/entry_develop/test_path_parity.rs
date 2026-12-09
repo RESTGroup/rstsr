@@ -43,9 +43,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("src/lapack_lstsq/gelsd.rs", "not translated (general-class gap notice)"),
     ("src/lapack_qr/geqrf.rs", "not translated (general-class gap notice)"),
     ("src/lapack_qr/orgqr.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/gesv.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/getrf.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/getri.rs", "not translated (general-class gap notice)"),
     ("src/lapack_svd/gesdd.rs", "not translated (general-class gap notice)"),
     ("src/lapack_svd/gesvd.rs", "not translated (general-class gap notice)"),
     ("driver_impl/cblas/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
@@ -59,9 +56,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("driver_impl/lapack/lstsq/gelsd.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/qr/geqrf.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/qr/orgqr.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/gesv.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/getrf.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/getri.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/svd/gesdd.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/svd/gesvd.rs", "not translated (general-class gap notice)"),
 ];
@@ -87,6 +81,11 @@ const DEVICE_ONLY: &[(&str, &str)] = &[
         "src/driver_impl/cusolver/solve/xhetrs.rs",
         "the CPU tree translates no `?hetrs`, and no CPU routine takes the generic entry's 64-bit \
          pivots; the composition that uses it is `solve/sysv.rs`",
+    ),
+    (
+        "src/driver_impl/cusolver/solve/xgetrs.rs",
+        "the CPU tree translates no `?getrs`: LAPACK's `?gesv` and `?getri` call it internally, and \
+         both of those compositions live in `solve/gesv.rs` and `solve/getri.rs`",
     ),
     (
         "src/driver_impl/cusolver/solve/xsytrs.rs",

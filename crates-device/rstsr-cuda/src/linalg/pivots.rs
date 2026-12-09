@@ -24,7 +24,15 @@ pub(crate) fn ipiv_to_zero_based<P: PivotWidth>(
     device: &DeviceCuda,
     ipiv: TensorViewMut<'_, P, DeviceCuda, Ix1>,
 ) -> Result<()> {
-    k::zero_based(device, ipiv)
+    k::shift(device, ipiv, -1)
+}
+
+/// `ipiv += 1` in place (the CPU builder's `ipiv += 1;`, the `getri` input).
+pub(crate) fn ipiv_to_one_based<P: PivotWidth>(
+    device: &DeviceCuda,
+    ipiv: TensorViewMut<'_, P, DeviceCuda, Ix1>,
+) -> Result<()> {
+    k::shift(device, ipiv, 1)
 }
 
 /// The permutation of an LU factor: the CPU's `lu_ipiv_to_perm(ipiv, m)`,

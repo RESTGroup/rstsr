@@ -7,6 +7,7 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 | [`blas3::trsm`](blas3::trsm) | the `trsm` builder (cuBLAS) and its seam trait |
 | [`lapack_solve::potrf`](lapack_solve::potrf) | the `potrf` builder (cuSOLVER) and its seam trait |
 | [`lapack_solve::sytrf`](lapack_solve::sytrf), [`lapack_solve::sysv`](lapack_solve::sysv) | the Bunch–Kaufman factorization and the symmetric solve builders (cuSOLVER) and their seam traits, with the device's pivot kit (`pivots`) |
+| [`lapack_solve::getrf`](lapack_solve::getrf), [`lapack_solve::gesv`](lapack_solve::gesv), [`lapack_solve::getri`](lapack_solve::getri) | the general LU factorization, the general solve and the inversion builders (cuSOLVER) and their seam traits |
 | [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolver builders (cuSOLVER) and their seam traits |
 | [`crate::driver_impl`] | the translations at the CPU `driver_impl/{cblas,lapack}/` paths: the typed FFI entry, the `_work` tier with the layout branch, the driver tier, the seam impl |
 | `layout` | the row-major bridge of the `_work` tiers: the pack and the write-back (the `lapack/` `RowMajor` arm of the BLAS devices) |
@@ -48,6 +49,17 @@ Hermitian complex form is `Xhetrf` + `Xhetrs` or a refusal: no legacy
 `?hetrf` exists, and the legacy complex `?sytrf` factors the *symmetric*
 matrix. `RSTSR_CUDA_GATE=x` or `legacy` pins one arm for a test or a caller
 who wants the conservative route.
+
+`getrf` is the generic `Xgetrf` too, ungated on every supported toolkit and
+one `dataTypeA` call for the four dtypes (no per-routine scalar trait). Its
+pivots are the generic API's `i64` and the builder's public tensor keeps the
+CPU's `i32`, so the driver tier narrows them with `astype`. cuSOLVER has
+neither `?gesv` nor `?getri`: both are compositions in the CPU routine's
+file, the factorization plus the generic `Xgetrs`. That solve's `info` is
+argument-only, so `gesv` keeps it in a slot of its own (a singular `U` is the
+factorization's `info`, which fails both outputs as `?gesv` does), and
+`getri` inverts by solving `A X = I` against an uploaded identity, relaying
+the solution into the caller's buffer (the CPU inverts in place).
 
 The eigensolvers are translated in the CPU's three tiers (ADR-0009, the
 `lapacke-translation` recipe), in the routine's translation file: the typed
@@ -173,6 +185,13 @@ elements in the matrix dtype, `sygvd` with a 2²¹-element floor at small n.
 its rows are the same: the pack and the write-back do not depend on
 `jobz`.
 
+The LU builders hand the pivots back 0-based and in the CPU's `i32`: the
+driver tier narrows the generic entry's `i64` (`astype`, one kernel) and the
+builder shifts them (`ipiv_to_zero_based`/`ipiv_to_one_based`, one kernel).
+`getri` adds one H2D upload (the `n x n` identity) and one `relayout2d`
+launch (the solution into the caller's buffer); `gesv`'s row-major arm packs
+and writes back both operands.
+
 Per entry slice: `cholesky` adds one `tril`/`triu` launch (its own 8-byte
 scratch allocation and upload), `cho_factor` the same when `clean`,
 `cho_solve` two `trsm` calls (and two `conj` launches for an out-of-order
@@ -184,7 +203,9 @@ per output — so an eigensolver call pays two.
 
 The `InfoSlot` of a call carries its routine's name (`"Lapack POTRF"`) and
 one zeroed `i32`; after the library call, `report` applies the policy to
-the `info` the library wrote (nonzero is a failure). By default the fused poison
+the `info` the library wrote (nonzero is a failure, unless the routine's
+rule says its positive values are data — `getrf`'s and `sytrf`'s zero
+pivots — and then only a negative one fails). By default the fused poison
 kernel runs right after the driver: a failed matrix is NaN-filled whole
 (`cholesky`, and `cho_factor` with `clean`, then zero the other triangle;
 the eigensolvers fill both of their outputs) and the first failure is

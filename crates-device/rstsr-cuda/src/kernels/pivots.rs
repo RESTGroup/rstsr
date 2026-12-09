@@ -14,12 +14,12 @@ const MAX_BLOCKS: usize = 1 << 20;
 /// 256 threads per block, as the other flat kernels.
 const BLOCK: usize = 256;
 
-const ZERO_BASED_BODY: &str = r#"
-extern "C" __global__ void rstsr_pivots_zero_based(@PIV@* ipiv, rstsr_usz n, rstsr_usz stride)
+const SHIFT_BODY: &str = r#"
+extern "C" __global__ void rstsr_pivots_shift(@PIV@* ipiv, rstsr_usz n, rstsr_usz stride, int delta)
 {
     for (rstsr_usz k = (rstsr_usz)blockIdx.x * blockDim.x + threadIdx.x; k < n;
          k += (rstsr_usz)gridDim.x * blockDim.x) {
-        ipiv[k * stride] -= (@PIV@)1;
+        ipiv[k * stride] += (@PIV@)delta;
     }
 }
 "#;
@@ -221,17 +221,19 @@ extern "C" __global__ void rstsr_ldl_perm_invert(
 "#;
 
 /// `ipiv -= 1` in place (the CPU's `ipiv -= 1;` after the library call).
-pub(crate) fn zero_based<P: PivotWidth>(
+/// `ipiv += delta` in place: the CPU's `ipiv -= 1` / `ipiv += 1`.
+pub(crate) fn shift<P: PivotWidth>(
     device: &DeviceCuda,
     mut ipiv: TensorViewMut<'_, P, DeviceCuda, Ix1>,
+    delta: i32,
 ) -> Result<()> {
     let n = ipiv.shape()[0];
     if n == 0 {
         return Ok(());
     }
     let stride = ipiv.layout().stride()[0] as usize;
-    let src = assemble_source(&[], &ZERO_BASED_BODY.replace("@PIV@", P::CNAME));
-    let key = make_key(device.ordinal_obj(), "rstsr_pivots_zero_based", &src, &[])?;
+    let src = assemble_source(&[], &SHIFT_BODY.replace("@PIV@", P::CNAME));
+    let key = make_key(device.ordinal_obj(), "rstsr_pivots_shift", &src, &[])?;
     let f = device.ordinal_obj().kernel_function(&key)?;
     let grid = (n.div_ceil(BLOCK)).min(MAX_BLOCKS) as u32;
     // SAFETY: `ipiv` is a live view on this device; the launch orders on
@@ -241,6 +243,7 @@ pub(crate) fn zero_based<P: PivotWidth>(
         .arg_u64(ipiv.as_mut_ptr() as u64)
         .arg_u64(n as u64)
         .arg_u64(stride as u64)
+        .arg_i32(delta)
         .launch()
 }
 

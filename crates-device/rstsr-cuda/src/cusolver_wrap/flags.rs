@@ -12,6 +12,17 @@ pub(crate) fn uplo(flag: FlagUpLo) -> cudarc::cusolver::sys::cublasFillMode_t {
     }
 }
 
+/// `FlagTrans` → `cublasOperation_t`; `ConjNoTrans` has no cuSOLVER operation.
+pub(crate) fn trans(flag: FlagTrans) -> Result<cudarc::cusolver::sys::cublasOperation_t> {
+    use cudarc::cusolver::sys::cublasOperation_t;
+    match flag {
+        FlagTrans::N => Ok(cublasOperation_t::CUBLAS_OP_N),
+        FlagTrans::T => Ok(cublasOperation_t::CUBLAS_OP_T),
+        FlagTrans::C => Ok(cublasOperation_t::CUBLAS_OP_C),
+        _ => rstsr_invalid!(flag),
+    }
+}
+
 /// `jobz` → `cusolverEigMode_t` (the CPU builders' `char` field: `'N'` no
 /// vectors, `'V'` eigenvectors; anything else is the CPU's invalid value).
 pub(crate) fn jobz(c: char) -> Result<cudarc::cusolver::sys::cusolverEigMode_t> {

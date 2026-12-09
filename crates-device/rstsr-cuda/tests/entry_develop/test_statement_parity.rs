@@ -112,6 +112,112 @@ const PAIRS: &[Pair] = &[
         ],
     },
     Pair {
+        cpu: "rstsr-blas-traits/src/lapack_solve/gesv.rs",
+        dev: "src/linalg/lapack_solve/gesv.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let ptr_a = a.view_mut().as_mut_ptr();",
+                    "let ptr_ipiv = ipiv.as_mut_ptr();",
+                    "let mut b_scratch = if nrhs == 0 { Some(zeros_f(([n.max(1)], &device))?.into_dim::<Ix1>()) } else { None };",
+                ],
+                dev: &[],
+                reason: "row P: the seam takes the tensors; and the device thunk allocates no scratch for a \
+                    zero-column `B` — the solution call takes no argument slice, so `nrhs == 0` skips it",
+            },
+            Exception {
+                cpu: &[
+                    "let ptr_b = match b_scratch.as_mut() {",
+                    "Some(scratch) => scratch.as_mut_ptr(),",
+                    "None => b.view_mut().as_mut_ptr(),",
+                    "};",
+                    "let info = unsafe { B::driver_gesv(order, n, nrhs, ptr_a, lda, ptr_ipiv, ptr_b, ldb) };",
+                    "map_lapack_info(info, \"Lapack GESV\")?;",
+                    "ipiv -= 1;",
+                ],
+                dev: &[
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack GESV\", InfoRule::AnyNonzero)?;",
+                    "unsafe { DeviceBLAS::driver_gesv(&device, order, n, nrhs, &mut a, lda, &mut ipiv, &mut b, ldb, &info)? };",
+                    "info.report(&device, a.view())?;",
+                    "ipiv_to_zero_based(&device, ipiv.view_mut())?;",
+                ],
+                reason: "rows M and P: the info contract is the `InfoSlot` and the seam takes the tensors; the \
+                    pivots are shifted on the device (the CPU's `ipiv -= 1` is host code)",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_solve/getrf.rs",
+        dev: "src/linalg/lapack_solve/getrf.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[
+                    "let Self { a } = self;",
+                    "let device = a.device().clone();",
+                    "let mut a = overwritable_convert(a)?;",
+                    "let order = get_output_order(&[], &[(a.c_prefer(), a.f_prefer())], device.default_order());",
+                    "let [m, n] = *a.view().shape();",
+                    "let k = m.min(n);",
+                    "if k == 0 {",
+                    "let ipiv = unsafe { empty_f(([k].c(), &device))?.into_dim::<Ix1>() };",
+                    "return Ok((a.clone_to_mut(), ipiv, 0));",
+                    "}",
+                    "let lda = a.view().testify_ld(order, \"A\")?;",
+                    "let mut ipiv = unsafe { empty_f(([k].c(), &device))?.into_dim::<Ix1>() };",
+                    "let ptr_a = a.view_mut().as_mut_ptr();",
+                    "let ptr_ipiv = ipiv.as_mut_ptr();",
+                    "let info = unsafe { B::driver_getrf(order, m, n, ptr_a, lda, ptr_ipiv) };",
+                    "if info < 0 {",
+                    "map_lapack_info(info, \"Lapack GETRF\")?;",
+                    "}",
+                    "ipiv -= 1;",
+                    "Ok((a.clone_to_mut(), ipiv, info))",
+                ],
+                dev: &["self.run_with_rule(InfoRule::NegativeOnly)"],
+                reason: "rows M and P: the two methods share `run_with_rule`, the CPU body with the slot's \
+                    rule as an argument (`NegativeOnly` is the CPU's `if info < 0`); a positive `info` is never \
+                    read back, so the zero-matrix arm and the return tuple drop it",
+            },
+            Exception {
+                cpu: &[
+                    "let (a, ipiv, info) = self.run_with_info()?;",
+                    "map_lapack_info(info, \"Lapack GETRF\")?;",
+                    "Ok((a, ipiv))",
+                ],
+                dev: &["self.run_with_rule(InfoRule::AnyNonzero)"],
+                reason: "row M: the same body with the `AnyNonzero` rule, which is what the CPU's \
+                    `map_lapack_info` of the collected value raises",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_solve/getri.rs",
+        dev: "src/linalg/lapack_solve/getri.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["ipiv += 1;"],
+                dev: &["ipiv_to_one_based(&device, ipiv.view_mut())?;"],
+                reason: "row P: the pivots live on the device, so the builder's shift is a kernel rather \
+                    than host arithmetic",
+            },
+            Exception {
+                cpu: &[
+                    "let ptr_a = a.view_mut().as_mut_ptr();",
+                    "let ptr_ipiv = ipiv.as_mut_ptr();",
+                    "let info = unsafe { B::driver_getri(order, n, ptr_a, lda, ptr_ipiv) };",
+                    "map_lapack_info(info, \"Lapack GETRI\")?;",
+                ],
+                dev: &[
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack GETRI\", InfoRule::AnyNonzero)?;",
+                    "unsafe { DeviceBLAS::driver_getri(&device, order, n, &mut a, lda, &ipiv, &info)? };",
+                    "info.report(&device, a.view())?;",
+                ],
+                reason: "rows M and P: the info contract is the `InfoSlot` (argument errors only: `?getrs` \
+                    does not re-check the factorization) and the seam takes the tensors",
+            },
+        ],
+    },
+    Pair {
         cpu: "rstsr-blas-traits/src/lapack_solve/potrf.rs",
         dev: "src/linalg/lapack_solve/potrf.rs",
         exceptions: &[Exception {
