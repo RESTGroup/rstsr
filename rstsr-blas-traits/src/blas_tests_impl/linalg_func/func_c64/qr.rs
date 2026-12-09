@@ -4,8 +4,9 @@ use rstsr::prelude::linalg::QrMode;
 /// R with a real-positive diagonal (QR is unique up to a unit factor per column).
 fn canonical_r(r: &Tensor<c64, DeviceBLAS, Ix2>) -> Tensor<c64, DeviceBLAS, Ix2> {
     let mut out = r.clone();
+    let diag = host_row_major(r);
     for i in 0..r.nrow().min(r.ncol()) {
-        let d = r[[i, i]];
+        let d = diag[[i, i]];
         let s = c64::new(1.0, 0.0) / (d / d.norm());
         out.i_mut((i, i..r.ncol())).assign_f(r.view().i((i, i..r.ncol())) * s).unwrap();
     }
@@ -45,11 +46,11 @@ fn test_qr() {
 
     // A = Q R and Q^H Q = I (unitary: conjugate transpose)
     let qh = q.view().t().conj().into_owned();
-    let diff = (q.view() % r.view()) - a.view();
+    let diff = rt::matmul(q.view(), r.view()) - a.view();
     let ones: Tensor<f64, DeviceBLAS, _> = rt::ones(([512, 1024], &device));
-    let scale = (a.view().abs() + &ones).sum_all();
+    let scale = (a.view().abs() + ones.view()).sum_all();
     assert!((diff.abs()).sum_all() / scale < 1e-12, "A != Q R");
-    let g = qh.view() % q.view();
+    let g = rt::matmul(qh.view(), q.view());
     let eye: Tensor<f64, DeviceBLAS, _> = rt::eye((512, &device));
     let d = g.abs() - eye.view();
     assert!((d.abs()).sum_all() < 1e-10, "Q is not unitary");

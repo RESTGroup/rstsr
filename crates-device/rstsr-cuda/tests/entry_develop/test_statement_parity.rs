@@ -513,6 +513,43 @@ const PAIRS: &[Pair] = &[
         dev: "src/linalg/func_impl/matrix_power.rs",
         exceptions: &[],
     },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_qr/geqrf.rs",
+        dev: "src/linalg/lapack_qr/geqrf.rs",
+        exceptions: &[Exception {
+            cpu: &[
+                "let ptr_a = a.view_mut().as_mut_ptr();",
+                "let ptr_tau = tau.as_mut_ptr();",
+                "let info = unsafe { B::driver_geqrf(order, m, n, ptr_a, lda, ptr_tau) };",
+                "map_lapack_info(info, \"Lapack GEQRF\")?;",
+            ],
+            dev: &[
+                "let info = InfoSlot::new_f(device.stream(), \"Lapack GEQRF\", InfoRule::AnyNonzero)?;",
+                "unsafe { DeviceBLAS::driver_geqrf(&device, order, m, n, &mut a, lda, &mut tau, &info)? };",
+                "info.report(&device, a.view())?;",
+            ],
+            reason: "rows M and P: the info contract is the `InfoSlot`, and the seam returns `Result`",
+        }],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_qr/orgqr.rs",
+        dev: "src/linalg/lapack_qr/orgqr.rs",
+        exceptions: &[Exception {
+            cpu: &[
+                "let ptr_a = a.view_mut().as_mut_ptr();",
+                "let ptr_tau = tau.as_ptr();",
+                "let info = unsafe { B::driver_orgqr(order, m, n, k, ptr_a, lda, ptr_tau) };",
+                "map_lapack_info(info, \"Lapack ORGQR\")?;",
+            ],
+            dev: &[
+                "let info = InfoSlot::new_f(device.stream(), \"Lapack ORGQR\", InfoRule::AnyNonzero)?;",
+                "unsafe { DeviceBLAS::driver_orgqr(&device, order, m, n, k, &mut a, lda, &tau, &info)? };",
+                "info.report(&device, a.view())?;",
+            ],
+            reason: "rows M and P: the info contract is the `InfoSlot`, and the seam returns `Result`",
+        }],
+    },
+    Pair { cpu: "rstsr-linalg-traits/src/blas_impl/qr.rs", dev: "src/linalg/func_impl/qr.rs", exceptions: &[] },
     Pair { cpu: "rstsr-linalg-traits/src/blas_impl/norm.rs", dev: "src/linalg/func_impl/norm.rs", exceptions: &[] },
     Pair {
         cpu: "rstsr-linalg-traits/src/blas_impl/solve_general.rs",

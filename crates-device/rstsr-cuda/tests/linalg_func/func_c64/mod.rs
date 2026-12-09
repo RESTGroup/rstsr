@@ -39,6 +39,7 @@ mod lu;
 mod lu_factor;
 mod lu_solve;
 mod matrix_power;
+mod qr;
 mod slogdet;
 mod solve_general;
 mod solve_symmetric;

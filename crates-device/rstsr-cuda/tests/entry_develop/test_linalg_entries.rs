@@ -6,7 +6,7 @@
 //! (allocation witness).
 
 use num::Complex;
-use rstsr::prelude::linalg::{LuFactorResult, LuResult};
+use rstsr::prelude::linalg::{LuFactorResult, LuResult, QrMode};
 use rstsr::prelude::*;
 use rstsr_cuda::linalg::ref_impl_blas::{ref_impl_eigh_generalized_f, ref_impl_eigh_simple_f};
 use rstsr_cuda::prelude_dev::*;
@@ -328,6 +328,52 @@ fn vector_norm_entry_serves_the_orders_and_axes() {
     assert_eq!(zero_size.shape(), &[0], "empty batch, shape");
 }
 
+/// `qr` under both device orders: the matrix axes follow the device order, so a
+/// stack's batch sits at opposite ends; every slice still factorizes into
+/// `A = Q R` with an orthonormal `Q`, in both modes.
+#[test]
+fn qr_entry_serves_both_device_orders() {
+    require_cuda!();
+    let mut dev = DeviceCuda::default().new_stream();
+    let (m, n, batch) = (4usize, 2usize, 3usize);
+    let data: Vec<f64> = (0..m * n * batch).map(|j| ((j * 7 + 3) % 11) as f64 - 5.0).collect();
+    for order in [RowMajor, ColMajor] {
+        dev.set_default_order(order);
+        let shape = match order {
+            RowMajor => vec![batch, m, n],
+            _ => vec![m, n, batch],
+        };
+        let a = rt::asarray((data.clone(), shape.clone(), &dev)).into_dim::<Ix3>();
+        for mode in [QrMode::Reduced, QrMode::Complete] {
+            let q_cols = match mode {
+                QrMode::Reduced => n,
+                _ => m,
+            };
+            let result = rt::linalg::qr((a.view(), mode));
+            let expected = match order {
+                RowMajor => (vec![batch, m, q_cols], vec![batch, q_cols, n]),
+                _ => (vec![m, q_cols, batch], vec![q_cols, n, batch]),
+            };
+            assert_eq!(result.q.shape(), &expected.0[..], "Q shape, {order:?}/{mode:?}");
+            assert_eq!(result.r.shape(), &expected.1[..], "R shape, {order:?}/{mode:?}");
+            for kk in 0..batch {
+                let (q_k, r_k, a_k) = match order {
+                    RowMajor => (result.q.i((kk, .., ..)), result.r.i((kk, .., ..)), a.i((kk, .., ..))),
+                    _ => (result.q.i((.., .., kk)), result.r.i((.., .., kk)), a.i((.., .., kk))),
+                };
+                assert!(
+                    rt::allclose(rt::matmul(&q_k, &r_k), &a_k, Some(1e-12)),
+                    "A = Q R, slice {kk}, {order:?}/{mode:?}"
+                );
+                let gram = rt::matmul(q_k.t().into_owned(), q_k);
+                let eye_k: Tensor<f64, DeviceCuda, Ix2> = rt::eye((q_cols, &dev)).into_dim::<Ix2>();
+                assert!(rt::allclose(gram, eye_k.view(), Some(1e-12)), "Q^T Q = I, slice {kk}, {order:?}/{mode:?}");
+            }
+        }
+    }
+    dev.set_default_order(RowMajor);
+}
+
 /// What the results own, the CPU's cells: an input consumed in place borrows
 /// its buffer, a read-only input is solved into one fresh buffer.
 #[cfg(feature = "alloc_trace")]
@@ -364,6 +410,12 @@ fn entries_own_what_the_cpu_result_owns() {
         "solve_triangular, mutable b: in place",
         rt::linalg::solve_triangular((a().view(), bm.view_mut(), Lower))
     );
+
+    // qr never writes a result back: the factorized buffer is scratch either
+    // way, so both cells own the two fresh outputs
+    witness!(2, "qr, immutable a: Q and R fresh", rt::linalg::qr(a().view()));
+    let mut am = a();
+    witness!(2, "qr, mutable a: Q and R fresh", rt::linalg::qr(am.view_mut()));
 }
 
 /* #region the eigh entries */

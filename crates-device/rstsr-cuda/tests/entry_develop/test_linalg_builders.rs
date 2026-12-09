@@ -9,6 +9,8 @@ use num::{Complex, One, Zero};
 use rstsr::prelude::*;
 use rstsr_cuda::dtype::CudaDType;
 use rstsr_cuda::linalg::blas3::trsm::{TRSM, ZTRSM};
+use rstsr_cuda::linalg::lapack_qr::geqrf::{DGEQRF, ZGEQRF};
+use rstsr_cuda::linalg::lapack_qr::orgqr::{DORGQR, ZORGQR};
 use rstsr_cuda::linalg::lapack_solve::potrf::POTRF;
 use rstsr_cuda::linalg::{poisoned_f, LinalgPoison};
 use rstsr_cuda::prelude_dev::*;
@@ -824,4 +826,104 @@ fn sygvd_failed_row_major_call_leaves_the_operand_untouched() {
     assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
     let after = host_nd(&a.view());
     assert_eq!(after, before, "the failed row-major operand must be left as it was");
+}
+
+/// QR through the two builders: `A = Q R` with an orthonormal `Q`, for both
+/// device orders and both storage orders; the row-major operand runs the pack
+/// bridge, the column-major one the direct call.
+#[test]
+fn geqrf_orgqr_reconstruct_both_orders() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let mut dev = DeviceCuda::new(0);
+    let rows: Vec<Vec<f64>> = (0..7).map(|i| (0..5).map(|j| ((i * 5 + j * 3) % 11) as f64 - 5.0).collect()).collect();
+    for order in [RowMajor, ColMajor] {
+        dev.set_default_order(order);
+        for storage in [RowMajor, ColMajor] {
+            let a = upload(&rows, storage, &dev);
+            let a_ref = a.clone();
+            let (h, tau) = DGEQRF::default().a(a.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+            assert_eq!(tau.shape(), &[5], "one reflector per column, {order:?}/{storage:?}");
+            let q = DORGQR::default().a(h.view()).tau(tau.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+            assert_eq!(q.view().shape(), &[7, 5], "Q is m x n, {order:?}/{storage:?}");
+            let r = rt::triu(h.view().i((0..5, ..)));
+            assert!(
+                rt::allclose(rt::matmul(q.view(), r.view()), a_ref.view(), Some(1e-12)),
+                "A = Q R, {order:?}/{storage:?}"
+            );
+            let qtq = rt::matmul(q.view().t(), q.view());
+            let eye_k: Tensor<f64, DeviceCuda, Ix2> = eye(5, order, &dev);
+            assert!(rt::allclose(qtq, eye_k.view(), Some(1e-12)), "Q^T Q = I, {order:?}/{storage:?}");
+        }
+    }
+    dev.set_default_order(RowMajor);
+}
+
+/// The complex pair: `?ungqr` reflects the columns of a Hermitian `Q`.
+#[test]
+fn geqrf_orgqr_complex_reconstruct() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let data: Vec<Complex<f64>> = (0..4 * 3)
+        .map(|k| Complex::new(((k * 7 + 1) % 9) as f64 / 3.0 - 1.0, ((k * 5 + 2) % 7) as f64 / 4.0 - 0.5))
+        .collect();
+    let a = rt::asarray((data, [4, 3].c(), &dev)).into_dim::<Ix2>();
+    let a_ref = a.clone();
+    let (h, tau) = ZGEQRF::default().a(a.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+    let q = ZORGQR::default().a(h.view()).tau(tau.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+    let r = rt::triu(h.view().i((0..3, ..)));
+    assert!(rt::allclose(rt::matmul(q.view(), r.view()), a_ref.view(), Some(1e-12)), "A = Q R");
+    let qhq = rt::matmul(q.view().t().conj(), q.view());
+    let eye_k: Tensor<Complex<f64>, DeviceCuda, Ix2> = eye(3, RowMajor, &dev);
+    assert!(rt::allclose(qhq, eye_k.view(), Some(1e-12)), "Q^H Q = I");
+}
+
+/// `orgqr`'s shape contract: `m >= n >= k`, and `tau` long enough.
+#[test]
+fn orgqr_checks_its_shape_contract() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let wide = rt::ones(([3, 5], &dev)).into_dim::<Ix2>();
+    let tau: Tensor<f64, DeviceCuda, Ix1> = rt::zeros(([5], &dev)).into_dim::<Ix1>();
+    let err =
+        DORGQR::default().a(wide.view()).tau(tau.view()).build().unwrap().run().err().expect("m < n must be refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+
+    let square = rt::ones(([5, 5], &dev)).into_dim::<Ix2>();
+    let short: Tensor<f64, DeviceCuda, Ix1> = rt::zeros(([2], &dev)).into_dim::<Ix1>();
+    let err = DORGQR::default()
+        .a(square.view())
+        .tau(short.view())
+        .k(3usize)
+        .build()
+        .unwrap()
+        .run()
+        .err()
+        .expect("a short tau must be refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+
+    // k = 0 leaves the operand alone
+    let a = rt::asarray((vec![1.0f64, 2.0, 3.0, 4.0], [2, 2].c(), &dev)).into_dim::<Ix2>();
+    let out = DORGQR::default().a(a.view()).tau(short.view()).k(0usize).build().unwrap().run();
+    assert!(out.is_ok(), "k = 0 is not a call");
+}
+
+/// `geqrf` on an empty operand returns no reflectors and an untouched buffer.
+#[test]
+fn geqrf_zero_size_has_no_reflectors() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    for (m, n) in [(0usize, 4usize), (4, 0), (0, 0)] {
+        let a: Tensor<f64, DeviceCuda, Ix2> = rt::zeros(([m, n], &dev)).into_dim::<Ix2>();
+        let (h, tau) = DGEQRF::default().a(a.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+        assert_eq!(h.view().shape(), &[m, n]);
+        assert_eq!(tau.shape(), &[m.min(n)]);
+    }
 }

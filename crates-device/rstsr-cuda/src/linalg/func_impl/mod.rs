@@ -17,6 +17,7 @@ pub mod lu_factor;
 pub mod lu_solve;
 pub mod matrix_power;
 pub mod norm;
+pub mod qr;
 pub mod slogdet;
 pub mod solve_general;
 pub mod solve_symmetric;

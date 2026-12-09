@@ -5,6 +5,7 @@ pub mod cross;
 pub mod func_impl;
 pub mod info;
 pub mod lapack_eigh;
+pub mod lapack_qr;
 pub mod lapack_solve;
 pub(crate) mod layout;
 // the kit's callers land in C3; the allow goes with them
