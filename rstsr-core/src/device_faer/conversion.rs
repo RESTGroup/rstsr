@@ -197,7 +197,7 @@ impl<'a, R, T, D> DeviceChangeAPI<'a, DevB, R, T, D> for DevA
 where
     T: Clone + Send + Sync + 'a,
     D: DimAPI,
-    R: DataCloneAPI<Data = Vec<T>>,
+    R: DataCloneAPI<Data = <DevA as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = R;
     type ReprTo = DataRef<'a, Vec<T>>;

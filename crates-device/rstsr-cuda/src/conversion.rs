@@ -22,7 +22,7 @@ where
 impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCuda, R, T, D> for DeviceCpuSerial
 where
     T: Copy + Send + Sync + 'static,
-    R: DataCloneAPI<Data = Vec<T>>,
+    R: DataCloneAPI<Data = <DeviceCpuSerial as DeviceRawAPI<T>>::Raw>,
     D: DimAPI,
 {
     type Repr = DataOwned<CudaBuffer<T>>;
@@ -63,7 +63,7 @@ where
 impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCpuSerial, R, T, D> for DeviceCuda
 where
     T: Copy + Send + Sync + 'static,
-    R: DataCloneAPI<Data = CudaBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw>,
     D: DimAPI,
 {
     type Repr = DataOwned<Vec<T>>;
@@ -106,7 +106,7 @@ mod faer_impls {
     where
         T: Copy + Send + Sync + 'static,
         D: DimAPI,
-        R: DataCloneAPI<Data = Vec<T>>,
+        R: DataCloneAPI<Data = <DeviceFaer as DeviceRawAPI<T>>::Raw>,
     {
         type Repr = DataOwned<CudaBuffer<T>>;
         type ReprTo = DataOwned<CudaBuffer<T>>;
@@ -146,7 +146,7 @@ mod faer_impls {
     where
         T: Copy + Send + Sync + 'static,
         D: DimAPI,
-        R: DataCloneAPI<Data = CudaBuffer<T>>,
+        R: DataCloneAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw>,
     {
         type Repr = DataOwned<Vec<T>>;
         type ReprTo = DataOwned<Vec<T>>;
@@ -184,7 +184,7 @@ mod faer_impls {
 impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCuda, R, T, D> for DeviceCuda
 where
     T: Copy + Send + Sync + 'static,
-    R: DataCloneAPI<Data = CudaBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw>,
     D: DimAPI,
 {
     type Repr = R;

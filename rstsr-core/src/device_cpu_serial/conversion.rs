@@ -4,7 +4,7 @@ impl<'a, R, T, D> DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D> for DeviceCpuSer
 where
     T: Clone + Send + Sync + 'a,
     D: DimAPI,
-    R: DataCloneAPI<Data = Vec<T>>,
+    R: DataCloneAPI<Data = <DeviceCpuSerial as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = R;
     type ReprTo = DataRef<'a, Vec<T>>;

@@ -24,7 +24,7 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCuda, R, T, D> for DeviceCudaPinned
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = PinnedBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCudaPinned as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<CudaBuffer<T>>;
     type ReprTo = DataOwned<CudaBuffer<T>>;
@@ -69,7 +69,7 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCudaPinned, R, T, D> for DeviceCuda
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = CudaBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<PinnedBuffer<T>>;
     type ReprTo = DataOwned<PinnedBuffer<T>>;
@@ -112,7 +112,7 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCpuSerial, R, T, D> for DeviceCudaPi
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = PinnedBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCudaPinned as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<Vec<T>>;
     type ReprTo = DataOwned<Vec<T>>;
@@ -148,7 +148,7 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCudaPinned, R, T, D> for DeviceCpuSe
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = Vec<T>>,
+    R: DataCloneAPI<Data = <DeviceCpuSerial as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<PinnedBuffer<T>>;
     type ReprTo = DataOwned<PinnedBuffer<T>>;
@@ -192,7 +192,7 @@ mod faer_impls {
     where
         T: Copy + Send + Sync + 'static,
         D: DimAPI,
-        R: DataCloneAPI<Data = Vec<T>>,
+        R: DataCloneAPI<Data = <DeviceFaer as DeviceRawAPI<T>>::Raw>,
     {
         type Repr = DataOwned<PinnedBuffer<T>>;
         type ReprTo = DataOwned<PinnedBuffer<T>>;
@@ -231,7 +231,7 @@ mod faer_impls {
     where
         T: Copy + Send + Sync + 'static,
         D: DimAPI,
-        R: DataCloneAPI<Data = PinnedBuffer<T>>,
+        R: DataCloneAPI<Data = <DeviceCudaPinned as DeviceRawAPI<T>>::Raw>,
     {
         type Repr = DataOwned<Vec<T>>;
         type ReprTo = DataOwned<Vec<T>>;
