@@ -91,6 +91,135 @@ extern "C" __global__ void rstsr_pivots_slogdet(
 }
 "#;
 
+const LDL_SANITIZE_BODY: &str = r#"
+extern "C" __global__ void rstsr_ldl_sanitize(
+    const @PIV@* ipiv, rstsr_usz n, rstsr_usz ipiv_stride, int lower,
+    rstsr_usz* swap, int* pivots, rstsr_usz* perm, rstsr_usz perm_stride)
+{
+    // one thread: the scan of `ldl_sanitize_ipiv` is sequential, and so is
+    // the swap sequence it feeds
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    for (rstsr_usz k = 0; k < n; ++k) {
+        swap[k] = k;
+        pivots[k] = 0;
+        perm[k * perm_stride] = k;
+    }
+    int skip = 0;
+    for (rstsr_usz step = 0; step < n; ++step) {
+        rstsr_usz ind = lower ? step : (n - 1 - step);
+        if (skip) {
+            skip = 0;
+            continue;
+        }
+        @PIV@ cur = ipiv[ind * ipiv_stride];
+        if (cur > 0) {
+            // a 1x1 block; a malformed index is clamped (the CPU raises)
+            rstsr_usz p = (rstsr_usz)(cur - 1);
+            if (p >= n) p = 0;
+            if (p != ind) swap[ind] = swap[p];
+            pivots[ind] = 1;
+        } else if (cur < 0) {
+            // a 2x2 block: the partner row repeats the sign
+            long partner_ind = (long)ind + (lower ? 1 : -1);
+            int start = lower ? 0 : -1;
+            int paired = partner_ind >= 0 && partner_ind < (long)n
+                && cur == ipiv[(rstsr_usz)partner_ind * ipiv_stride];
+            if (!paired) {
+                pivots[ind] = -1;
+                continue;
+            }
+            rstsr_usz p = (rstsr_usz)(-(cur + 1));
+            if (p >= n) p = 0;
+            if (-cur != (@PIV@)(ind + 2)) swap[(rstsr_usz)partner_ind] = swap[p];
+            pivots[(rstsr_usz)((long)ind + start)] = 2;
+            skip = 1;
+        } else {
+            pivots[ind] = -1;
+        }
+    }
+    // the row-interchange sequence read in block order (`_ldl_construct_tri_factor`)
+    for (rstsr_usz step = 0; step < n; ++step) {
+        rstsr_usz ind = lower ? step : (n - 1 - step);
+        rstsr_usz s_ind = swap[ind];
+        if (s_ind != ind) {
+            rstsr_usz t = perm[ind * perm_stride];
+            perm[ind * perm_stride] = perm[s_ind * perm_stride];
+            perm[s_ind * perm_stride] = t;
+        }
+    }
+}
+"#;
+
+const LDL_SPLIT_BODY: &str = r#"
+extern "C" __global__ void rstsr_ldl_split(
+    const @T@* ldu, rstsr_usz n, rstsr_usz lsr, rstsr_usz lsc,
+    const int* pivots, int lower, int hermitian,
+    @T@* lu, rstsr_usz lur, rstsr_usz luc,
+    @T@* d, rstsr_usz dr, rstsr_usz dc)
+{
+    rstsr_usz i = (rstsr_usz)blockIdx.y * blockDim.y + threadIdx.y;
+    rstsr_usz j = (rstsr_usz)blockIdx.x * blockDim.x + threadIdx.x;
+    if (i >= n || j >= n) return;
+    // the diagonal of `d` and the unit diagonal of `lu`
+    if (i == j) {
+        d[i * dr + j * dc] = ldu[i * lsr + j * lsc];
+        lu[i * lur + j * luc] = @ONE@;
+        return;
+    }
+    if (lower ? (i < j) : (i > j)) return;
+    @T@ v = ldu[i * lsr + j * lsc];
+    // a 2x2 block's off-diagonal entry belongs to `d`, not to `lu`
+    int pair = lower ? (i == j + 1 && pivots[j] == 2) : (j == i + 1 && pivots[i] == 2);
+    if (pair) {
+        d[i * dr + j * dc] = v;
+        d[j * dr + i * dc] = @MIRROR@;
+        lu[i * lur + j * luc] = @ZERO@;
+    } else {
+        lu[i * lur + j * luc] = v;
+    }
+}
+"#;
+
+const LDL_INTERCHANGE_BODY: &str = r#"
+extern "C" __global__ void rstsr_ldl_interchange(
+    const rstsr_usz* swap, const int* pivots, rstsr_usz n, int lower,
+    @T@* lu, rstsr_usz srow, rstsr_usz scol)
+{
+    // one thread per column: within a column the swaps are sequential
+    for (rstsr_usz j = (rstsr_usz)blockIdx.x * blockDim.x + threadIdx.x; j < n;
+         j += (rstsr_usz)gridDim.x * blockDim.x) {
+        for (rstsr_usz step = 0; step < n; ++step) {
+            rstsr_usz ind = lower ? (n - 1 - step) : step;
+            rstsr_usz s_ind = swap[ind];
+            if (s_ind == ind) continue;
+            if (lower) {
+                rstsr_usz lo = (pivots[ind] == 0 && ind > 0) ? ind - 1 : ind;
+                if (j < lo) continue;
+            } else {
+                rstsr_usz hi = (pivots[ind] == 2) ? ind + 2 : ind + 1;
+                if (j >= hi) continue;
+            }
+            rstsr_usz ia = s_ind * srow + j * scol;
+            rstsr_usz ib = ind * srow + j * scol;
+            @T@ t = lu[ia];
+            lu[ia] = lu[ib];
+            lu[ib] = t;
+        }
+    }
+}
+"#;
+
+const LDL_PERM_INVERT_BODY: &str = r#"
+extern "C" __global__ void rstsr_ldl_perm_invert(
+    rstsr_usz* perm, rstsr_usz perm_stride, rstsr_usz* scratch, rstsr_usz n)
+{
+    // one thread: a permutation of `n` is its own inverse's transpose
+    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    for (rstsr_usz k = 0; k < n; ++k) scratch[perm[k * perm_stride]] = k;
+    for (rstsr_usz k = 0; k < n; ++k) perm[k * perm_stride] = scratch[k];
+}
+"#;
+
 /// `ipiv -= 1` in place (the CPU's `ipiv -= 1;` after the library call).
 pub(crate) fn zero_based<P: PivotWidth>(
     device: &DeviceCuda,
@@ -170,6 +299,149 @@ pub(crate) fn apply_row_perm<P: PivotWidth, T: CudaDType>(
         .arg_u64(srow as u64)
         .arg_u64(scol as u64)
         .arg_u64(ipiv.layout().stride()[0] as usize as u64)
+        .launch()
+}
+
+/// The pivot kit of `ldl`: `ldl_sanitize_ipiv`'s scan (the row-interchange
+/// sequence into `swap`, the block sizes into `pivots`) and the swap sequence
+/// read in block order (into `perm`, its inverse to be taken by
+/// [`ldl_perm_invert`]). One thread; a malformed pivot index is clamped
+/// because a kernel cannot raise the CPU's `InvalidValue` (a successful
+/// factorization never produces one).
+pub(crate) fn ldl_sanitize<P: PivotWidth>(
+    device: &DeviceCuda,
+    ipiv: TensorView<'_, P, DeviceCuda, Ix1>,
+    swap: &CudaBuffer<usize>,
+    pivots: &CudaBuffer<i32>,
+    mut perm: TensorViewMut<'_, usize, DeviceCuda, Ix1>,
+    lower: bool,
+) -> Result<()> {
+    let n = ipiv.shape()[0];
+    if n == 0 {
+        return Ok(());
+    }
+    let src = assemble_source(&[], &LDL_SANITIZE_BODY.replace("@PIV@", P::CNAME));
+    let key = make_key(device.ordinal_obj(), "rstsr_ldl_sanitize", &src, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    // SAFETY: the views and the two scratch buffers are live on this device;
+    // one thread plays the sequential scan
+    FlatLaunch::new(device.stream(), &f, 0)
+        .explicit_shape((1, 1, 1), (1, 1, 1))
+        .arg_u64(ipiv.as_ptr() as u64)
+        .arg_u64(n as u64)
+        .arg_u64(ipiv.layout().stride()[0] as usize as u64)
+        .arg_i32(lower as i32)
+        .arg_ptr(swap, 0)
+        .arg_ptr(pivots, 0)
+        .arg_u64(perm.as_mut_ptr() as u64)
+        .arg_u64(perm.layout().stride()[0] as usize as u64)
+        .launch()
+}
+
+/// The compact `?sytrf` output expanded to the explicit `d` and the permuted
+/// unit triangular `lu` (one thread per entry): the CPU's diagonal, strict
+/// triangle and 2x2 block loop of `ref_impl_ldl_into_f`.
+pub(crate) fn ldl_split<T: CudaBlasFloat>(
+    device: &DeviceCuda,
+    ldu: TensorView<'_, T, DeviceCuda, Ix2>,
+    pivots: &CudaBuffer<i32>,
+    mut lu: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+    mut d: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+    lower: bool,
+    hermitian: bool,
+) -> Result<()> {
+    let n = ldu.shape()[0];
+    if n == 0 {
+        return Ok(());
+    }
+    let t = T::CNAME;
+    let r = crate::kernels::exprs::t_real(t);
+    let complex = crate::dtype::is_complex_cname(t);
+    let body = LDL_SPLIT_BODY
+        .replace("@T@", t)
+        .replace("@ONE@", &if complex { format!("{t}(({r})1, ({r})0)") } else { format!("({t})1") })
+        .replace("@ZERO@", &if complex { format!("{t}(({r})0, ({r})0)") } else { format!("({t})0") })
+        .replace("@MIRROR@", if complex { "(hermitian ? rstsr_cconj(v) : v)" } else { "v" });
+    let src = assemble_source(T::INCLUDES, &body);
+    let key = make_key(device.ordinal_obj(), "rstsr_ldl_split", &src, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    let (lsr, lsc) = (ldu.layout().stride()[0] as usize, ldu.layout().stride()[1] as usize);
+    let (lur, luc) = (lu.layout().stride()[0] as usize, lu.layout().stride()[1] as usize);
+    let (dr, dc) = (d.layout().stride()[0] as usize, d.layout().stride()[1] as usize);
+    let tile = 16u32;
+    let grid = (n.div_ceil(tile as usize).min(MAX_BLOCKS) as u32, n.div_ceil(tile as usize).min(MAX_BLOCKS) as u32);
+    // SAFETY: the three views and the pivot buffer are live on this device
+    FlatLaunch::new(device.stream(), &f, 0)
+        .explicit_shape((grid.0, grid.1, 1), (tile, tile, 1))
+        .arg_u64(ldu.as_ptr() as u64)
+        .arg_u64(n as u64)
+        .arg_u64(lsr as u64)
+        .arg_u64(lsc as u64)
+        .arg_ptr(pivots, 0)
+        .arg_i32(lower as i32)
+        .arg_i32(hermitian as i32)
+        .arg_u64(lu.as_mut_ptr() as u64)
+        .arg_u64(lur as u64)
+        .arg_u64(luc as u64)
+        .arg_u64(d.as_mut_ptr() as u64)
+        .arg_u64(dr as u64)
+        .arg_u64(dc as u64)
+        .launch()
+}
+
+/// The row interchanges of the outer factor (one thread per column): the
+/// CPU's `_ldl_construct_tri_factor` swap loop of `ref_impl_ldl_into_f`.
+pub(crate) fn ldl_interchange<T: CudaBlasFloat>(
+    device: &DeviceCuda,
+    swap: &CudaBuffer<usize>,
+    pivots: &CudaBuffer<i32>,
+    mut lu: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+    lower: bool,
+) -> Result<()> {
+    let n = lu.shape()[0];
+    if n == 0 {
+        return Ok(());
+    }
+    let src = assemble_source(T::INCLUDES, &LDL_INTERCHANGE_BODY.replace("@T@", T::CNAME));
+    let key = make_key(device.ordinal_obj(), "rstsr_ldl_interchange", &src, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    let (srow, scol) = (lu.layout().stride()[0] as usize, lu.layout().stride()[1] as usize);
+    let grid = (n.div_ceil(BLOCK)).min(MAX_BLOCKS) as u32;
+    // SAFETY: the view and the two scratch buffers are live on this device;
+    // each column is owned by one thread
+    FlatLaunch::new(device.stream(), &f, 0)
+        .explicit_shape((grid, 1, 1), (BLOCK as u32, 1, 1))
+        .arg_ptr(swap, 0)
+        .arg_ptr(pivots, 0)
+        .arg_u64(n as u64)
+        .arg_i32(lower as i32)
+        .arg_u64(lu.as_mut_ptr() as u64)
+        .arg_u64(srow as u64)
+        .arg_u64(scol as u64)
+        .launch()
+}
+
+/// `perm` (the applied swap sequence) → its inverse, the CPU's `argsort`
+/// (one thread; `scratch` is free to be reused by the caller afterwards).
+pub(crate) fn ldl_perm_invert(
+    device: &DeviceCuda,
+    mut perm: TensorViewMut<'_, usize, DeviceCuda, Ix1>,
+    scratch: &CudaBuffer<usize>,
+    n: usize,
+) -> Result<()> {
+    if n == 0 {
+        return Ok(());
+    }
+    let src = assemble_source(&[], LDL_PERM_INVERT_BODY);
+    let key = make_key(device.ordinal_obj(), "rstsr_ldl_perm_invert", &src, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    // SAFETY: the view and the scratch buffer are live on this device
+    FlatLaunch::new(device.stream(), &f, 0)
+        .explicit_shape((1, 1, 1), (1, 1, 1))
+        .arg_u64(perm.as_mut_ptr() as u64)
+        .arg_u64(perm.layout().stride()[0] as usize as u64)
+        .arg_ptr(scratch, 0)
+        .arg_u64(n as u64)
         .launch()
 }
 

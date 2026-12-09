@@ -129,6 +129,81 @@ const PAIRS: &[Pair] = &[
         }],
     },
     Pair {
+        cpu: "rstsr-blas-traits/src/lapack_solve/sytrf.rs",
+        dev: "src/linalg/lapack_solve/sytrf.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["return Ok((a.clone_to_mut(), ipiv, 0));"],
+                dev: &["return Ok((a.clone_to_mut(), ipiv));"],
+                reason: "row M: the empty-matrix arm cannot hand `info` back; `run_with_info` collects it \
+                    from the slot, and a positive value is data rather than an error",
+            },
+            Exception {
+                cpu: &[
+                    "let ptr_a = a.view_mut().as_mut_ptr();",
+                    "let ptr_ipiv = ipiv.as_mut_ptr();",
+                    "let info = unsafe { B::driver_sytrf(order, uplo, n, ptr_a, lda, ptr_ipiv) };",
+                    "if info < 0 {",
+                    "map_lapack_info(info, \"Lapack SYTRF\")?;",
+                    "}",
+                    "Ok((a.clone_to_mut(), ipiv, info))",
+                ],
+                dev: &[
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack SYTRF\", InfoRule::NegativeOnly)?;",
+                    "unsafe { DeviceBLAS::driver_sytrf(&device, order, uplo, n, &mut a, lda, &mut ipiv, &info)? };",
+                    "info.report(&device, a.view())?;",
+                    "Ok((a.clone_to_mut(), ipiv))",
+                ],
+                reason: "rows M and P: the info contract is the `InfoSlot`, whose `NegativeOnly` rule is \
+                    the CPU's `if info < 0`; the seam takes the tensors and returns `Result`, and a positive \
+                    `info` is never read back",
+            },
+            Exception {
+                cpu: &[
+                    "let (a, ipiv, info) = self.run_with_info()?;",
+                    "map_lapack_info(info, \"Lapack SYTRF\")?;",
+                    "Ok((a, ipiv))",
+                ],
+                dev: &["self.run_with_info()"],
+                reason: "row M: a positive `info` means `D(info, info)` is exactly zero with complete \
+                    factors, so there is nothing to raise; the CPU maps every nonzero",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_solve/sysv.rs",
+        dev: "src/linalg/lapack_solve/sysv.rs",
+        exceptions: &[Exception {
+            cpu: &[
+                "let ptr_a = a.view_mut().as_mut_ptr();",
+                "let ptr_ipiv = ipiv.as_mut_ptr();",
+                "let mut b_scratch = if nrhs == 0 { Some(zeros_f(([n.max(1)], &device))?.into_dim::<Ix1>()) } else { None };",
+                "let ldb = if nrhs == 0 {",
+                "match order {",
+                "RowMajor => 1,",
+                "ColMajor => n.max(1),",
+                "}",
+                "} else {",
+                "b.view().testify_ld(order, \"B\")?",
+                "};",
+                "let ptr_b = match b_scratch.as_mut() {",
+                "Some(scratch) => scratch.as_mut_ptr(),",
+                "None => b.view_mut().as_mut_ptr(),",
+                "};",
+                "let info = unsafe { B::driver_sysv(order, uplo, n, nrhs, ptr_a, lda, ptr_ipiv, ptr_b, ldb) };",
+                "map_lapack_info(info, \"Lapack SYSV\")?;",
+            ],
+            dev: &[
+                "let info = InfoSlot::new_f(device.stream(), \"Lapack SYSV\", InfoRule::AnyNonzero)?;",
+                "unsafe { DeviceBLAS::driver_sysv(&device, order, uplo, n, nrhs, &mut a, lda, &mut ipiv, &mut b, &info)? };",
+                "info.report(&device, a.view())?;",
+                "info.report(&device, b.view())?;",
+            ],
+            reason: "rows M and P: the info contract is the `InfoSlot` (reported on both outputs) and the \
+                seam takes the tensors; zero `nrhs` skips the solve instead of passing a dummy `B`",
+        }],
+    },
+    Pair {
         cpu: "rstsr-blas-traits/src/lapack_eigh/syevd.rs",
         dev: "src/linalg/lapack_eigh/syevd.rs",
         exceptions: &[

@@ -56,6 +56,12 @@ impl InfoSlot {
         &mut self.buf
     }
 
+    /// What a nonzero `info` means for this slot's routine: the rule the
+    /// poison kernel and the bridged write-backs apply.
+    pub(crate) fn rule(&self) -> InfoRule {
+        self.rule
+    }
+
     /// The device pointer the library writes `info` through.
     pub(crate) fn device_ptr(&self) -> *mut i32 {
         self.buf.device_ptr() as *mut i32

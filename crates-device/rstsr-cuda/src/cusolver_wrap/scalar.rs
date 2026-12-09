@@ -18,6 +18,10 @@ pub trait CusolverScalar: CudaDType {
     /// The generic-API `computeType`: the operand's type category, complex
     /// included (the convention the reference implementations use).
     const CUDA_COMPUTE_TYPE: cudaDataType;
+    /// Whether the scalar is one of the complex dtypes: the routines whose
+    /// real and complex semantics differ (a symmetric factorization against a
+    /// Hermitian one) branch on it.
+    const IS_COMPLEX: bool;
 }
 
 impl CusolverScalar for f32 {
@@ -25,6 +29,7 @@ impl CusolverScalar for f32 {
     const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
+    const IS_COMPLEX: bool = false;
 }
 
 impl CusolverScalar for f64 {
@@ -32,6 +37,7 @@ impl CusolverScalar for f64 {
     const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
+    const IS_COMPLEX: bool = false;
 }
 
 impl CusolverScalar for Complex<f32> {
@@ -39,6 +45,7 @@ impl CusolverScalar for Complex<f32> {
     const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_C_32F;
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_C_32F;
+    const IS_COMPLEX: bool = true;
 }
 
 impl CusolverScalar for Complex<f64> {
@@ -46,6 +53,7 @@ impl CusolverScalar for Complex<f64> {
     const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_C_64F;
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_C_64F;
+    const IS_COMPLEX: bool = true;
 }
 
 #[cfg(test)]

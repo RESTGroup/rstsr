@@ -40,8 +40,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("src/lapack_solve/gesv.rs", "not translated (general-class gap notice)"),
     ("src/lapack_solve/getrf.rs", "not translated (general-class gap notice)"),
     ("src/lapack_solve/getri.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/sysv.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/sytrf.rs", "not translated (general-class gap notice)"),
     ("src/lapack_svd/gesdd.rs", "not translated (general-class gap notice)"),
     ("src/lapack_svd/gesvd.rs", "not translated (general-class gap notice)"),
     ("driver_impl/cblas/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
@@ -58,8 +56,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("driver_impl/lapack/solve/gesv.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/solve/getrf.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/solve/getri.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/sysv.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/sytrf.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/svd/gesdd.rs", "not translated (general-class gap notice)"),
     ("driver_impl/lapack/svd/gesvd.rs", "not translated (general-class gap notice)"),
 ];
@@ -71,6 +67,14 @@ const EXPRESSED_ELSEWHERE: &[(&str, &str)] = &[
     ("src/blas3/gemm.rs", "src/matmul/drivers/cublas.rs"),
     ("driver_impl/cblas/blas3/gemm.rs", "src/matmul/drivers/cublas.rs"),
 ];
+
+/// Device translations with no CPU source, and the reason (the reverse check's
+/// escape hatch: a device-only tier is a declared deviation, not an orphan).
+const DEVICE_ONLY: &[(&str, &str)] = &[(
+    "src/driver_impl/cusolver/solve/sytrs.rs",
+    "the generic Xsytrs solve has no CPU twin: `?sytrs` is not a builder on either tree, and its \
+     pivots are the generic entry's i64, so the composition lives in `solve/sysv.rs`",
+)];
 
 /// The CPU linalg entries (`rstsr-linalg-traits/src/blas_impl/<name>.rs`) and
 /// their device twins (`src/linalg/func_impl/<name>.rs`): one file per entry,
@@ -213,8 +217,19 @@ fn every_device_translation_has_a_cpu_source() {
         collect(&manifest("."), &manifest(root), &mut keys);
     }
     for key in &keys {
+        let declared = DEVICE_ONLY.iter().find(|(k, _)| k == key);
+        if declared.is_some() {
+            continue;
+        }
         if let Some(source) = cpu_path(key) {
             assert!(cpu.join(&source).is_file(), "{key}: orphan device translation, no CPU source at {source}");
+        }
+    }
+    for (key, reason) in DEVICE_ONLY {
+        assert!(!reason.is_empty(), "{key}: declared device-only without a reason");
+        assert!(manifest(key).is_file(), "{key}: declared device-only, but the file does not exist");
+        if let Some(source) = cpu_path(key) {
+            assert!(!cpu.join(&source).is_file(), "{key}: declared device-only, but a CPU source exists at {source}");
         }
     }
 }
@@ -229,6 +244,7 @@ fn no_declaration_is_listed_twice() {
     }
     check("UNIMPLEMENTED", UNIMPLEMENTED);
     check("EXPRESSED_ELSEWHERE", EXPRESSED_ELSEWHERE);
+    check("DEVICE_ONLY", DEVICE_ONLY);
     check("ENTRY_UNIMPLEMENTED", ENTRY_UNIMPLEMENTED);
     for (key, _) in UNIMPLEMENTED {
         assert!(

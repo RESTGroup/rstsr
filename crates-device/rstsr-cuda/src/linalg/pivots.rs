@@ -68,12 +68,175 @@ where
     unsafe { k::slogdet_from_factors(device, lu, ipiv, sign, logabs, det) }
 }
 
+/// The CPU's `ldl_sanitize_ipiv` plus the block-diagonal split of
+/// `ref_impl_ldl_into_f`, as four launches: the compact `?sytrf` / `?hetrf`
+/// factor `ldu` and its signed `ipiv` expanded into the pre-zeroed `lu`, `d`
+/// and `perm` (with `A = lu d lu^H`, or `lu^T` for the symmetric form, and
+/// `lu[perm, :]` triangular). The pivot work runs on the device: nothing is
+/// read back, and the malformed-pivot error the CPU raises is clamped here
+/// (a kernel cannot raise; a successful factorization never produces one).
+pub(crate) fn ldl_split<T, P>(
+    device: &DeviceCuda,
+    ldu: TensorView<'_, T, DeviceCuda, Ix2>,
+    ipiv: TensorView<'_, P, DeviceCuda, Ix1>,
+    mut lu: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+    mut d: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+    mut perm: TensorViewMut<'_, usize, DeviceCuda, Ix1>,
+    lower: bool,
+    hermitian: bool,
+) -> Result<()>
+where
+    T: CudaBlasFloat,
+    P: PivotWidth,
+{
+    let n = ldu.shape()[0];
+    rstsr_assert!(
+        lu.shape() == ldu.shape() && d.shape() == ldu.shape(),
+        InvalidLayout,
+        "ldl: the factors and `ldu` differ in shape"
+    )?;
+    rstsr_assert!(
+        ipiv.shape()[0] == n && perm.shape()[0] == n,
+        InvalidLayout,
+        "ldl: a pivot array of the wrong length"
+    )?;
+    if n == 0 {
+        return Ok(());
+    }
+    let swap = crate::buffer::CudaBuffer::<usize>::new_f(device.stream(), n)?;
+    let pivots = crate::buffer::CudaBuffer::<i32>::new_f(device.stream(), n)?;
+    k::ldl_sanitize(device, ipiv, &swap, &pivots, perm.view_mut(), lower)?;
+    k::ldl_split(device, ldu, &pivots, lu.view_mut(), d.view_mut(), lower, hermitian)?;
+    k::ldl_interchange(device, &swap, &pivots, lu.view_mut(), lower)?;
+    k::ldl_perm_invert(device, perm, &swap, n)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::linalg::lapack_solve::sytrf::DSYTRF;
     use num::complex::Complex64 as c64;
+    use num::Complex;
     use rstsr::prelude::*;
     use rstsr_linalg_traits::ref_impl_blas::lu_ipiv_to_perm;
+
+    /// The transpose of an `n x n` row-major host matrix.
+    fn transpose(a: &[f64], n: usize) -> Vec<f64> {
+        let mut out = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                out[i * n + j] = a[j * n + i];
+            }
+        }
+        out
+    }
+
+    /// `n x n` row-major product of two host matrices.
+    fn mm(a: &[f64], b: &[f64], n: usize) -> Vec<f64> {
+        let mut out = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                out[i * n + j] = (0..n).map(|k| a[i * n + k] * b[k * n + j]).sum();
+            }
+        }
+        out
+    }
+
+    /// The `n x n` `(lu, d, perm)` outputs of one split, pre-zeroed as the
+    /// CPU's `ref_impl_ldl_into_f` expects.
+    fn split_f64(
+        device: &DeviceCuda,
+        ldu: TensorView<'_, f64, DeviceCuda, Ix2>,
+        ipiv: TensorView<'_, i32, DeviceCuda, Ix1>,
+        lower: bool,
+    ) -> (Vec<f64>, Vec<f64>, Vec<usize>) {
+        let n = ldu.shape()[0];
+        let mut lu = TensorMutable::Owned(rt::asarray((vec![0.0f64; n * n], [n, n].c(), device)).into_dim::<Ix2>());
+        let mut d = TensorMutable::Owned(rt::asarray((vec![0.0f64; n * n], [n, n].c(), device)).into_dim::<Ix2>());
+        let mut perm = TensorMutable::Owned(rt::asarray((vec![0usize; n], [n].c(), device)).into_dim::<Ix1>());
+        ldl_split(device, ldu, ipiv, lu.view_mut(), d.view_mut(), perm.view_mut(), lower, true).rstsr_unwrap();
+        let lu_h = crate::transfer::d2h_full(lu.view().raw()).rstsr_unwrap();
+        let d_h = crate::transfer::d2h_full(d.view().raw()).rstsr_unwrap();
+        let perm_h = crate::transfer::d2h_full(perm.view().raw()).rstsr_unwrap();
+        (lu_h, d_h, perm_h)
+    }
+
+    /// The device split expands the compact factor as the CPU's
+    /// `ref_impl_ldl_into_f` does: exactly for a 1x1-only case, by
+    /// reconstruction `A = lu d lu^T` (with `lu[perm, :]` unit triangular) for
+    /// a factor carrying a 2x2 block, and with the conjugate mirror of a
+    /// Hermitian 2x2 block.
+    #[test]
+    fn the_ldl_split_matches_the_cpu_factor_expansion() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+
+        // [[2, 1], [1, 3]]: one 1x1 block, no interchange
+        let a = rt::asarray((vec![2.0f64, 1.0, 1.0, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let (ldu, ipiv) = DSYTRF::default().a(a.view()).uplo(Lower).build().rstsr_unwrap().run().rstsr_unwrap();
+        let (lu, d, perm) = split_f64(&device, ldu.view(), ipiv.view(), true);
+        assert_eq!(perm, [0, 1]);
+        let near = |a: f64, b: f64| (a - b).abs() < 1e-14;
+        assert!(near(lu[0], 1.0) && near(lu[1], 0.0), "{lu:?}");
+        assert!(near(lu[2], 0.5) && near(lu[3], 1.0), "{lu:?}");
+        assert!(near(d[0], 2.0) && near(d[1], 0.0), "{d:?}");
+        assert!(near(d[2], 0.0) && near(d[3], 2.5), "{d:?}");
+
+        // a symmetric matrix whose first pivot is 2x2 (zero diagonal)
+        let a_vals = vec![0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 1.0, 0.0, 0.0, 1.0, 3.0];
+        let a = rt::asarray((a_vals.clone(), [4, 4].c(), &device)).into_dim::<Ix2>();
+        let (ldu, ipiv) = DSYTRF::default().a(a.view()).uplo(Lower).build().rstsr_unwrap().run().rstsr_unwrap();
+        let (lu, d, perm) = split_f64(&device, ldu.view(), ipiv.view(), true);
+        // `lu[perm, :]` is unit lower triangular
+        for i in 0..4 {
+            for j in 0..4 {
+                let v = lu[perm[i] * 4 + j];
+                if j > i {
+                    assert!(near(v, 0.0), "row {i}, column {j}: {v}");
+                } else if j == i {
+                    assert!(near(v, 1.0), "row {i}, column {j}: {v}");
+                }
+            }
+        }
+        // A = lu d lu^T
+        let lud = mm(&lu, &d, 4);
+        let recon = mm(&lud, &transpose(&lu, 4), 4);
+        for (k, (&got, &want)) in recon.iter().zip(a_vals.iter()).enumerate() {
+            assert!(near(got, want), "entry {k}: {got} against {want}");
+        }
+
+        // a hand-built Hermitian 2x2 block: the mirror entry is conjugated
+        let v = Complex::new(1.0, -1.0);
+        let ldu = rt::asarray((
+            vec![Complex::new(0.0, 0.0), Complex::new(0.0, 0.0), v, Complex::new(0.0, 0.0)],
+            [2, 2].c(),
+            &device,
+        ))
+        .into_dim::<Ix2>();
+        let ipiv = rt::asarray((vec![-2i32, -2], [2].c(), &device)).into_dim::<Ix1>();
+        let n = 2;
+        let mut d =
+            TensorMutable::Owned(rt::asarray((vec![Complex::new(0.0, 0.0); 4], [2, 2].c(), &device)).into_dim::<Ix2>());
+        let mut lu =
+            TensorMutable::Owned(rt::asarray((vec![Complex::new(0.0, 0.0); 4], [n, n].c(), &device)).into_dim::<Ix2>());
+        let mut perm = TensorMutable::Owned(rt::asarray((vec![0usize; n], [n].c(), &device)).into_dim::<Ix1>());
+        ldl_split(&device, ldu.view(), ipiv.view(), lu.view_mut(), d.view_mut(), perm.view_mut(), true, true)
+            .rstsr_unwrap();
+        let d_h: Vec<Complex<f64>> = crate::transfer::d2h_full(d.view().raw()).rstsr_unwrap();
+        let lu_h: Vec<Complex<f64>> = crate::transfer::d2h_full(lu.view().raw()).rstsr_unwrap();
+        assert_eq!(d_h[2], v);
+        assert_eq!(d_h[1], v.conj());
+        assert_eq!(d_h[0], Complex::new(0.0, 0.0));
+        assert_eq!(lu_h, vec![
+            Complex::new(1.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.0, 0.0),
+            Complex::new(1.0, 0.0)
+        ]);
+    }
 
     /// The four kernels agree with the CPU helpers: the 0-based conversion,
     /// the LU permutation, the row swaps (both directions, both orders) and

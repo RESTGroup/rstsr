@@ -3,3 +3,5 @@
 //! `rstsr-blas-traits`.
 
 pub mod potrf;
+pub mod sysv;
+pub mod sytrf;

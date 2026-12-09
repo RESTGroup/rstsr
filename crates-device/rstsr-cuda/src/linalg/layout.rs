@@ -96,10 +96,12 @@ where
 /// Unpack: relay the column-major scratch's content into the caller's
 /// row-major operand (the same matrix, in the caller's storage); a
 /// column-major operand is left as the routine wrote it. The write-back is
-/// the CPU thunk's: it runs only when the routine's `info` is zero, which
-/// the kernel reads on the device (in stream order after the routine), so
-/// the host never waits for it. `name` is the operand a leading-dimension
-/// error names.
+/// the CPU thunk's: it runs only when the routine's `info` did not fail, the
+/// slot's [`crate::linalg::info::InfoRule`] saying what a failure is (any
+/// nonzero, or a negative value — `?sytrf`'s complete-factorization case) —
+/// the kernel reads the slot on the device, in stream order after the
+/// routine, so the host never waits for it. `name` is the operand a
+/// leading-dimension error names.
 ///
 /// # Safety
 /// `a` must be the operand `packed` was made from, unchanged in layout;
@@ -129,7 +131,7 @@ where
                 0,
                 [1, packed.ld],
                 [nrow, ncol],
-                Some(info.buf()),
+                Some((info.buf(), info.rule())),
             )
         },
         _ => Ok(()),

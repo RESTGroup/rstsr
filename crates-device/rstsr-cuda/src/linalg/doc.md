@@ -6,6 +6,7 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 |---|---|
 | [`blas3::trsm`](blas3::trsm) | the `trsm` builder (cuBLAS) and its seam trait |
 | [`lapack_solve::potrf`](lapack_solve::potrf) | the `potrf` builder (cuSOLVER) and its seam trait |
+| [`lapack_solve::sytrf`](lapack_solve::sytrf), [`lapack_solve::sysv`](lapack_solve::sysv) | the Bunch–Kaufman factorization and the symmetric solve builders (cuSOLVER) and their seam traits, with the device's pivot kit (`pivots`) |
 | [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolver builders (cuSOLVER) and their seam traits |
 | [`crate::driver_impl`] | the translations at the CPU `driver_impl/{cblas,lapack}/` paths: the typed FFI entry, the `_work` tier with the layout branch, the driver tier, the seam impl |
 | `layout` | the row-major bridge of the `_work` tiers: the pack and the write-back (the `lapack/` `RowMajor` arm of the BLAS devices) |
@@ -28,6 +29,16 @@ seam between them is the CPU's `<ROUTINE>DriverAPI`, redeclared beside the
 builder and implemented for `DeviceCuda` in the translation. Only the driver
 line and what it needs differ.
 
+## The route
+
+An X entry is preferred where it is ungated on every supported toolkit: it
+covers the four dtypes in one call, so the routine needs no per-routine scalar
+trait. Where the X entry needs a newer toolkit than the legacy typed entry
+does, the legacy one is taken, with the reason in the routine's translation
+doc. So `syevd` and `potrf` call `cusolverDnX<routine>`; `sytrf` takes the
+legacy typed factor (`cusolverDnXsytrf` is CUDA 13.4) and pairs it with the
+ungated `cusolverDnXsytrs`; `sygvd` (13.2) stays on the legacy typed call.
+
 The eigensolvers are translated in the CPU's three tiers (ADR-0009, the
 `lapacke-translation` recipe), in the routine's translation file: the typed
 FFI entry (`CusolverXxxScalar`, the `lapack_ffi::lapack::func_` of a CPU
@@ -41,6 +52,13 @@ statements. `potrf` carries its `_work` tier too (the CPU thunk's
 takes the flip route, so only a direct call reaches the row-major arm.
 `syevd` and `potrf` call the 64-bit generic entry (`cusolverDnX<routine>`),
 so they have no per-routine scalar trait: one call covers the four dtypes.
+`sytrf` and `sysv` route by the gate (see above): the legacy typed `?sytrf`
+is ungated where `cusolverDnXsytrf` needs CUDA 13.4, so the factorization is
+the legacy entry (one `CusolverSytrfScalar` body per dtype,
+with the host `lwork` query — the CPU vendor file's shape), and the solve is
+`cusolverDnXsytrs`, the generic entry, whose pivots are `i64`: the
+composition widens them with `astype` and gives the solve its own slot.
+There is no legacy `?hetrf`, so the Hermitian complex form is refused.
 `trsm` has no `_work` tier, as its CPU vendor file has none (cblas takes
 row-major natively).
 
