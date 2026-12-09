@@ -58,21 +58,23 @@ compiled subset explicit in one entry file.
 
 ## Linalg conformance body
 
-`entry_linalg_cuda` runs the shared `rt::linalg` body (47 tests, real and
-complex) for `cholesky`, `cho_factor`, `cho_solve`, `solve_triangular`,
-`eigh` and `eigvalsh`. Every test file of `linalg_func/` is a symlink to the
+`entry_linalg_cuda` runs the shared `rt::linalg` body (104 tests, real and
+complex) for the twelve entries: `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `det`,
+`slogdet` and `inv`. Every test file of `linalg_func/` is a symlink to the
 shared source (`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in
 the BLAS crates: the shared body moves a result to the host as a tensor
-(`host`: a row-major `DeviceCpuSerial` copy, one device read) and checks a
-triangle with `rt::tril`/`rt::triu` on it, so a change to a shared file
-reaches CUDA directly. The eigensolver files carry no device hook: their
+(`host`: a row-major `DeviceCpuSerial` copy, one device read), reads a buffer
+whole with `raw_vec` (one D2H), and checks a triangle with
+`rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
+directly. The eigensolver files carry no device hook: their
 cells are the BLAS devices' fingerprint values (1024 x 1024; the c64
 generalized cells at 128) and the residual/orthogonality checks on 5 x 5
 stacks.
 
 - `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
   (the dedicated-file exception of ADR-0012): they list the shared-body
-  modules — six in `func_f64`, and in `func_c64` the same set plus the
+  modules — twelve in `func_f64`, and in `func_c64` the same set plus the
   shared `generalized_eigh` — and carry the device hooks of the shared
   tests —
   `raising_device` (a failed factorization raises only under the

@@ -20,6 +20,17 @@ where
     rt::asarray((v, contig.layout().clone(), &DeviceCpuSerial::default())).into_dim::<D>()
 }
 
+/// The whole backend buffer of a tensor as a host `Vec<T>`: on a host device
+/// the storage clone `raw().to_vec()` gives, on a memory device a copy of it.
+pub(crate) fn raw_vec<T, R, D>(t: &TensorAny<R, T, DeviceBLAS, D>) -> Vec<T>
+where
+    R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>,
+    D: DimAPI,
+    DeviceBLAS: DeviceToCpuAPI<T>,
+{
+    DeviceToCpuAPI::<T>::to_cpu_vec(t.storage()).rstsr_unwrap()
+}
+
 /// Shape of a stack in the axis convention of the device order `order`
 /// (matrix axes last under `RowMajor`, first under `ColMajor`).
 pub(crate) fn stacked(batch: &[usize], inner: &[usize], order: FlagOrder) -> Vec<usize> {

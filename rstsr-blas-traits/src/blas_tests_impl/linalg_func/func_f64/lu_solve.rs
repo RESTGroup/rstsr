@@ -36,24 +36,24 @@ fn test_lu_solve() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<f64>('a');
     let b_vec = get_vec::<f64>('b');
-    let a = rt::asarray((&a_vec[..1024 * 1024], [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_vec[..1024 * 1024].to_vec(), [1024, 1024].c(), &device)).into_dim::<Ix2>();
     let packed: LuFactorOut = rt::linalg::lu_factor(a.view());
     let (lu, piv) = (&packed.lu, &packed.piv);
 
     // K = 1
-    let b = rt::asarray((&b_vec[..1024], [1024].c(), &device)).into_dim::<Ix1>();
+    let b = rt::asarray((b_vec[..1024].to_vec(), [1024].c(), &device)).into_dim::<Ix1>();
     let x = rt::linalg::lu_solve((lu, piv, &b));
     assert_eq!(x.shape(), &[1024]);
     assert!((fingerprint(&x) - -9.120066438822086).abs() < 1e-8);
 
     // K = 3
-    let b = rt::asarray((&b_vec[..1024 * 3], [1024, 3].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_vec[..1024 * 3].to_vec(), [1024, 3].c(), &device)).into_dim::<Ix2>();
     let x = rt::linalg::lu_solve((lu, piv, &b));
     assert_eq!(x.shape(), &[1024, 3]);
     assert!((fingerprint(&x) - 105.25988778050078).abs() < 1e-8);
 
     // transposed system
-    let b = rt::asarray((&b_vec[..1024], [1024].c(), &device)).into_dim::<Ix1>();
+    let b = rt::asarray((b_vec[..1024].to_vec(), [1024].c(), &device)).into_dim::<Ix1>();
     let x = rt::linalg::lu_solve((lu, piv, &b, FlagTrans::T));
     assert_eq!(x.shape(), &[1024]);
     assert!((fingerprint(&x) - 11.360947052714014).abs() < 1e-8);
@@ -100,9 +100,12 @@ fn test_lu_solve_relations() {
         let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b));
         let x_n = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b, NoTrans));
         assert!(rt::allclose(x.view(), x_n.view(), Some(1e-15)));
-        // ... and equals the general solve
-        let x_g = rt::linalg::solve_general((&a, &b));
-        assert!(rt::allclose(x.view(), x_g.view(), Some(1e-12)), "solve_general parity, {n}x{n}");
+        // ... and solves the system
+        check_solution(&a, &x, &b, NoTrans, 1e-12, "no-flag system");
+        // ... and equals the general solve, where the device has one
+        if let Some(x_g) = general_solve_oracle(a.view(), b.view()) {
+            assert!(rt::allclose(x.view(), x_g.view(), Some(1e-12)), "solve_general parity, {n}x{n}");
+        }
 
         // a permuted lu result (no p) cannot be solved from
         let permuted: LuOut = rt::linalg::lu((a.view(), true));
@@ -170,9 +173,13 @@ fn test_lu_solve_batch() {
                     let b_ij = slot(&b13, (0, j));
                     let x_ij = slot(&x, (i, j));
                     let x_f_ij = slot(&x_f, (i, j));
-                    let reference = rt::linalg::solve_general((&a_ij, &b_ij));
-                    assert!(rt::allclose(x_ij.view(), reference.view(), Some(1e-12)), "solution, {at}");
-                    assert!(rt::allclose(x_f_ij.view(), reference.view(), Some(1e-12)), "factor form, {at}");
+                    if let Some(reference) = general_solve_oracle(a_ij.view(), b_ij.view()) {
+                        assert!(rt::allclose(x_ij.view(), reference.view(), Some(1e-12)), "solution, {at}");
+                        assert!(rt::allclose(x_f_ij.view(), reference.view(), Some(1e-12)), "factor form, {at}");
+                    }
+                    let (b_ij_d, x_ij_d, x_f_ij_d) = (b_ij.into_dyn(), x_ij.into_dyn(), x_f_ij.into_dyn());
+                    check_solution(&a_ij, &x_ij_d, &b_ij_d, NoTrans, 1e-12, &format!("solution, {at}"));
+                    check_solution(&a_ij, &x_f_ij_d, &b_ij_d, NoTrans, 1e-12, &format!("factor form, {at}"));
                 }
             }
 
@@ -198,10 +205,10 @@ fn test_lu_solve_batch() {
             // device order, and in a work buffer written back otherwise; the
             // result is b either way
             let mut b_mut = mk(&b_vec[..3 * n * k], &[3], &[n, k]);
-            let ptr = b_mut.raw().as_ptr();
+            let ptr = b_mut.storage().as_ptr();
             let x_m = rt::linalg::lu_solve((&packed.lu, &packed.piv, b_mut.view_mut()));
             let x_ref = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b3));
-            assert_eq!(x_m.raw().as_ptr(), ptr, "the result is the b stack, {tag}");
+            assert_eq!(x_m.storage().as_ptr(), ptr, "the result is the b stack, {tag}");
             assert!(rt::allclose(x_m.view(), x_ref.view(), Some(1e-13)), "mutable b stack, {tag}");
             drop(x_m);
             assert!(rt::allclose(b_mut.view(), x_ref.view(), Some(1e-13)), "the b stack holds the solution, {tag}");
@@ -239,9 +246,9 @@ fn test_lu_solve_inplace() {
 
         // mutable b in the device order: solved in place, the result aliases b
         let mut b_mut = mk(&b_vec[..n * k], n, k, order);
-        let ptr = b_mut.raw().as_ptr();
+        let ptr = b_mut.storage().as_ptr();
         let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, b_mut.view_mut()));
-        assert_eq!(x.raw().as_ptr(), ptr, "in-place alias, {order:?}");
+        assert_eq!(x.storage().as_ptr(), ptr, "in-place alias, {order:?}");
         assert!(rt::allclose(x.view(), reference.view(), Some(1e-13)), "in-place, {order:?}");
 
         // owned b: consumed
@@ -254,9 +261,9 @@ fn test_lu_solve_inplace() {
             ColMajor => RowMajor,
         };
         let mut b_off = b.to_contig_f(other).unwrap().into_owned().into_dim::<Ix2>();
-        let ptr = b_off.raw().as_ptr();
+        let ptr = b_off.storage().as_ptr();
         let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, b_off.view_mut()));
-        assert_eq!(x.raw().as_ptr(), ptr, "off-order b alias, {order:?}");
+        assert_eq!(x.storage().as_ptr(), ptr, "off-order b alias, {order:?}");
         assert!(rt::allclose(x.view(), reference.view(), Some(1e-13)), "off-order b, {order:?}");
         assert!(rt::allclose(b_off.view(), reference.view(), Some(1e-13)), "off-order b written back, {order:?}");
 
@@ -266,15 +273,16 @@ fn test_lu_solve_inplace() {
         let (pn, pk) = (n + 2, k + 3);
         let mut buf = mk(&vec![f64::NAN; pn * pk], pn, pk, order);
         buf.i_mut((0..n, 0..k)).assign_f(b.view()).unwrap();
-        let ptr = buf.raw().as_ptr();
+        let ptr = buf.storage().as_ptr();
         let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, buf.i_mut((0..n, 0..k)).into_dim::<Ix2>()));
-        assert_eq!(x.raw().as_ptr(), ptr, "the solution is the padded b buffer, {order:?}");
+        assert_eq!(x.storage().as_ptr(), ptr, "the solution is the padded b buffer, {order:?}");
         assert!(rt::allclose(x.view(), reference.view(), Some(1e-13)), "padded b, {order:?}");
         drop(x);
+        let buf_h = host(&buf);
         for i in 0..pn {
             for j in 0..pk {
                 if i >= n || j >= k {
-                    assert!(buf[[i, j]].is_nan(), "padding ({i}, {j}), {order:?}");
+                    assert!(buf_h[[i, j]].is_nan(), "padding ({i}, {j}), {order:?}");
                 }
             }
         }
@@ -295,7 +303,7 @@ fn test_lu_solve_inplace() {
             RowMajor => (2 * n, n),
             ColMajor => (n, 2 * n),
         };
-        let stack = mk(&packed.lu.raw().to_vec().repeat(2), rows, cols, order);
+        let stack = mk(&raw_vec(&packed.lu).repeat(2), rows, cols, order);
         let lu_slot = match order {
             RowMajor => stack.i((n..2 * n, ..)),
             ColMajor => stack.i((.., n..2 * n)),
@@ -314,7 +322,7 @@ fn test_lu_solve_inplace() {
         let lu_strided = fbuf.i(strided).into_owned_keep_layout().into_dim::<Ix2>();
         assert!(lu_strided.stride().iter().all(|&s| s != 1), "the factors are fully strided, {order:?}");
         let mut piv_data = vec![usize::MAX; 2 * n];
-        for (i, &p) in packed.piv.raw().iter().enumerate() {
+        for (i, &p) in raw_vec(&packed.piv).iter().enumerate() {
             piv_data[2 * i] = p;
         }
         let piv_buf = rt::asarray((piv_data, [2 * n].c(), &device)).into_dim::<Ix1>();
@@ -362,14 +370,14 @@ fn test_lu_solve_overloads() {
     let r = rt::linalg::lu_solve((lu_m.view_mut(), piv_m.view_mut(), make_b())).into_dyn();
     check_x(r.view(), reference.view(), "(view_mut, view_mut, owned)");
     let mut b_m = make_b();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let r = rt::linalg::lu_solve((&packed.lu, &packed.piv, b_m.view_mut()));
-    assert_eq!(r.raw().as_ptr(), ptr, "view_mut b is solved in place");
+    assert_eq!(r.storage().as_ptr(), ptr, "view_mut b is solved in place");
     check_x(r.view().to_dyn(), reference.view(), "(&, &, view_mut)");
     let mut b_m = make_b();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let r = rt::linalg::lu_solve((lu_m.view_mut(), &packed.piv, b_m.view_mut()));
-    assert_eq!(r.raw().as_ptr(), ptr, "view_mut b is solved in place");
+    assert_eq!(r.storage().as_ptr(), ptr, "view_mut b is solved in place");
     check_x(r.view().to_dyn(), reference.view(), "(view_mut, &, view_mut)");
 
     // the transposition flag
@@ -391,9 +399,9 @@ fn test_lu_solve_overloads() {
     let r = rt::linalg::lu_solve((&factors, make_b())).into_dyn();
     check_x(r.view(), reference.view(), "(&LuResult, owned)");
     let mut b_m = make_b();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let r = rt::linalg::lu_solve((&factors, b_m.view_mut()));
-    assert_eq!(r.raw().as_ptr(), ptr);
+    assert_eq!(r.storage().as_ptr(), ptr);
     check_x(r.view().to_dyn(), reference.view(), "(&LuResult, view_mut)");
     let mut b_m = make_b();
     let r = rt::linalg::lu_solve((&factors, b_m.view_mut(), NoTrans));
@@ -411,9 +419,9 @@ fn test_lu_solve_overloads() {
     let r = rt::linalg::lu_solve(((packed.lu.clone(), packed.piv.clone()), make_b())).into_dyn();
     check_x(r.view(), reference.view(), "((owned, owned), owned)");
     let mut b_m = make_b();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let r = rt::linalg::lu_solve(((lu_m.view_mut(), piv_m.view_mut()), b_m.view_mut(), NoTrans));
-    assert_eq!(r.raw().as_ptr(), ptr);
+    assert_eq!(r.storage().as_ptr(), ptr);
     check_x(r.view().to_dyn(), reference.view(), "((view_mut, view_mut), view_mut, N)");
 
     // the result of lu_factor itself, by value and by reference
@@ -426,9 +434,9 @@ fn test_lu_solve_overloads() {
     let r = rt::linalg::lu_solve((rt::linalg::lu_factor(make_a()), make_b(), Trans)).into_dyn();
     check_x(r.view(), reference_t.view(), "(LuFactorResult, owned, T)");
     let mut b_m = make_b();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let r = rt::linalg::lu_solve((&packed, b_m.view_mut()));
-    assert_eq!(r.raw().as_ptr(), ptr);
+    assert_eq!(r.storage().as_ptr(), ptr);
     check_x(r.view().to_dyn(), reference.view(), "(&LuFactorResult, view_mut)");
 
     // fallible variants
@@ -438,7 +446,7 @@ fn test_lu_solve_overloads() {
     check_x(r.view(), reference.view(), "lu_solve_f, factor form");
 
     // the factors and piv are only read
-    assert_eq!(packed.lu.raw().to_vec(), rt::linalg::lu_factor(make_a()).lu.raw().to_vec());
+    assert_eq!(raw_vec(&packed.lu), raw_vec(&rt::linalg::lu_factor(make_a()).lu));
 }
 
 #[test]
@@ -450,15 +458,15 @@ fn test_lu_solve_singular() {
     let b: Tensor<f64, DeviceBLAS, Ix2> = rt::asarray((vec![1.0, 2.0, 3.0, 4.0], [2usize, 2].c(), &device)).into_dim();
     let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b));
     assert_eq!(x.shape(), &[2, 2]);
-    assert!(x.raw().iter().any(|v| !v.is_finite()));
+    assert!(raw_vec(&x).iter().any(|v| !v.is_finite()));
     let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b, Trans));
-    assert!(x.raw().iter().any(|v| !v.is_finite()));
+    assert!(raw_vec(&x).iter().any(|v| !v.is_finite()));
     // an all-zero matrix: every entry is nan or inf
     let a: Tensor<f64, DeviceBLAS, Ix2> = rt::zeros_f(([3usize, 3], &device)).unwrap().into_dim();
     let packed = rt::linalg::lu_factor(a.view());
     let b: Tensor<f64, DeviceBLAS, Ix2> = rt::ones_f(([3usize, 1], &device)).unwrap().into_dim();
     let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b));
-    assert!(x.raw().iter().all(|v| !v.is_finite()));
+    assert!(raw_vec(&x).iter().all(|v| !v.is_finite()));
 }
 
 #[test]

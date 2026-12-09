@@ -198,8 +198,14 @@ where
         let k = m.min(n);
         // SAFETY: the caller's contract is this function's
         let mut pivots: Tensor<i64, DeviceCuda, Ix1> = unsafe { empty_f(([k], device))?.into_dim::<Ix1>() };
+        // the row-major arm factors the tight packed scratch (`lda_t = m`), so the
+        // query must size for that leading dimension, not the caller's row stride
+        let lda_query = match order {
+            RowMajor => m.max(1),
+            _ => lda,
+        };
         // SAFETY: live operands; the sizes are host outputs
-        let mut workspace = unsafe { getrf_workspace(device, handle, &params, m, n, a.view().as_ptr(), lda)? };
+        let mut workspace = unsafe { getrf_workspace(device, handle, &params, m, n, a.view().as_ptr(), lda_query)? };
         // SAFETY: `a` is a live m x n operand, `pivots` k integers
         unsafe { getrf_work(device, order, m, n, a, lda, pivots.as_mut_ptr(), &params, &mut workspace, info)? };
         // the seam keeps the CPU's `i32` (D19): one kernel, not a read-back
@@ -262,6 +268,29 @@ mod tests {
         assert!((host[1] - 2.0).abs() < 1e-14, "{host:?}");
         assert!((host[2] - 0.5).abs() < 1e-14, "{host:?}");
         assert!((host[3] - 2.0).abs() < 1e-14, "{host:?}");
+    }
+
+    /// A tall row-major operand (`m > n`): the workspace query sizes for the
+    /// packed scratch's leading dimension, not the operand's row stride.
+    #[test]
+    fn tall_row_major_operand_sizes_the_workspace_for_the_packed_scratch() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        // A = [[1, 2], [3, 4], [5, 6]] row-major: both pivots interchange, and
+        // the packed factor is [[5, 6], [0.2, 0.8], [0.6, 0.5]]
+        let a = rt::asarray((vec![1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0], [3, 2].c(), &device)).into_dim::<Ix2>();
+        let (a, ipiv) = DGETRF::default().a(a.view()).build().rstsr_unwrap().run_with_info().rstsr_unwrap();
+        let host: Vec<f64> = crate::transfer::d2h_full(a.view().to_contig(RowMajor).raw()).rstsr_unwrap();
+        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(pivots, [2, 2], "the library's [3, 3] minus one");
+        assert!((host[0] - 5.0).abs() < 1e-14, "{host:?}");
+        assert!((host[1] - 6.0).abs() < 1e-14, "{host:?}");
+        assert!((host[2] - 0.2).abs() < 1e-14, "{host:?}");
+        assert!((host[3] - 0.8).abs() < 1e-14, "{host:?}");
+        assert!((host[4] - 0.6).abs() < 1e-14, "{host:?}");
+        assert!((host[5] - 0.5).abs() < 1e-14, "{host:?}");
     }
 
     /// A singular matrix is data for the tier that returns the factors

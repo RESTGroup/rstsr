@@ -11,12 +11,12 @@ fn test_lu_solve() {
     let device = DeviceBLAS::default();
     let a_vec = get_vec::<c64>('a');
     let b_vec = get_vec::<c64>('b');
-    let a = rt::asarray((&a_vec[..1024 * 1024], [1024, 1024].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_vec[..1024 * 1024].to_vec(), [1024, 1024].c(), &device)).into_dim::<Ix2>();
     let packed: LuFactorOut = rt::linalg::lu_factor(a.view());
     let (lu, piv) = (&packed.lu, &packed.piv);
 
     // K = 1
-    let b = rt::asarray((&b_vec[..1024], [1024, 1].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_vec[..1024].to_vec(), [1024, 1].c(), &device)).into_dim::<Ix2>();
     let x = rt::linalg::lu_solve((lu, piv, &b));
     assert_eq!(x.shape(), &[1024, 1]);
     assert!((fingerprint(&x.abs()) - 22.15319665971149).abs() < 1e-8);
@@ -56,12 +56,16 @@ fn test_lu_solve_relations() {
             let x_f = rt::linalg::lu_solve((&factors, &b.view(), trans));
             assert!(((x_f.view() - x.view()).abs().max_f().unwrap()) < 1e-13, "factor form, TensorView of b, {tag}");
         }
-        // no flag: A x = b; and the general solve agrees
+        // no flag: A x = b
         let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b));
         let x_n = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b, NoTrans));
         assert!(((x.view() - x_n.view()).abs().max_f().unwrap()) < 1e-14);
-        let x_g = rt::linalg::solve_general((&a, &b));
-        assert!(((x.view() - x_g.view()).abs().max_f().unwrap()) < 1e-12, "solve_general parity, {n}x{n}");
+        let residual = (rt::matmul(a.view(), x.view()) - b.view()).abs().max_f().unwrap();
+        assert!(residual < 1e-12, "no-flag residual {residual}, {n}x{n}");
+        // ... and equals the general solve, where the device has one
+        if let Some(x_g) = general_solve_oracle(a.view(), b.view()) {
+            assert!(((x.view() - x_g.view()).abs().max_f().unwrap()) < 1e-12, "solve_general parity, {n}x{n}");
+        }
     }
 
     // a batch stack on both device orders, stored in the device order (in
@@ -91,17 +95,20 @@ fn test_lu_solve_relations() {
                     };
                     v.into_owned_keep_layout().into_dim::<Ix2>()
                 };
-                let reference = rt::linalg::solve_general((&pick(&a), &pick(&b)));
-                let x_i = pick(&x);
-                assert!(((x_i.view() - reference.view()).abs().max_f().unwrap()) < 1e-12, "slot {i}, {tag}");
+                let (a_i, b_i, x_i) = (pick(&a), pick(&b), pick(&x));
+                let residual = (rt::matmul(a_i.view(), x_i.view()) - b_i.view()).abs().max_f().unwrap();
+                assert!(residual < 1e-12, "slot {i} residual {residual}, {tag}");
+                if let Some(reference) = general_solve_oracle(a_i.view(), b_i.view()) {
+                    assert!(((x_i.view() - reference.view()).abs().max_f().unwrap()) < 1e-12, "slot {i}, {tag}");
+                }
             }
             // a mutable b stack is solved in its own buffer when stored in the
             // device order, and in a work buffer written back otherwise; the
             // result is b either way
             let mut b_mut = mk(&b_data, &[3], &[n, k]);
-            let ptr = b_mut.raw().as_ptr();
+            let ptr = b_mut.storage().as_ptr();
             let x_m = rt::linalg::lu_solve((&packed.lu, &packed.piv, b_mut.view_mut()));
-            assert_eq!(x_m.raw().as_ptr(), ptr, "in place, {tag}");
+            assert_eq!(x_m.storage().as_ptr(), ptr, "in place, {tag}");
             assert!(((x_m.view() - x.view()).abs().max_f().unwrap()) < 1e-14, "mutable b stack, {tag}");
             drop(x_m);
             assert!(
@@ -142,7 +149,7 @@ fn test_lu_solve_layouts() {
         let lu_s = fbuf.i(strided).into_dim::<Ix2>();
         assert!(lu_s.stride().iter().all(|&s| s != 1), "the factors are fully strided, {order:?}");
         let mut piv_data = vec![usize::MAX; 2 * n];
-        for (i, &p) in packed.piv.raw().iter().enumerate() {
+        for (i, &p) in raw_vec(&packed.piv).iter().enumerate() {
             piv_data[2 * i] = p;
         }
         let piv_buf = rt::asarray((piv_data, [2 * n].c(), &device)).into_dim::<Ix1>();
@@ -197,9 +204,9 @@ fn test_lu_solve_overloads() {
     // consumed b is solved in place; the fallible variants
     let reference = rt::linalg::lu_solve((&packed.lu, &packed.piv, &make_b()));
     let mut b_m = make_b();
-    let ptr = b_m.raw().as_ptr();
+    let ptr = b_m.storage().as_ptr();
     let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, b_m.view_mut()));
-    assert_eq!(x.raw().as_ptr(), ptr, "mutable b is solved in place");
+    assert_eq!(x.storage().as_ptr(), ptr, "mutable b is solved in place");
     assert!(((x.view().to_dyn() - reference.view()).abs().max_f().unwrap()) < 1e-13);
     // fallible variants
     let x = rt::linalg::lu_solve_f((&packed.lu, &packed.piv, &make_b())).unwrap();
@@ -250,7 +257,7 @@ fn test_lu_solve_singular_and_zero_size() {
     let packed = rt::linalg::lu_factor(a.view());
     let b: Tensor<c64, DeviceBLAS, Ix2> = rt::ones_f(([2usize, 1], &device)).unwrap().into_dim();
     let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b));
-    assert!(x.raw().iter().any(|v| !v.re.is_finite() || !v.im.is_finite()));
+    assert!(raw_vec(&x).iter().any(|v| !v.re.is_finite() || !v.im.is_finite()));
 
     // N == 0 and K == 0
     for order in [RowMajor, ColMajor] {

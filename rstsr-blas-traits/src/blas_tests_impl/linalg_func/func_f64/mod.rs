@@ -5,7 +5,7 @@ pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
 // test helpers: host copies, leading blocks, stacking
-pub(crate) use super::{called_triangle, host, leading_block, other_triangle, stack_tensor, stacked};
+pub(crate) use super::{called_triangle, host, leading_block, other_triangle, raw_vec, stack_tensor, stacked};
 
 mod cho_factor;
 mod cho_solve;

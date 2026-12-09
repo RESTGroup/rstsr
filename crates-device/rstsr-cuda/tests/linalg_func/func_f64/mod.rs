@@ -5,16 +5,12 @@ pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
 // the host copy of a result, for the tests' element reads
-pub(crate) use super::{called_triangle, host, other_triangle, stack_tensor, stacked};
+pub(crate) use super::{called_triangle, host, other_triangle, raw_vec, stack_tensor, stacked};
 use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
 // the entries CUDA implements; the other modules of the shared body are not
-// compiled. The LU family (`lu`, `lu_factor`, `lu_solve`) is not here yet: its
-// shared bodies read the raw backend buffers on the host (`raw()`, `iter()`),
-// so they are not device neutral; `tests/entry_develop/test_linalg_entries.rs`
-// carries its device coverage until the bodies are converted (a gap notice in
-// the plan). The `det` family is here: it only reads through `to_scalar`,
-// which the device serves by a D2H copy.
+// compiled. The `det` family reads its results through `to_scalar` and the LU
+// family through `raw_vec`, both one D2H copy on the device.
 mod cho_factor;
 mod cho_solve;
 mod cholesky;
@@ -22,6 +18,9 @@ mod det;
 mod eigh;
 mod eigvalsh;
 mod inv;
+mod lu;
+mod lu_factor;
+mod lu_solve;
 mod slogdet;
 mod solve_triangular;
 
