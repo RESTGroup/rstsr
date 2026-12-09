@@ -101,15 +101,15 @@ fn test_cholesky_nd_submatrix_inplace() {
         let mut b = slot(slot_idx);
         let sub: Vec<f64> = (0..9).map(|j| b[(2 + j / 3) * n + 2 + j % 3]).collect();
         let l = rt::linalg::cholesky(rt::asarray((sub, [3, 3].c(), &device)));
-        let l = host(&l).raw().clone();
+        let l = host_row_major(&l);
         for i in 0..3 {
             for j in 0..3 {
-                b[(2 + i) * n + 2 + j] = l[i * 3 + j];
+                b[(2 + i) * n + 2 + j] = l[[i, j]];
             }
         }
         b
     };
-    let a = host(&a);
+    let a = host_row_major(&a);
     for k in 0..2 {
         let want = expect_a(k);
         assert_eq!(a.raw().to_vec()[k * n * n..(k + 1) * n * n], want, "slot {k}");

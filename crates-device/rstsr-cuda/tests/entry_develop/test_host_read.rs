@@ -61,3 +61,22 @@ fn test_padded_operand_reads_visible_window() {
     assert_eq!(h.layout().shape(), &[2, 3]);
     assert_eq!(h.raw(), &vec![11.0, 12.0, 13.0, 21.0, 22.0, 23.0], "padded rows are not read");
 }
+
+#[test]
+fn test_col_major_device_reads_device_order() {
+    if !rstsr_cuda::registry::is_available() {
+        eprintln!("skipping: no CUDA device visible");
+        return;
+    }
+    let mut device = DeviceCuda::default();
+    device.set_default_order(ColMajor);
+    // no `.c()`: the shape alone lets the device order pick the layout, and the
+    // flat data is then the storage order of that layout
+    let a = rt::asarray((vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0], [2, 3], &device)).into_dim::<Ix2>();
+    assert!(a.f_contig(), "operands are created in the device order");
+
+    let h = read_host(&a, device.default_order());
+    assert_eq!(h.raw(), &vec![1.0, 4.0, 2.0, 5.0, 3.0, 6.0], "the host copy keeps the device order");
+    // fixture comparisons relayout first: row-major values whatever the device order
+    assert_eq!(h.into_contig(RowMajor).raw(), &vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+}

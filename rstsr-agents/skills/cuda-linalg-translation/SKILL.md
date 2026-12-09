@@ -311,6 +311,10 @@ info.report(&device, a.view())?;
   `DeviceBLAS: DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>` with
   `R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>`, which is why
   every conversion impl keeps its storage bound in the same projection form.
+  Host values carry the operand device's order, so a body comparing flat data
+  against fixture rows (row-major text data) reads it through
+  `host_row_major`, never `host(..).raw()`; comparisons between two `host`
+  tensors, against zeros, or through `[[i, j]]` are order-free.
   The device is asked through
   hooks that live in the per-dtype `mod.rs`: `raising_device` (a device on
   which a failed factorization raises) and the solve oracles (`None` where

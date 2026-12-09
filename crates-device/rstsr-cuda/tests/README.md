@@ -65,7 +65,8 @@ complex) for the twelve entries: `cholesky`, `cho_factor`, `cho_solve`,
 shared source (`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in
 the BLAS crates: the shared body moves a result to the host as a tensor
 (`host`: one device read through `DeviceChangeAPI`, contiguous in the
-device's default order), reads a buffer whole with `raw_vec` (one D2H), and
+device's default order; `host_row_major` when the values meet row-major
+fixture data), reads a buffer whole with `raw_vec` (one D2H), and
 checks a triangle with
 `rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
 directly. The eigensolver files carry no device hook: their

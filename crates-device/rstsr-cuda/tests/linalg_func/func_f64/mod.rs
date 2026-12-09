@@ -5,7 +5,7 @@ pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
 // the host copy of a result, for the tests' element reads
-pub(crate) use super::{called_triangle, host, other_triangle, raw_vec, stack_tensor, stacked};
+pub(crate) use super::{called_triangle, host, host_row_major, other_triangle, raw_vec, stack_tensor, stacked};
 use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
 // the entries CUDA implements; the other modules of the shared body are not

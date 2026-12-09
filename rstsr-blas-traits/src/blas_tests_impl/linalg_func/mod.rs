@@ -22,6 +22,19 @@ where
     host.into_contig(cpu.default_order())
 }
 
+/// The tensor on the host, contiguous in `RowMajor`: for comparisons against
+/// fixture data and literals, which are row-major whatever the device order.
+pub(crate) fn host_row_major<'a, T, R, D>(t: &'a TensorAny<R, T, DeviceBLAS, D>) -> Tensor<T, DeviceCpuSerial, D>
+where
+    T: Clone + Send + Sync + 'static,
+    D: DimAPI,
+    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>,
+    DeviceBLAS: DeviceStorageAPI<T> + DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>,
+    <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>>::ReprTo: DataIntoCowAPI<'a>,
+{
+    host(t).into_contig(RowMajor)
+}
+
 /// The whole backend buffer of a tensor as a host `Vec<T>`: on a host device
 /// the storage clone `raw().to_vec()` gives, on a memory device a copy of it.
 pub(crate) fn raw_vec<T, R, D>(t: &TensorAny<R, T, DeviceBLAS, D>) -> Vec<T>
@@ -94,11 +107,12 @@ where
     R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
     DeviceBLAS: DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, Ix2, Ix2>,
 {
-    let t = host(t);
+    let t = host_row_major(t);
     match uplo {
         Lower => rt::triu((&t, 1)),
         Upper => rt::tril((&t, -1)),
     }
+    .into_contig(RowMajor)
     .raw()
     .clone()
 }
