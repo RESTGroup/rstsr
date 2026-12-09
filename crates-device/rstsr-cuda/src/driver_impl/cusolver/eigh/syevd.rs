@@ -19,132 +19,14 @@
 //! (`lda_t = n.max(1)`), the routine is called with `uplo` as given, and
 //! the result is written back only on `info == 0`.
 
-use crate::buffer::CudaBuffer;
-use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
+use crate::cusolver_wrap::{flags, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
 use crate::linalg::info::InfoSlot;
 use crate::linalg::lapack_eigh::syevd::CusolverSyevdDriverAPI;
 use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
-use cudarc::cusolver::sys::{
-    cusolverDnCheevd, cusolverDnCheevd_bufferSize, cusolverDnDsyevd, cusolverDnDsyevd_bufferSize, cusolverDnSsyevd,
-    cusolverDnSsyevd_bufferSize, cusolverDnZheevd, cusolverDnZheevd_bufferSize,
-};
-use duplicate::duplicate_item;
-use num::Complex;
-
-/// The scalars the `cusolverDn<t>(syevd|heevd)` pair covers: one routine per
-/// dtype, the complex stem being `he`. The FFI atom is
-/// [`CusolverScalar::Atom`], a fact of the library, not of the routine. The
-/// real type is a [`CudaDType`]: the eigenvalues are written as `T::Real`.
-pub trait CusolverSyevdScalar: CudaBlasFloat<Real: CudaDType> + CusolverScalar {
-    /// `cusolverDn<t>syevd_bufferSize`: the workspace in elements.
-    ///
-    /// # Safety
-    /// `a` and `w` live device pointers (alignment only).
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn syevd_buffer_size(
-        handle: &CusolverHandle,
-        jobz: char,
-        uplo: FlagUpLo,
-        n: usize,
-        a: *const Self,
-        lda: usize,
-        w: *const Self::Real,
-        lwork: &mut usize,
-    ) -> Result<()>;
-
-    /// One column-major `cusolverDn<t>syevd` call, enqueued on the handle's
-    /// stream; `info` is written to device memory.
-    ///
-    /// # Safety
-    /// `a`, `w`, `workspace`, `info` live device pointers on the handle's
-    /// stream; `workspace` at least `lwork` elements.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn syevd(
-        handle: &CusolverHandle,
-        jobz: char,
-        uplo: FlagUpLo,
-        n: usize,
-        a: *mut Self,
-        lda: usize,
-        w: *mut Self::Real,
-        workspace: *mut Self::Atom,
-        lwork: usize,
-        info: *mut i32,
-    ) -> Result<()>;
-}
-
-#[duplicate_item(
-    T             syevd_func        buffer_size_func;
-   [f32          ] [cusolverDnSsyevd] [cusolverDnSsyevd_bufferSize];
-   [f64          ] [cusolverDnDsyevd] [cusolverDnDsyevd_bufferSize];
-   [Complex<f32> ] [cusolverDnCheevd] [cusolverDnCheevd_bufferSize];
-   [Complex<f64> ] [cusolverDnZheevd] [cusolverDnZheevd_bufferSize];
-)]
-impl CusolverSyevdScalar for T {
-    unsafe fn syevd_buffer_size(
-        handle: &CusolverHandle,
-        jobz: char,
-        uplo: FlagUpLo,
-        n: usize,
-        a: *const Self,
-        lda: usize,
-        w: *const Self::Real,
-        lwork: &mut usize,
-    ) -> Result<()> {
-        let mut lwork_i32 = 0i32;
-        // SAFETY: the caller guarantees live `a` and `w`
-        let status = unsafe {
-            buffer_size_func(
-                handle.cu(),
-                flags::jobz(jobz)?,
-                flags::uplo(uplo),
-                i32::try_from(n)?,
-                // the library declares `a` mutable; it is used for alignment only
-                a.cast::<Self::Atom>().cast_mut(),
-                i32::try_from(lda)?,
-                w,
-                &mut lwork_i32,
-            )
-        };
-        crate::cusolver_wrap::check("syevd buffer size", status)?;
-        *lwork = usize::try_from(lwork_i32)?;
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn syevd(
-        handle: &CusolverHandle,
-        jobz: char,
-        uplo: FlagUpLo,
-        n: usize,
-        a: *mut Self,
-        lda: usize,
-        w: *mut Self::Real,
-        workspace: *mut Self::Atom,
-        lwork: usize,
-        info: *mut i32,
-    ) -> Result<()> {
-        // SAFETY: the caller guarantees live `a`, `w`, `workspace`, `info`
-        let status = unsafe {
-            syevd_func(
-                handle.cu(),
-                flags::jobz(jobz)?,
-                flags::uplo(uplo),
-                i32::try_from(n)?,
-                a.cast::<Self::Atom>(),
-                i32::try_from(lda)?,
-                w,
-                workspace,
-                i32::try_from(lwork)?,
-                info,
-            )
-        };
-        crate::cusolver_wrap::check("syevd", status)
-    }
-}
+use cudarc::cusolver::sys::{cusolverDnXsyevd, cusolverDnXsyevd_bufferSize};
 
 /// The LAPACKE `_work` tier of `syevd`: the layout branch of the CPU
 /// thunk. Column-major: the caller's buffer through its `lda`. Row-major:
@@ -156,10 +38,10 @@ impl CusolverSyevdScalar for T {
 /// `info == 0` only, which the kernel reads on the device.
 ///
 /// # Safety
-/// `a` a live `[n, n]` operand on the device; `w` `n` reals; `workspace`
-/// `lwork` atoms; all on the device's stream.
+/// `a` a live `[n, n]` operand on the device; `w` `n` reals; `workspace` the
+/// pair sized by the driver tier's query; all on the device's stream.
 #[allow(clippy::too_many_arguments)]
-pub unsafe fn syevd_work<T: CusolverSyevdScalar>(
+pub(crate) unsafe fn syevd_work<T: CudaBlasFloat<Real: CudaDType> + CusolverScalar>(
     device: &DeviceCuda,
     order: FlagOrder,
     jobz: char,
@@ -167,8 +49,8 @@ pub unsafe fn syevd_work<T: CusolverSyevdScalar>(
     n: usize,
     a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
     w: *mut T::Real,
-    workspace: *mut T::Atom,
-    lwork: usize,
+    params: &Params,
+    workspace: &mut XWorkspace,
     info: &InfoSlot,
 ) -> Result<()> {
     let handle = device
@@ -185,7 +67,28 @@ pub unsafe fn syevd_work<T: CusolverSyevdScalar>(
     )?;
     // Allocate memory for temporary array(s) and transpose input matrices
     let mut packed = pack_r2c(device, order, a.view_mut(), "A")?;
-    T::syevd(handle, jobz, uplo, n, packed.ptr(), packed.ld(), w, workspace, lwork, info.device_ptr())?;
+    // SAFETY: live operands; the workspace pair is sized by the driver tier
+    let status = unsafe {
+        cusolverDnXsyevd(
+            handle.cu(),
+            params.cu(),
+            flags::jobz(jobz)?,
+            flags::uplo(uplo),
+            i64::try_from(n)?,
+            T::CUDA_DATA_TYPE,
+            packed.ptr().cast::<core::ffi::c_void>(),
+            i64::try_from(packed.ld())?,
+            T::CUDA_W_TYPE,
+            w.cast::<core::ffi::c_void>(),
+            T::CUDA_COMPUTE_TYPE,
+            workspace.device_ptr_mut(),
+            workspace.device_bytes(),
+            workspace.host_ptr_mut(),
+            workspace.host_bytes(),
+            info.device_ptr(),
+        )
+    };
+    crate::cusolver_wrap::check("syevd", status)?;
     // Transpose output matrices (the CPU thunk: only on `info == 0`)
     unpack_c2r(device, order, &packed, a.view_mut(), "A", info)
 }
@@ -195,7 +98,7 @@ pub unsafe fn syevd_work<T: CusolverSyevdScalar>(
 /// compute call through the `_work` tier — two separate statements.
 impl<T> CusolverSyevdDriverAPI<T> for DeviceCuda
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
 {
     #[allow(clippy::too_many_arguments)]
     unsafe fn driver_syevd(
@@ -219,15 +122,32 @@ where
             ColMajor => a.view().testify_ld(ColMajor, "A")?,
             RowMajor => n.max(1),
         };
-        let mut lwork = 0;
-        T::syevd_buffer_size(handle, jobz, uplo, n, a.view().as_ptr(), lda_query, w, &mut lwork)?;
-        // the queried size, floored at one element (the CPU's `MAX(1, ·)` clamp)
-        let lwork = lwork.max(1);
-        // allocate memory for work arrays
-        // (a failed allocation is the CPU's `-1010`, raised as a `MemoryError`)
-        let mut workspace = CudaBuffer::<T::Atom>::new_f(device.stream(), lwork)?;
+        let params = Params::new_f()?;
+        let mut device_bytes = 0;
+        let mut host_bytes = 0;
+        // SAFETY: live operands; the sizes are host outputs
+        let status = unsafe {
+            cusolverDnXsyevd_bufferSize(
+                handle.cu(),
+                params.cu(),
+                flags::jobz(jobz)?,
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                T::CUDA_DATA_TYPE,
+                a.view().as_ptr().cast::<core::ffi::c_void>(),
+                i64::try_from(lda_query)?,
+                T::CUDA_W_TYPE,
+                w.cast::<core::ffi::c_void>(),
+                T::CUDA_COMPUTE_TYPE,
+                &mut device_bytes,
+                &mut host_bytes,
+            )
+        };
+        crate::cusolver_wrap::check("syevd buffer size", status)?;
+        // allocate the pair (a failed allocation is the CPU's `-1010`)
+        let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
         // call the routine
-        syevd_work(device, order, jobz, uplo, n, a, w, workspace.device_ptr_mut(), lwork, info)
+        syevd_work(device, order, jobz, uplo, n, a, w, &params, &mut workspace, info)
     }
 }
 #[cfg(test)]
@@ -255,11 +175,12 @@ mod tests {
         let buf: Tensor<f64, DeviceCuda, Ix2> = unsafe { TensorBase::new_unchecked(storage, layout) };
         let mut a = TensorMutable::Owned(buf);
         let mut w = unsafe { empty_f(([2].c(), &device)) }.rstsr_unwrap().into_dim::<Ix1>();
-        let mut workspace = CudaBuffer::<f64>::new_f(device.stream(), 1).rstsr_unwrap();
+        let params = Params::new_f().rstsr_unwrap();
+        let mut workspace = XWorkspace::new_f(&device, 1, 0).rstsr_unwrap();
         let info = InfoSlot::new_f(device.stream(), "Lapack SYEVD", InfoRule::AnyNonzero).rstsr_unwrap();
         // SAFETY: live buffers; the call must refuse before enqueuing
         let err = unsafe {
-            syevd_work(&device, RowMajor, 'N', Lower, 2, &mut a, w.as_mut_ptr(), workspace.device_ptr_mut(), 1, &info)
+            syevd_work(&device, RowMajor, 'N', Lower, 2, &mut a, w.as_mut_ptr(), &params, &mut workspace, &info)
         }
         .expect_err("refused");
         assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");

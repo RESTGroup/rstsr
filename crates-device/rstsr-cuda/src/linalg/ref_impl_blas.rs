@@ -12,11 +12,12 @@
 //! `ref_impl_eigh_generalized_f` (the `sygvd` scalar) are the two halves and
 //! `ref_impl_eigh_f` dispatches on `b`.
 
+use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
-use crate::driver_impl::cusolver::eigh::syevd::CusolverSyevdScalar;
 use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
 use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
+use crate::dtype::CudaDType;
 use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
 use crate::linalg::lapack_eigh::sygvd::SYGVD;
@@ -128,7 +129,7 @@ type EighOutput<'a, T> =
 /// NaN-filled and recorded, or raised under the `linalg_check_info` flag.
 pub fn ref_impl_eigh_simple_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
 {
     let EighArgs_ { a, b, uplo, eigvals_only, eig_type: _, subset_by_index, subset_by_value, driver } = eigh_args;
     // the generalized problem is the other branch's: refuse it rather than discard `b`
@@ -187,7 +188,7 @@ where
 /// either).
 pub fn ref_impl_eigh_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
 where
-    T: CusolverSyevdScalar + CusolverSygvdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar + CusolverSygvdScalar,
 {
     if eigh_args.b.is_some() {
         ref_impl_eigh_generalized_f(eigh_args)

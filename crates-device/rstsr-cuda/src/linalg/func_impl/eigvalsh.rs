@@ -5,9 +5,10 @@
 //! `linalg_check_info` flag the call raises the eigensolver error as the CPU
 //! does. A mutable input is scratch and must be treated as destroyed.
 
+use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
-use crate::driver_impl::cusolver::eigh::syevd::CusolverSyevdScalar;
 use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
+use crate::dtype::CudaDType;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
@@ -30,7 +31,7 @@ pub fn blas_impl_eigvalsh_f<T>(
     uplo: FlagUpLo,
 ) -> Result<Tensor<T::Real, DeviceCuda, IxD>>
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
 {
     let device = a.device().clone();
     let order = device.default_order();
@@ -138,7 +139,7 @@ where
 )]
 impl<ImplType> EigvalshAPI<DeviceCuda> for (Tr, FlagUpLo)
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
 {
@@ -156,7 +157,7 @@ where
 )]
 impl<ImplType> EigvalshAPI<DeviceCuda> for Tr
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
 {
@@ -178,7 +179,7 @@ where
 )]
 impl<ImplType> EigvalshAPI<DeviceCuda> for (Tr, FlagUpLo)
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
 {
@@ -198,7 +199,7 @@ where
 )]
 impl<ImplType> EigvalshAPI<DeviceCuda> for Tr
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
 {
@@ -292,7 +293,7 @@ where
 
 impl<'a, 'b, T> EigvalshAPI<DeviceCuda> for EighArgs<'a, 'b, DeviceCuda, T>
 where
-    T: CusolverSyevdScalar + CusolverSygvdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar + CusolverSygvdScalar,
 {
     type Out = Tensor<T::Real, DeviceCuda, Ix1>;
     fn eigvalsh_f(self) -> Result<Self::Out> {
@@ -305,7 +306,7 @@ where
 
 impl<'a, 'b, T> EigvalshAPI<DeviceCuda> for EighArgs_<'a, 'b, DeviceCuda, T>
 where
-    T: CusolverSyevdScalar + CusolverSygvdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar + CusolverSygvdScalar,
 {
     type Out = Tensor<T::Real, DeviceCuda, Ix1>;
     fn eigvalsh_f(self) -> Result<Self::Out> {
