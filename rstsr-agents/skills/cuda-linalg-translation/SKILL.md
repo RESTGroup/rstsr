@@ -290,6 +290,11 @@ info.report(&device, a.view())?;
   `lwork.max(1)` elements. No cache: a cached key once omitted the triangle
   — the lower and the upper blocked `potrf` need different sizes — and the
   query takes `uplo` itself.
+- The generic `X` entries also take a host workspace: `XWorkspace` backs it
+  with page-locked, word-aligned memory. The `*_bufferSize` size is
+  independent of the operand address (translation rule:
+  `driver-translation-parity` row Q), and `Xgesvd`'s host workspace makes
+  its call block the host.
 - Allocation is stream-ordered where the context has memory pools
   (`cuMemAllocAsync` / `cuMemFreeAsync` on the allocation stream): there a
   dropping `CudaBuffer` adds no synchronization.

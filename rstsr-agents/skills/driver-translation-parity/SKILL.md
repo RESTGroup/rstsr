@@ -216,6 +216,12 @@ Reading the table: a `_work` arm on the device is the CPU arm with rows
 F, I, K, A, P applied and **nothing else**. A builder is the CPU builder
 with rows M and (for the driver call) P applied.
 
+Row Q has a pointer half as well: the generic `X` entries' row-major arm
+queries with null, not the caller's address or the packed scratch. The
+`*_bufferSize` size follows the shape and leading dimension; the caller
+pointer, an odd offset and null return the same size, which the unit test
+in `cusolver_wrap/x_routine.rs` pins.
+
 ## 6. The shape, worked: `syevd`
 
 The CPU translation arm (`rstsr-blas-traits/driver_impl/lapack/eigh/syevd.rs`,
