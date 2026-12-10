@@ -135,10 +135,10 @@ pub unsafe fn fn_work(
                 None
             };
 
-            let a_slice = from_raw_parts_mut(a, n * lda);
+            let a_slice = operand_slice_mut(a, n, n, lda);
             let la = Layout::new_unchecked([n, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([n, n], [1, lda_t as isize], 0);
-            let b_slice = from_raw_parts_mut(b, n * ldb);
+            let b_slice = operand_slice_mut(b, n, n, ldb);
             let lb = Layout::new_unchecked([n, n], [ldb as isize, 1], 0);
             let lb_t = Layout::new_unchecked([n, n], [1, ldb_t as isize], 0);
             // Transpose input matrices
@@ -181,7 +181,7 @@ pub unsafe fn fn_work(
                 return -1011;
             }
             if let Some(vl_t) = vl_t {
-                let vl_slice = from_raw_parts_mut(vl, n * ldvl);
+                let vl_slice = operand_slice_mut(vl, n, n, ldvl);
                 let lvl = Layout::new_unchecked([n, n], [ldvl as isize, 1], 0);
                 let lvl_t = Layout::new_unchecked([n, n], [1, ldvl_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(vl_slice, &lvl, &vl_t, &lvl_t).is_err() {
@@ -189,7 +189,7 @@ pub unsafe fn fn_work(
                 }
             }
             if let Some(vr_t) = vr_t {
-                let vr_slice = from_raw_parts_mut(vr, n * ldvr);
+                let vr_slice = operand_slice_mut(vr, n, n, ldvr);
                 let lvr = Layout::new_unchecked([n, n], [ldvr as isize, 1], 0);
                 let lvr_t = Layout::new_unchecked([n, n], [1, ldvr_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(vr_slice, &lvr, &vr_t, &lvr_t).is_err() {
@@ -321,10 +321,10 @@ impl GGEVDriverAPI<T> for DeviceBLAS {
         pack_eigenvalues(&alphar, &alphai, from_raw_parts_mut(alpha, n));
         from_raw_parts_mut(beta, n).copy_from_slice(&beta_real);
         if let Some(vl_real) = vl_real {
-            unpack_real_eigvecs(order, n, ldvl, &vl_real, &alphai, from_raw_parts_mut(vl, n * ldvl));
+            unpack_real_eigvecs(order, n, ldvl, &vl_real, &alphai, operand_slice_mut(vl, n, n, ldvl));
         }
         if let Some(vr_real) = vr_real {
-            unpack_real_eigvecs(order, n, ldvr, &vr_real, &alphai, from_raw_parts_mut(vr, n * ldvr));
+            unpack_real_eigvecs(order, n, ldvr, &vr_real, &alphai, operand_slice_mut(vr, n, n, ldvr));
         }
         info
     }
@@ -454,10 +454,10 @@ pub unsafe fn fn_work(
                 None
             };
 
-            let a_slice = from_raw_parts_mut(a, n * lda);
+            let a_slice = operand_slice_mut(a, n, n, lda);
             let la = Layout::new_unchecked([n, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([n, n], [1, lda_t as isize], 0);
-            let b_slice = from_raw_parts_mut(b, n * ldb);
+            let b_slice = operand_slice_mut(b, n, n, ldb);
             let lb = Layout::new_unchecked([n, n], [ldb as isize, 1], 0);
             let lb_t = Layout::new_unchecked([n, n], [1, ldb_t as isize], 0);
             // Transpose input matrices
@@ -500,7 +500,7 @@ pub unsafe fn fn_work(
                 return -1011;
             }
             if let Some(vl_t) = vl_t {
-                let vl_slice = from_raw_parts_mut(vl, n * ldvl);
+                let vl_slice = operand_slice_mut(vl, n, n, ldvl);
                 let lvl = Layout::new_unchecked([n, n], [ldvl as isize, 1], 0);
                 let lvl_t = Layout::new_unchecked([n, n], [1, ldvl_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(vl_slice, &lvl, &vl_t, &lvl_t).is_err() {
@@ -508,7 +508,7 @@ pub unsafe fn fn_work(
                 }
             }
             if let Some(vr_t) = vr_t {
-                let vr_slice = from_raw_parts_mut(vr, n * ldvr);
+                let vr_slice = operand_slice_mut(vr, n, n, ldvr);
                 let lvr = Layout::new_unchecked([n, n], [ldvr as isize, 1], 0);
                 let lvr_t = Layout::new_unchecked([n, n], [1, ldvr_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(vr_slice, &lvr, &vr_t, &lvr_t).is_err() {

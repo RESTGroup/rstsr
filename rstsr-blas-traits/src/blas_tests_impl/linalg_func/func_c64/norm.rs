@@ -89,11 +89,11 @@ fn test_matrix_norm_layouts() {
             let d0: f64 = rt::linalg::matrix_norm((s0_t.view(), "nuc")).to_scalar();
             let d1: f64 = rt::linalg::matrix_norm((s1_t.view(), "nuc")).to_scalar();
             assert_eq!(n.shape(), &[2]);
-            assert!((n[[0]] - d0).abs() < 1e-12, "{order:?}/{stored:?} slot 0");
-            assert!((n[[1]] - d1).abs() < 1e-12, "{order:?}/{stored:?} slot 1");
+            assert!((n.i(0).to_scalar() - d0).abs() < 1e-12, "{order:?}/{stored:?} slot 0");
+            assert!((n.i(1).to_scalar() - d1).abs() < 1e-12, "{order:?}/{stored:?} slot 1");
             // and the fro norms scale with the slot factor
             let f = rt::linalg::matrix_norm((stacked.view(), "fro"));
-            assert!((f[[1]] - 2.0 * f[[0]]).abs() < 1e-12);
+            assert!((f.i(1).to_scalar() - 2.0 * f.i(0).to_scalar()).abs() < 1e-12);
         }
 
         // strided batch: every second slot of a 4-slot buffer (slots {0, 2}
@@ -132,8 +132,8 @@ fn test_matrix_norm_layouts() {
         let ref2 = rt::asarray((s0.iter().map(|x| 3.0 * x).collect::<Vec<c64>>(), [2, 2].c(), &device));
         let d0: f64 = rt::linalg::matrix_norm((ref0.view(), "fro")).to_scalar();
         let d1: f64 = rt::linalg::matrix_norm((ref2.view(), "fro")).to_scalar();
-        assert!((nd[[0]] - d0).abs() <= 1e-12 + 1e-12 * d0.abs());
-        assert!((nd[[1]] - d1).abs() <= 1e-12 + 1e-12 * d1.abs());
+        assert!((nd.i(0).to_scalar() - d0).abs() <= 1e-12 + 1e-12 * d0.abs());
+        assert!((nd.i(1).to_scalar() - d1).abs() <= 1e-12 + 1e-12 * d1.abs());
     }
 }
 

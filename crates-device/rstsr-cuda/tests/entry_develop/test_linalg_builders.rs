@@ -9,7 +9,10 @@ use num::{Complex, One, Zero};
 use rstsr::prelude::*;
 use rstsr_cuda::dtype::CudaDType;
 use rstsr_cuda::linalg::blas3::trsm::{TRSM, ZTRSM};
+use rstsr_cuda::linalg::lapack_qr::geqrf::{DGEQRF, ZGEQRF};
+use rstsr_cuda::linalg::lapack_qr::orgqr::{DORGQR, ZORGQR};
 use rstsr_cuda::linalg::lapack_solve::potrf::POTRF;
+use rstsr_cuda::linalg::lapack_svd::gesvd::{DGESVD, ZGESVD};
 use rstsr_cuda::linalg::{poisoned_f, LinalgPoison};
 use rstsr_cuda::prelude_dev::*;
 
@@ -371,6 +374,129 @@ fn failed_allocation_leaves_the_witness_unchanged() {
     let refused = rstsr_cuda::buffer::CudaBuffer::<f64>::new_f(dev.stream(), usize::MAX);
     assert!(refused.is_err(), "a length past the address space is refused");
     assert_eq!(rstsr_cuda::buffer::alloc_trace_delta(), before, "a refused allocation leaves no live buffer");
+}
+
+/* #region the svd builder (gesvd) */
+
+/// `A = U diag(S) Vt` with orthonormal factors: a tall, a wide and a square
+/// operand, both storage orders, both device orders, both `full_matrices`
+/// settings. The wide operand is the arm the device's `Xgesvd` cannot take on
+/// its own (it refuses `m < n`), so the driver factors its conjugate transpose.
+#[test]
+fn gesvd_reconstructs_every_shape_and_order() {
+    require_cuda!();
+    let mut dev = DeviceCuda::new(0);
+    for order in [RowMajor, ColMajor] {
+        dev.set_default_order(order);
+        for (m, n) in [(7usize, 4usize), (4, 7), (5, 5)] {
+            let k = m.min(n);
+            let rows: Vec<Vec<f64>> =
+                (0..m).map(|i| (0..n).map(|j| ((i * 7 + j * 3 + i * j) % 11) as f64 - 5.0).collect()).collect();
+            for storage in [RowMajor, ColMajor] {
+                let a = upload(&rows, storage, &dev);
+                let a_ref = a.clone();
+                for full in [false, true] {
+                    let at = format!("{m}x{n}, {order:?}/{storage:?}, full={full}");
+                    let (s, u, vt, superb) =
+                        DGESVD::default().a(a.view()).full_matrices(full).build().unwrap().run().unwrap();
+                    let (u, vt) = (u.expect("compute_uv"), vt.expect("compute_uv"));
+                    assert_eq!(s.shape(), &[k], "s shape, {at}");
+                    assert_eq!(superb.shape(), &[k.saturating_sub(1)], "superb shape, {at}");
+                    let s_host = host_nd(&s.view());
+                    assert!(s_host.windows(2).all(|w| w[0] >= w[1]), "s descending, {at}: {s_host:?}");
+                    assert!(s_host.iter().all(|&x| x >= 0.0), "s nonnegative, {at}");
+                    let (ucols, vtrows) = if full { (m, n) } else { (k, k) };
+                    assert_eq!(u.view().shape(), &[m, ucols], "U shape, {at}");
+                    assert_eq!(vt.view().shape(), &[vtrows, n], "Vt shape, {at}");
+                    let rebuild = rt::matmul(rt::matmul(u.view().i((.., ..k)), rt::diag(&s)), vt.view().i((..k, ..)));
+                    assert!(rt::allclose(rebuild, a_ref.view(), Some(1e-11)), "A = U S Vt, {at}");
+                    let gram_u = rt::matmul(u.view().t(), u.view());
+                    let eye_u: Tensor<f64, DeviceCuda, Ix2> = eye(ucols, order, &dev);
+                    assert!(rt::allclose(gram_u, eye_u.view(), Some(1e-11)), "U^T U = I, {at}");
+                    let gram_v = rt::matmul(vt.view(), vt.view().t());
+                    let eye_v: Tensor<f64, DeviceCuda, Ix2> = eye(vtrows, order, &dev);
+                    assert!(rt::allclose(gram_v, eye_v.view(), Some(1e-11)), "Vt Vt^T = I, {at}");
+                }
+                // the factor call copies an immutable operand
+                assert_eq!(host_nd(&a.view()), host_nd(&a_ref.view()), "immutable a untouched, {order:?}/{storage:?}");
+            }
+        }
+    }
+    dev.set_default_order(RowMajor);
+}
+
+/// The complex pair: `A = U diag(S) V^H`, checked on the conjugate transpose
+/// (the one a wide operand's factors are relayed through).
+#[test]
+fn gesvd_complex_reconstructs() {
+    require_cuda!();
+    let dev = DeviceCuda::new(0);
+    let (m, n) = (3usize, 5usize);
+    let k = m.min(n);
+    let rows: Vec<Vec<Complex<f64>>> = (0..m)
+        .map(|i| (0..n).map(|j| Complex::new(((i * 5 + j) % 7) as f64 - 3.0, ((i + j * 3) % 5) as f64 - 2.0)).collect())
+        .collect();
+    for storage in [RowMajor, ColMajor] {
+        let a = upload(&rows, storage, &dev);
+        let a_ref = a.clone();
+        let (s, u, vt, _) = ZGESVD::default().a(a.view()).full_matrices(false).build().unwrap().run().unwrap();
+        let (u, vt) = (u.expect("compute_uv"), vt.expect("compute_uv"));
+        let at = format!("complex {m}x{n}, {storage:?}");
+        assert_eq!(u.view().shape(), &[m, k], "U shape, {at}");
+        assert_eq!(vt.view().shape(), &[k, n], "Vt shape, {at}");
+        let rebuild = rt::matmul(rt::matmul(u.view(), rt::diag(&s)), vt.view());
+        assert!(rt::allclose(rebuild, a_ref.view(), Some(1e-11)), "A = U S V^H, {at}");
+        let gram_u = rt::matmul(u.view().t().conj(), u.view());
+        let eye_k: Tensor<Complex<f64>, DeviceCuda, Ix2> = eye(k, RowMajor, &dev);
+        assert!(rt::allclose(gram_u, eye_k.view(), Some(1e-11)), "U^H U = I, {at}");
+        let gram_v = rt::matmul(vt.view(), vt.view().t().conj());
+        assert!(rt::allclose(gram_v, eye_k.view(), Some(1e-11)), "Vt Vt^H = I, {at}");
+    }
+}
+
+/// `compute_uv = false` returns the values only, and they agree with the
+/// factorized call's.
+#[test]
+fn gesvd_values_only_agrees_with_the_factors() {
+    require_cuda!();
+    let dev = DeviceCuda::new(0);
+    let rows: Vec<Vec<f64>> = (0..6).map(|i| (0..4).map(|j| ((i * 3 + j * 5) % 13) as f64 - 6.0).collect()).collect();
+    let a = upload(&rows, ColMajor, &dev);
+    let (s, u, vt, superb) = DGESVD::default().a(a.view()).compute_uv(false).build().unwrap().run().unwrap();
+    assert!(u.is_none() && vt.is_none(), "no factors without compute_uv");
+    assert_eq!(s.shape(), &[4], "one value per column");
+    assert_eq!(superb.shape(), &[3], "minmn - 1");
+    let (s2, ..) = DGESVD::default().a(a.view()).build().unwrap().run().unwrap();
+    assert!(
+        rt::allclose(s.view(), s2.view(), Some(1e-14)),
+        "the same values either way: {:?} vs {:?}",
+        host_nd(&s.view()),
+        host_nd(&s2.view())
+    );
+}
+
+/// What the builder's result owns: `s`, the factors and the zero-filled
+/// `superb` slot.
+#[cfg(feature = "alloc_trace")]
+#[test]
+fn gesvd_owns_what_the_cpu_result_owns() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let rows: Vec<Vec<f64>> = (0..6).map(|i| (0..4).map(|j| ((i * 5 + j * 2) % 9) as f64 - 4.0).collect()).collect();
+    // warm-up: the first poison-mode call creates the stream's poison slot
+    drop(DGESVD::default().a(upload(&rows, ColMajor, &dev).view()).build().unwrap().run().unwrap());
+    let a = upload(&rows, ColMajor, &dev);
+    witness!(
+        4,
+        "gesvd, immutable a: s + u + vt + superb",
+        DGESVD::default().a(a.view()).build().unwrap().run().unwrap()
+    );
+    let a = upload(&rows, ColMajor, &dev);
+    witness!(
+        2,
+        "gesvd, values only: s + superb",
+        DGESVD::default().a(a.view()).compute_uv(false).build().unwrap().run().unwrap()
+    );
 }
 
 /* #region the eigh builders (syevd / sygvd) */
@@ -824,4 +950,104 @@ fn sygvd_failed_row_major_call_leaves_the_operand_untouched() {
     assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
     let after = host_nd(&a.view());
     assert_eq!(after, before, "the failed row-major operand must be left as it was");
+}
+
+/// QR through the two builders: `A = Q R` with an orthonormal `Q`, for both
+/// device orders and both storage orders; the row-major operand runs the pack
+/// bridge, the column-major one the direct call.
+#[test]
+fn geqrf_orgqr_reconstruct_both_orders() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let mut dev = DeviceCuda::new(0);
+    let rows: Vec<Vec<f64>> = (0..7).map(|i| (0..5).map(|j| ((i * 5 + j * 3) % 11) as f64 - 5.0).collect()).collect();
+    for order in [RowMajor, ColMajor] {
+        dev.set_default_order(order);
+        for storage in [RowMajor, ColMajor] {
+            let a = upload(&rows, storage, &dev);
+            let a_ref = a.clone();
+            let (h, tau) = DGEQRF::default().a(a.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+            assert_eq!(tau.shape(), &[5], "one reflector per column, {order:?}/{storage:?}");
+            let q = DORGQR::default().a(h.view()).tau(tau.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+            assert_eq!(q.view().shape(), &[7, 5], "Q is m x n, {order:?}/{storage:?}");
+            let r = rt::triu(h.view().i((0..5, ..)));
+            assert!(
+                rt::allclose(rt::matmul(q.view(), r.view()), a_ref.view(), Some(1e-12)),
+                "A = Q R, {order:?}/{storage:?}"
+            );
+            let qtq = rt::matmul(q.view().t(), q.view());
+            let eye_k: Tensor<f64, DeviceCuda, Ix2> = eye(5, order, &dev);
+            assert!(rt::allclose(qtq, eye_k.view(), Some(1e-12)), "Q^T Q = I, {order:?}/{storage:?}");
+        }
+    }
+    dev.set_default_order(RowMajor);
+}
+
+/// The complex pair: `?ungqr` reflects the columns of a Hermitian `Q`.
+#[test]
+fn geqrf_orgqr_complex_reconstruct() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let data: Vec<Complex<f64>> = (0..4 * 3)
+        .map(|k| Complex::new(((k * 7 + 1) % 9) as f64 / 3.0 - 1.0, ((k * 5 + 2) % 7) as f64 / 4.0 - 0.5))
+        .collect();
+    let a = rt::asarray((data, [4, 3].c(), &dev)).into_dim::<Ix2>();
+    let a_ref = a.clone();
+    let (h, tau) = ZGEQRF::default().a(a.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+    let q = ZORGQR::default().a(h.view()).tau(tau.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+    let r = rt::triu(h.view().i((0..3, ..)));
+    assert!(rt::allclose(rt::matmul(q.view(), r.view()), a_ref.view(), Some(1e-12)), "A = Q R");
+    let qhq = rt::matmul(q.view().t().conj(), q.view());
+    let eye_k: Tensor<Complex<f64>, DeviceCuda, Ix2> = eye(3, RowMajor, &dev);
+    assert!(rt::allclose(qhq, eye_k.view(), Some(1e-12)), "Q^H Q = I");
+}
+
+/// `orgqr`'s shape contract: `m >= n >= k`, and `tau` long enough.
+#[test]
+fn orgqr_checks_its_shape_contract() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let wide = rt::ones(([3, 5], &dev)).into_dim::<Ix2>();
+    let tau: Tensor<f64, DeviceCuda, Ix1> = rt::zeros(([5], &dev)).into_dim::<Ix1>();
+    let err =
+        DORGQR::default().a(wide.view()).tau(tau.view()).build().unwrap().run().err().expect("m < n must be refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+
+    let square = rt::ones(([5, 5], &dev)).into_dim::<Ix2>();
+    let short: Tensor<f64, DeviceCuda, Ix1> = rt::zeros(([2], &dev)).into_dim::<Ix1>();
+    let err = DORGQR::default()
+        .a(square.view())
+        .tau(short.view())
+        .k(3usize)
+        .build()
+        .unwrap()
+        .run()
+        .err()
+        .expect("a short tau must be refused");
+    assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+
+    // k = 0 leaves the operand alone
+    let a = rt::asarray((vec![1.0f64, 2.0, 3.0, 4.0], [2, 2].c(), &dev)).into_dim::<Ix2>();
+    let out = DORGQR::default().a(a.view()).tau(short.view()).k(0usize).build().unwrap().run();
+    assert!(out.is_ok(), "k = 0 is not a call");
+}
+
+/// `geqrf` on an empty operand returns no reflectors and an untouched buffer.
+#[test]
+fn geqrf_zero_size_has_no_reflectors() {
+    if !rstsr_cuda::registry::is_available() {
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    for (m, n) in [(0usize, 4usize), (4, 0), (0, 0)] {
+        let a: Tensor<f64, DeviceCuda, Ix2> = rt::zeros(([m, n], &dev)).into_dim::<Ix2>();
+        let (h, tau) = DGEQRF::default().a(a.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+        assert_eq!(h.view().shape(), &[m, n]);
+        assert_eq!(tau.shape(), &[m.min(n)]);
+    }
 }

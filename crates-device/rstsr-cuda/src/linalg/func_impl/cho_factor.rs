@@ -31,8 +31,9 @@
 //! returned). An input with fewer than two axes, or a non-square slice, is an
 //! `InvalidLayout` error.
 
+use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
-use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
+use crate::dtype::CudaBlasFloat;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
@@ -48,7 +49,7 @@ pub fn blas_impl_cho_factor_f<T>(
     uplo: Option<FlagUpLo>,
 ) -> Result<(TensorMutable<'_, T, DeviceCuda, IxD>, FlagUpLo)>
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     let device = a.device().clone();
     let order = device.default_order();
@@ -91,7 +92,7 @@ where
 )]
 impl<ImplType> ChoFactorAPI<DeviceCuda> for (Tr, Option<FlagUpLo>)
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
 {
     type Out = ChoFactorResult<Tensor<T, DeviceCuda, D>>;
@@ -114,7 +115,7 @@ where
 )]
 impl<ImplType> ChoFactorAPI<DeviceCuda> for (Tr, Option<FlagUpLo>)
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
 {
     type Out = ChoFactorResult<Tr>;
@@ -155,7 +156,7 @@ where
 )]
 impl<ImplType> ChoFactorAPI<DeviceCuda> for Tr
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
     (Tr, Option<FlagUpLo>): ChoFactorAPI<DeviceCuda>,
 {

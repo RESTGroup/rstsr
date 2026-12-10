@@ -2,12 +2,13 @@
 //! `rstsr_blas_traits::lapack_solve::potrf` (the CPU builder cannot be shared:
 //! its `BlasDriverBaseAPI` pins `Raw = Vec<T>`). The translation it calls — the
 //! typed FFI entry, the `_work` tier with the layout branch and the driver
-//! tier — is `driver_impl/cusolver/solve/potrf.rs`; the seam trait below is the
+//! tier — is `driver_impl/cusolver/solve/xpotrf.rs`; the seam trait below is the
 //! CPU's `POTRFDriverAPI`, redeclared beside the builder (ADR-0013).
 
+use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
-use crate::linalg::info::InfoSlot;
+use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::prelude_dev::*;
 use derive_builder::Builder;
 use num::Complex;
@@ -48,7 +49,7 @@ where
 
 impl<'a, T> POTRF_<'a, T>
 where
-    T: CudaBlasFloat,
+    T: CudaBlasFloat + CusolverScalar,
     DeviceCuda: CusolverPotrfDriverAPI<T>,
 {
     /// Factor the Hermitian matrix `a` in place (the CPU builder's contract):
@@ -88,7 +89,7 @@ where
         let lda = a.view().testify_ld(layout_order, "A")?;
 
         // run driver
-        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF")?;
+        let info = InfoSlot::new_f(device.stream(), "Lapack POTRF", InfoRule::AnyNonzero)?;
         // SAFETY: `a` is a live n x n operand, `lda` its leading dimension
         unsafe { DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)? };
 

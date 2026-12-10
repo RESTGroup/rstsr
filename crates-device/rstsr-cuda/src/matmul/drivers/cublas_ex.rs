@@ -5,8 +5,8 @@
 //! is touched. The storage type of all three matrices and the type of `alpha`/`beta` is the
 //! output type (`CUDA_R_32F` for the 32F family, `CUDA_R_64F` for the 64F family).
 //!
-//! What it cannot express: the FP64 fixed-point emulation (a math mode of the classic handle) and
-//! a triple whose storage it has no uniform type for (mixed operands).
+//! The FP64 fixed-point compute type is served from 13.0 on (measured to emulate, unlike
+//! cuBLASLt); a triple whose storage it has no uniform type for (mixed operands) is declined.
 
 use crate::dtype::CudaDType;
 use cudarc::cublas::sys;
@@ -153,7 +153,7 @@ where
     }
     if plan.compute().is_none() {
         return Ok(Verdict::Declined(Refusal::Cannot(
-            "cublasGemmEx has no fixed-point emulation (a math mode of the classic handle)",
+            "this build's cudarc bindings have no fixed-point compute type (CUDA 13.0 or newer needed)",
         )));
     }
     /// `typed` with the plan's scale type `S` and storage types `A`, `B`, `C`.

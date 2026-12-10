@@ -35,7 +35,7 @@ rstsr-cpu-dlpack = { workspace = true, optional = true }
 [dev-dependencies]
 
 [features]
-default = ["std", "backtrace", "rstsr-core/default", "faer", "faer_as_default", "rstsr-openblas?/openmp"]
+default = ["std", "backtrace", "rstsr-core/default", "faer", "faer_as_default", "rstsr-openblas?/openmp", "rstsr-cuda?/cuda-version-from-build-system"]
 
 # rstsr-core features
 std = ["rstsr-core/std"]
@@ -57,11 +57,36 @@ aocl = ["dep:rstsr-aocl", "use_blas_traits"]
 kml = ["dep:rstsr-kml", "use_blas_traits"]
 accelerate = ["dep:rstsr-accelerate", "use_blas_traits"]
 
-# CUDA device
+# CUDA device. The default feature set forwards the build-system version source
+# only when this device is on; an explicit `cuda-XXXXX` still wins, and
+# `--no-default-features` leaves the choice entirely to the user.
 cuda = ["dep:rstsr-cuda"]
 # the cuTENSOR wrapper (requires a CUDA >= 12.0 toolchain; CUDA 11.4-11.8 pins
 # compile cudarc's cutensor module out)
 cutensor = ["cuda", "rstsr-cuda/cutensor"]
+# The CUDA toolkit the cudarc bindings are built for, mirrored from `rstsr-cuda`.
+# The default feature set selects the build-system source when `cuda` is on; these
+# features override it (precedence: env var, explicit feature, build system).
+cuda-version-from-build-system = ["cuda", "rstsr-cuda/cuda-version-from-build-system"]
+cuda-11040 = ["cuda", "rstsr-cuda/cuda-11040"]
+cuda-11050 = ["cuda", "rstsr-cuda/cuda-11050"]
+cuda-11060 = ["cuda", "rstsr-cuda/cuda-11060"]
+cuda-11070 = ["cuda", "rstsr-cuda/cuda-11070"]
+cuda-11080 = ["cuda", "rstsr-cuda/cuda-11080"]
+cuda-12000 = ["cuda", "rstsr-cuda/cuda-12000"]
+cuda-12010 = ["cuda", "rstsr-cuda/cuda-12010"]
+cuda-12020 = ["cuda", "rstsr-cuda/cuda-12020"]
+cuda-12030 = ["cuda", "rstsr-cuda/cuda-12030"]
+cuda-12040 = ["cuda", "rstsr-cuda/cuda-12040"]
+cuda-12050 = ["cuda", "rstsr-cuda/cuda-12050"]
+cuda-12060 = ["cuda", "rstsr-cuda/cuda-12060"]
+cuda-12080 = ["cuda", "rstsr-cuda/cuda-12080"]
+cuda-12090 = ["cuda", "rstsr-cuda/cuda-12090"]
+cuda-13000 = ["cuda", "rstsr-cuda/cuda-13000"]
+cuda-13010 = ["cuda", "rstsr-cuda/cuda-13010"]
+cuda-13020 = ["cuda", "rstsr-cuda/cuda-13020"]
+cuda-13030 = ["cuda", "rstsr-cuda/cuda-13030"]
+cuda-13040 = ["cuda", "rstsr-cuda/cuda-13040"]
 
 # dependencies specification
 linalg = [

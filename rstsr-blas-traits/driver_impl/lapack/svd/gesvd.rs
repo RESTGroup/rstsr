@@ -8,8 +8,6 @@ use rstsr_common::prelude_dev::*;
 
 use rstsr_native_impl::prelude_dev::*;
 
-use std::slice::from_raw_parts_mut;
-
 #[duplicate_item(
     T          fn_work        func_    ;
    [f32] [sgesvd_work] [sgesvd_];
@@ -134,7 +132,7 @@ pub unsafe fn fn_work(
             };
 
             // transpose in
-            let a_slice = from_raw_parts_mut(a, m * lda);
+            let a_slice = operand_slice_mut(a, m, n, lda);
             let la = Layout::new_unchecked([m, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([m, n], [1, lda_t as isize], 0);
             // Transpose input matrices
@@ -169,7 +167,7 @@ pub unsafe fn fn_work(
                 return -1011;
             }
             if let Some(u_t) = u_t {
-                let u_slice = from_raw_parts_mut(u, nrows_u * ldu);
+                let u_slice = operand_slice_mut(u, nrows_u, ncols_u, ldu);
                 let lu = Layout::new_unchecked([nrows_u, ncols_u], [ldu as isize, 1], 0);
                 let lu_t = Layout::new_unchecked([nrows_u, ncols_u], [1, ldu_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(u_slice, &lu, &u_t, &lu_t).is_err() {
@@ -177,7 +175,7 @@ pub unsafe fn fn_work(
                 }
             }
             if let Some(vt_t) = vt_t {
-                let vt_slice = from_raw_parts_mut(vt, nrows_vt * ldvt);
+                let vt_slice = operand_slice_mut(vt, nrows_vt, n, ldvt);
                 let lvt = Layout::new_unchecked([nrows_vt, n], [ldvt as isize, 1], 0);
                 let lvt_t = Layout::new_unchecked([nrows_vt, n], [1, ldvt_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(vt_slice, &lvt, &vt_t, &lvt_t).is_err() {
@@ -380,7 +378,7 @@ pub unsafe fn fn_work(
                 None
             };
 
-            let a_slice = from_raw_parts_mut(a, m * lda);
+            let a_slice = operand_slice_mut(a, m, n, lda);
             let la = Layout::new_unchecked([m, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([m, n], [1, lda_t as isize], 0);
             // Transpose input matrices
@@ -414,7 +412,7 @@ pub unsafe fn fn_work(
                 return -1011;
             }
             if let Some(u_t) = u_t {
-                let u_slice = from_raw_parts_mut(u, nrows_u * ldu);
+                let u_slice = operand_slice_mut(u, nrows_u, ncols_u, ldu);
                 let lu = Layout::new_unchecked([nrows_u, ncols_u], [ldu as isize, 1], 0);
                 let lu_t = Layout::new_unchecked([nrows_u, ncols_u], [1, ldu_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(u_slice, &lu, &u_t, &lu_t).is_err() {
@@ -422,7 +420,7 @@ pub unsafe fn fn_work(
                 }
             }
             if let Some(vt_t) = vt_t {
-                let vt_slice = from_raw_parts_mut(vt, nrows_vt * ldvt);
+                let vt_slice = operand_slice_mut(vt, nrows_vt, n, ldvt);
                 let lvt = Layout::new_unchecked([nrows_vt, n], [ldvt as isize, 1], 0);
                 let lvt_t = Layout::new_unchecked([nrows_vt, n], [1, ldvt_t as isize], 0);
                 if orderchange_out_c2r_ix2_cpu_serial(vt_slice, &lvt, &vt_t, &lvt_t).is_err() {

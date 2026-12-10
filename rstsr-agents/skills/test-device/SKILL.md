@@ -67,8 +67,10 @@ edited there, every crate picks them up through the symlinks). A test case:
 
 See skill `cargo-inst` for the full command set; the device specifics:
 
-- `--test-threads=1`: always for device crates - parallel test threads
-  oversubscribe the CPU since each test already calls multi-threaded BLAS.
+- `--test-threads=1`: always for device crates, every invocation (full suite,
+  filtered single test, with or without `--exact`/`--nocapture`) - parallel
+  test threads oversubscribe the CPU since each test already calls
+  multi-threaded BLAS.
 - `RSTSR_DEV=1`: switches the crate's dev `build.rs` on, linking the backend
   at build time (search paths from `LD_LIBRARY_PATH`/`LIBRARY_PATH` plus
   `MKL_ROOT`-style variables; rpath baked in). Prefer this over the

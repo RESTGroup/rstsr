@@ -16,7 +16,8 @@
 //!
 //! Every 32F mode is served, `Fast16BF` included (a compute type, where the classic entries only
 //! have a handle math mode); of the 64F family `Default` and `Pedantic`, the fixed-point emulation
-//! being left to the classic driver. The half triples are served with their storage types (half
+//! being left to the classic handle and `cublasGemmEx` (Lt accepts the compute type but was
+//! measured not to emulate it). The half triples are served with their storage types (half
 //! operands, an `f32` or half output) and `f32` scales.
 
 use core::ffi::c_void;
@@ -30,7 +31,7 @@ use super::cublas_ex::ExScalar;
 use super::{scale, AlignedScale, CublasGemmTypes, CublasPlan, Problem, Refusal, Verdict};
 use crate::kernel::order_output;
 use crate::matmul::cublas_args::CublasArgs;
-use crate::matmul::mode::ComputeType16F;
+use crate::matmul::mode::{ComputeType16F, ComputeType64F};
 use crate::prelude_dev::*;
 
 /// The cuBLASLt workspace, per stream.
@@ -400,12 +401,16 @@ where
     TC: Copy + 'static,
     TBuf: 'static,
 {
-    if plan.compute().is_none() {
-        return Ok(Verdict::Declined(Refusal::Cannot(if plan.gemm_types().is_some() {
-            "the fixed-point emulation is served by the classic driver"
+    if matches!(plan, CublasPlan::F64(ComputeType64F::EmulatedFixedPoint)) {
+        let msg = if cfg!(cublas_fixedpoint_math) {
+            "cuBLASLt accepts the fixed-point compute type but does not emulate it (the classic handle and cublasGemmEx serve it)"
         } else {
-            "no cuBLAS problem for this type triple"
-        })));
+            "this build's cudarc bindings have no fixed-point compute type (CUDA 13.0 or newer needed)"
+        };
+        return Ok(Verdict::Declined(Refusal::Cannot(msg)));
+    }
+    if plan.compute().is_none() {
+        return Ok(Verdict::Declined(Refusal::Cannot("no cuBLAS problem for this type triple")));
     }
     /// `typed` with the plan's scale type `S` and storage types `A`, `B`, `C`.
     macro_rules! serve {
@@ -711,9 +716,13 @@ mod tests {
         assert_eq!(slot_ptrs([0x10, 0x20, 0x30]), [0x20, 0x10, 0x30]);
     }
 
-    /// The fixed-point emulation of the 64F family is the classic driver's.
+    /// The fixed-point emulation of the 64F family is left to the classic handle and
+    /// `cublasGemmEx`.
     #[test]
-    fn fixed_point_emulation_is_left_to_the_classic_driver() {
+    fn fixed_point_emulation_is_left_to_the_classic_and_gemm_ex_drivers() {
+        #[cfg(cublas_fixedpoint_math)]
+        assert!(ComputeType64F::EmulatedFixedPoint.gemm_ex().is_some());
+        #[cfg(not(cublas_fixedpoint_math))]
         assert!(ComputeType64F::EmulatedFixedPoint.gemm_ex().is_none());
     }
 

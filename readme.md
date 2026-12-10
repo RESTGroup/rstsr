@@ -49,6 +49,11 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 | KML | `DeviceKML` | rstsr-kml | `rstsr/kml` |
 | CUDA GPU | `DeviceCuda` | rstsr-cuda | `rstsr/cuda` |
 
+> The CUDA toolkit version follows `nvcc` when the default features are on; pin
+> it with `rstsr/cuda-XXXXX` (for example `rstsr/cuda-12060`) or
+> `CUDARC_CUDA_VERSION`. With `default-features = false`, choose one of
+> `cuda-XXXXX` or `cuda-version-from-build-system` explicitly.
+
 ## Illustrative Example
 
 To start with, you may try to run the following code:

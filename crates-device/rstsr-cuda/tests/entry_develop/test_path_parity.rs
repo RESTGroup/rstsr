@@ -1,7 +1,15 @@
 //! The path-parity test of skill `driver-translation-parity` §9: every builder
 //! and translation of the CPU tree has a same-named file in this crate, or is
-//! listed below with its reason. Adding a CPU routine without a device twin (or
-//! a reasoned entry) fails here, not in a reader's memory.
+//! listed below with its reason; likewise every CPU linalg entry has its
+//! `func_impl/` twin, or a row in [`ENTRY_UNIMPLEMENTED`]. Adding a CPU
+//! routine or entry without a device twin (or a reasoned entry) fails here,
+//! not in a reader's memory.
+//!
+//! The device file name says which cuSOLVER API the file calls:
+//! `<routine>.rs` calls the legacy typed entries, `x<routine>.rs` the generic
+//! `cusolverDnX<routine>` ones. A routine whose generic entry is version-gated
+//! carries both, and the file named after the CPU routine (the one with the
+//! seam impl) dispatches.
 //!
 //! The lists are reviewed state, not an escape hatch: a listed path that gains
 //! a twin, or a path listed twice, fails.
@@ -17,7 +25,9 @@ const TRANSLATION_ROOTS: &[(&str, &str)] =
 const DEVICE_ROOTS: &[&str] = &[
     "src/linalg/blas3",
     "src/linalg/lapack_eigh",
+    "src/linalg/lapack_qr",
     "src/linalg/lapack_solve",
+    "src/linalg/lapack_svd",
     "src/driver_impl/cublas",
     "src/driver_impl/cusolver",
 ];
@@ -33,15 +43,7 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("src/lapack_eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
     ("src/lapack_eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
     ("src/lapack_lstsq/gelsd.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_qr/geqrf.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_qr/orgqr.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/gesv.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/getrf.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/getri.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/sysv.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_solve/sytrf.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_svd/gesdd.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_svd/gesvd.rs", "not translated (general-class gap notice)"),
+    ("src/lapack_svd/gesdd.rs", "cuSOLVER has no `gesdd`; the generic `Xgesvd` is the only SVD entry"),
     ("driver_impl/cblas/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
     ("driver_impl/cblas/blas3/syhemm.rs", "no syhemm builder or entry on the device (declared gap)"),
     ("driver_impl/lapack/eig/gees.rs", "no general-eigensolver binding is translated"),
@@ -51,15 +53,7 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("driver_impl/lapack/eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
     ("driver_impl/lapack/eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
     ("driver_impl/lapack/lstsq/gelsd.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/qr/geqrf.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/qr/orgqr.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/gesv.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/getrf.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/getri.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/sysv.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/solve/sytrf.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/svd/gesdd.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/svd/gesvd.rs", "not translated (general-class gap notice)"),
+    ("driver_impl/lapack/svd/gesdd.rs", "cuSOLVER has no `gesdd`; the generic `Xgesvd` is the only SVD entry"),
 ];
 
 /// Routines served by another device tier, and that tier's file (a declared
@@ -68,6 +62,53 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
 const EXPRESSED_ELSEWHERE: &[(&str, &str)] = &[
     ("src/blas3/gemm.rs", "src/matmul/drivers/cublas.rs"),
     ("driver_impl/cblas/blas3/gemm.rs", "src/matmul/drivers/cublas.rs"),
+];
+
+/// Device translations with no CPU source, and the reason (the reverse check's
+/// escape hatch: a device-only tier is a declared deviation, not an orphan).
+const DEVICE_ONLY: &[(&str, &str)] = &[
+    (
+        "src/driver_impl/cusolver/solve/xhetrf.rs",
+        "the CPU tree translates no `?hetrf`: the Hermitian indefinite form reaches it only through \
+         `?sysv`'s internal choice, and the generic entry serves the complex Hermitian form the \
+         legacy symmetric `?sytrf` cannot",
+    ),
+    (
+        "src/driver_impl/cusolver/solve/xhetrs.rs",
+        "the CPU tree translates no `?hetrs`, and no CPU routine takes the generic entry's 64-bit \
+         pivots; the composition that uses it is `solve/sysv.rs`",
+    ),
+    (
+        "src/driver_impl/cusolver/solve/xgetrs.rs",
+        "the CPU tree translates no `?getrs`: LAPACK's `?gesv` and `?getri` call it internally, and \
+         both of those compositions live in `solve/gesv.rs` and `solve/getri.rs`",
+    ),
+    (
+        "src/driver_impl/cusolver/solve/xsytrs.rs",
+        "the generic Xsytrs solve has no CPU twin: `?sytrs` is not a builder on either tree, and its \
+         pivots are the generic entry's i64, so the composition lives in `solve/sysv.rs`",
+    ),
+];
+
+/// The CPU linalg entries (`rstsr-linalg-traits/src/blas_impl/<name>.rs`) and
+/// their device twins (`src/linalg/func_impl/<name>.rs`): one file per entry,
+/// or a row here with the reason.
+const ENTRY_UNIMPLEMENTED: &[(&str, &str)] = &[
+    ("coshm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("cosm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("eig.rs", "deferred: the general eigensolver is not translated"),
+    ("eigvals.rs", "deferred: the general eigensolver is not translated"),
+    ("expm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("fractional_matrix_power.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("funm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("logm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("lstsq.rs", "declared absent: no SVD-based least-squares driver on the device"),
+    ("schur.rs", "declared absent: no Schur decomposition on the device"),
+    ("sinhm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("sinm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("sqrtm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("tanhm.rs", "declared absent: a matrix function, not in the device linalg surface"),
+    ("tanm.rs", "declared absent: a matrix function, not in the device linalg surface"),
 ];
 
 fn collect(root: &Path, dir: &Path, out: &mut Vec<String>) {
@@ -112,6 +153,22 @@ fn cpu_path(key: &str) -> Option<String> {
     None
 }
 
+/// `src/a/b/potrf.rs` -> `src/a/b/xpotrf.rs`: the file that calls the generic
+/// entry for the same routine.
+fn with_route_prefix(relative: &str) -> String {
+    match relative.rsplit_once('/') {
+        Some((dir, file)) => format!("{dir}/x{file}"),
+        None => format!("x{relative}"),
+    }
+}
+
+/// The inverse, when the stem carries the prefix.
+fn without_route_prefix(relative: &str) -> Option<String> {
+    let (dir, file) = relative.rsplit_once('/')?;
+    let stripped = file.strip_prefix('x')?;
+    Some(format!("{dir}/{stripped}"))
+}
+
 fn manifest(relative: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join(relative)
 }
@@ -150,10 +207,10 @@ fn every_cpu_builder_and_translation_has_a_device_twin() {
 
     for key in &keys {
         let device = device_path(key).expect("unmapped CPU path");
-        let twin = manifest(&device);
+        let has_twin = manifest(&device).is_file() || manifest(&with_route_prefix(&device)).is_file();
         let unimplemented = UNIMPLEMENTED.iter().find(|(k, _)| k == key);
         let elsewhere = EXPRESSED_ELSEWHERE.iter().find(|(k, _)| k == key);
-        if twin.is_file() {
+        if has_twin {
             assert!(unimplemented.is_none(), "{key}: has a device twin, but is listed unimplemented");
             assert!(elsewhere.is_none(), "{key}: has a device twin, but is listed expressed elsewhere");
         } else if let Some((_, reason)) = unimplemented {
@@ -174,8 +231,78 @@ fn every_device_translation_has_a_cpu_source() {
         collect(&manifest("."), &manifest(root), &mut keys);
     }
     for key in &keys {
+        let declared = DEVICE_ONLY.iter().find(|(k, _)| k == key);
+        if declared.is_some() {
+            continue;
+        }
         if let Some(source) = cpu_path(key) {
-            assert!(cpu.join(&source).is_file(), "{key}: orphan device translation, no CPU source at {source}");
+            let stripped = without_route_prefix(&source);
+            let sourced =
+                cpu.join(&source).is_file() || stripped.as_ref().is_some_and(|stripped| cpu.join(stripped).is_file());
+            assert!(sourced, "{key}: orphan device translation, no CPU source at {source}");
+        }
+    }
+    for (key, reason) in DEVICE_ONLY {
+        assert!(!reason.is_empty(), "{key}: declared device-only without a reason");
+        assert!(manifest(key).is_file(), "{key}: declared device-only, but the file does not exist");
+        if let Some(source) = cpu_path(key) {
+            let stripped = without_route_prefix(&source);
+            let sourced =
+                cpu.join(&source).is_file() || stripped.as_ref().is_some_and(|stripped| cpu.join(stripped).is_file());
+            assert!(!sourced, "{key}: declared device-only, but a CPU source exists at {source}");
+        }
+    }
+}
+
+#[test]
+fn no_declaration_is_listed_twice() {
+    fn check(name: &str, list: &[(&str, &str)]) {
+        for (i, (key, reason)) in list.iter().enumerate() {
+            assert!(!reason.is_empty(), "{key}: declared in {name} without a reason");
+            assert!(!list[..i].iter().any(|(k, _)| k == key), "{key}: declared twice in {name}");
+        }
+    }
+    check("UNIMPLEMENTED", UNIMPLEMENTED);
+    check("EXPRESSED_ELSEWHERE", EXPRESSED_ELSEWHERE);
+    check("DEVICE_ONLY", DEVICE_ONLY);
+    check("ENTRY_UNIMPLEMENTED", ENTRY_UNIMPLEMENTED);
+    for (key, _) in UNIMPLEMENTED {
+        assert!(
+            !EXPRESSED_ELSEWHERE.iter().any(|(k, _)| k == key),
+            "{key}: declared both unimplemented and expressed elsewhere"
+        );
+    }
+}
+
+#[test]
+fn every_cpu_linalg_entry_has_a_device_twin() {
+    let cpu = manifest("../../rstsr-linalg-traits/src/blas_impl");
+    assert!(cpu.is_dir(), "the CPU entries are not at {}: run from the workspace", cpu.display());
+    let mut names = Vec::new();
+    for entry in std::fs::read_dir(&cpu).unwrap_or_else(|_| panic!("cannot read {}", cpu.display())) {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".rs") {
+            names.push(name);
+        }
+    }
+    names.sort();
+
+    for name in &names {
+        let twin = manifest(&format!("src/linalg/func_impl/{name}"));
+        let declared = ENTRY_UNIMPLEMENTED.iter().find(|(key, _)| key == name);
+        if twin.is_file() {
+            assert!(declared.is_none(), "{name}: has a device twin, but is listed unimplemented");
+        } else if let Some((_, reason)) = declared {
+            assert!(!reason.is_empty(), "{name}: unimplemented without a reason");
+        } else {
+            panic!("{name}: no device twin and no declaration; add the entry twin or list it with the reason");
+        }
+    }
+
+    for entry in std::fs::read_dir(manifest("src/linalg/func_impl")).expect("cannot read func_impl") {
+        let name = entry.unwrap().file_name().into_string().unwrap();
+        if name.ends_with(".rs") && name != "mod.rs" {
+            assert!(cpu.join(&name).is_file(), "{name}: orphan device entry, no CPU source");
         }
     }
 }

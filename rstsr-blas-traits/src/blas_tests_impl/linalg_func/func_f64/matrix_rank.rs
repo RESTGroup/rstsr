@@ -78,7 +78,7 @@ fn test_matrix_rank_numpy() {
     let stacked = rt::asarray((stacked_vals, [3, 4, 4].c(), &device));
     let r = rt::linalg::matrix_rank(stacked.view());
     assert_eq!(r.shape(), &[3]);
-    assert_eq!((r[[0]], r[[1]], r[[2]]), (3, 4, 0));
+    assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar(), r.i(2).to_scalar()), (3, 4, 0));
 
     // an exact linear dependency reduces the rank
     // rows r0 = [1,2,3,4], r1 = [5,6,7,8], r2 = r0 + r1 -> rank 2
@@ -101,10 +101,10 @@ fn test_matrix_rank_empty() {
     // a zero matrix axis collapses to rank 0 per matrix
     let r = rt::linalg::matrix_rank(rt::asarray((Vec::<f64>::new(), [3, 0, 5].c(), &device)).view());
     assert_eq!(r.shape(), &[3]);
-    assert_eq!((r[[0]], r[[1]], r[[2]]), (0, 0, 0));
+    assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar(), r.i(2).to_scalar()), (0, 0, 0));
     let r = rt::linalg::matrix_rank(rt::asarray((Vec::<f64>::new(), [2, 5, 0].c(), &device)).view());
     assert_eq!(r.shape(), &[2]);
-    assert_eq!((r[[0]], r[[1]]), (0, 0));
+    assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar()), (0, 0));
     let r = rt::linalg::matrix_rank(rt::asarray((Vec::<f64>::new(), [2, 3, 0, 4].c(), &device)).view());
     assert_eq!(r.shape(), &[2, 3]);
 }
@@ -116,7 +116,7 @@ fn test_matrix_rank_empty_validates_rtol() {
     let empty = rt::asarray((Vec::<f64>::new(), [3, 0, 2].c(), &device));
     let r = rt::linalg::matrix_rank(empty.view());
     assert_eq!(r.shape(), &[3]);
-    assert_eq!((r[[0]], r[[1]], r[[2]]), (0, 0, 0));
+    assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar(), r.i(2).to_scalar()), (0, 0, 0));
 
     // ...but `rtol` is validated even on the empty short-circuit: a
     // non-broadcastable array (batch is [3]) errors rather than being ignored
@@ -131,7 +131,7 @@ fn test_matrix_rank_empty_validates_rtol() {
     // a valid tolerance still yields zero rank
     let ok = rt::asarray((vec![1e-8f64, 1.0, 1e-8], [3].c(), &device));
     let r = rt::linalg::matrix_rank((empty.view(), ok));
-    assert_eq!((r[[0]], r[[1]], r[[2]]), (0, 0, 0));
+    assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar(), r.i(2).to_scalar()), (0, 0, 0));
 }
 
 // NumPy: numpy/linalg/tests/test_linalg.py TestMatrixRank::test_symmetric_rank
@@ -164,15 +164,15 @@ fn test_matrix_rank_nd() {
 
     let r = rt::linalg::matrix_rank(stacked.view());
     assert_eq!(r.shape(), &[2]);
-    assert_eq!(r[[0]], 2);
-    assert_eq!(r[[1]], 1);
+    assert_eq!(r.i(0).to_scalar(), 2);
+    assert_eq!(r.i(1).to_scalar(), 1);
 
     // per-matrix rtol: a tiny tolerance keeps the first, rtol = 1 collapses the second
     let rtol = rt::asarray((vec![1e-8f64, 1.0], [2].c(), &device));
     let r = rt::linalg::matrix_rank((stacked.view(), rtol));
     assert_eq!(r.shape(), &[2]);
-    assert_eq!(r[[0]], 2);
-    assert_eq!(r[[1]], 0);
+    assert_eq!(r.i(0).to_scalar(), 2);
+    assert_eq!(r.i(1).to_scalar(), 0);
 }
 
 #[test]
@@ -187,8 +187,8 @@ fn test_matrix_rank_colmajor() {
     let stacked = rt::asarray((vec![1.0f64, 3.0, 2.0, 4.0, 1.0, 2.0, 2.0, 4.0], [2, 2, 2], &device));
     let r = rt::linalg::matrix_rank(stacked.view());
     assert_eq!(r.shape(), &[2]);
-    assert_eq!(r[[0]], 2);
-    assert_eq!(r[[1]], 1);
+    assert_eq!(r.i(0).to_scalar(), 2);
+    assert_eq!(r.i(1).to_scalar(), 1);
 }
 
 // ranks agree on stacks stored in both storage orders and on a strided view
@@ -227,7 +227,7 @@ fn test_matrix_rank_layouts() {
 
         let r = rt::linalg::matrix_rank(stacked.view());
         assert_eq!(r.shape(), &[2]);
-        assert_eq!((r[[0]], r[[1]]), (1, 2), "{order:?}");
+        assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar()), (1, 2), "{order:?}");
 
         // off-order storage gives the same ranks
         let other = match order {
@@ -236,12 +236,12 @@ fn test_matrix_rank_layouts() {
         };
         let stacked_off = stack_tensor(&v, &[2], &[2, 2], order, other, &device);
         let r_off = rt::linalg::matrix_rank(stacked_off.view());
-        assert_eq!((r_off[[0]], r_off[[1]]), (1, 2));
+        assert_eq!((r_off.i(0).to_scalar(), r_off.i(1).to_scalar()), (1, 2));
 
         // an array rtol broadcasts in device order: rtol = 1 collapses slot 0 only
         let rtol = rt::asarray((vec![1.0f64, 1e-8], [2].c(), &device));
         let r = rt::linalg::matrix_rank((stacked.view(), rtol));
-        assert_eq!((r[[0]], r[[1]]), (0, 2), "{order:?}");
+        assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar()), (0, 2), "{order:?}");
 
         // strided batch: every second slot of a 4-slot buffer (slots {0, 2}
         // hold slot 0 scaled by 1 and 3 — both rank 1; the data sits at the
@@ -276,7 +276,7 @@ fn test_matrix_rank_layouts() {
         };
         let r = rt::linalg::matrix_rank(picked.view());
         assert_eq!(r.shape(), &[2]);
-        assert_eq!((r[[0]], r[[1]]), (1, 1));
+        assert_eq!((r.i(0).to_scalar(), r.i(1).to_scalar()), (1, 1));
     }
 }
 
@@ -323,7 +323,7 @@ fn test_matrix_rank_rtol_shape() {
 
     // a scalar-shaped tolerance broadcasts to the batch
     let r = rt::linalg::matrix_rank((stacked.view(), rt::from_scalar(1e-8f64, &device)));
-    assert_eq!((r.shape().as_slice(), r[[0]], r[[1]]), (&[2][..], 2, 1));
+    assert_eq!((r.shape().as_slice(), r.i(0).to_scalar(), r.i(1).to_scalar()), (&[2][..], 2, 1));
 
     // a leading axis the batch lacks is rejected before the SVD (NumPy would
     // return shape [1, 2])

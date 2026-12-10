@@ -3,10 +3,10 @@
 //!
 //! | trait | op | acc | identity | note |
 //! |---|---|---|---|---|
-//! | `OpSumAPI` | `Sum` | `T` | `0` | |
-//! | `OpProdAPI` | `Prod` | `T` | `1` | |
+//! | `OpSumAPI` | `Sum` | `T` | `0` | complex accumulator for a complex `T` |
+//! | `OpProdAPI` | `Prod` | `T` | `1` | complex accumulator for a complex `T` |
 //! | `OpMeanAPI` | `Mean` | `T` | NaN | empty input divides 0/0, like the CPU |
-//! | `OpL2NormAPI` | `L2Norm` | `T` | `0` | real dtypes only (`Real = Self`) |
+//! | `OpL2NormAPI` | `L2Norm` | `T::Real` | `0` | the squared magnitude lands in the real part |
 //! | `OpMinAPI` | `Min` | `T` | `+inf` | NaN-propagating; empty input raises |
 //! | `OpMaxAPI` | `Max` | `T` | `-inf` | NaN-propagating; empty input raises |
 //! | `OpSumDtypeAPI` | `Sum` | `TOut` | `0` | `f32 → f64`, `i32 → f64` accumulate |
@@ -21,7 +21,7 @@
 //!
 //! | trait | op | acc | identity | note |
 //! |---|---|---|---|---|
-//! | `OpVarAPI` | `Var` | `(Σx, Σx²)` in `T` | `(0, 0)` | real dtypes only; one-pass `Σx²/n − (Σx/n)²` |
+//! | `OpVarAPI` | `Var` | `(Σx, Σx²)` in `T` | `(0, 0)` | one-pass `Σx²/n − \|Σx/n\|²`, output `T::Real` |
 //! | `OpStdAPI` | `Std` | `(Σx, Σx²)` in `T` | `(0, 0)` | `sqrt` of the same expression |
 //!
 //! This is a sibling module to `operators.rs` rather than a block inside it: the nine impls, their
@@ -56,7 +56,9 @@
 
 use core::mem::MaybeUninit;
 
-use crate::dtype::{CudaArith, CudaReal};
+use num::{complex::ComplexFloat, Float, Zero};
+
+use crate::dtype::{is_complex_cname, CudaArith, CudaReal};
 use crate::kernels::reduce_pair::{reduce_pair_launch, PairOp};
 use crate::kernels::reduce_plan::{classify_reduce_k, ReducePlanK};
 use crate::kernels::reduce_unary::{reduce_unary_launch, AccSpec, ReduceAcc, UnaryOp};
@@ -225,20 +227,27 @@ where
     }
 }
 
+/// Empty-input fill of `mean`, which is `0/0` — NaN for a real and a complex accumulator alike,
+/// and the same expression the CPU's `f_out` evaluates on an empty input.
+fn mean_nan<T: Zero + core::ops::Div<Output = T>>() -> T {
+    T::zero() / T::zero()
+}
+
 impl<T, D> OpMeanAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
         + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
         + DeviceCreationAnyAPI<T>
         + DeviceToCpuAPI<T>,
-    // `Float` covers the empty-input fill: an empty mean is `0/0`, and the CPU returns NaN too.
-    T: CudaDType + ReduceAcc + num::Float,
+    // `ComplexFloat` covers the empty-input fill: an empty mean is `0/0`, and the CPU returns NaN
+    // too. It is the wider bound: a real `T` is a `ComplexFloat` of its own.
+    T: CudaDType + ReduceAcc + ComplexFloat,
     D: DimAPI,
 {
     type TOut = T;
 
     fn mean_all(&self, a: &CudaBuffer<T>, la: &Layout<D>) -> Result<T> {
-        reduce_all_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, T::nan())
+        reduce_all_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, mean_nan::<T>())
     }
 
     fn mean_axes(
@@ -247,26 +256,30 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        reduce_axes_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::nan())
+        reduce_axes_impl(self, UnaryOp::Mean, T::SPEC, a, &la.to_dim::<IxD>()?, axes, mean_nan::<T>())
     }
 }
 
 impl<T, D> OpL2NormAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
-        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
-        + DeviceCreationAnyAPI<T>
-        + DeviceToCpuAPI<T>,
-    // `Real = Self`, so the accumulator and the output are the operand's own type. A complex
-    // operand needs `|x|²` in the fold and a real output buffer: not wired up, and refused at the
-    // call site because `Complex` is not `Float`.
-    T: CudaDType + ReduceAcc + num::Float,
+        + DeviceRawAPI<T::Real, Raw = CudaBuffer<T::Real>>
+        + DeviceRawAPI<MaybeUninit<T::Real>, Raw = CudaBuffer<MaybeUninit<T::Real>>>
+        + DeviceCreationAnyAPI<T::Real>
+        + DeviceToCpuAPI<T::Real>,
+    // The fold squares the magnitude element by element, so a complex operand accumulates in its
+    // real part and a real one in itself; `T::Real` is the output type either way. One impl over
+    // both kinds: `ComplexFloat` is the bound that covers both, and two impls keyed on
+    // `Float`/`ComplexFloat` would overlap because the compiler cannot rule out a type
+    // implementing both.
+    T: CudaDType + ComplexFloat,
+    T::Real: CudaDType + ReduceAcc + num::Zero,
     D: DimAPI,
 {
-    type TOut = T;
+    type TOut = T::Real;
 
-    fn l2_norm_all(&self, a: &CudaBuffer<T>, la: &Layout<D>) -> Result<T> {
-        reduce_all_impl(self, UnaryOp::L2Norm, T::SPEC, a, &la.to_dim::<IxD>()?, T::zero())
+    fn l2_norm_all(&self, a: &CudaBuffer<T>, la: &Layout<D>) -> Result<T::Real> {
+        reduce_all_impl(self, UnaryOp::L2Norm, T::Real::SPEC, a, &la.to_dim::<IxD>()?, T::Real::zero())
     }
 
     fn l2_norm_axes(
@@ -275,7 +288,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        reduce_axes_impl(self, UnaryOp::L2Norm, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::zero())
+        reduce_axes_impl(self, UnaryOp::L2Norm, T::Real::SPEC, a, &la.to_dim::<IxD>()?, axes, T::Real::zero())
     }
 }
 
@@ -348,6 +361,27 @@ where
 // into it, which is what `into_cast` does on the CPU. The cast happens in the kernel, so the host
 // never touches a value — hence no `Add`/`Mul`/`Clone` bound on `T`, and `T` need not implement
 // `ReduceAcc`: only the accumulator type does.
+//
+// `TOut` is the real accumulator here; `T` may be any CUDA scalar the kernel can read, as the
+// cast is inside the kernel. `sum_bool` has its own row.
+//
+// The cast exists in one direction only: a complex element has no real cast (the CPU has no
+// `DTypeCastAPI` for that pair either, so it is rejected there at compile time), while a real
+// element into a complex accumulator would need a scalar-to-complex constructor the fold does not
+// have — that row stays a documented CUDA narrowing.
+
+/// Reject the element→accumulator pair that the kernel's `(@TACC@)(X)` cast cannot express.
+fn check_dtype_accumulator<T: CudaDType, TOut: CudaDType>() -> Result<()> {
+    if is_complex_cname(T::CNAME) && !is_complex_cname(TOut::CNAME) {
+        rstsr_raise!(
+            UnImplemented,
+            "cuda reduce: cannot accumulate a complex element into a real accumulator ({} -> {})",
+            T::CNAME,
+            TOut::CNAME
+        )?;
+    }
+    Ok(())
+}
 
 impl<T, TOut, D> OpSumDtypeAPI<T, TOut, D> for DeviceCuda
 where
@@ -356,7 +390,7 @@ where
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
     T: CudaDType,
-    TOut: CudaDType + ReduceAcc + num::Zero,
+    TOut: CudaDType + CudaReal + ReduceAcc + num::Zero,
     D: DimAPI,
 {
     fn sum_axes_dtype(
@@ -365,6 +399,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Sum, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::zero())
     }
 }
@@ -376,7 +411,7 @@ where
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
     T: CudaDType,
-    TOut: CudaDType + ReduceAcc + num::One,
+    TOut: CudaDType + CudaReal + ReduceAcc + num::One,
     D: DimAPI,
 {
     fn prod_axes_dtype(
@@ -385,6 +420,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Prod, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::one())
     }
 }
@@ -396,7 +432,7 @@ where
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
     T: CudaDType,
-    TOut: CudaDType + ReduceAcc + num::Float,
+    TOut: CudaDType + CudaReal + ReduceAcc + num::Float,
     D: DimAPI,
 {
     fn mean_axes_dtype(
@@ -405,6 +441,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Mean, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::nan())
     }
 }
@@ -521,12 +558,13 @@ where
 /// single-accumulator table above.
 ///
 /// The pair is `(Σx, Σx²)` and the writer forms `Σx²/n − (Σx/n)²`, which is the CPU's one-pass
-/// formula (`device_cpu_serial/reduction.rs`: `acc_2/size − mean*mean`). Both slots are the
-/// accumulator's own type, so `TOut = T` and `Real = Self`.
+/// formula (`device_cpu_serial/reduction.rs`: `acc_2/size − mean*mean`). Both slots are `T`; the
+/// second carries `|x|²` with an exactly zero imaginary part for a complex `T`, and the output is
+/// `T::Real`, as on the CPU. For a real `T` the two coincide.
 ///
-/// **Real dtypes only**, for the same reason as `l2_norm`: a complex operand needs `Σx` in `T`
-/// beside `Σ|x|²` in `T::Real`, i.e. two different accumulator types. `num::Float` is what excludes
-/// it.
+/// Complex operands are supported: the writer uses `rstsr_cabs2` and `rstsr_cdiv_count`, and the
+/// accumulator stays `T`, so the complex shuffle is a struct move. `l2_norm`'s real-only
+/// restriction is its own.
 ///
 /// `NaN` is the empty-input fill, matching the CPU: with `n = 0` the formula is `0/0 − 0`.
 /// Applies the var/std `correction` factor to a finished pair reduction.
@@ -566,21 +604,27 @@ macro_rules! impl_var_std {
         impl<T, D> $tr<T, D> for DeviceCuda
         where
             Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
-                + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
-                + DeviceCreationAnyAPI<T>
-                + DeviceToCpuAPI<T>
-                + OpMulAPI<T, T, T, IxD>,
-            T: CudaDType + CudaArith + ReduceAcc + num::Float,
+                + DeviceRawAPI<T::Real, Raw = CudaBuffer<T::Real>>
+                + DeviceRawAPI<MaybeUninit<T::Real>, Raw = CudaBuffer<MaybeUninit<T::Real>>>
+                + DeviceCreationAnyAPI<T::Real>
+                + DeviceToCpuAPI<T::Real>
+                + OpMulAPI<T::Real, T::Real, T::Real, IxD>,
+            // Both slots accumulate in `T` -- the second one holds `|x|²` with an exactly zero
+            // imaginary part -- and the result is the real part, as on the CPU. For a real `T`
+            // the two coincide, which is the old behaviour unchanged.
+            T: CudaDType + ReduceAcc + ComplexFloat,
+            T::Real: CudaDType + CudaArith + num::Float,
             D: DimAPI,
         {
-            type TOut = T;
+            type TOut = T::Real;
 
-            fn $all(&self, a: &CudaBuffer<T>, la: &Layout<D>, correction: Option<f64>) -> Result<T> {
-                let value = reduce_pair_all_impl(self, $op, T::SPEC, a, &la.to_dim::<IxD>()?, T::nan())?;
+            fn $all(&self, a: &CudaBuffer<T>, la: &Layout<D>, correction: Option<f64>) -> Result<T::Real> {
+                let fill = T::Real::nan();
+                let value = reduce_pair_all_impl::<T, T, T::Real>(self, $op, a, &la.to_dim::<IxD>()?, fill)?;
                 Ok(match correction {
                     Some(correction) => {
                         let factor = var_correction_factor(la.size(), correction, $is_std);
-                        value * <T as num::NumCast>::from(factor).unwrap()
+                        value * <T::Real as num::NumCast>::from(factor).unwrap()
                     },
                     None => value,
                 })
@@ -594,12 +638,14 @@ macro_rules! impl_var_std {
                 correction: Option<f64>,
             ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)>
             {
-                let (raw, layout) = reduce_pair_axes_impl(self, $op, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::nan())?;
+                let fill = T::Real::nan();
+                let (raw, layout) =
+                    reduce_pair_axes_impl::<T, T, T::Real>(self, $op, a, &la.to_dim::<IxD>()?, axes, fill)?;
                 match correction {
                     Some(correction) => {
                         let (layout_axes, _) = la.dim_split_axes(axes)?;
                         let factor = var_correction_factor(layout_axes.size(), correction, $is_std);
-                        scale_pair_output(self, raw, layout, <T as num::NumCast>::from(factor).unwrap())
+                        scale_pair_output(self, raw, layout, <T::Real as num::NumCast>::from(factor).unwrap())
                     },
                     None => Ok((raw, layout)),
                 }
@@ -629,8 +675,9 @@ macro_rules! impl_var_std_dtype {
                 + OpMulAPI<TOut, TOut, TOut, IxD>,
             T: CudaDType,
             // The accumulator is the *output* type here, so it is the one that must be a real
-            // float: `Σx²` in an integer accumulator is not a variance.
-            TOut: CudaDType + CudaArith + ReduceAcc + num::Float,
+            // float: `Σx²` in an integer accumulator is not a variance, and a complex pair has no
+            // cast from the element.
+            TOut: CudaDType + CudaReal + CudaArith + ReduceAcc + num::Float,
             D: DimAPI,
         {
             fn $axes(
@@ -640,8 +687,10 @@ macro_rules! impl_var_std_dtype {
                 axes: &[isize],
                 correction: Option<f64>,
             ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+                check_dtype_accumulator::<T, TOut>()?;
+                let fill = TOut::nan();
                 let (raw, layout) =
-                    reduce_pair_axes_impl(self, $op, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::nan())?;
+                    reduce_pair_axes_impl::<T, TOut, TOut>(self, $op, a, &la.to_dim::<IxD>()?, axes, fill)?;
                 match correction {
                     Some(correction) => {
                         let (layout_axes, _) = la.dim_split_axes(axes)?;
@@ -659,10 +708,12 @@ impl_var_std_dtype!(OpVarDtypeAPI, PairOp::Var, var_axes_dtype, false);
 impl_var_std_dtype!(OpStdDtypeAPI, PairOp::Std, std_axes_dtype, true);
 
 /// `*_axes` for the two-slot family: the shared prelude, then the pair launcher.
-fn reduce_pair_axes_impl<TIn, TOut>(
+///
+/// `TAcc` is the accumulator and `TOut` the output; they differ for a complex operand, whose
+/// accumulator is the pair itself and whose output is its real part.
+fn reduce_pair_axes_impl<TIn, TAcc, TOut>(
     device: &DeviceCuda,
     op: PairOp,
-    acc: AccSpec,
     a: &CudaBuffer<TIn>,
     la: &Layout<IxD>,
     axes: &[isize],
@@ -670,6 +721,7 @@ fn reduce_pair_axes_impl<TIn, TOut>(
 ) -> Result<(Storage<DataOwned<CudaBuffer<TOut>>, TOut, DeviceCuda>, Layout<IxD>)>
 where
     TIn: CudaDType,
+    TAcc: CudaDType + ReduceAcc,
     TOut: CudaDType,
     DeviceCuda: DeviceRawAPI<TIn, Raw = CudaBuffer<TIn>>
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
@@ -677,21 +729,21 @@ where
         + DeviceCreationAnyAPI<TOut>,
 {
     reduce_axes_setup_k(device, a, la, axes, empty_fill, |c, lc, a, las, plan| {
-        reduce_pair_launch(device, op, acc, c, lc, a, las, plan)
+        reduce_pair_launch::<TIn, TAcc, TOut>(device, op, c, lc, a, las, plan)
     })
 }
 
 /// `*_all` for the two-slot family.
-fn reduce_pair_all_impl<TIn, TOut>(
+fn reduce_pair_all_impl<TIn, TAcc, TOut>(
     device: &DeviceCuda,
     op: PairOp,
-    acc: AccSpec,
     a: &CudaBuffer<TIn>,
     la: &Layout<IxD>,
     empty_fill: TOut,
 ) -> Result<TOut>
 where
     TIn: CudaDType,
+    TAcc: CudaDType + ReduceAcc,
     TOut: CudaDType,
     DeviceCuda: DeviceRawAPI<TIn, Raw = CudaBuffer<TIn>>
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
@@ -700,7 +752,7 @@ where
         + DeviceToCpuAPI<TOut>,
 {
     let axes: Vec<isize> = (0..la.ndim() as isize).collect();
-    let (st, _lo) = reduce_pair_axes_impl(device, op, acc, a, la, &axes, empty_fill)?;
+    let (st, _lo) = reduce_pair_axes_impl::<TIn, TAcc, TOut>(device, op, a, la, &axes, empty_fill)?;
     let host: Vec<TOut> = DeviceToCpuAPI::<TOut>::to_cpu_vec::<DataOwned<CudaBuffer<TOut>>>(&st)?;
     match host.into_iter().next() {
         Some(v) => Ok(v),

@@ -7,7 +7,7 @@
 
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
-use crate::linalg::info::InfoSlot;
+use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::prelude_dev::*;
 use derive_builder::Builder;
 use num::Complex;
@@ -101,7 +101,7 @@ where
 
         let mut w = unsafe { empty_f(([n].c(), &device))?.into_dim::<Ix1>() };
         let ptr_w = w.as_mut_ptr();
-        let info = InfoSlot::new_f(device.stream(), "Lapack SYGVD")?;
+        let info = InfoSlot::new_f(device.stream(), "Lapack SYGVD", InfoRule::AnyNonzero)?;
 
         // run driver
         // SAFETY: `a` and `b` are live n x n operands, `w` is n long

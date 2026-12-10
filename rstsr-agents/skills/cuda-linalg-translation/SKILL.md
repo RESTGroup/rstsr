@@ -30,7 +30,9 @@ rstsr-cuda/src/
 ├── cusolver_wrap/                    # cuSOLVER machine layer: the same shape, on cudarc's DnHandle
 ├── linalg/
 │   ├── blas3/trsm.rs                 # builder twins at the CPU crate's paths (rstsr-blas-traits/src/...)
-│   ├── lapack_solve/potrf.rs         #   one file per routine: the XX_<'a, T> builder and its seam trait
+│   ├── lapack_solve/{potrf,getrf,gesv,sytrf,sysv}.rs  # one file per routine: the XX_<'a, T> builder and its seam trait
+│   ├── lapack_qr/{geqrf,orgqr}.rs
+│   ├── lapack_svd/gesvd.rs
 │   ├── lapack_eigh/{syevd,sygvd}.rs  #   (the eigensolver wave)
 │   ├── ref_impl_blas.rs              # the per-matrix reference impls the entries loop over
 │   ├── func_impl/<entry>.rs          # the rt::linalg entries (the CPU's blas_impl/<entry>.rs, renamed)
@@ -40,7 +42,8 @@ rstsr-cuda/src/
 ├── driver_impl/                      # the translations at the CPU crate's paths
 │   ├── cublas/blas3/trsm.rs          #   (rstsr-blas-traits/driver_impl/{cblas,lapack}/...):
 │   └── cusolver/{eigh/{syevd,sygvd},  #   scalar trait, _work tier with the layout branch,
-│       solve/potrf}.rs               #   driver tier, the seam impl
+│       solve/{potrf,getrf,gesv,sytrf,  #   driver tier, the seam impl
+│       sysv,xgetrf,...}, qr, svd}.rs
 ├── kernels/poison.rs                 # the fused NaN-fill-and-mark kernel
 ├── kernels/transpose.rs              # the relayout kernel of the pack bridge
 ├── kernels/tri.rs                    # tril/triu
@@ -70,7 +73,7 @@ the closed list is `driver-translation-parity` §5):
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in `driver_impl/cublas/blas3/trsm.rs`: enqueued on the handle's stream |
-| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in `driver_impl/cusolver/solve/potrf.rs` the workspace-size query (a host call), the workspace buffer, `T::potrf(&handle, uplo, n, a, lda, workspace, lwork, info)?` through `potrf_work`, then the info contract with the same name (§5) |
+| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in `driver_impl/cusolver/solve/xpotrf.rs` the generic `cusolverDnXpotrf`: the `_bufferSize` query (a host call), the `XWorkspace` pair, the FFI call through `potrf_work` (`T::CUDA_DATA_TYPE`/`T::CUDA_COMPUTE_TYPE`), then the info contract with the same name (§5) |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar` (a scalar trait per routine, carrying the library functions only) plus the seam `DeviceCuda: XDriverAPI<T>` (one implementor by construction; the builder names no library atom). `T::Real` from `CudaBlasFloat` (its `BlasFloat` supertrait carries the projection), the FFI atom from the library's scalar trait (§3). A routine trait that writes a real output pins `Real: CudaDType`; a helper with no scalar bound spells `<T as num::complex::ComplexFloat>::Real` |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
 | reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
@@ -184,7 +187,7 @@ flips for `potrf`/`trsm`; the eigensolver builders pack, as the CPU's
 
 | routine class · input | extra memory | how |
 |---|---|---|
-| Hermitian one-triangle (`potrf`; later `potrs`, `lauum`, `sytrf`) · mutable, either order | 0 | in place: pointer and `ld` derived from the stride; a c-prefer buffer through `uplo.flip()` |
+| Hermitian one-triangle (`potrf`; later `potrs`/`lauum`; `sytrf` is the `ldl`/`solve_symmetric` fallback) · mutable, either order | 0 | in place: pointer and `ld` derived from the stride; a c-prefer buffer through `uplo.flip()` |
 | · read-only, either order | 1·N | the fresh result |
 | · no unit stride, mutable | 1·N work + write-back | `overwritable_convert` |
 | `syevd`/`sygvd` (the **full-matrix output**) · mutable, column-major | 0 | in place: the routine writes the eigenvectors into `A` |
@@ -195,7 +198,7 @@ flips for `potrf`/`trsm`; the eigensolver builders pack, as the CPU's
 | `trsm` · `a` off-order, `ConjTrans`, through `cho_solve` | 0 | conj `y`, `Trans`, conj `y` (`trsm_in_place`, the CPU's own reference impl) |
 | `trsm` · `a` off-order, `ConjTrans`, by a direct builder call | 1·N | `conj(Aᵀ)` materialized, as the CPU builder does |
 | `trsm` · `b` with one unit stride | 0 | in place; a row-major `b` by reversed axes with `side` and `uplo` flipped (the role swap), the result reversed back |
-| general class (`getrf`, `geqrf`, `gesvd`, …) | not translated yet | a per-slice pack by device-to-device transpose is the designed route — **gap notice** on the first one |
+| general class (`getrf`, `getri`, `gesv`, `geqrf`, `orgqr`, `gesvd`) | landed, with the `lu`, `lu_factor`, `lu_solve`, `solve_general`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv` and `matrix_rank` entries | the CPU thunk's per-slice pack (`pack_r2c`/`unpack_c2r` over `relayout2d`, tight col-major scratch) is the route; `sytrf`/`sysv` are the legacy fallback arms of `ldl`/`solve_symmetric`; see `lapack_solve/xgetrf.rs` and doc.md's memory contract |
 
 The full-matrix-output row is the one class where a row-major operand is
 copied in both directions: the routine's result is the whole matrix, so
@@ -220,15 +223,19 @@ matrix, so a pack buffer would be one slice, never a whole-stack pack.
 passes its pointer to the library, and reports it right after the call:
 
 ```rust
-let info = InfoSlot::new_f(device.stream(), "Lapack POTRF")?;   // zeroed
+let info = InfoSlot::new_f(device.stream(), "Lapack POTRF", InfoRule::AnyNonzero)?;   // zeroed
 // .. the library writes through `info.device_ptr()`
 info.report(&device, a.view())?;
 ```
 
-- A nonzero `info` is a failure, as in the CPU's `map_lapack_info`. A
-  routine whose positive `info` is a valid result — `getrf`, where it is
-  the pivot at which the factor became exactly singular — needs a rule;
-  add it with that routine, not before.
+- A nonzero `info` is a failure, as in the CPU's `map_lapack_info`, unless
+  the slot's `InfoRule` says the routine's positive values are data. There
+  are two variants: `AnyNonzero` (the default) and `NegativeOnly` for the
+  `?getrf`/`?sytrf` family, where a positive value is the pivot at which the
+  factor became exactly singular and the factors are complete. The builder
+  picks the rule when it allocates the slot (`getrf`'s `run_with_rule` /
+  `run_with_info`, `sytrf`'s slot, which `ldl` needs as data); the poison
+  kernel and the bridged write-back read it from the slot.
 - **Default: no host read, no sync.** Right after the library call one
   fused kernel NaN-fills the failed slice and records the first failure —
   `{poisoned, routine, slice, info}`, 4 × `i32` in the stream's
@@ -254,11 +261,12 @@ info.report(&device, a.view())?;
   reports, so an eigenvalues-only call still costs two launches (and two
   kernels). A failed generalized slice is NaN in both outputs, and `b`
   (consumed scratch) is not reported.
-- In a stack, the four entries with a report (`cholesky`, `cho_factor`,
-  `eigh`, `eigvalsh`) run each slice's call inside
-  `poison::with_slice_index(i, ..)` — a thread-local, restored on drop —
-  so a failure is reported by its index in the stack. (`cho_solve` and
-  `solve_triangular` carry no `info`.)
+- In a stack, every entry that can report a failure (`cholesky`,
+  `cho_factor`, `eigh`, `eigvalsh`, the LU/det/slogdet/inv/qr/svd/pinv
+  family and the two solves) runs each slice's call inside
+  `poison::with_slice_index(i, ..)` — a thread-local, restored on drop — so
+  a failure is reported by its index in the stack. (`cho_solve`,
+  `solve_triangular` and `lu_solve` carry no `info`.)
 - A routine without `info` (`trsm`) records nothing: the solve entries are
   fully async, and a singular factor is silent, as cuBLAS is.
 
@@ -287,6 +295,13 @@ info.report(&device, a.view())?;
   `lwork.max(1)` elements. No cache: a cached key once omitted the triangle
   — the lower and the upper blocked `potrf` need different sizes — and the
   query takes `uplo` itself.
+- The generic `X` entries also take a host workspace: `XWorkspace` backs it
+  with page-locked, word-aligned memory. The `*_bufferSize` size is
+  independent of the operand address (translation rule:
+  `driver-translation-parity` row Q). The host workspace is used during the
+  host phase before the call returns, so it may be freed after the return on
+  the tested paths; it does not make `Xgesvd` wait for the device work (the
+  call returns with it still pending).
 - Allocation is stream-ordered where the context has memory pools
   (`cuMemAllocAsync` / `cuMemFreeAsync` on the allocation stream): there a
   dropping `CudaBuffer` adds no synchronization.
@@ -302,17 +317,29 @@ info.report(&device, a.view())?;
   runs `rstsr-blas-traits/src/blas_tests_impl/linalg_func` for the entries
   CUDA implements, every test file a symlink as in the BLAS crates. The
   shared body is device-neutral by construction: a result moves to the host
-  as a tensor (`host(&t)`, a row-major `DeviceCpuSerial` copy), triangles
+  as a tensor (`host(&t)`, an owned `DeviceCpuSerial` copy), triangles
   are compared with `rt::tril` / `rt::triu` and `rt::allclose` on it, and
-  aliasing checks use `storage().as_ptr()`. The device is asked through
+  aliasing checks use `storage().as_ptr()`. The host read is
+  `DeviceChangeAPI::to_device(&DeviceCpuSerial::default())` followed by
+  `into_contig` in the operand device's default order; inside these
+  device-generic bodies its bound is stated as
+  `DeviceBLAS: DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>` with
+  `R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>`, which is why
+  every conversion impl keeps its storage bound in the same projection form.
+  Host values carry the operand device's order, so a body comparing flat data
+  against fixture rows (row-major text data) reads it through
+  `host_row_major`, never `host(..).raw()`; comparisons between two `host`
+  tensors, against zeros, or through `[[i, j]]` are order-free.
+  The device is asked through
   hooks that live in the per-dtype `mod.rs`: `raising_device` (a device on
   which a failed factorization raises) and the solve oracles (`None` where
   the device has no `solve_general`; the residual is then the check). A
   device crate's real `func_*/mod.rs` lists the modules it implements and
   provides the hooks; every fingerprint stays the CPU's.
 - **The `_work`-tier unit tests are an exception to the placement below**:
-  they live in the translation file's `#[cfg(test)] mod tests` (the tier is
-  `pub(crate)`, an integration test cannot reach it).
+  they live in the translation file's `#[cfg(test)] mod tests`, beside the
+  raw-pointer branch they pin. The tiers are `pub` (the builders reach
+  them), so this is a placement choice, not a visibility constraint.
 - **CUDA-specific contracts** go to `tests/entry_develop/`: the builder
   alone in `test_linalg_builders.rs` (the layout cells, the write-back of
   mutable inputs, the info contract), through the entry in
@@ -349,7 +376,14 @@ info.report(&device, a.view())?;
    routine's translation file under `driver_impl/`; with it the `_work`
    tier and the driver tier (the seam impl included) — the CPU vendor
    file, tier for tier. A `_work` arm that packs carries the pack bridge
-   (`pack_r2c`/`unpack_c2r`, skill `driver-translation-parity` §7).
+   (`pack_r2c`/`unpack_c2r`, skill `driver-translation-parity` §7), and
+   the driver tier's **workspace query sizes the operand the call
+   actually receives**: on the row-major arm that is the packed scratch's
+   leading dimension (`m.max(1)` resp. `n.max(1)`), not the caller's row
+   stride. The query is the one tier the CPU has no counterpart for, so
+   nothing else catches a wrong argument: `getrf` and `potrf` both passed
+   `lda`, and the tall row-major `getrf` failed its query with
+   `CUSOLVER_STATUS_INVALID_VALUE` before computing anything.
 4. The builder twin: the CPU builder at the same path under `linalg/`,
    its seam trait above it, the driver line replaced by the seam call, the
    normalized diff (§2).
@@ -392,9 +426,27 @@ info.report(&device, a.view())?;
   reference impl, twinned); the `TRSM` builder itself materializes
   `conj(Aᵀ)` for a direct `ConjTrans`, as the CPU builder does. Moving the
   rewrite into the builder would break the twin.
-- `lu`, `qr`, `svd`, `eig`, `schur`, `lstsq`, the matrix functions and the
-  norms are absent on CUDA (declared gaps in the crate doc); nothing hops
-  to the host. `eigh`/`eigvalsh` are the eigensolver wave's entries.
+- `eig`, `schur`, `lstsq` and the matrix functions other than
+  `matrix_power` (`sqrtm`/`logm`/`funm`/`fractional_matrix_power`) are absent
+  on CUDA (declared gaps in the crate doc); nothing hops to the host. The
+  remaining entries are translated: `eigh`/`eigvalsh`, the LU family
+  (`lu`/`lu_factor`/`lu_solve`/`solve_general`), `cholesky`, `cho_factor`,
+  `cho_solve`, `ldl`, `solve_symmetric`, `matrix_power`, `det`/`slogdet`/
+  `inv`, `qr`, `svd`/`svdvals`/`pinv`/`matrix_rank`, and
+  `vector_norm`/`matrix_norm`.
+- The LU family keeps the pivots on the device: `lu_factor`'s public pivots
+  are the CPU's `usize` (one `astype` from the seam's `i32`), `lu` writes
+  them through `to_perm`, the factor form of `lu_solve` inverts them back to
+  the swap sequence with the one-thread `perm_to_ipiv` kernel, and `lu`'s
+  `permute_l` is the `lu_pl_into` kernel (the gather is a kernel; the CPU's
+  host loop has no twin).
+- `det`/`slogdet`/`inv` are the LU family's consumers. Their per-slice value
+  is a **device scalar**, never a host one: `slogdet_from_factors` writes
+  `sign`/`log|det|`/`det` (the CPU's `sign * exp(logabsdet)`) into 0-d
+  tensors, so `det`'s entry writes each value into its slot of the
+  batch-shaped output (no restaging, no copy). They factor with
+  `GETRF::run()` (`AnyNonzero`), so a singular slice fails as on the CPU —
+  unlike the `lu` family, which uses `run_with_info` (`NegativeOnly`).
 - **The eigensolvers' driver names are the bound routines' set.** `eigh`
   takes the CPU's defaults, `"evd"` (standard form) and `"gvd"`
   (generalized); `"ev"`/`"gv"` are refused with `InvalidValue` because

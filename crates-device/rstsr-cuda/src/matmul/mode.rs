@@ -48,9 +48,12 @@ pub enum ComputeType64F {
     Default,
     /// Exact arithmetic semantics and the specified internal storage format.
     Pedantic,
-    /// Emulate the `f64` product in fixed point (real `f64` only). Only the classic cuBLAS driver
-    /// serves it, and it needs `cudarc`'s CUDA 13.0 bindings (`CUDARC_CUDA_VERSION=13000` or
-    /// newer); the mantissa width is [`CudaRuntimeFlags::fixedpoint_mantissa_bits`].
+    /// Emulate the `f64` product in fixed point (real `f64` only). The classic handle and
+    /// `cublasGemmEx` serve it; cuBLASLt accepts the 13.x compute type but was measured to run
+    /// native FP64, so it is not a candidate. It needs `cudarc`'s CUDA 13.0 bindings
+    /// (`CUDARC_CUDA_VERSION=13000`, the `cuda-13000` feature, or `nvcc` 13.0 or newer); the
+    /// mantissa width is [`CudaRuntimeFlags::fixedpoint_mantissa_bits`]. No reference fallback:
+    /// native FP64 is a different arithmetic.
     EmulatedFixedPoint,
 }
 
@@ -108,16 +111,27 @@ impl ComputeType32F {
 }
 
 impl ComputeType64F {
-    /// The `cublasGemmEx` compute type of this mode, or `None` where the entry has none: the
-    /// fixed-point emulation is a math mode of the classic handle only.
+    /// The `cublasGemmEx` compute type of this mode. The fixed-point emulation is `Some` on
+    /// 13.0+; cuBLASLt shares the compute type but is not a candidate because it does not
+    /// emulate it.
     pub(crate) fn gemm_ex(self) -> Option<sys::cublasComputeType_t> {
         use sys::cublasComputeType_t as C;
         match self {
             Self::Default => Some(C::CUBLAS_COMPUTE_64F),
             Self::Pedantic => Some(C::CUBLAS_COMPUTE_64F_PEDANTIC),
-            Self::EmulatedFixedPoint => None,
+            Self::EmulatedFixedPoint => emulated_fixedpoint_compute_type(),
         }
     }
+}
+
+#[cfg(cublas_fixedpoint_math)]
+fn emulated_fixedpoint_compute_type() -> Option<sys::cublasComputeType_t> {
+    Some(sys::cublasComputeType_t::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+}
+
+#[cfg(not(cublas_fixedpoint_math))]
+fn emulated_fixedpoint_compute_type() -> Option<sys::cublasComputeType_t> {
+    None
 }
 
 impl CudaMatMulMode for f32 {
@@ -187,10 +201,13 @@ mod tests {
     }
 
     #[test]
-    fn fixed_point_emulation_has_no_gemm_ex_compute_type() {
+    fn fixed_point_emulation_has_a_gemm_ex_compute_type_on_13() {
         use sys::cublasComputeType_t as C;
         assert_eq!(ComputeType64F::default().gemm_ex(), Some(C::CUBLAS_COMPUTE_64F));
         assert_eq!(ComputeType64F::Pedantic.gemm_ex(), Some(C::CUBLAS_COMPUTE_64F_PEDANTIC));
+        #[cfg(cublas_fixedpoint_math)]
+        assert_eq!(ComputeType64F::EmulatedFixedPoint.gemm_ex(), Some(C::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT));
+        #[cfg(not(cublas_fixedpoint_math))]
         assert_eq!(ComputeType64F::EmulatedFixedPoint.gemm_ex(), None);
     }
 

@@ -15,6 +15,8 @@ public routine traits.
 | `flags::jobz` | `'N'`/`'V'` → `cusolverEigMode_t` (any other char is `InvalidValue`) |
 | `flags::itype` | `1`/`2`/`3` → `cusolverEigType_t` (any other integer is `InvalidValue`) |
 | `scalar::CusolverScalar` | `type Atom`: the FFI atom of the four scalars, cudarc's complex pair being declared once per library (another type than cuBLAS's). A supertrait of every cuSOLVER routine trait, so a routine file names no cudarc complex type |
+| `x_symbol::*_available` | the run-time probe of the generic 64-bit (`X`) entries: a `OnceLock<bool>` per routine. In the default mode it asks the loaded library whether the symbol resolves — the build's CUDA feature chooses only which bindings cudarc compiles, so it is neither a ceiling nor a floor; under `dynamic-linking` the symbols are direct-linked and the build feature decides |
+| `route::gate` | `RSTSR_CUDA_GATE=x|generic|legacy` pins an arm for tests; unset or `auto` asks the loaded library, an unrecognized value warns and means `auto` |
 
 Re-exported at the module root: `check` and `CusolverHandle`
 (crate-visible) and `CusolverScalar` (public).
@@ -47,3 +49,25 @@ Re-exported at the module root: `check` and `CusolverHandle`
   CPU's `evd`/`gvd` drivers. Their `params = NULL` segfaults as well (the
   query accepts it), so a later Jacobi arm needs an RAII `SyevjInfo` per
   call, at the library defaults.
+- The generic entries cudarc gates on a CUDA version — the indefinite
+  `Xsytrf`/`Xhetrf`/`Xhetrs` family — are declared locally in `x_symbol.rs`;
+  their symbols are resolved by name from the loaded library (`OnceLock<bool>`
+  per routine, one resolution per process). Without `dynamic-linking` the
+  symbol is looked up in the loaded library (`cudarc::cusolver::sys::culib`);
+  with it, the `cusolver_x_symbols` cfg set by the build script for a toolkit
+  version >= 13.4 supplies the direct-link declarations, and a build below
+  13.4 has none. A missing symbol makes the probe false — the caller takes
+  its legacy arm, or reports `UnImplemented` where there is none. The other
+  generic entries (`Xgetrf`, `Xgesvd`, `Xgeqrf`) use cudarc's own
+  declarations, which are not version-gated. The host workspace of an `X`
+  call, when the query asks for one, is the page-locked, word-aligned buffer
+  in `XWorkspace`; a zero-byte host workspace is a null pointer, so the pin is
+  skipped (of the measured routines only `Xgesvd` asks for one). The library
+  uses the host workspace during the host phase before the call returns, so it
+  may be freed after the return on the tested paths — `Xgesvd` returns with its
+  device work still pending (`cudaStreamQuery` reports `cudaErrorNotReady`), so
+  a nonzero queried host size is not a host wait. The `*_bufferSize`
+  output does not depend on the operand address (the unit test exercises the
+  caller pointer, an odd offset and null, and null-vs-live U/VT for the
+  `'S'`/`'A'` gesvd jobs), so a row-major arm queries with null where the call
+  uses a packed scratch.

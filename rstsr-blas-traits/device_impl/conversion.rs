@@ -6,7 +6,7 @@ macro_rules! impl_change_device {
         where
             T: Clone + Send + Sync + 'a,
             D: DimAPI,
-            R: DataCloneAPI<Data = Vec<T>>,
+            R: DataCloneAPI<Data = <$DevA as DeviceRawAPI<T>>::Raw>,
         {
             type Repr = R;
             type ReprTo = DataRef<'a, Vec<T>>;

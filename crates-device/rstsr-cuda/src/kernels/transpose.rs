@@ -10,6 +10,7 @@
 use crate::device::DeviceCuda;
 use crate::dtype::CudaDType;
 use crate::kernel::{order_input, order_output, FlatLaunch};
+use crate::linalg::info::InfoRule;
 use crate::prelude_dev::*;
 
 /// One 32 × 32 tile per block: read through the source strides into shared
@@ -18,14 +19,15 @@ use crate::prelude_dev::*;
 /// be the fast one; the tile makes both passes sector-sequential whichever.
 const BODY: &str = r#"
 #define RSTSR_TILE 32
-// the write-back of a bridged call: skipped when the routine's `info` is
-// nonzero (the CPU thunk's `if *info != 0 { return }`, read on the device)
+// the write-back of a bridged call: skipped when the routine's `info` says
+// the call failed (the CPU thunk's early return, read on the device);
+// `negative_only` is the routine's rule, as in the poison kernel
 extern "C" __global__ void rstsr_relayout2d(@T@* out, const @T@* in,
     rstsr_usz nrow, rstsr_usz ncol,
     rstsr_usz out_stride_row, rstsr_usz out_stride_col,
-    rstsr_usz in_stride_row, rstsr_usz in_stride_col, const int* info)
+    rstsr_usz in_stride_row, rstsr_usz in_stride_col, const int* info, int negative_only)
 {
-    if (info != 0 && info[0] != 0) {
+    if (info != 0 && (negative_only ? (info[0] < 0) : (info[0] != 0))) {
         return;
     }
     __shared__ @T@ tile[RSTSR_TILE][RSTSR_TILE + 1];
@@ -53,11 +55,13 @@ const MAX_TILES_Y: usize = 65535;
 
 /// `out(r, c) ← in(r, c)` for a logical `[nrow, ncol]` block, each side
 /// through its own (row, column) strides from its own base offset — a
-/// relayout, not a transpose. Enqueues only; nothing waits. With `info`,
-/// the copy is a write-back that the routine's nonzero `info` cancels (read
-/// on the device, in stream order after the routine). The row count is
-/// limited to `65535 · 32` by the grid (every LAPACK operand of this tier
-/// is square; a taller one is refused rather than silently truncated).
+/// relayout, not a transpose. Enqueues only; nothing waits. With `info`, the
+/// copy is a write-back that the routine's failed `info` cancels ([`InfoRule`]
+/// says what a failure is: any nonzero, or a negative value — read on the
+/// device, in stream order after the routine). The row count is limited to
+/// `65535 · 32` by the grid; a taller operand (the bridge also serves the
+/// general-class `getrf`/`geqrf`/`gesvd`) is refused with `InvalidLayout`
+/// rather than silently truncated.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn relayout2d<T>(
     device: &DeviceCuda,
@@ -68,7 +72,7 @@ pub(crate) fn relayout2d<T>(
     in_offset: usize,
     in_strides: [usize; 2],
     shape: [usize; 2],
-    info: Option<&CudaBuffer<i32>>,
+    info: Option<(&CudaBuffer<i32>, InfoRule)>,
 ) -> Result<()>
 where
     T: CudaDType,
@@ -90,9 +94,9 @@ where
     // published for host reads after it (no-ops on the allocation stream)
     let _go = order_input(out, exec)?;
     let _gi = order_input(input, exec)?;
-    let _ki = match info {
-        Some(buf) => Some(order_input(buf, exec)?),
-        None => None,
+    let (_ki, negative_only) = match info {
+        Some((buf, rule)) => (Some(order_input(buf, exec)?), rule == InfoRule::NegativeOnly),
+        None => (None, false),
     };
     let grid = (ncol.div_ceil(TILE) as u32, nrow.div_ceil(TILE) as u32, 1);
     // the destination is written, so its pointer is taken mutably; the
@@ -111,7 +115,8 @@ where
         .arg_usize(out_strides[1])
         .arg_usize(in_strides[0])
         .arg_usize(in_strides[1])
-        .arg_ptr_opt(info, 0)
+        .arg_ptr_opt(info.map(|(buf, _)| buf), 0)
+        .arg_i32(negative_only as i32)
         .launch()?;
     let _publish = order_output(out, exec)?;
     Ok(())
@@ -219,8 +224,10 @@ mod tests {
         }
     }
 
-    /// The write-back guard: with a nonzero `info` the destination is left
-    /// as it was; with a zero `info` (and with no slot) it is written.
+    /// The write-back guard: with a failed `info` the destination is left as
+    /// it was; otherwise (and with no slot) it is written. The rule decides
+    /// what a failure is: any nonzero, or only a negative value (`?sytrf`'s
+    /// complete factorization).
     #[test]
     fn relayout2d_write_back_only_on_zero_info() {
         if !crate::registry::is_available() {
@@ -231,9 +238,15 @@ mod tests {
         let src = crate::transfer::h2d_full(&device, (0..n * ld).map(|k| k as f64).collect()).rstsr_unwrap();
         let mut scratch = crate::buffer::CudaBuffer::<f64>::new_f(device.stream(), n * n).rstsr_unwrap();
         relayout2d(&device, &mut scratch, 0, [1, n], &src, 0, [ld, 1], [n, n], None).rstsr_unwrap();
-        // the slot as the routine leaves it: zero on success, positive on failure
-        for v in [0i32, 3] {
-            let mut info = crate::linalg::info::InfoSlot::new_f(device.stream(), "Lapack TEST").rstsr_unwrap();
+        // the slot as the routine leaves it: zero on success, nonzero otherwise
+        for (v, rule, written_expected) in [
+            (0i32, InfoRule::AnyNonzero, true),
+            (3, InfoRule::AnyNonzero, false),
+            // the same positive value under the permissive rule is not a failure
+            (3, InfoRule::NegativeOnly, true),
+            (-2, InfoRule::NegativeOnly, false),
+        ] {
+            let mut info = crate::linalg::info::InfoSlot::new_f(device.stream(), "Lapack TEST", rule).rstsr_unwrap();
             let mut back = crate::transfer::h2d_full(&device, vec![-1.0f64; n * ld]).rstsr_unwrap();
             if v != 0 {
                 let slot = crate::transfer::h2d_full(&device, vec![v]).rstsr_unwrap();
@@ -242,10 +255,11 @@ mod tests {
                 crate::kernels::elementwise::copy_launch(&device, info.buf_mut(), &one, &slot, &one, "a[ia]")
                     .rstsr_unwrap();
             }
-            relayout2d(&device, &mut back, 0, [ld, 1], &scratch, 0, [1, n], [n, n], Some(info.buf())).rstsr_unwrap();
+            relayout2d(&device, &mut back, 0, [ld, 1], &scratch, 0, [1, n], [n, n], Some((info.buf(), rule)))
+                .rstsr_unwrap();
             let got: Vec<f64> = crate::transfer::d2h_full(&back).rstsr_unwrap();
             let written = got[..n].iter().any(|&x| x != -1.0);
-            assert_eq!(written, v == 0, "info = {v}: written back = {written}");
+            assert_eq!(written, written_expected, "info = {v}, {rule:?}: written back = {written}");
         }
     }
 

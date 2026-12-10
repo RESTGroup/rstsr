@@ -6,6 +6,7 @@
 //! (allocation witness).
 
 use num::Complex;
+use rstsr::prelude::linalg::{LuFactorResult, LuResult, QrMode};
 use rstsr::prelude::*;
 use rstsr_cuda::linalg::ref_impl_blas::{ref_impl_eigh_generalized_f, ref_impl_eigh_simple_f};
 use rstsr_cuda::prelude_dev::*;
@@ -271,6 +272,180 @@ fn solve_entries_are_silent_on_a_singular_factor() {
     assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "no record from the solve entries");
 }
 
+/// `vector_norm` through the entry: the orders, the axes, the argument forms
+/// and the refusals. The shared `norm` corpus body covers both `vector_norm`
+/// and `matrix_norm`, so it arrives with the matrix half (a declared gap);
+/// this test is the vector half's coverage until then.
+#[test]
+fn vector_norm_entry_serves_the_orders_and_axes() {
+    require_cuda!();
+    let dev = DeviceCuda::default().new_stream();
+    let near = |got: f64, want: f64| (got - want).abs() < 1e-12;
+    let val = |t: &Tensor<f64, DeviceCuda, IxD>| host_nd(t)[0];
+    let x = rt::asarray((vec![3.0f64, -4.0, 0.0], [3usize].c(), &dev)).into_dim::<Ix1>();
+
+    // the default is the 2-norm, and every argument form reaches it
+    for t in [
+        rt::linalg::vector_norm(&x),
+        rt::linalg::vector_norm(x.view()),
+        rt::linalg::vector_norm(x.clone()),
+        rt::linalg::vector_norm((x.view(), None)),
+    ] {
+        assert!(near(val(&t), 5.0), "2-norm, every argument form");
+    }
+
+    // the orders: 1, 0 (a count of nonzeros), inf, -inf and a general p
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), 1))), 7.0), "1-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), 0))), 2.0), "0-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), f64::INFINITY))), 4.0), "inf-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), f64::NEG_INFINITY))), 0.0), "-inf-norm");
+    assert!(near(val(&rt::linalg::vector_norm((x.view(), 3))), 91.0f64.powf(1.0 / 3.0)), "p = 3");
+
+    // axes and keepdims on a matrix: the row sums and the column sums
+    let m = rt::asarray((vec![1.0f64, 2.0, 3.0, 4.0, 5.0, 6.0], [2usize, 3].c(), &dev)).into_dim::<Ix2>();
+    let rows = rt::linalg::vector_norm((m.view(), (1, AxesIndex::Val(1))));
+    assert_eq!(rows.shape(), &[2], "row norms, shape");
+    assert_eq!(host_nd(&rows), vec![6.0, 15.0], "row sums of |x|");
+    let cols = rt::linalg::vector_norm((m.view(), (1, AxesIndex::Val(0), true)));
+    assert_eq!(cols.shape(), &[1, 3], "column norms, keepdims");
+    assert_eq!(host_nd(&cols), vec![5.0, 7.0, 9.0], "column sums of |x|");
+    assert!(near(val(&rt::linalg::vector_norm(m.view())), 91.0f64.sqrt()), "all axes");
+    // a single axis of a 2-D input keeps the other one
+    let inf_each = rt::linalg::vector_norm((m.view(), (f64::INFINITY, AxesIndex::Val(1))));
+    assert_eq!(host_nd(&inf_each), vec![3.0, 6.0], "row maxima");
+
+    // the refusals: the matrix-only orders and a bad axis (even when empty)
+    let fro = format!("{}", rt::linalg::vector_norm_f((x.view(), "fro")).expect_err("'fro' must fail"));
+    assert!(fro.contains("InvalidValue"), "'fro' message: {fro}");
+    let nuc = format!("{}", rt::linalg::vector_norm_f((x.view(), "nuc")).expect_err("'nuc' must fail"));
+    assert!(nuc.contains("InvalidValue"), "'nuc' message: {nuc}");
+    let empty = rt::asarray((Vec::<f64>::new(), [0usize, 3].c(), &dev)).into_dim::<Ix2>();
+    let bad_axis = rt::linalg::vector_norm_f((empty.view(), (2, AxesIndex::Val(9))))
+        .expect_err("axis 9 must fail on an empty input");
+    assert!(format!("{bad_axis}").contains("AxisError"), "bad axis message: {bad_axis}");
+    // a normed region with a zero-size dimension is 0, not an error
+    let zero_size = rt::linalg::vector_norm((empty.view(), (2, AxesIndex::Val(1))));
+    assert_eq!(zero_size.shape(), &[0], "empty batch, shape");
+}
+
+/// `qr` under both device orders: the matrix axes follow the device order, so a
+/// stack's batch sits at opposite ends; every slice still factorizes into
+/// `A = Q R` with an orthonormal `Q`, in both modes.
+#[test]
+fn qr_entry_serves_both_device_orders() {
+    require_cuda!();
+    let mut dev = DeviceCuda::default().new_stream();
+    let (m, n, batch) = (4usize, 2usize, 3usize);
+    let data: Vec<f64> = (0..m * n * batch).map(|j| ((j * 7 + 3) % 11) as f64 - 5.0).collect();
+    for order in [RowMajor, ColMajor] {
+        dev.set_default_order(order);
+        let shape = match order {
+            RowMajor => vec![batch, m, n],
+            _ => vec![m, n, batch],
+        };
+        let a = rt::asarray((data.clone(), shape.clone(), &dev)).into_dim::<Ix3>();
+        for mode in [QrMode::Reduced, QrMode::Complete] {
+            let q_cols = match mode {
+                QrMode::Reduced => n,
+                _ => m,
+            };
+            let result = rt::linalg::qr((a.view(), mode));
+            let expected = match order {
+                RowMajor => (vec![batch, m, q_cols], vec![batch, q_cols, n]),
+                _ => (vec![m, q_cols, batch], vec![q_cols, n, batch]),
+            };
+            assert_eq!(result.q.shape(), &expected.0[..], "Q shape, {order:?}/{mode:?}");
+            assert_eq!(result.r.shape(), &expected.1[..], "R shape, {order:?}/{mode:?}");
+            for kk in 0..batch {
+                let (q_k, r_k, a_k) = match order {
+                    RowMajor => (result.q.i((kk, .., ..)), result.r.i((kk, .., ..)), a.i((kk, .., ..))),
+                    _ => (result.q.i((.., .., kk)), result.r.i((.., .., kk)), a.i((.., .., kk))),
+                };
+                assert!(
+                    rt::allclose(rt::matmul(&q_k, &r_k), &a_k, Some(1e-12)),
+                    "A = Q R, slice {kk}, {order:?}/{mode:?}"
+                );
+                let gram = rt::matmul(q_k.t().into_owned(), q_k);
+                let eye_k: Tensor<f64, DeviceCuda, Ix2> = rt::eye((q_cols, &dev)).into_dim::<Ix2>();
+                assert!(rt::allclose(gram, eye_k.view(), Some(1e-12)), "Q^T Q = I, slice {kk}, {order:?}/{mode:?}");
+            }
+        }
+    }
+    dev.set_default_order(RowMajor);
+}
+
+/// `svd`, `svdvals`, `pinv` and `matrix_rank` under both device orders: the
+/// matrix axes follow the order, so a stack's batch sits at opposite ends, and
+/// every slice meets its identity (`svdvals` the values of `svd`, `A A^+ A = A`
+/// for the pseudo-inverse, the value count for the rank).
+#[test]
+fn svd_family_entries_serve_both_device_orders() {
+    require_cuda!();
+    let mut dev = DeviceCuda::default().new_stream();
+    // a wide stack: the arm the device's `Xgesvd` reaches through the
+    // conjugate transpose
+    let (m, n, batch) = (3usize, 4usize, 2usize);
+    let k = m.min(n);
+    let data: Vec<f64> = (0..m * n * batch).map(|j| ((j * 7 + 3) % 11) as f64 - 5.0).collect();
+    for order in [RowMajor, ColMajor] {
+        dev.set_default_order(order);
+        let shape = match order {
+            RowMajor => vec![batch, m, n],
+            _ => vec![m, n, batch],
+        };
+        let a = rt::asarray((data.clone(), shape, &dev)).into_dim::<Ix3>();
+        let svd = rt::linalg::svd((a.view(), false));
+        let expected = match order {
+            RowMajor => (vec![batch, k], vec![batch, m, k], vec![batch, k, n]),
+            _ => (vec![k, batch], vec![m, k, batch], vec![k, n, batch]),
+        };
+        assert_eq!(svd.s.shape(), &expected.0[..], "s shape, {order:?}");
+        assert_eq!(svd.u.shape(), &expected.1[..], "u shape, {order:?}");
+        assert_eq!(svd.vt.shape(), &expected.2[..], "vt shape, {order:?}");
+        let values = rt::linalg::svdvals(a.view());
+        assert_eq!(values.shape(), svd.s.shape(), "svdvals shape, {order:?}");
+        let pinv = rt::linalg::pinv(a.view());
+        let pinv_shape = match order {
+            RowMajor => vec![batch, n, m],
+            _ => vec![n, m, batch],
+        };
+        assert_eq!(pinv.pinv.shape(), &pinv_shape[..], "pinv shape, {order:?}");
+        let rank = rt::linalg::matrix_rank((a.view(), None));
+        assert_eq!(rank.shape(), &[batch][..], "matrix_rank shape, {order:?}");
+        let mut max_rank = 0;
+        for kk in 0..batch {
+            let (s_k, vals_k, a_k, u_k, vt_k, pinv_k) = match order {
+                RowMajor => (
+                    svd.s.i((kk, ..)),
+                    values.i((kk, ..)),
+                    a.i((kk, .., ..)),
+                    svd.u.i((kk, .., ..)),
+                    svd.vt.i((kk, .., ..)),
+                    pinv.pinv.i((kk, .., ..)),
+                ),
+                _ => (
+                    svd.s.i((.., kk)),
+                    values.i((.., kk)),
+                    a.i((.., .., kk)),
+                    svd.u.i((.., .., kk)),
+                    svd.vt.i((.., .., kk)),
+                    pinv.pinv.i((.., .., kk)),
+                ),
+            };
+            assert!(rt::allclose(&vals_k, &s_k, Some(1e-14)), "svdvals meets svd, slice {kk}, {order:?}");
+            let rebuild = rt::matmul(rt::matmul(&u_k, rt::diag(&s_k)), &vt_k);
+            assert!(rt::allclose(&rebuild, &a_k, Some(1e-11)), "A = U S Vt, slice {kk}, {order:?}");
+            let apa = rt::matmul(rt::matmul(&a_k, &pinv_k), &a_k);
+            assert!(rt::allclose(&apa, &a_k, Some(1e-10)), "A A^+ A = A, slice {kk}, {order:?}");
+            let r = rank.i(kk).to_scalar();
+            assert!(r <= k, "rank at most {k}, slice {kk}, {order:?}: {r}");
+            max_rank = max_rank.max(r);
+        }
+        assert_eq!(pinv.rank, max_rank, "the pseudo-inverse reports the largest slice rank, {order:?}");
+    }
+    dev.set_default_order(RowMajor);
+}
+
 /// What the results own, the CPU's cells: an input consumed in place borrows
 /// its buffer, a read-only input is solved into one fresh buffer.
 #[cfg(feature = "alloc_trace")]
@@ -307,6 +482,12 @@ fn entries_own_what_the_cpu_result_owns() {
         "solve_triangular, mutable b: in place",
         rt::linalg::solve_triangular((a().view(), bm.view_mut(), Lower))
     );
+
+    // qr never writes a result back: the factorized buffer is scratch either
+    // way, so both cells own the two fresh outputs
+    witness!(2, "qr, immutable a: Q and R fresh", rt::linalg::qr(a().view()));
+    let mut am = a();
+    witness!(2, "qr, mutable a: Q and R fresh", rt::linalg::qr(am.view_mut()));
 }
 
 /* #region the eigh entries */
@@ -732,4 +913,652 @@ fn eigh_entries_own_what_the_cpu_result_owns() {
     witness!(2, "generalized eigh: the w and v stacks", rt::linalg::eigh_f((a().view(), b().view(), Lower, 1)));
     witness!(1, "generalized eigvalsh: the w stack", rt::linalg::eigvalsh_f((a().view(), b().view(), Lower, 1)));
 }
+/* #endregion */
+
+/* #region lu family */
+
+type CuMat = Tensor<f64, DeviceCuda, Ix2>;
+type CuPiv = Tensor<usize, DeviceCuda, Ix1>;
+type CuMatD = Tensor<f64, DeviceCuda, IxD>;
+type CuPivD = Tensor<usize, DeviceCuda, IxD>;
+
+/// `inv` of [`lu_matrix`] (SciPy).
+const INV_REF: [f64; 9] = [1.5, -0.5, 0.0, -3.0, 2.5, -0.5, 1.0, -1.5, 0.5];
+
+/// The `n x n` identity on the device.
+fn eye(dev: &DeviceCuda, n: usize) -> Tensor<f64, DeviceCuda, Ix2> {
+    let mut flat = vec![0.0; n * n];
+    for i in 0..n {
+        flat[i * n + i] = 1.0;
+    }
+    rt::asarray((flat, [n, n].c(), dev)).into_dim::<Ix2>()
+}
+
+/// `[[2, 1, 1], [4, 3, 3], [8, 7, 9]]`, whose `?getrf` swaps rows (0, 2) and
+/// then (1, 2): the LAPACK (SciPy) reference factors are `A = L[P] @ U`.
+const LU_P: [usize; 3] = [1, 2, 0];
+const LU_L: [f64; 9] = [1.0, 0.0, 0.0, 0.25, 1.0, 0.0, 0.5, 2.0 / 3.0, 1.0];
+const LU_U: [f64; 9] = [8.0, 7.0, 9.0, 0.0, -0.75, -1.25, 0.0, 0.0, -2.0 / 3.0];
+/// The 0-based `?getrf` pivots of the same matrix, `piv[i] >= i`.
+const LU_PIV: [usize; 3] = [2, 2, 2];
+
+fn lu_matrix(dev: &DeviceCuda) -> Tensor<f64, DeviceCuda, Ix2> {
+    rt::asarray((vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0], [3, 3].c(), dev)).into_dim::<Ix2>()
+}
+
+fn assert_close(got: &[f64], want: &[f64], at: &str) {
+    assert_eq!(got.len(), want.len(), "length, {at}");
+    for (k, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!((g - w).abs() < 1e-13, "{at}[{k}]: {g} vs {w}");
+    }
+}
+
+/// `lu` and `lu_factor` reproduce the LAPACK factors and the 0-based pivots
+/// (`?getrf` on the device), and the packed form carries `L`'s multipliers
+/// below the diagonal of `U`.
+#[test]
+fn lu_family_returns_the_lapack_factors() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+    let (p, l, u): (CuPiv, CuMat, CuMat) = rt::linalg::lu(a.view()).into();
+    assert_eq!(host_nd(&p), LU_P);
+    assert_close(&host_nd(&l), &LU_L, "l");
+    assert_close(&host_nd(&u), &LU_U, "u");
+
+    // permute_l: the permuted unit-lower factor and the same u
+    let (pl, u2): (CuMat, CuMat) = rt::linalg::lu((a.view(), true)).into();
+    let pl_host = host_nd(&pl);
+    for i in 0..3 {
+        for j in 0..3 {
+            assert!((pl_host[i * 3 + j] - LU_L[LU_P[i] * 3 + j]).abs() < 1e-13, "pl ({i}, {j})");
+        }
+    }
+    assert_close(&host_nd(&u2), &LU_U, "u (permute_l)");
+
+    let packed: LuFactorResult<CuMat, CuPiv> = rt::linalg::lu_factor(a.view());
+    assert_eq!(host_nd(&packed.piv), LU_PIV);
+    let lu = host_nd(&packed.lu);
+    for i in 0..3 {
+        for j in 0..3 {
+            let want = if i > j { LU_L[i * 3 + j] } else { LU_U[i * 3 + j] };
+            assert!((lu[i * 3 + j] - want).abs() < 1e-13, "packed lu ({i}, {j})");
+        }
+    }
+}
+
+/// Both factor forms of `lu_solve` give the same solution: the packed
+/// `(lu, piv)` and the explicit `(&LuResult, b)`, where the row-index
+/// permutation is turned back into a swap sequence on the device.
+#[test]
+fn lu_solve_serves_both_factor_forms() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+    let b = rt::asarray((vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0], [3, 2].c(), &dev)).into_dim::<Ix2>();
+    let packed: LuFactorResult<CuMat, CuPiv> = rt::linalg::lu_factor(a.view());
+    let x = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b));
+    assert_close(&host_nd(&x), &[1.5, -0.5, -3.5, 2.0, 1.5, -1.0], "x");
+    let xt = rt::linalg::lu_solve((&packed.lu, &packed.piv, &b, FlagTrans::T));
+    assert_close(&host_nd(&xt), &[2.5, -2.0, -2.0, 1.0, 0.5, 0.0], "x (transposed)");
+
+    let factors: LuResult<Option<CuPiv>, CuMat, CuMat> = rt::linalg::lu(a.view());
+    let xf = rt::linalg::lu_solve((&factors, &b));
+    assert_close(&host_nd(&xf), &host_nd(&x), "factor form");
+    let xft = rt::linalg::lu_solve((&factors, &b, FlagTrans::T));
+    assert_close(&host_nd(&xft), &host_nd(&xt), "factor form (transposed)");
+    // the solution really solves A x = b
+    let residual = (rt::matmul(a.view(), x.view()) - b.view()).abs().max_f().unwrap();
+    assert!(residual < 1e-13, "residual {residual}");
+}
+
+/// The stacked forms follow the device order: every slice is the 2-D result,
+/// and `lu_solve` broadcasts a shared `b` over the factors' batch.
+#[test]
+fn lu_family_stack_matches_the_slices() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let order = dev.default_order();
+    let a0 = vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0];
+    // the second slice has one swap only
+    let a1 = vec![0.0, 1.0, 0.0, 2.0, 3.0, 0.0, 0.0, 0.0, 4.0];
+    let stack = stack(&dev, &[a0.clone(), a1.clone()], 3);
+    let packed: LuFactorResult<CuMatD, CuPivD> = rt::linalg::lu_factor(stack.view());
+    let piv_shape: Vec<usize> = match order {
+        RowMajor => vec![2, 3],
+        ColMajor => vec![3, 2],
+    };
+    assert_eq!(packed.piv.shape(), piv_shape.as_slice());
+    for (k, data) in [a0, a1].into_iter().enumerate() {
+        let slice = rt::asarray((data, [3, 3].c(), &dev)).into_dim::<Ix2>();
+        let single: LuFactorResult<CuMat, CuPiv> = rt::linalg::lu_factor(slice.view());
+        let piv2 = packed.piv.view().into_dim::<Ix2>();
+        let piv: Vec<usize> = match order {
+            RowMajor => host_nd(&piv2.i((k, ..))),
+            ColMajor => host_nd(&piv2.i((.., k))),
+        };
+        assert_eq!(piv, host_nd(&single.piv), "piv slot {k}");
+        assert_close(&host_nd(&slot(&packed.lu, k, order)), &host_nd(&single.lu), &format!("lu slot {k}"));
+    }
+
+    // a shared b over the batch: the explicit factor form of the stack
+    let b = rt::asarray((vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0], [3, 2].c(), &dev)).into_dim::<Ix2>();
+    let factors: LuResult<Option<CuPivD>, CuMatD, _> = rt::linalg::lu(stack.view());
+    let x = rt::linalg::lu_solve((&factors, b.view().i((None, .., ..)), FlagTrans::N));
+    let want: Vec<usize> = match order {
+        RowMajor => vec![2, 3, 2],
+        ColMajor => vec![3, 2, 2],
+    };
+    assert_eq!(x.shape(), want.as_slice());
+}
+/* #endregion */
+
+/* #region det family */
+
+/// `[[1 + i, 2], [3, 4]]`'s inverse (NumPy), the complex case.
+const INV_C64: [(f64, f64); 4] = [(-0.4, -0.8), (0.2, 0.4), (0.3, 0.6), (0.1, -0.3)];
+
+/// `det`, `slogdet` and `inv` agree with the dense reference: three values of
+/// the same matrix, the four factor-entry points of `inv` checked through
+/// `A A^-1 = I`, and the complex sign.
+#[test]
+fn det_slogdet_and_inv_match_the_reference() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+
+    let det = host_nd(&rt::linalg::det(a.view()));
+    assert!((det[0] - 4.0).abs() < 1e-13, "det {}", det[0]);
+
+    let res = rt::linalg::slogdet(a.view());
+    let sign = host_nd(&res.sign);
+    let logabs = host_nd(&res.logabsdet);
+    assert!((sign[0] - 1.0).abs() < 1e-13, "sign {}", sign[0]);
+    assert!((logabs[0] - 4.0f64.ln()).abs() < 1e-13, "logabsdet {}", logabs[0]);
+
+    let inv: Vec<f64> = host_nd(&rt::linalg::inv(a.view()));
+    assert_close(&inv, &INV_REF, "inv");
+    let inv_t = rt::asarray((inv, [3, 3].c(), &dev)).into_dim::<Ix2>();
+    let resid = (rt::matmul(a.view(), inv_t.view()) - eye(&dev, 3)).abs().max_f().unwrap();
+    assert!(resid < 1e-13, "A A^-1 residual {resid}");
+
+    // the complex sign: det = -2 + 4i of [[1 + i, 2], [3, 4]]
+    let z = rt::asarray((
+        vec![Complex::new(1.0, 1.0), Complex::new(2.0, 0.0), Complex::new(3.0, 0.0), Complex::new(4.0, 0.0)],
+        [2, 2].c(),
+        &dev,
+    ))
+    .into_dim::<Ix2>();
+    let zres = rt::linalg::slogdet(z.view());
+    let zsign: Vec<Complex<f64>> = host_nd(&zres.sign);
+    let zlog: Vec<f64> = host_nd(&zres.logabsdet);
+    let want_sign = Complex::new(-2.0, 4.0) / 20.0f64.sqrt();
+    let (ds, dl) = ((zsign[0] - want_sign).norm(), (zlog[0] - 20.0f64.sqrt().ln()).abs());
+    assert!(ds < 1e-13 && dl < 1e-13, "complex slogdet {ds} {dl}");
+    let zdet: Vec<Complex<f64>> = host_nd(&rt::linalg::det(z.view()));
+    assert!((zdet[0] - Complex::new(-2.0, 4.0)).norm() < 1e-13, "complex det {}", zdet[0]);
+    let zinv: Vec<Complex<f64>> = host_nd(&rt::linalg::inv(z.view()));
+    for (k, (re, im)) in INV_C64.into_iter().enumerate() {
+        let got = zinv[k];
+        assert!((got - Complex::new(re, im)).norm() < 1e-13, "complex inv [{k}] {got}");
+    }
+
+    // a singular slice is `?getrf`'s `info = 2`; under the default policy the
+    // poison kernel records it instead of syncing, and the entry still returns
+    let sdev = DeviceCuda::default().new_stream();
+    let sing = rt::asarray((vec![1.0, 2.0, 2.0, 4.0], [2, 2].c(), &sdev)).into_dim::<Ix2>();
+    let _ = rt::linalg::det_f(sing.view());
+    let record = rt::cuda::linalg::poisoned_f(&sdev).unwrap();
+    assert!(record.is_some(), "the singular factor is recorded");
+    let msg = format!("{record:?}");
+    assert!(msg.contains("Lapack GETRF") && msg.contains("info: 2"), "{msg}");
+
+    // a non-square input is refused before any driver call
+    let rect = rt::asarray((vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], [2, 3].c(), &dev)).into_dim::<Ix2>();
+    assert!(rt::linalg::det_f(rect.view()).is_err(), "det of a 2x3 matrix");
+    assert!(rt::linalg::inv_f(rect.view()).is_err(), "inv of a 2x3 matrix");
+}
+
+/// A mutable input is inverted in place; a read-only one leaves the input
+/// untouched.
+#[test]
+fn inv_consumes_an_owned_input_and_spares_a_view() {
+    require_cuda!();
+    let dev = DeviceCuda::default();
+    let a = lu_matrix(&dev);
+    let before: Vec<f64> = host_nd(&a);
+    let mut owned = lu_matrix(&dev);
+    let out = rt::linalg::inv(owned.view_mut());
+    assert_close(&host_nd(&out), &INV_REF, "in place");
+    assert_close(&host_nd(&owned), &INV_REF, "the buffer");
+    // the view overload only reads
+    let inv = rt::linalg::inv(a.view());
+    assert_close(&host_nd(&inv), &INV_REF, "view");
+    assert_close(&host_nd(&a), &before, "input untouched");
+}
+
+/// The stacked entries follow the device order: every slice is the 2-D result,
+/// and the batch output keeps the batch shape.
+#[test]
+fn det_family_stack_matches_the_slices() {
+    require_cuda!();
+    let slots =
+        vec![vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0], vec![0.0, 1.0, 0.0, 2.0, 3.0, 0.0, 0.0, 0.0, 4.0]];
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &slots, 3);
+
+        let det: Vec<f64> = host_nd(&rt::linalg::det(a.view()));
+        let res = rt::linalg::slogdet(a.view());
+        let (sign, logabs): (Vec<f64>, Vec<f64>) = (host_nd(&res.sign), host_nd(&res.logabsdet));
+        let inv = rt::linalg::inv(a.view());
+        assert_eq!(det.len(), 2, "det batch shape, {order:?}");
+        assert_eq!((sign.len(), logabs.len()), (2, 2), "slogdet batch shape, {order:?}");
+        assert_eq!(inv.shape().as_slice(), a.shape().as_slice(), "inv shape, {order:?}");
+
+        for (k, data) in slots.iter().enumerate() {
+            let slice = rt::asarray((data.clone(), [3, 3].c(), &dev)).into_dim::<Ix2>();
+            let det_k: Vec<f64> = host_nd(&rt::linalg::det(slice.view()));
+            assert!((det[k] - det_k[0]).abs() < 1e-13, "det slot {k}, {order:?}");
+            let res_k = rt::linalg::slogdet(slice.view());
+            let (s_k, l_k): (Vec<f64>, Vec<f64>) = (host_nd(&res_k.sign), host_nd(&res_k.logabsdet));
+            assert!((sign[k] - s_k[0]).abs() < 1e-13, "sign slot {k}, {order:?}");
+            assert!((logabs[k] - l_k[0]).abs() < 1e-13, "logabsdet slot {k}, {order:?}");
+            let inv_k: Vec<f64> = host_nd(&rt::linalg::inv(slice.view()));
+            assert_close(&host_nd(&slot(&inv, k, order)), &inv_k, &format!("inv slot {k}, {order:?}"));
+        }
+    }
+}
+/// A stack with one singular slot: the failed `?getrf` names that slot, not
+/// slice 0, and the three entries fill only the failed slot.
+#[test]
+fn stacked_singular_getrf_reports_its_slot() {
+    require_cuda!();
+    let n = 4usize;
+    let singular_row = 3usize;
+    let slots: Vec<Vec<f64>> = (0..4)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 2 {
+                for j in 0..n {
+                    m[singular_row * n + j] = 0.0;
+                }
+            }
+            m
+        })
+        .collect();
+
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &slots, n);
+
+        let det = rt::linalg::det_f(a.view()).expect("det");
+        let d = host_nd(&det);
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("det record");
+        assert_eq!(poison.routine, "Lapack GETRF", "{order:?}");
+        assert_eq!(poison.slice, 2, "det records the failed slot, {order:?}");
+        assert!(poison.info > 0);
+        assert!(d[2].is_nan(), "det of the failed slot, {order:?}");
+        assert!(d.iter().enumerate().all(|(k, v)| k == 2 || v.is_finite()), "det neighbors, {order:?}");
+
+        let res = rt::linalg::slogdet_f(a.view()).expect("slogdet");
+        let (sign, logabs): (Vec<f64>, Vec<f64>) = (host_nd(&res.sign), host_nd(&res.logabsdet));
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("slogdet record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack GETRF", 2), "{order:?}");
+        assert!(sign[2].is_nan() && logabs[2].is_nan(), "slogdet of the failed slot, {order:?}");
+
+        let inv = rt::linalg::inv_f(a.view()).expect("inv");
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("inv record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack GETRF", 2), "{order:?}");
+        let failed = host_nd(&slot(&inv, 2, order));
+        assert!(failed.iter().all(|v| v.is_nan()), "inv of the failed slot, {order:?}");
+        for k in [0usize, 1, 3] {
+            let good = host_nd(&slot(&inv, k, order));
+            assert!(good.iter().all(|v| v.is_finite()), "inv neighbor {k}, {order:?}");
+        }
+    }
+}
+
+/// The same failure through `linalg_check_info`: the raised message names the
+/// failing slot.
+#[test]
+fn stacked_singular_getrf_check_info_names_its_slot() {
+    require_cuda!();
+    let n = 4usize;
+    let slots: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 2 {
+                for j in 0..n {
+                    m[3 * n + j] = 0.0;
+                }
+            }
+            m
+        })
+        .collect();
+    let mut dev = DeviceCuda::default().new_stream();
+    dev.set_default_order(RowMajor);
+    let mut flags = CudaRuntimeFlags::default();
+    flags.linalg_check_info = true;
+    let dev = dev.with_flags(flags);
+    let a = stack(&dev, &slots, n);
+
+    let err = rt::linalg::det_f(a.view()).expect_err("det raises");
+    let msg = format!("{err}");
+    assert!(msg.contains("slice 2") && msg.contains("info = 4"), "{msg}");
+    let err = rt::linalg::inv_f(a.view()).expect_err("inv raises");
+    assert!(format!("{err}").contains("slice 2"), "{err}");
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
+}
+
+/// A stacked RHS helper: batch axis first under `RowMajor`, last under
+/// `ColMajor`.
+fn rhs_stack(dev: &DeviceCuda, slots: &[Vec<f64>], n: usize, nrhs: usize) -> Tensor<f64, DeviceCuda, IxD> {
+    let batch = slots.len();
+    let mut flat = vec![0.0; batch * n * nrhs];
+    for (k, m) in slots.iter().enumerate() {
+        for i in 0..n {
+            for j in 0..nrhs {
+                let idx = match dev.default_order() {
+                    RowMajor => (k * n + i) * nrhs + j,
+                    ColMajor => i * nrhs * batch + j * batch + k,
+                };
+                flat[idx] = m[i * nrhs + j];
+            }
+        }
+    }
+    let shape = match dev.default_order() {
+        RowMajor => vec![batch, n, nrhs],
+        ColMajor => vec![n, nrhs, batch],
+    };
+    rt::asarray((flat, shape.c(), dev))
+}
+
+/// A singular `?gesv` names its slot and NaN-fills the failed solution (the
+/// RowMajor path used to return the RHS).
+#[test]
+fn stacked_singular_gesv_reports_its_slot() {
+    require_cuda!();
+    let (n, nrhs) = (4usize, 1usize);
+    let a_slots: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 1 {
+                for j in 0..n {
+                    m[3 * n + j] = 0.0;
+                }
+            }
+            m
+        })
+        .collect();
+    let b_slots: Vec<Vec<f64>> = (0..3).map(|_| vec![1.0, 2.0, 3.0, 4.0]).collect();
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &a_slots, n);
+        let b = rhs_stack(&dev, &b_slots, n, nrhs);
+        let x = rt::linalg::solve_general_f((a.view(), b.view())).expect("solve");
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("gesv record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack GESV", 1), "{order:?}");
+        let failed = host_nd(&slot(&x, 1, order));
+        assert!(failed.iter().all(|v| v.is_nan()), "the failed solution, {order:?}");
+        for k in [0usize, 2] {
+            let good = host_nd(&slot(&x, k, order));
+            let diag = 2.0 + k as f64;
+            for (got, want) in good.iter().zip(&b_slots[k]) {
+                assert!((got - want / diag).abs() < 1e-12, "solution slot {k}, {order:?}");
+            }
+        }
+    }
+}
+
+/// A singular `?sysv` names its slot; `sysv` already reports both outputs.
+#[test]
+fn stacked_singular_sysv_reports_its_slot() {
+    require_cuda!();
+    let n = 4usize;
+    let a_slots: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 1 {
+                for i in 0..n {
+                    for j in 0..n {
+                        if i == 3 || j == 3 {
+                            m[i * n + j] = 0.0;
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+    let b_slots: Vec<Vec<f64>> = (0..3).map(|_| vec![1.0, 2.0, 3.0, 4.0]).collect();
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &a_slots, n);
+        let b = rhs_stack(&dev, &b_slots, n, 1);
+        let x = rt::linalg::solve_symmetric((a.view(), b.view()));
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("sysv record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack SYSV", 1), "{order:?}");
+        let failed = host_nd(&slot(&x, 1, order));
+        assert!(failed.iter().all(|v| v.is_nan()), "the failed solution, {order:?}");
+    }
+}
+
+/// Shape of a stack of `inner`-shaped slices: the batch axes lead under
+/// `RowMajor` and trail under `ColMajor`.
+fn stacked_shape(order: FlagOrder, batch: &[usize], inner: &[usize]) -> Vec<usize> {
+    match order {
+        RowMajor => batch.iter().chain(inner).copied().collect(),
+        ColMajor => inner.iter().chain(batch).copied().collect(),
+    }
+}
+
+/// A zero-filled stack of `inner`-shaped slices in the device order.
+fn zeros_stack(dev: &DeviceCuda, batch: &[usize], inner: &[usize]) -> Tensor<f64, DeviceCuda, IxD> {
+    rt::zeros_f((stacked_shape(dev.default_order(), batch, inner).c(), dev)).unwrap()
+}
+
+/// Empty and zero-size systems: the per-slice `n == 0` returns and the
+/// zero-iteration stack loops, under both device orders. Shapes follow the
+/// order-dependent stack, `det`/`slogdet` fill their identities, an empty RHS
+/// returns an empty solution, and no failure record is left behind.
+#[test]
+fn empty_systems_take_the_early_returns() {
+    require_cuda!();
+    let dev = DeviceCuda::default().new_stream();
+
+    let a: Tensor<f64, DeviceCuda, Ix2> = rt::zeros_f(([0usize, 0], &dev)).unwrap().into_dim::<Ix2>();
+    let det = rt::linalg::det_f(a.view()).expect("det 0x0");
+    assert_eq!(host_nd(&det), vec![1.0], "det of the empty matrix");
+    let res = rt::linalg::slogdet_f(a.view()).expect("slogdet 0x0");
+    assert_eq!(host_nd(&res.sign), vec![1.0], "sign of the empty matrix");
+    assert_eq!(host_nd(&res.logabsdet), vec![0.0], "log|det| of the empty matrix");
+    let inv = rt::linalg::inv_f(a.view()).expect("inv 0x0");
+    assert_eq!(inv.shape(), &[0, 0]);
+    let ldl = rt::linalg::ldl_f(a.view()).expect("ldl 0x0");
+    assert_eq!(ldl.lu.shape(), &[0, 0]);
+    let b: Tensor<f64, DeviceCuda, Ix2> = rt::zeros_f(([0usize, 0], &dev)).unwrap().into_dim::<Ix2>();
+    let x = rt::linalg::solve_general_f((a.view(), b.view())).expect("solve 0x0");
+    assert_eq!(x.shape(), &[0, 0]);
+    let x = rt::linalg::solve_symmetric_f((a.view(), b.view())).expect("symmetric solve 0x0");
+    assert_eq!(x.shape(), &[0, 0]);
+
+    let batch: Tensor<f64, DeviceCuda, Ix3> = rt::zeros_f(([0usize, 3, 3], &dev)).unwrap().into_dim::<Ix3>();
+    let det = rt::linalg::det_f(batch.view()).expect("det empty batch");
+    assert_eq!(det.shape(), &[0]);
+    let res = rt::linalg::slogdet_f(batch.view()).expect("slogdet empty batch");
+    assert_eq!(res.sign.shape(), &[0]);
+    let inv = rt::linalg::inv_f(batch.view()).expect("inv empty batch");
+    assert_eq!(inv.shape(), &[0, 3, 3]);
+    let rhs: Tensor<f64, DeviceCuda, Ix3> = rt::zeros_f(([0usize, 3, 1], &dev)).unwrap().into_dim::<Ix3>();
+    let x = rt::linalg::solve_general_f((batch.view(), rhs.view())).expect("solve empty batch");
+    assert_eq!(x.shape(), &[0, 3, 1]);
+
+    // Both device orders: the matrix axes are the last two shape axes under
+    // RowMajor and the first two under ColMajor, so each logical empty stack
+    // has an order-dependent shape.
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+
+        // an empty 2x0 batch: no stack slice is visited
+        let batch = [2usize, 0];
+        let a = zeros_stack(&dev, &batch, &[3, 3]);
+        let det = rt::linalg::det_f(a.view()).expect("det empty batch");
+        assert_eq!(det.shape(), &batch, "det shape, {order:?}");
+        let res = rt::linalg::slogdet_f(a.view()).expect("slogdet empty batch");
+        assert_eq!(res.sign.shape(), &batch, "slogdet sign shape, {order:?}");
+        assert_eq!(res.logabsdet.shape(), &batch, "slogdet logabsdet shape, {order:?}");
+        let inv = rt::linalg::inv_f(a.view()).expect("inv empty batch");
+        assert_eq!(inv.shape(), a.shape(), "inv shape, {order:?}");
+        let ldl = rt::linalg::ldl_f(a.view()).expect("ldl empty batch");
+        assert_eq!(ldl.lu.shape(), a.shape(), "ldl lu shape, {order:?}");
+        assert_eq!(ldl.d.shape(), a.shape(), "ldl d shape, {order:?}");
+        assert_eq!(ldl.perm.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "ldl perm, {order:?}");
+        let lu = rt::linalg::lu_f(a.view()).expect("lu empty batch");
+        assert_eq!(lu.l.shape(), a.shape(), "lu l shape, {order:?}");
+        assert_eq!(lu.u.shape(), a.shape(), "lu u shape, {order:?}");
+        assert_eq!(lu.p.unwrap().shape(), stacked_shape(order, &batch, &[3]).as_slice(), "lu p, {order:?}");
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor empty batch");
+        assert_eq!(packed.lu.shape(), a.shape(), "lu_factor lu shape, {order:?}");
+        assert_eq!(packed.piv.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "lu_factor piv, {order:?}");
+        let power = rt::linalg::matrix_power_f((a.view(), -1)).expect("matrix_power empty batch");
+        assert_eq!(power.shape(), a.shape(), "matrix_power shape, {order:?}");
+        let chol = rt::linalg::cholesky_f(a.view()).expect("cholesky empty batch");
+        assert_eq!(chol.shape(), a.shape(), "cholesky shape, {order:?}");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor empty batch");
+        assert_eq!(factors.c.shape(), a.shape(), "cho_factor shape, {order:?}");
+        let eigh = rt::linalg::eigh_f(a.view()).expect("eigh empty batch");
+        assert_eq!(eigh.eigenvalues.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "eigh w, {order:?}");
+        assert_eq!(eigh.eigenvectors.shape(), a.shape(), "eigh v shape, {order:?}");
+        let w = rt::linalg::eigvalsh_f(a.view()).expect("eigvalsh empty batch");
+        assert_eq!(w.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "eigvalsh shape, {order:?}");
+        let qr = rt::linalg::qr_f((a.view(), QrMode::Reduced)).expect("qr empty batch");
+        assert_eq!(qr.q.shape(), a.shape(), "qr q shape, {order:?}");
+        assert_eq!(qr.r.shape(), a.shape(), "qr r shape, {order:?}");
+        let svd = rt::linalg::svd_f((a.view(), false)).expect("svd empty batch");
+        assert_eq!(svd.s.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "svd s, {order:?}");
+        assert_eq!(svd.u.shape(), a.shape(), "svd u shape, {order:?}");
+        assert_eq!(svd.vt.shape(), a.shape(), "svd vt shape, {order:?}");
+        let vals = rt::linalg::svdvals_f(a.view()).expect("svdvals empty batch");
+        assert_eq!(vals.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "svdvals shape, {order:?}");
+        let pinv = rt::linalg::pinv_f(a.view()).expect("pinv empty batch");
+        assert_eq!(pinv.pinv.shape(), a.shape(), "pinv shape, {order:?}");
+        let rank = rt::linalg::matrix_rank_f((a.view(), None)).expect("matrix_rank empty batch");
+        assert_eq!(rank.shape(), &batch, "matrix_rank shape, {order:?}");
+        let norm = rt::linalg::matrix_norm_f((a.view(), 2)).expect("matrix_norm empty batch");
+        assert_eq!(norm.shape(), &batch, "matrix_norm shape, {order:?}");
+
+        // a 2x3 batch of 0x0 slices: the stack loop runs and each slice takes n == 0
+        let batch = [2usize, 3];
+        let a = zeros_stack(&dev, &batch, &[0, 0]);
+        let det = rt::linalg::det_f(a.view()).expect("det 0x0 slices");
+        assert_eq!(det.shape(), &batch, "det shape, {order:?}");
+        assert!(host_nd(&det).iter().all(|v| *v == 1.0), "det identity, {order:?}");
+        let res = rt::linalg::slogdet_f(a.view()).expect("slogdet 0x0 slices");
+        assert_eq!(res.sign.shape(), &batch, "slogdet sign shape, {order:?}");
+        assert!(host_nd(&res.sign).iter().all(|v| *v == 1.0), "slogdet sign identity, {order:?}");
+        assert!(host_nd(&res.logabsdet).iter().all(|v| *v == 0.0), "slogdet log|det| identity, {order:?}");
+        let inv = rt::linalg::inv_f(a.view()).expect("inv 0x0 slices");
+        assert_eq!(inv.shape(), a.shape(), "inv shape, {order:?}");
+        let ldl = rt::linalg::ldl_f(a.view()).expect("ldl 0x0 slices");
+        assert_eq!(ldl.lu.shape(), a.shape(), "ldl lu shape, {order:?}");
+        assert_eq!(ldl.perm.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "ldl perm, {order:?}");
+        let lu = rt::linalg::lu_f(a.view()).expect("lu 0x0 slices");
+        assert_eq!(lu.l.shape(), a.shape(), "lu l shape, {order:?}");
+        assert_eq!(lu.u.shape(), a.shape(), "lu u shape, {order:?}");
+        assert_eq!(lu.p.unwrap().shape(), stacked_shape(order, &batch, &[0]).as_slice(), "lu p, {order:?}");
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor 0x0 slices");
+        assert_eq!(packed.lu.shape(), a.shape(), "lu_factor lu shape, {order:?}");
+        assert_eq!(packed.piv.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "lu_factor piv, {order:?}");
+        let power = rt::linalg::matrix_power_f((a.view(), 2)).expect("matrix_power 0x0 slices");
+        assert_eq!(power.shape(), a.shape(), "matrix_power shape, {order:?}");
+        let chol = rt::linalg::cholesky_f(a.view()).expect("cholesky 0x0 slices");
+        assert_eq!(chol.shape(), a.shape(), "cholesky shape, {order:?}");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor 0x0 slices");
+        assert_eq!(factors.c.shape(), a.shape(), "cho_factor shape, {order:?}");
+        let eigh = rt::linalg::eigh_f(a.view()).expect("eigh 0x0 slices");
+        assert_eq!(eigh.eigenvalues.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "eigh w, {order:?}");
+        assert_eq!(eigh.eigenvectors.shape(), a.shape(), "eigh v shape, {order:?}");
+        let w = rt::linalg::eigvalsh_f(a.view()).expect("eigvalsh 0x0 slices");
+        assert_eq!(w.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "eigvalsh shape, {order:?}");
+        let rank = rt::linalg::matrix_rank_f((a.view(), None)).expect("matrix_rank 0x0 slices");
+        assert_eq!(rank.shape(), &batch, "matrix_rank shape, {order:?}");
+        assert!(host_nd(&rank).iter().all(|v| *v == 0), "matrix_rank zeros, {order:?}");
+
+        // an empty batch through the solve entries
+        let batch = [2usize, 0];
+        let a = zeros_stack(&dev, &batch, &[3, 3]);
+        let b = zeros_stack(&dev, &batch, &[3, 1]);
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor empty batch");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor empty batch");
+        for x in [
+            rt::linalg::solve_general_f((a.view(), b.view())).expect("solve_general empty batch"),
+            rt::linalg::solve_symmetric_f((a.view(), b.view())).expect("solve_symmetric empty batch"),
+            rt::linalg::solve_triangular_f((a.view(), b.view(), Lower)).expect("solve_triangular empty batch"),
+            rt::linalg::lu_solve_f((&packed.lu, &packed.piv, &b)).expect("lu_solve empty batch"),
+            rt::linalg::cho_solve_f((&factors.c, factors.uplo, &b)).expect("cho_solve empty batch"),
+        ] {
+            assert_eq!(x.shape(), b.shape(), "solve shape, empty batch, {order:?}");
+        }
+
+        // an empty RHS over valid factors: no right-hand side is solved
+        let a = stack(&dev, &[matrix(true, 0, 3), matrix(true, 1, 3), matrix(true, 2, 3)], 3);
+        let b = zeros_stack(&dev, &[3], &[3, 0]);
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor empty RHS");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor empty RHS");
+        for x in [
+            rt::linalg::solve_general_f((a.view(), b.view())).expect("solve_general empty RHS"),
+            rt::linalg::solve_symmetric_f((a.view(), b.view())).expect("solve_symmetric empty RHS"),
+            rt::linalg::solve_triangular_f((a.view(), b.view(), Lower)).expect("solve_triangular empty RHS"),
+            rt::linalg::lu_solve_f((&packed.lu, &packed.piv, &b)).expect("lu_solve empty RHS"),
+            rt::linalg::cho_solve_f((&factors.c, factors.uplo, &b)).expect("cho_solve empty RHS"),
+        ] {
+            assert_eq!(x.shape(), b.shape(), "solve shape, empty RHS, {order:?}");
+        }
+
+        let record = rt::cuda::linalg::poisoned_f(&dev).unwrap();
+        assert!(record.is_none(), "no failure record, {order:?}: {record:?}");
+    }
+
+    // a 2-D zero-size matrix: the shape follows the order-independent 2-D rule
+    for (m, n) in [(0usize, 3usize), (3, 0), (0, 0)] {
+        let a: Tensor<f64, DeviceCuda, IxD> = rt::zeros_f((vec![m, n].c(), &dev)).expect("zero-size matrix");
+        let k = m.min(n);
+        let qr = rt::linalg::qr_f((a.view(), QrMode::Reduced)).expect("qr zero size");
+        assert_eq!(qr.q.shape(), &[m, k], "qr q {m}x{n}");
+        assert_eq!(qr.r.shape(), &[k, n], "qr r {m}x{n}");
+        let svd = rt::linalg::svd_f((a.view(), false)).expect("svd zero size");
+        assert_eq!(svd.s.shape(), &[k], "svd s {m}x{n}");
+        assert_eq!(svd.u.shape(), &[m, k], "svd u {m}x{n}");
+        assert_eq!(svd.vt.shape(), &[k, n], "svd vt {m}x{n}");
+        let vals = rt::linalg::svdvals_f(a.view()).expect("svdvals zero size");
+        assert_eq!(vals.shape(), &[k], "svdvals {m}x{n}");
+        let pinv = rt::linalg::pinv_f(a.view()).expect("pinv zero size");
+        assert_eq!(pinv.pinv.shape(), &[n, m], "pinv {m}x{n}");
+        let rank = rt::linalg::matrix_rank_f((a.view(), None)).expect("matrix_rank zero size");
+        assert_eq!(rank.to_scalar(), 0, "matrix_rank {m}x{n}");
+        let norm = rt::linalg::matrix_norm_f((a.view(), 2)).expect("matrix_norm zero size");
+        assert_eq!(norm.to_scalar(), 0.0, "matrix_norm {m}x{n}");
+    }
+
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "empty systems leave no failure record");
+}
+
 /* #endregion */

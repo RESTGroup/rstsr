@@ -5,14 +5,14 @@ This crate has two conformance entries, `entry_row_cuda` and
 issue-regression entry, `tests_issues`. `entry_row_cuda`
 runs the device-agnostic `core_func/` body shared with `rstsr-core`, plus
 selected shared issue regressions; `entry_linalg_cuda` runs the shared linalg
-body for the six entries that have one (`cholesky`, `cho_factor`,
-`cho_solve`, `solve_triangular`, `eigh`, `eigvalsh`). The BLAS driver
+body for the twenty-three entries that have one (see
+[Linalg conformance body](#linalg-conformance-body)). The BLAS driver
 conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 
 | Target | Body | Notes |
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
-| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the six shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
+| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-three shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files) | CUDA-only development/hardware tests; add new CUDA development tests here |
 | `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
@@ -58,30 +58,37 @@ compiled subset explicit in one entry file.
 
 ## Linalg conformance body
 
-`entry_linalg_cuda` runs the shared `rt::linalg` body (47 tests, real and
-complex) for `cholesky`, `cho_factor`, `cho_solve`, `solve_triangular`,
-`eigh` and `eigvalsh`. Every test file of `linalg_func/` is a symlink to the
+`entry_linalg_cuda` runs the shared `rt::linalg` body (206 tests, real and
+complex) for the twenty-three entries: `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`,
+`solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
+`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
+`matrix_norm`. Every test file of `linalg_func/` is a symlink to the
 shared source (`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in
 the BLAS crates: the shared body moves a result to the host as a tensor
-(`host`: a row-major `DeviceCpuSerial` copy, one device read) and checks a
-triangle with `rt::tril`/`rt::triu` on it, so a change to a shared file
-reaches CUDA directly. The eigensolver files carry no device hook: their
+(`host`: one device read through `DeviceChangeAPI`, contiguous in the
+device's default order; `host_row_major` when the values meet row-major
+fixture data), reads a buffer whole with `raw_vec` (one D2H), and
+checks a triangle with
+`rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
+directly. The eigensolver files carry no device hook: their
 cells are the BLAS devices' fingerprint values (1024 x 1024; the c64
 generalized cells at 128) and the residual/orthogonality checks on 5 x 5
 stacks.
 
 - `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
   (the dedicated-file exception of ADR-0012): they list the shared-body
-  modules — six in `func_f64`, and in `func_c64` the same set plus the
-  shared `generalized_eigh` — and carry the device hooks of the shared
-  tests —
-  `raising_device` (a failed factorization raises only under the
-  `linalg_check_info` flag) and the solve oracles (`None`: CUDA has no
-  `solve_general`/`solve_symmetric`, the residual is the check there).
+  modules — the entry set in `func_f64`, and in `func_c64` the same set plus
+  the shared `generalized_eigh` — and carry the device hooks of the shared
+  tests — `raising_device` (a failed factorization raises only under the
+  `linalg_check_info` flag), `DESTRUCTIVE_FAIL_IS_NAN` (the memory device's
+  NaN fill) and the solve oracles (`Some`: the device implements
+  `solve_general` and `solve_symmetric`).
 - The default failure policy (NaN fill and a record, no error) cannot be
   asserted by the shared body, which expects the error, and the body is
   `f64`/`c64` only: those contracts (the first failed slice by index, the
-  NaN fill, `f32`/`c32`) are in `entry_develop::test_linalg_entries`.
+  NaN fill, `f32`/`c32`, empty systems) are in
+  `entry_develop::test_linalg_entries`.
 
 ## Enabled subset (249 tests)
 

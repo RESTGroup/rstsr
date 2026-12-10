@@ -26,5 +26,15 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install clippy
         run: rustup component add clippy
+      # `--all-features` enables every CUDA version feature of `rstsr-cuda` (and
+      # every forwarding feature of the facade), which is a cudarc compile error
+      # (duplicate `CUDA_VERSION` constants). The two crates that own those
+      # features are therefore linted separately with a named feature set; the
+      # BLAS-device forwarding features need their vendor libraries. `col_major`
+      # is mutually exclusive with the default `row_major` and is linted by
+      # being compiled/tested in tier1-core and tier2-cpu-dlpack.
       - name: clippy
-        run: cargo clippy --all-targets --all-features -- -D warnings
+        run: |
+          cargo clippy --workspace --all-targets --all-features --exclude rstsr --exclude rstsr-cuda -- -D warnings
+          cargo clippy -p rstsr --all-targets --features "cuda,cutensor,linalg,sci,faer,dlpack" -- -D warnings
+          cargo clippy -p rstsr-cuda --all-targets --features "alloc_trace,cutensor,docs,faer,launch_trace" -- -D warnings

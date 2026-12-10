@@ -1,11 +1,17 @@
 // per-device alias defined by the test entry
 pub use crate::DeviceBLAS;
+/// The failed slice of a memory device is NaN-filled; a CPU device leaves the
+/// factorization's factors in place.
+pub(crate) const DESTRUCTIVE_FAIL_IS_NAN: bool = false;
 pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
 // test helpers: host copies, leading blocks, stacking
-pub(crate) use super::{called_triangle, host, leading_block, other_triangle, stack_tensor, stacked};
+pub(crate) use super::{
+    called_triangle, host, host_row_major, leading_block, other_triangle, perm_vec, perm_vec_f64, raw_vec,
+    stack_tensor, stacked,
+};
 
 #[allow(non_camel_case_types)]
 type c64 = num::Complex<f64>;
@@ -62,6 +68,17 @@ mod tanm;
 /// BLAS device does; a device with another failure policy provides its own.
 pub(crate) fn raising_device(device: &DeviceBLAS) -> DeviceBLAS {
     device.clone()
+}
+
+/// A comparable identity of a tensor's storage allocation: the in-place
+/// checks compare the token before and after the call. On a host device it is
+/// the buffer address; a memory device gives the device pointer.
+pub(crate) fn storage_id<T, R, D>(t: &TensorAny<R, T, DeviceBLAS, D>) -> usize
+where
+    R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>,
+    D: DimAPI,
+{
+    t.raw().as_ptr() as usize
 }
 
 /// The general solve, an oracle of the `cho_solve` tests (`None` on a

@@ -1,6 +1,7 @@
 //! The type facts every cuSOLVER entry needs for a scalar: the FFI atom type.
 
 use crate::dtype::CudaDType;
+use cudarc::cusolver::sys::cudaDataType;
 use num::Complex;
 
 /// The scalars the typed cuSOLVER entries cover: the real and complex floats.
@@ -9,22 +10,50 @@ pub trait CusolverScalar: CudaDType {
     /// complex type of the same size (pointer casts only). cudarc declares
     /// that pair once per library, so it is another type than cuBLAS's.
     type Atom;
+    /// The generic-API `dataType` of the operand.
+    const CUDA_DATA_TYPE: cudaDataType;
+    /// The generic-API `dataTypeW`: the eigenvalue type, the scalar's real
+    /// type.
+    const CUDA_W_TYPE: cudaDataType;
+    /// The generic-API `computeType`: the operand's type category, complex
+    /// included (the convention the reference implementations use).
+    const CUDA_COMPUTE_TYPE: cudaDataType;
+    /// Whether the scalar is one of the complex dtypes: the routines whose
+    /// real and complex semantics differ (a symmetric factorization against a
+    /// Hermitian one) branch on it.
+    const IS_COMPLEX: bool;
 }
 
 impl CusolverScalar for f32 {
     type Atom = f32;
+    const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
+    const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
+    const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
+    const IS_COMPLEX: bool = false;
 }
 
 impl CusolverScalar for f64 {
     type Atom = f64;
+    const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
+    const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
+    const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
+    const IS_COMPLEX: bool = false;
 }
 
 impl CusolverScalar for Complex<f32> {
     type Atom = cudarc::cusolver::sys::cuComplex;
+    const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_C_32F;
+    const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
+    const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_C_32F;
+    const IS_COMPLEX: bool = true;
 }
 
 impl CusolverScalar for Complex<f64> {
     type Atom = cudarc::cusolver::sys::cuDoubleComplex;
+    const CUDA_DATA_TYPE: cudaDataType = cudaDataType::CUDA_C_64F;
+    const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
+    const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_C_64F;
+    const IS_COMPLEX: bool = true;
 }
 
 #[cfg(test)]

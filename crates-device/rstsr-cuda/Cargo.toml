@@ -31,7 +31,6 @@ cudarc = { version = "0.19", default-features = false, features = [
     "cublaslt",
     "cusolver",
     "cutensor",
-    "cuda-version-from-build-system",
     "fallback-dynamic-loading",
 ] }
 
@@ -47,28 +46,54 @@ rstsr-test-manifest = { workspace = true }
 alloc_trace = []
 # docs.rs has no CUDA toolkit; pin the cudarc ABI so its build script does not call nvcc.
 # The explicit version feature takes precedence over `cuda-version-from-build-system`.
-docs = ["cudarc/cuda-12060"]
+docs = ["cuda-12060"]
 # Dependent-gate pass-through: lets the `rstsr` facade tie its `cutensor` re-exports
 # to this crate. `cutensor_wrap` itself needs only a CUDA >= 12.0 pin (the
 # `cutensor_bindings` cfg); CUDA 11.4-11.8 pins compile cudarc's cutensor module out.
 cutensor = []
 
-default = []
+# The CUDA toolkit the cudarc bindings are built for: one feature per version
+# cudarc knows, defaulting to the version the build system reports (nvcc).
+# `CUDARC_CUDA_VERSION` overrides both (cudarc's precedence: env var, then an
+# explicit feature, then the build system). Enabling several version features
+# at once is a cudarc compile error (duplicate `CUDA_VERSION` constants), so
+# this crate cannot be built with `--all-features`; name a feature set instead.
+# The version also selects the cuBLAS bindings: the matmul math modes need 12.9,
+# the FP64 fixed-point emulation 13.0 (build.rs resolves the same version and
+# sets the crate's cfgs). No code here matches on `cfg(feature = "cuda-...")`:
+# the route gate reads `cudarc::driver::sys::CUDA_VERSION`, which reflects
+# whichever source won.
+default = ["cuda-version-from-build-system"]
+cuda-version-from-build-system = ["cudarc/cuda-version-from-build-system"]
+cuda-11040 = ["cudarc/cuda-11040"]
+cuda-11050 = ["cudarc/cuda-11050"]
+cuda-11060 = ["cudarc/cuda-11060"]
+cuda-11070 = ["cudarc/cuda-11070"]
+cuda-11080 = ["cudarc/cuda-11080"]
+cuda-12000 = ["cudarc/cuda-12000"]
+cuda-12010 = ["cudarc/cuda-12010"]
+cuda-12020 = ["cudarc/cuda-12020"]
+cuda-12030 = ["cudarc/cuda-12030"]
+cuda-12040 = ["cudarc/cuda-12040"]
+cuda-12050 = ["cudarc/cuda-12050"]
+cuda-12060 = ["cudarc/cuda-12060"]
+cuda-12080 = ["cudarc/cuda-12080"]
+cuda-12090 = ["cudarc/cuda-12090"]
+cuda-13000 = ["cudarc/cuda-13000"]
+cuda-13010 = ["cudarc/cuda-13010"]
+cuda-13020 = ["cudarc/cuda-13020"]
+cuda-13030 = ["cudarc/cuda-13030"]
+cuda-13040 = ["cudarc/cuda-13040"]
 # eprintln the planned entry/plan choice per launch (hot-path debug only)
 launch_trace = []
 # CPU reference device interop (DeviceFaer <-> DeviceCuda conversions).
 faer = ["rstsr-core/faer"]
-# CUDA version resolution: cudarc detects the toolkit version from the build
-# system by default. Without nvcc, set the `CUDARC_CUDA_VERSION` environment
-# variable instead of enabling a per-version feature (cudarc cannot compile
-# with two version features active, which `--all-features` would do). The
-# version also selects the cuBLAS bindings: the matmul math modes need 12.9,
-# the FP64 fixed-point emulation 13.0 (build.rs mirrors the choice).
-# Link against the installed toolkit (requires LD_LIBRARY_PATH or rpath).
-# Only the dynamic mode is exposed: cudarc's linking modes are mutually
-# exclusive and panic when combined, so forwarding more than one breaks the
-# workspace `--all-features` build. The default `fallback-dynamic-loading`
-# (set on the dependency) covers the runtime-dlopen case.
+# Link against the installed toolkit (requires LD_LIBRARY_PATH or rpath). Only
+# the dynamic mode is exposed: cudarc's linking modes are mutually exclusive and
+# panic when combined. The default `fallback-dynamic-loading` (set on the
+# dependency) covers the runtime-dlopen case and keeps the route gate's symbol
+# probe; in this mode the loader resolves the symbols and the build-time version
+# is the whole gate.
 dynamic-linking = ["cudarc/dynamic-linking"]
 
 [[bench]]

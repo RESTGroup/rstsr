@@ -12,17 +12,34 @@
 //! `ref_impl_eigh_generalized_f` (the `sygvd` scalar) are the two halves and
 //! `ref_impl_eigh_f` dispatches on `b`.
 
+use crate::buffer::CudaBuffer;
+use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
-use crate::driver_impl::cusolver::eigh::syevd::CusolverSyevdScalar;
 use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
-use crate::driver_impl::cusolver::solve::potrf::CusolverPotrfScalar;
+use crate::driver_impl::cusolver::qr::orgqr::CusolverOrgqrScalar;
+use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
+use crate::dtype::{CudaArith, CudaDType};
 use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
 use crate::linalg::lapack_eigh::sygvd::SYGVD;
+use crate::linalg::lapack_qr::geqrf::GEQRF;
+use crate::linalg::lapack_qr::orgqr::ORGQR;
+use crate::linalg::lapack_solve::gesv::GESV;
+use crate::linalg::lapack_solve::getrf::GETRF;
+use crate::linalg::lapack_solve::getri::GETRI;
 use crate::linalg::lapack_solve::potrf::POTRF;
+use crate::linalg::lapack_solve::sysv::SYSV;
+use crate::linalg::lapack_solve::sytrf::SYTRF;
+use crate::linalg::lapack_svd::gesvd::{CusolverGesvdDriverAPI, GESVD_Builder, GESVD};
+use crate::linalg::pivots::{ldl_split, lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
+use crate::linalg::poison::with_slice_index;
+use crate::matmul::matmul_with_mode_f;
 use crate::prelude_dev::*;
+use num::{Float, FromPrimitive, Zero};
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
+use rstsr_linalg_traits::stack::{stack_slice_at, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::traits_def::{PinvResult, QrMode, SVDArgs_};
 
 /* #region cholesky */
 
@@ -34,7 +51,7 @@ pub fn ref_impl_cholesky_f<T>(
     uplo: Option<FlagUpLo>,
 ) -> Result<TensorMutable<T, DeviceCuda, Ix2>>
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     let device = a.device().clone();
     let uplo = uplo.unwrap_or_else(|| match device.default_order() {
@@ -62,7 +79,7 @@ pub fn ref_impl_cho_factor_f<T>(
     clean: bool,
 ) -> Result<TensorMutable<T, DeviceCuda, Ix2>>
 where
-    T: CusolverPotrfScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     let task = || POTRF::default().a(a).uplo(uplo).build()?.run();
     let mut result = task()?;
@@ -128,7 +145,7 @@ type EighOutput<'a, T> =
 /// NaN-filled and recorded, or raised under the `linalg_check_info` flag.
 pub fn ref_impl_eigh_simple_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
 where
-    T: CusolverSyevdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
 {
     let EighArgs_ { a, b, uplo, eigvals_only, eig_type: _, subset_by_index, subset_by_value, driver } = eigh_args;
     // the generalized problem is the other branch's: refuse it rather than discard `b`
@@ -187,7 +204,7 @@ where
 /// either).
 pub fn ref_impl_eigh_f<'a, T>(eigh_args: EighArgs_<'a, '_, DeviceCuda, T>) -> Result<EighOutput<'a, T>>
 where
-    T: CusolverSyevdScalar + CusolverSygvdScalar,
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar + CusolverSygvdScalar,
 {
     if eigh_args.b.is_some() {
         ref_impl_eigh_generalized_f(eigh_args)
@@ -269,3 +286,472 @@ where
     let raw = unsafe { &mut *(y.raw_mut() as *mut CudaBuffer<T> as *mut CudaBuffer<MaybeUninit<T>>) };
     OpConjAPI::op_muta(y.device(), raw, y.layout())
 }
+
+/* #region lu */
+
+/// LU factorization of one 2-D slice (the twin of the CPU
+/// `ref_impl_lu_factor_f`): the packed factors and the 0-based pivots as
+/// `usize` (the CPU's public pivot type; one `astype` kernel on the device).
+/// The CPU's third return value, LAPACK's `info`, is the factorization's
+/// own record here: a singular `U` is the `lu`-with-`info` builder's
+/// `NegativeOnly` rule, and this function takes the poison-free `run`.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_lu_factor_f<'a, T>(
+    a: TensorReference<'a, T, DeviceCuda, Ix2>,
+) -> Result<(TensorMutable<'a, T, DeviceCuda, Ix2>, Tensor<usize, DeviceCuda, Ix1>)>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let (lu, ipiv) = GETRF::default().a(a).build()?.run_with_info()?;
+    let piv = ipiv.view().astype::<usize>().into_owned();
+    Ok((lu, piv))
+}
+
+/// `lu` factors of one slice, written into pre-zeroed buffers (the twin of the
+/// CPU `ref_impl_lu_into_f`): the scratch `a` factored in place, the row
+/// indices in `p: (M,)`, `U` in `u: (K, N)` and `L` in `l: (M, K)` — or the
+/// permuted `P L` when `permute_l` is set.
+pub fn ref_impl_lu_into_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    mut p: TensorMut<'_, usize, DeviceCuda, Ix1>,
+    mut l: TensorMut<'_, T, DeviceCuda, Ix2>,
+    mut u: TensorMut<'_, T, DeviceCuda, Ix2>,
+    permute_l: bool,
+) -> Result<()>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let device = a.device().clone();
+    let (lu, ipiv) = ref_impl_lu_factor_f(a)?;
+    let m = p.shape()[0];
+    // SAFETY: `lu_permutation` initializes every entry
+    let mut perm: Tensor<usize, DeviceCuda, Ix1> = unsafe { empty_f(([m], &device))?.into_dim::<Ix1>() };
+    lu_permutation(&device, ipiv.view(), m, perm.view_mut())?;
+    p.assign_f(perm.view())?;
+
+    let k = l.shape()[1];
+    let lu = lu.view();
+    u.assign_f(lu.i((..k, ..)))?;
+    triu(u.view_mut());
+    lu_pl_into(&device, lu, permute_l.then_some(perm.view()), l.view_mut())?;
+    Ok(())
+}
+
+/// The solve of one slice (the twin of the CPU `lu_solve_in_place`).
+fn lu_solve_in_place<T>(
+    l: TensorView<'_, T, DeviceCuda, Ix2>,
+    u: TensorView<'_, T, DeviceCuda, Ix2>,
+    ipiv: TensorView<'_, usize, DeviceCuda, Ix1>,
+    trans: FlagTrans,
+    swaps_first: bool,
+    mut y: TensorViewMut<'_, T, DeviceCuda, Ix2>,
+) -> Result<()>
+where
+    T: CublasTrsmScalar,
+{
+    let device = y.device().clone();
+    if swaps_first {
+        permute_rows(&device, ipiv, y.view_mut(), true)?;
+        trsm_in_place(l, Lower, trans, Unit, y.view_mut())?;
+        trsm_in_place(u, Upper, trans, NonUnit, y.view_mut())?;
+    } else {
+        trsm_in_place(u, Upper, trans, NonUnit, y.view_mut())?;
+        trsm_in_place(l, Lower, trans, Unit, y.view_mut())?;
+        permute_rows(&device, ipiv, y, false)?;
+    }
+    Ok(())
+}
+
+/// Solve from the LU factors of one slice (the twin of the CPU
+/// `ref_impl_lu_solve_f`): `l` unit lower triangular and `u` upper
+/// triangular, `ipiv` the 0-based pivots as `usize`, `b` the `(N, K)`
+/// right-hand side — overwritten in place when mutable and in the device
+/// order, or in a contiguous work buffer written back into `b`. `trans`
+/// selects `A x = b`, `Aᵀ x = b` or `Aᴴ x = b`; a singular `U` gives `inf` /
+/// `NaN`.
+pub fn ref_impl_lu_solve_f<'b, T>(
+    l: TensorView<'_, T, DeviceCuda, Ix2>,
+    u: TensorView<'_, T, DeviceCuda, Ix2>,
+    ipiv: TensorView<'_, usize, DeviceCuda, Ix1>,
+    b: TensorReference<'b, T, DeviceCuda, Ix2>,
+    trans: FlagTrans,
+) -> Result<TensorMutable<'b, T, DeviceCuda, Ix2>>
+where
+    T: CublasTrsmScalar,
+{
+    let device = b.device().clone();
+    rstsr_assert!(
+        device.same_device(l.device()) && device.same_device(u.device()),
+        DeviceMismatch,
+        "lu_solve: the factors and b are on different devices"
+    )?;
+    let swaps_first = match trans {
+        NoTrans => true,
+        Trans | ConjTrans => false,
+        _ => rstsr_invalid!(trans)?,
+    };
+    if b.view().shape()[0] == 0 || b.view().shape()[1] == 0 {
+        return overwritable_convert(b);
+    }
+    let order = device.default_order();
+    let mut y = overwritable_convert_with_order(b, order)?;
+    lu_solve_in_place(l, u, ipiv, trans, swaps_first, y.view_mut())?;
+    // a mutable off-order b gets the solution written back
+    Ok(y.clone_to_mut())
+}
+
+/* #endregion */
+
+/* #region det */
+
+/// Determinant of one 2-D slice: `?getrf` then the one-thread `slogdet`
+/// kernel, which writes the CPU `blas_impl_det_f`'s
+/// `sign * logabsdet.exp()` — the value stays a device scalar (the CPU
+/// computes it on the host).
+pub fn ref_impl_det_f<T>(a: TensorReference<'_, T, DeviceCuda, Ix2>) -> Result<Tensor<T, DeviceCuda, Ix0>>
+where
+    T: CudaBlasFloat + CusolverScalar,
+    T::Real: CudaDType,
+{
+    let device = a.device().clone();
+    let mut out: Tensor<T, DeviceCuda, Ix0> = zeros_f(([], &device))?.into_dim::<Ix0>();
+    let n = a.shape()[0];
+    // an empty matrix has determinant one (the CPU's empty product)
+    if n == 0 {
+        out.view_mut().fill(T::one());
+        return Ok(out);
+    }
+    let (lu, ipiv) = GETRF::default().a(a).build()?.run()?;
+    // SAFETY: `out` is a live device scalar of this stream
+    unsafe { slogdet_from_factors(&device, lu.view(), ipiv.view(), None, None, Some(out.view_mut().as_mut_ptr())) }?;
+    Ok(out)
+}
+
+/// Sign and log-absolute determinant of one 2-D slice: the twin of the CPU
+/// `ref_impl_slogdet_f`, with both values as device scalars (the CPU returns
+/// host values; the device keeps them for the stacking entry).
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_slogdet_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+) -> Result<(Tensor<T, DeviceCuda, Ix0>, Tensor<T::Real, DeviceCuda, Ix0>)>
+where
+    T: CudaBlasFloat + CusolverScalar,
+    T::Real: CudaDType,
+{
+    let device = a.device().clone();
+    let mut sign: Tensor<T, DeviceCuda, Ix0> = zeros_f(([], &device))?.into_dim::<Ix0>();
+    let mut logabs: Tensor<T::Real, DeviceCuda, Ix0> = zeros_f(([], &device))?.into_dim::<Ix0>();
+    let n = a.shape()[0];
+    // an empty matrix: sign one, log-determinant zero
+    if n == 0 {
+        sign.view_mut().fill(T::one());
+        return Ok((sign, logabs));
+    }
+    let (lu, ipiv) = GETRF::default().a(a).build()?.run()?;
+    // SAFETY: both outputs are live device scalars of this stream
+    unsafe {
+        slogdet_from_factors(
+            &device,
+            lu.view(),
+            ipiv.view(),
+            Some(sign.view_mut().as_mut_ptr()),
+            Some(logabs.view_mut().as_mut_ptr()),
+            None,
+        )
+    }?;
+    Ok((sign, logabs))
+}
+
+/// n-dim `slogdet` over the batch dims (the twin of the CPU
+/// `ref_impl_slogdet_nd_f`): each per-slice scalar is copied into its slot of
+/// the batch-shaped outputs, so no host value is involved.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_slogdet_nd_f<T>(
+    a: TensorView<'_, T, DeviceCuda, IxD>,
+) -> Result<(Tensor<T, DeviceCuda, IxD>, Tensor<T::Real, DeviceCuda, IxD>)>
+where
+    T: CudaBlasFloat + CusolverScalar,
+    T::Real: CudaDType,
+{
+    let device = a.device().clone();
+    let order = device.default_order();
+    let stack = StackLayout::new(a.layout(), 2, order)?;
+    let inner_shape = stack.inner_shape();
+    rstsr_assert_eq!(
+        inner_shape[0],
+        inner_shape[1],
+        InvalidLayout,
+        "linalg: expected square matrices, got {}x{}",
+        inner_shape[0],
+        inner_shape[1]
+    )?;
+
+    let mut sign: Tensor<T, DeviceCuda, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;
+    let mut logabsdet: Tensor<T::Real, DeviceCuda, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;
+    let sign_stack = StackLayout::new(sign.view().layout(), 0, order)?;
+    let log_stack = StackLayout::new(logabsdet.view().layout(), 0, order)?;
+    for i in 0..stack.len() {
+        let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
+        let (s, l) = with_slice_index(i, || ref_impl_slogdet_f(slice.into()))?;
+        let mut sign_slice = stack_slice_at_mut(sign.view_mut(), &sign_stack, i)?;
+        sign_slice.assign_f(s.view())?;
+        let mut log_slice = stack_slice_at_mut(logabsdet.view_mut(), &log_stack, i)?;
+        log_slice.assign_f(l.view())?;
+    }
+    Ok((sign, logabsdet))
+}
+
+/* #endregion */
+
+/* #region inv */
+
+/// Invert one 2-D slice (the twin of the CPU `ref_impl_inv_f`): `?getrf` then
+/// `?getri` on the same factor.
+pub fn ref_impl_inv_f<T>(a: TensorReference<'_, T, DeviceCuda, Ix2>) -> Result<TensorMutable<'_, T, DeviceCuda, Ix2>>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let task = || {
+        let (mut a, ipiv) = GETRF::default().a(a).build()?.run()?;
+        GETRI::default().a(a.view_mut()).ipiv(ipiv.view()).build()?.run()?;
+        Ok(a.clone_to_mut())
+    };
+    task()
+}
+
+/* #endregion */
+
+/* #endregion */
+
+/* #region ldl */
+
+/// Factor one matrix slice and split the factors (the twin of the CPU
+/// `ref_impl_ldl_into_f`). The CPU's host-side pivot loop is the device's
+/// [`ldl_split`] kit, and a singular factor stays data: the slot's
+/// `NegativeOnly` rule fails only an illegal call, and the exactly-zero
+/// pivot on the diagonal of `d` is the `ldl` contract.
+pub fn ref_impl_ldl_into_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    hermitian: bool,
+    uplo: FlagUpLo,
+    mut lu: TensorMut<'_, T, DeviceCuda, Ix2>,
+    mut d: TensorMut<'_, T, DeviceCuda, Ix2>,
+    mut perm: TensorMut<'_, usize, DeviceCuda, Ix1>,
+) -> Result<()>
+where
+    T: CudaBlasFloat + CusolverSytrfScalar,
+{
+    let device = a.device().clone();
+    let (ldu, ipiv) = match hermitian {
+        // `a` is handed over as-is so an in-order mutable slice is factored
+        // in place (a view here would copy and leave the caller's input)
+        false => SYTRF::<_, false>::default().a(a).uplo(uplo).build()?.run_with_info()?,
+        true => SYTRF::<_, true>::default().a(a).uplo(uplo).build()?.run_with_info()?,
+    };
+    let lower = uplo == Lower;
+    ldl_split(&device, ldu.view(), ipiv.view(), lu.view_mut(), d.view_mut(), perm.view_mut(), lower, hermitian)
+}
+
+/* #endregion */
+
+/* #region solve_general */
+
+/// Solve one `a x = b` slice by the composed factorization + solve pair (the
+/// twin of the CPU `ref_impl_solve_general_f`).
+pub fn ref_impl_solve_general_f<'b, T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    b: TensorReference<'b, T, DeviceCuda, Ix2>,
+) -> Result<TensorMutable<'b, T, DeviceCuda, Ix2>>
+where
+    T: CudaBlasFloat + CusolverScalar,
+{
+    let device = a.device().clone();
+    rstsr_assert!(device.same_device(b.device()), DeviceMismatch)?;
+    let (_lu, _piv, x) = GESV::default().a(a).b(b).build()?.run()?;
+    Ok(x.clone_to_mut())
+}
+
+/* #endregion */
+
+/* #region solve_symmetric */
+
+/// Solve one symmetric/Hermitian `a x = b` slice (the twin of the CPU
+/// `ref_impl_solve_symmetric_f`): the `SYSV`/`HESV` pair is the builder's
+/// choice, and the default triangle follows the device order.
+pub fn ref_impl_solve_symmetric_f<'b, T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    b: TensorReference<'b, T, DeviceCuda, Ix2>,
+    hermi: bool,
+    uplo: Option<FlagUpLo>,
+) -> Result<TensorMutable<'b, T, DeviceCuda, Ix2>>
+where
+    T: CudaBlasFloat + CusolverSytrfScalar,
+{
+    let device = a.device().clone();
+    rstsr_assert!(device.same_device(b.device()), DeviceMismatch)?;
+    let uplo = uplo.unwrap_or_else(|| match device.default_order() {
+        RowMajor => Lower,
+        ColMajor => Upper,
+    });
+    let (_udut, _piv, x) = match hermi {
+        false => SYSV::<_, false>::default().a(a.view()).b(b).uplo(uplo).build()?.run()?,
+        true => SYSV::<_, true>::default().a(a.view()).b(b).uplo(uplo).build()?.run()?,
+    };
+    Ok(x.clone_to_mut())
+}
+
+/* #endregion */
+
+/* #region qr */
+
+/// Generate `Q` in place from the `GEQRF` output: the `k` reflectors in `tau`
+/// give the first `k` columns; further columns of `a` are an orthonormal
+/// completion (the twin of the CPU `orgqr_2d`).
+fn orgqr_2d<'a, 'tau, T>(
+    a: TensorReference<'a, T, DeviceCuda, Ix2>,
+    tau: TensorView<'tau, T, DeviceCuda, Ix1>,
+    k: usize,
+) -> Result<TensorMutable2<'a, T, DeviceCuda>>
+where
+    T: CudaBlasFloat + CusolverOrgqrScalar,
+{
+    ORGQR::default().a(a).tau(tau).k(k).build()?.run()
+}
+
+/// QR factorization of a single 2-D matrix (no parallel-mode handling), the
+/// twin of the CPU `ref_impl_qr_simple_f`. `R` is copied out before `Q` is
+/// generated: with `k = min(M, N)`, `Q` is `(M, K)`/`R` is `(K, N)` for
+/// [`QrMode::Reduced`], and `(M, M)`/`(M, N)` for [`QrMode::Complete`].
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_qr_simple_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    mode: QrMode,
+) -> Result<(Tensor<T, DeviceCuda, Ix2>, Tensor<T, DeviceCuda, Ix2>)>
+where
+    T: CudaBlasFloat + CusolverOrgqrScalar,
+{
+    let device = a.device().clone();
+    let [m, n] = *a.shape();
+    let k = Ord::min(m, n);
+    let (q_cols, r_rows) = match mode {
+        QrMode::Reduced => (k, k),
+        QrMode::Complete => (m, m),
+        // the enum is `#[non_exhaustive]`: the CPU entry refuses a new mode
+        _ => rstsr_invalid!(mode)?,
+    };
+
+    // zero-size: Q is the identity completion when only columns are missing
+    if k == 0 {
+        let q = if q_cols == 0 { zeros_f(([m, 0], &device))? } else { eye_f((m, &device))? }.into_dim::<Ix2>();
+        let r = zeros_f(([r_rows, n], &device))?.into_dim::<Ix2>();
+        return Ok((q, r));
+    }
+
+    let (mut h, tau) = GEQRF::default().a(a).build()?.run()?;
+    // R: upper triangle of the first k rows (zero rows below for complete mode)
+    let mut r: Tensor<T, DeviceCuda, Ix2> = zeros_f(([r_rows, n], &device))?.into_dim::<Ix2>();
+    for i in 0..k {
+        r.i_mut((i, i..n)).assign_f(h.view().i((i, i..n)))?;
+    }
+
+    // Q: in place on h when it already has q_cols columns; otherwise a
+    // fresh buffer holding the leading columns of h (zero-padded completion)
+    let q: Tensor<T, DeviceCuda, Ix2> = if q_cols == n {
+        orgqr_2d(h.view_mut().into(), tau.view(), q_cols)?.into_owned().into_dim::<Ix2>()
+    } else if q_cols < n {
+        orgqr_2d(h.view().i((.., 0..q_cols)).into_dim::<Ix2>().into(), tau.view(), q_cols)?
+            .into_owned()
+            .into_dim::<Ix2>()
+    } else {
+        // complete mode, m > n: only k reflectors exist; the extra columns
+        // are the orthonormal completion generated by ORGQR
+        let mut q: Tensor<T, DeviceCuda, Ix2> = zeros_f(([m, q_cols], &device))?.into_dim::<Ix2>();
+        q.i_mut((.., 0..n)).assign_f(h.view())?;
+        orgqr_2d(q.view_mut().into(), tau.view(), k)?;
+        q
+    };
+    Ok((q, r))
+}
+
+/* #endregion */
+
+/* #region svd */
+
+/// Single-slice GESVD behind the entries (the twin of the CPU
+/// `ref_impl_svd_simple_f`): the CPU thread-pool pin has no counterpart, and
+/// `gesdd` has no cuSOLVER counterpart — asking for it is the declared
+/// absence, not a silent fallback to `gesvd`.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_svd_simple_f<'a, T>(
+    svd_args: SVDArgs_<'a, DeviceCuda, T>,
+) -> Result<(Option<Tensor<T, DeviceCuda, Ix2>>, Tensor<T::Real, DeviceCuda, Ix1>, Option<Tensor<T, DeviceCuda, Ix2>>)>
+where
+    T: CudaBlasFloat<Real: CudaDType>,
+    DeviceCuda: CusolverGesvdDriverAPI<T>,
+{
+    let SVDArgs_ { a, full_matrices, driver } = svd_args;
+    let (full_matrices, compute_uv) = match full_matrices {
+        Some(true) => (true, true),
+        Some(false) => (false, true),
+        None => (false, false),
+    };
+
+    let driver = driver.unwrap_or("gesvd");
+    match driver {
+        "gesvd" => {
+            let (s, u, vt, _) =
+                GESVD::default().a(a.view()).full_matrices(full_matrices).compute_uv(compute_uv).build()?.run()?;
+            Ok((u, s, vt))
+        },
+        "gesdd" => rstsr_raise!(UnImplemented, "cuSOLVER has no divide-and-conquer `gesdd`; ask for `gesvd`")?,
+        _ => rstsr_invalid!(driver)?,
+    }
+}
+
+/// Single-slice Moore-Penrose pseudoinverse (the twin of the CPU
+/// `ref_impl_pinv_f`): the CPU thread-pool pin has no counterpart, the rank
+/// count reads the singular values from the host (a data-dependent count;
+/// the device has no bool reduce), and the product is the device matmul entry
+/// rather than the CPU's `GEMM` builder.
+pub fn ref_impl_pinv_f<T>(
+    a: TensorView<T, DeviceCuda, Ix2>,
+    atol: Option<T::Real>,
+    rtol: Option<T::Real>,
+) -> Result<PinvResult<Tensor<T, DeviceCuda, Ix2>>>
+where
+    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T::Real: FromPrimitive + CudaArith,
+    DeviceCuda: CusolverGesvdDriverAPI<T>,
+{
+    let device = a.device().clone();
+    // compute rcond value
+    let atol = atol.unwrap_or(T::Real::zero());
+    let rtol = rtol.unwrap_or({
+        let [m, n] = *a.shape();
+        let mnmax = T::Real::from_usize(m.max(n)).unwrap();
+        mnmax * T::Real::epsilon()
+    });
+    let a_ref: TensorReference<'_, T, DeviceCuda, Ix2> = a.into();
+    if let (s, Some(u), Some(vt), _) = GESVD_Builder::<T>::default().a(a_ref).full_matrices(false).build()?.run()? {
+        // the rank count and the scale are a data-dependent host fold: the
+        // device has no bool reduce, and both read the same singular values
+        let s_host: Vec<T::Real> = crate::transfer::d2h_full(s.view().raw())?;
+        let maxs = s_host.iter().copied().fold(T::Real::neg_infinity(), T::Real::max);
+        let val = atol + rtol * maxs;
+        let rank = s_host.iter().take_while(|&&x| x > val).count();
+
+        let u_scaled: Tensor<T, DeviceCuda, IxD> = u.view().i((.., ..rank)) / s.view().i((None, ..rank));
+        let a_pinv: Tensor<T, DeviceCuda, IxD> = matmul_with_mode_f::<T, T, T, _, _, _>(
+            vt.view().i((..rank, ..)).into_reverse_axes(),
+            u_scaled.view().t(),
+            num::One::one(),
+            T::matmul_mode(&device.flags()),
+        )?;
+        let pinv: Tensor<T, DeviceCuda, Ix2> = a_pinv.into_dim::<Ix2>().conj();
+        Ok(PinvResult { pinv, rank })
+    } else {
+        unreachable!()
+    }
+}
+
+/* #endregion */

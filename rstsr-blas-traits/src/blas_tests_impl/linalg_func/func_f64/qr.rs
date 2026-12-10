@@ -4,8 +4,9 @@ use rstsr::prelude::linalg::{QrMode, QrResult};
 /// R with a real-positive diagonal (QR is unique up to a sign per column).
 fn canonical_r(r: &Tensor<f64, DeviceBLAS, Ix2>) -> Tensor<f64, DeviceBLAS, Ix2> {
     let mut out = r.clone();
+    let diag = host_row_major(r);
     for i in 0..r.nrow().min(r.ncol()) {
-        let s = if r[[i, i]] < 0.0 { -1.0 } else { 1.0 };
+        let s = if diag[[i, i]] < 0.0 { -1.0 } else { 1.0 };
         out.i_mut((i, i..r.ncol())).assign_f(r.view().i((i, i..r.ncol())) * s).unwrap();
     }
     out
@@ -14,7 +15,7 @@ fn canonical_r(r: &Tensor<f64, DeviceBLAS, Ix2>) -> Tensor<f64, DeviceBLAS, Ix2>
 #[test]
 fn test_qr() {
     let device = DeviceBLAS::default();
-    let a_vec = &get_vec::<f64>('a')[..1024 * 512];
+    let a_vec = get_vec::<f64>('a')[..1024 * 512].to_vec();
     let a = rt::asarray((a_vec, [1024, 512].c(), &device)).into_dim::<Ix2>();
 
     // tall, reduced (default): Q (1024, 512), R (512, 512)
@@ -33,7 +34,7 @@ fn test_qr() {
     assert!((fingerprint(&rc.i((0..512, ..))) - -245.99004994559718).abs() < 1e-8);
 
     // wide, reduced: Q (512, 512), R (512, 1024)
-    let a_vec = &get_vec::<f64>('a')[..1024 * 512];
+    let a_vec = get_vec::<f64>('a')[..1024 * 512].to_vec();
     let a = rt::asarray((a_vec, [512, 1024].c(), &device)).into_dim::<Ix2>();
     let (q, r) = rt::linalg::qr((a.view(), "reduced")).into();
     assert_eq!(q.shape(), &[512, 512]);
@@ -64,14 +65,14 @@ fn assert_qr_correct(a: &Tensor<f64, DeviceBLAS, Ix2>, mode: QrMode) {
     // A = Q[:, :k] R[:k, :]
     let q_k = q.i((.., 0..k)).into_dim::<Ix2>().into_owned();
     let r_k = r.i((0..k, ..)).into_dim::<Ix2>().into_owned();
-    let diff = (q_k.view() % r_k.view()) - a.view();
+    let diff = rt::matmul(q_k.view(), r_k.view()) - a.view();
     let ones: Tensor<f64, DeviceBLAS, _> = rt::ones((a.shape().to_vec(), a.device()));
-    let scale = (a.view().abs() + &ones).sum_all();
+    let scale = (a.view().abs() + ones.view()).sum_all();
     assert!(((diff.abs()).sum_all() / scale) < 1e-12, "A != Q R");
 
     // Q^H Q = I (conjugate transpose for complex)
     let qh = q.view().t().conj().into_owned();
-    let g = qh.view() % q.view();
+    let g = rt::matmul(qh.view(), q.view());
     let eye: Tensor<f64, _, Ix2> = rt::eye((qc, a.device())).into_dim::<Ix2>();
     let d = g.abs() - eye.view();
     assert!((d.abs()).sum_all() < 1e-10, "Q is not orthonormal");

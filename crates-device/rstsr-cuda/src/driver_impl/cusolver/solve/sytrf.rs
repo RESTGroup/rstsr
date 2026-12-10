@@ -1,0 +1,377 @@
+//! The CUDA `sytrf` translation: the twin of `driver_impl/lapack/solve/sytrf.rs`
+//! (ADR-0009). The typed FFI entry ([`CusolverSytrfScalar`]) and the
+//! factored-operand tier ([`sytrf_factor`]: the workspace query, the
+//! workspace and the call, which is what the CPU's high tier does) carry the
+//! library call; the seam impl ([`CusolverSytrfDriverAPI`] for [`DeviceCuda`])
+//! adds the layout branch of the CPU `_work` thunk around it — the two tiers
+//! are in the opposite order because the pack decides the leading dimension
+//! the query is made with. The builder above it
+//! (`linalg/lapack_solve/sytrf.rs`) holds the seam trait and the `info`
+//! contract: a negative value is an illegal argument (or a failed row-major
+//! bridge) and fails the factors; a positive value is `D(info, info)` exactly
+//! zero with the factorization complete, which `ldl` needs as data, so the
+//! slot's rule is `InfoRule::NegativeOnly` and the write-back runs on
+//! `info >= 0`.
+//!
+//! Routes, in the order the route gate (`cusolver_wrap::x_symbol`) puts them:
+//! the generic
+//! `cusolverDnXsytrf` (CUDA 13.4, `xsytrf.rs`) where the loadable library
+//! exports it, the typed legacy `cusolverDn<t>sytrf` otherwise. The Hermitian
+//! complex form has only the generic route — there is no legacy `?hetrf`, and
+//! the legacy complex `?sytrf` factors the *symmetric* matrix
+//! (`P A P^T = L D L^T`, no conjugation; measured, as the library documents),
+//! whose solve is the transpose system's answer, not `A x = b` — so that form
+//! is refused on a library without `cusolverDnXhetrf` rather than answered
+//! wrong. Real dtypes are unaffected: a real symmetric matrix is Hermitian.
+
+use crate::buffer::CudaBuffer;
+use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
+use crate::device::DeviceCuda;
+use crate::driver_impl::cusolver::solve::xhetrf::{xhetrf_available, xhetrf_factor};
+use crate::driver_impl::cusolver::solve::xsytrf::{xsytrf_available, xsytrf_factor};
+use crate::dtype::CudaBlasFloat;
+use crate::linalg::info::InfoSlot;
+use crate::linalg::lapack_solve::sytrf::CusolverSytrfDriverAPI;
+use crate::linalg::layout::{pack_r2c, unpack_c2r};
+use crate::prelude_dev::*;
+use cudarc::cusolver::sys::{
+    cusolverDnCsytrf, cusolverDnCsytrf_bufferSize, cusolverDnDsytrf, cusolverDnDsytrf_bufferSize, cusolverDnSsytrf,
+    cusolverDnSsytrf_bufferSize, cusolverDnZsytrf, cusolverDnZsytrf_bufferSize,
+};
+use duplicate::duplicate_item;
+use num::Complex;
+
+/// The scalars the `cusolverDn<t>sytrf` pair covers: one routine per dtype.
+/// The FFI atom is [`CusolverScalar::Atom`], a fact of the library, not of
+/// the routine.
+pub trait CusolverSytrfScalar: CudaBlasFloat + CusolverScalar {
+    /// `cusolverDn<t>sytrf_bufferSize`: the workspace in elements.
+    ///
+    /// # Safety
+    /// `a` a live device pointer (alignment only).
+    unsafe fn sytrf_buffer_size(
+        handle: &CusolverHandle,
+        n: usize,
+        a: *const Self,
+        lda: usize,
+        lwork: &mut usize,
+    ) -> Result<()>;
+
+    /// One column-major `cusolverDn<t>sytrf` call, enqueued on the handle's
+    /// stream; `ipiv` and `info` are written to device memory.
+    ///
+    /// # Safety
+    /// `a`, `ipiv`, `workspace`, `info` live device pointers on the handle's
+    /// stream; `a` is an `[n, n]` operand through `lda`; `workspace` at least
+    /// `lwork` atoms.
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn sytrf(
+        handle: &CusolverHandle,
+        uplo: FlagUpLo,
+        n: usize,
+        a: *mut Self,
+        lda: usize,
+        ipiv: *mut i32,
+        workspace: *mut Self::Atom,
+        lwork: usize,
+        info: *mut i32,
+    ) -> Result<()>;
+}
+
+#[duplicate_item(
+    T             sytrf_func        buffer_size_func;
+   [f32          ] [cusolverDnSsytrf] [cusolverDnSsytrf_bufferSize];
+   [f64          ] [cusolverDnDsytrf] [cusolverDnDsytrf_bufferSize];
+   [Complex<f32> ] [cusolverDnCsytrf] [cusolverDnCsytrf_bufferSize];
+   [Complex<f64> ] [cusolverDnZsytrf] [cusolverDnZsytrf_bufferSize];
+)]
+impl CusolverSytrfScalar for T {
+    unsafe fn sytrf_buffer_size(
+        handle: &CusolverHandle,
+        n: usize,
+        a: *const Self,
+        lda: usize,
+        lwork: &mut usize,
+    ) -> Result<()> {
+        let mut lwork_i32 = 0i32;
+        // SAFETY: the caller guarantees a live `a`
+        let status = unsafe {
+            buffer_size_func(
+                handle.cu(),
+                i32::try_from(n)?,
+                // the library declares `a` mutable; it is used for alignment only
+                a.cast::<Self::Atom>().cast_mut(),
+                i32::try_from(lda)?,
+                &mut lwork_i32,
+            )
+        };
+        crate::cusolver_wrap::check("sytrf buffer size", status)?;
+        *lwork = usize::try_from(lwork_i32)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn sytrf(
+        handle: &CusolverHandle,
+        uplo: FlagUpLo,
+        n: usize,
+        a: *mut Self,
+        lda: usize,
+        ipiv: *mut i32,
+        workspace: *mut Self::Atom,
+        lwork: usize,
+        info: *mut i32,
+    ) -> Result<()> {
+        // SAFETY: the caller guarantees live `a`, `ipiv`, `workspace`, `info`
+        let status = unsafe {
+            sytrf_func(
+                handle.cu(),
+                flags::uplo(uplo),
+                i32::try_from(n)?,
+                a.cast::<Self::Atom>(),
+                i32::try_from(lda)?,
+                ipiv,
+                workspace,
+                i32::try_from(lwork)?,
+                info,
+            )
+        };
+        crate::cusolver_wrap::check("sytrf", status)
+    }
+}
+
+/// The factored-operand tier of `sytrf`, the CPU high tier's two statements
+/// (the workspace query, the workspace, then the call) on a column-major
+/// operand: what the seam impl calls once the layout branch has relaid the
+/// operand out, and what `sysv` calls on its own packed operand.
+///
+/// # Safety
+/// `a` a live `[n, n]` column-major operand, `ipiv` `n` integers, `info` the
+/// slot, all on the device's stream.
+pub(crate) unsafe fn sytrf_factor<T: CudaBlasFloat + CusolverSytrfScalar>(
+    device: &DeviceCuda,
+    uplo: FlagUpLo,
+    n: usize,
+    a: *mut T,
+    lda: usize,
+    ipiv: *mut i32,
+    info: &InfoSlot,
+) -> Result<()> {
+    let handle = device
+        .stream()
+        .cusolver()
+        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+    // Query optimal working array(s) size
+    let mut lwork = 0;
+    T::sytrf_buffer_size(handle, n, a, lda, &mut lwork)?;
+    // the queried size, floored at one element (the CPU's `MAX(1, ·)` clamp)
+    let lwork = lwork.max(1);
+    // allocate memory for work arrays
+    // (a failed allocation is the CPU's `-1010`, raised as a `MemoryError`)
+    let mut workspace = CudaBuffer::<T::Atom>::new_f(device.stream(), lwork)?;
+    // call the routine
+    // SAFETY: the caller guarantees live operands
+    unsafe { T::sytrf(handle, uplo, n, a, lda, ipiv, workspace.device_ptr_mut(), lwork, info.device_ptr()) }
+}
+
+/// The layout branch of the CPU `_work` thunk around [`sytrf_factor`]:
+/// column-major passes the caller's buffer through `lda`; row-major raises
+/// the `-5` of Fortran argument numbering on an illegal leading dimension (a
+/// host check here), relays the operand out into a tight column-major
+/// scratch (`lda_t = n.max(1)`), calls the routine with `uplo` as given and
+/// writes the factor back — on a non-failing `info` only (the slot's
+/// `InfoRule`, read on the device: `?sytrf`'s positive value is a complete
+/// factorization).
+impl<T, const HERMI: bool> CusolverSytrfDriverAPI<T, HERMI> for DeviceCuda
+where
+    T: CudaBlasFloat + CusolverSytrfScalar,
+{
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn driver_sytrf(
+        device: &DeviceCuda,
+        order: FlagOrder,
+        uplo: FlagUpLo,
+        n: usize,
+        a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+        lda: usize,
+        ipiv: &mut Tensor<i32, DeviceCuda, Ix1>,
+        info: &InfoSlot,
+    ) -> Result<()> {
+        // Check leading dimension(s): the CPU thunk's `-4` is a host check here
+        if order == RowMajor {
+            rstsr_assert!(
+                lda >= n,
+                InvalidLayout,
+                "Lapack SYTRF: illegal leading dimension of A (Fortran argument 4)"
+            )?;
+        }
+        // Allocate memory for temporary array(s) and transpose input matrix
+        // SAFETY: `a` is a live operand block
+        let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
+        // Call LAPACK function and adjust info
+        let hermitian = HERMI && T::IS_COMPLEX;
+        if hermitian {
+            // the Hermitian form has no legacy route
+            rstsr_assert!(
+                xhetrf_available(),
+                UnImplemented,
+                "cusolver: the Hermitian (complex) factorization needs `cusolverDnXhetrf` (CUDA 13.4), \
+                 which this cuSOLVER library does not export; the legacy `?sytrf` factors the \
+                 symmetric matrix, not the Hermitian one"
+            )?;
+        }
+        if hermitian || xsytrf_available() {
+            let mut pivots: Tensor<i64, DeviceCuda, Ix1> = zeros_f(([n], device))?.into_dim::<Ix1>();
+            // SAFETY: `packed` is the operand as the routine sees it
+            unsafe {
+                if hermitian {
+                    xhetrf_factor(device, uplo, n, packed.ptr(), packed.ld(), pivots.as_mut_ptr(), info)?;
+                } else {
+                    xsytrf_factor(device, uplo, n, packed.ptr(), packed.ld(), pivots.as_mut_ptr(), info)?;
+                }
+            }
+            // the seam carries the legacy pair's i32 pivots: narrowed from the
+            // generic entry's 64-bit ones, then copied into the caller's tensor
+            let narrowed = pivots.view().astype::<i32>().into_owned();
+            ipiv.assign_f(&narrowed)?;
+        } else {
+            // SAFETY: `packed` is the operand as the routine sees it
+            unsafe { sytrf_factor(device, uplo, n, packed.ptr(), packed.ld(), ipiv.as_mut_ptr(), info)? };
+        }
+        // Transpose output matrix (the CPU thunk: on `info >= 0` only)
+        // SAFETY: `packed` borrows `a`, which is unchanged in layout
+        unsafe { unpack_c2r(device, order, &packed, a.view_mut(), "A", info) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cusolver_wrap::route::{forced_gate, Gate};
+    use crate::linalg::info::InfoRule;
+    use num::Complex;
+    use rstsr::prelude::*;
+
+    /// The row-major arm through the pack bridge: the factor lands in the
+    /// caller's buffer with LAPACK's 1-based `ipiv`, as the CPU thunk's
+    /// write-back does.
+    #[test]
+    fn row_major_operand_is_factored_through_the_bridge() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        // A = [[2, 1], [1, 3]], row-major contiguous
+        let a = rt::asarray((vec![2.0f64, 1.0, 1.0, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let mut ipiv = rt::asarray((vec![0i32; 2], [2].c(), &device)).into_dim::<Ix1>();
+        let info = InfoSlot::new_f(device.stream(), "Lapack SYTRF", InfoRule::NegativeOnly).rstsr_unwrap();
+        // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
+        unsafe {
+            <DeviceCuda as CusolverSytrfDriverAPI<f64, true>>::driver_sytrf(
+                &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
+            )
+        }
+        .rstsr_unwrap();
+        info.report(&device, a.view()).rstsr_unwrap();
+        let view = a.view();
+        let contig = view.to_contig(RowMajor);
+        let host = DeviceToCpuAPI::<f64>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+        assert!((host[0] - 2.0).abs() < 1e-14, "{host:?}");
+        assert!((host[2] - 0.5).abs() < 1e-14, "{host:?}");
+        assert!((host[3] - 2.5).abs() < 1e-14, "{host:?}");
+        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(pivots, [1, 2]);
+    }
+
+    /// The Hermitian complex form factors through `cusolverDnXhetrf` where the
+    /// library exports it. `A = [[2, 1+i], [1-i, 3]]` is Hermitian with no
+    /// interchange (`|A21| < |A11|`): the factors are `D = diag(2, 2)` and
+    /// `L = [[1, 0], [0.5-0.5i, 1]]`, written to the lower triangle.
+    #[test]
+    fn hermitian_complex_is_factored_through_the_generic_entry() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((
+            vec![Complex::new(2.0, 0.0), Complex::new(1.0, 1.0), Complex::new(1.0, -1.0), Complex::new(3.0, 0.0)],
+            [2, 2].c(),
+            &device,
+        ))
+        .into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let mut ipiv = rt::asarray((vec![0i32; 2], [2].c(), &device)).into_dim::<Ix1>();
+        let info = InfoSlot::new_f(device.stream(), "Lapack HETRF", InfoRule::NegativeOnly).rstsr_unwrap();
+        // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
+        unsafe {
+            <DeviceCuda as CusolverSytrfDriverAPI<Complex<f64>, true>>::driver_sytrf(
+                &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
+            )
+        }
+        .rstsr_unwrap();
+        info.report(&device, a.view()).rstsr_unwrap();
+        let view = a.view();
+        let contig = view.to_contig(RowMajor);
+        let host = DeviceToCpuAPI::<Complex<f64>>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+        assert!((host[0] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+        assert!((host[2] - Complex::new(0.5, -0.5)).norm() < 1e-14, "{host:?}");
+        assert!((host[3] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(pivots, [1, 2]);
+    }
+
+    /// The pinned legacy arm, as on a library without the generic entry: the
+    /// real factorization is the typed `?sytrf` call (the same factors, i32
+    /// pivots) and the Hermitian complex form is refused.
+    #[test]
+    fn the_legacy_arm_is_the_typed_entry() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((vec![2.0f64, 1.0, 1.0, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let mut ipiv = rt::asarray((vec![0i32; 2], [2].c(), &device)).into_dim::<Ix1>();
+        let info = InfoSlot::new_f(device.stream(), "Lapack SYTRF", InfoRule::NegativeOnly).rstsr_unwrap();
+        {
+            let _pin = forced_gate(Gate::Legacy);
+            // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
+            unsafe {
+                <DeviceCuda as CusolverSytrfDriverAPI<f64, true>>::driver_sytrf(
+                    &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
+                )
+            }
+            .rstsr_unwrap();
+        }
+        info.report(&device, a.view()).rstsr_unwrap();
+        let view = a.view();
+        let contig = view.to_contig(RowMajor);
+        let host = DeviceToCpuAPI::<f64>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+        assert!((host[0] - 2.0).abs() < 1e-14, "{host:?}");
+        assert!((host[2] - 0.5).abs() < 1e-14, "{host:?}");
+        assert!((host[3] - 2.5).abs() < 1e-14, "{host:?}");
+        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(pivots, [1, 2]);
+        // the Hermitian complex form has no legacy route
+        let a = rt::asarray((
+            vec![Complex::new(2.0, 0.0), Complex::new(1.0, 1.0), Complex::new(1.0, -1.0), Complex::new(3.0, 0.0)],
+            [2, 2].c(),
+            &device,
+        ))
+        .into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let info = InfoSlot::new_f(device.stream(), "Lapack HETRF", InfoRule::NegativeOnly).rstsr_unwrap();
+        let err = {
+            let _pin = forced_gate(Gate::Legacy);
+            // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
+            unsafe {
+                <DeviceCuda as CusolverSytrfDriverAPI<Complex<f64>, true>>::driver_sytrf(
+                    &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
+                )
+            }
+        }
+        .expect_err("the legacy arm has no Hermitian route");
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+    }
+}

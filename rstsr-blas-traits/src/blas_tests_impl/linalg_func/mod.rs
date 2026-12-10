@@ -5,19 +5,67 @@ use crate::DeviceBLAS;
 use rstsr::prelude::*;
 use rstsr_core::prelude_dev::*;
 
-/// The tensor on the host (`DeviceCpuSerial`), row-major and owned: one
-/// device read on a device backend, a copy on a CPU device. The tests read
-/// and edit a result through it.
+/// The tensor on the host (`DeviceCpuSerial`), owned, contiguous in the
+/// device's default order: one device read on a device backend, a copy on a
+/// CPU device. The tests read and edit a result through it.
 pub(crate) fn host<'a, T, R, D>(t: &'a TensorAny<R, T, DeviceBLAS, D>) -> Tensor<T, DeviceCpuSerial, D>
 where
-    T: Clone + Copy + Send + Sync + 'static,
-    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
+    T: Clone + Send + Sync + 'static,
     D: DimAPI,
-    DeviceBLAS: DeviceAPI<T> + DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, D, D>,
+    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>,
+    DeviceBLAS: DeviceStorageAPI<T> + DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>,
+    <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>>::ReprTo: DataIntoCowAPI<'a>,
 {
-    let contig = t.to_contig(RowMajor);
-    let v = DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap();
-    rt::asarray((v, contig.layout().clone(), &DeviceCpuSerial::default())).into_dim::<D>()
+    let mut cpu = DeviceCpuSerial::default();
+    cpu.set_default_order(t.storage().device().default_order());
+    let host = DeviceChangeAPI::to_device(t, &cpu).rstsr_unwrap();
+    host.into_contig(cpu.default_order())
+}
+
+/// The tensor on the host, contiguous in `RowMajor`: for comparisons against
+/// fixture data and literals, which are row-major whatever the device order.
+pub(crate) fn host_row_major<'a, T, R, D>(t: &'a TensorAny<R, T, DeviceBLAS, D>) -> Tensor<T, DeviceCpuSerial, D>
+where
+    T: Clone + Send + Sync + 'static,
+    D: DimAPI,
+    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>,
+    DeviceBLAS: DeviceStorageAPI<T> + DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>,
+    <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>>::ReprTo: DataIntoCowAPI<'a>,
+{
+    host(t).into_contig(RowMajor)
+}
+
+/// The whole backend buffer of a tensor as a host `Vec<T>`: on a host device
+/// the storage clone `raw().to_vec()` gives, on a memory device a copy of it.
+pub(crate) fn raw_vec<T, R, D>(t: &TensorAny<R, T, DeviceBLAS, D>) -> Vec<T>
+where
+    R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw>,
+    D: DimAPI,
+    DeviceBLAS: DeviceToCpuAPI<T>,
+{
+    DeviceToCpuAPI::<T>::to_cpu_vec(t.storage()).rstsr_unwrap()
+}
+
+/// The `usize` values of a result (`perm`, `piv`, ...) as host values.
+pub(crate) fn perm_vec<'a, R, D>(t: &'a TensorAny<R, usize, DeviceBLAS, D>) -> Vec<usize>
+where
+    D: DimAPI,
+    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<usize>>::Raw>,
+    DeviceBLAS: DeviceStorageAPI<usize> + DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>,
+    <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>>::ReprTo: DataIntoCowAPI<'a>,
+{
+    host_row_major(t).raw().to_vec()
+}
+
+/// The `usize` values of a result as host `f64` values, for `fingerprint`.
+pub(crate) fn perm_vec_f64<'a, R, D>(t: &'a TensorAny<R, usize, DeviceBLAS, D>) -> Tensor<f64, DeviceCpuSerial, D>
+where
+    D: DimAPI,
+    R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<usize>>::Raw>,
+    DeviceBLAS: DeviceStorageAPI<usize> + DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>,
+    <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, usize, D>>::ReprTo: DataIntoCowAPI<'a>,
+{
+    host_row_major(t).map(|&v| v as f64)
 }
 
 /// Shape of a stack in the axis convention of the device order `order`
@@ -81,11 +129,12 @@ where
     R: DataCloneAPI<Data = <DeviceBLAS as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
     DeviceBLAS: DeviceToCpuAPI<T> + DeviceCreationAnyAPI<T> + OpAssignArbitaryAPI<T, Ix2, Ix2>,
 {
-    let t = host(t);
+    let t = host_row_major(t);
     match uplo {
         Lower => rt::triu((&t, 1)),
         Upper => rt::tril((&t, -1)),
     }
+    .into_contig(RowMajor)
     .raw()
     .clone()
 }

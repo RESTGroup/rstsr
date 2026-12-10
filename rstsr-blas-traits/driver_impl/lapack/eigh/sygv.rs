@@ -8,8 +8,6 @@ use rstsr_common::prelude_dev::*;
 
 use rstsr_native_impl::prelude_dev::*;
 
-use std::slice::from_raw_parts_mut;
-
 #[duplicate_item(
     T     fn_work     func_    ;
    [f32] [ssygv_work] [ssygv_];
@@ -77,8 +75,8 @@ pub unsafe fn fn_work(
                 Ok(b_t) => b_t,
                 Err(_) => return -1011,
             };
-            let a_slice = from_raw_parts_mut(a, n * lda);
-            let b_slice = from_raw_parts_mut(b, n * ldb);
+            let a_slice = operand_slice_mut(a, n, n, lda);
+            let b_slice = operand_slice_mut(b, n, n, ldb);
             let la = Layout::new_unchecked([n, n], [lda as isize, 1], 0);
             let lb = Layout::new_unchecked([n, n], [ldb as isize, 1], 0);
             let la_t = Layout::new_unchecked([n, n], [1, lda_t as isize], 0);
@@ -243,8 +241,8 @@ pub unsafe fn fn_work(
                 Ok(b_t) => b_t,
                 Err(_) => return -1011,
             };
-            let a_slice = from_raw_parts_mut(a, n * lda);
-            let b_slice = from_raw_parts_mut(b, n * ldb);
+            let a_slice = operand_slice_mut(a, n, n, lda);
+            let b_slice = operand_slice_mut(b, n, n, ldb);
             let la = Layout::new_unchecked([n, n], [lda as isize, 1], 0);
             let lb = Layout::new_unchecked([n, n], [ldb as isize, 1], 0);
             let la_t = Layout::new_unchecked([n, n], [1, lda_t as isize], 0);

@@ -7,8 +7,6 @@ use rstsr_common::prelude_dev::*;
 
 use rstsr_native_impl::prelude_dev::*;
 
-use std::slice::from_raw_parts_mut;
-
 #[duplicate_item(
     T     fn_work      func_    ;
    [f32] [sgetri_work] [sgetri_];
@@ -48,7 +46,7 @@ pub unsafe fn fn_work(
                 Ok(a_t) => a_t,
                 Err(_) => return -1011,
             };
-            let a_slice = from_raw_parts_mut(a, n * lda);
+            let a_slice = operand_slice_mut(a, n, n, lda);
             let la = Layout::new_unchecked([n, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([n, n], [1, lda_t as isize], 0);
             // Transpose input matrices
@@ -137,7 +135,7 @@ pub unsafe fn fn_work(
                 Ok(a_t) => a_t,
                 Err(_) => return -1011,
             };
-            let a_slice = from_raw_parts_mut(a, n * lda);
+            let a_slice = operand_slice_mut(a, n, n, lda);
             let la = Layout::new_unchecked([n, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([n, n], [1, lda_t as isize], 0);
             // Transpose input matrices

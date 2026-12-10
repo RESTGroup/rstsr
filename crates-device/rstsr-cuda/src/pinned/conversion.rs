@@ -11,11 +11,15 @@ use crate::pinned::device::DeviceCudaPinned;
 use crate::pinned::transfer;
 use crate::prelude_dev::*;
 
-fn cpu_tensor<T, D>(vec: Vec<T>, layout: Layout<D>) -> TensorAny<DataOwned<Vec<T>>, T, DeviceCpuSerial, D>
+fn cpu_tensor<T, D>(
+    vec: Vec<T>,
+    layout: Layout<D>,
+    device: &DeviceCpuSerial,
+) -> TensorAny<DataOwned<Vec<T>>, T, DeviceCpuSerial, D>
 where
     D: DimAPI,
 {
-    let storage = Storage::new(DataOwned::from(vec), DeviceCpuSerial::default());
+    let storage = Storage::new(DataOwned::from(vec), device.clone());
     TensorAny::new_f(storage, layout).rstsr_unwrap()
 }
 
@@ -24,7 +28,7 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCuda, R, T, D> for DeviceCudaPinned
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = PinnedBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCudaPinned as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<CudaBuffer<T>>;
     type ReprTo = DataOwned<CudaBuffer<T>>;
@@ -69,7 +73,7 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCudaPinned, R, T, D> for DeviceCuda
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = CudaBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<PinnedBuffer<T>>;
     type ReprTo = DataOwned<PinnedBuffer<T>>;
@@ -112,18 +116,18 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCpuSerial, R, T, D> for DeviceCudaPi
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = PinnedBuffer<T>>,
+    R: DataCloneAPI<Data = <DeviceCudaPinned as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<Vec<T>>;
     type ReprTo = DataOwned<Vec<T>>;
 
     fn change_device(
         tensor: TensorAny<R, T, Self, D>,
-        _device: &DeviceCpuSerial,
+        device: &DeviceCpuSerial,
     ) -> Result<TensorAny<Self::Repr, T, DeviceCpuSerial, D>> {
         let (storage, layout) = tensor.into_raw_parts();
         let vec = storage.into_cpu_vec()?;
-        Ok(cpu_tensor(vec, layout))
+        Ok(cpu_tensor(vec, layout, device))
     }
 
     fn into_device(
@@ -135,11 +139,11 @@ where
 
     fn to_device(
         tensor: &'l TensorAny<R, T, Self, D>,
-        _device: &DeviceCpuSerial,
+        device: &DeviceCpuSerial,
     ) -> Result<TensorAny<Self::ReprTo, T, DeviceCpuSerial, D>> {
         let vec = tensor.raw().to_vec_f()?;
         let layout = tensor.layout().clone();
-        Ok(cpu_tensor(vec, layout))
+        Ok(cpu_tensor(vec, layout, device))
     }
 }
 
@@ -148,7 +152,7 @@ impl<'l, R, T, D> DeviceChangeAPI<'l, DeviceCudaPinned, R, T, D> for DeviceCpuSe
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
-    R: DataCloneAPI<Data = Vec<T>>,
+    R: DataCloneAPI<Data = <DeviceCpuSerial as DeviceRawAPI<T>>::Raw>,
 {
     type Repr = DataOwned<PinnedBuffer<T>>;
     type ReprTo = DataOwned<PinnedBuffer<T>>;
@@ -192,7 +196,7 @@ mod faer_impls {
     where
         T: Copy + Send + Sync + 'static,
         D: DimAPI,
-        R: DataCloneAPI<Data = Vec<T>>,
+        R: DataCloneAPI<Data = <DeviceFaer as DeviceRawAPI<T>>::Raw>,
     {
         type Repr = DataOwned<PinnedBuffer<T>>;
         type ReprTo = DataOwned<PinnedBuffer<T>>;
@@ -231,7 +235,7 @@ mod faer_impls {
     where
         T: Copy + Send + Sync + 'static,
         D: DimAPI,
-        R: DataCloneAPI<Data = PinnedBuffer<T>>,
+        R: DataCloneAPI<Data = <DeviceCudaPinned as DeviceRawAPI<T>>::Raw>,
     {
         type Repr = DataOwned<Vec<T>>;
         type ReprTo = DataOwned<Vec<T>>;

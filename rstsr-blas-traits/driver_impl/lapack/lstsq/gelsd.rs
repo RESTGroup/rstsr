@@ -8,8 +8,6 @@ use rstsr_common::prelude_dev::*;
 
 use rstsr_native_impl::prelude_dev::*;
 
-use std::slice::from_raw_parts_mut;
-
 #[duplicate_item(
     T          fn_work      func_      ;
    [f32] [sgelsd_work] [sgelsd_] ;
@@ -97,7 +95,7 @@ pub unsafe fn fn_work(
                 Err(_) => return -1011,
             };
 
-            let a_slice = from_raw_parts_mut(a, m.max(1) * lda);
+            let a_slice = operand_slice_mut(a, m, n, lda);
             let la = Layout::new_unchecked([m, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([m, n], [1, lda_t as isize], 0);
             if orderchange_out_r2c_ix2_cpu_serial(&mut a_t, &la_t, a_slice, &la).is_err() {
@@ -105,7 +103,7 @@ pub unsafe fn fn_work(
             }
             // the solution of the wide case lives in rows 0..n of b
             let rows = m.max(n);
-            let b_slice = from_raw_parts_mut(b, rows * ldb);
+            let b_slice = operand_slice_mut(b, rows, nrhs, ldb);
             let lb = Layout::new_unchecked([rows, nrhs], [ldb as isize, 1], 0);
             let lb_t = Layout::new_unchecked([rows, nrhs], [1, ldb_t as isize], 0);
             if orderchange_out_r2c_ix2_cpu_serial(&mut b_t, &lb_t, b_slice, &lb).is_err() {
@@ -316,7 +314,7 @@ pub unsafe fn fn_work(
                 Err(_) => return -1011,
             };
 
-            let a_slice = from_raw_parts_mut(a, m.max(1) * lda);
+            let a_slice = operand_slice_mut(a, m, n, lda);
             let la = Layout::new_unchecked([m, n], [lda as isize, 1], 0);
             let la_t = Layout::new_unchecked([m, n], [1, lda_t as isize], 0);
             if orderchange_out_r2c_ix2_cpu_serial(&mut a_t, &la_t, a_slice, &la).is_err() {
@@ -324,7 +322,7 @@ pub unsafe fn fn_work(
             }
             // the solution of the wide case lives in rows 0..n of b
             let rows = m.max(n);
-            let b_slice = from_raw_parts_mut(b, rows * ldb);
+            let b_slice = operand_slice_mut(b, rows, nrhs, ldb);
             let lb = Layout::new_unchecked([rows, nrhs], [ldb as isize, 1], 0);
             let lb_t = Layout::new_unchecked([rows, nrhs], [1, ldb_t as isize], 0);
             if orderchange_out_r2c_ix2_cpu_serial(&mut b_t, &lb_t, b_slice, &lb).is_err() {

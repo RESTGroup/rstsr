@@ -2,12 +2,12 @@
 //! `rstsr_blas_traits::lapack_eigh::syevd` (the CPU builder cannot be shared:
 //! its `BlasDriverBaseAPI` pins `Raw = Vec<T>`). The translation it calls — the
 //! typed FFI entry, the `_work` tier with the layout branch and the driver tier
-//! — is `driver_impl/cusolver/eigh/syevd.rs`; the seam trait below is the CPU's
+//! — is `driver_impl/cusolver/eigh/xsyevd.rs`; the seam trait below is the CPU's
 //! `SYEVDDriverAPI`, redeclared beside the builder (ADR-0013).
 
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
-use crate::linalg::info::InfoSlot;
+use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::prelude_dev::*;
 use derive_builder::Builder;
 use num::Complex;
@@ -90,7 +90,7 @@ where
 
         let mut w = unsafe { empty_f(([n].c(), &device))?.into_dim::<Ix1>() };
         let ptr_w = w.as_mut_ptr();
-        let info = InfoSlot::new_f(device.stream(), "Lapack SYEVD")?;
+        let info = InfoSlot::new_f(device.stream(), "Lapack SYEVD", InfoRule::AnyNonzero)?;
 
         // run driver
         // SAFETY: `a` is a live n x n operand, `w` is n long
