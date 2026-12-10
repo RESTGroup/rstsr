@@ -202,7 +202,7 @@ fall-through cannot change the answer, and an error is returned only when nothin
 | [`MatMulDrivers`] flag | routine | serves | declines when |
 |---|---|---|---|
 | `CUBLAS_LT` | `cublasLtMatmul`; the algorithm is chosen by `cublasLtMatmulAlgoGetHeuristic` and cached per problem | every cuBLAS triple below, `Fast16BF` included | the layout has no cuBLAS expression; no algorithm for the problem; `libcublasLt` is not loadable; the workspace could not be allocated |
-| `CUBLAS_EX` | `cublasGemmEx` / `cublasGemmStridedBatchedEx`, the compute type as an argument | every cuBLAS triple below but the FP64 fixed-point emulation | as above, `libcublas`; the fixed-point emulation |
+| `CUBLAS_EX` | `cublasGemmEx` / `cublasGemmStridedBatchedEx`, the compute type as an argument | every cuBLAS triple below, the FP64 fixed-point emulation from the 13.0 bindings | as above, `libcublas`; the fixed-point emulation when this build has no 13.0 compute type |
 | `CUBLAS` | the typed entries `cublasSgemm`/`Dgemm`/`Cgemm`/`Zgemm` (and strided-batched), the mode as a handle math mode; `cublasSsyrk`/`Dsyrk`/`Csyrk`/`Zsyrk` for [the symmetric form](#the-symmetric-form) | `f32`, `f64`, `c32`, `c64` | as above; a mode with no handle math mode (`Fast16BF`; every mode but `Default` without the CUDA 12.9 bindings) |
 | `TILED` | the tiled SIMT kernel (`drivers/tiled.rs`, `64 x 64` tiles of the output) | `f32` and `f64`, one dtype throughout; the output strides are free (a transposed output), and an operand needs a unit-stride or extent-1 axis (a reversed operand whose other axis is contiguous) | a batch that is not one linear run; an operand with no unit-stride axis; more than 65535 row tiles or batch slices |
 | `NAIVE` | one thread per output element (`drivers/naive.rs`), full layout addressing | every type triple and every layout the rule table admits | a batch of rank over 16 |
@@ -225,7 +225,7 @@ storage type of the three matrices and the compute type; "32F" is the family of
 |---|---|---|
 | `f32 -> f32` | `CUDA_R_32F`, 32F (any mode) | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
 | `f64 -> f64` | `CUDA_R_64F`, 64F (`Default`, `Pedantic`) | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
-| `f64 -> f64` under `EmulatedFixedPoint` | fixed-point emulation, a handle math mode | cuBLAS, tiled, naive |
+| `f64 -> f64` under `EmulatedFixedPoint` | fixed-point emulation (classic math mode / 64F emulated compute type) | cuBLAS, `cublasEx` |
 | `Complex<f32> -> Complex<f32>`, `Complex<f64> -> Complex<f64>` | `CUDA_C_32F` / `CUDA_C_64F`, 32F / 64F | cuBLASLt, `cublasEx`, cuBLAS, naive |
 | `f16 -> f16`, `bf16 -> bf16` | `CUDA_R_16F` / `CUDA_R_16BF`, 16F, `f32` scales (`f16` under `Acc16F`) | cuBLASLt, `cublasEx`, naive |
 | `f16 -> f32`, `bf16 -> f32` | half storage, `CUDA_R_32F` output, 32F, `f32` scales | cuBLASLt, `cublasEx`, naive |
@@ -373,8 +373,12 @@ family, and the flags carry one field per family, so an `f64` call never reads t
   16-bit accumulation.
 - `EmulatedFixedPoint` (64F): emulate the `f64` product in fixed point, cuBLAS's
   `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH`, a win where the native FP64 rate is low (the consumer
-  cards); 1e-9 in the tests. Real `f64` only, the classic driver only, and it needs `cudarc`'s CUDA
-  13.0 bindings. [`CudaRuntimeFlags::fixedpoint_mantissa_bits`] sets the mantissa width; `0` keeps
+  cards); 1e-9 in the tests. Real `f64` only. The classic handle applies its math mode, and
+  `cublasGemmEx` takes the equivalent 13.x compute type: both measured at about 2.3 TF/s (7.5 ms
+  at 2048^3), against 0.34 TF/s for native FP64. cuBLASLt accepts the same compute type but was
+  measured not to emulate it (0.34 TF/s, exact), so it is not a candidate. It needs `cudarc`'s CUDA
+  13.0 bindings, and it has no reference fallback: the Tiled/Naive kernels compute native FP64, a
+  different arithmetic. [`CudaRuntimeFlags::fixedpoint_mantissa_bits`] sets the mantissa width; `0` keeps
   the library default, the only value `cudarc` 0.19 can honour (any other is an error naming the
   field).
 
@@ -387,10 +391,20 @@ family, and the flags carry one field per family, so an `f64` call never reads t
 | `FastTF32`, `Fast16F` | yes | yes | yes, `CUBLAS_TF32_TENSOR_OP_MATH` / `CUBLAS_TENSOR_OP_MATH` (12.9 or newer) | declines, the gemm serves it |
 | `Fast16BF` | yes | yes | declines, no math mode converts to bf16 | declines, the gemm serves it |
 | `Acc16F` | yes | yes | — (no half entries) | — |
-| `EmulatedFixedPoint` | — | — | yes, `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` (13.0 or newer) | declines, the gemm serves it |
+| `EmulatedFixedPoint` | accepts the 13.x compute type, does not emulate (not a candidate) | yes, `CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT` (13.0 or newer) | yes, `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` (13.0 or newer) | declines, the gemm serves it |
+
+The `EmulatedFixedPoint` row is measured: `cublasGemmEx` and the classic math mode both ran
+2048^3 in 7.5–7.6 ms (about 2.3 TF/s), while cuBLASLt took the native 0.34 TF/s (50 ms, exact)
+under every emulation descriptor and strategy. Hence `cublasGemmEx` is a candidate and cuBLASLt
+is not. The cfg gate is the binding, not a per-GPU guarantee: Ex was measured here, and a future
+GPU whose Ex route does not emulate would need the same probe before it can be trusted. If a
+future GPU makes cuBLASLt emulate, that is a new measurement (and a new driver table), not
+something a CUDA-version feature can turn on.
 
 A driver that cannot express a mode declines, and the next candidate runs; forced alone, the
-decline is the error. The bindings are chosen by `CUDARC_CUDA_VERSION`, an explicit
+decline is the error. The fixed-point emulation is the exception to the reference fallback: its
+chain is the two cuBLAS entries, so an unavailable mode errors instead of running native FP64. The
+bindings are chosen by `CUDARC_CUDA_VERSION`, an explicit
 `cuda-XXXXX` feature, or `nvcc`, see the
 [crate documentation](crate#running-the-tests): with the 12.6 bindings the classic entries take no
 math mode at all, so `Pedantic` and the `Fast*` modes leave the classic driver out of a run, and

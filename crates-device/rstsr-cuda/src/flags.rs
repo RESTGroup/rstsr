@@ -34,7 +34,8 @@ pub struct CudaRuntimeFlags {
     pub compute_type_16f: ComputeType16F,
     /// Mantissa bits of the 64-bit-float fixed-point emulation; `0` keeps the library
     /// default (the only value `cudarc` 0.19 can honour: any other is an error naming this
-    /// field). Read only when `compute_type_64f` is `EmulatedFixedPoint`.
+    /// field). Checked before dispatch when `compute_type_64f` is `EmulatedFixedPoint`, so
+    /// every driver (cuBLASLt, `cublasGemmEx`, the classic handle) rejects it alike.
     pub fixedpoint_mantissa_bits: u32,
     /// The matmul drivers a device may use (default: all of them).
     pub matmul_drivers: MatMulDrivers,

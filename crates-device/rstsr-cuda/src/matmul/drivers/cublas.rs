@@ -254,13 +254,7 @@ pub(super) fn ask_64f(mode: ComputeType64F, mantissa_bits: u32) -> Result<Ask> {
         ComputeType64F::Default => Ask::Leave,
         ComputeType64F::Pedantic => Ask::Math(MathMode::Pedantic),
         ComputeType64F::EmulatedFixedPoint => {
-            if mantissa_bits != 0 {
-                rstsr_raise!(
-                    UnImplemented,
-                    "cuda matmul: fixedpoint_mantissa_bits = {mantissa_bits} cannot be applied: \
-                     cudarc 0.19 binds no entry for the fixed-point mantissa bit count"
-                )?
-            }
+            super::check_fixedpoint_mantissa(mode, mantissa_bits)?;
             Ask::Math(MathMode::Fp64EmulatedFixedPoint)
         },
     })

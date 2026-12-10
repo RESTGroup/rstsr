@@ -166,7 +166,8 @@ fn modes_32f() {
     }
 }
 
-/// Every 64F mode on the three drivers; the fixed-point emulation on the classic handle only.
+/// Every 64F mode on the three drivers; the fixed-point emulation on the classic handle and
+/// `cublasGemmEx`.
 #[test]
 fn modes_64f() {
     require_cuda!();
@@ -188,21 +189,23 @@ fn modes_64f() {
 
     let emu = ComputeType64F::EmulatedFixedPoint;
     let classic = device(MatMulDrivers::CUBLAS, |f| f.compute_type_64f = emu);
+    let ex = device(MatMulDrivers::CUBLAS_EX, |f| f.compute_type_64f = emu);
     let all = device(MatMulDrivers::all(), |f| f.compute_type_64f = emu);
     if cfg!(cublas_fixedpoint_math) {
         // the default mantissa width of cuBLAS: measured, then held with a margin
         check_f64(&classic, "fixed point, cublas", m, k, n, 1e-9);
+        check_f64(&ex, "fixed point, cublasEx", m, k, n, 1e-9);
         check_f64(&all, "fixed point, chain", m, k, n, 1e-9);
     } else {
-        let msg = matmul_err(&classic, data(4, 5), data(4, 6));
-        assert!(msg.contains("cublas: cannot serve") && msg.contains("fixed-point"), "{msg}");
+        for forced in [classic, ex, all] {
+            let msg = matmul_err(&forced, data(4, 5), data(4, 6));
+            assert!(msg.contains("fixed-point"), "{msg}");
+        }
     }
-    // neither cuBLASLt nor `cublasGemmEx` is a candidate: no Lt-only or Ex-only chain
-    for forced in [MatMulDrivers::CUBLAS_LT, MatMulDrivers::CUBLAS_EX] {
-        let d = device(forced, |f| f.compute_type_64f = emu);
-        let msg = matmul_err(&d, data(4, 5), data(4, 6));
-        assert!(msg.contains("no enabled driver is a candidate"), "{msg}");
-    }
+    // cuBLASLt accepts the 13.x compute type but does not emulate it: never a candidate.
+    let lt = device(MatMulDrivers::CUBLAS_LT, |f| f.compute_type_64f = emu);
+    let msg = matmul_err(&lt, data(4, 5), data(4, 6));
+    assert!(msg.contains("no enabled driver is a candidate"), "{msg}");
 }
 
 /// A mantissa width cannot be applied by this `cudarc`: with the emulation asked for it is an
@@ -210,12 +213,14 @@ fn modes_64f() {
 #[test]
 fn fixedpoint_mantissa_bits() {
     require_cuda!();
-    let emu = device(MatMulDrivers::all(), |f| {
-        f.compute_type_64f = ComputeType64F::EmulatedFixedPoint;
-        f.fixedpoint_mantissa_bits = 30;
-    });
-    let msg = matmul_err(&emu, data(4, 5), data(4, 6));
-    assert!(msg.contains("fixedpoint_mantissa_bits"), "{msg}");
+    for forced in [MatMulDrivers::CUBLAS, MatMulDrivers::CUBLAS_EX, MatMulDrivers::all()] {
+        let emu = device(forced, |f| {
+            f.compute_type_64f = ComputeType64F::EmulatedFixedPoint;
+            f.fixedpoint_mantissa_bits = 30;
+        });
+        let msg = matmul_err(&emu, data(4, 5), data(4, 6));
+        assert!(msg.contains("fixedpoint_mantissa_bits"), "{forced:?}: {msg}");
+    }
 
     let d = device(MatMulDrivers::all(), |f| f.fixedpoint_mantissa_bits = 30);
     let _ = rt::matmul(square(&d, data(4, 5), 2), square(&d, data(4, 6), 2));

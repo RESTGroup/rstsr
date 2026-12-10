@@ -261,8 +261,8 @@ impl CublasPlan {
         Some(CublasGemmTypes { a, b, c })
     }
 
-    /// The `cublasGemmEx`/cuBLASLt compute type; `None` where the plan has none (the fixed-point
-    /// emulation is a math mode of the classic handle).
+    /// The `cublasGemmEx`/cuBLASLt compute type. The fixed-point emulation is `Some` on 13.0+;
+    /// cuBLASLt is not a candidate for it because it does not emulate the mode.
     pub fn compute(self) -> Option<sys::cublasComputeType_t> {
         match self {
             Self::F32(mode) | Self::C32(mode) | Self::F16F32(mode) | Self::BF16F32(mode) => Some(mode.gemm_ex()),
@@ -397,12 +397,16 @@ const ACCELERATED: [GemmDriver; 5] = GemmDriver::ALL;
 ///
 /// (Modes are resolved by [`plan`] first, so `f16 -> f32` under `FastTF32` arrives here as
 /// `Default`.) The tiled and naive kernels are mode-agnostic: they compute in the output precision
-/// (or better), which every mode allows, so only the cuBLAS drivers read the plan.
+/// (or better), which every mode allows except the fixed-point emulation (native FP64 is a
+/// different arithmetic, so that mode has no reference fallback). Only the cuBLAS drivers read the
+/// plan.
 pub(crate) fn candidates<TA: 'static, TB: 'static, TC: CudaMatMulMode>(mode: &TC::Mode) -> Chain {
     match plan::<TA, TB, TC>(mode) {
         CublasPlan::F32(_) => Chain::new(&ACCELERATED),
         CublasPlan::F64(ComputeType64F::EmulatedFixedPoint) => {
-            Chain::new(&[GemmDriver::Cublas, GemmDriver::Tiled, GemmDriver::Naive])
+            // cuBLASLt accepts the 13.x compute type but does not emulate it; `cublasGemmEx` does.
+            // No reference fallback: Tiled/Naive compute native FP64, a different arithmetic.
+            Chain::new(&[GemmDriver::Cublas, GemmDriver::CublasEx])
         },
         CublasPlan::F64(_) => Chain::new(&ACCELERATED),
         CublasPlan::C32(_) | CublasPlan::C64(_) => {
@@ -433,6 +437,18 @@ fn syrk_applies<TA: 'static, TB: 'static, TC: 'static, TBuf>(
         && enabled.contains(GemmDriver::Cublas.flag())
 }
 
+/// Reject a mantissa width for the emulation: `cudarc` 0.19 binds no entry that applies it.
+pub(super) fn check_fixedpoint_mantissa(mode: ComputeType64F, bits: u32) -> Result<()> {
+    if mode == ComputeType64F::EmulatedFixedPoint && bits != 0 {
+        rstsr_raise!(
+            UnImplemented,
+            "cuda matmul: fixedpoint_mantissa_bits = {bits} cannot be applied: \
+             cudarc 0.19 binds no entry for the fixed-point mantissa bit count"
+        )?
+    }
+    Ok(())
+}
+
 /// Run the problem on the first enabled driver that takes it.
 pub(crate) fn dispatch<TA, TB, TC, TBuf>(
     p: &Problem<'_, TA, TB, TC, TBuf>,
@@ -446,6 +462,9 @@ where
     TBuf: 'static,
 {
     let plan = plan::<TA, TB, TC>(mode);
+    if let CublasPlan::F64(mode) = plan {
+        check_fixedpoint_mantissa(mode, flags.fixedpoint_mantissa_bits)?;
+    }
     let enabled = flags.matmul_drivers;
     let trace = |what: &str, verdict: &Verdict| {
         if flags.trace_matmul {
@@ -548,15 +567,14 @@ mod tests {
     }
 
     /// `f64 -> f64`: the full chain, except that the fixed-point emulation is served by the
-    /// classic handle only.
+    /// classic handle and `cublasGemmEx` (no cuBLASLt, no reference fallback).
     #[test]
     fn table_64f() {
         let chain = ["cublasLt", "cublasEx", "cublas", "tiled", "naive"];
         assert_eq!(names(&candidates::<f64, f64, f64>(&ComputeType64F::default())), chain);
         assert_eq!(names(&candidates::<f64, f64, f64>(&ComputeType64F::Pedantic)), chain);
-        assert_eq!(names(&candidates::<f64, f64, f64>(&ComputeType64F::EmulatedFixedPoint)), [
-            "cublas", "tiled", "naive"
-        ]);
+        // cuBLASLt accepts the 13.x compute type but does not emulate it; no reference fallback.
+        assert_eq!(names(&candidates::<f64, f64, f64>(&ComputeType64F::EmulatedFixedPoint)), ["cublas", "cublasEx"]);
     }
 
     /// The plan is keyed by the type triple: the family mode for the accelerated triples, none for
@@ -675,6 +693,12 @@ mod tests {
             plan::<half::f16, half::f16, half::f16>(&ComputeType16F::Acc16F).compute(),
             Some(sys::cublasComputeType_t::CUBLAS_COMPUTE_16F)
         );
+        #[cfg(cublas_fixedpoint_math)]
+        assert_eq!(
+            plan::<f64, f64, f64>(&ComputeType64F::EmulatedFixedPoint).compute(),
+            Some(sys::cublasComputeType_t::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+        );
+        #[cfg(not(cublas_fixedpoint_math))]
         assert_eq!(plan::<f64, f64, f64>(&ComputeType64F::EmulatedFixedPoint).compute(), None);
     }
 
