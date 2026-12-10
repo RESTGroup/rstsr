@@ -199,8 +199,8 @@ row indices back into the swap sequence) — the pivots never leave the
 device. `det` and `slogdet` add `?getrf` and the one-thread `slogdet` kernel
 per slice: both values stay device scalars, `det`'s being the kernel's
 bucket (`sign * exp(logabsdet)`, the CPU's arithmetic in one launch), and
-the stacking entry stages them flat in the batch's C order and shapes the
-result (a layout change, no copy, no read-back). `inv` adds `?getri` on the
+the stacking entry writes each value into its slot of the batch-shaped
+result (no restaging, no read-back). `inv` adds `?getri` on the
 factor `?getrf` already produced, with its identity upload and `relayout2d`
 write-back. `ldl` adds the pivot kit's four launches per slice
 (sanitize, split, interchange, invert); `solve_symmetric` reuses the `sysv`

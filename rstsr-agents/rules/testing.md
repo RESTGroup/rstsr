@@ -62,6 +62,9 @@ own (skill `api-cheatsheet-conventions`, tier 1).
    scenario/device): never CI-gated; ad-hoc experiments and numbers live in
    the `rstsr-improve-trajectory` repo; the main repo receives results inside
    PRs only.
+7. **Device-crate tests are single-threaded**: pass `--test-threads=1` to
+   every `cargo test` of a `crates-device/*` crate, full suite or filtered.
+   Parallel test threads oversubscribe and race the backend's BLAS pool.
 
 ## CI tiers
 

@@ -424,8 +424,8 @@ info.report(&device, a.view())?;
 - `det`/`slogdet`/`inv` are the LU family's consumers. Their per-slice value
   is a **device scalar**, never a host one: `slogdet_from_factors` writes
   `sign`/`log|det|`/`det` (the CPU's `sign * exp(logabsdet)`) into 0-d
-  tensors, so `det`'s entry stages the values flat in the batch's C order
-  and shapes the result (a layout change, no copy). They factor with
+  tensors, so `det`'s entry writes each value into its slot of the
+  batch-shaped output (no restaging, no copy). They factor with
   `GETRF::run()` (`AnyNonzero`), so a singular slice fails as on the CPU —
   unlike the `lu` family, which uses `run_with_info` (`NegativeOnly`).
 - **The eigensolvers' driver names are the bound routines' set.** `eigh`

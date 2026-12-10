@@ -1,16 +1,18 @@
 //! Tells the crate which cuBLAS bindings `cudarc` was built with.
 //!
 //! `cudarc` gates part of its `cublas` bindings on the CUDA version it is built for (the
-//! `CUDARC_CUDA_VERSION` environment variable, else `nvcc --version` under
-//! `cuda-version-from-build-system`): `cublasSetMathMode` from 12.9 on, the fixed-point FP64
-//! emulation math mode from 13.0 on. A dependency's features are not visible to `cfg`, so the
-//! version is resolved here the same way `cudarc` resolves it, and turned into:
+//! `CUDARC_CUDA_VERSION` environment variable, else an explicit `cuda-XXXXX` feature, else
+//! `nvcc --version` under `cuda-version-from-build-system`): `cublasSetMathMode` from 12.9 on,
+//! the fixed-point FP64 emulation math mode from 13.0 on. A dependency's features are not
+//! visible to `cfg`, so the version is resolved here the same way `cudarc` resolves it, and
+//! turned into:
 //!
 //! - `cublas_math_mode`: the handle math-mode entries are bound;
 //! - `cublas_fixedpoint_math`: `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` is bound.
 //!
-//! A `cudarc` version feature pinned by another crate of the build is not seen here; in that case
-//! set `CUDARC_CUDA_VERSION` to the version that feature names.
+//! This script sees this crate's features, not `cudarc`'s: a `cudarc` version feature enabled by
+//! another crate directly is invisible here. In that case set `CUDARC_CUDA_VERSION` to the version
+//! that feature names.
 
 use std::process::Command;
 
@@ -48,10 +50,6 @@ fn cutensor_bindings(version: Option<(u32, u32)>) -> bool {
 /// `(major, minor)` of the CUDA version `cudarc` binds, or `None` when it cannot be told (nvcc
 /// absent: `cudarc`'s own build script then fails unless it pins a version feature).
 fn cudarc_cuda_version() -> Option<(u32, u32)> {
-    // docs.rs has no toolkit or version env; the `docs` feature pins cudarc to 12.6.
-    if std::env::var_os("CARGO_FEATURE_DOCS").is_some() {
-        return Some((12, 6));
-    }
     if let Ok(v) = std::env::var("CUDARC_CUDA_VERSION") {
         // cudarc spells a version `format!("{major}0{minor}0")` and matches the whole value
         // against that pattern (`12060` is 12.6, `13000` is 13.0), panicking on anything else in
@@ -62,6 +60,17 @@ fn cudarc_cuda_version() -> Option<(u32, u32)> {
         // an unparsable value is cudarc's build script's error to report
         return None;
     }
+    // cudarc's own precedence: the highest explicit version feature wins. Cargo unifies this
+    // crate's features, so a pin selected by a dependent through `rstsr-cuda/cuda-XXXXX` is seen
+    // here too.
+    if let Some(version) = cuda_version_from_features() {
+        return Some(version);
+    }
+    // docs.rs has no toolkit; the `docs` feature also pins `cuda-12060`, so this is normally
+    // unreachable, but keep the fallback for a docs build with the version feature stripped.
+    if std::env::var_os("CARGO_FEATURE_DOCS").is_some() {
+        return Some((12, 6));
+    }
     let Ok(output) = Command::new("nvcc").arg("--version").output() else {
         return None;
     };
@@ -71,6 +80,35 @@ fn cudarc_cuda_version() -> Option<(u32, u32)> {
     let number = release.strip_prefix("release ")?;
     let (major, minor) = number.split_once('.')?;
     Some((major.parse().ok()?, minor.parse().ok()?))
+}
+
+/// The CUDA version whose `cuda-XXXXX` feature is enabled, if any.
+///
+/// The order mirrors `cudarc`'s `SUPPORTED_CUDA_VERSIONS`: when several pins are enabled (Cargo
+/// may unify them from different dependents), the highest one is the version cudarc compiles.
+fn cuda_version_from_features() -> Option<(u32, u32)> {
+    const VERSION_FEATURES: &[(u32, u32, &str)] = &[
+        (13, 4, "CARGO_FEATURE_CUDA_13040"),
+        (13, 3, "CARGO_FEATURE_CUDA_13030"),
+        (13, 2, "CARGO_FEATURE_CUDA_13020"),
+        (13, 1, "CARGO_FEATURE_CUDA_13010"),
+        (13, 0, "CARGO_FEATURE_CUDA_13000"),
+        (12, 9, "CARGO_FEATURE_CUDA_12090"),
+        (12, 8, "CARGO_FEATURE_CUDA_12080"),
+        (12, 6, "CARGO_FEATURE_CUDA_12060"),
+        (12, 5, "CARGO_FEATURE_CUDA_12050"),
+        (12, 4, "CARGO_FEATURE_CUDA_12040"),
+        (12, 3, "CARGO_FEATURE_CUDA_12030"),
+        (12, 2, "CARGO_FEATURE_CUDA_12020"),
+        (12, 1, "CARGO_FEATURE_CUDA_12010"),
+        (12, 0, "CARGO_FEATURE_CUDA_12000"),
+        (11, 8, "CARGO_FEATURE_CUDA_11080"),
+        (11, 7, "CARGO_FEATURE_CUDA_11070"),
+        (11, 6, "CARGO_FEATURE_CUDA_11060"),
+        (11, 5, "CARGO_FEATURE_CUDA_11050"),
+        (11, 4, "CARGO_FEATURE_CUDA_11040"),
+    ];
+    VERSION_FEATURES.iter().find(|(_, _, var)| std::env::var_os(var).is_some()).map(|&(major, minor, _)| (major, minor))
 }
 
 /// Parse the `{major}0{minor}0` spelling `cudarc` matches `CUDARC_CUDA_VERSION` against: `12060`

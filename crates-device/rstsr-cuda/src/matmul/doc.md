@@ -390,7 +390,8 @@ family, and the flags carry one field per family, so an `f64` call never reads t
 | `EmulatedFixedPoint` | — | — | yes, `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` (13.0 or newer) | declines, the gemm serves it |
 
 A driver that cannot express a mode declines, and the next candidate runs; forced alone, the
-decline is the error. The bindings are chosen by `CUDARC_CUDA_VERSION` (or `nvcc`), see the
+decline is the error. The bindings are chosen by `CUDARC_CUDA_VERSION`, an explicit
+`cuda-XXXXX` feature, or `nvcc`, see the
 [crate documentation](crate#running-the-tests): with the 12.6 bindings the classic entries take no
 math mode at all, so `Pedantic` and the `Fast*` modes leave the classic driver out of a run, and
 the chain still serves them on cuBLASLt and `cublasGemmEx`.

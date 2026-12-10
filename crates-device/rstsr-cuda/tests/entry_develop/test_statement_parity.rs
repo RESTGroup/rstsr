@@ -431,18 +431,21 @@ const PAIRS: &[Pair] = &[
         dev: "src/linalg/func_impl/det.rs",
         exceptions: &[
             Exception {
+                cpu: &[],
+                dev: &["let n = stack.len();"],
+                reason: "row M: the loop count is hoisted for the batch-shaped output",
+            },
+            Exception {
                 cpu: &[
-                    "let mut out: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;",
                     "let mut out_offsets = IterLayout::new(out.layout(), TensorIterOrder::C)?;",
                     "for i in 0..stack.len() {",
                 ],
                 dev: &[
-                    "let n = stack.len();",
-                    "let mut out: Tensor<T, DeviceBLAS, Ix1> = zeros_f(([n], &device))?.into_dim::<Ix1>();",
+                    "let out_stack = StackLayout::new(out.view().layout(), 0, order)?;",
                     "for i in 0..n {",
                 ],
-                reason: "row M: the CPU writes the per-slice value through a host offset table; the device stages \
-                    the values flat in the batch's C order and shapes them at the end",
+                reason: "row M: the CPU walks a host offset table; the device writes each slice into the \
+                    batch-shaped output, so the result is correct under either device order",
             },
             Exception {
                 cpu: &[
@@ -451,15 +454,11 @@ const PAIRS: &[Pair] = &[
                 ],
                 dev: &[
                     "let value = ref_impl_det_f(slice.into())?;",
-                    "out.i_mut(i).assign_f(value.view().into_dim::<IxD>())?;",
+                    "let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?;",
+                    "out_slice.assign_f(value.view())?;",
                 ],
                 reason: "row M: the value is a device scalar (the determinant kernel computes the CPU's \
-                    `sign * logabsdet.exp()` in one launch), so the slice writes it with a copy kernel",
-            },
-            Exception {
-                cpu: &["Ok(out)"],
-                dev: &["out.into_shape_f(stack.batch_shape())"],
-                reason: "row M: the flat staging becomes the batch-shaped output (a layout change, no copy)",
+                    `sign * logabsdet.exp()` in one launch), so the slice assigns it with a copy kernel",
             },
         ],
     },

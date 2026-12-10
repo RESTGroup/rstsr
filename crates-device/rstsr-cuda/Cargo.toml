@@ -59,9 +59,10 @@ cutensor = []
 # at once is a cudarc compile error (duplicate `CUDA_VERSION` constants), so
 # this crate cannot be built with `--all-features`; name a feature set instead.
 # The version also selects the cuBLAS bindings: the matmul math modes need 12.9,
-# the FP64 fixed-point emulation 13.0 (build.rs mirrors the choice). No code
-# here branches on these features: the route gate reads
-# `cudarc::driver::sys::CUDA_VERSION`, which reflects whichever source won.
+# the FP64 fixed-point emulation 13.0 (build.rs resolves the same version and
+# sets the crate's cfgs). No code here matches on `cfg(feature = "cuda-...")`:
+# the route gate reads `cudarc::driver::sys::CUDA_VERSION`, which reflects
+# whichever source won.
 default = ["cuda-version-from-build-system"]
 cuda-version-from-build-system = ["cudarc/cuda-version-from-build-system"]
 cuda-11040 = ["cudarc/cuda-11040"]

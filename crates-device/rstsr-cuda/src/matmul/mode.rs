@@ -49,8 +49,9 @@ pub enum ComputeType64F {
     /// Exact arithmetic semantics and the specified internal storage format.
     Pedantic,
     /// Emulate the `f64` product in fixed point (real `f64` only). Only the classic cuBLAS driver
-    /// serves it, and it needs `cudarc`'s CUDA 13.0 bindings (`CUDARC_CUDA_VERSION=13000` or
-    /// newer); the mantissa width is [`CudaRuntimeFlags::fixedpoint_mantissa_bits`].
+    /// serves it, and it needs `cudarc`'s CUDA 13.0 bindings (`CUDARC_CUDA_VERSION=13000`, the
+    /// `cuda-13000` feature, or `nvcc` 13.0 or newer); the mantissa width is
+    /// [`CudaRuntimeFlags::fixedpoint_mantissa_bits`].
     EmulatedFixedPoint,
 }
 

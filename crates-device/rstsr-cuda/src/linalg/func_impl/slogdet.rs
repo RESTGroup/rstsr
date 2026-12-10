@@ -9,9 +9,9 @@
 //! the batch. An input that is not square is an `InvalidLayout` error.
 //!
 //! The per-slice values stay on the device: `?getrf` then the one-thread
-//! `slogdet` kernel writes them into flat staging tensors that become the
-//! batch-shaped outputs. Nothing is read back. A singular slice fails with the
-//! factorization's `info`, as on the CPU.
+//! `slogdet` kernel writes them into the batch-shaped outputs slice by slice.
+//! Nothing is read back. A singular slice fails with the factorization's
+//! `info`, as on the CPU.
 //!
 //! See also [`det`](super::det) and [`inv`](super::inv).
 

@@ -37,7 +37,7 @@ use crate::matmul::matmul_with_mode_f;
 use crate::prelude_dev::*;
 use num::{Float, FromPrimitive, Zero};
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
-use rstsr_linalg_traits::stack::{stack_slice_at, StackLayout};
+use rstsr_linalg_traits::stack::{stack_slice_at, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{PinvResult, QrMode, SVDArgs_};
 
 /* #region cholesky */
@@ -462,8 +462,8 @@ where
 }
 
 /// n-dim `slogdet` over the batch dims (the twin of the CPU
-/// `ref_impl_slogdet_nd_f`): the per-slice scalars are staged flat in the
-/// batch's C order and reshaped, so no host value is involved.
+/// `ref_impl_slogdet_nd_f`): each per-slice scalar is copied into its slot of
+/// the batch-shaped outputs, so no host value is involved.
 #[allow(clippy::type_complexity)]
 pub fn ref_impl_slogdet_nd_f<T>(
     a: TensorView<'_, T, DeviceCuda, IxD>,
@@ -485,17 +485,19 @@ where
         inner_shape[1]
     )?;
 
-    let batch_shape = stack.batch_shape().to_vec();
-    let n = stack.len();
-    let mut sign_flat: Tensor<T, DeviceCuda, Ix1> = zeros_f(([n], &device))?.into_dim::<Ix1>();
-    let mut log_flat: Tensor<T::Real, DeviceCuda, Ix1> = zeros_f(([n], &device))?.into_dim::<Ix1>();
-    for i in 0..n {
+    let mut sign: Tensor<T, DeviceCuda, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;
+    let mut logabsdet: Tensor<T::Real, DeviceCuda, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;
+    let sign_stack = StackLayout::new(sign.view().layout(), 0, order)?;
+    let log_stack = StackLayout::new(logabsdet.view().layout(), 0, order)?;
+    for i in 0..stack.len() {
         let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
         let (s, l) = ref_impl_slogdet_f(slice.into())?;
-        sign_flat.i_mut(i).assign_f(s.view().into_dim::<IxD>())?;
-        log_flat.i_mut(i).assign_f(l.view().into_dim::<IxD>())?;
+        let mut sign_slice = stack_slice_at_mut(sign.view_mut(), &sign_stack, i)?;
+        sign_slice.assign_f(s.view())?;
+        let mut log_slice = stack_slice_at_mut(logabsdet.view_mut(), &log_stack, i)?;
+        log_slice.assign_f(l.view())?;
     }
-    Ok((sign_flat.into_shape_f(batch_shape.as_slice())?, log_flat.into_shape_f(batch_shape.as_slice())?))
+    Ok((sign, logabsdet))
 }
 
 /* #endregion */

@@ -151,7 +151,8 @@
 //! runs anywhere: the reduction plan, the kernel-token checks, the cuBLAS argument derivation, the
 //! matmul driver table and the addressing rules are all pure functions and are tested there.
 //!
-//! `CUDARC_CUDA_VERSION` picks the cuBLAS bindings `cudarc` compiles, so it also picks what the
+//! `CUDARC_CUDA_VERSION` (else an explicit `cuda-XXXXX` feature, else `nvcc`) picks the cuBLAS
+//! bindings `cudarc` compiles, so it also picks what the
 //! matmul drivers can do: with the 12.6 bindings of the lines above the classic entries take no
 //! math mode (`Pedantic`, `FastTF32`, `Fast16F`) and no FP64 fixed-point emulation; those drivers
 //! then decline and the chain falls through. Left unset, the version comes from `nvcc` (13.0 or

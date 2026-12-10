@@ -14,8 +14,7 @@
 //!
 //! The per-slice value stays on the device: `?getrf` then the one-thread
 //! `slogdet` kernel (the CPU's `sign * logabsdet.exp()`), written into the
-//! flat staging tensor that becomes the batch-shaped output. Nothing is read
-//! back.
+//! batch-shaped output slice by slice. Nothing is read back.
 //!
 //! See also [`slogdet`](super::slogdet) and [`inv`](super::inv).
 
@@ -49,16 +48,19 @@ where
 
     let mut converted = overwritable_convert_with_order(a, order)?;
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
-    // the per-slice values are staged flat in the batch's C order
     let n = stack.len();
-    let mut out: Tensor<T, DeviceCuda, Ix1> = zeros_f(([n], &device))?.into_dim::<Ix1>();
+    // the output is batch-shaped from the start, so each slice lands in its
+    // batch slot under either device order
+    let mut out: Tensor<T, DeviceCuda, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;
+    let out_stack = StackLayout::new(out.view().layout(), 0, order)?;
 
     for i in 0..n {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
         let value = ref_impl_det_f(slice.into())?;
-        out.i_mut(i).assign_f(value.view().into_dim::<IxD>())?;
+        let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?;
+        out_slice.assign_f(value.view())?;
     }
-    out.into_shape_f(stack.batch_shape())
+    Ok(out)
 }
 
 #[duplicate_item(
