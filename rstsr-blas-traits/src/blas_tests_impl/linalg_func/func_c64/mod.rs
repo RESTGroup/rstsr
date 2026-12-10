@@ -1,5 +1,8 @@
 // per-device alias defined by the test entry
 pub use crate::DeviceBLAS;
+/// The failed slice of a memory device is NaN-filled; a CPU device leaves the
+/// factorization's factors in place.
+pub(crate) const DESTRUCTIVE_FAIL_IS_NAN: bool = false;
 pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;

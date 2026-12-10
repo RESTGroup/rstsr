@@ -21,9 +21,10 @@ where
 
 /// Expand a conjugate-pair packed real eigenvector matrix into complex columns.
 ///
-/// `v_real` holds the `(n, n)` real matrix in `order` with leading dimension
-/// `ldv` (`n * ldv` elements), `wi` is the imaginary part of the spectrum, and
-/// `out` receives the complex columns in the same order and leading dimension.
+/// `v_real` and `out` hold the `(n, n)` matrix in `order` with leading
+/// dimension `ldv`, only up to the compact extent `(n - 1) * ldv + n` (the
+/// slice `operand_slice_mut` hands to the driver; the driver's allocation is
+/// the full `n * ldv`). `wi` is the imaginary part of the spectrum.
 /// A real eigenvalue `j` takes the column `v_real[:, j]`; a conjugate pair
 /// `(j, j+1)` (positive imaginary part first) gives
 /// `v_real[:, j] ± i v_real[:, j+1]`. A non-zero imaginary part without its
@@ -33,7 +34,10 @@ where
     R: ComplexFloat,
 {
     assert!(n <= wi.len());
-    let len = n * ldv;
+    assert!(n == 0 || ldv >= n, "ldv {ldv} < n {n}");
+    // the last row is the last memory element, not the last row of a full
+    // `n * ldv` buffer
+    let len = if n == 0 { 0 } else { (n - 1) * ldv + n };
     assert!(v_real.len() >= len);
     assert!(out.len() >= len);
     let (row_stride, col_stride) = match order {
@@ -112,6 +116,14 @@ mod tests {
         let v_real = [1.0, 2.0, 3.0, 9.0, 4.0, 5.0, 6.0, 9.0, 7.0, 8.0, 9.0, 9.0];
         let mut out = vec![Complex::new(0.0, 0.0); 12];
         unpack_real_eigvecs(ColMajor, 3, 4, &v_real, &wi, &mut out);
+        assert_eq!(out[2], Complex::new(3.0, 0.0));
+        assert_eq!(out[5], Complex::new(5.0, 8.0));
+        assert_eq!(out[9], Complex::new(5.0, -8.0));
+
+        // the compact extent `(n - 1) * ldv + n`, as `operand_slice_mut`
+        // hands a driver over: the last column's padding is not allocated
+        let mut out = vec![Complex::new(0.0, 0.0); 11];
+        unpack_real_eigvecs(ColMajor, 3, 4, &v_real[..11], &wi, &mut out);
         assert_eq!(out[2], Complex::new(3.0, 0.0));
         assert_eq!(out[5], Complex::new(5.0, 8.0));
         assert_eq!(out[9], Complex::new(5.0, -8.0));

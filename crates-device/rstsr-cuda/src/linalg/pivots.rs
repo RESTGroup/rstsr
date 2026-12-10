@@ -148,7 +148,7 @@ mod tests {
     use num::complex::Complex64 as c64;
     use num::Complex;
     use rstsr::prelude::*;
-    use rstsr_linalg_traits::ref_impl_blas::lu_ipiv_to_perm;
+    use rstsr_linalg_traits::ref_impl_blas::{lu_ipiv_to_perm, lu_perm_to_ipiv};
 
     /// The transpose of an `n x n` row-major host matrix.
     fn transpose(a: &[f64], n: usize) -> Vec<f64> {
@@ -375,5 +375,64 @@ mod tests {
         assert!((zsign[0] - c64::new(s2, s2)).norm() < 1e-12);
         assert!((zdet[0] - c64::new(2.0, 2.0)).norm() < 1e-12);
         assert!((zlog[0] - (2.0 * 2.0f64.sqrt()).ln()).abs() < 1e-12);
+    }
+
+    /// The remaining kit helpers agree with the CPU on both pivot widths: the
+    /// one-based shift, `perm_to_ipiv`, `lu_pl_into`, and `slogdet` with the
+    /// 64-bit pivots the generic entries return.
+    #[test]
+    fn the_kit_helpers_match_the_cpu_on_i32_and_i64() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+
+        // i32 one-based shift and permutation
+        let ipiv = rt::asarray((vec![1i32, 1, 2], [3].c(), &device)).into_dim::<Ix1>();
+        let mut ipiv = TensorMutable::Owned(ipiv);
+        ipiv_to_one_based(&device, ipiv.view_mut()).rstsr_unwrap();
+        let one_based: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(one_based, [2, 2, 3]);
+
+        // the 64-bit width is the generic entries' and must agree with i32
+        let ipiv64 = rt::asarray((vec![2i64, 2, 3], [3].c(), &device)).into_dim::<Ix1>();
+        let mut ipiv64 = TensorMutable::Owned(ipiv64);
+        ipiv_to_zero_based(&device, ipiv64.view_mut()).rstsr_unwrap();
+        let zero_based: Vec<i64> = crate::transfer::d2h_full(ipiv64.view().raw()).rstsr_unwrap();
+        assert_eq!(zero_based, [1, 1, 2]);
+        let mut perm = TensorMutable::Owned(rt::zeros_f(([4usize], &device)).rstsr_unwrap().into_dim::<Ix1>());
+        lu_permutation(&device, ipiv64.view(), 4, perm.view_mut()).rstsr_unwrap();
+        let host_perm: Vec<usize> = crate::transfer::d2h_full(perm.view().raw()).rstsr_unwrap();
+        assert_eq!(host_perm, lu_ipiv_to_perm(&[1, 1, 2], 4));
+
+        // the inverse conversion
+        let p = [2usize, 0, 1];
+        let perm = rt::asarray((p.to_vec(), [3].c(), &device)).into_dim::<Ix1>();
+        let mut ipiv = TensorMutable::Owned(rt::zeros_f(([3usize], &device)).rstsr_unwrap().into_dim::<Ix1>());
+        perm_to_ipiv(&device, perm.view(), ipiv.view_mut()).rstsr_unwrap();
+        let got: Vec<usize> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(got, lu_perm_to_ipiv(&p));
+
+        // the unit-lower factor, gathered by the permutation
+        let src =
+            rt::asarray((vec![1.0f64, 9.0, 9.0, 2.0, 1.0, 9.0, 3.0, 4.0, 1.0], [3, 3].c(), &device)).into_dim::<Ix2>();
+        let perm = rt::asarray((vec![2usize, 0, 1], [3].c(), &device)).into_dim::<Ix1>();
+        let mut dst = TensorMutable::Owned(rt::zeros_f(([3usize, 3], &device)).rstsr_unwrap().into_dim::<Ix2>());
+        lu_pl_into(&device, src.view(), Some(perm.view()), dst.view_mut()).rstsr_unwrap();
+        let got: Vec<f64> = crate::transfer::d2h_full(dst.view().raw()).rstsr_unwrap();
+        assert_eq!(got, vec![3.0, 4.0, 1.0, 1.0, 0.0, 0.0, 2.0, 1.0, 0.0]);
+
+        // slogdet with the 64-bit pivots
+        let lu = rt::asarray((vec![2.0f64, 0.0, 0.0, 3.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let piv = rt::asarray((vec![0i64, 1], [2].c(), &device)).into_dim::<Ix1>();
+        let mut sign = TensorMutable::Owned(rt::asarray((vec![0.0f64], [1].c(), &device)).into_dim::<Ix1>());
+        let mut logabs = TensorMutable::Owned(rt::asarray((vec![0.0f64], [1].c(), &device)).into_dim::<Ix1>());
+        let (ps, pl) = (sign.view_mut().as_mut_ptr(), logabs.view_mut().as_mut_ptr());
+        // SAFETY: two live device scalars
+        unsafe { slogdet_from_factors(&device, lu.view(), piv.view(), Some(ps), Some(pl), None) }.rstsr_unwrap();
+        let sign: Vec<f64> = crate::transfer::d2h_full(sign.view().raw()).rstsr_unwrap();
+        let logabs: Vec<f64> = crate::transfer::d2h_full(logabs.view().raw()).rstsr_unwrap();
+        assert!((sign[0] - 1.0).abs() < 1e-12);
+        assert!((logabs[0] - 6.0f64.ln()).abs() < 1e-12);
     }
 }

@@ -17,6 +17,7 @@
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::qr::orgqr::CusolverOrgqrScalar;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
@@ -54,7 +55,7 @@ where
 
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let (q_i, r_i) = ref_impl_qr_simple_f(TensorReference::from(slice), mode)?;
+        let (q_i, r_i) = with_slice_index(i, || ref_impl_qr_simple_f(TensorReference::from(slice), mode))?;
         let mut q_slice = stack_slice_at_mut(q.view_mut(), &q_stack, i)?.into_dim::<Ix2>();
         q_slice.assign_f(q_i)?;
         let mut r_slice = stack_slice_at_mut(r.view_mut(), &r_stack, i)?.into_dim::<Ix2>();

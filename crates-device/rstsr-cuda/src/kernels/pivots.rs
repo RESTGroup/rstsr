@@ -619,7 +619,9 @@ where
     let sign_expr = if complex {
         format!("((mag == ({r})0) ? {zero} : (d / mag))")
     } else {
-        format!("((d > ({t})0) ? ({t})1 : ((d < ({t})0) ? ({t})-1 : {zero}))")
+        // a NaN diagonal must give a NaN sign, as the CPU's `sign()` product
+        // does; only an exact zero takes the singular-value branch
+        format!("((d > ({t})0) ? ({t})1 : ((d < ({t})0) ? ({t})-1 : ((d == ({t})0) ? {zero} : (d - d))))")
     };
     let body = body.replace("@ABS@", abs).replace("@LOG@", log).replace("@EXP@", exp).replace("@SIGN@", &sign_expr);
     let src = assemble_source(T::INCLUDES, &body);
@@ -641,4 +643,44 @@ where
         .arg_u64(logabs.map_or(0, |p| p as u64))
         .arg_u64(det.map_or(0, |p| p as u64))
         .launch()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rstsr::prelude::*;
+
+    /// A NaN factor diagonal keeps `sign` NaN (the CPU's `sign()` product),
+    /// instead of collapsing it to the singular value 0.
+    #[test]
+    fn slogdet_sign_of_a_nan_diagonal_is_nan() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let lu = rt::asarray((vec![f64::NAN], [1, 1].c(), &device)).into_dim::<Ix2>();
+        let ipiv = rt::asarray((vec![0i32], [1].c(), &device)).into_dim::<Ix1>();
+        let mut sign: Tensor<f64, DeviceCuda, Ix0> = zeros_f(([], &device)).unwrap().into_dim::<Ix0>();
+        let mut logabs: Tensor<f64, DeviceCuda, Ix0> = zeros_f(([], &device)).unwrap().into_dim::<Ix0>();
+        let mut det: Tensor<f64, DeviceCuda, Ix0> = zeros_f(([], &device)).unwrap().into_dim::<Ix0>();
+        // SAFETY: the three outputs are live device scalars of this stream,
+        // and `lu`/`ipiv` are live views
+        unsafe {
+            slogdet_from_factors(
+                &device,
+                lu.view(),
+                ipiv.view(),
+                Some(sign.view_mut().as_mut_ptr()),
+                Some(logabs.view_mut().as_mut_ptr()),
+                Some(det.view_mut().as_mut_ptr()),
+            )
+        }
+        .unwrap();
+        let sign_h = crate::transfer::d2h_full(sign.view().raw()).unwrap();
+        let log_h = crate::transfer::d2h_full(logabs.view().raw()).unwrap();
+        let det_h = crate::transfer::d2h_full(det.view().raw()).unwrap();
+        assert!(sign_h[0].is_nan(), "sign {} is not NaN", sign_h[0]);
+        assert!(log_h[0].is_nan(), "log|det| {} is not NaN", log_h[0]);
+        assert!(det_h[0].is_nan(), "det {} is not NaN", det_h[0]);
+    }
 }

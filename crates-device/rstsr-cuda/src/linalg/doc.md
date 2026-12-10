@@ -267,12 +267,13 @@ crate. The substitution table is the builders'
 plus `R: DataAPI<Data = Vec<T>>` → `R: DataAPI<Data = CudaBuffer<T>>`, and no
 `LapackDriverAPI` bound (the `potrf` scalar bound is on the reference impl).
 The stack loop is the shared one (`rstsr_linalg_traits::stack`), and each
-slice's call runs inside `with_slice_index(i, ..)` in the four entries with
-a poison report (`cholesky`, `cho_factor`, `eigh`, `eigvalsh`): a
+slice's call runs inside `with_slice_index(i, ..)` in every entry that can
+report a failure (`cholesky`, `cho_factor`, `eigh`, `eigvalsh`, the LU/det/
+slogdet/inv/qr/svd/pinv family and the two solves): a
 thread-local the poison kernel and the check read as the base slice index,
 so a failure in a stack is reported by its position in the stack. It is a thread-local because the shared stack
 helpers take a closure that knows nothing of the entry; the guard resets it
-on drop, including on an early `?` return. The solve entries carry no `info`
+on drop, including on an early `?` return. The triangular and Cholesky solves carry no `info`
 and skip it; `det`, `slogdet` and `inv` factor with `?getrf`'s `AnyNonzero`
 rule, so a singular slice fails (the CPU's `GETRF::run`).
 
@@ -291,7 +292,7 @@ bound has no counterpart). A failed generalized slice is NaN in both
 outputs: the report runs on the eigenvector buffer and on the fresh `w`
 stack alike.
 
-The C5/C6 entries carry the deviations their routines force:
+The entries carry the deviations their routines force:
 
 - `ldl` and `solve_symmetric` route through `sytrf`/`sysv` (`Xsytrf` + `Xhetrf`
   by the gate, the legacy `?sytrf`/`?sysv` as the fallback) and expand the
@@ -305,7 +306,8 @@ The C5/C6 entries carry the deviations their routines force:
   under the default policy) as the other LU entries do.
 - `matrix_power` composes the device's own `inv` and the generic `matmul`
   driver for integer powers, and refuses a negative power of a singular
-  slice. It is real-typed only: the inverse it builds on is a real fold.
+  slice. It serves complex input like the other entries: the inverse is the
+  complex `getri` path, and the generic matmul handles `c32`/`c64`.
 - `qr` is the CPU twin down to the `Reduced`/`Complete` modes; `geqrf` takes
   the generic `Xgeqrf` and `orgqr` the typed `?orgqr`/`?ungqr` pair (cuSOLVER
   has no generic `orgqr`), both through the layout branch.

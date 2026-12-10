@@ -107,6 +107,9 @@ where
         // SAFETY: `a` is a live n x n operand, `b` a live n x nrhs one
         unsafe { DeviceCuda::driver_gesv(&device, order, n, nrhs, &mut a, lda, &mut ipiv, &mut b, ldb, &info)? };
         info.report(&device, a.view())?;
+        // `b` is the solution output: a failed factorization must NaN-fill it
+        // too, or the caller reads the RHS back as the answer
+        info.report(&device, b.view())?;
 
         // rust is 0-indexed
         ipiv_to_zero_based(&device, ipiv.view_mut())?;

@@ -55,8 +55,11 @@ entry (`linalg/func_impl/<entry>.rs`, with the per-matrix reference impls
 in `linalg/ref_impl_blas.rs` — the eigensolvers split one CPU function by
 routine: `ref_impl_eigh_simple_f`, `ref_impl_eigh_generalized_f` and the
 `b`-dispatching `ref_impl_eigh_f`) is a **line-for-line twin** of its CPU
-file. A builder and a translation keep the CPU tree's path and name; an
-entry twin is `linalg/func_impl/<entry>.rs` (the CPU's
+file. A builder and a translation keep the CPU tree's path; the translation's
+file name is the routine's, with an `x` prefix when it calls a 64-bit generic
+entry (`xgetrf`, `xgesvd`, `xgeqrf`, `xsytrf`, ...: ten files), and the path
+test's reverse walk maps the prefix back. An entry twin is
+`linalg/func_impl/<entry>.rs` (the CPU's
 `rstsr-linalg-traits/src/blas_impl/<entry>.rs`, under the name the owner
 chose). The mechanical rule is skill
 `driver-translation-parity`; its path test
@@ -141,9 +144,9 @@ second error contract in the tier.
 
 The other recorded divergence is the driver-name set: the CPU's `eigh`
 accepts `"ev"`/`"evd"` (standard) and `"gv"`/`"gvd"` (generalized), and its
-`svd` accepts `"gesdd"`/`"gesvd"`; CUDA binds `syevd`/`sygvd` only, so
-`"ev"` and `"gv"` are refused with `InvalidValue` (skill
-`driver-translation-parity` §7 owns the class, and
+`svd` accepts `"gesdd"`/`"gesvd"`; CUDA binds `syevd`/`sygvd`/`gesvd`
+only, so `"ev"`, `"gv"` and `"gesdd"` are refused with `InvalidValue`
+(skill `driver-translation-parity` §7 owns the class, and
 `tests/entry_develop/test_linalg_entries.rs` tests it). `eig`/`eigvals`
 have no driver set on either side: they are absent from the device.
 
@@ -158,7 +161,12 @@ measured bit-identical under the default, pedantic and TF32 modes); the
 workspace size queried on every call (a host call of 0.02–0.15 µs), the
 buffer allocated from the stream-ordered pool. The cuBLAS handle carries
 the lock — every call of the crate goes through `with_math_mode`; the
-cuSOLVER handle is cudarc's `DnHandle`, documented thread-safe.
+cuSOLVER handle is cudarc's `DnHandle`, documented thread-safe. A run-time
+route gate (`cusolver_wrap/route.rs`, `RSTSR_CUDA_GATE`) pins the legacy
+or the generic arm for diagnostics; the generic 64-bit entries cudarc does
+not declare are resolved from the loaded library by name
+(`cusolver_wrap/x_symbol.rs`), with the build-time version as the ceiling
+under `dynamic-linking`; neither route is an `rstsr-ffi` dependency.
 
 ### 6. Scope
 
@@ -177,6 +185,13 @@ entry in either wave (the per-slice loop, as on the CPU; the owner put
 small-matrix stacks out of scope for now, 2026-12-07). `eig`, `eigvals`,
 `schur`, the matrix functions and `lstsq` are declared absent on CUDA,
 with no hop to the host.
+The general-class wave (2026-12-09) adds the routines `getrf`, `getri`,
+`gesv`, `sytrf`, `sysv`, `geqrf`, `orgqr` and `gesvd` and the entries
+`lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`,
+`matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`,
+`matrix_rank`, `vector_norm` and `matrix_norm`; the shared linalg body is
+206 tests over the twenty-three entries, and the `entry_develop` body
+carries the default failure policy, the pivot kit and the source ratchets.
 
 ## Considered
 

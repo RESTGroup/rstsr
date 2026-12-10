@@ -197,12 +197,12 @@ where
         ipiv: &mut Tensor<i32, DeviceCuda, Ix1>,
         info: &InfoSlot,
     ) -> Result<()> {
-        // Check leading dimension(s): the CPU thunk's `-5` is a host check here
+        // Check leading dimension(s): the CPU thunk's `-4` is a host check here
         if order == RowMajor {
             rstsr_assert!(
                 lda >= n,
                 InvalidLayout,
-                "Lapack SYTRF: illegal leading dimension of A (Fortran argument 5)"
+                "Lapack SYTRF: illegal leading dimension of A (Fortran argument 4)"
             )?;
         }
         // Allocate memory for temporary array(s) and transpose input matrix
@@ -231,8 +231,9 @@ where
                 }
             }
             // the seam carries the legacy pair's i32 pivots: narrowed from the
-            // generic entry's 64-bit ones (indices into `1..=n`), never widened
-            *ipiv = pivots.view().astype::<i32>().into_owned();
+            // generic entry's 64-bit ones, then copied into the caller's tensor
+            let narrowed = pivots.view().astype::<i32>().into_owned();
+            ipiv.assign_f(&narrowed)?;
         } else {
             // SAFETY: `packed` is the operand as the routine sees it
             unsafe { sytrf_factor(device, uplo, n, packed.ptr(), packed.ld(), ipiv.as_mut_ptr(), info)? };

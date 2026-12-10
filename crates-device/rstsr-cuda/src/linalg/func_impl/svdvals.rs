@@ -10,6 +10,7 @@ use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
 use crate::dtype::CudaDType;
 use crate::linalg::lapack_svd::gesvd::CusolverGesvdDriverAPI;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
@@ -39,7 +40,7 @@ where
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
         let svd_args = SVDArgs::default().a(TensorReference::from(slice)).full_matrices(None).build()?;
-        let (_, s, _) = ref_impl_svd_simple_f(svd_args)?;
+        let (_, s, _) = with_slice_index(i, || ref_impl_svd_simple_f(svd_args))?;
         let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?.into_dim::<Ix1>();
         out_slice.assign_f(s)?;
     }

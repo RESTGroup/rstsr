@@ -33,6 +33,7 @@
 
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
@@ -73,7 +74,7 @@ where
             let p_slice = stack_slice_at_mut(p.view_mut(), &p_stack, i)?.into_dim::<Ix1>();
             let l_slice = stack_slice_at_mut(l.view_mut(), &l_stack, i)?.into_dim::<Ix2>();
             let u_slice = stack_slice_at_mut(u.view_mut(), &u_stack, i)?.into_dim::<Ix2>();
-            ref_impl_lu_into_f(a_slice.into(), p_slice, l_slice, u_slice, permute_l)?;
+            with_slice_index(i, || ref_impl_lu_into_f(a_slice.into(), p_slice, l_slice, u_slice, permute_l))?;
         }
         Ok(())
     };

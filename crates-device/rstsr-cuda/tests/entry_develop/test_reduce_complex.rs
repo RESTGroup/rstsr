@@ -74,16 +74,19 @@ fn reduce_complex_matches_cpu() {
     // axes forms: one output per surviving index, so the keep map and the strided plan are used
     let s0 = host_vec(&rt::sum_with_args_f(a.view(), (0, false)).rstsr_unwrap());
     let s0_cpu = rt::sum_with_args_f(b.view(), (0, false)).rstsr_unwrap().to_vec();
+    assert_eq!(s0.len(), s0_cpu.len(), "sum axis 0 length");
     for (i, (g, w)) in s0.iter().zip(s0_cpu.iter()).enumerate() {
         close_c64(&format!("sum axis 0 [{i}]"), *g, *w);
     }
     let p1 = host_vec(&rt::prod_with_args_f(a.view(), (1, false)).rstsr_unwrap());
     let p1_cpu = rt::prod_with_args_f(b.view(), (1, false)).rstsr_unwrap().to_vec();
+    assert_eq!(p1.len(), p1_cpu.len(), "prod axis 1 length");
     for (i, (g, w)) in p1.iter().zip(p1_cpu.iter()).enumerate() {
         close_c64(&format!("prod axis 1 [{i}]"), *g, *w);
     }
     let m0 = host_vec(&rt::mean_with_args_f(a.view(), (0, false)).rstsr_unwrap());
     let m0_cpu = rt::mean_with_args_f(b.view(), (0, false)).rstsr_unwrap().to_vec();
+    assert_eq!(m0.len(), m0_cpu.len(), "mean axis 0 length");
     for (i, (g, w)) in m0.iter().zip(m0_cpu.iter()).enumerate() {
         close_c64(&format!("mean axis 0 [{i}]"), *g, *w);
     }
@@ -126,6 +129,7 @@ fn reduce_var_std_complex_matches_cpu() {
 
     let v0 = host_vec(&rt::var_axes_f(a.view(), 0).rstsr_unwrap());
     let v0_cpu = rt::var_axes_f(b.view(), 0).rstsr_unwrap().to_vec();
+    assert_eq!(v0.len(), v0_cpu.len(), "var axis 0 length");
     for (i, (g, w)) in v0.iter().zip(v0_cpu.iter()).enumerate() {
         close_f64(&format!("var axis 0 [{i}]"), *g, *w);
     }
@@ -133,6 +137,7 @@ fn reduce_var_std_complex_matches_cpu() {
     // A strided operand and the array-api correction factor take the same path.
     let vt = host_vec(&rt::std_axes_f(a.view().t(), 1).rstsr_unwrap());
     let vt_cpu = rt::std_axes_f(b.view().t(), 1).rstsr_unwrap().to_vec();
+    assert_eq!(vt.len(), vt_cpu.len(), "std axis 1 transposed length");
     for (i, (g, w)) in vt.iter().zip(vt_cpu.iter()).enumerate() {
         close_f64(&format!("std axis 1 transposed [{i}]"), *g, *w);
     }
@@ -171,4 +176,68 @@ fn reduce_complex_f32_matches_cpu() {
     let l2: f32 = rt::l2_norm_f(a.view()).rstsr_unwrap();
     let l2_cpu: f32 = rt::l2_norm_f(b.view()).rstsr_unwrap();
     assert!((l2 - l2_cpu).abs() <= 1e-5 * (1.0 + l2_cpu.abs()), "c32 l2_norm: got {l2}, want {l2_cpu}");
+}
+
+/// The large-shape templates: a 64-element fold crosses the 32-lane stage-2
+/// boundary, 4096 splits across threads, and eight outputs take the warp
+/// combine. The 12-element fixture above compiles none of them.
+#[test]
+fn reduce_complex_large_shapes_cover_the_templates() {
+    if !rstsr_cuda::registry::is_available() {
+        eprintln!("skip: no CUDA device");
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let data: Vec<c64> = (0..4096)
+        .map(|i| {
+            let x = i as f64;
+            c64::new((x * 0.37).sin() + 0.5, (x * 0.11).cos() - 0.25)
+        })
+        .collect();
+    let a = rt::asarray((data.clone(), [64, 64].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [64, 64].c(), &cpu)).into_dim::<Ix2>();
+
+    // 4096 contracted elements: split plus the U4 unroll
+    let sum: c64 = rt::sum_f(a.view()).rstsr_unwrap();
+    let sum_cpu: c64 = rt::sum_f(b.view()).rstsr_unwrap();
+    close_c64("4096 sum", sum, sum_cpu);
+    let l2: f64 = rt::l2_norm_f(a.view()).rstsr_unwrap();
+    let l2_cpu: f64 = rt::l2_norm_f(b.view()).rstsr_unwrap();
+    close_f64("4096 l2_norm", l2, l2_cpu);
+    let mean: c64 = rt::mean_f(a.view()).rstsr_unwrap();
+    let mean_cpu: c64 = rt::mean_f(b.view()).rstsr_unwrap();
+    close_c64("4096 mean", mean, mean_cpu);
+
+    // 64 contracted elements: the stage-2 template (> 32 lanes)
+    let c = rt::asarray((data_c64(), [4, 3].c(), &dev)).into_dim::<Ix2>();
+    let c_cpu = rt::asarray((data_c64(), [4, 3].c(), &cpu)).into_dim::<Ix2>();
+    let small: c64 = rt::sum_f(c.view()).rstsr_unwrap();
+    let small_cpu: c64 = rt::sum_f(c_cpu.view()).rstsr_unwrap();
+    close_c64("12 sum", small, small_cpu);
+    let stage2 = rt::asarray(((0..64).map(|i| c64::new(i as f64, -(i as f64))).collect::<Vec<_>>(), [8, 8].c(), &dev))
+        .into_dim::<Ix2>();
+    let stage2_cpu =
+        rt::asarray(((0..64).map(|i| c64::new(i as f64, -(i as f64))).collect::<Vec<_>>(), [8, 8].c(), &cpu))
+            .into_dim::<Ix2>();
+    let got: c64 = rt::sum_f(stage2.view()).rstsr_unwrap();
+    let want: c64 = rt::sum_f(stage2_cpu.view()).rstsr_unwrap();
+    close_c64("64 sum", got, want);
+
+    // eight outputs, each with 4096 contracted terms: the warp combine
+    let wide: Vec<c64> = (0..4096 * 8)
+        .map(|i| {
+            let x = i as f64;
+            c64::new((x * 0.07).sin(), (x * 0.13).cos())
+        })
+        .collect();
+    let w = rt::asarray((wide.clone(), [4096, 8].c(), &dev)).into_dim::<Ix2>();
+    let w_cpu = rt::asarray((wide, [4096, 8].c(), &cpu)).into_dim::<Ix2>();
+    let got = host_vec(&rt::sum_with_args_f(w.view(), (0, false)).rstsr_unwrap());
+    let want = rt::sum_with_args_f(w_cpu.view(), (0, false)).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), want.len(), "eight outputs");
+    assert_eq!(got.len(), 8);
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c64(&format!("wide sum [{i}]"), *g, *w);
+    }
 }

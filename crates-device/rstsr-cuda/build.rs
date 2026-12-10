@@ -23,6 +23,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(cublas_fixedpoint_math)");
     println!("cargo:rustc-check-cfg=cfg(cutensor_bindings)");
     println!("cargo:rustc-check-cfg=cfg(cutensor_dynamic_loading)");
+    println!("cargo:rustc-check-cfg=cfg(cusolver_x_symbols)");
 
     let (major, minor) = cudarc_cuda_version().unwrap_or((0, 0));
     if (major, minor) >= (12, 9) {
@@ -30,6 +31,10 @@ fn main() {
     }
     if (major, minor) >= (13, 0) {
         println!("cargo:rustc-cfg=cublas_fixedpoint_math");
+    }
+    // the cuSOLVER generic indefinite entries (Xsytrf/Xhetrf/Xhetrs) are 13.4+
+    if (major, minor) >= (13, 4) {
+        println!("cargo:rustc-cfg=cusolver_x_symbols");
     }
     if cutensor_bindings(Some((major, minor))) {
         println!("cargo:rustc-cfg=cutensor_bindings");

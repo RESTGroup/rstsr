@@ -104,8 +104,6 @@ where
     let (mut device_bytes, mut host_bytes) = (0usize, 0usize);
     // SAFETY: the caller guarantees live operands; the sizes are host outputs
     // (the pointers are read for alignment only)
-    // SAFETY: the caller guarantees live operands; the sizes are host outputs
-    // (the pointers are read for alignment only)
     let status = unsafe {
         (entry.buffer_size)(
             handle.cu(),

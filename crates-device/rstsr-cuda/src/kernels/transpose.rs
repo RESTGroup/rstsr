@@ -59,8 +59,9 @@ const MAX_TILES_Y: usize = 65535;
 /// copy is a write-back that the routine's failed `info` cancels ([`InfoRule`]
 /// says what a failure is: any nonzero, or a negative value — read on the
 /// device, in stream order after the routine). The row count is limited to
-/// `65535 · 32` by the grid (every LAPACK operand of this tier is square; a
-/// taller one is refused rather than silently truncated).
+/// `65535 · 32` by the grid; a taller operand (the bridge also serves the
+/// general-class `getrf`/`geqrf`/`gesvd`) is refused with `InvalidLayout`
+/// rather than silently truncated.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn relayout2d<T>(
     device: &DeviceCuda,

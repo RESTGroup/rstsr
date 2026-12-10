@@ -30,14 +30,18 @@
 //! `NegativeOnly` rule keeps that data). For the Hermitian form the
 //! imaginary parts of a complex diagonal are dropped from the factorization
 //! (`d` is stored real, unlike LAPACK the value may still steer cuSOLVER's
-//! pivoting, so the factors can differ from the CPU twin's). Zero-size
-//! slices are synthesized without a driver call. An input with fewer than
-//! two axes or a non-square slice is an `InvalidLayout` error.
+//! pivoting, so the factors can differ from the CPU twin's). A malformed
+//! `ipiv` is clamped on the device where the CPU raises `InvalidValue`: the
+//! check would be a host read-back, and a conforming `?sytrf`/`?hetrf` never
+//! produces one. Zero-size slices are synthesized without a driver call. An
+//! input with fewer than two axes or a non-square slice is an
+//! `InvalidLayout` error.
 //!
 //! See also [`solve_symmetric`](super::solve_symmetric).
 
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
@@ -87,7 +91,9 @@ where
             let lu_slice = stack_slice_at_mut(lu.view_mut(), &lu_stack, i)?.into_dim::<Ix2>();
             let d_slice = stack_slice_at_mut(d.view_mut(), &d_stack, i)?.into_dim::<Ix2>();
             let perm_slice = stack_slice_at_mut(perm.view_mut(), &perm_stack, i)?.into_dim::<Ix1>();
-            ref_impl_ldl_into_f(a_slice.into(), hermitian, uplo, lu_slice, d_slice, perm_slice)?;
+            with_slice_index(i, || {
+                ref_impl_ldl_into_f(a_slice.into(), hermitian, uplo, lu_slice, d_slice, perm_slice)
+            })?;
         }
         Ok(())
     };

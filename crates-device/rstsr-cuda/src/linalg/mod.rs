@@ -9,9 +9,7 @@ pub mod lapack_qr;
 pub mod lapack_solve;
 pub mod lapack_svd;
 pub(crate) mod layout;
-// the kit's callers land in C3; the allow goes with them
 pub mod outer;
-#[allow(dead_code)]
 pub(crate) mod pivots;
 pub mod poison;
 pub mod ref_impl_blas;

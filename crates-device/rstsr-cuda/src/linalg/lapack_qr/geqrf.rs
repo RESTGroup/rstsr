@@ -83,6 +83,8 @@ where
         let info = InfoSlot::new_f(device.stream(), "Lapack GEQRF", InfoRule::AnyNonzero)?;
         // SAFETY: `a` is a live m x n operand, `tau` has k scalars
         unsafe { DeviceCuda::driver_geqrf(&device, order, m, n, &mut a, lda, &mut tau, &info)? };
+        // `?geqrf` defines only `info < 0` (an illegal argument); a positive
+        // value is not a failure class, so `tau` has no separate report
         info.report(&device, a.view())?;
 
         Ok((a.clone_to_mut(), tau))

@@ -3,9 +3,10 @@ use crate::prelude_dev::*;
 /// Moves a tensor from the implementing device to `BOut`.
 ///
 /// An impl states its storage bound in projection form
-/// (`R: DataCloneAPI<Data = <Self as DeviceRawAPI<T>>::Raw>`): device-generic
-/// code can only discharge that spelling, so naming the concrete buffer type
-/// there makes the impl unreachable outside a concrete-device context.
+/// (`R: DataCloneAPI<Data = <Self as DeviceRawAPI<T>>::Raw>`): the trait's
+/// `R: DataAPI<Data = Self::Raw>` already forces the buffer type, and the
+/// projection keeps the impl spelled against the trait rather than one
+/// concrete device's buffer.
 pub trait DeviceChangeAPI<'l, BOut, R, T, D>
 where
     Self: DeviceRawAPI<T>,

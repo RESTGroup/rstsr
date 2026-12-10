@@ -7,8 +7,9 @@
 //! column-major operand is served as it is.
 //!
 //! The scratch has the leading dimension `nrow.max(1)`, so a padded operand
-//! is compacted. The write-back runs only on `info == 0`, the CPU thunk's rule
-//! (a sanctioned divergence from LAPACKE, which back-transposes
+//! is compacted. The write-back runs unless the slot's rule calls the value a
+//! failure (for `?sytrf`/`?hetrf`, only a negative `info`), the CPU thunk's
+//! rule (a sanctioned divergence from LAPACKE, which back-transposes
 //! unconditionally): the kernel reads the slot on the device, so the rule
 //! costs no host wait. The CPU thunk's other `info` codes are host checks
 //! that here raise through `Result` instead — an illegal leading dimension

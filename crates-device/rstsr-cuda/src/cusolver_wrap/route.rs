@@ -20,12 +20,18 @@ pub(crate) enum Gate {
     Legacy,
 }
 
-/// `None`, or anything unrecognized, is [`Gate::Auto`].
+/// `None` is [`Gate::Auto`]; an unrecognized value warns once and takes
+/// `Auto` too, so a typo does not silently mean the same thing as unset.
 pub(crate) fn parse_gate(value: Option<&str>) -> Gate {
     match value.map(str::trim) {
+        None => Gate::Auto,
+        Some(value) if value.is_empty() || value.eq_ignore_ascii_case("auto") => Gate::Auto,
         Some(value) if value.eq_ignore_ascii_case("x") || value.eq_ignore_ascii_case("generic") => Gate::Generic,
         Some(value) if value.eq_ignore_ascii_case("legacy") => Gate::Legacy,
-        _ => Gate::Auto,
+        Some(value) => {
+            eprintln!("rstsr-cuda: unknown RSTSR_CUDA_GATE={value:?}; using auto");
+            Gate::Auto
+        },
     }
 }
 

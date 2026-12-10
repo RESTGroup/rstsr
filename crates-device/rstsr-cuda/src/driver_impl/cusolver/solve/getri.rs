@@ -27,15 +27,11 @@ use crate::linalg::info::InfoSlot;
 use crate::linalg::lapack_solve::getri::CusolverGetriDriverAPI;
 use crate::linalg::layout::pack_r2c;
 use crate::prelude_dev::*;
-use crate::transfer::h2d_full;
 
-/// The tight column-major identity the solve overwrites.
-fn identity<T: CudaBlasFloat>(device: &DeviceCuda, n: usize) -> Result<CudaBuffer<T>> {
-    let mut values = vec![T::zero(); n * n];
-    for i in 0..n {
-        values[i * n + i] = T::one();
-    }
-    h2d_full(device, values)
+/// The tight identity the solve overwrites, built on the device (the identity
+/// is symmetric, so its row- and column-major readings agree).
+fn identity<T: CudaBlasFloat>(device: &DeviceCuda, n: usize) -> Result<Tensor<T, DeviceCuda, Ix2>> {
+    Ok(eye_f((n, device))?.into_dim::<Ix2>())
 }
 
 /// The LAPACKE `_work` tier of `getri`: the layout branch of the CPU thunk.
@@ -64,11 +60,22 @@ pub(crate) unsafe fn getri_work<T: CudaBlasFloat + CusolverScalar>(
     match order {
         ColMajor => {
             // SAFETY: `a` holds the factors, `b` the identity
-            getrs_solve(device, FlagTrans::N, n, n, a.view().as_ptr(), lda, pivots, b.device_ptr_mut(), n, info)?;
+            getrs_solve(
+                device,
+                FlagTrans::N,
+                n,
+                n,
+                a.view().as_ptr(),
+                lda,
+                pivots,
+                b.view_mut().as_mut_ptr(),
+                n,
+                info,
+            )?;
             // Transpose output matrix (the CPU thunk: on a non-failing `info`)
             let offset = a.view().layout().offset();
             // SAFETY: `a` is the caller's buffer, `b` the tight solution
-            relayout2d(device, a.view_mut().raw_mut(), offset, [1, lda], &b, 0, [1, n], [n, n], gate)
+            relayout2d(device, a.view_mut().raw_mut(), offset, [1, lda], b.view().raw(), 0, [1, n], [n, n], gate)
         },
         RowMajor => {
             // Check leading dimension(s): the CPU thunk's `-3` is a host check here
@@ -82,11 +89,22 @@ pub(crate) unsafe fn getri_work<T: CudaBlasFloat + CusolverScalar>(
             let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
             // Call LAPACK function and adjust info
             // SAFETY: `packed` holds the factors, `b` the identity
-            getrs_solve(device, FlagTrans::N, n, n, packed.ptr(), packed.ld(), pivots, b.device_ptr_mut(), n, info)?;
+            getrs_solve(
+                device,
+                FlagTrans::N,
+                n,
+                n,
+                packed.ptr(),
+                packed.ld(),
+                pivots,
+                b.view_mut().as_mut_ptr(),
+                n,
+                info,
+            )?;
             // Transpose output matrix into the caller's row-major buffer
             let offset = a.view().layout().offset();
             // SAFETY: `a` is the caller's buffer, `b` the tight solution
-            relayout2d(device, a.view_mut().raw_mut(), offset, [lda, 1], &b, 0, [1, n], [n, n], gate)
+            relayout2d(device, a.view_mut().raw_mut(), offset, [lda, 1], b.view().raw(), 0, [1, n], [n, n], gate)
         },
     }
 }

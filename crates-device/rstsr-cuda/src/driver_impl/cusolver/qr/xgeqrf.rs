@@ -4,9 +4,10 @@
 //! workspace query, the workspace and the compute call (the
 //! [`CusolverGeqrfDriverAPI`] impl for [`DeviceCuda`]).
 //!
-//! The route is the 64-bit generic entry `cusolverDnXgeqrf`, which cudarc
-//! declares unconditionally and every supported toolkit exports: there is no
-//! typed `cusolverDn<t>geqrf` twin to prefer. `tau` is an ordinary output
+//! The route is the 64-bit generic entry `cusolverDnXgeqrf`, per the route
+//! order (`X` when the entry is ungated): the typed `cusolverDn<t>geqrf`
+//! twins exist and are exported, but the plan's order prefers the generic
+//! entry. `tau` is an ordinary output
 //! operand of the operand's dtype, and the workspace pair is byte-sized
 //! (`XWorkspace`), as for the other generic entries.
 //!

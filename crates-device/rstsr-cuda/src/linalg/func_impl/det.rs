@@ -21,6 +21,7 @@
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::dtype::CudaDType;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
@@ -56,7 +57,7 @@ where
 
     for i in 0..n {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let value = ref_impl_det_f(slice.into())?;
+        let value = with_slice_index(i, || ref_impl_det_f(slice.into()))?;
         let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?;
         out_slice.assign_f(value.view())?;
     }

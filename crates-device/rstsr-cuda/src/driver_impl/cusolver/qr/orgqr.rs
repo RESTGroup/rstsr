@@ -195,7 +195,8 @@ where
         tau: &Tensor<T, DeviceCuda, Ix1>,
         info: &InfoSlot,
     ) -> Result<()> {
-        // Check leading dimension(s): the CPU thunk's `-5` is a host check here
+        // Check leading dimension(s): LAPACK's argument 5 is a host check here
+        // (the CPU thunk reports `-6`; the message follows the routine)
         if order == RowMajor {
             rstsr_assert!(
                 lda >= n,

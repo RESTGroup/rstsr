@@ -8,7 +8,7 @@
 //! supported toolkit: there is no typed `cusolverDn<t>getrf` twin to prefer.
 //! Its pivots are `i64`, the generic API's width; the builder's public tensor
 //! keeps the CPU's `i32` (`blas_int`), so the driver tier narrows them with
-//! `astype` — the seam keeps the CPU's width (D19). The workspace pair is
+//! `astype`; the seam keeps the CPU's width. The workspace pair is
 //! byte-sized (`XWorkspace`), as for the other generic entries.
 //!
 //! The file name carries the route: `xgetrf` calls the generic entry, and a
@@ -208,8 +208,9 @@ where
         let mut workspace = unsafe { getrf_workspace(device, handle, &params, m, n, a.view().as_ptr(), lda_query)? };
         // SAFETY: `a` is a live m x n operand, `pivots` k integers
         unsafe { getrf_work(device, order, m, n, a, lda, pivots.as_mut_ptr(), &params, &mut workspace, info)? };
-        // the seam keeps the CPU's `i32` (D19): one kernel, not a read-back
-        *ipiv = pivots.view().astype::<i32>().into_owned();
+        // the seam keeps the CPU's `i32`: convert, then write the caller's tensor
+        let narrowed = pivots.view().astype::<i32>().into_owned();
+        ipiv.assign_f(&narrowed)?;
         Ok(())
     }
 }

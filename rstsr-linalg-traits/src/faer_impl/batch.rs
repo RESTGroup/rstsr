@@ -44,17 +44,10 @@ pub(crate) fn batch_and_matrix_shape(shape: &[usize], order: FlagOrder) -> Resul
     })
 }
 
-/// Split a stacked layout into its (batch, inner) parts. The `inner_ndim` axes
-/// are trailing under `RowMajor`, leading under `ColMajor`.
+/// Split a stacked layout into its (batch, inner) parts, with the shared
+/// `inner_ndim == 0` rule (`-0` would split at the front under `RowMajor`).
 fn split_inner(layout: &Layout<IxD>, order: FlagOrder, inner_ndim: usize) -> Result<(Layout<IxD>, Layout<IxD>)> {
-    let axis = inner_ndim as isize;
-    match order {
-        RowMajor => layout.dim_split_at(-axis),
-        ColMajor => {
-            let (inner, batch) = layout.dim_split_at(axis)?;
-            Ok((batch, inner))
-        },
-    }
+    crate::stack::stack_split_layout(layout, inner_ndim, order)
 }
 
 /// Batch-offset iterator and inner layout of a stacked tensor.

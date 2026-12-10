@@ -51,6 +51,9 @@ pub(crate) unsafe fn gesv_work<T: CudaBlasFloat + CusolverScalar>(
 ) -> Result<()> {
     // the solve's `info` is argument-only, so it has its own slot
     let solve_info = InfoSlot::new_f(device.stream(), "Lapack GESV", InfoRule::AnyNonzero)?;
+    // the CPU thunk checks both leading dimensions before anything runs
+    rstsr_assert!(lda >= n, InvalidLayout, "Lapack GESV: illegal leading dimension of A (Fortran argument 4)")?;
+    rstsr_assert!(ldb >= nrhs, InvalidLayout, "Lapack GESV: illegal leading dimension of B (Fortran argument 7)")?;
     match order {
         ColMajor => {
             // Call LAPACK function and adjust info (the factorization's slot)
@@ -77,19 +80,12 @@ pub(crate) unsafe fn gesv_work<T: CudaBlasFloat + CusolverScalar>(
             Ok(())
         },
         RowMajor => {
-            // Check leading dimension(s): the CPU thunk's `-4`/`-7` are host checks
-            rstsr_assert!(lda >= n, InvalidLayout, "Lapack GESV: illegal leading dimension of A (Fortran argument 4)")?;
             // Allocate memory for temporary array(s) and transpose input matrices
             // SAFETY: `a` is a live operand block
             let mut packed_a = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
             // SAFETY: `packed_a` is the tight scratch of `a`
             unsafe { xgetrf_factor(device, n, n, packed_a.ptr(), packed_a.ld(), pivots, info)? };
             if nrhs > 0 {
-                rstsr_assert!(
-                    ldb >= nrhs,
-                    InvalidLayout,
-                    "Lapack GESV: illegal leading dimension of B (Fortran argument 7)"
-                )?;
                 // SAFETY: `b` is a live operand block
                 let mut packed_b = unsafe { pack_r2c(device, order, b.view_mut(), "B")? };
                 // Call LAPACK function and adjust info
@@ -108,14 +104,18 @@ pub(crate) unsafe fn gesv_work<T: CudaBlasFloat + CusolverScalar>(
                         &solve_info,
                     )?;
                 }
-                // Transpose output matrix (the CPU thunk: only on `info == 0`)
+                // Transpose the outputs in the CPU thunk's order: `A`, then `B`
+                // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
+                unsafe { unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)? };
                 // SAFETY: `packed_b` borrows `b`, which is unchanged in layout
                 unsafe { unpack_c2r(device, order, &packed_b, b.view_mut(), "B", info)? };
                 solve_info.report(device, b.view())?;
+            } else {
+                // no right-hand side: the factorization still writes back
+                // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
+                unsafe { unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)? };
             }
-            // Transpose output matrix
-            // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
-            unsafe { unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info) }
+            Ok(())
         },
     }
 }
@@ -141,8 +141,9 @@ where
         let mut pivots: Tensor<i64, DeviceCuda, Ix1> = unsafe { empty_f(([n], device))?.into_dim::<Ix1>() };
         // SAFETY: live operands; the tier runs the two calls
         unsafe { gesv_work(device, order, n, nrhs, a, lda, pivots.as_mut_ptr(), b, ldb, info)? };
-        // one kernel, not a read-back
-        *ipiv = pivots.view().astype::<i32>().into_owned();
+        // the seam keeps the CPU's `i32`: convert, then write the caller's tensor
+        let narrowed = pivots.view().astype::<i32>().into_owned();
+        ipiv.assign_f(&narrowed)?;
         Ok(())
     }
 }

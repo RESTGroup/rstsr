@@ -1170,4 +1170,231 @@ fn det_family_stack_matches_the_slices() {
         }
     }
 }
+/// A stack with one singular slot: the failed `?getrf` names that slot, not
+/// slice 0, and the three entries fill only the failed slot.
+#[test]
+fn stacked_singular_getrf_reports_its_slot() {
+    require_cuda!();
+    let n = 4usize;
+    let singular_row = 3usize;
+    let slots: Vec<Vec<f64>> = (0..4)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 2 {
+                for j in 0..n {
+                    m[singular_row * n + j] = 0.0;
+                }
+            }
+            m
+        })
+        .collect();
+
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &slots, n);
+
+        let det = rt::linalg::det_f(a.view()).expect("det");
+        let d = host_nd(&det);
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("det record");
+        assert_eq!(poison.routine, "Lapack GETRF", "{order:?}");
+        assert_eq!(poison.slice, 2, "det records the failed slot, {order:?}");
+        assert!(poison.info > 0);
+        assert!(d[2].is_nan(), "det of the failed slot, {order:?}");
+        assert!(d.iter().enumerate().all(|(k, v)| k == 2 || v.is_finite()), "det neighbors, {order:?}");
+
+        let res = rt::linalg::slogdet_f(a.view()).expect("slogdet");
+        let (sign, logabs): (Vec<f64>, Vec<f64>) = (host_nd(&res.sign), host_nd(&res.logabsdet));
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("slogdet record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack GETRF", 2), "{order:?}");
+        assert!(sign[2].is_nan() && logabs[2].is_nan(), "slogdet of the failed slot, {order:?}");
+
+        let inv = rt::linalg::inv_f(a.view()).expect("inv");
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("inv record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack GETRF", 2), "{order:?}");
+        let failed = host_nd(&slot(&inv, 2, order));
+        assert!(failed.iter().all(|v| v.is_nan()), "inv of the failed slot, {order:?}");
+        for k in [0usize, 1, 3] {
+            let good = host_nd(&slot(&inv, k, order));
+            assert!(good.iter().all(|v| v.is_finite()), "inv neighbor {k}, {order:?}");
+        }
+    }
+}
+
+/// The same failure through `linalg_check_info`: the raised message names the
+/// failing slot.
+#[test]
+fn stacked_singular_getrf_check_info_names_its_slot() {
+    require_cuda!();
+    let n = 4usize;
+    let slots: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 2 {
+                for j in 0..n {
+                    m[3 * n + j] = 0.0;
+                }
+            }
+            m
+        })
+        .collect();
+    let mut dev = DeviceCuda::default().new_stream();
+    dev.set_default_order(RowMajor);
+    let mut flags = CudaRuntimeFlags::default();
+    flags.linalg_check_info = true;
+    let dev = dev.with_flags(flags);
+    let a = stack(&dev, &slots, n);
+
+    let err = rt::linalg::det_f(a.view()).expect_err("det raises");
+    let msg = format!("{err}");
+    assert!(msg.contains("slice 2") && msg.contains("info = 4"), "{msg}");
+    let err = rt::linalg::inv_f(a.view()).expect_err("inv raises");
+    assert!(format!("{err}").contains("slice 2"), "{err}");
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
+}
+
+/// A stacked RHS helper: batch axis first under `RowMajor`, last under
+/// `ColMajor`.
+fn rhs_stack(dev: &DeviceCuda, slots: &[Vec<f64>], n: usize, nrhs: usize) -> Tensor<f64, DeviceCuda, IxD> {
+    let batch = slots.len();
+    let mut flat = vec![0.0; batch * n * nrhs];
+    for (k, m) in slots.iter().enumerate() {
+        for i in 0..n {
+            for j in 0..nrhs {
+                let idx = match dev.default_order() {
+                    RowMajor => (k * n + i) * nrhs + j,
+                    ColMajor => i * nrhs * batch + j * batch + k,
+                };
+                flat[idx] = m[i * nrhs + j];
+            }
+        }
+    }
+    let shape = match dev.default_order() {
+        RowMajor => vec![batch, n, nrhs],
+        ColMajor => vec![n, nrhs, batch],
+    };
+    rt::asarray((flat, shape.c(), dev))
+}
+
+/// A singular `?gesv` names its slot and NaN-fills the failed solution (the
+/// RowMajor path used to return the RHS).
+#[test]
+fn stacked_singular_gesv_reports_its_slot() {
+    require_cuda!();
+    let (n, nrhs) = (4usize, 1usize);
+    let a_slots: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 1 {
+                for j in 0..n {
+                    m[3 * n + j] = 0.0;
+                }
+            }
+            m
+        })
+        .collect();
+    let b_slots: Vec<Vec<f64>> = (0..3).map(|_| vec![1.0, 2.0, 3.0, 4.0]).collect();
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &a_slots, n);
+        let b = rhs_stack(&dev, &b_slots, n, nrhs);
+        let x = rt::linalg::solve_general_f((a.view(), b.view())).expect("solve");
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("gesv record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack GESV", 1), "{order:?}");
+        let failed = host_nd(&slot(&x, 1, order));
+        assert!(failed.iter().all(|v| v.is_nan()), "the failed solution, {order:?}");
+        for k in [0usize, 2] {
+            let good = host_nd(&slot(&x, k, order));
+            let diag = 2.0 + k as f64;
+            for (got, want) in good.iter().zip(&b_slots[k]) {
+                assert!((got - want / diag).abs() < 1e-12, "solution slot {k}, {order:?}");
+            }
+        }
+    }
+}
+
+/// A singular `?sysv` names its slot; `sysv` already reports both outputs.
+#[test]
+fn stacked_singular_sysv_reports_its_slot() {
+    require_cuda!();
+    let n = 4usize;
+    let a_slots: Vec<Vec<f64>> = (0..3)
+        .map(|k| {
+            let mut m = vec![0.0; n * n];
+            for i in 0..n {
+                m[i * n + i] = 2.0 + k as f64;
+            }
+            if k == 1 {
+                for i in 0..n {
+                    for j in 0..n {
+                        if i == 3 || j == 3 {
+                            m[i * n + j] = 0.0;
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+    let b_slots: Vec<Vec<f64>> = (0..3).map(|_| vec![1.0, 2.0, 3.0, 4.0]).collect();
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+        let a = stack(&dev, &a_slots, n);
+        let b = rhs_stack(&dev, &b_slots, n, 1);
+        let x = rt::linalg::solve_symmetric((a.view(), b.view()));
+        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("sysv record");
+        assert_eq!((poison.routine, poison.slice), ("Lapack SYSV", 1), "{order:?}");
+        let failed = host_nd(&slot(&x, 1, order));
+        assert!(failed.iter().all(|v| v.is_nan()), "the failed solution, {order:?}");
+    }
+}
+
+/// Empty systems take the entries' explicit early returns: no launch, no
+/// poison record, and the identity fills of `det`/`slogdet`.
+#[test]
+fn empty_systems_take_the_early_returns() {
+    require_cuda!();
+    let dev = DeviceCuda::default().new_stream();
+
+    let a: Tensor<f64, DeviceCuda, Ix2> = rt::zeros_f(([0usize, 0], &dev)).unwrap().into_dim::<Ix2>();
+    let det = rt::linalg::det_f(a.view()).expect("det 0x0");
+    assert_eq!(host_nd(&det), vec![1.0], "det of the empty matrix");
+    let res = rt::linalg::slogdet_f(a.view()).expect("slogdet 0x0");
+    assert_eq!(host_nd(&res.sign), vec![1.0], "sign of the empty matrix");
+    assert_eq!(host_nd(&res.logabsdet), vec![0.0], "log|det| of the empty matrix");
+    let inv = rt::linalg::inv_f(a.view()).expect("inv 0x0");
+    assert_eq!(inv.shape(), &[0, 0]);
+    let ldl = rt::linalg::ldl_f(a.view()).expect("ldl 0x0");
+    assert_eq!(ldl.lu.shape(), &[0, 0]);
+    let b: Tensor<f64, DeviceCuda, Ix2> = rt::zeros_f(([0usize, 0], &dev)).unwrap().into_dim::<Ix2>();
+    let x = rt::linalg::solve_general_f((a.view(), b.view())).expect("solve 0x0");
+    assert_eq!(x.shape(), &[0, 0]);
+    let x = rt::linalg::solve_symmetric_f((a.view(), b.view())).expect("symmetric solve 0x0");
+    assert_eq!(x.shape(), &[0, 0]);
+
+    let batch: Tensor<f64, DeviceCuda, Ix3> = rt::zeros_f(([0usize, 3, 3], &dev)).unwrap().into_dim::<Ix3>();
+    let det = rt::linalg::det_f(batch.view()).expect("det empty batch");
+    assert_eq!(det.shape(), &[0]);
+    let res = rt::linalg::slogdet_f(batch.view()).expect("slogdet empty batch");
+    assert_eq!(res.sign.shape(), &[0]);
+    let inv = rt::linalg::inv_f(batch.view()).expect("inv empty batch");
+    assert_eq!(inv.shape(), &[0, 3, 3]);
+    let rhs: Tensor<f64, DeviceCuda, Ix3> = rt::zeros_f(([0usize, 3, 1], &dev)).unwrap().into_dim::<Ix3>();
+    let x = rt::linalg::solve_general_f((batch.view(), rhs.view())).expect("solve empty batch");
+    assert_eq!(x.shape(), &[0, 3, 1]);
+
+    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "empty systems leave no failure record");
+}
+
 /* #endregion */

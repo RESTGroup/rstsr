@@ -29,6 +29,7 @@
 
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
@@ -60,7 +61,7 @@ where
     let mut task = || -> Result<()> {
         for i in 0..stack.len() {
             let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-            let (result, ipiv) = ref_impl_lu_factor_f(slice.into())?;
+            let (result, ipiv) = with_slice_index(i, || ref_impl_lu_factor_f(slice.into()))?;
             result.clone_to_mut();
             let mut piv_slice = stack_slice_at_mut(piv.view_mut(), &piv_stack, i)?.into_dim::<Ix1>();
             // the pivots stay on the device: one strided copy into the output

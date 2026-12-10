@@ -22,10 +22,11 @@
 
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{solve_plan, solve_stack_f};
+use rstsr_linalg_traits::stack::{solve_plan, solve_stack_enumerated_f};
 use rstsr_linalg_traits::traits_def::SolveGeneralAPI;
 
 /// n-dim `solve_general`: solve `a x = b` for a stack `a` of `(M, M)` matrices
@@ -48,8 +49,8 @@ where
 {
     let order = a.device().default_order();
     let plan = solve_plan(a.shape(), b.shape(), order, "solve_general")?;
-    solve_stack_f(a, b, &plan, order, |a_slice, b_slice| {
-        let result = ref_impl_solve_general_f(a_slice.into(), b_slice.into())?;
+    solve_stack_enumerated_f(a, b, &plan, order, |i, a_slice, b_slice| {
+        let result = with_slice_index(i, || ref_impl_solve_general_f(a_slice.into(), b_slice.into()))?;
         result.clone_to_mut();
         Ok(())
     })

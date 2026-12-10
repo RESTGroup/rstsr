@@ -279,6 +279,9 @@ fn test_matrix_power_singular_negative() {
     assert!(rt::linalg::matrix_power_f((b.view_mut(), -1)).is_err());
     let inv0 = rt::asarray((vec![0.5f64, 0.0, 0.0, 0.5], [2, 2].c(), &device));
     assert!(rt::allclose(b.i((0, .., ..)), inv0.view(), (1e-12, 1e-12)), "the first slice is inverted");
+    if !super::DESTRUCTIVE_FAIL_IS_NAN {
+        assert_ne!(&raw_vec(&b)[4..8], &[1.0f64, 2.0, 2.0, 4.0][..], "the singular slice is overwritten");
+    }
 
     // a nearly singular base still returns a result, as NumPy does
     let near = rt::asarray((vec![1.0f64, 2.0, 2.0, 4.0 + 1e-10], [2, 2].c(), &device));

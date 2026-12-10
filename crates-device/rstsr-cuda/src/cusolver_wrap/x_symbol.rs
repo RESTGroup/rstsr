@@ -119,13 +119,22 @@ const XHETRS_BUFFER_SIZE: &[u8] = b"cusolverDnXhetrs_bufferSize\0";
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
 /// or Hermitian form is reachable: the pin first, then the loaded library.
 pub(crate) fn indefinite_available(hermitian: bool) -> bool {
-    let symbol = if hermitian { XHETRF_BUFFER_SIZE } else { XSYTRF_BUFFER_SIZE };
-    gate() != Gate::Legacy && resolve::<IndefiniteBufferSize>(symbol).is_ok()
+    if !cfg!(cusolver_x_symbols) || gate() == Gate::Legacy {
+        return false;
+    }
+    static SYMMETRIC: OnceLock<bool> = OnceLock::new();
+    static HERMITIAN: OnceLock<bool> = OnceLock::new();
+    let (symbol, cache) = if hermitian { (XHETRF_BUFFER_SIZE, &HERMITIAN) } else { (XSYTRF_BUFFER_SIZE, &SYMMETRIC) };
+    *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol).is_ok())
 }
 
 /// Whether the generic Hermitian solve is reachable.
 pub(crate) fn hermitian_solve_available() -> bool {
-    gate() != Gate::Legacy && resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE).is_ok()
+    if !cfg!(cusolver_x_symbols) || gate() == Gate::Legacy {
+        return false;
+    }
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE).is_ok())
 }
 
 /// The factorization entry of the symmetric or the Hermitian form, resolved
@@ -158,7 +167,7 @@ pub(crate) fn hermitian_solve_entry() -> Result<HermitianSolveEntry> {
     Ok(entry)
 }
 
-#[cfg(feature = "dynamic-linking")]
+#[cfg(all(feature = "dynamic-linking", cusolver_x_symbols))]
 mod linked {
     use super::*;
 
@@ -301,13 +310,15 @@ fn resolve<T: Copy>(symbol: &'static [u8]) -> Result<T> {
         }
         cudarc::cusolver::sys::culib().get::<T>(symbol).map(|symbol| *symbol)
     };
-    #[cfg(feature = "dynamic-linking")]
+    #[cfg(all(feature = "dynamic-linking", cusolver_x_symbols))]
     let resolved = linked::address(symbol).ok_or(()).map(|address| {
         debug_assert_eq!(core::mem::size_of::<T>(), core::mem::size_of::<*const c_void>());
         // SAFETY: the address is one of the declarations below, and `T` is the
         // signature of that same routine
         unsafe { core::mem::transmute_copy::<*const c_void, T>(&address) }
     });
+    #[cfg(all(feature = "dynamic-linking", not(cusolver_x_symbols)))]
+    let resolved: core::result::Result<T, ()> = Err(());
     or_missing(resolved, name)
 }
 

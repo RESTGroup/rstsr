@@ -332,7 +332,10 @@ where
             .stream()
             .cusolver()
             .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-        // cuSOLVER refuses a wide operand: factor its conjugate transpose
+        // cuSOLVER refuses a wide operand: factor its conjugate transpose.
+        // This arm works on the packed factor, so it skips `_work`'s
+        // row-major leading-dimension check, which applies to the caller's
+        // `a` before packing.
         if m < n {
             return unsafe { gesvd_wide(device, jobu, jobvt, m, n, a, s, u, vt, info) };
         }
@@ -350,18 +353,10 @@ where
             ColMajor => (lda, ldu, ldvt),
             RowMajor => (m.max(1), nrows_u.max(1), nrows_vt.max(1)),
         };
-        let (u_ptr, vt_ptr) = match order {
-            ColMajor => (
-                u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr()),
-                vt.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
-            ),
-            // the row-major outputs are written into scratch of the tight
-            // shape: the query asks for the caller's buffers as they are
-            RowMajor => (
-                u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr()),
-                vt.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
-            ),
-        };
+        // the row-major outputs are written into scratch of the tight shape:
+        // the query asks for the caller's buffers as they are
+        let (u_ptr, vt_ptr) =
+            (u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr()), vt.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()));
         let params = Params::new_f()?;
         let mut device_bytes = 0;
         let mut host_bytes = 0;

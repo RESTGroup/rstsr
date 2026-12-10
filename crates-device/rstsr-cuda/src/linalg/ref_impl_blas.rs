@@ -33,6 +33,7 @@ use crate::linalg::lapack_solve::sysv::SYSV;
 use crate::linalg::lapack_solve::sytrf::SYTRF;
 use crate::linalg::lapack_svd::gesvd::{CusolverGesvdDriverAPI, GESVD_Builder, GESVD};
 use crate::linalg::pivots::{ldl_split, lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
+use crate::linalg::poison::with_slice_index;
 use crate::matmul::matmul_with_mode_f;
 use crate::prelude_dev::*;
 use num::{Float, FromPrimitive, Zero};
@@ -491,7 +492,7 @@ where
     let log_stack = StackLayout::new(logabsdet.view().layout(), 0, order)?;
     for i in 0..stack.len() {
         let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
-        let (s, l) = ref_impl_slogdet_f(slice.into())?;
+        let (s, l) = with_slice_index(i, || ref_impl_slogdet_f(slice.into()))?;
         let mut sign_slice = stack_slice_at_mut(sign.view_mut(), &sign_stack, i)?;
         sign_slice.assign_f(s.view())?;
         let mut log_slice = stack_slice_at_mut(logabsdet.view_mut(), &log_stack, i)?;

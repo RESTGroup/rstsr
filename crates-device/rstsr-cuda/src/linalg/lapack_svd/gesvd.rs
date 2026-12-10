@@ -168,8 +168,15 @@ where
                 &info,
             )?
         };
-        // the info contract (the CPU's `map_lapack_info`), one report per output
-        info.report(&device, a.view())?;
+        // the info contract (the CPU's `map_lapack_info`), one report per
+        // output; `a` is only the caller's scratch and is not returned
+        info.report(&device, s.view())?;
+        if let Some(u) = u_f.as_ref() {
+            info.report(&device, u.view())?;
+        }
+        if let Some(vt) = vt_f.as_ref() {
+            info.report(&device, vt.view())?;
+        }
 
         if compute_uv {
             Ok((s, u_f, vt_f, superb))

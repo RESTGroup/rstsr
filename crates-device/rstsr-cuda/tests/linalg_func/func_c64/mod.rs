@@ -1,5 +1,8 @@
 // per-device alias defined by the test entry
 pub use crate::DeviceBLAS;
+/// The failed slice of a memory device is NaN-filled; a CPU device leaves the
+/// factorization's factors in place.
+pub(crate) const DESTRUCTIVE_FAIL_IS_NAN: bool = true;
 pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
@@ -70,11 +73,10 @@ pub(crate) fn raising_device(device: &DeviceBLAS) -> DeviceBLAS {
     device.clone().with_flags(flags)
 }
 
-/// CUDA has no general (or symmetric) solve: `None` leaves the residual as
-/// the check.
+/// The general solve, an oracle of the `lu_solve` tests.
 pub(crate) fn general_solve_oracle(
-    _: TensorView<'_, c64, DeviceBLAS, Ix2>,
-    _: TensorView<'_, c64, DeviceBLAS, impl DimAPI>,
+    a: TensorView<'_, c64, DeviceBLAS, Ix2>,
+    b: TensorView<'_, c64, DeviceBLAS, impl DimAPI>,
 ) -> Option<Tensor<c64, DeviceBLAS, IxD>> {
-    None
+    Some(rt::linalg::solve_general((a, b)))
 }

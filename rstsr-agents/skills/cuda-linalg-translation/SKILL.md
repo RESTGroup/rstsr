@@ -30,7 +30,9 @@ rstsr-cuda/src/
 ├── cusolver_wrap/                    # cuSOLVER machine layer: the same shape, on cudarc's DnHandle
 ├── linalg/
 │   ├── blas3/trsm.rs                 # builder twins at the CPU crate's paths (rstsr-blas-traits/src/...)
-│   ├── lapack_solve/potrf.rs         #   one file per routine: the XX_<'a, T> builder and its seam trait
+│   ├── lapack_solve/{potrf,getrf,gesv,sytrf,sysv}.rs  # one file per routine: the XX_<'a, T> builder and its seam trait
+│   ├── lapack_qr/{geqrf,orgqr}.rs
+│   ├── lapack_svd/gesvd.rs
 │   ├── lapack_eigh/{syevd,sygvd}.rs  #   (the eigensolver wave)
 │   ├── ref_impl_blas.rs              # the per-matrix reference impls the entries loop over
 │   ├── func_impl/<entry>.rs          # the rt::linalg entries (the CPU's blas_impl/<entry>.rs, renamed)
@@ -40,7 +42,8 @@ rstsr-cuda/src/
 ├── driver_impl/                      # the translations at the CPU crate's paths
 │   ├── cublas/blas3/trsm.rs          #   (rstsr-blas-traits/driver_impl/{cblas,lapack}/...):
 │   └── cusolver/{eigh/{syevd,sygvd},  #   scalar trait, _work tier with the layout branch,
-│       solve/potrf}.rs               #   driver tier, the seam impl
+│       solve/{potrf,getrf,gesv,sytrf,  #   driver tier, the seam impl
+│       sysv,xgetrf,...}, qr, svd}.rs
 ├── kernels/poison.rs                 # the fused NaN-fill-and-mark kernel
 ├── kernels/transpose.rs              # the relayout kernel of the pack bridge
 ├── kernels/tri.rs                    # tril/triu
@@ -184,7 +187,7 @@ flips for `potrf`/`trsm`; the eigensolver builders pack, as the CPU's
 
 | routine class · input | extra memory | how |
 |---|---|---|
-| Hermitian one-triangle (`potrf`; later `potrs`, `lauum`, `sytrf`) · mutable, either order | 0 | in place: pointer and `ld` derived from the stride; a c-prefer buffer through `uplo.flip()` |
+| Hermitian one-triangle (`potrf`; later `potrs`/`lauum`; `sytrf` is the `ldl`/`solve_symmetric` fallback) · mutable, either order | 0 | in place: pointer and `ld` derived from the stride; a c-prefer buffer through `uplo.flip()` |
 | · read-only, either order | 1·N | the fresh result |
 | · no unit stride, mutable | 1·N work + write-back | `overwritable_convert` |
 | `syevd`/`sygvd` (the **full-matrix output**) · mutable, column-major | 0 | in place: the routine writes the eigenvectors into `A` |
@@ -195,7 +198,7 @@ flips for `potrf`/`trsm`; the eigensolver builders pack, as the CPU's
 | `trsm` · `a` off-order, `ConjTrans`, through `cho_solve` | 0 | conj `y`, `Trans`, conj `y` (`trsm_in_place`, the CPU's own reference impl) |
 | `trsm` · `a` off-order, `ConjTrans`, by a direct builder call | 1·N | `conj(Aᵀ)` materialized, as the CPU builder does |
 | `trsm` · `b` with one unit stride | 0 | in place; a row-major `b` by reversed axes with `side` and `uplo` flipped (the role swap), the result reversed back |
-| general class (`getrf`, `geqrf`, `gesvd`, …) | `getrf`/`getri` (and the `lu`, `lu_factor`, `lu_solve`, `det`, `slogdet`, `inv` entries) landed; the rest not translated yet | the CPU thunk's per-slice pack (`pack_r2c`/`unpack_c2r` over `relayout2d`, tight col-major scratch) is the route — `getrf` is the reference translation, see `lapack_solve/xgetrf.rs` and doc.md's memory contract |
+| general class (`getrf`, `getri`, `gesv`, `geqrf`, `orgqr`, `gesvd`) | landed, with the `lu`, `lu_factor`, `lu_solve`, `solve_general`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv` and `matrix_rank` entries | the CPU thunk's per-slice pack (`pack_r2c`/`unpack_c2r` over `relayout2d`, tight col-major scratch) is the route; `sytrf`/`sysv` are the legacy fallback arms of `ldl`/`solve_symmetric`; see `lapack_solve/xgetrf.rs` and doc.md's memory contract |
 
 The full-matrix-output row is the one class where a row-major operand is
 copied in both directions: the routine's result is the whole matrix, so
@@ -411,10 +414,14 @@ info.report(&device, a.view())?;
   reference impl, twinned); the `TRSM` builder itself materializes
   `conj(Aᵀ)` for a direct `ConjTrans`, as the CPU builder does. Moving the
   rewrite into the builder would break the twin.
-- `ldl`, `qr`, `svd`, `eig`, `schur`, `lstsq`, `det`/`slogdet`/`inv`, the
-  matrix functions and the norms are absent on CUDA (declared gaps in the
-  crate doc); nothing hops to the host. `eigh`/`eigvalsh` (eigensolver wave)
-  and `lu`/`lu_factor`/`lu_solve` (the LU family) are translated.
+- `eig`, `schur`, `lstsq` and the matrix functions other than
+  `matrix_power` (`sqrtm`/`logm`/`funm`/`fractional_matrix_power`) are absent
+  on CUDA (declared gaps in the crate doc); nothing hops to the host. The
+  remaining entries are translated: `eigh`/`eigvalsh`, the LU family
+  (`lu`/`lu_factor`/`lu_solve`/`solve_general`), `cholesky`, `cho_factor`,
+  `cho_solve`, `ldl`, `solve_symmetric`, `matrix_power`, `det`/`slogdet`/
+  `inv`, `qr`, `svd`/`svdvals`/`pinv`/`matrix_rank`, and
+  `vector_norm`/`matrix_norm`.
 - The LU family keeps the pivots on the device: `lu_factor`'s public pivots
   are the CPU's `usize` (one `astype` from the seam's `i32`), `lu` writes
   them through `to_perm`, the factor form of `lu_solve` inverts them back to

@@ -362,8 +362,8 @@ where
 // never touches a value — hence no `Add`/`Mul`/`Clone` bound on `T`, and `T` need not implement
 // `ReduceAcc`: only the accumulator type does.
 //
-// `T` and `TOut` are real here: the fold casts the element, and a complex accumulator (now a
-// `ReduceAcc` row) is a struct with no cast from another type. `sum_bool` has its own row.
+// `TOut` is the real accumulator here; `T` may be any CUDA scalar the kernel can read, as the
+// cast is inside the kernel. `sum_bool` has its own row.
 
 impl<T, TOut, D> OpSumDtypeAPI<T, TOut, D> for DeviceCuda
 where
@@ -371,7 +371,7 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType + CudaReal,
+    T: CudaDType,
     TOut: CudaDType + CudaReal + ReduceAcc + num::Zero,
     D: DimAPI,
 {
@@ -391,7 +391,7 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType + CudaReal,
+    T: CudaDType,
     TOut: CudaDType + CudaReal + ReduceAcc + num::One,
     D: DimAPI,
 {
@@ -411,7 +411,7 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType + CudaReal,
+    T: CudaDType,
     TOut: CudaDType + CudaReal + ReduceAcc + num::Float,
     D: DimAPI,
 {
@@ -537,12 +537,13 @@ where
 /// single-accumulator table above.
 ///
 /// The pair is `(Σx, Σx²)` and the writer forms `Σx²/n − (Σx/n)²`, which is the CPU's one-pass
-/// formula (`device_cpu_serial/reduction.rs`: `acc_2/size − mean*mean`). Both slots are the
-/// accumulator's own type, so `TOut = T` and `Real = Self`.
+/// formula (`device_cpu_serial/reduction.rs`: `acc_2/size − mean*mean`). Both slots are `T`; the
+/// second carries `|x|²` with an exactly zero imaginary part for a complex `T`, and the output is
+/// `T::Real`, as on the CPU. For a real `T` the two coincide.
 ///
-/// **Real dtypes only**, for the same reason as `l2_norm`: a complex operand needs `Σx` in `T`
-/// beside `Σ|x|²` in `T::Real`, i.e. two different accumulator types. `num::Float` is what excludes
-/// it.
+/// Complex operands are supported: the writer uses `rstsr_cabs2` and `rstsr_cdiv_count`, and the
+/// accumulator stays `T`, so the complex shuffle is a struct move. `l2_norm`'s real-only
+/// restriction is its own.
 ///
 /// `NaN` is the empty-input fill, matching the CPU: with `n = 0` the formula is `0/0 − 0`.
 /// Applies the var/std `correction` factor to a finished pair reduction.
@@ -651,7 +652,7 @@ macro_rules! impl_var_std_dtype {
                 + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
                 + DeviceCreationAnyAPI<TOut>
                 + OpMulAPI<TOut, TOut, TOut, IxD>,
-            T: CudaDType + CudaReal,
+            T: CudaDType,
             // The accumulator is the *output* type here, so it is the one that must be a real
             // float: `Σx²` in an integer accumulator is not a variance, and a complex pair has no
             // cast from the element.

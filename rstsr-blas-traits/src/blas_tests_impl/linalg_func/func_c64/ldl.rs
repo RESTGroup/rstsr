@@ -192,6 +192,14 @@ fn test_ldl_2x2_blocks() {
         "the factors reconstruct the real-diagonal matrix"
     );
     check_ldl(&real_diag, &result.lu, &result.d, &result.perm, true, true, "complex diagonal ignored");
+    if !super::DESTRUCTIVE_FAIL_IS_NAN {
+        // the CPU leaves the pivot order of the real-diagonal input; a memory
+        // backend may read the dropped imaginary part when choosing interchanges
+        let reference: LdlOutC = rt::linalg::ldl(real_diag.view());
+        assert!(rt::allclose(result.lu.view(), reference.lu.view(), Some(1e-14)), "lu, complex diagonal ignored");
+        assert!(rt::allclose(result.d.view(), reference.d.view(), Some(1e-14)), "d, complex diagonal ignored");
+        assert_eq!(perm_vec(&result.perm), perm_vec(&reference.perm), "perm, complex diagonal ignored");
+    }
     // the diagonal of `d` is stored real
     let d = host_row_major(&result.d);
     for k in 0..2 {

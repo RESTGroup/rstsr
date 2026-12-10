@@ -87,8 +87,10 @@ where
         }
     }
     // the seam's pivots are the legacy pair's i32: narrowed from the generic
-    // entry's 64-bit ones (indices into `1..=n`), never widened
-    *ipiv = pivots.view().astype::<i32>().into_owned();
+    // entry's 64-bit signed pivots (negative for a 2x2 block), then copied
+    // into the caller's tensor
+    let narrowed = pivots.view().astype::<i32>().into_owned();
+    ipiv.assign_f(&narrowed)?;
     Ok(pivots)
 }
 
@@ -110,10 +112,9 @@ where
         b: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
         info: &InfoSlot,
     ) -> Result<()> {
-        // Check leading dimension(s): the CPU thunk's `-5`/`-8` are host checks
-        if order == RowMajor {
-            rstsr_assert!(lda >= n, InvalidLayout, "Lapack SYSV: illegal leading dimension of A (Fortran argument 5)")?;
-        }
+        // the CPU thunk checks A's leading dimension before anything runs; B's
+        // is the builder's `testify_ld` (the seam does not carry it)
+        rstsr_assert!(lda >= n, InvalidLayout, "Lapack SYSV: illegal leading dimension of A (Fortran argument 5)")?;
         // Allocate memory for temporary array(s) and transpose input matrices
         // SAFETY: `a` is a live operand block
         let mut packed_a = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
@@ -156,14 +157,18 @@ where
                     )?;
                 }
             }
-            // Transpose output matrix (the CPU thunk: only on `info == 0`)
+            // Transpose the outputs in the CPU thunk's order: `A`, then `B`
+            // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
+            unsafe { unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)? };
             // SAFETY: `packed_b` borrows `b`, which is unchanged in layout
             unsafe { unpack_c2r(device, order, &packed_b, b.view_mut(), "B", info)? };
             solve_info.report(device, b.view())?;
+        } else {
+            // no right-hand side: the factorization still writes back
+            // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
+            unsafe { unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)? };
         }
-        // Transpose output matrix (the CPU thunk: only on `info == 0`)
-        // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
-        unsafe { unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info) }
+        Ok(())
     }
 }
 
@@ -171,7 +176,7 @@ where
 mod tests {
     use super::*;
     use crate::cusolver_wrap::route::{forced_gate, Gate};
-    use crate::linalg::lapack_solve::sysv::{ZHESV, ZSYSV};
+    use crate::linalg::lapack_solve::sysv::{DSYSV, ZHESV, ZSYSV};
     use num::Complex;
     use rstsr::prelude::*;
 
@@ -227,6 +232,10 @@ mod tests {
         if !crate::registry::is_available() {
             return;
         }
+        if !xsytrf_available() {
+            eprintln!("skip: the loaded cuSOLVER has no Xsytrf entry");
+            return;
+        }
         let generic = solve(true, Some(Gate::Generic)).rstsr_unwrap();
         let legacy = solve(true, Some(Gate::Legacy)).rstsr_unwrap();
         for (generic, legacy) in generic.iter().zip(&legacy) {
@@ -234,5 +243,24 @@ mod tests {
         }
         let err = solve(false, Some(Gate::Legacy)).expect_err("the legacy arm has no Hermitian route");
         assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+    }
+
+    /// `nrhs == 0` factorizes only: the row-major arm still writes the factors
+    /// back, and the zero-column `B` is untouched.
+    #[test]
+    fn zero_right_hand_sides_factor_only() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((vec![4.0f64, 2.0, 2.0, 3.0], [2usize, 2].c(), &device)).into_dim::<Ix2>();
+        let b = rt::asarray((Vec::<f64>::new(), [2usize, 0].c(), &device)).into_dim::<Ix2>();
+        let (a, ipiv, b) =
+            DSYSV::default().a(a.view()).b(b.view()).uplo(Lower).build().rstsr_unwrap().run().rstsr_unwrap();
+        let host_a: Vec<f64> = crate::transfer::d2h_full(a.view().raw()).rstsr_unwrap();
+        assert_ne!(host_a, vec![4.0, 2.0, 2.0, 3.0], "the factors are written back");
+        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+        assert_eq!(pivots.len(), 2);
+        assert_eq!(b.view().shape(), &[2, 0]);
     }
 }

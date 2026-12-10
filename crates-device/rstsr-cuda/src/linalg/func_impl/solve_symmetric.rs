@@ -25,10 +25,11 @@
 
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{solve_plan, solve_stack_f, stack_split_shape};
+use rstsr_linalg_traits::stack::{solve_plan, solve_stack_enumerated_f, stack_split_shape};
 use rstsr_linalg_traits::traits_def::SolveSymmetricAPI;
 
 /// n-dim `solve_symmetric`: solve `a x = b` for a stack `a` of `(M, M)`
@@ -78,8 +79,8 @@ where
         a_converted.as_ref().unwrap().view()
     };
 
-    solve_stack_f(a_view, b, &plan, order, |a_slice, b_slice| {
-        let result = ref_impl_solve_symmetric_f(a_slice.into(), b_slice.into(), hermi, uplo)?;
+    solve_stack_enumerated_f(a_view, b, &plan, order, |i, a_slice, b_slice| {
+        let result = with_slice_index(i, || ref_impl_solve_symmetric_f(a_slice.into(), b_slice.into(), hermi, uplo))?;
         result.clone_to_mut();
         Ok(())
     })

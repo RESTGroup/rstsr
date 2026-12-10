@@ -15,6 +15,7 @@ use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaArith, CudaDType};
 use crate::linalg::lapack_svd::gesvd::CusolverGesvdDriverAPI;
+use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
@@ -56,7 +57,7 @@ where
 
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let result = ref_impl_pinv_f(slice.view(), atol, rtol)?;
+        let result = with_slice_index(i, || ref_impl_pinv_f(slice.view(), atol, rtol))?;
         rank = Ord::max(rank, result.rank);
         let mut pinv_slice = stack_slice_at_mut(pinv.view_mut(), &pinv_stack, i)?.into_dim::<Ix2>();
         pinv_slice.assign_f(result.pinv.view())?;
