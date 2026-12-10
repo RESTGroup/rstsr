@@ -40,9 +40,9 @@ hold and the path-parity test (§9) passes.
   `rstsr-blas-traits/{src/<builder dirs>, driver_impl/}` has a path under
   `rstsr-cuda/src/` with the same name, or with an `x` prefix on the file
   stem when that file calls the library's generic 64-bit entry
-  (`xpotrf.rs` calls `cusolverDnXpotrf`, `potrf.rs` the legacy typed one;
-  a routine with both routes keeps the CPU-named file as the one holding
-  the seam impl and the dispatch). Every `mod.rs` lists its modules in the
+  (`xpotrf.rs` calls `cusolverDnXpotrf`, `xsytrf.rs` the generic
+  `cusolverDnXsytrf`, while `sytrf.rs` keeps the legacy typed call, the seam
+  impl and the dispatch). Every `mod.rs` lists its modules in the
   same order with the same `pub`/`pub(crate)` visibility. (The CPU vendor
   crates reach the shared tree through symlinks; the device crate owns its
   copy of the tree — §3.)
@@ -316,19 +316,20 @@ needs no bridge). Under this rule:
 `trsm`'s translation is the one-branch file the CPU has (cblas takes
 row-major natively; no `_work` tier, no layout branch) — twinned as is.
 
-### The eigensolvers' driver names (the one refusal class)
+### The driver-name refusals (eigensolvers and `svd`)
 
 The CPU `eigh` entry accepts `"ev"`/`"evd"` for the standard form and
-`"gv"`/`"gvd"` for the generalized, and refuses any other name. Rows F/R
-bind one routine per scalar, so the device accepts only the bound names —
-`"evd"` (standard), `"gvd"` (generalized) — and refuses `"ev"`, `"gv"` and
-everything else with `InvalidValue`; `svd` refuses `"gesdd"` (only `"gesvd"`
-is bound). Each refusal is a gap notice, not a translation, until the
-corresponding routine is bound. **No device-only driver
-clause**: the rule adds no escape hatch for a CPU driver name that would
-map to a different device routine — no translated routine needs one here
-(the Jacobi `"evj"`/`"gvj"` drivers are not translated), and if one ever
-appears it is a gap notice for the owner, not a row of §5.
+`"gv"`/`"gvd"` for the generalized, and refuses any other name; the device
+binds `syevd`/`sygvd` only, so it accepts `"evd"`/`"gvd"` and refuses
+`"ev"`, `"gv"` and every other name with `InvalidValue`. The CPU `svd`
+accepts `"gesdd"`/`"gesvd"`; the device accepts only `"gesvd"` and refuses
+`"gesdd"` with `UnImplemented` — cuSOLVER has no divide-and-conquer SVD, so
+that refusal is a declared absence (nothing to bind later), not a pending
+translation. The available drivers are the bound ones. **No device-only
+driver clause**: the rule adds no escape hatch for a CPU driver name that
+would map to a different device routine — no translated routine needs one
+here (the Jacobi `"evj"`/`"gvj"` drivers are not translated), and if one
+ever appears it is a gap notice for the owner, not a row of §5.
 
 ### The eigensolver reference impl splits by routine
 

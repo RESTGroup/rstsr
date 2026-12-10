@@ -4,7 +4,8 @@
 #
 #   1. runs the host-side tests (`--lib`), which are where most of this crate's logic lives: the
 #      reduction plan, the kernel-token substitution checks, the cuBLAS argument derivation, the
-#      index/scan addressing rules. 180 tests, no device required.
+#      index/scan addressing rules. 215 tests at this revision (a snapshot; the count grows), no
+#      device required.
 #   2. compiles the hardware test suite (`tests/*.rs`) so a change that breaks their *signatures*
 #      fails here rather than on the first rented A100.
 #   3. checks, for each pinned CUDA version, that the `cfg`s `build.rs` derives from the cudarc

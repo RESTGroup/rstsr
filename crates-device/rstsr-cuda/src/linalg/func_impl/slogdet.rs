@@ -10,8 +10,10 @@
 //!
 //! The per-slice values stay on the device: `?getrf` then the one-thread
 //! `slogdet` kernel writes them into the batch-shaped outputs slice by slice.
-//! Nothing is read back. A singular slice fails with the factorization's
-//! `info`, as on the CPU.
+//! Nothing is read back. A singular slice follows the tier's failure policy:
+//! by default the failed slice is NaN-filled and the first failure is recorded
+//! in the stream's poison slot (`rt::cuda::linalg::poisoned_f`); the opt-in
+//! `linalg_check_info` flag raises instead, naming the slice.
 //!
 //! See also [`det`](super::det) and [`inv`](super::inv).
 

@@ -9,8 +9,11 @@
 //!
 //! The whole stack goes through `overwritable_convert` once: an immutable
 //! input is factored from a fresh contiguous buffer; a mutable input is
-//! destroyed by the per-slice LU factorization. A singular slice fails with
-//! the factorization's `info`, as on the CPU.
+//! destroyed by the per-slice LU factorization. A singular slice follows the
+//! tier's failure policy: by default the failed slice is NaN-filled and the
+//! first failure is recorded in the stream's poison slot
+//! (`rt::cuda::linalg::poisoned_f`); the opt-in `linalg_check_info` flag
+//! raises instead, naming the slice.
 //!
 //! The per-slice value stays on the device: `?getrf` then the one-thread
 //! `slogdet` kernel (the CPU's `sign * logabsdet.exp()`), written into the

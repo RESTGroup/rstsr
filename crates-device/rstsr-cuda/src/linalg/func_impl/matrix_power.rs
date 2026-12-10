@@ -12,13 +12,16 @@
 //! power is written into the input's own storage when its layout matches the
 //! device order, and into a contiguous work buffer written back by
 //! `clone_to_mut` at the call site otherwise; pass `a.view()` to keep the
-//! input. A singular base with `n < 0` **errors** (`InvalidValue` from the
-//! `GETRF` factorization behind `inv`) — the faer device returns `inf`/`NaN`
-//! entries there instead, and NumPy raises. That error leaves an in-place
-//! input **unspecified**: the slices before the singular one are already
-//! inverted and the singular one holds what the factorization left there
-//! (typically the original values; a work-buffer input is not written back);
-//! pass a view when the input must survive.
+//! input. A singular base with `n < 0` follows the tier's failure policy: by
+//! default the failed slice is NaN-filled and the first failure is recorded in
+//! the stream's poison slot (`rt::cuda::linalg::poisoned_f`), with no error;
+//! the opt-in `linalg_check_info` flag reads the `GETRF` factorization's `info`
+//! back behind `inv` and raises `InvalidValue`, naming the slice. The faer
+//! device returns `inf`/`NaN` entries there instead, and NumPy raises. The
+//! raising path leaves an in-place input **unspecified**: the slices before
+//! the singular one are already inverted and the singular one holds what the
+//! factorization left there (typically the original values; a work-buffer
+//! input is not written back); pass a view when the input must survive.
 //!
 //! See also [`inv`](super::inv).
 

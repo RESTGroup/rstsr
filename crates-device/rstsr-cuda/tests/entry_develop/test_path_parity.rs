@@ -43,7 +43,7 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("src/lapack_eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
     ("src/lapack_eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
     ("src/lapack_lstsq/gelsd.rs", "not translated (general-class gap notice)"),
-    ("src/lapack_svd/gesdd.rs", "not translated (general-class gap notice)"),
+    ("src/lapack_svd/gesdd.rs", "cuSOLVER has no `gesdd`; the generic `Xgesvd` is the only SVD entry"),
     ("driver_impl/cblas/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
     ("driver_impl/cblas/blas3/syhemm.rs", "no syhemm builder or entry on the device (declared gap)"),
     ("driver_impl/lapack/eig/gees.rs", "no general-eigensolver binding is translated"),
@@ -53,7 +53,7 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("driver_impl/lapack/eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
     ("driver_impl/lapack/eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
     ("driver_impl/lapack/lstsq/gelsd.rs", "not translated (general-class gap notice)"),
-    ("driver_impl/lapack/svd/gesdd.rs", "not translated (general-class gap notice)"),
+    ("driver_impl/lapack/svd/gesdd.rs", "cuSOLVER has no `gesdd`; the generic `Xgesvd` is the only SVD entry"),
 ];
 
 /// Routines served by another device tier, and that tier's file (a declared

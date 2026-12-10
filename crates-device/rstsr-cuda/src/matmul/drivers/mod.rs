@@ -388,7 +388,7 @@ const ACCELERATED: [GemmDriver; 5] = GemmDriver::ALL;
 /// |---|---|---|
 /// | `f32 -> f32` | any 32F mode | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
 /// | `f64 -> f64` | `Default` / `Pedantic` | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
-/// | `f64 -> f64` | `EmulatedFixedPoint` | cuBLAS, tiled, naive |
+/// | `f64 -> f64` | `EmulatedFixedPoint` | cuBLAS, `cublasEx` |
 /// | `c32`, `c64` | `Default` / `Pedantic` | cuBLASLt, `cublasEx`, cuBLAS, naive |
 /// | `f16 -> f16` | `Default` / `Pedantic` | cuBLASLt, `cublasEx`, naive |
 /// | `f16 -> f16` | `Acc16F` | cuBLASLt, `cublasEx`, naive |
@@ -398,8 +398,8 @@ const ACCELERATED: [GemmDriver; 5] = GemmDriver::ALL;
 /// (Modes are resolved by [`plan`] first, so `f16 -> f32` under `FastTF32` arrives here as
 /// `Default`.) The tiled and naive kernels are mode-agnostic: they compute in the output precision
 /// (or better), which every mode allows except the fixed-point emulation (native FP64 is a
-/// different arithmetic, so that mode has no reference fallback). Only the cuBLAS drivers read the
-/// plan.
+/// different arithmetic, so that row has neither the tiled nor the naive kernel). Only the cuBLAS
+/// drivers read the plan.
 pub(crate) fn candidates<TA: 'static, TB: 'static, TC: CudaMatMulMode>(mode: &TC::Mode) -> Chain {
     match plan::<TA, TB, TC>(mode) {
         CublasPlan::F32(_) => Chain::new(&ACCELERATED),

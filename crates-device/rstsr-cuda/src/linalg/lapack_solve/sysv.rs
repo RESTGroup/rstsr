@@ -97,6 +97,11 @@ where
 
         let lda = a.view().testify_ld(order, "A")?;
         let mut ipiv = unsafe { empty_f(([n], &device))?.into_dim::<Ix1>() };
+        // the CPU builder validates B's leading dimension before the driver, so
+        // an illegal layout cannot destroy `a` first (the factorization is in place)
+        if nrhs > 0 {
+            b.view().testify_ld(order, "B")?;
+        }
 
         // run driver
         let info = InfoSlot::new_f(device.stream(), "Lapack SYSV", InfoRule::AnyNonzero)?;

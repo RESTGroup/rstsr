@@ -58,8 +58,9 @@ neither `?gesv` nor `?getri`: both are compositions in the CPU routine's
 file, the factorization plus the generic `Xgetrs`. That solve's `info` is
 argument-only, so `gesv` keeps it in a slot of its own (a singular `U` is the
 factorization's `info`, which fails both outputs as `?gesv` does), and
-`getri` inverts by solving `A X = I` against an uploaded identity, relaying
-the solution into the caller's buffer (the CPU inverts in place).
+`getri` inverts by solving `A X = I` against an identity built on the device
+(`eye_f`), relaying the solution into the caller's buffer (the CPU inverts in
+place).
 
 The eigensolvers are translated in the CPU's three tiers (ADR-0009, the
 `lapacke-translation` recipe), in the routine's translation file: the typed
@@ -188,9 +189,10 @@ its rows are the same: the pack and the write-back do not depend on
 The LU builders hand the pivots back 0-based and in the CPU's `i32`: the
 driver tier narrows the generic entry's `i64` (`astype`, one kernel) and the
 builder shifts them (`ipiv_to_zero_based`/`ipiv_to_one_based`, one kernel).
-`getri` adds one H2D upload (the `n x n` identity) and one `relayout2d`
-launch (the solution into the caller's buffer); `gesv`'s row-major arm packs
-and writes back both operands. `lu` adds one `lu_permutation` launch (the
+`getri` adds one `n x n` device identity buffer (built on the device by
+`eye_f`, no upload) and one `relayout2d` launch (the solution into the
+caller's buffer); `gesv`'s row-major arm packs and writes back both
+operands. `lu` adds one `lu_permutation` launch (the
 row indices) and one `lu_pl_into` launch (the unit-lower factor, with the
 rows gathered when `permute_l`), plus `getrf`'s pack on a row-major device;
 `lu_factor` one `astype` (the pivots to the CPU's `usize`); `lu_solve` two
@@ -201,8 +203,8 @@ per slice: both values stay device scalars, `det`'s being the kernel's
 bucket (`sign * exp(logabsdet)`, the CPU's arithmetic in one launch), and
 the stacking entry writes each value into its slot of the batch-shaped
 result (no restaging, no read-back). `inv` adds `?getri` on the
-factor `?getrf` already produced, with its identity upload and `relayout2d`
-write-back. `ldl` adds the pivot kit's four launches per slice
+factor `?getrf` already produced, with its device-built identity and
+`relayout2d` write-back. `ldl` adds the pivot kit's four launches per slice
 (sanitize, split, interchange, invert); `solve_symmetric` reuses the `sysv`
 factorization and its solve; `solve_general` `gesv`'s two calls;
 `matrix_power` one `inv` for a negative power plus the squaring chain of
@@ -302,12 +304,14 @@ The entries carry the deviations their routines force:
   `info`; the device contract keeps the positive `info` as data (a zero pivot
   on `d`) and returns `Result<()>`.
 - `solve_general` is the CPU's `?gesv` composition (`Xgetrf` + `Xgetrs`) with
-  the CPU's argument-only `info` slot; a singular slice raises (or fills NaN
-  under the default policy) as the other LU entries do.
+  the CPU's argument-only `info` slot; a singular slice follows the tier's
+  failure policy: NaN-filled and recorded in the stream's poison slot by
+  default, raised under `linalg_check_info`.
 - `matrix_power` composes the device's own `inv` and the generic `matmul`
-  driver for integer powers, and refuses a negative power of a singular
-  slice. It serves complex input like the other entries: the inverse is the
-  complex `getri` path, and the generic matmul handles `c32`/`c64`.
+  driver for integer powers; a negative power of a singular slice follows the
+  same failure policy (NaN by default, a raise under the check flag). It
+  serves complex input like the other entries: the inverse is the complex
+  `getri` path, and the generic matmul handles `c32`/`c64`.
 - `qr` is the CPU twin down to the `Reduced`/`Complete` modes; `geqrf` takes
   the generic `Xgeqrf` and `orgqr` the typed `?orgqr`/`?ungqr` pair (cuSOLVER
   has no generic `orgqr`), both through the layout branch.

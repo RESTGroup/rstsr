@@ -178,9 +178,11 @@ fn reduce_complex_f32_matches_cpu() {
     assert!((l2 - l2_cpu).abs() <= 1e-5 * (1.0 + l2_cpu.abs()), "c32 l2_norm: got {l2}, want {l2_cpu}");
 }
 
-/// The large-shape templates: a 64-element fold crosses the 32-lane stage-2
-/// boundary, 4096 splits across threads, and eight outputs take the warp
-/// combine. The 12-element fixture above compiles none of them.
+/// The large-shape entry templates: a 64-element fold crosses the 32-lane
+/// stage-2 boundary, the 4096-element fold takes the U4 unroll, and eight
+/// outputs take the one-lane entry. None of these shapes reaches
+/// `choose_split`'s work gate, so the split and combine kernels are covered by
+/// the test below; the 12-element fixture above compiles none of them.
 #[test]
 fn reduce_complex_large_shapes_cover_the_templates() {
     if !rstsr_cuda::registry::is_available() {
@@ -198,7 +200,7 @@ fn reduce_complex_large_shapes_cover_the_templates() {
     let a = rt::asarray((data.clone(), [64, 64].c(), &dev)).into_dim::<Ix2>();
     let b = rt::asarray((data, [64, 64].c(), &cpu)).into_dim::<Ix2>();
 
-    // 4096 contracted elements: split plus the U4 unroll
+    // 4096 contracted elements, one block: the U4 unroll; split stays 1 (under the work gate)
     let sum: c64 = rt::sum_f(a.view()).rstsr_unwrap();
     let sum_cpu: c64 = rt::sum_f(b.view()).rstsr_unwrap();
     close_c64("4096 sum", sum, sum_cpu);
@@ -224,7 +226,8 @@ fn reduce_complex_large_shapes_cover_the_templates() {
     let want: c64 = rt::sum_f(stage2_cpu.view()).rstsr_unwrap();
     close_c64("64 sum", got, want);
 
-    // eight outputs, each with 4096 contracted terms: the warp combine
+    // eight outputs at one lane each: 2^15 contracted work is under the gate, so split stays 1
+    // and no combine kernel launches
     let wide: Vec<c64> = (0..4096 * 8)
         .map(|i| {
             let x = i as f64;
@@ -239,5 +242,99 @@ fn reduce_complex_large_shapes_cover_the_templates() {
     assert_eq!(got.len(), 8);
     for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
         close_c64(&format!("wide sum [{i}]"), *g, *w);
+    }
+}
+
+/// A split reduction combines the per-slice partials in a second kernel, and the
+/// combine template follows the output count and the split. `[1024, 2048]` axis 1
+/// takes 32 lanes and split 4 (thread combine); `[131072, 8]` axis 0 takes one
+/// lane and split 512 (warp combine). `var` repeats both plans with the complex
+/// pair accumulator, and c32 repeats them with the f32 complex accumulator.
+#[test]
+fn reduce_complex_split_covers_both_combine_templates() {
+    if !rstsr_cuda::registry::is_available() {
+        eprintln!("skip: no CUDA device");
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let series64 = |n: usize| -> Vec<c64> {
+        (0..n)
+            .map(|i| {
+                let x = i as f64;
+                c64::new((x * 0.37).sin() + 0.5, (x * 0.11).cos() - 0.25)
+            })
+            .collect()
+    };
+    let series32 = |n: usize| -> Vec<num::Complex<f32>> {
+        (0..n)
+            .map(|i| {
+                let x = i as f32;
+                num::Complex::new((x * 0.37).sin() + 0.5, (x * 0.11).cos() - 0.25)
+            })
+            .collect()
+    };
+    let close_c32 = |name: &str, got: num::Complex<f32>, want: num::Complex<f32>| {
+        assert!((got - want).norm() <= 1e-3 * (1.0 + want.norm()), "{name}: got {got:?}, want {want:?}");
+    };
+
+    // 32 lanes (the in-kernel warp tree), split 4 over 1024 outputs: the thread combine
+    let data = series64(1024 * 2048);
+    let a = rt::asarray((data.clone(), [1024, 2048].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [1024, 2048].c(), &cpu)).into_dim::<Ix2>();
+    let got = host_vec(&rt::sum_with_args_f(a.view(), (1, false)).rstsr_unwrap());
+    let want = rt::sum_with_args_f(b.view(), (1, false)).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), 1024, "thread-combine sum length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c64(&format!("thread-combine sum [{i}]"), *g, *w);
+    }
+    let got = host_vec(&rt::l2_norm_axes_f(a.view(), 1).rstsr_unwrap());
+    let want = rt::l2_norm_axes_f(b.view(), 1).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), 1024, "thread-combine l2_norm length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_f64(&format!("thread-combine l2_norm [{i}]"), *g, *w);
+    }
+    let got = host_vec(&rt::var_axes_f(a.view(), 1).rstsr_unwrap());
+    let want = rt::var_axes_f(b.view(), 1).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), 1024, "thread-combine var length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_f64(&format!("thread-combine var [{i}]"), *g, *w);
+    }
+
+    // one lane, split 512 over eight outputs: the warp combine
+    let data = series64(131072 * 8);
+    let a = rt::asarray((data.clone(), [131072, 8].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [131072, 8].c(), &cpu)).into_dim::<Ix2>();
+    let got = host_vec(&rt::sum_with_args_f(a.view(), (0, false)).rstsr_unwrap());
+    let want = rt::sum_with_args_f(b.view(), (0, false)).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), 8, "warp-combine sum length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c64(&format!("warp-combine sum [{i}]"), *g, *w);
+    }
+    let got = host_vec(&rt::var_axes_f(a.view(), 0).rstsr_unwrap());
+    let want = rt::var_axes_f(b.view(), 0).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), 8, "warp-combine var length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_f64(&format!("warp-combine var [{i}]"), *g, *w);
+    }
+
+    // c32 takes the same two plans with the f32 complex accumulator
+    let data = series32(1024 * 2048);
+    let a = rt::asarray((data.clone(), [1024, 2048].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [1024, 2048].c(), &cpu)).into_dim::<Ix2>();
+    let got = host_vec(&rt::sum_with_args_f(a.view(), (1, false)).rstsr_unwrap());
+    let want = rt::sum_with_args_f(b.view(), (1, false)).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), 1024, "c32 thread-combine sum length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("c32 thread-combine sum [{i}]"), *g, *w);
+    }
+    let data = series32(131072 * 8);
+    let a = rt::asarray((data.clone(), [131072, 8].c(), &dev)).into_dim::<Ix2>();
+    let b = rt::asarray((data, [131072, 8].c(), &cpu)).into_dim::<Ix2>();
+    let got = host_vec(&rt::sum_with_args_f(a.view(), (0, false)).rstsr_unwrap());
+    let want = rt::sum_with_args_f(b.view(), (0, false)).rstsr_unwrap().to_vec();
+    assert_eq!(got.len(), 8, "c32 warp-combine sum length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("c32 warp-combine sum [{i}]"), *g, *w);
     }
 }

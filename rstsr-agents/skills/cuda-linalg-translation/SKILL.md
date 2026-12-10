@@ -73,7 +73,7 @@ the closed list is `driver-translation-parity` §5):
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in `driver_impl/cublas/blas3/trsm.rs`: enqueued on the handle's stream |
-| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in `driver_impl/cusolver/solve/potrf.rs` the workspace-size query (a host call), the workspace buffer, `T::potrf(&handle, uplo, n, a, lda, workspace, lwork, info)?` through `potrf_work`, then the info contract with the same name (§5) |
+| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in `driver_impl/cusolver/solve/xpotrf.rs` the generic `cusolverDnXpotrf`: the `_bufferSize` query (a host call), the `XWorkspace` pair, the FFI call through `potrf_work` (`T::CUDA_DATA_TYPE`/`T::CUDA_COMPUTE_TYPE`), then the info contract with the same name (§5) |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar` (a scalar trait per routine, carrying the library functions only) plus the seam `DeviceCuda: XDriverAPI<T>` (one implementor by construction; the builder names no library atom). `T::Real` from `CudaBlasFloat` (its `BlasFloat` supertrait carries the projection), the FFI atom from the library's scalar trait (§3). A routine trait that writes a real output pins `Real: CudaDType`; a helper with no scalar bound spells `<T as num::complex::ComplexFloat>::Real` |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
 | reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
@@ -223,15 +223,19 @@ matrix, so a pack buffer would be one slice, never a whole-stack pack.
 passes its pointer to the library, and reports it right after the call:
 
 ```rust
-let info = InfoSlot::new_f(device.stream(), "Lapack POTRF")?;   // zeroed
+let info = InfoSlot::new_f(device.stream(), "Lapack POTRF", InfoRule::AnyNonzero)?;   // zeroed
 // .. the library writes through `info.device_ptr()`
 info.report(&device, a.view())?;
 ```
 
-- A nonzero `info` is a failure, as in the CPU's `map_lapack_info`. A
-  routine whose positive `info` is a valid result — `getrf`, where it is
-  the pivot at which the factor became exactly singular — needs a rule;
-  add it with that routine, not before.
+- A nonzero `info` is a failure, as in the CPU's `map_lapack_info`, unless
+  the slot's `InfoRule` says the routine's positive values are data. There
+  are two variants: `AnyNonzero` (the default) and `NegativeOnly` for the
+  `?getrf`/`?sytrf` family, where a positive value is the pivot at which the
+  factor became exactly singular and the factors are complete. The builder
+  picks the rule when it allocates the slot (`getrf`'s `run_with_rule` /
+  `run_with_info`, `sytrf`'s slot, which `ldl` needs as data); the poison
+  kernel and the bridged write-back read it from the slot.
 - **Default: no host read, no sync.** Right after the library call one
   fused kernel NaN-fills the failed slice and records the first failure —
   `{poisoned, routine, slice, info}`, 4 × `i32` in the stream's
@@ -257,11 +261,12 @@ info.report(&device, a.view())?;
   reports, so an eigenvalues-only call still costs two launches (and two
   kernels). A failed generalized slice is NaN in both outputs, and `b`
   (consumed scratch) is not reported.
-- In a stack, the four entries with a report (`cholesky`, `cho_factor`,
-  `eigh`, `eigvalsh`) run each slice's call inside
-  `poison::with_slice_index(i, ..)` — a thread-local, restored on drop —
-  so a failure is reported by its index in the stack. (`cho_solve` and
-  `solve_triangular` carry no `info`.)
+- In a stack, every entry that can report a failure (`cholesky`,
+  `cho_factor`, `eigh`, `eigvalsh`, the LU/det/slogdet/inv/qr/svd/pinv
+  family and the two solves) runs each slice's call inside
+  `poison::with_slice_index(i, ..)` — a thread-local, restored on drop — so
+  a failure is reported by its index in the stack. (`cho_solve`,
+  `solve_triangular` and `lu_solve` carry no `info`.)
 - A routine without `info` (`trsm`) records nothing: the solve entries are
   fully async, and a singular factor is silent, as cuBLAS is.
 
@@ -293,8 +298,10 @@ info.report(&device, a.view())?;
 - The generic `X` entries also take a host workspace: `XWorkspace` backs it
   with page-locked, word-aligned memory. The `*_bufferSize` size is
   independent of the operand address (translation rule:
-  `driver-translation-parity` row Q), and `Xgesvd`'s host workspace makes
-  its call block the host.
+  `driver-translation-parity` row Q). The host workspace is used during the
+  host phase before the call returns, so it may be freed after the return on
+  the tested paths; it does not make `Xgesvd` wait for the device work (the
+  call returns with it still pending).
 - Allocation is stream-ordered where the context has memory pools
   (`cuMemAllocAsync` / `cuMemFreeAsync` on the allocation stream): there a
   dropping `CudaBuffer` adds no synchronization.

@@ -15,7 +15,7 @@ public routine traits.
 | `flags::jobz` | `'N'`/`'V'` → `cusolverEigMode_t` (any other char is `InvalidValue`) |
 | `flags::itype` | `1`/`2`/`3` → `cusolverEigType_t` (any other integer is `InvalidValue`) |
 | `scalar::CusolverScalar` | `type Atom`: the FFI atom of the four scalars, cudarc's complex pair being declared once per library (another type than cuBLAS's). A supertrait of every cuSOLVER routine trait, so a routine file names no cudarc complex type |
-| `x_symbol::*_available` | the run-time probe of the generic 64-bit (`X`) entries: a `OnceLock<bool>` per routine, true when the loaded library resolves the symbol; the build version is only a ceiling, so a binary built for 13.4 can still run on 13.3 and take the legacy arm |
+| `x_symbol::*_available` | the run-time probe of the generic 64-bit (`X`) entries: a `OnceLock<bool>` per routine. In the default mode it asks the loaded library whether the symbol resolves — the build's CUDA feature chooses only which bindings cudarc compiles, so it is neither a ceiling nor a floor; under `dynamic-linking` the symbols are direct-linked and the build feature decides |
 | `route::gate` | `RSTSR_CUDA_GATE=x|generic|legacy` pins an arm for tests; unset or `auto` asks the loaded library, an unrecognized value warns and means `auto` |
 
 Re-exported at the module root: `check` and `CusolverHandle`
@@ -60,8 +60,11 @@ Re-exported at the module root: `check` and `CusolverHandle`
   its legacy arm, or reports `UnImplemented` where there is none. The other
   generic entries (`Xgetrf`, `Xgesvd`, `Xgeqrf`) use cudarc's own
   declarations, which are not version-gated. The host workspace of an `X`
-  call is the page-locked, word-aligned buffer in `XWorkspace`, and the call
-  blocks the host (the workspace pair is a host output). The `*_bufferSize`
+  call is the page-locked, word-aligned buffer in `XWorkspace`; the library
+  uses it during the host phase before the call returns, so it may be freed
+  after the return on the tested paths — `Xgesvd` returns with its device work
+  still pending (`cudaStreamQuery` reports `cudaErrorNotReady`), so a nonzero
+  queried host size is not a host wait. The `*_bufferSize`
   output does not depend on the operand address (the unit test exercises the
   caller pointer, an odd offset and null), so a row-major arm queries with
   null where the call uses a packed scratch.

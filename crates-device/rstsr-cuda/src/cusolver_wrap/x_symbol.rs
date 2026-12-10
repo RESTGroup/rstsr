@@ -8,11 +8,13 @@
 //! `cusolverDnXhetrf` and got the right answer).
 //!
 //! rstsr asks the loaded library for the symbol instead, which is the question
-//! the caller has and the only one that survives both mismatches. The
-//! prototypes are copied from the current headers: these families are
-//! ABI-stable, and the declaration is what cudarc's own would be without its
-//! `cfg`. `dynamic-linking` links them instead (that mode's contract: the
-//! toolkit you build for must have them).
+//! the caller has and the only one that survives both mismatches: in the
+//! default mode the build's CUDA feature chooses only which bindings are
+//! compiled, and the loaded library decides availability. The prototypes are
+//! copied from the current headers: these families are ABI-stable, and the
+//! declaration is what cudarc's own would be without its `cfg`.
+//! `dynamic-linking` links them instead, so there the toolkit the crate was
+//! built for decides — a build without the feature is unavailable.
 
 use crate::cusolver_wrap::route::{gate, Gate};
 use crate::prelude_dev::*;
@@ -119,7 +121,7 @@ const XHETRS_BUFFER_SIZE: &[u8] = b"cusolverDnXhetrs_bufferSize\0";
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
 /// or Hermitian form is reachable: the pin first, then the loaded library.
 pub(crate) fn indefinite_available(hermitian: bool) -> bool {
-    if !cfg!(cusolver_x_symbols) || gate() == Gate::Legacy {
+    if gate() == Gate::Legacy {
         return false;
     }
     static SYMMETRIC: OnceLock<bool> = OnceLock::new();
@@ -130,7 +132,7 @@ pub(crate) fn indefinite_available(hermitian: bool) -> bool {
 
 /// Whether the generic Hermitian solve is reachable.
 pub(crate) fn hermitian_solve_available() -> bool {
-    if !cfg!(cusolver_x_symbols) || gate() == Gate::Legacy {
+    if gate() == Gate::Legacy {
         return false;
     }
     static CACHE: OnceLock<bool> = OnceLock::new();

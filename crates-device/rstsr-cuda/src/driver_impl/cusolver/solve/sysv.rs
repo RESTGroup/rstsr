@@ -113,7 +113,8 @@ where
         info: &InfoSlot,
     ) -> Result<()> {
         // the CPU thunk checks A's leading dimension before anything runs; B's
-        // is the builder's `testify_ld` (the seam does not carry it)
+        // was validated by the builder's `testify_ld` before the factorization
+        // (the seam does not carry it)
         rstsr_assert!(lda >= n, InvalidLayout, "Lapack SYSV: illegal leading dimension of A (Fortran argument 5)")?;
         // Allocate memory for temporary array(s) and transpose input matrices
         // SAFETY: `a` is a live operand block

@@ -1360,8 +1360,24 @@ fn stacked_singular_sysv_reports_its_slot() {
     }
 }
 
-/// Empty systems take the entries' explicit early returns: no launch, no
-/// poison record, and the identity fills of `det`/`slogdet`.
+/// Shape of a stack of `inner`-shaped slices: the batch axes lead under
+/// `RowMajor` and trail under `ColMajor`.
+fn stacked_shape(order: FlagOrder, batch: &[usize], inner: &[usize]) -> Vec<usize> {
+    match order {
+        RowMajor => batch.iter().chain(inner).copied().collect(),
+        ColMajor => inner.iter().chain(batch).copied().collect(),
+    }
+}
+
+/// A zero-filled stack of `inner`-shaped slices in the device order.
+fn zeros_stack(dev: &DeviceCuda, batch: &[usize], inner: &[usize]) -> Tensor<f64, DeviceCuda, IxD> {
+    rt::zeros_f((stacked_shape(dev.default_order(), batch, inner).c(), dev)).unwrap()
+}
+
+/// Empty and zero-size systems: the per-slice `n == 0` returns and the
+/// zero-iteration stack loops, under both device orders. Shapes follow the
+/// order-dependent stack, `det`/`slogdet` fill their identities, an empty RHS
+/// returns an empty solution, and no failure record is left behind.
 #[test]
 fn empty_systems_take_the_early_returns() {
     require_cuda!();
@@ -1393,6 +1409,154 @@ fn empty_systems_take_the_early_returns() {
     let rhs: Tensor<f64, DeviceCuda, Ix3> = rt::zeros_f(([0usize, 3, 1], &dev)).unwrap().into_dim::<Ix3>();
     let x = rt::linalg::solve_general_f((batch.view(), rhs.view())).expect("solve empty batch");
     assert_eq!(x.shape(), &[0, 3, 1]);
+
+    // Both device orders: the matrix axes are the last two shape axes under
+    // RowMajor and the first two under ColMajor, so each logical empty stack
+    // has an order-dependent shape.
+    for order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default().new_stream();
+        dev.set_default_order(order);
+
+        // an empty 2x0 batch: no stack slice is visited
+        let batch = [2usize, 0];
+        let a = zeros_stack(&dev, &batch, &[3, 3]);
+        let det = rt::linalg::det_f(a.view()).expect("det empty batch");
+        assert_eq!(det.shape(), &batch, "det shape, {order:?}");
+        let res = rt::linalg::slogdet_f(a.view()).expect("slogdet empty batch");
+        assert_eq!(res.sign.shape(), &batch, "slogdet sign shape, {order:?}");
+        assert_eq!(res.logabsdet.shape(), &batch, "slogdet logabsdet shape, {order:?}");
+        let inv = rt::linalg::inv_f(a.view()).expect("inv empty batch");
+        assert_eq!(inv.shape(), a.shape(), "inv shape, {order:?}");
+        let ldl = rt::linalg::ldl_f(a.view()).expect("ldl empty batch");
+        assert_eq!(ldl.lu.shape(), a.shape(), "ldl lu shape, {order:?}");
+        assert_eq!(ldl.d.shape(), a.shape(), "ldl d shape, {order:?}");
+        assert_eq!(ldl.perm.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "ldl perm, {order:?}");
+        let lu = rt::linalg::lu_f(a.view()).expect("lu empty batch");
+        assert_eq!(lu.l.shape(), a.shape(), "lu l shape, {order:?}");
+        assert_eq!(lu.u.shape(), a.shape(), "lu u shape, {order:?}");
+        assert_eq!(lu.p.unwrap().shape(), stacked_shape(order, &batch, &[3]).as_slice(), "lu p, {order:?}");
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor empty batch");
+        assert_eq!(packed.lu.shape(), a.shape(), "lu_factor lu shape, {order:?}");
+        assert_eq!(packed.piv.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "lu_factor piv, {order:?}");
+        let power = rt::linalg::matrix_power_f((a.view(), -1)).expect("matrix_power empty batch");
+        assert_eq!(power.shape(), a.shape(), "matrix_power shape, {order:?}");
+        let chol = rt::linalg::cholesky_f(a.view()).expect("cholesky empty batch");
+        assert_eq!(chol.shape(), a.shape(), "cholesky shape, {order:?}");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor empty batch");
+        assert_eq!(factors.c.shape(), a.shape(), "cho_factor shape, {order:?}");
+        let eigh = rt::linalg::eigh_f(a.view()).expect("eigh empty batch");
+        assert_eq!(eigh.eigenvalues.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "eigh w, {order:?}");
+        assert_eq!(eigh.eigenvectors.shape(), a.shape(), "eigh v shape, {order:?}");
+        let w = rt::linalg::eigvalsh_f(a.view()).expect("eigvalsh empty batch");
+        assert_eq!(w.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "eigvalsh shape, {order:?}");
+        let qr = rt::linalg::qr_f((a.view(), QrMode::Reduced)).expect("qr empty batch");
+        assert_eq!(qr.q.shape(), a.shape(), "qr q shape, {order:?}");
+        assert_eq!(qr.r.shape(), a.shape(), "qr r shape, {order:?}");
+        let svd = rt::linalg::svd_f((a.view(), false)).expect("svd empty batch");
+        assert_eq!(svd.s.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "svd s, {order:?}");
+        assert_eq!(svd.u.shape(), a.shape(), "svd u shape, {order:?}");
+        assert_eq!(svd.vt.shape(), a.shape(), "svd vt shape, {order:?}");
+        let vals = rt::linalg::svdvals_f(a.view()).expect("svdvals empty batch");
+        assert_eq!(vals.shape(), stacked_shape(order, &batch, &[3]).as_slice(), "svdvals shape, {order:?}");
+        let pinv = rt::linalg::pinv_f(a.view()).expect("pinv empty batch");
+        assert_eq!(pinv.pinv.shape(), a.shape(), "pinv shape, {order:?}");
+        let rank = rt::linalg::matrix_rank_f((a.view(), None)).expect("matrix_rank empty batch");
+        assert_eq!(rank.shape(), &batch, "matrix_rank shape, {order:?}");
+        let norm = rt::linalg::matrix_norm_f((a.view(), 2)).expect("matrix_norm empty batch");
+        assert_eq!(norm.shape(), &batch, "matrix_norm shape, {order:?}");
+
+        // a 2x3 batch of 0x0 slices: the stack loop runs and each slice takes n == 0
+        let batch = [2usize, 3];
+        let a = zeros_stack(&dev, &batch, &[0, 0]);
+        let det = rt::linalg::det_f(a.view()).expect("det 0x0 slices");
+        assert_eq!(det.shape(), &batch, "det shape, {order:?}");
+        assert!(host_nd(&det).iter().all(|v| *v == 1.0), "det identity, {order:?}");
+        let res = rt::linalg::slogdet_f(a.view()).expect("slogdet 0x0 slices");
+        assert_eq!(res.sign.shape(), &batch, "slogdet sign shape, {order:?}");
+        assert!(host_nd(&res.sign).iter().all(|v| *v == 1.0), "slogdet sign identity, {order:?}");
+        assert!(host_nd(&res.logabsdet).iter().all(|v| *v == 0.0), "slogdet log|det| identity, {order:?}");
+        let inv = rt::linalg::inv_f(a.view()).expect("inv 0x0 slices");
+        assert_eq!(inv.shape(), a.shape(), "inv shape, {order:?}");
+        let ldl = rt::linalg::ldl_f(a.view()).expect("ldl 0x0 slices");
+        assert_eq!(ldl.lu.shape(), a.shape(), "ldl lu shape, {order:?}");
+        assert_eq!(ldl.perm.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "ldl perm, {order:?}");
+        let lu = rt::linalg::lu_f(a.view()).expect("lu 0x0 slices");
+        assert_eq!(lu.l.shape(), a.shape(), "lu l shape, {order:?}");
+        assert_eq!(lu.u.shape(), a.shape(), "lu u shape, {order:?}");
+        assert_eq!(lu.p.unwrap().shape(), stacked_shape(order, &batch, &[0]).as_slice(), "lu p, {order:?}");
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor 0x0 slices");
+        assert_eq!(packed.lu.shape(), a.shape(), "lu_factor lu shape, {order:?}");
+        assert_eq!(packed.piv.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "lu_factor piv, {order:?}");
+        let power = rt::linalg::matrix_power_f((a.view(), 2)).expect("matrix_power 0x0 slices");
+        assert_eq!(power.shape(), a.shape(), "matrix_power shape, {order:?}");
+        let chol = rt::linalg::cholesky_f(a.view()).expect("cholesky 0x0 slices");
+        assert_eq!(chol.shape(), a.shape(), "cholesky shape, {order:?}");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor 0x0 slices");
+        assert_eq!(factors.c.shape(), a.shape(), "cho_factor shape, {order:?}");
+        let eigh = rt::linalg::eigh_f(a.view()).expect("eigh 0x0 slices");
+        assert_eq!(eigh.eigenvalues.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "eigh w, {order:?}");
+        assert_eq!(eigh.eigenvectors.shape(), a.shape(), "eigh v shape, {order:?}");
+        let w = rt::linalg::eigvalsh_f(a.view()).expect("eigvalsh 0x0 slices");
+        assert_eq!(w.shape(), stacked_shape(order, &batch, &[0]).as_slice(), "eigvalsh shape, {order:?}");
+        let rank = rt::linalg::matrix_rank_f((a.view(), None)).expect("matrix_rank 0x0 slices");
+        assert_eq!(rank.shape(), &batch, "matrix_rank shape, {order:?}");
+        assert!(host_nd(&rank).iter().all(|v| *v == 0), "matrix_rank zeros, {order:?}");
+
+        // an empty batch through the solve entries
+        let batch = [2usize, 0];
+        let a = zeros_stack(&dev, &batch, &[3, 3]);
+        let b = zeros_stack(&dev, &batch, &[3, 1]);
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor empty batch");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor empty batch");
+        for x in [
+            rt::linalg::solve_general_f((a.view(), b.view())).expect("solve_general empty batch"),
+            rt::linalg::solve_symmetric_f((a.view(), b.view())).expect("solve_symmetric empty batch"),
+            rt::linalg::solve_triangular_f((a.view(), b.view(), Lower)).expect("solve_triangular empty batch"),
+            rt::linalg::lu_solve_f((&packed.lu, &packed.piv, &b)).expect("lu_solve empty batch"),
+            rt::linalg::cho_solve_f((&factors.c, factors.uplo, &b)).expect("cho_solve empty batch"),
+        ] {
+            assert_eq!(x.shape(), b.shape(), "solve shape, empty batch, {order:?}");
+        }
+
+        // an empty RHS over valid factors: no right-hand side is solved
+        let a = stack(&dev, &[matrix(true, 0, 3), matrix(true, 1, 3), matrix(true, 2, 3)], 3);
+        let b = zeros_stack(&dev, &[3], &[3, 0]);
+        let packed = rt::linalg::lu_factor_f(a.view()).expect("lu_factor empty RHS");
+        let factors = rt::linalg::cho_factor_f(a.view()).expect("cho_factor empty RHS");
+        for x in [
+            rt::linalg::solve_general_f((a.view(), b.view())).expect("solve_general empty RHS"),
+            rt::linalg::solve_symmetric_f((a.view(), b.view())).expect("solve_symmetric empty RHS"),
+            rt::linalg::solve_triangular_f((a.view(), b.view(), Lower)).expect("solve_triangular empty RHS"),
+            rt::linalg::lu_solve_f((&packed.lu, &packed.piv, &b)).expect("lu_solve empty RHS"),
+            rt::linalg::cho_solve_f((&factors.c, factors.uplo, &b)).expect("cho_solve empty RHS"),
+        ] {
+            assert_eq!(x.shape(), b.shape(), "solve shape, empty RHS, {order:?}");
+        }
+
+        let record = rt::cuda::linalg::poisoned_f(&dev).unwrap();
+        assert!(record.is_none(), "no failure record, {order:?}: {record:?}");
+    }
+
+    // a 2-D zero-size matrix: the shape follows the order-independent 2-D rule
+    for (m, n) in [(0usize, 3usize), (3, 0), (0, 0)] {
+        let a: Tensor<f64, DeviceCuda, IxD> = rt::zeros_f((vec![m, n].c(), &dev)).expect("zero-size matrix");
+        let k = m.min(n);
+        let qr = rt::linalg::qr_f((a.view(), QrMode::Reduced)).expect("qr zero size");
+        assert_eq!(qr.q.shape(), &[m, k], "qr q {m}x{n}");
+        assert_eq!(qr.r.shape(), &[k, n], "qr r {m}x{n}");
+        let svd = rt::linalg::svd_f((a.view(), false)).expect("svd zero size");
+        assert_eq!(svd.s.shape(), &[k], "svd s {m}x{n}");
+        assert_eq!(svd.u.shape(), &[m, k], "svd u {m}x{n}");
+        assert_eq!(svd.vt.shape(), &[k, n], "svd vt {m}x{n}");
+        let vals = rt::linalg::svdvals_f(a.view()).expect("svdvals zero size");
+        assert_eq!(vals.shape(), &[k], "svdvals {m}x{n}");
+        let pinv = rt::linalg::pinv_f(a.view()).expect("pinv zero size");
+        assert_eq!(pinv.pinv.shape(), &[n, m], "pinv {m}x{n}");
+        let rank = rt::linalg::matrix_rank_f((a.view(), None)).expect("matrix_rank zero size");
+        assert_eq!(rank.to_scalar(), 0, "matrix_rank {m}x{n}");
+        let norm = rt::linalg::matrix_norm_f((a.view(), 2)).expect("matrix_norm zero size");
+        assert_eq!(norm.to_scalar(), 0.0, "matrix_norm {m}x{n}");
+    }
 
     assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "empty systems leave no failure record");
 }

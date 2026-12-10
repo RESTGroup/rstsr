@@ -51,9 +51,14 @@ pub(crate) unsafe fn gesv_work<T: CudaBlasFloat + CusolverScalar>(
 ) -> Result<()> {
     // the solve's `info` is argument-only, so it has its own slot
     let solve_info = InfoSlot::new_f(device.stream(), "Lapack GESV", InfoRule::AnyNonzero)?;
-    // the CPU thunk checks both leading dimensions before anything runs
+    // the CPU thunk checks both leading dimensions before anything runs; B's
+    // minimum is LAPACK's `n` (the bridge's `nrhs` on the row-major arm)
     rstsr_assert!(lda >= n, InvalidLayout, "Lapack GESV: illegal leading dimension of A (Fortran argument 4)")?;
-    rstsr_assert!(ldb >= nrhs, InvalidLayout, "Lapack GESV: illegal leading dimension of B (Fortran argument 7)")?;
+    let ldb_min = match order {
+        RowMajor => nrhs,
+        ColMajor => n,
+    };
+    rstsr_assert!(ldb >= ldb_min, InvalidLayout, "Lapack GESV: illegal leading dimension of B (Fortran argument 7)")?;
     match order {
         ColMajor => {
             // Call LAPACK function and adjust info (the factorization's slot)
@@ -240,5 +245,25 @@ mod tests {
         let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
         assert_eq!(pivots, [0, 1]);
         assert_eq!(b.view().shape(), &[2, 0]);
+    }
+
+    /// A right-hand side wider than `A`: `nrhs > n` is legal, and the
+    /// column-major arm must check `ldb` against `n`, not against `nrhs`.
+    #[test]
+    fn a_wide_right_hand_side_solves_in_both_storage_orders() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        // A = [[4, 2], [2, 3]], det = 8; B (row-major) = [[6, 1, 3], [7, 2, 4]]
+        let a = rt::asarray((vec![4.0f64, 2.0, 2.0, 3.0], [2usize, 2].c(), &device)).into_dim::<Ix2>();
+        // the same B stored column-major: its leading dimension is `n = 2`
+        let b = rt::asarray((vec![6.0f64, 7.0, 1.0, 2.0, 3.0, 4.0], [2usize, 3].f(), &device)).into_dim::<Ix2>();
+        let (_, _, b) = DGESV::default().a(a.view()).b(b.view()).build().rstsr_unwrap().run().rstsr_unwrap();
+        let host_b: Vec<f64> = crate::transfer::d2h_full(b.view().to_contig(RowMajor).raw()).rstsr_unwrap();
+        let want = [0.5, -0.125, 0.125, 2.0, 0.75, 1.25];
+        for (got, want) in host_b.iter().zip(want) {
+            assert!((got - want).abs() < 1e-14, "{host_b:?}");
+        }
     }
 }

@@ -9,10 +9,12 @@
 //! NaN-filled and recorded in the stream's poison slot, or raised under the
 //! `linalg_check_info` flag).
 //!
-//! The route is the 64-bit generic entry `cusolverDnXpotrf`, available on
-//! every supported toolkit: there is no typed `cusolverDn<t>potrf` twin to
-//! prefer. The operand type is `T::CUDA_DATA_TYPE` and the compute type the
-//! same category (`T::CUDA_COMPUTE_TYPE`, complex included).
+//! The route order prefers the 64-bit generic entry `cusolverDnXpotrf`,
+//! available on every supported toolkit and one `dataTypeA` call for the four
+//! dtypes. The legacy typed `cusolverDn<t>potrf` entries cudarc declares are
+//! the legacy arm; they are not preferred here because this entry is ungated,
+//! so no typed route is wired. The operand type is `T::CUDA_DATA_TYPE` and the
+//! compute type the same category (`T::CUDA_COMPUTE_TYPE`, complex included).
 //!
 //! The file name carries the route: `xpotrf` calls the generic entry, and a
 //! legacy fallback would be `potrf.rs`.

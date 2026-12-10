@@ -19,8 +19,9 @@
 //! - cuSOLVER's `Xgesvd` refuses a wide operand (`m < n`), where the CPU entry takes any shape:
 //!   [`gesvd_wide`] factors the conjugate transpose and relays the factors back (a declared
 //!   deviation, not a translation row).
-//! - `Xgesvd`'s host workspace makes the call block the host until the routine returns; the X
-//!   entries whose queried host size is zero do not.
+//! - `Xgesvd`'s host workspace is used during the host phase before the call returns; it does not
+//!   make the call wait for the device work (measured: the call returns with `cudaStreamQuery`
+//!   still `cudaErrorNotReady`), and a nonzero queried host size is no host wait.
 
 use crate::cusolver_wrap::{check, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;

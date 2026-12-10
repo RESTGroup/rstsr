@@ -145,10 +145,13 @@ second error contract in the tier.
 The other recorded divergence is the driver-name set: the CPU's `eigh`
 accepts `"ev"`/`"evd"` (standard) and `"gv"`/`"gvd"` (generalized), and its
 `svd` accepts `"gesdd"`/`"gesvd"`; CUDA binds `syevd`/`sygvd`/`gesvd`
-only, so `"ev"`, `"gv"` and `"gesdd"` are refused with `InvalidValue`
-(skill `driver-translation-parity` §7 owns the class, and
-`tests/entry_develop/test_linalg_entries.rs` tests it). `eig`/`eigvals`
-have no driver set on either side: they are absent from the device.
+only, so the device refuses `"ev"` and `"gv"` with `InvalidValue` (a CPU
+driver with no device binding) and `"gesdd"` with `UnImplemented` —
+cuSOLVER has no divide-and-conquer SVD, so that refusal is a declared
+absence, not a pending translation (skill `driver-translation-parity` §7
+owns the class, and `tests/entry_develop/test_linalg_entries.rs` tests it).
+`eig`/`eigvals` have no driver set on either side: they are absent from the
+device.
 
 ### 5. Machine layer
 
@@ -162,11 +165,17 @@ workspace size queried on every call (a host call of 0.02–0.15 µs), the
 buffer allocated from the stream-ordered pool. The cuBLAS handle carries
 the lock — every call of the crate goes through `with_math_mode`; the
 cuSOLVER handle is cudarc's `DnHandle`, documented thread-safe. A run-time
-route gate (`cusolver_wrap/route.rs`, `RSTSR_CUDA_GATE`) pins the legacy
-or the generic arm for diagnostics; the generic 64-bit entries cudarc does
-not declare are resolved from the loaded library by name
-(`cusolver_wrap/x_symbol.rs`), with the build-time version as the ceiling
-under `dynamic-linking`; neither route is an `rstsr-ffi` dependency.
+route gate (`cusolver_wrap/route.rs`, `RSTSR_CUDA_GATE`) pins one arm for
+diagnostics: a routine with both routes takes the legacy typed entry where
+the gate says legacy or no generic entry is available (a `dynamic-linking`
+build without the generic bindings), the generic `X` entry otherwise. The
+generic 64-bit entries cudarc does not declare are resolved from the loaded
+library by name (`cusolver_wrap/x_symbol.rs`): in the default
+(non-`dynamic-linking`) mode the build's `cuda-XXXXX` feature only selects
+which bindings cudarc compiles and availability is decided at run time by the
+loaded library's symbols — neither a ceiling nor a floor; under
+`dynamic-linking` the six generic symbols are direct-linked and the build
+feature decides. Neither route is an `rstsr-ffi` dependency.
 
 ### 6. Scope
 

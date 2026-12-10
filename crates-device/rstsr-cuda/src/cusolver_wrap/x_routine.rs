@@ -330,7 +330,8 @@ mod tests {
         }
         let device = DeviceCuda::new(0);
         let handle = device.stream().cusolver().unwrap().cu();
-        let params = Params::new_f().unwrap().cu();
+        let params = Params::new_f().unwrap();
+        let params = params.cu();
         let a = rt::asarray((vec![0.0f64; 24], [6usize, 4].c(), &device)).into_dim::<Ix2>();
         let tau = rt::asarray((vec![0.0f64; 3], [3usize].c(), &device)).into_dim::<Ix1>();
         let w = rt::asarray((vec![0.0f64; 4], [4usize].c(), &device)).into_dim::<Ix1>();
