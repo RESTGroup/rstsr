@@ -66,7 +66,7 @@ unsafe fn getrf_ffi<T: CusolverScalar>(
 /// The workspace pair `Xgetrf` asks for, sized by the toolkit's query.
 ///
 /// # Safety
-/// `a` a live device pointer (alignment only).
+/// `a` is null, or a live device pointer; the query does not read it.
 pub(crate) unsafe fn getrf_workspace<T: CusolverScalar>(
     device: &DeviceCuda,
     handle: &CusolverHandle,
@@ -78,7 +78,7 @@ pub(crate) unsafe fn getrf_workspace<T: CusolverScalar>(
 ) -> Result<XWorkspace> {
     let mut device_bytes = 0;
     let mut host_bytes = 0;
-    // SAFETY: the sizes are host outputs (the pointer is read for alignment only)
+    // SAFETY: the sizes are host outputs; `a` is null or live
     let status = unsafe {
         cusolverDnXgetrf_bufferSize(
             handle.cu(),
@@ -198,14 +198,14 @@ where
         let k = m.min(n);
         // SAFETY: the caller's contract is this function's
         let mut pivots: Tensor<i64, DeviceCuda, Ix1> = unsafe { empty_f(([k], device))?.into_dim::<Ix1>() };
-        // the row-major arm factors the tight packed scratch (`lda_t = m`), so the
-        // query must size for that leading dimension, not the caller's row stride
-        let lda_query = match order {
-            RowMajor => m.max(1),
-            _ => lda,
+        // the row-major arm factors the tight packed scratch (`lda_t = m`); the
+        // query's size is address-independent, so that arm passes null
+        let (a_query, lda_query): (*const T, usize) = match order {
+            RowMajor => (std::ptr::null(), m.max(1)),
+            _ => (a.view().as_ptr(), lda),
         };
-        // SAFETY: live operands; the sizes are host outputs
-        let mut workspace = unsafe { getrf_workspace(device, handle, &params, m, n, a.view().as_ptr(), lda_query)? };
+        // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
+        let mut workspace = unsafe { getrf_workspace(device, handle, &params, m, n, a_query, lda_query)? };
         // SAFETY: `a` is a live m x n operand, `pivots` k integers
         unsafe { getrf_work(device, order, m, n, a, lda, pivots.as_mut_ptr(), &params, &mut workspace, info)? };
         // the seam keeps the CPU's `i32`: convert, then write the caller's tensor

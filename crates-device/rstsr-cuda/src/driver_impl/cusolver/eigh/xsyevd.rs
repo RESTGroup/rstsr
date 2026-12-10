@@ -119,17 +119,17 @@ where
             .stream()
             .cusolver()
             .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-        // Query optimal working array(s) size: no packing needed (a row-major
-        // Hermitian buffer read column-major is its conjugate transpose, of the
-        // same workspace) — the CPU thunk's query short-circuit
-        let lda_query = match order {
-            ColMajor => a.view().testify_ld(ColMajor, "A")?,
-            RowMajor => n.max(1),
+        // Query optimal working array(s) size: the row-major arm factors the
+        // packed scratch; the query's size is address-independent, so that arm
+        // passes null
+        let (a_query, lda_query): (*const T, usize) = match order {
+            ColMajor => (a.view().as_ptr(), a.view().testify_ld(ColMajor, "A")?),
+            RowMajor => (std::ptr::null(), n.max(1)),
         };
         let params = Params::new_f()?;
         let mut device_bytes = 0;
         let mut host_bytes = 0;
-        // SAFETY: live operands; the sizes are host outputs
+        // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
         let status = unsafe {
             cusolverDnXsyevd_bufferSize(
                 handle.cu(),
@@ -138,7 +138,7 @@ where
                 flags::uplo(uplo),
                 i64::try_from(n)?,
                 T::CUDA_DATA_TYPE,
-                a.view().as_ptr().cast::<core::ffi::c_void>(),
+                a_query.cast::<core::ffi::c_void>(),
                 i64::try_from(lda_query)?,
                 T::CUDA_W_TYPE,
                 w.cast::<core::ffi::c_void>(),

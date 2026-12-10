@@ -19,6 +19,8 @@
 //! - cuSOLVER's `Xgesvd` refuses a wide operand (`m < n`), where the CPU entry takes any shape:
 //!   [`gesvd_wide`] factors the conjugate transpose and relays the factors back (a declared
 //!   deviation, not a translation row).
+//! - `Xgesvd`'s host workspace makes the call block the host until the routine returns; the X
+//!   entries whose queried host size is zero do not.
 
 use crate::cusolver_wrap::{check, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
@@ -349,18 +351,19 @@ where
             'S' => m.min(n),
             _ => 0,
         };
-        let (lda_query, ldu_query, ldvt_query) = match order {
-            ColMajor => (lda, ldu, ldvt),
-            RowMajor => (m.max(1), nrows_u.max(1), nrows_vt.max(1)),
-        };
-        // the row-major outputs are written into scratch of the tight shape:
-        // the query asks for the caller's buffers as they are
-        let (u_ptr, vt_ptr) =
-            (u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr()), vt.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()));
+        // The row-major arm factors and writes tight scratch, not the caller's
+        // buffers; the query's size is address-independent, so that arm passes
+        // null for all three operands.
+        let row_major = order == RowMajor;
+        let a_query = if row_major { std::ptr::null() } else { a.view().as_ptr() };
+        let u_query = if row_major { std::ptr::null() } else { u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr()) };
+        let vt_query = if row_major { std::ptr::null() } else { vt.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()) };
+        let (lda_query, ldu_query, ldvt_query) =
+            if row_major { (m.max(1), nrows_u.max(1), nrows_vt.max(1)) } else { (lda, ldu, ldvt) };
         let params = Params::new_f()?;
         let mut device_bytes = 0;
         let mut host_bytes = 0;
-        // SAFETY: live operands; the sizes are host outputs
+        // SAFETY: the sizes are host outputs; the pointers are null or live operands
         let status = unsafe {
             cusolverDnXgesvd_bufferSize(
                 handle.cu(),
@@ -370,15 +373,15 @@ where
                 i64::try_from(m)?,
                 i64::try_from(n)?,
                 T::CUDA_DATA_TYPE,
-                a.view().as_ptr().cast::<core::ffi::c_void>(),
+                a_query.cast::<core::ffi::c_void>(),
                 i64::try_from(lda_query)?,
                 T::CUDA_W_TYPE,
                 s.as_ptr().cast::<core::ffi::c_void>(),
                 T::CUDA_DATA_TYPE,
-                u_ptr.cast::<core::ffi::c_void>(),
+                u_query.cast::<core::ffi::c_void>(),
                 i64::try_from(ldu_query)?,
                 T::CUDA_DATA_TYPE,
-                vt_ptr.cast::<core::ffi::c_void>(),
+                vt_query.cast::<core::ffi::c_void>(),
                 i64::try_from(ldvt_query)?,
                 T::CUDA_COMPUTE_TYPE,
                 &mut device_bytes,

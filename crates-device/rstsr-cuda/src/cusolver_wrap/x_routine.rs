@@ -7,6 +7,7 @@ use crate::cusolver_wrap::{check, flags, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
+use crate::pinned::{DeviceCudaPinned, PinnedBuffer};
 use crate::prelude_dev::*;
 use core::ffi::c_void;
 use cudarc::cusolver::sys::{cusolverDnCreateParams, cusolverDnDestroyParams, cusolverDnParams_t};
@@ -38,19 +39,23 @@ impl Drop for Params {
 }
 
 /// The byte-sized workspace pair of the X routines: one device buffer and one
-/// host buffer, each allocated at the queried size floored at one byte.
+/// host buffer, each allocated at the queried size floored at one byte. The
+/// host buffer is page-locked and word-aligned, where the library may keep
+/// typed data.
 pub(crate) struct XWorkspace {
     device: CudaBuffer<u8>,
-    host: Vec<u8>,
+    host: PinnedBuffer<u64>,
     device_bytes: usize,
     host_bytes: usize,
 }
 
 impl XWorkspace {
     pub(crate) fn new_f(device: &DeviceCuda, device_bytes: usize, host_bytes: usize) -> Result<Self> {
+        let host_words = host_bytes.max(1).div_ceil(core::mem::size_of::<u64>());
+        let pinned = DeviceCudaPinned::new_f(device.ordinal())?;
         Ok(Self {
             device: CudaBuffer::<u8>::new_f(device.stream(), device_bytes.max(1))?,
-            host: vec![0u8; host_bytes.max(1)],
+            host: pinned.zeros_f::<u64>(host_words)?,
             device_bytes,
             host_bytes,
         })
@@ -61,7 +66,7 @@ impl XWorkspace {
     }
 
     pub(crate) fn host_ptr_mut(&mut self) -> *mut c_void {
-        self.host.as_mut_ptr().cast()
+        self.host.ptr().cast()
     }
 
     pub(crate) fn device_bytes(&self) -> usize {
@@ -103,7 +108,6 @@ where
     let params = Params::new_f()?;
     let (mut device_bytes, mut host_bytes) = (0usize, 0usize);
     // SAFETY: the caller guarantees live operands; the sizes are host outputs
-    // (the pointers are read for alignment only)
     let status = unsafe {
         (entry.buffer_size)(
             handle.cu(),
@@ -141,4 +145,239 @@ where
         )
     };
     check(routine, status)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cudarc::cusolver::sys::*;
+    use rstsr::prelude::*;
+
+    /// The X host workspace is word-aligned pinned memory: cuSOLVER may store
+    /// typed data there, not only bytes.
+    #[test]
+    fn host_workspace_is_pinned_and_aligned() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let mut workspace = XWorkspace::new_f(&device, 1, 9).rstsr_unwrap();
+        assert_eq!(workspace.device_bytes(), 1);
+        assert_eq!(workspace.host_bytes(), 9);
+        let host = workspace.host_ptr_mut() as usize;
+        assert_eq!(host % core::mem::align_of::<u64>(), 0);
+        assert_ne!(host, 0);
+    }
+
+    unsafe fn sizes_getrf(
+        handle: cusolverDnHandle_t,
+        params: cusolverDnParams_t,
+        a: *const core::ffi::c_void,
+        lda: i64,
+    ) -> (usize, usize) {
+        let (mut d, mut h) = (0usize, 0usize);
+        // SAFETY: the pointers are test-owned device storage (or null)
+        let status = unsafe {
+            cusolverDnXgetrf_bufferSize(
+                handle,
+                params,
+                4,
+                3,
+                cudaDataType::CUDA_R_64F,
+                a,
+                lda,
+                cudaDataType::CUDA_R_64F,
+                &mut d,
+                &mut h,
+            )
+        };
+        crate::cusolver_wrap::check("getrf query", status).unwrap();
+        (d, h)
+    }
+
+    unsafe fn sizes_potrf(
+        handle: cusolverDnHandle_t,
+        params: cusolverDnParams_t,
+        a: *const core::ffi::c_void,
+        lda: i64,
+    ) -> (usize, usize) {
+        let (mut d, mut h) = (0usize, 0usize);
+        // SAFETY: the pointers are test-owned device storage (or null)
+        let status = unsafe {
+            cusolverDnXpotrf_bufferSize(
+                handle,
+                params,
+                cublasFillMode_t::CUBLAS_FILL_MODE_LOWER,
+                4,
+                cudaDataType::CUDA_R_64F,
+                a,
+                lda,
+                cudaDataType::CUDA_R_64F,
+                &mut d,
+                &mut h,
+            )
+        };
+        crate::cusolver_wrap::check("potrf query", status).unwrap();
+        (d, h)
+    }
+
+    unsafe fn sizes_geqrf(
+        handle: cusolverDnHandle_t,
+        params: cusolverDnParams_t,
+        a: *const core::ffi::c_void,
+        lda: i64,
+        tau: *mut core::ffi::c_void,
+    ) -> (usize, usize) {
+        let (mut d, mut h) = (0usize, 0usize);
+        // SAFETY: the pointers are test-owned device storage (or null)
+        let status = unsafe {
+            cusolverDnXgeqrf_bufferSize(
+                handle,
+                params,
+                4,
+                3,
+                cudaDataType::CUDA_R_64F,
+                a,
+                lda,
+                cudaDataType::CUDA_R_64F,
+                tau,
+                cudaDataType::CUDA_R_64F,
+                &mut d,
+                &mut h,
+            )
+        };
+        crate::cusolver_wrap::check("geqrf query", status).unwrap();
+        (d, h)
+    }
+
+    unsafe fn sizes_syevd(
+        handle: cusolverDnHandle_t,
+        params: cusolverDnParams_t,
+        a: *const core::ffi::c_void,
+        lda: i64,
+        w: *mut core::ffi::c_void,
+    ) -> (usize, usize) {
+        let (mut d, mut h) = (0usize, 0usize);
+        // SAFETY: the pointers are test-owned device storage (or null)
+        let status = unsafe {
+            cusolverDnXsyevd_bufferSize(
+                handle,
+                params,
+                cusolverEigMode_t::CUSOLVER_EIG_MODE_NOVECTOR,
+                cublasFillMode_t::CUBLAS_FILL_MODE_LOWER,
+                4,
+                cudaDataType::CUDA_R_64F,
+                a,
+                lda,
+                cudaDataType::CUDA_R_64F,
+                w,
+                cudaDataType::CUDA_R_64F,
+                &mut d,
+                &mut h,
+            )
+        };
+        crate::cusolver_wrap::check("syevd query", status).unwrap();
+        (d, h)
+    }
+
+    unsafe fn sizes_gesvd(
+        handle: cusolverDnHandle_t,
+        params: cusolverDnParams_t,
+        a: *const core::ffi::c_void,
+        lda: i64,
+        s: *const core::ffi::c_void,
+    ) -> (usize, usize) {
+        let (mut d, mut h) = (0usize, 0usize);
+        let null = core::ptr::null::<core::ffi::c_void>();
+        // SAFETY: the pointers are test-owned device storage (or null)
+        let status = unsafe {
+            cusolverDnXgesvd_bufferSize(
+                handle,
+                params,
+                'N' as core::ffi::c_schar,
+                'N' as core::ffi::c_schar,
+                4,
+                3,
+                cudaDataType::CUDA_R_64F,
+                a,
+                lda,
+                cudaDataType::CUDA_R_64F,
+                s,
+                cudaDataType::CUDA_R_64F,
+                null,
+                1,
+                cudaDataType::CUDA_R_64F,
+                null,
+                1,
+                cudaDataType::CUDA_R_64F,
+                &mut d,
+                &mut h,
+            )
+        };
+        crate::cusolver_wrap::check("gesvd query", status).unwrap();
+        (d, h)
+    }
+
+    /// The `*_bufferSize` result does not depend on the operand address: the
+    /// caller's pointer, an odd-offset pointer and null all size the same
+    /// workspace. The driver tiers may therefore query with the address the
+    /// call will not use (the row-major scratch, or null) without changing the
+    /// allocation.
+    #[test]
+    fn workspace_query_is_pointer_independent() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let handle = device.stream().cusolver().unwrap().cu();
+        let params = Params::new_f().unwrap().cu();
+        let a = rt::asarray((vec![0.0f64; 24], [6usize, 4].c(), &device)).into_dim::<Ix2>();
+        let tau = rt::asarray((vec![0.0f64; 3], [3usize].c(), &device)).into_dim::<Ix1>();
+        let w = rt::asarray((vec![0.0f64; 4], [4usize].c(), &device)).into_dim::<Ix1>();
+        let s = rt::asarray((vec![0.0f64; 3], [3usize].c(), &device)).into_dim::<Ix1>();
+        let base = a.view().as_ptr();
+        // SAFETY: one element past the base stays inside the 24-element buffer
+        let odd = unsafe { base.add(1) };
+        let null = core::ptr::null::<f64>();
+        let tau_ptr = (tau.view().as_ptr() as *mut f64).cast::<core::ffi::c_void>();
+        let w_ptr = (w.view().as_ptr() as *mut f64).cast::<core::ffi::c_void>();
+        let s_ptr = s.view().as_ptr().cast::<core::ffi::c_void>();
+        // SAFETY: every pointer names test-owned device storage (or null)
+        unsafe {
+            let getrf = (sizes_getrf(handle, params, base.cast(), 6), sizes_getrf(handle, params, null.cast(), 6));
+            assert_eq!(getrf.0, getrf.1, "getrf");
+            let potrf = (sizes_potrf(handle, params, base.cast(), 4), sizes_potrf(handle, params, null.cast(), 4));
+            assert_eq!(potrf.0, potrf.1, "potrf");
+            assert_eq!(
+                sizes_geqrf(handle, params, base.cast(), 6, tau_ptr),
+                sizes_geqrf(handle, params, null.cast(), 6, tau_ptr),
+                "geqrf"
+            );
+            assert_eq!(
+                sizes_geqrf(handle, params, odd.cast(), 6, tau_ptr),
+                sizes_geqrf(handle, params, null.cast(), 6, tau_ptr),
+                "geqrf odd"
+            );
+            assert_eq!(
+                sizes_syevd(handle, params, base.cast(), 4, w_ptr),
+                sizes_syevd(handle, params, null.cast(), 4, w_ptr),
+                "syevd"
+            );
+            assert_eq!(
+                sizes_syevd(handle, params, odd.cast(), 4, w_ptr),
+                sizes_syevd(handle, params, null.cast(), 4, w_ptr),
+                "syevd odd"
+            );
+            assert_eq!(
+                sizes_gesvd(handle, params, base.cast(), 6, s_ptr),
+                sizes_gesvd(handle, params, null.cast(), 6, s_ptr),
+                "gesvd"
+            );
+            assert_eq!(
+                sizes_gesvd(handle, params, odd.cast(), 6, s_ptr),
+                sizes_gesvd(handle, params, null.cast(), 6, s_ptr),
+                "gesvd odd"
+            );
+        }
+    }
 }

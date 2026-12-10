@@ -66,7 +66,8 @@ unsafe fn geqrf_ffi<T: CusolverScalar>(
 /// The workspace pair `Xgeqrf` asks for, sized by the toolkit's query.
 ///
 /// # Safety
-/// `a` a live device pointer (alignment only); `tau` a live pointer or null.
+/// `a` is null or a live device pointer; `tau` a live pointer or null. The query
+/// does not read `a`.
 pub(crate) unsafe fn geqrf_workspace<T: CusolverScalar>(
     device: &DeviceCuda,
     handle: &CusolverHandle,
@@ -177,15 +178,15 @@ where
             .cusolver()
             .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
         let params = Params::new_f()?;
-        // the row-major arm factors the tight packed scratch (`lda_t = m`), so the
-        // query must size for that leading dimension, not the caller's row stride
-        let lda_query = match order {
-            RowMajor => m.max(1),
-            _ => lda,
+        // the row-major arm factors the tight packed scratch (`lda_t = m`); the
+        // query's size is address-independent, so that arm passes null
+        let (a_query, lda_query): (*const T, usize) = match order {
+            RowMajor => (std::ptr::null(), m.max(1)),
+            _ => (a.view().as_ptr(), lda),
         };
-        // SAFETY: live operands; the sizes are host outputs
+        // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
         let mut workspace =
-            unsafe { geqrf_workspace(device, handle, &params, m, n, a.view().as_ptr(), lda_query, tau.as_ptr())? };
+            unsafe { geqrf_workspace(device, handle, &params, m, n, a_query, lda_query, tau.as_ptr())? };
         // SAFETY: `a` is a live m x n operand, `tau` k scalars
         unsafe { geqrf_work(device, order, m, n, a, lda, tau, &params, &mut workspace, info) }
     }

@@ -136,16 +136,15 @@ where
             .cusolver()
             .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
         let params = Params::new_f()?;
-        // the row-major arm factors the tight packed scratch (`lda_t = n`), so the
-        // query must size for that leading dimension, not the caller's row stride
-        let lda_query = match order {
-            RowMajor => n.max(1),
-            _ => lda,
+        // the row-major arm factors the tight packed scratch (`lda_t = n`); the
+        // query's size is address-independent, so that arm passes null
+        let (a_query, lda_query): (*const T, usize) = match order {
+            RowMajor => (std::ptr::null(), n.max(1)),
+            _ => (a.view().as_ptr(), lda),
         };
         let mut device_bytes = 0;
         let mut host_bytes = 0;
-        // SAFETY: live operands; the sizes are host outputs (the pointer is
-        // read for alignment only)
+        // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
         let status = unsafe {
             cusolverDnXpotrf_bufferSize(
                 handle.cu(),
@@ -153,7 +152,7 @@ where
                 flags::uplo(uplo),
                 i64::try_from(n)?,
                 T::CUDA_DATA_TYPE,
-                a.view().as_ptr().cast::<core::ffi::c_void>(),
+                a_query.cast::<core::ffi::c_void>(),
                 i64::try_from(lda_query)?,
                 T::CUDA_COMPUTE_TYPE,
                 &mut device_bytes,

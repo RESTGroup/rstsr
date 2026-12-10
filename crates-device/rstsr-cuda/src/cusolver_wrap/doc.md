@@ -60,5 +60,8 @@ Re-exported at the module root: `check` and `CusolverHandle`
   its legacy arm, or reports `UnImplemented` where there is none. The other
   generic entries (`Xgetrf`, `Xgesvd`, `Xgeqrf`) use cudarc's own
   declarations, which are not version-gated. The host workspace of an `X`
-  call is the typed byte buffer in `XWorkspace`, and the call blocks the
-  host (the workspace pair is a host output).
+  call is the page-locked, word-aligned buffer in `XWorkspace`, and the call
+  blocks the host (the workspace pair is a host output). The `*_bufferSize`
+  output does not depend on the operand address (the unit test exercises the
+  caller pointer, an odd offset and null), so a row-major arm queries with
+  null where the call uses a packed scratch.
