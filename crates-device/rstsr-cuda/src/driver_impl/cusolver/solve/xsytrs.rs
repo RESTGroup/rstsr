@@ -6,9 +6,10 @@
 //! composes the two halves the generic API splits — the legacy `?sytrf`
 //! factorization (i32 pivots, typed) and this 64-bit solve (i64 pivots). The
 //! entry is ungated on every supported toolkit but has no `params` argument
-//! and no device/host workspace choice to make: the pair of byte workspaces
-//! is sized by its `bufferSize` entry and floored at one byte, as
-//! `XWorkspace` does for the other generic entries.
+//! and no device/host workspace choice to make: the byte workspaces are sized
+//! by its `bufferSize` entry and the device side is floored at one byte, while
+//! the host pin is skipped when the query asks for none, as `XWorkspace` does
+//! for the other generic entries.
 //!
 //! `dataTypeA` and `dataTypeB` are both the operand type
 //! ([`CusolverScalar::CUDA_DATA_TYPE`]); the library requires them equal,

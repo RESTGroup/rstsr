@@ -58,7 +58,7 @@ use core::mem::MaybeUninit;
 
 use num::{complex::ComplexFloat, Float, Zero};
 
-use crate::dtype::{CudaArith, CudaReal};
+use crate::dtype::{is_complex_cname, CudaArith, CudaReal};
 use crate::kernels::reduce_pair::{reduce_pair_launch, PairOp};
 use crate::kernels::reduce_plan::{classify_reduce_k, ReducePlanK};
 use crate::kernels::reduce_unary::{reduce_unary_launch, AccSpec, ReduceAcc, UnaryOp};
@@ -364,6 +364,24 @@ where
 //
 // `TOut` is the real accumulator here; `T` may be any CUDA scalar the kernel can read, as the
 // cast is inside the kernel. `sum_bool` has its own row.
+//
+// The cast exists in one direction only: a complex element has no real cast (the CPU has no
+// `DTypeCastAPI` for that pair either, so it is rejected there at compile time), while a real
+// element into a complex accumulator would need a scalar-to-complex constructor the fold does not
+// have — that row stays a documented CUDA narrowing.
+
+/// Reject the element→accumulator pair that the kernel's `(@TACC@)(X)` cast cannot express.
+fn check_dtype_accumulator<T: CudaDType, TOut: CudaDType>() -> Result<()> {
+    if is_complex_cname(T::CNAME) && !is_complex_cname(TOut::CNAME) {
+        rstsr_raise!(
+            UnImplemented,
+            "cuda reduce: cannot accumulate a complex element into a real accumulator ({} -> {})",
+            T::CNAME,
+            TOut::CNAME
+        )?;
+    }
+    Ok(())
+}
 
 impl<T, TOut, D> OpSumDtypeAPI<T, TOut, D> for DeviceCuda
 where
@@ -381,6 +399,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Sum, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::zero())
     }
 }
@@ -401,6 +420,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Prod, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::one())
     }
 }
@@ -421,6 +441,7 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Mean, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::nan())
     }
 }
@@ -666,6 +687,7 @@ macro_rules! impl_var_std_dtype {
                 axes: &[isize],
                 correction: Option<f64>,
             ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+                check_dtype_accumulator::<T, TOut>()?;
                 let fill = TOut::nan();
                 let (raw, layout) =
                     reduce_pair_axes_impl::<T, TOut, TOut>(self, $op, a, &la.to_dim::<IxD>()?, axes, fill)?;

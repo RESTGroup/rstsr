@@ -60,11 +60,14 @@ Re-exported at the module root: `check` and `CusolverHandle`
   its legacy arm, or reports `UnImplemented` where there is none. The other
   generic entries (`Xgetrf`, `Xgesvd`, `Xgeqrf`) use cudarc's own
   declarations, which are not version-gated. The host workspace of an `X`
-  call is the page-locked, word-aligned buffer in `XWorkspace`; the library
-  uses it during the host phase before the call returns, so it may be freed
-  after the return on the tested paths — `Xgesvd` returns with its device work
-  still pending (`cudaStreamQuery` reports `cudaErrorNotReady`), so a nonzero
-  queried host size is not a host wait. The `*_bufferSize`
+  call, when the query asks for one, is the page-locked, word-aligned buffer
+  in `XWorkspace`; a zero-byte host workspace is a null pointer, so the pin is
+  skipped (of the measured routines only `Xgesvd` asks for one). The library
+  uses the host workspace during the host phase before the call returns, so it
+  may be freed after the return on the tested paths — `Xgesvd` returns with its
+  device work still pending (`cudaStreamQuery` reports `cudaErrorNotReady`), so
+  a nonzero queried host size is not a host wait. The `*_bufferSize`
   output does not depend on the operand address (the unit test exercises the
-  caller pointer, an odd offset and null), so a row-major arm queries with
-  null where the call uses a packed scratch.
+  caller pointer, an odd offset and null, and null-vs-live U/VT for the
+  `'S'`/`'A'` gesvd jobs), so a row-major arm queries with null where the call
+  uses a packed scratch.

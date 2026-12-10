@@ -338,3 +338,34 @@ fn reduce_complex_split_covers_both_combine_templates() {
         close_c32(&format!("c32 warp-combine sum [{i}]"), *g, *w);
     }
 }
+
+/// A complex element has no real cast, so the `*_dtype` rows reject a real
+/// accumulator before kernel compilation; the CPU rejects the same pair at
+/// compile time. The complex-accumulator pair that does cast still runs.
+#[test]
+fn reduce_dtype_accumulator_mixing_is_diagnosed() {
+    use rstsr_core::prelude_dev::RSTSRError;
+
+    if !rstsr_cuda::registry::is_available() {
+        eprintln!("skip: no CUDA device");
+        return;
+    }
+    let dev = DeviceCuda::new(0);
+    let a = rt::asarray((data_c64(), [3, 4].c(), &dev)).into_dim::<Ix2>();
+
+    for err in [
+        a.sum_with_dtype_f::<f64>(()).unwrap_err(),
+        a.prod_with_dtype_f::<f64>(()).unwrap_err(),
+        a.mean_with_dtype_f::<f64>(()).unwrap_err(),
+        a.var_with_dtype_f::<f64>(()).unwrap_err(),
+        a.std_with_dtype_f::<f64>(()).unwrap_err(),
+    ] {
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "expected UnImplemented: {err:?}");
+    }
+
+    // A real element into a real accumulator is the row the bound allows; the
+    // CPU's real-element-to-complex-accumulator row has no CUDA counterpart.
+    let d = rt::asarray((vec![1.0f64, 2.0, 3.0], [3usize].c(), &dev)).into_dim::<Ix1>();
+    let got: f64 = d.sum_with_dtype_f::<f64>(()).rstsr_unwrap().to_scalar();
+    assert_eq!(got, 6.0);
+}
