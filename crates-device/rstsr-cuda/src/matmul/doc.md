@@ -1,7 +1,7 @@
 Matrix multiplication on [`DeviceCuda`](crate::device::DeviceCuda): `c = alpha * (a @ b) + beta * c`
 for the tensor-level entries of `rstsr-core` ([`rt::matmul`], [`rt::matmul_from`],
 [`rt::matmul_with_output`], their methods on the tensors and the `%` operator), plus the entries
-that name a CUDA compute mode per call ([`TensorCudaMatMulAPI`]).
+that name a compute policy per call ([`TensorCudaMatMulAPI`]).
 
 Every product runs through a **chain of drivers**: cuBLASLt, `cublasGemmEx`, the classic cuBLAS
 entries, a tiled SIMT kernel and a naive kernel, tried in that order until one takes the problem.
@@ -11,7 +11,7 @@ Which routine ran is one flag away ([`CudaRuntimeFlags::trace_matmul`]), and whi
 allowed is another ([`CudaRuntimeFlags::matmul_drivers`]).
 
 The page opens with the entries most programs need, then describes the chain and the type triples
-it serves, how to choose the routine and the compute mode, how to overlap uploads with products on
+it serves, how to choose the routine and the compute policy, how to overlap uploads with products on
 streams, the layouts, the resources the drivers keep, and the numerics.
 
 # Quick start
@@ -50,7 +50,7 @@ the matrix axes (the first two under column-major, see [Layouts and the default 
 leading axes broadcast, and a 1-D operand is promoted to a matrix and dropped again, so `[k] @ [k]`
 is the inner product (a rank-0 tensor). The result is a fresh contiguous tensor on the device, of
 the dtype `Mul` gives the operands (`f16 × f16 → f16`; an `f32` output of `f16` operands is named
-explicitly, see [the compute mode of one call](#the-compute-mode-of-one-call-matmul_from_mode)).
+explicitly, see [the compute policy of one call](#the-compute-policy-of-one-call-matmul_with_policy)).
 
 ## A GEMM into your own output
 
@@ -87,18 +87,20 @@ println!("{big}");
 # assert_eq!(format!("{big}"), "[[ 0 0 0 0]\n [ 0 3 2 0]\n [ 0 7 4 0]\n [ 0 0 0 0]]");
 ```
 
-## The compute mode of one call: `matmul_from_mode`
+## The compute policy of one call: `matmul_with_policy`
 
-The cuBLAS drivers take a *compute mode*: plain `f32` arithmetic, or the tensor-core paths that
-down-convert the inputs (TF32, FP16, BF16), or a pedantic mode that forbids every such shortcut.
-[`rt::matmul`] reads it from the device flags (see [Compute modes](#compute-modes)); the entries of
-[`TensorCudaMatMulAPI`] pass it per call instead. The mode is keyed by the **output** type, so the
-enum is `ComputeType32F` for an `f32` output, `ComputeType64F` for `f64`, and so on, and the
-compiler checks the pairing:
+A *compute policy* names the arithmetic a product may use: `Effective` (the library default),
+`Performant` or `Emulated` (the vendor's floating-point emulation), `Pedantic` (no shortcuts), or
+`Reduced(reduction)` (down-convert the inputs to TF32, FP16 or BF16, or accumulate an `f16`
+product in 16 bits). [`rt::matmul`] reads the device's rules (see [Configuration](#configuration));
+the entries of [`TensorCudaMatMulAPI`] pass a policy, or an ordered list of policies, per call.
+
+A policy is keyed by the **output** type, and the per-call entries name that output at `out`, so a
+mixed-storage product such as `f16 @ f16 -> f32` reads the `f32` rules:
 
 ```rust
 use rstsr::prelude::*;
-use rstsr::cuda::prelude::*; // `ComputeType32F` and `TensorCudaMatMulAPI` are here
+use rstsr::cuda::prelude::*; // `ComputePolicy`, `Reduction` and `TensorCudaMatMulAPI` are here
 
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
@@ -106,23 +108,26 @@ use rstsr::cuda::prelude::*; // `ComputeType32F` and `TensorCudaMatMulAPI` are h
 let a: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 2.0], [3.0, 4.0]], &device);
 let b: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 0.0], [1.0, 1.0]], &device);
 let mut c: Tensor<f32, DeviceCuda> = rt::zeros(([2, 2], &device));
-c.matmul_from_mode(&a, &b, 1.0, 0.0, ComputeType32F::FastTF32);
+c.matmul_from_policy(&a, &b, 1.0, 0.0, ComputePolicy::Reduced(Reduction::Tf32));
 
 // `f16` operands into an `f32` output: `rt::matmul` infers an `f16` output from `Mul`, so the
-// output type is named at `out`, and the mode is that of the `f32` output
+// output type is named at `out`, and the policy is that of the `f32` output
 use half::f16;
 let a16 = rt::tensor_from_nested!([[f16::from_f32(1.0), f16::from_f32(2.0)], [f16::from_f32(3.0), f16::from_f32(4.0)]], &device);
 let b16 = rt::tensor_from_nested!([[f16::from_f32(1.0), f16::from_f32(0.0)], [f16::from_f32(1.0), f16::from_f32(1.0)]], &device);
-let c: Tensor<f32, DeviceCuda> = a16.matmul_with_mode(&b16, ComputeType32F::Pedantic).out::<f32>();
+let c: Tensor<f32, DeviceCuda> = a16.matmul_with_policy(&b16, ComputePolicy::Pedantic).out::<f32>();
 println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
 # assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 ```
 
+The list form, [`TensorCudaMatMulAPI::matmul_with_policies`], replaces the device rules for the
+call and is tried in order: a rule that does not fit the type triple is skipped (it never falls
+back to another arithmetic), and a list none of whose rules fits is an error naming the triple.
 Every entry of the trait has a fallible `_f` twin; the infallible ones panic with the same error
-on a shape that does not follow the rules, on mismatched devices, or when no enabled driver can
-serve the product.
+on a shape that does not follow the rules, on mismatched devices, or when no policy in the list
+can serve the product.
 
 ## Overlapping uploads with products
 
@@ -170,16 +175,18 @@ flow takes 142 ms; the rules behind it, and what breaks the overlap, are in
 | [`rt::matmul`]`(a, b)`, `a.matmul(b)`, `a % b` | `a @ b` | fresh tensor, dtype by `Mul` | [`rt::matmul_f`], `a.matmul_f(b)` |
 | [`rt::matmul_with_output`]`(a, b, c)`, `a.matmul_with_output(b, c)` | `c = a @ b` (`c` not read) | `c`, any mutable view | [`rt::matmul_with_output_f`] |
 | [`rt::matmul_from`]`(c, a, b, alpha, beta)`, `c.matmul_from(a, b, alpha, beta)` | `c = alpha * (a @ b) + beta * c` | `c`, any mutable view | [`rt::matmul_from_f`] |
-| [`TensorCudaMatMulAPI::matmul_from_mode`]`(c, a, b, alpha, beta, mode)` | the GEMM under `mode` | `c` | [`matmul_from_mode_f`](TensorCudaMatMulAPI::matmul_from_mode_f) |
-| [`TensorCudaMatMulAPI::matmul_with_output_mode`]`(a, b, c, mode)` | `c = a @ b` under `mode` | `c` | [`matmul_with_output_mode_f`](TensorCudaMatMulAPI::matmul_with_output_mode_f) |
-| [`TensorCudaMatMulAPI::matmul_with_mode`]`(a, b, mode)`.[`out::<TC>()`](WithMode::out) | `alpha * (a @ b)` into a fresh `TC` output | `Tensor<TC, DeviceCuda, IxD>` | [`out_f`](WithMode::out_f) |
-| [`matmul_with_mode_f`]`(a, b, alpha, mode)` | `alpha * (a @ b)` into a fresh output of the mode's type | `Result<Tensor<TC, DeviceCuda, DC>>` | — (this is the fallible one) |
+| [`TensorCudaMatMulAPI::matmul_from_policy`]`(c, a, b, alpha, beta, policy)` | the GEMM under `policy` | `c` | [`matmul_from_policy_f`](TensorCudaMatMulAPI::matmul_from_policy_f) |
+| [`TensorCudaMatMulAPI::matmul_from_policies`]`(c, a, b, alpha, beta, policies)` | the GEMM under the first policy of the list that fits | `c` | [`matmul_from_policies_f`](TensorCudaMatMulAPI::matmul_from_policies_f) |
+| [`TensorCudaMatMulAPI::matmul_with_output_policy`]`(a, b, c, policy)` | `c = a @ b` under `policy` | `c` | [`matmul_with_output_policy_f`](TensorCudaMatMulAPI::matmul_with_output_policy_f) |
+| [`TensorCudaMatMulAPI::matmul_with_output_policies`]`(a, b, c, policies)` | `c = a @ b` under the list | `c` | [`matmul_with_output_policies_f`](TensorCudaMatMulAPI::matmul_with_output_policies_f) |
+| [`TensorCudaMatMulAPI::matmul_with_policy`]`(a, b, policy)`.[`out::<TC>()`](MatMulWithPolicy::out) | `alpha * (a @ b)` into a fresh `TC` output | `Tensor<TC, DeviceCuda, IxD>` | [`out_f`](MatMulWithPolicy::out_f) |
+| [`TensorCudaMatMulAPI::matmul_with_policies`]`(a, b, policies)`.[`out::<TC>()`](MatMulWithPolicy::out) | the list form, into a fresh `TC` output | `Tensor<TC, DeviceCuda, IxD>` | [`out_f`](MatMulWithPolicy::out_f) |
 
 [`rt::matmul_from`] and [`rt::matmul_with_output`] carry no `Mul` bound: the operands may have
 other dtypes than the output (`f32 @ f64 -> f64`, `f16 @ f16 -> f32`), and the naive kernel casts
 each operand to the output type. [`rt::matmul`] and `%` infer the output from `Mul`, so a product
 of `f16` operands gives an `f16` output; name an `f32` one with `matmul_with_output`, with
-`matmul_from_mode`, or with [`WithMode::out`].
+`matmul_from_policy`, or with [`MatMulWithPolicy::out`].
 
 Related entries: [`rt::tensordot`] is a scheduler over this module (every contraction it plans
 runs on the chain); [`rt::vecdot`], [`rt::outer`] and [`rt::trace`] are their own kernels and do
@@ -195,21 +202,22 @@ and layouts; the implementation is [the chain](#which-cuda-routine-runs).
 
 `c = alpha * (a @ b) + beta * c` is served by a chain of drivers, tried in order until one takes
 the problem. Which drivers are *candidates* is a pure table of the type triple and the compute
-mode; whether a candidate can *express the layout* is answered at run time by each driver, which
+policy; whether a candidate can *express the layout* is answered at run time by each driver, which
 declines with a reason and hands the problem on. A driver that declines enqueues nothing, so
 fall-through cannot change the answer, and an error is returned only when nothing ran.
 
 | [`MatMulDrivers`] flag | routine | serves | declines when |
 |---|---|---|---|
-| `CUBLAS_LT` | `cublasLtMatmul`; the algorithm is chosen by `cublasLtMatmulAlgoGetHeuristic` and cached per problem | every cuBLAS triple below, `Fast16BF` included | the layout has no cuBLAS expression; no algorithm for the problem; `libcublasLt` is not loadable; the workspace could not be allocated |
-| `CUBLAS_EX` | `cublasGemmEx` / `cublasGemmStridedBatchedEx`, the compute type as an argument | every cuBLAS triple below, the FP64 fixed-point emulation from the 13.0 bindings | as above, `libcublas`; the fixed-point emulation when this build has no 13.0 compute type |
-| `CUBLAS` | the typed entries `cublasSgemm`/`Dgemm`/`Cgemm`/`Zgemm` (and strided-batched), the mode as a handle math mode; `cublasSsyrk`/`Dsyrk`/`Csyrk`/`Zsyrk` for [the symmetric form](#the-symmetric-form) | `f32`, `f64`, `c32`, `c64` | as above; a mode with no handle math mode (`Fast16BF`; every mode but `Default` without the CUDA 12.9 bindings) |
+| `CUBLAS_LT` | `cublasLtMatmul`; the algorithm is chosen by `cublasLtMatmulAlgoGetHeuristic` and cached per problem | every cuBLAS triple below, `Reduced(Bf16)` included | the layout has no cuBLAS expression; no algorithm for the problem; `libcublasLt` is not loadable; the workspace could not be allocated |
+| `CUBLAS_EX` | `cublasGemmEx` / `cublasGemmStridedBatchedEx`, the compute type as an argument | every cuBLAS triple below; the FP64 fixed-point and FP32 BF16x9 emulations from their bindings | as above, `libcublas`; an emulation this build has no compute type for |
+| `CUBLAS` | the typed entries `cublasSgemm`/`Dgemm`/`Cgemm`/`Zgemm` (and strided-batched), the policy as a handle math mode; `cublasSsyrk`/`Dsyrk`/`Csyrk`/`Zsyrk` for [the symmetric form](#the-symmetric-form) | `f32`, `f64`, `c32`, `c64` | as above; a policy with no handle math mode (`Reduced(Bf16)`; every policy but `Effective` without the CUDA 12.9 bindings) |
 | `TILED` | the tiled SIMT kernel (`drivers/tiled.rs`, `64 x 64` tiles of the output) | `f32` and `f64`, one dtype throughout; the output strides are free (a transposed output), and an operand needs a unit-stride or extent-1 axis (a reversed operand whose other axis is contiguous) | a batch that is not one linear run; an operand with no unit-stride axis; more than 65535 row tiles or batch slices |
 | `NAIVE` | one thread per output element (`drivers/naive.rs`), full layout addressing | every type triple and every layout the rule table admits | a batch of rank over 16 |
 
 The naive driver accepts everything, so the chain is total for the triples of the rule table. The
-tiled and naive kernels are mode-agnostic: they compute in the output precision or better, which
-every mode allows, so only the cuBLAS drivers read the mode.
+tiled and naive kernels are policy-agnostic: they compute in the output precision or better, which
+`Effective`, `Pedantic` and `Reduced(..)` allow, so a rule with one of those policies can use them.
+They cannot emulate, so `Emulated` and `Performant` are served by the cuBLAS drivers only.
 
 Before the chain, one special form is tried: a fresh output of `a @ a.t()` is half the work of the
 gemm and runs as one `?syrk` call when the conditions hold (see
@@ -217,19 +225,28 @@ gemm and runs as one `?syrk` call when the conditions hold (see
 
 ## Type triples
 
-The candidate table is keyed by `(a, b) -> c`. The middle column is what cuBLAS is told: the
-storage type of the three matrices and the compute type; "32F" is the family of
-[`ComputeType32F`], whose mode the flags or the call carry.
+The candidate table is keyed by `(a, b) -> c` and the policy. The middle column is what cuBLAS is
+told: the storage type of the three matrices and the compute type (the `_PEDANTIC` variants for
+`Pedantic`, `CUBLAS_COMPUTE_32F_FAST_*` for `Reduced(Tf32 | Fp16 | Bf16)`,
+`CUBLAS_COMPUTE_16F` for `Reduced(Acc16F)`, the emulated compute types for `Emulated` and
+`Performant`).
 
 | `(a, b) -> c` | storage, compute | candidates, in order |
 |---|---|---|
-| `f32 -> f32` | `CUDA_R_32F`, 32F (any mode) | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
-| `f64 -> f64` | `CUDA_R_64F`, 64F (`Default`, `Pedantic`) | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
-| `f64 -> f64` under `EmulatedFixedPoint` | fixed-point emulation (classic math mode / 64F emulated compute type) | cuBLAS, `cublasEx` |
-| `Complex<f32> -> Complex<f32>`, `Complex<f64> -> Complex<f64>` | `CUDA_C_32F` / `CUDA_C_64F`, 32F / 64F | cuBLASLt, `cublasEx`, cuBLAS, naive |
-| `f16 -> f16`, `bf16 -> bf16` | `CUDA_R_16F` / `CUDA_R_16BF`, 16F, `f32` scales (`f16` under `Acc16F`) | cuBLASLt, `cublasEx`, naive |
-| `f16 -> f32`, `bf16 -> f32` | half storage, `CUDA_R_32F` output, 32F, `f32` scales | cuBLASLt, `cublasEx`, naive |
+| `f32 -> f32` | `CUDA_R_32F` | `Effective`/`Pedantic`/`Reduced(..)`/`Performant`: cuBLASLt, `cublasEx`, cuBLAS, tiled, naive; `Emulated`: cuBLASLt, `cublasEx`, cuBLAS |
+| `f64 -> f64` | `CUDA_R_64F` | `Effective`/`Pedantic`/`Performant`: cuBLASLt, `cublasEx`, cuBLAS, tiled, naive; `Emulated`: cuBLASLt, `cublasEx`, cuBLAS |
+| `Complex<f32> -> Complex<f32>`, `Complex<f64> -> Complex<f64>` | `CUDA_C_32F` / `CUDA_C_64F` | `Effective`/`Pedantic`/`Performant`: cuBLASLt, `cublasEx`, cuBLAS, naive; `Emulated`: cuBLASLt, `cublasEx`, cuBLAS |
+| `f16 -> f16`, `bf16 -> bf16` | `CUDA_R_16F` / `CUDA_R_16BF`, `f32` scales (`f16` scales under `Reduced(Acc16F)`) | `Effective`/`Pedantic`/`Performant`/`Reduced(Acc16F)`: cuBLASLt, `cublasEx`, naive |
+| `f16 -> f32`, `bf16 -> f32` | half storage, `CUDA_R_32F` output, `f32` scales | `Effective`/`Pedantic`/`Performant`: cuBLASLt, `cublasEx`, naive |
 | integers (`i8` to `i64`, `u8` to `u64`, `isize`, `usize`); operands of different dtypes (`f32 @ f64 -> f64`, `f16 @ bf16 -> f32`, `f32 @ Complex<f64> -> Complex<f64>`, ...) | no cuBLAS problem | naive |
+
+`Emulated` is the narrowest policy: it serves `f32 -> f32` on BF16x9 hardware, `f64 -> f64` and
+`Complex<f64>` throughout, and never half or mixed storage. `Reduced(Tf32 | Fp16 | Bf16)` applies to
+`f32 -> f32` only, and `Reduced(Acc16F)` to `f16 -> f16` only. `Effective`, `Pedantic` and
+`Performant` serve every row: `Performant` may answer with plain arithmetic when the vendor cannot
+emulate, and half or mixed storage runs on the naive kernel. A policy asked for a triple it cannot
+serve is not downgraded: the rule does not fit and the fallback advances (see
+[Policies](#policies)).
 
 A mixed triple needs no entry of its own: [`rt::matmul_from`] and [`rt::matmul_with_output`] carry
 no `Mul` bound, and the naive kernel casts each operand to the output type (the accumulator is
@@ -251,12 +268,12 @@ the other is mirrored across the diagonal by a small kernel. Which output types 
 - `Allow`: `f32` as well.
 - `Disallow`: never; the gemm chain always.
 
-The form follows the compute mode like any driver: `Default` and `Pedantic` take it, a mode that
-changes the arithmetic (`Fast*`, the fixed-point emulation) declines it, because the typed `?syrk`
-entries do not apply a math mode (measured: a `?syrk` under the TF32 math mode is plain `f32`
-arithmetic) and the chain's gemm serves the mode instead. A product that looks alike but is not
-(`beta != 0`, the conjugate transpose `a @ conj(a).t()` where `b` is another buffer, a copy of
-the transpose, a batch) runs the chain as before.
+The form follows the policy like any driver: `Effective` and `Pedantic` take it, a policy that
+changes the arithmetic (`Reduced(..)`, `Emulated`, `Performant`) declines it, because the typed
+`?syrk` entries do not apply a math mode (measured: a `?syrk` under the TF32 math mode is plain
+`f32` arithmetic) and the chain's gemm serves the policy instead. A product that looks alike but
+is not (`beta != 0`, the conjugate transpose `a @ conj(a).t()` where `b` is another buffer, a copy
+of the transpose, a batch) runs the chain as before.
 
 ## What cuBLAS cannot express
 
@@ -281,14 +298,19 @@ unit stride on either axis) or a non-affine batch therefore runs on the naive ke
 
 ## When no enabled driver can serve
 
-An empty enable set, or a set none of whose members is a candidate or can express the layout, is
-an error naming the triple, the shape, the enabled drivers and every refusal; nothing was
-enqueued. [`rt::matmul`] panics with it, [`rt::matmul_f`] returns it:
+Rules are tried in order; a rule that does not fit the triple advances silently, and exhausting
+the list is an error naming the triple, the shape, the output type the rules were keyed on, every
+rule and every route's reason, and the `matmul_drivers` and `workspace_policy` knobs. Nothing was
+enqueued.
+[`rt::matmul`] panics with it, [`rt::matmul_f`] returns it:
 
 ```text
-cuda matmul: no enabled driver can serve double x double -> double (2x2 @ 2x2, batch 1);
-enabled MatMulDrivers(cublasLt); declined: cublasLt: cannot serve: no column-major expression
-(stepped or reversed layout, no unit-stride operand axis, non-affine batch, or a dimension over i32)
+cuda matmul: no route can serve f64 x f64 -> f64 (2x2 @ 2x2, batch 1); output type f64;
+tried: built-in [Effective]: cublasLt: cannot serve: no column-major expression (stepped or
+reversed layout, no unit-stride operand axis, non-affine batch, or a dimension over i32);
+matmul_drivers MatMulDrivers(cublasLt); workspace_policy Auto { cap: 536870912 }; append a
+rule that accepts another arithmetic (such as ComputePolicy::Effective) to `compute_fallback`,
+or pass one in the per-call policy list
 ```
 
 # Choosing the routine: `matmul_drivers`
@@ -305,15 +327,15 @@ driver: a product the driver cannot serve is then the error above, never a diffe
 // this device value: the tiled kernel and the naive kernel, nothing from cuBLAS
 let mut flags = CudaRuntimeFlags::default();
 flags.matmul_drivers = MatMulDrivers::TILED | MatMulDrivers::NAIVE;
-let device = DeviceCuda::new(0).with_flags(flags);
+let device = DeviceCuda::new(0).with_flags(flags.clone());
 
 // or one driver alone, here `cublasGemmEx`
 flags.matmul_drivers = MatMulDrivers::CUBLAS_EX;
-let device = DeviceCuda::new(0).with_flags(flags);
+let device = DeviceCuda::new(0).with_flags(flags.clone());
 
 // or everything but the classic entries (which also switches the symmetric form off)
 flags.matmul_drivers = MatMulDrivers::all() - MatMulDrivers::CUBLAS;
-let device = DeviceCuda::new(0).with_flags(flags);
+let device = DeviceCuda::new(0).with_flags(flags.clone());
 # let _ = (device, flags);
 ```
 
@@ -331,111 +353,418 @@ on the plain device value are *not* `same_device`, even when the pinned flags eq
 default, and a product of the two is a device mismatch. Upload all operands of a product through
 one device value.
 
-To see which routine ran, set [`CudaRuntimeFlags::trace_matmul`]: every launch then prints one
-line to stderr with the triple (`m x k x n`, the batch, the mode), the driver tried and its
-verdict, the symmetric form included:
+To see which routine ran, set [`CudaRuntimeFlags::trace_matmul`]: every attempt then prints one
+line to stderr with the triple (`m x k x n`, the batch), the rule (`rule#i` among the declared
+rules or per-call policies, `built-in` for the `[Effective]` fallback), the policy, the route tried
+and its verdict. The exact format, and the reason a rule that does not fit prints no line, are in
+[the trace subsection](#trace_matmul). The symmetric form is an attempt like any other, so it
+appears as a `syrk` line before the gemm candidates.
 
-```text
-[rstsr-cuda matmul] float x float -> float 2x2x2 batch 1 mode Default: cublasLt -> ran
-[rstsr-cuda matmul] double x double -> double 2x2x2 batch 1 mode Default: cublas (syrk) -> ran
-[rstsr-cuda matmul] double x double -> double 2x2x2 batch 1 mode Default: cublasLt -> declined (cannot serve: no column-major expression (stepped or reversed layout, no unit-stride operand axis, non-affine batch, or a dimension over i32))
-[rstsr-cuda matmul] double x double -> double 2x2x2 batch 1 mode Default: cublasEx -> declined (cannot serve: no column-major expression (stepped or reversed layout, no unit-stride operand axis, non-affine batch, or a dimension over i32))
-[rstsr-cuda matmul] double x double -> double 2x2x2 batch 1 mode Default: cublas -> declined (cannot serve: no column-major expression (stepped or reversed layout, no unit-stride operand axis, non-affine batch, or a dimension over i32))
-[rstsr-cuda matmul] double x double -> double 2x2x2 batch 1 mode Default: tiled -> declined (cannot serve: an operand has no unit-stride axis (strides of the left operand))
-[rstsr-cuda matmul] double x double -> double 2x2x2 batch 1 mode Default: naive -> ran
-[rstsr-cuda matmul] int x int -> int 2x2x2 batch 1 mode (): naive -> ran
-```
+# Configuration
 
-# Compute modes
+A matmul's arithmetic is configured by two runtime settings on
+[`CudaRuntimeFlags`](crate::flags::CudaRuntimeFlags) — an ordered list of compute rules and a
+workspace budget — plus per-call entries for a single product. The settings live in the same two
+layers as the driver set ([Choosing the routine](#choosing-the-routine-matmul_drivers)): a device
+value may pin them with `with_flags`, otherwise it reads the process-global default at launch.
+`CudaRuntimeFlags` is `Clone`, not `Copy`.
 
-## The three families
+- `compute_fallback`: the ordered `Vec<ComputeRule>` of arithmetic rules.
+- `workspace_policy` / `workspace_oom`: the per-stream GEMM scratch budget and what to do when it
+  cannot be allocated.
+- [`TensorCudaMatMulAPI`]: per-call entries that replace the device rules for that call's output
+  type.
 
-The mode is keyed by the **output** type: [`CudaMatMulMode`] names the enum of the output type's
-family, and the flags carry one field per family, so an `f64` call never reads the 32F field.
+## Rules and their order
 
-| flag | read by calls with an output of | variants |
-|---|---|---|
-| [`CudaRuntimeFlags::compute_type_32f`]: [`ComputeType32F`] | `f32`, `Complex<f32>`, or half operands into `f32` | `Default`, `Pedantic`, `Fast16F`, `Fast16BF`, `FastTF32` |
-| [`CudaRuntimeFlags::compute_type_64f`]: [`ComputeType64F`] | `f64`, `Complex<f64>` | `Default`, `Pedantic`, `EmulatedFixedPoint` |
-| [`CudaRuntimeFlags::compute_type_16f`]: [`ComputeType16F`] | `f16`, `bf16` | `Default`, `Pedantic`, `Acc16F` |
+A [`ComputeRule`] pairs one output storage type ([`OutputType`]) with a [`ComputeMode`]: a
+[`ComputePolicy`] and an optional [`FixedMantissaBits`] count.
 
-- `Default`: `CUBLAS_COMPUTE_32F` / `64F`, cuBLAS's default compute, which does not down-convert
-  the inputs: `f32` products in `f32`, `f64` in `f64`; half products accumulate in `f32`.
-- `Pedantic`: the `_PEDANTIC` compute types (`CUBLAS_PEDANTIC_MATH` on the classic handle): exact
-  arithmetic semantics and the specified internal storage format. Served by every accelerated
-  triple and never downgraded.
-- `FastTF32`, `Fast16F`, `Fast16BF` (32F): allow down-converting the `f32` inputs to TF32 (10
-  mantissa bits), FP16 or BF16 (7) for the tensor-core pipes. The crate's tests hold them to a
-  relative error of 1e-2, 1e-2 and 5e-2 against an `f64` reference, where `Default` and `Pedantic`
-  are held to 1e-5.
-- `Acc16F` (16F): accumulate an `f16` product in `f16` (`CUBLAS_COMPUTE_16F`): faster on the
-  tensor cores, and the sum keeps fewer bits than the output rounding alone gives. `bf16` has no
-  16-bit accumulation.
-- `EmulatedFixedPoint` (64F): emulate the `f64` product in fixed point, cuBLAS's
-  `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH`, a win where the native FP64 rate is low (the consumer
-  cards); 1e-9 in the tests. Real `f64` only. The classic handle applies its math mode, and
-  `cublasGemmEx` takes the equivalent 13.x compute type: both measured at about 2.3 TF/s (7.5 ms
-  at 2048^3), against 0.34 TF/s for native FP64. cuBLASLt accepts the same compute type but was
-  measured not to emulate it (0.34 TF/s, exact), so it is not a candidate. It needs `cudarc`'s CUDA
-  13.0 bindings, and it has no reference fallback: the Tiled/Naive kernels compute native FP64, a
-  different arithmetic. [`CudaRuntimeFlags::fixedpoint_mantissa_bits`] sets the mantissa width; `0` keeps
-  the library default, the only value `cudarc` 0.19 can honour (any other is an error naming the
-  field).
+A rule applies to a call whose **output storage type exactly matches** its [`OutputType`]. There is
+no inheritance: a rule for `f32` does not apply to a `Complex<f32>` output, and a rule for `f64`
+does not apply to `Complex<f64>`. A mixed-storage product is keyed by its output, so
+`f16 @ f16 -> f32` reads the `f32` rules (see
+[the mixed-storage trap](#mixed-storage-products-and-resolve_matmul_as)).
 
-## Which driver serves which mode
+For one call:
 
-| mode | cuBLASLt | `cublasGemmEx` | classic cuBLAS | `?syrk` |
-|---|---|---|---|---|
-| `Default` | yes | yes | yes (handle untouched) | yes |
-| `Pedantic` | yes | yes | yes, `CUBLAS_PEDANTIC_MATH` (CUDA 12.9 bindings or newer) | yes |
-| `FastTF32`, `Fast16F` | yes | yes | yes, `CUBLAS_TF32_TENSOR_OP_MATH` / `CUBLAS_TENSOR_OP_MATH` (12.9 or newer) | declines, the gemm serves it |
-| `Fast16BF` | yes | yes | declines, no math mode converts to bf16 | declines, the gemm serves it |
-| `Acc16F` | yes | yes | — (no half entries) | — |
-| `EmulatedFixedPoint` | accepts the 13.x compute type, does not emulate (not a candidate) | yes, `CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT` (13.0 or newer) | yes, `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` (13.0 or newer) | declines, the gemm serves it |
+1. collect the declared rules whose `output` equals the call's output storage type, in declared
+   order;
+2. if none match, use the built-in `[ComputePolicy::Effective]` (the built-in fallback for every
+   supported output type);
+3. otherwise try the matching rules in order; the first one an enabled implementation can honour
+   wins;
+4. `Effective` is never appended to a non-empty matching list: if no declared rule fits, the call
+   fails rather than silently changing its arithmetic.
 
-The `EmulatedFixedPoint` row is measured: `cublasGemmEx` and the classic math mode both ran
-2048^3 in 7.5–7.6 ms (about 2.3 TF/s), while cuBLASLt took the native 0.34 TF/s (50 ms, exact)
-under every emulation descriptor and strategy. Hence `cublasGemmEx` is a candidate and cuBLASLt
-is not. The cfg gate is the binding, not a per-GPU guarantee: Ex was measured here, and a future
-GPU whose Ex route does not emulate would need the same probe before it can be trusted. If a
-future GPU makes cuBLASLt emulate, that is a new measurement (and a new driver table), not
-something a CUDA-version feature can turn on.
+A rule that does not fit the type triple advances **silently**: the list is a fallback chain, not a
+warning mechanism. The failure message reports every rule that was tried (see
+[Exhaustion](#exhaustion)); the trace reports the routes that were reached. The list is finite:
+exhausting it is an error, not a downgrade.
 
-A driver that cannot express a mode declines, and the next candidate runs; forced alone, the
-decline is the error. The fixed-point emulation is the exception to the reference fallback: its
-chain is the two cuBLAS entries, so an unavailable mode errors instead of running native FP64. The
-bindings are chosen by `CUDARC_CUDA_VERSION`, an explicit
-`cuda-XXXXX` feature, or `nvcc`, see the
-[crate documentation](crate#running-the-tests): with the 12.6 bindings the classic entries take no
-math mode at all, so `Pedantic` and the `Fast*` modes leave the classic driver out of a run, and
-the chain still serves them on cuBLASLt and `cublasGemmEx`.
-
-## Modes a triple cannot serve
-
-A mode the triple cannot serve is the family default by the time a driver sees it, silently: the
-`Fast*` modes convert `f32` inputs, so they do not apply to complex inputs nor to half inputs with
-an `f32` output; `Acc16F` scales in `f16`, so a `bf16` output keeps the default; the fixed-point
-emulation is real `f64` only, so `c64` keeps the default. `Pedantic` is served by every accelerated
-triple and is never downgraded.
-
-## Setting a mode
-
-Through the device flags, for every product of the family on that device (the same two layers as
-[`matmul_drivers`](crate::flags::CudaRuntimeFlags::matmul_drivers)):
+[`ComputeRule::for_all`] expands one mode across all six supported output types and
+[`ComputeRule::for_types`] across an explicit list, so a user need not hand-write one row per type
+when the same arithmetic is wanted everywhere:
 
 ```rust
 # use rstsr::prelude::*;
 # use rstsr::cuda::prelude::*;
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 let mut flags = CudaRuntimeFlags::default();
-flags.compute_type_32f = ComputeType32F::FastTF32; // every `f32` product of this device
+// every `f32` product of this device on TF32 tensor cores; the other outputs keep the built-in
+flags.compute_fallback = ComputeRule::for_types([OutputType::F32], ComputePolicy::Reduced(Reduction::Tf32));
 let device = DeviceCuda::new(0).with_flags(flags);
 # let _ = device;
 ```
 
-Or per call, with [the entries of `TensorCudaMatMulAPI`](#the-compute-mode-of-one-call-matmul_from_mode):
-only the mode moves to the call; `matmul_drivers`, `matmul_use_syrk`,
-`fixedpoint_mantissa_bits` and `trace_matmul` still come from the device flags.
+Per-call entries (`matmul_with_policy`, `matmul_with_policies`, and the `_policy`/`_policies`
+forms of `matmul_with_output` and `matmul_from`) **replace** the device rules for that call's output
+type and obey the same ordering and exhaustion rule. The other settings — `matmul_drivers`,
+`matmul_use_syrk`, `trace_matmul`, `workspace_policy`, `workspace_oom` — still come from the
+device flags; a per-call entry changes the arithmetic, not the routes or the budget.
+
+## Policies
+
+| policy | arithmetic |
+|---|---|
+| `Effective` | the library default; no arithmetic control is touched, so the process environment still applies (see [below](#effective-is-environment-sensitive)) |
+| `Performant` | the vendor may use accuracy-preserving emulation when it estimates a win; the strategy is set to `PERFORMANT` explicitly, and a non-emulation result is acceptable |
+| `Pedantic` | stricter arithmetic semantics and reduced algorithmic freedom (`*_PEDANTIC` compute types and `CUBLAS_PEDANTIC_MATH`); not a promise of bitwise IEEE equivalence across devices |
+| `Reduced(Reduction::Tf32)` | down-convert the `f32` inputs to TF32 |
+| `Reduced(Reduction::Fp16)` | down-convert the `f32` inputs to FP16 |
+| `Reduced(Reduction::Bf16)` | down-convert the `f32` inputs to BF16 |
+| `Reduced(Reduction::Acc16F)` | accumulate an `f16` product in 16 bits |
+| `Emulated` | eager floating-point emulation; an emulation-capable algorithm is required, and the rule never falls back to native arithmetic |
+| `Emulated` + `FixedMantissaBits(n)` | the same, with `n` retained mantissa bits (see [Retained mantissa bits](#retained-mantissa-bits)) |
+
+`Reduction` is `#[non_exhaustive]`: a future vendor reduction that does not fit its payload becomes
+a new `Reduction` variant. `ComputeMode` is also `#[non_exhaustive]`; build one with
+`ComputeMode::new(policy)`, `::effective()`, `::performant()`, `::pedantic()`, `::reduced(..)`,
+`::emulated()` or `::emulated_fixed(bits)`, or attach a count with `with_precision`.
+
+`precision` is valid only with `Emulated`: any other combination is a configuration error naming
+the `precision` field, and a zero bit count is rejected. `None` selects the vendor's dynamic
+mantissa control. A fixed count fits `f64`/`c64` outputs; an `f32` output cannot carry one, because
+BF16x9 emulation has no mantissa control.
+
+The complete policy × output-type matrix, as asserted by the tests for a product whose operands and
+output share one storage type (the policy rows by the matrix test; the fixed-count row by the
+fixed-point tests):
+
+| policy | `f32` | `f64` | `c32` | `c64` | `f16` | `bf16` |
+|---|---|---|---|---|---|---|
+| `Effective` | yes | yes | yes | yes | yes | yes |
+| `Pedantic` | yes | yes | yes | yes | yes | yes |
+| `Performant` | yes | yes | yes | yes | yes | yes |
+| `Reduced(Tf32)` | yes | no | no | no | no | no |
+| `Reduced(Fp16)` | yes | no | no | no | no | no |
+| `Reduced(Bf16)` | yes | no | no | no | no | no |
+| `Reduced(Acc16F)` | no | no | no | no | yes | no |
+| `Emulated` | BF16x9 only | yes | no | yes | no | no |
+| `Emulated` + `FixedMantissaBits` | no | yes | no | yes | no | no |
+
+"yes" means the rule fits and the product is within the test's tolerance; "no" means the call is
+refused and the message names the triple and the policy.
+
+- `Effective`, `Pedantic` and `Performant` serve every output type. `Performant` may answer with
+  plain arithmetic when the vendor cannot emulate; the half and mixed triples it admits run on the
+  naive kernel. Integer outputs take no compute rule at all: they always run the naive kernel, and a
+  non-`Effective` per-call rule on an integer output is a configuration error.
+- `Reduced(Tf32 | Fp16 | Bf16)` applies to `f32 x f32 -> f32` only; `Reduced(Acc16F)` to
+  `f16 x f16 -> f16` only (`bf16` has no 16-bit accumulation).
+- `Emulated` fits `f32` (BF16x9), real `f64`, and `Complex<f64>`; never `Complex<f32>`, half, or
+  mixed storage. `Emulated` on `f32` needs compute capability 10.0 or 10.3 and a loaded
+  cuBLAS/cuBLASLt 12.9 or newer, so it is refused on compute capability 12.0. Fixed-point `f64`/`c64`
+  emulation needs compute capability 8.0 or newer and cuBLAS/cuBLASLt 13.0 or newer; the classic and
+  `cublasGemmEx` routes enforce the compute-capability floor, and cuBLASLt additionally requires an
+  algorithm that reports emulation support.
+
+The tests hold `Effective`/`Pedantic` to a relative error of 1e-5 (1e-13 for `f64`), `Performant` to
+1e-3 (1e-9 for `f64`, 2e-2 for the half outputs), `Reduced(Tf32)`/`Reduced(Fp16)` to 1e-2,
+`Reduced(Bf16)` to 5e-2, `Reduced(Acc16F)` to 5e-3 and the fixed-point emulation to 1e-9 against an
+`f64` reference.
+
+## Exhaustion
+
+Exhausting the matching rules is an explicit failure, not a warning and not a silent downgrade: the
+`_f` entries return it and the infallible entries panic with the same text. Nothing has been
+enqueued when it is raised.
+
+The message names the full dtype triple (for example `f64 x f64 -> f64`), the shape, the output type
+the rules were keyed on, every rule that was tried with its reason, and the knobs that would change
+the outcome: `matmul_drivers` and `workspace_policy`. A sample is in
+[When no enabled driver can serve](#when-no-enabled-driver-can-serve).
+
+The reasons are distinct:
+
+- **`does not fit (…)`** — the rule's policy cannot apply to this dtype triple, for example a
+  reduced-precision policy on an `f64` output, `Emulated` on a half output, or a fixed mantissa
+  count on an `f32` output.
+- **`declined (…)`** — a candidate route was reached but refused the problem: no column-major
+  expression, no algorithm, a cuBLAS status, or a missing `libcublas`/`libcublasLt`.
+- **`no emulation-capable algorithm within <cap> workspace cap`** — cuBLASLt's definitive answer for
+  an `Emulated` rule at that budget. It ends the rule's candidate list; the driver chain does not
+  retry the classic entries, because that could silently answer native arithmetic. The next declared
+  rule may still serve the call, or the list is exhausted.
+- **`no enabled driver is a candidate (candidates: …)`** — the rule fits the triple, but
+  [`CudaRuntimeFlags::matmul_drivers`](crate::flags::CudaRuntimeFlags::matmul_drivers) excludes every
+  route that could take it.
+
+## Workspace policy
+
+The GEMM drivers need scratch memory for some algorithms, and fixed-point emulation needs much more
+than the ordinary GEMM kernels. A device configures it with two flags:
+
+| setting | values | default |
+|---|---|---|
+| `workspace_policy` | `Auto { cap }`, `Fixed(bytes)`, `None` | `Auto { cap: 512 MiB }` |
+| `workspace_oom` | `Fail`, `Shrink { floor, steps }` | `Fail` |
+
+`Auto { cap }` is a **ceiling, not a reservation**. The buffer is per stream, grow-only, and is
+allocated only when a route needs it; it never exceeds the cap. A route whose requirement exceeds
+the cap does not fit. `Fixed(bytes)` gives exactly that budget (and a requirement above it does not
+fit); `None` provides no user buffer, so cuBLAS may allocate inside the library (slower, with the
+OOM risk inside the library). For an `Emulated` rule, `None` (or any zero-byte budget) is a refusal:
+`cublasGemmEx` with no workspace was measured to run native arithmetic while returning success, so
+the route refuses instead of launching.
+
+`Auto` uses a **two-tier heuristic query** on cuBLASLt:
+
+1. 32 MiB. This keeps ordinary, non-emulated products on the same algorithms they used before the
+   workspace policy existed.
+2. the cap, only when the first query finds no algorithm, or when a `Performant` query asked for
+   emulation and the chosen algorithm lacks the emulation capability bit.
+
+In practice tier 1 does not return an emulation-capable algorithm, so an `Emulated` rule needs the
+second query (and therefore a cap above 32 MiB) to fit. The trace records the tier as `modest`,
+`cap`, `fixed` or `none` ([`WorkspaceSizing`]). The classic/`cublasGemmEx` routes do not query: a
+non-emulated rule gets the modest tier (32 MiB, or the cap when it is smaller), an emulated one gets
+the whole cap, and `Fixed` gets exactly its budget.
+
+The requirement is not a shape estimate. On cuBLASLt it is the `workspaceSize` of the algorithm the
+heuristic actually chose for the problem, so it changes with the budget: a smaller budget can yield
+a smaller-workspace algorithm rather than a refusal. That is why the policy is budget-driven rather
+than a per-shape formula.
+
+When the crate's own allocation fails with an out-of-memory error, `WorkspaceOom::Fail` returns a
+`MemoryError` naming the required bytes and both knobs. `WorkspaceOom::Shrink { floor, steps }`
+halves the target at most `steps` times, down to `floor`, re-querying cuBLASLt at each budget (the
+classic routes simply retry the allocation at the smaller budget) and retrying the allocation; an
+`Emulated` rule never shrinks to zero. The ladder applies only to the crate's own workspace
+allocation, never to a cuBLAS internal allocation or a device-side failure.
+
+The public queries and controls are:
+
+- `DeviceCuda::gemm_workspace_bytes()` — the bytes currently cached on the device value's stream;
+- `DeviceCuda::release_gemm_workspace()` / `release_gemm_workspace_f()` — detach the handle and
+  release the cached buffer (its memory returns to the stream's pool in stream order);
+- `DeviceCuda::gemm_workspace_requirement::<TA, TB, TC>(m, n, k, batch)` / `_f(..)` — the bytes a
+  contiguous `m x k` by `k x n` product would need, computed without allocating or launching; `_f`
+  returns the decline reason when no rule and route fits;
+- `DeviceCuda::workspace_policy()`, `set_workspace_policy`, `with_workspace_policy`,
+  `workspace_oom()`, `set_workspace_oom`, `with_workspace_oom`.
+
+**The buffer is attached to the classic cuBLAS handle for one call only.** It is installed with
+`cublasSetWorkspace`, used by the call, and then detached by resetting the handle's stream, which
+returns the library to its default workspace pool. Attaching `(NULL, 0)` is never done: that
+disables the default pool and makes the routines that need scratch fail. A release does the same
+reset before the cached buffer is freed, so the handle can never hold a pointer into freed memory; a
+non-GEMM consumer of the same handle (for example the typed `trsm` entries) keeps working after a
+GEMM or a release.
+
+## Mixed-storage products and `resolve_matmul_as`
+
+A rule selects by the **output** storage type, not by the input types. This matters most for a
+product whose operands and output differ:
+
+- `rt::matmul` and `%` infer the output from `Mul`: `f16 @ f16` gives an `f16` output, so it reads
+  the `F16` rules, not the `F32` ones. To get an `f32` output, name it explicitly:
+  `matmul_with_output`, `matmul_from`, `matmul_with_policy(..).out::<f32>()`, or
+  `matmul_with_output_policy` with an `f32` `c`. The call then reads the `F32` rules.
+- A rule keyed on `F16` silently does not apply to `f16 @ f16 -> f32`; a rule keyed on `F32` does.
+  There is no fallthrough from one output type to another, and no real-to-complex inheritance
+  (`f32` rules do not cover `c32`; `f64` rules do not cover `c64`).
+
+The non-launching query follows the same rule. `resolve_matmul` infers the output through `Mul`, so
+for a mixed product use `resolve_matmul_as::<f32, f16, f16, IxD, IxD>(&a, &b)` (or
+`resolve_matmul_shapes::<f16, f16, f32>(m, n, k, batch)` for contiguous shapes) to ask about the
+`f32` output. `resolve_matmul_as` reports the rule and route the call would take, and the workspace
+it would ask for, without launching or allocating.
+
+## `Effective` is environment-sensitive
+
+`Effective` asks for the library default and sets **no** arithmetic control. The process environment is
+therefore still in charge: NVIDIA's variables such as `CUBLAS_EMULATION_STRATEGY` and
+`CUBLAS_EMULATE_SINGLE_PRECISION` (and the double-precision twin) can change the arithmetic of a
+call that requested `Effective`, so the same program can compute differently under a different
+environment. `Effective` is not a reproducibility guarantee.
+
+`Pedantic` sets its own `*_PEDANTIC` compute type (or `CUBLAS_PEDANTIC_MATH` on the classic
+entries), so the environment cannot override it; it is the environment-proof choice. `Performant`
+sets the `PERFORMANT` strategy explicitly, and `Emulated` sets the `EAGER` strategy; neither leaves
+the decision to an environment variable.
+
+## Retained mantissa bits
+
+`FixedMantissaBits(n)` is the number of **retained mantissa bits** in fixed-point emulation. It is
+not an IEEE significant-bit count: binary64 stores 52 mantissa bits (53 bits of significand
+precision including the implicit leading bit), so `FixedMantissaBits(52)` does not mean "exactly
+binary64".
+
+- `precision: None` (the default) selects the vendor's **dynamic** control. The library chooses the
+  count; observed values on this hardware are about 54–61 bits for real `f64` (the exact number
+  depends on the shape, route and chosen algorithm). The vendor silently ignores a dynamic
+  maximum-bit cap.
+- `precision: Some(n)` selects **fixed** control. The readback equals the request exactly when the
+  route honours it (verified for 40, 55 and 8 bits); without `verify_compute`, the count is a
+  request, not a verified guarantee.
+- A low fixed count is **not a speed knob**. Measured at 2048³ `f64`, fixed 8 bits took 97.6 ms
+  against 3.4 ms at 55 bits (about 29x slower) and was far less accurate (1.4e-2 against 1.5e-15
+  relative error). Fixed control buys a known precision, not speed.
+- `precision` is valid only with `Emulated`; any other policy is a configuration error naming the
+  field, and zero is invalid. A fixed count fits `f64`/`c64` outputs; an `f32` output cannot carry
+  one, because BF16x9 emulation has no mantissa control.
+
+As a device-wide rule, with the verification flag turned on so the count is proven:
+
+```rust
+# use rstsr::prelude::*;
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+let mut flags = CudaRuntimeFlags::default();
+// every `f64` product of this device emulated with 55 retained mantissa bits
+flags.compute_fallback = vec![ComputeRule::new(OutputType::F64, ComputeMode::emulated_fixed(55))];
+flags.verify_compute = true;
+let device = DeviceCuda::new(0).with_flags(flags);
+let a = rt::asarray((vec![1.0f64; 16], &device)).into_shape([4, 4]);
+let b = rt::asarray((vec![0.5f64; 16], &device)).into_shape([4, 4]);
+let _ = rt::matmul(&a, &b);
+```
+
+For one call only (the device rules stay as they are), and with the default dynamic count:
+
+```rust
+# use rstsr::prelude::*;
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+let device = DeviceCuda::new(0);
+let a = rt::asarray((vec![1.0f64; 16], &device)).into_shape([4, 4]);
+let b = rt::asarray((vec![0.5f64; 16], &device)).into_shape([4, 4]);
+// fixed 40 bits for this product
+let c = a.matmul_with_policy(&b, ComputeMode::emulated_fixed(40)).out::<f64>();
+// the vendor chooses the count for this one
+let d = a.matmul_with_policy(&b, ComputeMode::emulated()).out::<f64>();
+let _ = (c, d);
+```
+
+`ComputeMode::emulated_fixed(n)` is `ComputeMode::emulated().with_precision(FixedMantissaBits(n))`.
+To learn the count the vendor actually retained, set `verify_compute` and read `verified=` in the
+[`trace_matmul`](#trace_matmul) line.
+
+## Resolving, verifying, and tracing
+
+### `resolve_matmul` family
+
+[`MatMulResolution`] is a record of a policy/route resolution: the triple, the output type the
+rules were keyed on, the matching rule index (`None` for the built-in `Effective`), the policy and
+precision, the route that would run, the workspace it would ask for and how that was sized
+([`WorkspaceSizing`]), and the verdict ([`ResolutionVerdict`]: `Ran` or `Declined(message)`).
+
+The entries are:
+
+| entry | what it resolves |
+|---|---|
+| `DeviceCuda::resolve_matmul::<TA, TB, TC, DA, DB>(&a, &b)` | a product whose output `TC` follows `Mul`; `_f` is the fallible twin |
+| `DeviceCuda::resolve_matmul_as::<TC, TA, TB, DA, DB>(&a, &b)` | the same with an explicit output type, for a mixed-storage product; `_f` twin |
+| `DeviceCuda::resolve_matmul_with_policies::<TC, TA, TB, DA, DB>(&a, &b, modes)` | a per-call mode list, replacing the device rules; `_f` twin |
+| `DeviceCuda::resolve_matmul_shapes::<TA, TB, TC>(m, n, k, batch)` | a contiguous `m x k` by `k x n` product (with an optional leading batch axis), from its shape alone; `_f` twin |
+| `DeviceCuda::gemm_workspace_requirement::<TA, TB, TC>(m, n, k, batch)` | just the workspace bytes of that contiguous product; `_f` twin returns the decline reason |
+
+None of these launch a kernel or allocate the GEMM workspace; they may query cuBLASLt and populate
+its algorithm cache. When no rule and route fits, the record's `driver` is `None` and `verdict` is
+`Declined(message)` with the exhaustion message. A resolution that reports `Ran` means the selected
+rule and route can serve the problem; `workspace_bytes` is what the route would ask for. A fresh
+output's address is unknown before a launch, so its cuBLASLt alignment class is resolved as the
+most-aligned one. `MatMulResolution::trace_line(m, k, n, batch)` formats the same line the trace
+flag prints.
+
+### `verify_compute`
+
+`verify_compute` is an opt-in flag that proves a fixed-point emulated product actually emulated. For
+an `Emulated` `f64` or `c64` rule on the fixed-point routes, the driver primes a device
+mantissa-count slot with a sentinel, wires it into the emulation controls for the one launch,
+synchronizes the stream once after the call, and reads the slot:
+
+- if the slot still holds the sentinel (or is non-positive), emulation did not run: the call fails
+  with a `RuntimeError`;
+- if a fixed mantissa count was requested and the readback differs, the call fails naming both
+  counts;
+- otherwise the readback is the retained bit count, recorded as `verified` in the resolution and as
+  `verified=<bits>` in the trace.
+
+`Performant` accepts both outcomes: it records a positive readback when the vendor emulated and
+records nothing when it did not; it never fails the verification. `Emulated` `f32` (BF16x9) has no
+mantissa readback, so it is enforced by the capability checks only, not by this tier. Without
+`verify_compute`, a successful call proves the route accepted the policy, not that the vendor
+emulated.
+
+### `trace_matmul`
+
+Set [`CudaRuntimeFlags::trace_matmul`](crate::flags::CudaRuntimeFlags::trace_matmul) to print one
+line to stderr per **attempt**: the syrk attempt and each enabled candidate route. A rule that does
+not fit the triple, and a rule whose every candidate is disabled, print no line; the exhaustion
+message reports them. The exact formats, from the unit-tested `trace_line`:
+
+```text
+[rstsr-cuda matmul] f64 x f64 -> f64 2048x2048x2048 batch 1 rule#0 Emulated prec=fixed(55) cublasLt: ran (ws 308 MiB, cap) verified=55
+[rstsr-cuda matmul] f32 x f32 -> f32 4x5x6 batch 2 built-in Effective syrk: ran (ws 0 B, none)
+[rstsr-cuda matmul] f64 x f64 -> f64 512x512x512 batch 1 rule#1 Emulated cublasLt: declined (no emulation-capable algorithm within 32 MiB workspace cap)
+```
+
+The pieces are: the triple; `m x k x n` and the batch; `rule#i` or `built-in`; the policy; `prec=`
+when a fixed count was requested; the route (`syrk`, `cublasLt`, `cublasEx`, `cublas`, `tiled`,
+`naive`); `ran (ws …, sizing)` with the workspace and its sizing tier, or `declined (reason)`; and
+`verified=<bits>` only under `verify_compute` when the route could read the count back.
+
+## Which driver serves which policy
+
+| policy | cuBLASLt | `cublasGemmEx` | classic cuBLAS | `?syrk` | tiled/naive |
+|---|---|---|---|---|---|
+| `Effective` | yes | yes | yes (handle untouched) | yes | yes |
+| `Pedantic` | yes | yes | yes, `CUBLAS_PEDANTIC_MATH` (CUDA 12.9 bindings or newer) | yes | yes |
+| `Reduced(Tf32)`, `Reduced(Fp16)` | yes | yes | yes, `CUBLAS_TF32_TENSOR_OP_MATH` / `CUBLAS_TENSOR_OP_MATH` (12.9 or newer) | declines, the gemm serves it | yes |
+| `Reduced(Bf16)` | yes | yes | declines, no math mode converts to bf16 | declines, the gemm serves it | yes |
+| `Reduced(Acc16F)` | yes | yes | — (no half entries) | — | yes (the kernel accumulates in `f32`) |
+| `Emulated`, `f64`/`c64` | yes, 13.0 or newer; the algorithm must report emulation support | yes, `CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT` (13.0 or newer) | yes, `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` (13.0 or newer); the typed complex entry emulates too | declines | declines (they cannot emulate) |
+| `Emulated`, `f32` | yes, BF16x9 (compute capability 10.0/10.3, cuBLASLt 12.9 or newer) | yes, `CUBLAS_COMPUTE_32F_EMULATED_16BFX9` (same requirements) | yes, `CUBLAS_FP32_EMULATED_BF16X9_MATH` (same requirements) | declines | declines (they cannot emulate) |
+| `Performant` | yes; sets `PERFORMANT`, plain arithmetic when emulation is unavailable | yes; same | yes; same | declines | yes on the triples the cuBLAS entries do not take (half and mixed storage run here) |
+
+A driver that cannot express a policy declines, and the next candidate runs; forced alone, the
+decline is the error. An `Emulated` rule has no reference fallback: its candidate list is the
+cuBLAS drivers only, and a cuBLASLt `no emulation-capable algorithm` answer ends the rule rather
+than letting the classic entries answer native arithmetic (see [Exhaustion](#exhaustion)).
+
+The capabilities are checked at run time against the **loaded** libraries and the device, not the
+build's feature set: an in-crate symbol lookup, `cublasGetVersion_v2`/`cublasLtGetVersion`, the
+device's compute capability, and the cuBLASLt algorithm capability bit. The bindings are chosen by
+`CUDARC_CUDA_VERSION`, an explicit `cuda-XXXXX` feature, or `nvcc`, see the
+[crate documentation](crate#running-the-tests): with the 12.6 bindings the classic entries take no
+math mode at all, so `Pedantic` and the `Reduced(..)` policies leave the classic driver out of a run,
+and the chain still serves them on cuBLASLt and `cublasGemmEx`.
+
+## Per-call policies
+
+Through the device flags, the rules apply to every product of the device (the same two layers as
+[`matmul_drivers`](crate::flags::CudaRuntimeFlags::matmul_drivers)). A per-call policy, through the
+entries of [`TensorCudaMatMulAPI`], **replaces** the device rules for that call's output type and
+obeys the same exhaustion rule; `matmul_drivers`, `matmul_use_syrk`, `trace_matmul` and the
+workspace settings still come from the device flags.
+
+The entries are `matmul_with_policy` and `matmul_with_policies` (both completed by
+`MatMulWithPolicy::out::<TC>()` or the fallible `out_f`), `matmul_with_output_policy` and
+`matmul_with_output_policies`, and `matmul_from_policy` and `matmul_from_policies`; the
+output-provided and in-place entries have fallible `_f` twins. A single mode is a one-element list;
+an empty list selects the built-in `ComputePolicy::Effective`.
 
 # Overlapping uploads with products on streams
 
@@ -505,15 +834,16 @@ cuBLASLt keeps one handle and one
 heuristic cache per ordinal behind a lock of its own, held across the call (a problem is described
 to it once, keyed by every descriptor field and the low address bits of the three pointers, since
 an algorithm states an alignment requirement per matrix; up to 1024 entries, dropped whole when
-full), and one 32 MiB workspace per stream, allocated on the first matmul that stream runs
-through it: the kernels' scratch memory, so two streams of one ordinal never share it. A missing
-`libcublas` is probed once per stream and a missing `libcublasLt` once per ordinal, both cached:
+full), and one grow-only GEMM workspace per stream, sized by the device's workspace policy and
+allocated on the first matmul that stream runs through it: the kernels' scratch memory, so two
+streams of one ordinal never share it (see [Workspace policy](#workspace-policy)). A missing
+`libcublas` is checked once per stream and a missing `libcublasLt` once per ordinal, both cached:
 the drivers decline from then on, and the only signal is one panic message on stderr.
 
 # Numerics
 
-- The cuBLAS drivers compute as [the mode](#compute-modes) says. The tiled and naive kernels
-  compute in the output precision or better whatever the mode: `f32` and `f64` products accumulate
+- The cuBLAS drivers compute as [the policy](#policies) says. The tiled and naive kernels
+  compute in the output precision or better whatever the policy: `f32` and `f64` products accumulate
   in that type, a half output accumulates in `f32`; they are exact for integers and within one
   rounding of the CPU serial kernel for the real types.
 - Operands of different dtypes are cast to the output type in the naive kernel (no copy, no
@@ -533,7 +863,9 @@ the drivers decline from then on, and the only signal is one panic message on st
 cargo bench -p rstsr-cuda --bench bench_matmul          # type triple x shape x driver; the symmetric form and the dot
 cargo bench -p rstsr-cuda --bench bench_matmul_stream   # upload / product overlap, with the controls
 cargo bench -p rstsr-cuda --bench bench_streaming       # pinned H2D -> compute -> D2H over three streams
-cargo test -p rstsr-cuda --test entry_develop test_matmul_modes       # every mode and triple, the layout matrix, both orders
+cargo test -p rstsr-cuda --test entry_develop test_matmul_policy       # every policy and triple, the layout matrix, both orders
+cargo test -p rstsr-cuda --test entry_develop test_matmul_capabilities # capability checks, readback verification, resolution
+cargo test -p rstsr-cuda --test entry_develop test_matmul_workspace    # workspace tiers, grow/release, call-scoped attachment
 cargo test -p rstsr-cuda --test entry_develop test_matmul_forms       # the symmetric form, the inner dot, mixed dtypes
 cargo test -p rstsr-cuda --test entry_develop test_matmul_tiled       # the tiled kernel against cuBLAS
 cargo test -p rstsr-cuda --test entry_develop test_matmul_naive       # the naive kernel, the on-device oracle
@@ -560,7 +892,19 @@ nothing ran.
 [`CudaRuntimeFlags::trace_matmul`]: crate::flags::CudaRuntimeFlags::trace_matmul
 [`CudaRuntimeFlags::matmul_drivers`]: crate::flags::CudaRuntimeFlags::matmul_drivers
 [`CudaRuntimeFlags::matmul_use_syrk`]: crate::flags::CudaRuntimeFlags::matmul_use_syrk
-[`CudaRuntimeFlags::compute_type_32f`]: crate::flags::CudaRuntimeFlags::compute_type_32f
-[`CudaRuntimeFlags::compute_type_64f`]: crate::flags::CudaRuntimeFlags::compute_type_64f
-[`CudaRuntimeFlags::compute_type_16f`]: crate::flags::CudaRuntimeFlags::compute_type_16f
-[`CudaRuntimeFlags::fixedpoint_mantissa_bits`]: crate::flags::CudaRuntimeFlags::fixedpoint_mantissa_bits
+[`CudaRuntimeFlags::compute_fallback`]: crate::flags::CudaRuntimeFlags::compute_fallback
+[`ComputeRule`]: crate::compute_mode::ComputeRule
+[`ComputeRule::for_all`]: crate::compute_mode::ComputeRule::for_all
+[`ComputeRule::for_types`]: crate::compute_mode::ComputeRule::for_types
+[`ComputeMode`]: crate::compute_mode::ComputeMode
+[`ComputePolicy`]: crate::compute_mode::ComputePolicy
+[`Reduction`]: crate::compute_mode::Reduction
+[`FixedMantissaBits`]: crate::compute_mode::FixedMantissaBits
+[`OutputType`]: crate::compute_mode::OutputType
+[`MatMulResolution`]: crate::compute_mode::MatMulResolution
+[`ResolutionVerdict`]: crate::compute_mode::ResolutionVerdict
+[`WorkspacePolicy`]: crate::compute_mode::WorkspacePolicy
+[`WorkspaceOom`]: crate::compute_mode::WorkspaceOom
+[`WorkspaceSizing`]: crate::compute_mode::WorkspaceSizing
+[`CudaRuntimeFlags`]: crate::flags::CudaRuntimeFlags
+[`MatMulWithPolicy`]: crate::matmul::MatMulWithPolicy

@@ -9,25 +9,27 @@
 //! Which output types take the form is [`MatMulUseSyrk`][crate::matmul::MatMulUseSyrk]; there is no
 //! size gate.
 //!
-//! # The compute mode
+//! # The compute policy
 //!
 //! The typed `?syrk` entries apply the handle's math mode only partially: measured on this
-//! library, a `?syrk` under `CUBLAS_TF32_TENSOR_OP_MATH` is plain `f32` arithmetic. A mode that
-//! changes the arithmetic (`Fast*`, the fixed-point emulation) therefore declines the form, and
-//! the chain serves it on a `gemm` that applies it. `Default` and `Pedantic` take the form:
+//! library, a `?syrk` under `CUBLAS_TF32_TENSOR_OP_MATH` is plain `f32` arithmetic. A policy that
+//! changes the arithmetic (`Reduced(..)`, `Emulated`, `Performant`) therefore declines the form,
+//! and the chain serves it on a `gemm` that applies it. `Effective` and `Pedantic` take the form:
 //! the typed `?syrk` is exact arithmetic, so `Pedantic` rides along (set and restored around the
 //! call, as the classic `gemm` does it), and it is a measured win over the pedantic `gemm`.
 
 use cudarc::cublas::sys;
 
 use super::cublas::CublasGemmScalar;
-use super::cublas::{ask_32f, ask_64f, bound, op, Ask};
-use super::{scale, AlignedScale, CublasPlan, Problem, Refusal, Verdict};
-use crate::cublas_wrap::{with_math_mode, MathMode};
+use super::cublas::{classic_workspace, classic_workspace_plan, op, Served};
+use super::{scale, AlignedScale, CublasPlan, Problem, Refusal, RunInfo, Verdict};
+use crate::compute_mode::ComputePolicy;
+use crate::cublas_wrap::{symbols, with_math_mode_and_workspace, MathMode};
 use crate::dtype::CudaDType;
+use crate::flags::CudaRuntimeFlags;
 use crate::kernel::{order_input, order_output, FlatLaunch};
 use crate::kernels::elementwise::planned_function;
-use crate::matmul::geom::CallerGeom;
+use crate::matmul::geom::{CallerGeom, GemmGeom};
 use crate::prelude_dev::*;
 
 /// One `?syrk_v2` call, in cuBLAS's terms.
@@ -87,7 +89,7 @@ pub(crate) fn args(v: &CallerGeom<'_>) -> Option<SyrkArgs> {
 pub(super) fn run<TA, TB, TC, TBuf>(
     p: &Problem<'_, TA, TB, TC, TBuf>,
     plan: CublasPlan,
-    mantissa_bits: u32,
+    flags: &CudaRuntimeFlags,
 ) -> Result<Verdict>
 where
     TA: 'static,
@@ -95,40 +97,66 @@ where
     TC: Copy + 'static,
     TBuf: 'static,
 {
+    let Some(mode) = plan.mode() else {
+        return Ok(Verdict::Declined(Refusal::Cannot("the typed syrk entries cover f32, f64 and complex only")));
+    };
+    if !matches!(mode.policy, ComputePolicy::Effective | ComputePolicy::Pedantic) {
+        return Ok(Verdict::Declined(Refusal::Cannot(
+            "the syrk entries do not apply a policy that changes the arithmetic",
+        )));
+    }
+    // the pedantic mode is a handle math mode; without it the entry would run plain arithmetic
+    if mode.policy == ComputePolicy::Pedantic && !symbols::has_math_mode() {
+        return Ok(Verdict::Declined(Refusal::Cannot("the loaded libcublas does not export cublasSetMathMode")));
+    }
+    let math = match mode.policy {
+        ComputePolicy::Pedantic => Some(MathMode::Pedantic),
+        _ => None,
+    };
     match plan {
-        CublasPlan::F32(mode) => attempt::<f32, TA, TB, TC, TBuf>(p, bound(ask_32f(mode))),
-        CublasPlan::F64(mode) => attempt::<f64, TA, TB, TC, TBuf>(p, bound(ask_64f(mode, mantissa_bits)?)),
-        CublasPlan::C32(mode) => attempt::<num::Complex<f32>, TA, TB, TC, TBuf>(p, bound(ask_32f(mode))),
-        CublasPlan::C64(mode) => {
-            attempt::<num::Complex<f64>, TA, TB, TC, TBuf>(p, bound(ask_64f(mode, mantissa_bits)?))
-        },
+        CublasPlan::F32(_) => typed::<f32, TA, TB, TC, TBuf>(p, plan, flags, math),
+        CublasPlan::F64(_) => typed::<f64, TA, TB, TC, TBuf>(p, plan, flags, math),
+        CublasPlan::C32(_) => typed::<num::Complex<f32>, TA, TB, TC, TBuf>(p, plan, flags, math),
+        CublasPlan::C64(_) => typed::<num::Complex<f64>, TA, TB, TC, TBuf>(p, plan, flags, math),
         _ => Ok(Verdict::Declined(Refusal::Cannot("the typed syrk entries cover f32, f64 and complex only"))),
     }
 }
 
-/// One attempt under the ask the mode resolved to; a refused or unapplicable mode falls to the
-/// chain.
-fn attempt<T: CublasGemmScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
-where
-    TA: 'static,
-    TB: 'static,
-    TC: Copy + 'static,
-    TBuf: 'static,
-{
-    if let Ask::No(why) = ask {
-        return Ok(Verdict::Declined(Refusal::Cannot(why)));
+/// Resolve (without launching or allocating) whether the symmetric form can serve this problem.
+pub(super) fn resolve(
+    device: &DeviceCuda,
+    geom: &GemmGeom,
+    plan: CublasPlan,
+    flags: &CudaRuntimeFlags,
+) -> Result<Served<RunInfo>> {
+    let Some(mode) = plan.mode() else {
+        return Ok(Err(Refusal::Cannot("the typed syrk entries cover f32, f64 and complex only")));
+    };
+    if !matches!(mode.policy, ComputePolicy::Effective | ComputePolicy::Pedantic) {
+        return Ok(Err(Refusal::Cannot("the syrk entries do not apply a policy that changes the arithmetic")));
     }
-    // a mode that changes the arithmetic is not applied by the `?syrk` entries: serving it here
-    // would silently answer `Default`, so the gemm chain serves the mode instead
-    if !matches!(ask, Ask::Leave | Ask::Math(MathMode::Pedantic)) {
-        return Ok(Verdict::Declined(Refusal::Cannot(
-            "the syrk entries do not apply a math mode that changes the arithmetic",
-        )));
+    if !matches!(plan, CublasPlan::F32(_) | CublasPlan::F64(_) | CublasPlan::C32(_) | CublasPlan::C64(_)) {
+        return Ok(Err(Refusal::Cannot("the typed syrk entries cover f32, f64 and complex only")));
     }
-    typed::<T, TA, TB, TC, TBuf>(p, ask)
+    if mode.policy == ComputePolicy::Pedantic && !symbols::has_math_mode() {
+        return Ok(Err(Refusal::Cannot("the loaded libcublas does not export cublasSetMathMode")));
+    }
+    if args(&geom.caller()).is_none() {
+        return Ok(Err(Refusal::Cannot("no column-major expression of the symmetric product")));
+    }
+    if device.stream().cublas().is_none() {
+        return Ok(Err(Refusal::NoCublas));
+    }
+    let (bytes, sizing) = classic_workspace_plan(flags.workspace_policy, false);
+    Ok(Ok(RunInfo { workspace_bytes: bytes, workspace_sizing: sizing, verified: None }))
 }
 
-fn typed<T: CublasGemmScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
+fn typed<T: CublasGemmScalar, TA, TB, TC, TBuf>(
+    p: &Problem<'_, TA, TB, TC, TBuf>,
+    plan: CublasPlan,
+    flags: &CudaRuntimeFlags,
+    math: Option<MathMode>,
+) -> Result<Verdict>
 where
     TA: 'static,
     TB: 'static,
@@ -147,11 +175,6 @@ where
         return Ok(Verdict::Declined(Refusal::Cannot("the output type is not of the plan's family")));
     };
     let (alpha, beta) = (AlignedScale(alpha), AlignedScale(beta));
-    let math = match ask {
-        Ask::Leave => None,
-        Ask::Math(mode) => Some(mode),
-        Ask::No(_) => unreachable!("a refusal is answered before the buffers are re-typed"),
-    };
     let exec = p.device.stream();
     let Some(blas) = exec.cublas() else {
         return Ok(Verdict::Declined(Refusal::NoCublas));
@@ -163,9 +186,22 @@ where
     let (pc, rc) = u.c.read_ptr_on(exec);
     let esz = core::mem::size_of::<T>();
     let (ap, cp) = (pa as usize + view.a.0 * esz, pc as usize + view.c.0 * esz);
-    let status = with_math_mode(blas, math, |handle| unsafe {
+    let ws = match classic_workspace(exec, plan, flags)? {
+        Ok(ws) => ws,
+        Err(r) => return Ok(Verdict::Declined(r)),
+    };
+    let (ws_ptr, ws_guard) = match ws.buffer.as_ref() {
+        Some(buffer) => {
+            let (ptr, guard) = buffer.read_ptr_on(exec);
+            (ptr as *mut core::ffi::c_void, Some(guard))
+        },
+        None => (core::ptr::null_mut(), None),
+    };
+    let workspace = if ws.bytes == 0 { None } else { Some((ws_ptr, ws.bytes)) };
+    let status = with_math_mode_and_workspace(blas, math, workspace, |handle| unsafe {
         // SAFETY: the pointers are the buffers' bases folded with the layouts' own offsets, and
-        // `args` was derived from the same view.
+        // `args` was derived from the same view; the workspace guard keeps the scratch buffer
+        // alive past the enqueue.
         T::syrk(
             handle,
             sys::cublasFillMode_t::CUBLAS_FILL_MODE_UPPER,
@@ -180,6 +216,7 @@ where
             a.ldc,
         )
     })?;
+    drop(ws_guard);
     if status != sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
         return Ok(Verdict::Declined(Refusal::CublasStatus(status)));
     }
@@ -189,7 +226,7 @@ where
     let written = order_output(u.c, exec)?;
     drop((orders, ra, rc, written));
     mirrored?;
-    Ok(Verdict::Ran)
+    Ok(Verdict::Ran(RunInfo { workspace_bytes: ws.bytes, workspace_sizing: ws.sizing, verified: None }))
 }
 
 const MIRROR_ENTRY: &str = r#"

@@ -19,11 +19,18 @@
 
 use cudarc::cublas::sys;
 
-use super::{scale, AlignedScale, Buffers, CublasPlan, Problem, Refusal, Verdict};
-use crate::cublas_wrap::{with_math_mode, CublasHandle, CublasScalar, MathMode};
+use super::{scale, verify_readback, AlignedScale, Buffers, CublasPlan, Problem, Refusal, RunInfo, Verdict};
+use crate::compute_mode::{
+    is_oom, shrink_ladder, workspace_oom_error, ComputeMode, ComputePolicy, Reduction, WorkspacePolicy,
+    WorkspaceSizing, MODEST_GEMM_WORKSPACE_BYTES,
+};
+use crate::cublas_wrap::{
+    symbols, with_compute_scope, CublasHandle, CublasScalar, HandleComputeScope, MathMode, ScopeOutcome,
+};
+use crate::flags::CudaRuntimeFlags;
 use crate::kernel::{order_input, order_output};
 use crate::matmul::cublas_args;
-use crate::matmul::mode::{ComputeType32F, ComputeType64F};
+use crate::matmul::geom::GemmGeom;
 use crate::prelude_dev::*;
 use num::Complex;
 use std::sync::Arc;
@@ -228,55 +235,284 @@ pub(super) fn op(t: bool) -> sys::cublasOperation_t {
     }
 }
 
-/// What the driver does with the handle for one compute mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Ask {
-    /// Run with the handle as it is (`Default`).
-    Leave,
-    /// Set this math mode for the call.
-    Math(MathMode),
+/// The handle state the classic entries need for one plan.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct ClassicControls {
+    /// Handle math mode (raw `cublasMath_t`).
+    pub math: Option<u32>,
+    /// Emulation strategy (raw `cublasEmulationStrategy_t`).
+    pub emulation_strategy: Option<u32>,
+    /// Fixed-point mantissa control: `Some(Some(bits))` is `FIXED`, `Some(None)` is `DYNAMIC`.
+    pub fixedpoint_mantissa: Option<Option<u32>>,
+    /// Whether a fixed-point emulated product runs, so the mantissa readback is meaningful.
+    pub fixedpoint_emulated: bool,
+}
+
+/// What the classic driver does with a plan.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum ClassicAsk {
+    /// Run with these controls.
+    Run(ClassicControls),
     /// Decline, for this reason.
     No(&'static str),
 }
 
-pub(super) fn ask_32f(mode: ComputeType32F) -> Ask {
-    match mode {
-        ComputeType32F::Default => Ask::Leave,
-        ComputeType32F::Pedantic => Ask::Math(MathMode::Pedantic),
-        ComputeType32F::FastTF32 => Ask::Math(MathMode::Tf32TensorOp),
-        ComputeType32F::Fast16F => Ask::Math(MathMode::TensorOp),
-        ComputeType32F::Fast16BF => Ask::No("no math mode of the classic entries converts the inputs to bf16"),
+/// The device and loaded-library facts a runtime capability check needs.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Runtime {
+    /// Compute capability, `(major, minor)`.
+    pub cc: (i32, i32),
+    /// `cublasGetVersion_v2` of the loaded library, or `None` when it cannot be read.
+    pub version: Option<i32>,
+}
+
+/// Whether the typed complex entry (`cublasZgemm`) emulates the fixed-point math mode.
+///
+/// Measured on this toolkit: it does. Keeping the answer here (rather than assuming it) is what
+/// makes the complex route a decision with a reason.
+const C64_EMULATES_FIXEDPOINT: bool = true;
+
+/// The controls of `plan`, from the loaded library and the device's capability.
+///
+/// A policy the loaded library cannot honour is a refusal for `Emulated` (the rule must not run
+/// native arithmetic silently) and a plain-arithmetic fallback for `Performant` (non-emulation is
+/// acceptable).
+pub(super) fn controls(plan: CublasPlan, flags: &CudaRuntimeFlags, rt: Runtime) -> ClassicAsk {
+    let Some(mode) = plan.mode() else {
+        return ClassicAsk::No("the typed gemm entries cover f32, f64 and complex only");
+    };
+    let no_workspace = classic_workspace_plan(flags.workspace_policy, true).0 == 0;
+    match plan {
+        CublasPlan::F32(_) | CublasPlan::C32(_) => {
+            controls_32f(mode, matches!(plan, CublasPlan::F32(_)), rt, no_workspace)
+        },
+        CublasPlan::F64(_) => controls_64f(mode, flags, rt, false, no_workspace),
+        CublasPlan::C64(_) => controls_64f(mode, flags, rt, true, no_workspace),
+        _ => ClassicAsk::No("the typed gemm entries cover f32, f64 and complex only"),
     }
 }
 
-pub(super) fn ask_64f(mode: ComputeType64F, mantissa_bits: u32) -> Result<Ask> {
-    Ok(match mode {
-        ComputeType64F::Default => Ask::Leave,
-        ComputeType64F::Pedantic => Ask::Math(MathMode::Pedantic),
-        ComputeType64F::EmulatedFixedPoint => {
-            super::check_fixedpoint_mantissa(mode, mantissa_bits)?;
-            Ask::Math(MathMode::Fp64EmulatedFixedPoint)
+fn controls_32f(mode: ComputeMode, bf16x9: bool, rt: Runtime, no_workspace: bool) -> ClassicAsk {
+    match mode.policy {
+        ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
+        ComputePolicy::Pedantic => math_only(MathMode::Pedantic),
+        ComputePolicy::Reduced(Reduction::Tf32) => math_only(MathMode::Tf32TensorOp),
+        ComputePolicy::Reduced(Reduction::Fp16) => math_only(MathMode::TensorOp),
+        ComputePolicy::Reduced(Reduction::Bf16) => {
+            ClassicAsk::No("no math mode of the classic entries converts the inputs to bf16")
         },
-    })
-}
-
-/// A math mode this build's `cudarc` bindings do not carry is a refusal, never a silent `Default`.
-pub(super) fn bound(ask: Ask) -> Ask {
-    match ask {
-        Ask::Math(MathMode::Fp64EmulatedFixedPoint) if !cfg!(cublas_fixedpoint_math) => {
-            Ask::No("this build's cudarc bindings have no fixed-point emulation math mode (CUDA 13.0 or newer needed)")
+        ComputePolicy::Reduced(Reduction::Acc16F) => {
+            ClassicAsk::No("the typed gemm entries do not accumulate an f16 output in 16 bits")
         },
-        Ask::Math(_) if !cfg!(cublas_math_mode) => {
-            Ask::No("this build's cudarc bindings have no cublasSetMathMode (CUDA 12.9 or newer needed)")
+        ComputePolicy::Emulated => {
+            if !bf16x9 {
+                return ClassicAsk::No("BF16x9 emulation applies to an f32 output only");
+            }
+            if !matches!(rt.cc, (10, 0) | (10, 3)) {
+                return ClassicAsk::No("BF16x9 emulation requires compute capability 10.0 or 10.3");
+            }
+            if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9) {
+                return ClassicAsk::No("the loaded libcublas has no BF16x9 emulation (12.9 or newer needed)");
+            }
+            if !symbols::has_emulation_strategy() {
+                return ClassicAsk::No("the loaded libcublas does not export cublasSetEmulationStrategy");
+            }
+            if !symbols::has_math_mode() {
+                return ClassicAsk::No("the loaded libcublas does not export cublasSetMathMode");
+            }
+            if no_workspace {
+                return ClassicAsk::No(
+                    "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+                );
+            }
+            ClassicAsk::Run(ClassicControls {
+                math: Some(MathMode::Fp32EmulatedBf16x9.raw()),
+                emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                ..Default::default()
+            })
         },
-        ask => ask,
+        ComputePolicy::Performant => {
+            let emulates = bf16x9
+                && symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9)
+                && symbols::has_emulation_strategy()
+                && symbols::has_math_mode();
+            if emulates {
+                ClassicAsk::Run(ClassicControls {
+                    math: Some(MathMode::Fp32EmulatedBf16x9.raw()),
+                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                    ..Default::default()
+                })
+            } else {
+                // a non-emulation product is acceptable for `Performant`
+                ClassicAsk::Run(ClassicControls::default())
+            }
+        },
     }
 }
 
-/// Issue the `gemm`. Returns the cuBLAS status; the caller hands the problem to the next driver on
-/// any non-success, because a returned status is a launch-time validation failure and nothing has
-/// been enqueued. The only [`Err`] is a handle that could not be put back after the product was
-/// enqueued.
+fn controls_64f(
+    mode: ComputeMode,
+    flags: &CudaRuntimeFlags,
+    rt: Runtime,
+    complex: bool,
+    no_workspace: bool,
+) -> ClassicAsk {
+    match mode.policy {
+        ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
+        ComputePolicy::Pedantic => math_only(MathMode::Pedantic),
+        ComputePolicy::Emulated => {
+            if complex && !C64_EMULATES_FIXEDPOINT {
+                return ClassicAsk::No("the typed complex entry does not emulate the fixed-point math mode");
+            }
+            if rt.cc.0 < 8 {
+                return ClassicAsk::No("fixed-point emulation requires compute capability 8.0 or newer");
+            }
+            if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT) {
+                return ClassicAsk::No("the loaded libcublas has no fixed-point FP64 emulation (13.0 or newer needed)");
+            }
+            if !symbols::has_emulation_strategy() {
+                return ClassicAsk::No("the loaded libcublas does not export cublasSetEmulationStrategy");
+            }
+            if !symbols::has_math_mode() {
+                return ClassicAsk::No("the loaded libcublas does not export cublasSetMathMode");
+            }
+            if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
+                return ClassicAsk::No(
+                    "the loaded libcublas has no fixed-point mantissa control (13.0 or newer needed)",
+                );
+            }
+            if flags.verify_compute && !symbols::has_fixedpoint_mantissa_pointer() {
+                return ClassicAsk::No("the loaded libcublas cannot read the retained mantissa bit count back");
+            }
+            if no_workspace {
+                return ClassicAsk::No(
+                    "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+                );
+            }
+            ClassicAsk::Run(ClassicControls {
+                math: Some(MathMode::Fp64EmulatedFixedPoint.raw()),
+                emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                fixedpoint_mantissa: fixedpoint_control(mode),
+                fixedpoint_emulated: true,
+            })
+        },
+        ComputePolicy::Performant => {
+            let emulates = (!complex || C64_EMULATES_FIXEDPOINT)
+                && symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT)
+                && symbols::has_emulation_strategy()
+                && symbols::has_math_mode();
+            if emulates {
+                ClassicAsk::Run(ClassicControls {
+                    math: Some(MathMode::Fp64EmulatedFixedPoint.raw()),
+                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                    fixedpoint_mantissa: if symbols::has_fixedpoint_mantissa_control() { Some(None) } else { None },
+                    fixedpoint_emulated: true,
+                })
+            } else {
+                // a non-emulation product is acceptable for `Performant`
+                ClassicAsk::Run(ClassicControls::default())
+            }
+        },
+        _ => ClassicAsk::No("the classic entries do not apply this compute policy to a 64-bit output"),
+    }
+}
+
+/// `FIXED(bits)` when a fixed count was asked for, else `DYNAMIC`, when the library has the
+/// control.
+fn fixedpoint_control(mode: ComputeMode) -> Option<Option<u32>> {
+    match mode.precision {
+        Some(bits) => Some(Some(bits.bits())),
+        None => symbols::has_fixedpoint_mantissa_control().then_some(None),
+    }
+}
+
+fn math_only(mode: MathMode) -> ClassicAsk {
+    if !symbols::has_math_mode() {
+        return ClassicAsk::No("the loaded libcublas does not export cublasSetMathMode");
+    }
+    ClassicAsk::Run(ClassicControls { math: Some(mode.raw()), ..Default::default() })
+}
+
+/// How the classic/`cublasGemmEx`/`?syrk` routes size their per-call workspace.
+///
+/// An emulated policy must provide a real workspace: the vendor emulation is budget-driven, so it
+/// gets the whole cap. The other policies get the same modest tier the cuBLASLt route asks for; a
+/// `0` cap provides nothing.
+pub(crate) fn classic_workspace_plan(policy: WorkspacePolicy, emulated_policy: bool) -> (usize, WorkspaceSizing) {
+    match policy {
+        WorkspacePolicy::Auto { cap } => {
+            if cap == 0 {
+                (0, WorkspaceSizing::None)
+            } else if emulated_policy {
+                (cap, WorkspaceSizing::Cap)
+            } else {
+                (MODEST_GEMM_WORKSPACE_BYTES.min(cap), WorkspaceSizing::Modest)
+            }
+        },
+        WorkspacePolicy::Fixed(bytes) => {
+            (bytes, if bytes > 0 { WorkspaceSizing::Fixed } else { WorkspaceSizing::None })
+        },
+        WorkspacePolicy::None => (0, WorkspaceSizing::None),
+    }
+}
+
+/// The workspace one classic/`cublasGemmEx`/`?syrk` attempt hands to the handle.
+pub(crate) struct ClassicWorkspace {
+    /// The buffer, or `None` when no workspace is provided.
+    pub buffer: Option<Arc<CudaBuffer<u8>>>,
+    /// The budget handed to the handle, in bytes.
+    pub bytes: usize,
+    /// How the budget was sized.
+    pub sizing: WorkspaceSizing,
+}
+
+/// Acquire the workspace of one classic/`cublasGemmEx`/`?syrk` attempt.
+///
+/// Retries on an allocation failure only, and only along [`shrink_ladder`] when the device asks
+/// for it; a cuBLAS status error is never retried.
+pub(crate) fn classic_workspace(
+    exec: &Arc<CudaStreamObj>,
+    plan: CublasPlan,
+    flags: &CudaRuntimeFlags,
+) -> Result<Served<ClassicWorkspace>> {
+    let mode = plan.mode().expect("the plan carries its compute mode");
+    let emulated_policy = matches!(mode.policy, ComputePolicy::Emulated | ComputePolicy::Performant);
+    let (target, sizing) = classic_workspace_plan(flags.workspace_policy, emulated_policy);
+    // `cublasGemmEx` with a 0-byte workspace was measured to run native arithmetic, not emulation
+    if mode.policy == ComputePolicy::Emulated && target == 0 {
+        return Ok(Err(Refusal::Cannot(
+            "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+        )));
+    }
+    if target == 0 {
+        return Ok(Ok(ClassicWorkspace { buffer: None, bytes: 0, sizing }));
+    }
+    let mut last = match exec.acquire_gemm_workspace(target, target, emulated_policy) {
+        Ok(buffer) => return Ok(Ok(ClassicWorkspace { buffer, bytes: target, sizing })),
+        Err(err) if is_oom(&err) => err,
+        Err(err) => return Err(err),
+    };
+    let WorkspaceOom::Shrink { floor, steps } = flags.workspace_oom else {
+        return Err(workspace_oom_error(target, flags.workspace_policy, flags.workspace_oom, last));
+    };
+    for budget in shrink_ladder(target, floor, steps) {
+        // an emulated rule must never launch with an empty workspace
+        if budget == 0 && mode.policy == ComputePolicy::Emulated {
+            continue;
+        }
+        match exec.acquire_gemm_workspace(budget, budget, false) {
+            Ok(buffer) => return Ok(Ok(ClassicWorkspace { buffer, bytes: budget, sizing })),
+            Err(err) if is_oom(&err) => last = err,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(workspace_oom_error(target, flags.workspace_policy, flags.workspace_oom, last))
+}
+
+/// Issue the `gemm` under a compute scope. Returns the scope outcome; the caller hands the problem
+/// to the next driver on any non-success, because a returned status is a launch-time validation
+/// failure and nothing has been enqueued. The only [`Err`] is a control that could not be put back
+/// after the product was enqueued.
 ///
 /// The pointers are named after the **geom** operands; the slot swap happens here, once, and is the
 /// same swap `cublas_args::args` assumes.
@@ -293,12 +529,6 @@ pub(super) fn bound(ask: Ask) -> Ask {
 /// random with values larger than the operands could produce — the stray writes landing in whatever
 /// the caching allocator had placed next.
 ///
-/// The handle's lock is taken by `with_math_mode` below rather than by the caller: a
-/// `cublasHandle_t` is not thread-safe, and this stream's handle is shared by every thread that
-/// uses the ordinal, so this is the one call that has to be serialized and the one place a guard
-/// cannot be forgotten. See [`CublasHandle`]. A math mode is set inside that lock and the previous
-/// one restored before it is released, so no other call of this crate ever sees it.
-///
 /// # Safety
 /// The three pointers must be valid for `geom`'s extents on the handle's stream, including the
 /// batch range `batchCount * stride` reaches.
@@ -306,14 +536,14 @@ pub(super) fn bound(ask: Ask) -> Ask {
 pub(crate) unsafe fn launch<T: CublasGemmScalar>(
     blas: &CublasHandle,
     a: &cublas_args::CublasArgs,
-    math: Option<MathMode>,
+    scope: HandleComputeScope,
     alpha: &T,
     beta: &T,
     ptrs: [u64; 3],
-) -> Result<sys::cublasStatus_t> {
+) -> Result<ScopeOutcome> {
     // SAFETY: `launch` promises pointers valid for `a`'s extents on the handle's stream; the
-    // handle is live, its lock taken inside `with_math_mode`.
-    with_math_mode(blas, math, |handle| unsafe { gemm_unchecked::<T>(handle, a, alpha, beta, ptrs) })
+    // handle is live, its lock taken inside `with_compute_scope`.
+    with_compute_scope(blas, scope, |handle| unsafe { gemm_unchecked::<T>(handle, a, alpha, beta, ptrs) })
 }
 
 /// The `gemm` call proper, on a handle whose lock is held.
@@ -391,7 +621,6 @@ pub(crate) struct GemmCall<'a> {
 
 /// A value, or the refusal of the problem.
 pub(crate) type Served<T> = core::result::Result<T, Refusal>;
-
 /// Derive the arguments and the pointers of a `gemm` on this problem.
 ///
 /// Refuses the problems cuBLAS cannot express (the rule table in [`cublas_args`]). The read-event
@@ -451,8 +680,8 @@ where
 /// Prepare one `gemm` call and run `f` with what a cuBLAS driver needs.
 ///
 /// Declines with [`Refusal::NoCublas`] when `libcublas` is not loadable; otherwise `f` gets the
-/// handle (unlocked: `f` calls it through `cublas_wrap::with_math_mode`, which takes the lock),
-/// the arguments and the pointers of [`prepare`].
+/// handle (unlocked: `f` calls it through `cublas_wrap::with_compute_scope`, which takes the lock),
+/// the execution stream, the arguments and the pointers of [`prepare`].
 pub(crate) fn with_gemm_call<A, B, C, TA, TB, TC, TBuf, F>(
     u: &Buffers<'_, A, B, C>,
     p: &Problem<'_, TA, TB, TC, TBuf>,
@@ -466,7 +695,7 @@ where
     TB: 'static,
     TC: 'static,
     TBuf: 'static,
-    F: FnOnce(&Arc<CublasHandle>, &cublas_args::CublasArgs, [u64; 3]) -> Result<Verdict>,
+    F: FnOnce(&Arc<CublasHandle>, &Arc<CudaStreamObj>, &cublas_args::CublasArgs, [u64; 3]) -> Result<Verdict>,
 {
     let call = match prepare(u, p)? {
         Ok(call) => call,
@@ -475,32 +704,48 @@ where
     let Some(blas) = call.exec.cublas() else {
         return Ok(Verdict::Declined(Refusal::NoCublas));
     };
-    let verdict = f(blas, &call.args, call.ptrs)?;
+    let verdict = f(blas, call.exec, &call.args, call.ptrs)?;
     // the product is enqueued by now (a refusal enqueues nothing): order the output's
     // allocation stream behind it, so a later read of `c` sees the product
-    if let Verdict::Ran = verdict {
+    if let Verdict::Ran(_) = verdict {
         order_output(u.c, call.exec)?;
     }
     Ok(verdict)
 }
 
-/// The status as a verdict: a non-success status is a refusal (nothing was enqueued).
-pub(crate) fn status_verdict(status: sys::cublasStatus_t) -> Verdict {
-    if status == sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
-        Verdict::Ran
-    } else {
-        Verdict::Declined(Refusal::CublasStatus(status))
+/// Map a compute-scope outcome to a verdict, checking the mantissa readback when one was wired.
+pub(crate) fn scope_verdict(
+    outcome: ScopeOutcome,
+    workspace_bytes: usize,
+    workspace_sizing: WorkspaceSizing,
+    readback: Option<crate::stream::MantissaReadbackGuard<'_>>,
+    mode: ComputeMode,
+) -> Result<Verdict> {
+    match outcome {
+        ScopeOutcome::Called(sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS) => {
+            let verified = match &readback {
+                Some(guard) => verify_readback(mode, guard.sync_and_read()?)?,
+                None => None,
+            };
+            Ok(Verdict::Ran(RunInfo { workspace_bytes, workspace_sizing, verified }))
+        },
+        ScopeOutcome::Called(status) | ScopeOutcome::CublasStatus(status) => {
+            Ok(Verdict::Declined(Refusal::CublasStatus(status)))
+        },
+        ScopeOutcome::MissingSymbol(_) => Ok(Verdict::Declined(Refusal::Cannot(
+            "the loaded libcublas does not export a compute-scope entry the policy needs",
+        ))),
     }
 }
 
 /// One attempt of the classic driver.
 ///
 /// The compute mode is a math mode of the handle here: the typed entries have no compute-type
-/// argument. `Default` leaves the handle alone.
+/// argument. `Effective` leaves the handle's arithmetic alone.
 pub(super) fn run<TA, TB, TC, TBuf>(
     p: &Problem<'_, TA, TB, TC, TBuf>,
     plan: CublasPlan,
-    mantissa_bits: u32,
+    flags: &CudaRuntimeFlags,
 ) -> Result<Verdict>
 where
     TA: 'static,
@@ -508,47 +753,27 @@ where
     TC: Copy + 'static,
     TBuf: 'static,
 {
-    // the typed entries cover f32 and f64 only
     match plan {
-        CublasPlan::F32(mode) => {
-            let ask = bound(ask_32f(mode));
-            if let Ask::No(why) = ask {
-                return Ok(Verdict::Declined(Refusal::Cannot(why)));
-            }
-            typed::<f32, TA, TB, TC, TBuf>(p, ask)
-        },
-        CublasPlan::F64(mode) => {
-            let ask = bound(ask_64f(mode, mantissa_bits)?);
-            if let Ask::No(why) = ask {
-                return Ok(Verdict::Declined(Refusal::Cannot(why)));
-            }
-            typed::<f64, TA, TB, TC, TBuf>(p, ask)
-        },
-        CublasPlan::C32(mode) => {
-            let ask = bound(ask_32f(mode));
-            if let Ask::No(why) = ask {
-                return Ok(Verdict::Declined(Refusal::Cannot(why)));
-            }
-            typed::<Complex<f32>, TA, TB, TC, TBuf>(p, ask)
-        },
-        CublasPlan::C64(mode) => {
-            let ask = bound(ask_64f(mode, mantissa_bits)?);
-            if let Ask::No(why) = ask {
-                return Ok(Verdict::Declined(Refusal::Cannot(why)));
-            }
-            typed::<Complex<f64>, TA, TB, TC, TBuf>(p, ask)
-        },
-        CublasPlan::None => {
-            Ok(Verdict::Declined(Refusal::Cannot("the typed gemm entries cover f32, f64 and complex only")))
-        },
-        CublasPlan::F16(_) | CublasPlan::F16F32(_) | CublasPlan::BF16(_) | CublasPlan::BF16F32(_) => {
+        CublasPlan::F32(_) => typed::<f32, TA, TB, TC, TBuf>(p, plan, flags),
+        CublasPlan::F64(_) => typed::<f64, TA, TB, TC, TBuf>(p, plan, flags),
+        CublasPlan::C32(_) => typed::<Complex<f32>, TA, TB, TC, TBuf>(p, plan, flags),
+        CublasPlan::C64(_) => typed::<Complex<f64>, TA, TB, TC, TBuf>(p, plan, flags),
+        CublasPlan::None
+        | CublasPlan::F16(_)
+        | CublasPlan::F16F32(_)
+        | CublasPlan::BF16(_)
+        | CublasPlan::BF16F32(_) => {
             Ok(Verdict::Declined(Refusal::Cannot("the typed gemm entries cover f32, f64 and complex only")))
         },
     }
 }
 
-/// Derive the arguments, decline on anything cuBLAS cannot express, launch.
-fn typed<T: CublasGemmScalar, TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>, ask: Ask) -> Result<Verdict>
+/// Derive the arguments, decline on anything the runtime cannot serve, launch.
+fn typed<T: CublasGemmScalar, TA, TB, TC, TBuf>(
+    p: &Problem<'_, TA, TB, TC, TBuf>,
+    plan: CublasPlan,
+    flags: &CudaRuntimeFlags,
+) -> Result<Verdict>
 where
     TA: 'static,
     TB: 'static,
@@ -558,61 +783,166 @@ where
     let Some(u) = p.uniform::<T>() else {
         return Ok(Verdict::Declined(Refusal::Cannot("the operands and the output must share one dtype")));
     };
-    // SAFETY: the three buffers were re-typed to `T`, so the offsets are in `T`s.
-    let math = match ask {
-        Ask::Leave => None,
-        Ask::Math(mode) => Some(mode),
-        Ask::No(_) => unreachable!("a refusal is answered before the buffers are re-typed"),
-    };
     let (Some(alpha), Some(beta)) = (scale::<T, TC>(p.alpha), scale::<T, TC>(p.beta)) else {
         return Ok(Verdict::Declined(Refusal::Cannot("the output type is not of the plan's family")));
     };
     let (alpha, beta) = (AlignedScale(alpha), AlignedScale(beta));
-    with_gemm_call(&u, p, |blas, args, ptrs| {
+    let cc = p.device.compute_capability_f()?;
+    let mode = plan.mode().expect("the plan carries its compute mode");
+    with_gemm_call(&u, p, |blas, exec, args, ptrs| {
+        let rt = Runtime { cc, version: symbols::cublas_version(blas.raw_handle()) };
+        let controls = match controls(plan, flags, rt) {
+            ClassicAsk::Run(controls) => controls,
+            ClassicAsk::No(why) => return Ok(Verdict::Declined(Refusal::Cannot(why))),
+        };
+        // The readback slot is locked before the workspace and the handle (lock order: readback ->
+        // workspace -> handle).
+        let readback = if flags.verify_compute && controls.fixedpoint_emulated {
+            Some(exec.lock_mantissa_readback()?)
+        } else {
+            None
+        };
+        let ws = match classic_workspace(exec, plan, flags)? {
+            Ok(ws) => ws,
+            Err(r) => return Ok(Verdict::Declined(r)),
+        };
+        let (ws_ptr, ws_guard) = match ws.buffer.as_ref() {
+            Some(buffer) => {
+                let (ptr, guard) = buffer.read_ptr_on(exec);
+                (ptr as *mut core::ffi::c_void, Some(guard))
+            },
+            None => (core::ptr::null_mut(), None),
+        };
+        let scope = HandleComputeScope {
+            math: controls.math,
+            emulation_strategy: controls.emulation_strategy,
+            fixedpoint_mantissa: controls.fixedpoint_mantissa,
+            mantissa_count_ptr: readback.as_ref().map(|guard| guard.device_ptr_on()),
+            workspace: if ws.bytes == 0 { None } else { Some((ws_ptr, ws.bytes)) },
+        };
         // SAFETY: the pointers are the buffers' bases folded with the layouts' own offsets, and
-        // `args` was derived from the same `geom` those offsets came from.
-        let status = unsafe { launch::<T>(blas, args, math, &alpha.0, &beta.0, ptrs)? };
-        Ok(status_verdict(status))
+        // `args` was derived from the same `geom` those offsets came from; the workspace guard
+        // keeps the scratch buffer alive past the enqueue.
+        let outcome = unsafe { launch::<T>(blas, args, scope, &alpha.0, &beta.0, ptrs)? };
+        drop(ws_guard);
+        scope_verdict(outcome, ws.bytes, ws.sizing, readback, mode)
     })
+}
+
+/// Resolve (without launching or allocating) whether the classic entries can serve this problem.
+pub(super) fn resolve(
+    device: &DeviceCuda,
+    geom: &GemmGeom,
+    plan: CublasPlan,
+    flags: &CudaRuntimeFlags,
+) -> Result<Served<RunInfo>> {
+    let mode = plan.mode().expect("the plan carries its compute mode");
+    if !matches!(plan, CublasPlan::F32(_) | CublasPlan::F64(_) | CublasPlan::C32(_) | CublasPlan::C64(_)) {
+        return Ok(Err(Refusal::Cannot("the typed gemm entries cover f32, f64 and complex only")));
+    }
+    if cublas_args::args(geom).is_none() {
+        return Ok(Err(Refusal::Cannot(
+            "no column-major expression (stepped or reversed layout, no unit-stride operand axis, \
+             non-affine batch, or a dimension over i32)",
+        )));
+    }
+    let Some(blas) = device.stream().cublas() else {
+        return Ok(Err(Refusal::NoCublas));
+    };
+    let rt = Runtime { cc: device.compute_capability_f()?, version: symbols::cublas_version(blas.raw_handle()) };
+    if let ClassicAsk::No(why) = controls(plan, flags, rt) {
+        return Ok(Err(Refusal::Cannot(why)));
+    }
+    let emulated_policy = matches!(mode.policy, ComputePolicy::Emulated | ComputePolicy::Performant);
+    let (bytes, sizing) = classic_workspace_plan(flags.workspace_policy, emulated_policy);
+    if mode.policy == ComputePolicy::Emulated && bytes == 0 {
+        return Ok(Err(Refusal::Cannot(
+            "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+        )));
+    }
+    Ok(Ok(RunInfo { workspace_bytes: bytes, workspace_sizing: sizing, verified: None }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Every 32F mode has a math mode of the classic entries but `Fast16BF`.
-    #[test]
-    fn math_modes_of_the_32f_family() {
-        assert_eq!(ask_32f(ComputeType32F::default()), Ask::Leave);
-        assert_eq!(ask_32f(ComputeType32F::Pedantic), Ask::Math(MathMode::Pedantic));
-        assert_eq!(ask_32f(ComputeType32F::FastTF32), Ask::Math(MathMode::Tf32TensorOp));
-        assert_eq!(ask_32f(ComputeType32F::Fast16F), Ask::Math(MathMode::TensorOp));
-        assert!(matches!(ask_32f(ComputeType32F::Fast16BF), Ask::No(why) if why.contains("bf16")));
+    fn rt(cc: (i32, i32), version: Option<i32>) -> Runtime {
+        Runtime { cc, version }
     }
 
-    /// Every 64F mode has one; the fixed-point emulation asks for its bindings.
+    /// `Emulated` on an `f32` output is the documented BF16x9 hardware only: a Blackwell device
+    /// with a 12.9-or-newer library. Anything else is a refusal, never a silent native product.
     #[test]
-    fn math_modes_of_the_64f_family() {
-        assert_eq!(ask_64f(ComputeType64F::default(), 0).unwrap(), Ask::Leave);
-        assert_eq!(ask_64f(ComputeType64F::Pedantic, 0).unwrap(), Ask::Math(MathMode::Pedantic));
-        let ask = ask_64f(ComputeType64F::EmulatedFixedPoint, 0).unwrap();
-        assert_eq!(ask, Ask::Math(MathMode::Fp64EmulatedFixedPoint));
-        assert_eq!(bound(ask).is_refusal(), !cfg!(cublas_fixedpoint_math));
-        // a mantissa width cannot be applied by this cudarc: an error, never a silent default
-        assert!(ask_64f(ComputeType64F::EmulatedFixedPoint, 30).is_err());
+    fn emulated_32f_needs_blackwell() {
+        let flags = CudaRuntimeFlags::default();
+        let plan = CublasPlan::F32(ComputeMode::emulated());
+        assert!(matches!(
+            controls(plan, &flags, rt((12, 0), Some(130_800))),
+            ClassicAsk::No(why) if why.contains("10.0")
+        ));
+        assert!(matches!(controls(plan, &flags, rt((10, 0), Some(120_800))), ClassicAsk::No(_)));
     }
 
-    /// A math mode the bindings lack is a refusal naming the bindings, not a `Default`.
+    /// `Emulated` on a 64-bit output needs compute capability 8.x or newer and a 13.0-or-newer
+    /// library.
     #[test]
-    fn unbound_math_modes_refuse() {
-        for mode in [ComputeType32F::Pedantic, ComputeType32F::FastTF32, ComputeType32F::Fast16F] {
-            assert_eq!(bound(ask_32f(mode)).is_refusal(), !cfg!(cublas_math_mode), "{mode:?}");
+    fn emulated_64f_needs_sm80_and_13_0() {
+        let flags = CudaRuntimeFlags::default();
+        for plan in [CublasPlan::F64(ComputeMode::emulated()), CublasPlan::C64(ComputeMode::emulated())] {
+            assert!(matches!(controls(plan, &flags, rt((7, 5), Some(130_800))), ClassicAsk::No(_)));
+            assert!(matches!(controls(plan, &flags, rt((8, 0), Some(120_900))), ClassicAsk::No(_)));
+            assert!(matches!(controls(plan, &flags, rt((9, 0), Some(130_800))), ClassicAsk::Run(_)));
         }
     }
 
-    impl Ask {
-        fn is_refusal(&self) -> bool {
-            matches!(self, Ask::No(_))
+    /// `Performant` accepts non-emulation arithmetic, so it never declines on an available plan.
+    #[test]
+    fn performant_never_declines() {
+        let flags = CudaRuntimeFlags::default();
+        for plan in [
+            CublasPlan::F32(ComputeMode::new(ComputePolicy::Performant)),
+            CublasPlan::F64(ComputeMode::new(ComputePolicy::Performant)),
+            CublasPlan::C32(ComputeMode::new(ComputePolicy::Performant)),
+            CublasPlan::C64(ComputeMode::new(ComputePolicy::Performant)),
+        ] {
+            assert!(matches!(controls(plan, &flags, rt((12, 0), None)), ClassicAsk::Run(_)));
+        }
+    }
+
+    /// A math-mode policy reflects the loaded library: applied when it exports the entry, refused
+    /// otherwise.
+    #[test]
+    fn math_mode_policies_follow_the_loaded_library() {
+        let flags = CudaRuntimeFlags::default();
+        for plan in [CublasPlan::F32(ComputeMode::pedantic()), CublasPlan::F64(ComputeMode::pedantic())] {
+            let ask = controls(plan, &flags, rt((12, 0), Some(130_800)));
+            assert_eq!(matches!(ask, ClassicAsk::Run(_)), symbols::has_math_mode());
+        }
+        let tf32 = CublasPlan::F32(ComputeMode::new(ComputePolicy::Reduced(Reduction::Tf32)));
+        let ask = controls(tf32, &flags, rt((12, 0), Some(130_800)));
+        match ask {
+            ClassicAsk::Run(controls) => assert_eq!(controls.math, Some(MathMode::Tf32TensorOp.raw())),
+            ClassicAsk::No(why) => assert!(!symbols::has_math_mode(), "{why}"),
+        }
+    }
+
+    /// No `bf16` input conversion and no 16-bit accumulation are expressed by a handle math mode.
+    #[test]
+    fn unsupported_32f_policies_are_declined() {
+        let flags = CudaRuntimeFlags::default();
+        for policy in [ComputePolicy::Reduced(Reduction::Bf16), ComputePolicy::Reduced(Reduction::Acc16F)] {
+            let ask = controls(CublasPlan::F32(ComputeMode::new(policy)), &flags, rt((12, 0), Some(130_800)));
+            assert!(matches!(ask, ClassicAsk::No(_)), "{policy:?}");
+        }
+    }
+
+    /// The typed entries do not cover a half output.
+    #[test]
+    fn half_outputs_are_declined() {
+        let flags = CudaRuntimeFlags::default();
+        for plan in [CublasPlan::F16(ComputeMode::effective()), CublasPlan::BF16(ComputeMode::effective())] {
+            assert!(matches!(controls(plan, &flags, rt((12, 0), Some(130_800))), ClassicAsk::No(_)));
         }
     }
 }

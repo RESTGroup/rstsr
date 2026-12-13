@@ -16,8 +16,8 @@
 //! shapes that have no GEMM geometry at all (a batch rank over [`RANK_MAX`]) are refused by name
 //! by the naive driver — the last of the chain, so nothing falls through.
 
-use super::super::geom::CallerGeom;
-use super::{Problem, Verdict};
+use super::super::geom::{CallerGeom, GemmGeom};
+use super::{Problem, Refusal, RunInfo, Verdict};
 use crate::dtype::{is_complex_cname, is_half_cname, CudaDType};
 use crate::kernel::{order_input, order_output, FlatLaunch};
 use crate::kernels::elementwise::planned_function;
@@ -155,6 +155,15 @@ fn bytes_isize(v: &[isize]) -> Vec<u8> {
 }
 
 /// Run the problem on the naive kernel. Errors are launch failures.
+/// Resolve (without launching or allocating) whether the naive kernel can serve this problem.
+pub(super) fn resolve(geom: &GemmGeom) -> Result<super::cublas::Served<RunInfo>> {
+    let rank = geom.caller().batch.iter().map(|part| part.shape.len()).max().unwrap_or(0);
+    if rank > RANK_MAX {
+        return Ok(Err(Refusal::Cannot("the batch part is over the naive kernel's rank limit")));
+    }
+    Ok(Ok(RunInfo { workspace_bytes: 0, workspace_sizing: crate::compute_mode::WorkspaceSizing::None, verified: None }))
+}
+
 pub(super) fn run<TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>) -> Result<Verdict>
 where
     TA: NaiveScalar,
@@ -237,7 +246,7 @@ where
     // the product is enqueued: order the output's allocation stream behind it
     let _gc = order_output(p.c, exec)?;
 
-    Ok(Verdict::Ran)
+    Ok(Verdict::Ran(RunInfo { workspace_bytes: 0, workspace_sizing: WorkspaceSizing::None, verified: None }))
 }
 
 #[cfg(test)]

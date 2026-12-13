@@ -34,7 +34,6 @@ use crate::linalg::lapack_solve::sytrf::SYTRF;
 use crate::linalg::lapack_svd::gesvd::{CusolverGesvdDriverAPI, GESVD_Builder, GESVD};
 use crate::linalg::pivots::{ldl_split, lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
 use crate::linalg::poison::with_slice_index;
-use crate::matmul::matmul_with_mode_f;
 use crate::prelude_dev::*;
 use num::{Float, FromPrimitive, Zero};
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
@@ -719,11 +718,10 @@ pub fn ref_impl_pinv_f<T>(
     rtol: Option<T::Real>,
 ) -> Result<PinvResult<Tensor<T, DeviceCuda, Ix2>>>
 where
-    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T: CudaBlasFloat<Real: CudaDType>,
     T::Real: FromPrimitive + CudaArith,
     DeviceCuda: CusolverGesvdDriverAPI<T>,
 {
-    let device = a.device().clone();
     // compute rcond value
     let atol = atol.unwrap_or(T::Real::zero());
     let rtol = rtol.unwrap_or({
@@ -741,12 +739,8 @@ where
         let rank = s_host.iter().take_while(|&&x| x > val).count();
 
         let u_scaled: Tensor<T, DeviceCuda, IxD> = u.view().i((.., ..rank)) / s.view().i((None, ..rank));
-        let a_pinv: Tensor<T, DeviceCuda, IxD> = matmul_with_mode_f::<T, T, T, _, _, _>(
-            vt.view().i((..rank, ..)).into_reverse_axes(),
-            u_scaled.view().t(),
-            num::One::one(),
-            T::matmul_mode(&device.flags()),
-        )?;
+        let a_pinv: Tensor<T, DeviceCuda, IxD> =
+            matmul_f(vt.view().i((..rank, ..)).into_reverse_axes(), u_scaled.view().t())?;
         let pinv: Tensor<T, DeviceCuda, Ix2> = a_pinv.into_dim::<Ix2>().conj();
         Ok(PinvResult { pinv, rank })
     } else {

@@ -31,7 +31,7 @@ pub fn blas_impl_pinv_f<T>(
     rtol: Option<T::Real>,
 ) -> Result<PinvResult<Tensor<T, DeviceCuda, IxD>>>
 where
-    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T: CudaBlasFloat<Real: CudaDType>,
     T::Real: FromPrimitive + CudaArith,
     DeviceCuda: CusolverGesvdDriverAPI<T>,
 {
@@ -68,7 +68,7 @@ where
 impl<T, D, R> PinvAPI<DeviceCuda> for (&TensorAny<R, T, DeviceCuda, D>, T::Real, T::Real)
 where
     R: DataAPI<Data = CudaBuffer<T>>,
-    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T: CudaBlasFloat<Real: CudaDType>,
     T::Real: FromPrimitive + CudaArith,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
@@ -85,7 +85,7 @@ where
 impl<T, D, R> PinvAPI<DeviceCuda> for &TensorAny<R, T, DeviceCuda, D>
 where
     R: DataAPI<Data = CudaBuffer<T>>,
-    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T: CudaBlasFloat<Real: CudaDType>,
     T::Real: FromPrimitive + CudaArith,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
@@ -106,7 +106,7 @@ where
 )]
 impl<T, D> PinvAPI<DeviceCuda> for (Tr, T::Real, T::Real)
 where
-    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T: CudaBlasFloat<Real: CudaDType>,
     T::Real: FromPrimitive + CudaArith,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
@@ -126,7 +126,7 @@ where
 )]
 impl<T, D> PinvAPI<DeviceCuda> for Tr
 where
-    T: CudaBlasFloat<Real: CudaDType> + CudaMatMulMode,
+    T: CudaBlasFloat<Real: CudaDType>,
     T::Real: FromPrimitive + CudaArith,
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,

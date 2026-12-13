@@ -6,7 +6,7 @@
 //!   flags override, `default_order`.
 //! - [`flags`]: `Option<CudaRuntimeFlags>` per device + a process-global default; compared as
 //!   stored by `same_device`. No flag is read from the environment.
-//! - [`matmul`]: the matmul driver chain, its compute modes and the driver enable set.
+//! - [`matmul`]: the matmul driver chain, its compute policies and the driver enable set.
 //! - [`stream::CudaStreamObj`]: user-visible, strictly compared.
 //! - [`pinned::DeviceCudaPinned`] / [`pinned::PinnedBuffer<T>`]: page-locked *host* tensors (`Raw =
 //!   PinnedBuffer<T>`), a transfer endpoint for non-blocking H2D/D2H and a zero-copy source of
@@ -50,7 +50,7 @@
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, `where`, `clip` (same dtype) |
 //! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes); `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand |
-//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute modes by the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`; failure policy below; the norms take a real part) |
+//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`; failure policy below; the norms take a real part) |
 //! | indexing | `index_select`, `index_put` |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, and the standalone `cutensor_compute_*` / `trace_einsum` flags; no fallback engine, so both entries decline by name without `libcutensor` |
@@ -135,7 +135,7 @@
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_kernels
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_tiled
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_naive
-//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_modes
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_policy
 //! CUDARC_CUDA_VERSION=12060 cargo bench -p rstsr-cuda --bench bench_matmul   # timing per triple, shape, driver
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_pinned
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_cutensor_wrap  # needs a libcutensor.so on LD_LIBRARY_PATH; prints the cuTENSOR version it ran against
@@ -153,11 +153,12 @@
 //! `CUDARC_CUDA_VERSION` (else an explicit `cuda-XXXXX` feature, else `nvcc`) picks the cuBLAS
 //! bindings `cudarc` compiles, so it also picks what the
 //! matmul drivers can do: with the 12.6 bindings of the lines above the classic entries take no
-//! math mode (`Pedantic`, `FastTF32`, `Fast16F`) and no FP64 fixed-point emulation; those drivers
-//! then decline and the chain falls through. Left unset, the version comes from `nvcc` (13.0 or
-//! newer carries everything); `entry_develop::test_matmul_modes` expects whichever was built.
+//! math mode (so `Pedantic` and the `Reduced(..)` policies leave it out), and neither the FP64
+//! fixed-point nor the FP32 BF16x9 emulation is bound; those drivers then decline and the chain
+//! falls through. Left unset, the version comes from `nvcc` (13.0 or newer carries everything);
+//! `entry_develop::test_matmul_policy` expects whichever was built.
 //!
-//! `entry_develop::test_matmul_modes` also runs the type-triple layout matrix: every accelerated
+//! `entry_develop::test_matmul_policy` also runs the type-triple layout matrix: every accelerated
 //! triple, eight argument shapes (plain, inner dot, the syrk look-alike, batched, transposed,
 //! broadcast, stepped), both default orders, on each serving driver alone, on the naive kernel and
 //! on the chain.
@@ -222,6 +223,7 @@ pub mod adv_index_ops;
 pub mod arg_ops;
 pub mod assignment;
 pub mod buffer;
+pub mod compute_mode;
 pub mod conversion;
 pub mod cpu;
 pub mod creation;

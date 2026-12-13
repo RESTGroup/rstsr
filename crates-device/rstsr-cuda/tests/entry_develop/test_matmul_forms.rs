@@ -6,7 +6,7 @@
 use num::Complex;
 use rstsr::prelude::*;
 use rstsr_cuda::dtype::CudaDType;
-use rstsr_cuda::matmul::{CudaMatMulMode, MatMulDrivers, MatMulUseSyrk};
+use rstsr_cuda::matmul::{MatMulDrivers, MatMulUseSyrk};
 use rstsr_cuda::prelude_dev::*;
 use rstsr_cuda::registry::is_available;
 
@@ -53,9 +53,7 @@ fn host_cpu<T: Clone>(t: &Cpu<T>) -> Vec<T> {
 /// buffer in both orientations — a real row-strided operand, offset not the buffer base, leading
 /// dimension the big matrix's row stride. A copy would test an ordinary contiguous gemm, and the
 /// copied transpose is a look-alike the form must not take (it has its own test below).
-fn syrk_views<
-    S: CudaDType + CudaMatMulMode + Copy + Clone + Send + Sync + 'static + num::Zero + num::One + PartialEq,
->(
+fn syrk_views<S: CudaDType + Copy + Clone + Send + Sync + 'static + num::Zero + num::One + PartialEq>(
     what: &str,
     close: fn(S, S) -> bool,
     mk: fn(Vec<Complex<f64>>) -> Vec<S>,
@@ -292,7 +290,7 @@ fn syrk_follows_the_flag() {
             };
             let mut flags = CudaRuntimeFlags::default();
             flags.matmul_use_syrk = use_syrk;
-            let (got, want) = (mk(flags, false), mk(flags, true));
+            let (got, want) = (mk(flags.clone(), false), mk(flags, true));
             for (x, y) in got.iter().zip(&want) {
                 assert!((x - y).abs() <= 1e-4 * (1.0 + y.abs()), "{use_syrk:?}, {t}, ({n}, {k}): {x} vs {y}");
             }
@@ -316,7 +314,7 @@ fn dot_mixed_large_and_shapes() {
         let f16v = |x: f64| half::f16::from_f64(x);
         let a: Tensor<half::f16, DeviceCuda, IxD> =
             rt::asarray((v.iter().map(|&x| f16v(x)).collect::<Vec<_>>(), &d)).into_shape(vec![k]);
-        let got = a.matmul_with_mode(&a.t(), ComputeType32F::Default).out::<f32>();
+        let got = a.matmul_with_policy(&a.t(), ComputePolicy::Effective).out::<f32>();
         let want: f32 = v.iter().map(|&x| f16v(x).to_f64() * f16v(x).to_f64()).sum::<f64>() as f32;
         assert!((got.to_scalar() - want).abs() <= 1e-4 * want.abs(), "f16 -> f32 dot");
     }

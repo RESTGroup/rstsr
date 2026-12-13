@@ -8,8 +8,8 @@
 //!
 //! - [`rstsr_traits`]: the API traits ([`CudaSyncAPI`], [`TensorCudaMatMulAPI`],
 //!   [`TensorPinnedHostViewAPI`], ...).
-//! - [`rstsr_structs`]: the device and buffer types ([`DeviceCuda`], [`CudaStreamObj`],
-//!   [`CudaEvent`], [`PinnedBuffer`], ...).
+//! - [`rstsr_structs`]: the device, buffer, and compute-mode types ([`DeviceCuda`],
+//!   [`CudaStreamObj`], [`CudaEvent`], [`ComputeMode`], [`ComputePolicy`], [`ComputeRule`], ...).
 //! - [`rstsr_funcs`]: free functions (`device`, `device_count`, `is_available`, `synchronize`,
 //!   ...), not globbed into the root (the `rstsr-core`/`rstsr` convention); through the `rstsr`
 //!   facade they are reachable as `rt::cuda::*`.
@@ -28,16 +28,17 @@ pub mod rstsr_traits {
 
 pub mod rstsr_structs {
     pub use crate::buffer::CudaBuffer;
+    pub use crate::compute_mode::{
+        ComputeMode, ComputePolicy, ComputeRule, FixedMantissaBits, MatMulResolution, MatMulRoute, OutputType,
+        Reduction, ResolutionVerdict, WorkspaceOom, WorkspacePolicy, WorkspaceSizing,
+    };
     pub use crate::device::DeviceCuda;
     #[cfg(cutensor_bindings)]
     pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F};
     pub use crate::event::CudaEvent;
     pub use crate::flags::CudaRuntimeFlags;
     pub use crate::linalg::LinalgPoison;
-    pub use crate::matmul::{
-        ComputeType16F, ComputeType32F, ComputeType64F, CudaMatMulMode, GemmDriver, MatMulDrivers, MatMulUseSyrk,
-        WithMode,
-    };
+    pub use crate::matmul::{GemmDriver, MatMulDrivers, MatMulUseSyrk, MatMulWithPolicy};
     pub use crate::pinned::{pinned_flags, DeviceCudaPinned, PinnedBuffer};
     pub use crate::registry::CudaOrdinalObj;
     pub use crate::stream::CudaStreamObj;
@@ -64,6 +65,7 @@ pub mod linalg {
 pub use rstsr_structs::*;
 pub use rstsr_traits::*;
 
+pub use crate::compute_mode;
 #[cfg(cutensor_bindings)]
 pub use crate::cutensor_wrap;
 #[cfg(cutensor_bindings)]

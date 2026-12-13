@@ -128,7 +128,7 @@ impl CutensorCompute64F {
 }
 
 /// An output type with a cuTENSOR compute-mode family: [`Self::Mode`] is the
-/// enum the flags carry for it (the matmul `CudaMatMulMode` shape).
+/// enum the flags carry for it (the matmul compute-rule shape).
 pub trait CutensorComputeMode: CutensorDType {
     /// The compute-mode enum of this output type's family.
     type Mode: Copy + core::fmt::Debug;

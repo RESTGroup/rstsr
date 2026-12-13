@@ -78,7 +78,15 @@ fn data<T: Copy + From<f32>>(n: usize, seed: u64) -> Vec<T> {
 
 fn run<T>(n: usize, chunks: usize, rounds: usize)
 where
-    T: Copy + From<f32> + Send + Sync + 'static + num::Zero + num::One + core::ops::Mul<Output = T> + CudaMatMulMode,
+    T: rstsr_cuda::dtype::CudaDType
+        + Copy
+        + From<f32>
+        + Send
+        + Sync
+        + 'static
+        + num::Zero
+        + num::One
+        + core::ops::Mul<Output = T>,
     f64: From<T>,
 {
     type Dev<T> = Tensor<T, DeviceCuda, IxD>;

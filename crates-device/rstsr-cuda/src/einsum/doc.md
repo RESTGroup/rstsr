@@ -200,7 +200,7 @@ that refusal; a pairwise path (`true` or any named optimizer) serves any operand
 
 cuTENSOR computes each step under a *compute descriptor*: the arithmetic and the storage formats
 it may down-convert the inputs to. The mode is keyed by the **output** type, as for matmul, but it
-is a separate set of flags: the matmul `compute_type_*` fields are not read here, and a product
+is a separate set of flags: the matmul compute rules (`compute_fallback`) are not read here, and a product
 and a contraction on one device may use different precisions.
 
 | flag | read by contractions with an output of | variants |
@@ -262,7 +262,7 @@ rt::cuda::set_default_flags(CudaRuntimeFlags::default()); // (restored here; a p
 Flags are part of the device's identity for `same_device`, compared as stored: a tensor made on
 a device value with pinned flags and one made on the plain device value are *not* `same_device`,
 and a contraction of the two is a device mismatch. Upload all operands through one device value.
-The mode of a per-call override (`einsum_with_mode`, the matmul's `matmul_from_mode` counterpart)
+The mode of a per-call override (`einsum_with_mode`, the counterpart of the matmul's `matmul_with_policy`)
 is not built; the precedence, when it is, is per-call over device flags over the default.
 
 ## Resolution and fallback

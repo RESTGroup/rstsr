@@ -40,7 +40,7 @@ use super::inv::blas_impl_inv_f;
 /// from it (odd `e >= 5`).
 fn power_of<T>(base: TensorView<'_, T, DeviceCuda, IxD>, e: usize) -> Result<Tensor<T, DeviceCuda, IxD>>
 where
-    T: CudaBlasFloat + CudaMatMulMode + CusolverScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     match e {
         2 => matmul_f(&base, &base),
@@ -89,7 +89,7 @@ pub fn blas_impl_matrix_power_f<T>(
     n: isize,
 ) -> Result<TensorMutable<'_, T, DeviceCuda, IxD>>
 where
-    T: CudaBlasFloat + CudaMatMulMode + CusolverScalar,
+    T: CudaBlasFloat + CusolverScalar,
 {
     let device = a.device().clone();
     let order = device.default_order();
@@ -142,7 +142,7 @@ where
 )]
 impl<ImplType> MatrixPowerAPI<DeviceCuda> for (Tr, isize)
 where
-    T: CudaBlasFloat + CudaMatMulMode + CusolverScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
 {
     type Out = Tensor<T, DeviceCuda, D>;
@@ -162,7 +162,7 @@ where
 )]
 impl<ImplType> MatrixPowerAPI<DeviceCuda> for (Tr, isize)
 where
-    T: CudaBlasFloat + CudaMatMulMode + CusolverScalar,
+    T: CudaBlasFloat + CusolverScalar,
     D: DimAPI,
 {
     type Out = Tr;

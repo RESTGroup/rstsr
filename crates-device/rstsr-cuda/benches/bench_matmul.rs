@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use num::Complex;
 use rstsr::prelude::*;
-use rstsr_cuda::matmul::{ComputeType32F, MatMulDrivers, MatMulUseSyrk, TensorCudaMatMulAPI};
+use rstsr_cuda::matmul::{MatMulDrivers, MatMulUseSyrk, TensorCudaMatMulAPI};
 use rstsr_cuda::prelude_dev::*;
 use rstsr_cuda::registry::is_available;
 
@@ -177,7 +177,7 @@ fn main() {
     cells!("f16 -> f32", 1.0, bytes!(2, 4), [CUBLAS_LT, CUBLAS_EX], |d: &DeviceCuda, m, k, n, p| {
         let a = operand!(half::f16, d, 1, m, k, p, half::f16::from_f64);
         let b = operand!(half::f16, d, 2, k, n, p, half::f16::from_f64);
-        move || a.matmul_with_mode(&b, ComputeType32F::Default).out::<f32>()
+        move || a.matmul_with_policy(&b, ComputePolicy::Effective).out::<f32>()
     });
 
     // the symmetric form: `a @ a.t()`, the chain (which takes the form where it pays) against

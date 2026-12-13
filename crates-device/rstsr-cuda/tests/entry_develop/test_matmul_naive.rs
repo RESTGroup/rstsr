@@ -66,7 +66,6 @@ fn check<'a, T, Ra, Rb>(
     b: &'a TensorAny<Rb, T, DeviceCpuSerial, IxD>,
 ) where
     T: CudaDType
-        + CudaMatMulMode
         + Copy
         + Clone
         + Send
@@ -91,17 +90,7 @@ fn check<'a, T, Ra, Rb>(
 /// The error of `a @ b` (which must fail).
 fn matmul_err<'a, T, Ra, Rb>(a: &TensorAny<Ra, T, DeviceCuda, IxD>, b: &TensorAny<Rb, T, DeviceCuda, IxD>) -> String
 where
-    T: CudaDType
-        + CudaMatMulMode
-        + Copy
-        + Clone
-        + Send
-        + Sync
-        + 'static
-        + PartialEq
-        + core::ops::Mul<Output = T>
-        + num::Zero
-        + num::One,
+    T: CudaDType + Copy + Clone + Send + Sync + 'static + PartialEq + core::ops::Mul<Output = T> + num::Zero + num::One,
     Ra: DataAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
     Rb: DataAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
     T: Copy,
@@ -179,14 +168,14 @@ fn forced_driver_that_cannot_serve_is_an_error() {
     let msg = matmul_err(&a, &b);
     eprintln!("  [tiled alone, stepped operand] {}", msg.chars().take(400).collect::<String>());
     assert!(msg.contains("tiled: cannot serve") && msg.contains("no unit-stride axis"), "{msg}");
-    assert!(msg.contains("double x double -> double"), "the error names the type triple: {msg}");
-    assert!(msg.contains("enabled MatMulDrivers(tiled)"), "{msg}");
+    assert!(msg.contains("f64 x f64 -> f64"), "the error names the type triple: {msg}");
+    assert!(msg.contains("matmul_drivers MatMulDrivers(tiled)"), "{msg}");
 
     // an empty enable set names the set and the triple
     let de = forced(MatMulDrivers::none());
     let (a, b) = (stepped.to_device(&de), b.to_device(&de));
     let msg = matmul_err(&a, &b);
-    assert!(msg.contains("MatMulDrivers(none)") && msg.contains("double x double -> double"), "{msg}");
+    assert!(msg.contains("MatMulDrivers(none)") && msg.contains("f64 x f64 -> f64"), "{msg}");
 }
 
 /// Integer and mixed triples, served by the naive driver only.

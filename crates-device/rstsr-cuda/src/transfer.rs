@@ -65,6 +65,28 @@ pub(crate) fn h2d_scalar<T: Copy>(raw: &mut CudaBuffer<T>, index: usize, value: 
     }
 }
 
+/// H2D of one element on the buffer's allocation stream, without synchronizing: the caller orders
+/// its use against the same stream.
+pub(crate) fn upload_scalar<T: Copy>(raw: &CudaBuffer<T>, index: usize, value: &T) -> Result<()> {
+    let esz = core::mem::size_of::<T>();
+    let ptr = base_ptr(raw);
+    let stream = raw.slice.stream().clone();
+    // SAFETY: the source is `esz` readable bytes of a POD value
+    let bytes = unsafe { core::slice::from_raw_parts(value as *const T as *const u8, esz) };
+    unsafe { map_driver_result(result::memcpy_htod_async(ptr + (index * esz) as u64, bytes, stream.cu_stream())) }
+}
+
+/// D2H of one element on the buffer's allocation stream, without synchronizing: the caller
+/// synchronizes before reading the destination.
+pub(crate) fn download_scalar<T: Copy>(raw: &CudaBuffer<T>, index: usize, value: &mut T) -> Result<()> {
+    let esz = core::mem::size_of::<T>();
+    let ptr = base_ptr(raw);
+    let stream = raw.slice.stream().clone();
+    // SAFETY: the destination is `esz` writable bytes of a POD value
+    let bytes = unsafe { core::slice::from_raw_parts_mut(value as *mut T as *mut u8, esz) };
+    unsafe { map_driver_result(result::memcpy_dtoh_async(bytes, ptr + (index * esz) as u64, stream.cu_stream())) }
+}
+
 /// Full-buffer D2H into a host `Vec` (blocking; `to_cpu_vec` path).
 pub(crate) fn d2h_full<T: Copy>(raw: &CudaBuffer<T>) -> Result<Vec<T>> {
     let esz = core::mem::size_of::<T>();

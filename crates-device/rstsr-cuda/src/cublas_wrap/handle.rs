@@ -1,7 +1,8 @@
 //! The per-stream cuBLAS handle and the lock that makes sharing it legal.
 
 use cudarc::cublas::CudaBlas;
-use std::sync::{Mutex, MutexGuard};
+use cudarc::driver::CudaStream;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A cuBLAS handle plus the lock that makes sharing it between threads legal.
 ///
@@ -21,6 +22,9 @@ use std::sync::{Mutex, MutexGuard};
 /// work it enqueued is on one stream, so it was going to be ordered anyway.
 pub struct CublasHandle {
     blas: CudaBlas,
+    /// The stream the handle was created on. `cublasSetStream` on it resets the workspace to the
+    /// library's default pool, which is how one call's workspace is detached again.
+    stream: Arc<CudaStream>,
     /// Held for the duration of one cuBLAS API call. Not a device-side lock: it orders *host*
     /// entries into the handle, which is the only thing cuBLAS requires and the only thing it fails
     /// to provide itself.
@@ -28,13 +32,24 @@ pub struct CublasHandle {
 }
 
 impl CublasHandle {
-    pub(crate) fn new(blas: CudaBlas) -> Self {
-        Self { blas, api: Mutex::new(()) }
+    pub(crate) fn new(blas: CudaBlas, stream: Arc<CudaStream>) -> Self {
+        Self { blas, stream, api: Mutex::new(()) }
     }
 
     /// The raw handle. Callers must hold the guard from [`Self::lock`] around every use.
     pub(super) fn blas(&self) -> &CudaBlas {
         &self.blas
+    }
+
+    /// The stream the handle was created on.
+    pub(super) fn stream(&self) -> &Arc<CudaStream> {
+        &self.stream
+    }
+
+    /// The raw `cublasHandle_t`, for a query that reads no handle state (a version probe). A
+    /// caller must hold the guard from [`Self::lock`] around every use.
+    pub(crate) fn raw_handle(&self) -> cudarc::cublas::sys::cublasHandle_t {
+        *self.blas.handle()
     }
 
     /// Serialize one cuBLAS API call.

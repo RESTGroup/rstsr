@@ -56,6 +56,8 @@ where
 
     /// One pending operand of the path: a user view, or an owned
     /// intermediate.
+    // both variants are used as they are; boxing `Temp` would allocate once per step
+    #[allow(clippy::large_enum_variant)]
     enum Slot<'a, 'b, X: CutensorDType> {
         User(&'a TensorView<'b, X, DeviceCuda, IxD>),
         Temp(Tensor<X, DeviceCuda, IxD>),

@@ -3,11 +3,12 @@
 //! `cudarc` gates part of its `cublas` bindings on the CUDA version it is built for (the
 //! `CUDARC_CUDA_VERSION` environment variable, else an explicit `cuda-XXXXX` feature, else
 //! `nvcc --version` under `cuda-version-from-build-system`): `cublasSetMathMode` from 12.9 on,
-//! the fixed-point FP64 emulation math mode from 13.0 on. A dependency's features are not
-//! visible to `cfg`, so the version is resolved here the same way `cudarc` resolves it, and
-//! turned into:
+//! the BF16x9 emulation compute type and math mode from 12.9 on, the fixed-point FP64 emulation
+//! math mode from 13.0 on. A dependency's features are not visible to `cfg`, so the version is
+//! resolved here the same way `cudarc` resolves it, and turned into:
 //!
 //! - `cublas_math_mode`: the handle math-mode entries are bound;
+//! - `cublas_bf16x9_emulation`: the BF16x9 emulation compute type and math mode are bound;
 //! - `cublas_fixedpoint_math`: `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` is bound.
 //!
 //! This script sees this crate's features, not `cudarc`'s: a `cudarc` version feature enabled by
@@ -20,14 +21,19 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CUDARC_CUDA_VERSION");
     println!("cargo:rustc-check-cfg=cfg(cublas_math_mode)");
+    println!("cargo:rustc-check-cfg=cfg(cublas_bf16x9_emulation)");
     println!("cargo:rustc-check-cfg=cfg(cublas_fixedpoint_math)");
     println!("cargo:rustc-check-cfg=cfg(cutensor_bindings)");
     println!("cargo:rustc-check-cfg=cfg(cutensor_dynamic_loading)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_x_symbols)");
 
-    let (major, minor) = cudarc_cuda_version().unwrap_or((0, 0));
+    let version = cudarc_cuda_version();
+    let (major, minor) = version.unwrap_or((0, 0));
     if (major, minor) >= (12, 9) {
         println!("cargo:rustc-cfg=cublas_math_mode");
+    }
+    if bf16x9_emulation_bindings(version) {
+        println!("cargo:rustc-cfg=cublas_bf16x9_emulation");
     }
     if (major, minor) >= (13, 0) {
         println!("cargo:rustc-cfg=cublas_fixedpoint_math");
@@ -44,6 +50,11 @@ fn main() {
             println!("cargo:rustc-cfg=cutensor_dynamic_loading");
         }
     }
+}
+
+/// Whether cudarc binds the BF16x9 emulation compute type and math mode: from 12.9 on.
+fn bf16x9_emulation_bindings(version: Option<(u32, u32)>) -> bool {
+    version.is_some_and(|(major, minor)| (major, minor) >= (12, 9))
 }
 
 /// Whether cudarc compiles its `cutensor` module for this resolved CUDA version: every supported
@@ -164,5 +175,17 @@ mod tests {
         assert!(!super::cutensor_bindings(Some((11, 4))));
         assert!(!super::cutensor_bindings(Some((0, 0))));
         assert!(!super::cutensor_bindings(None));
+    }
+
+    /// The BF16x9 emulation bindings follow the same pin boundary as `cublasSetMathMode`.
+    #[test]
+    fn bf16x9_bindings_track_the_cudarc_pin() {
+        assert!(super::bf16x9_emulation_bindings(Some((13, 4))));
+        assert!(super::bf16x9_emulation_bindings(Some((13, 0))));
+        assert!(super::bf16x9_emulation_bindings(Some((12, 9))));
+        assert!(!super::bf16x9_emulation_bindings(Some((12, 8))));
+        assert!(!super::bf16x9_emulation_bindings(Some((12, 6))));
+        assert!(!super::bf16x9_emulation_bindings(Some((0, 0))));
+        assert!(!super::bf16x9_emulation_bindings(None));
     }
 }
