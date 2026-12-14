@@ -66,6 +66,9 @@ pub struct CudaRuntimeFlags {
     /// `linalg::poisoned`). Costs one synchronization per call for those who
     /// ask.
     pub linalg_check_info: bool,
+    /// Print one stderr line per linalg driver attempt (`trsm` and the cuSOLVER drivers):
+    /// routine, family, output type, rule, policy, precision, and verdict.
+    pub trace_linalg: bool,
 }
 
 impl Default for CudaRuntimeFlags {
@@ -86,6 +89,7 @@ impl Default for CudaRuntimeFlags {
             #[cfg(cutensor_bindings)]
             trace_einsum: false,
             linalg_check_info: false,
+            trace_linalg: false,
         }
     }
 }
@@ -106,6 +110,7 @@ static CUDA_FLAGS_DEFAULT: RwLock<CudaRuntimeFlags> = RwLock::new(CudaRuntimeFla
     #[cfg(cutensor_bindings)]
     trace_einsum: false,
     linalg_check_info: false,
+    trace_linalg: false,
 });
 
 /// Read the process-global default flags.
@@ -136,6 +141,7 @@ mod tests {
         assert_eq!(flags.matmul_drivers, MatMulDrivers::all());
         assert_eq!(flags.matmul_use_syrk, MatMulUseSyrk::Scientific);
         assert!(!flags.trace_matmul);
+        assert!(!flags.trace_linalg);
         #[cfg(cutensor_bindings)]
         {
             assert_eq!(flags.cutensor_compute_32f, crate::einsum::CutensorCompute32F::F32);

@@ -8,6 +8,7 @@ use super::symbols;
 use crate::prelude_dev::*;
 
 /// A cuSOLVER math mode as the drivers take it.
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CusolverMathMode {
     /// `CUSOLVER_DEFAULT_MATH`: plain IEEE arithmetic.
@@ -18,6 +19,7 @@ pub(crate) enum CusolverMathMode {
     Fp64EmulatedFixedPoint,
 }
 
+#[cfg(test)]
 impl CusolverMathMode {
     /// The `cusolverMathMode_t` value, as the ABI-stable header number the loaded library expects.
     pub(crate) const fn raw(self) -> u32 {

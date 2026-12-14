@@ -25,6 +25,11 @@ use duplicate::duplicate_item;
 use num::Complex;
 use std::sync::Arc;
 
+/// 16-byte-aligned scalar storage: `cublasZtrsm_v2` dispatches into cuBLASLt, which loads a
+/// `Complex<f64>` scale with an aligned SIMD load while Rust aligns `Complex<f64>` to 8 bytes.
+#[repr(C, align(16))]
+struct AlignedScale<T>(T);
+
 /// The converted cuBLAS arguments of one `trsm` call (flags and dimensions).
 #[doc(hidden)]
 pub struct TrsmArgs {
@@ -142,6 +147,7 @@ impl CublasTrsmScalar for T {
         a: *const Self,
         b: *mut Self,
     ) -> cudarc::cublas::sys::cublasStatus_t {
+        let aligned_alpha = AlignedScale(*alpha);
         unsafe {
             trsm_func(
                 handle,
@@ -151,7 +157,7 @@ impl CublasTrsmScalar for T {
                 args.diag,
                 args.m,
                 args.n,
-                (alpha as *const T).cast::<Self::Atom>(),
+                (&aligned_alpha.0 as *const T).cast::<Self::Atom>(),
                 a.cast::<Self::Atom>(),
                 args.lda,
                 b.cast::<Self::Atom>(),
@@ -221,13 +227,28 @@ unsafe fn run_with_rules<T: CublasTrsmScalar>(
     let rt = CublasRuntime { cc: device.compute_capability_f()?, version: symbols::cublas_version(blas.raw_handle()) };
     let mut reasons: Vec<String> = Vec::new();
     for rule in &rules {
+        let rule_label = match rule.rule_index {
+            Some(i) => format!("rule#{i}"),
+            None => "built-in".to_string(),
+        };
         let label = match rule.rule_index {
             Some(i) => format!("rule#{i} {}: ", rule.mode),
             None => format!("built-in [{}]: ", rule.mode),
         };
+        let trace = |verdict: &str| {
+            if flags.trace_linalg {
+                eprintln!(
+                    "[rstsr-cuda linalg] op=trsm family=blas3 output={} rule={} policy={} verdict={verdict}",
+                    output.name(),
+                    rule_label,
+                    rule.mode
+                );
+            }
+        };
         let controls = match blas3_controls(output, rule.mode, &flags, rt) {
             ClassicAsk::Run(controls) => controls,
             ClassicAsk::No(why) => {
+                trace(&format!("declined ({why})"));
                 reasons.push(format!("{label}{why}"));
                 continue;
             },
@@ -245,6 +266,7 @@ unsafe fn run_with_rules<T: CublasTrsmScalar>(
             match acquire_cublas_workspace(exec, rule.mode.policy, &flags)? {
                 Ok(ws) => Some(ws),
                 Err(why) => {
+                    trace(&format!("declined ({why})"));
                     reasons.push(format!("{label}{why}"));
                     continue;
                 },
@@ -277,7 +299,13 @@ unsafe fn run_with_rules<T: CublasTrsmScalar>(
         match outcome {
             ScopeOutcome::Called(cudarc::cublas::sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS) => {
                 if let Some(guard) = &readback {
-                    verify_readback_for("trsm", rule.mode, guard.sync_and_read()?)?;
+                    let verified = verify_readback_for("trsm", rule.mode, guard.sync_and_read()?)?;
+                    trace(&match verified {
+                        Some(bits) => format!("ran verified={bits}"),
+                        None => "ran".to_string(),
+                    });
+                } else {
+                    trace("ran");
                 }
                 return Ok(());
             },
@@ -288,15 +316,18 @@ unsafe fn run_with_rules<T: CublasTrsmScalar>(
                         | cudarc::cublas::sys::cublasStatus_t::CUBLAS_STATUS_ARCH_MISMATCH
                 ) =>
             {
+                trace(&format!("declined (cuBLAS status {status:?})"));
                 reasons.push(format!("{label}cuBLAS status {status:?}"));
                 continue;
             },
             ScopeOutcome::Called(status) => crate::cublas_wrap::check("trsm", status)?,
             ScopeOutcome::CublasStatus(status) => {
+                trace(&format!("declined (cuBLAS status {status:?})"));
                 reasons.push(format!("{label}cuBLAS status {status:?}"));
                 continue;
             },
             ScopeOutcome::MissingSymbol(sym) => {
+                trace(&format!("declined (the loaded libcublas does not export {sym})"));
                 reasons.push(format!("{label}the loaded libcublas does not export {sym}"));
                 continue;
             },

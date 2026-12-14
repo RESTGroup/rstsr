@@ -29,7 +29,6 @@ impl CusolverHandle {
     }
 
     /// Serialize a scope over the handle's arithmetic controls.
-    #[allow(dead_code)] // consumed by `math::with_compute_scope` once the drivers wire the scope
     pub(super) fn lock(&self) -> MutexGuard<'_, ()> {
         self.api.lock().unwrap_or_else(|e| e.into_inner())
     }

@@ -2,10 +2,11 @@
 //! the handle controls the linalg drivers need, keyed by the same [`ComputePolicy`] vocabulary the
 //! GEMM routes use.
 
-use super::math::CusolverHandleScope;
+use super::math::{with_compute_scope, CusolverHandleScope, CusolverScopeOutcome};
 use super::symbols;
-use crate::compute_mode::{ComputeMode, OutputType};
+use crate::compute_mode::{resolve_rules_for_output, ComputeMode, OutputType};
 use crate::flags::CudaRuntimeFlags;
+use crate::prelude_dev::*;
 
 /// The device and loaded-library facts a runtime capability check needs.
 #[derive(Clone, Copy, Debug)]
@@ -23,6 +24,103 @@ pub(crate) enum CusolverAsk {
     Run(CusolverHandleScope),
     /// Decline, for this reason.
     No(&'static str),
+}
+
+/// The verdict of one gated driver body: it ran, or the library declined the
+/// call with a status the fallback rule list may advance past.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CusolverCallOutcome {
+    /// The call ran to completion.
+    Ran,
+    /// The library declined the call (`NOT_SUPPORTED` or `ARCH_MISMATCH`).
+    Declined(cudarc::cusolver::sys::cusolverStatus_t),
+}
+
+/// Map one cuSOLVER status of a gated call: `None` on success, `Some` for the
+/// statuses the rule list advances past, an error for anything else.
+pub(crate) fn check_or_decline(
+    routine: &'static str,
+    status: cudarc::cusolver::sys::cusolverStatus_t,
+) -> Result<Option<cudarc::cusolver::sys::cusolverStatus_t>> {
+    use cudarc::cusolver::sys::cusolverStatus_t as S;
+    match status {
+        S::CUSOLVER_STATUS_SUCCESS => Ok(None),
+        S::CUSOLVER_STATUS_NOT_SUPPORTED | S::CUSOLVER_STATUS_ARCH_MISMATCH => Ok(Some(status)),
+        _ => super::error::check(routine, status).map(|()| None),
+    }
+}
+
+/// Trace line of one linalg rule attempt, when the flag is on.
+fn trace_linalg(routine: &str, output: OutputType, label: &str, mode: ComputeMode, verdict: &str) {
+    eprintln!(
+        "[rstsr-cuda linalg] op={routine} family=cusolver output={} rule={label} policy={mode} verdict={verdict}",
+        output.name()
+    );
+}
+
+/// Attempt the device's compute rules in order, running `body` under each
+/// rule's handle scope, then raise naming every reason. The `body` sees the
+/// raw handle with the scope applied and spans the whole call (workspace query,
+/// workspace allocation, compute).
+pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
+    device: &crate::device::DeviceCuda,
+    routine: &'static str,
+    mut body: impl FnMut(cudarc::cusolver::sys::cusolverDnHandle_t) -> Result<CusolverCallOutcome>,
+) -> Result<()> {
+    let solver = device
+        .stream()
+        .cusolver()
+        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+    let flags = device.flags();
+    let output = T::OUTPUT_TYPE;
+    let rules = resolve_rules_for_output(Some(output), &flags.compute_fallback, None, output.name())?;
+    let cc = device.compute_capability_f()?;
+    let rt = CusolverRuntime { cc, version: symbols::cusolver_version() };
+    let mut reasons: Vec<String> = Vec::new();
+    for rule in &rules {
+        let label = match rule.rule_index {
+            Some(i) => format!("rule#{i}"),
+            None => "built-in".to_string(),
+        };
+        let scope = match cusolver_controls(output, rule.mode, &flags, rt) {
+            CusolverAsk::Run(scope) => scope,
+            CusolverAsk::No(why) => {
+                if flags.trace_linalg {
+                    trace_linalg(routine, output, &label, rule.mode, &format!("declined ({why})"));
+                }
+                reasons.push(format!("{label}: {why}"));
+                continue;
+            },
+        };
+        let outcome = with_compute_scope(solver, scope, &mut body)?;
+        let declined = match outcome {
+            CusolverScopeOutcome::Called(CusolverCallOutcome::Ran) => {
+                if flags.trace_linalg {
+                    trace_linalg(routine, output, &label, rule.mode, "ran");
+                }
+                return Ok(());
+            },
+            CusolverScopeOutcome::Called(CusolverCallOutcome::Declined(status))
+            | CusolverScopeOutcome::CusolverStatus(status) => {
+                format!("cuSOLVER status {status:?}")
+            },
+            CusolverScopeOutcome::MissingSymbol(sym) => {
+                format!("the loaded libcusolver does not export {sym}")
+            },
+        };
+        if flags.trace_linalg {
+            trace_linalg(routine, output, &label, rule.mode, &format!("declined ({declined})"));
+        }
+        reasons.push(format!("{label}: {declined}"));
+    }
+    rstsr_raise!(
+        UnImplemented,
+        "cuda {routine}: no compute rule serves the output type {} (verify_compute {}); attempted: {}; \
+         append ComputePolicy::Effective to the compute_fallback rules to run with library-default arithmetic",
+        output.name(),
+        flags.verify_compute,
+        reasons.join("; ")
+    )?
 }
 
 /// Whether the loaded library can run BF16x9 `f32` emulation: Blackwell hardware with a
