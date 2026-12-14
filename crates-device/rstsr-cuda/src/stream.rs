@@ -125,8 +125,9 @@ impl CudaStreamObj {
     ///
     /// Same probe discipline as the cuBLAS slot (`Self::cublas`): cudarc's dynamic loader
     /// panics on a missing library, so the creation is wrapped in `catch_unwind` and a `None`
-    /// is cached. The handle is documented thread-safe, so — unlike cuBLAS — no lock
-    /// accompanies it.
+    /// is cached. `CusolverHandle` carries a mutex to serialize per-handle math mode, emulation
+    /// strategy, and mantissa controls across buffer-size queries, workspace allocation, compute,
+    /// and restore (see `cusolver_wrap::math`).
     pub(crate) fn cusolver(&self) -> Option<&Arc<CusolverHandle>> {
         self.cusolver_slot
             .get_or_init(|| {
