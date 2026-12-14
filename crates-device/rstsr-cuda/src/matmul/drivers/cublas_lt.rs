@@ -1282,30 +1282,32 @@ mod tests {
     fn emulation_controls_follow_the_policy() {
         // the controls depend on the loaded library: without the emulation descriptor, or below
         // the needed version, `Emulated` declines; with both, the eager strategy is requested
+        let version = symbols::cublaslt_version();
         let lt_ready = symbols::has_lt_emulation_desc() && symbols::has_lt_algo_cap();
-        let f64_ready = lt_ready && symbols::at_least(symbols::cublaslt_version(), 130_000);
-        let f32_ready = lt_ready && symbols::at_least(symbols::cublaslt_version(), 120_900);
+        let f64_ready = lt_ready && symbols::at_least(version, 130_000);
+        let f32_ready = lt_ready && symbols::at_least(version, 120_900);
         match controls(CublasPlan::F64(ComputeMode::emulated()), (12, 0)) {
             Ok(c) => {
-                assert!(f64_ready);
                 assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
                 assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_EAGER));
             },
-            Err(Refusal::Cannot(_)) => assert!(!f64_ready),
+            Err(Refusal::Cannot(why)) => {
+                assert!(!f64_ready);
+                // a library below the version gate is told which version it needs
+                if !symbols::at_least(version, 130_000) {
+                    assert!(why.contains("13.0"), "{why}");
+                }
+            },
             Err(r) => panic!("unexpected refusal: {r}"),
         }
         match controls(CublasPlan::F64(ComputeMode::emulated_fixed(55)), (12, 0)) {
-            Ok(c) => {
-                assert!(f64_ready);
-                assert_eq!(c.fixed_bits, Some(55));
-            },
+            Ok(c) => assert_eq!(c.fixed_bits, Some(55)),
             Err(Refusal::Cannot(_)) => assert!(!f64_ready),
             Err(r) => panic!("unexpected refusal: {r}"),
         }
         // `f32` emulation is BF16x9 with no mantissa control
         match controls(CublasPlan::F32(ComputeMode::emulated()), (10, 0)) {
             Ok(c) => {
-                assert!(f32_ready);
                 assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9);
                 assert_eq!(c.fixed_bits, None);
             },

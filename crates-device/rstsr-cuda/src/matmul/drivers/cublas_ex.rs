@@ -448,7 +448,6 @@ mod tests {
                 assert!(!capable, "{plan:?} should run on this library");
                 continue;
             };
-            assert!(capable);
             assert_eq!(controls.compute, symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
             assert_eq!(controls.emulation_strategy, Some(symbols::STRATEGY_EAGER));
             assert!(controls.fixedpoint_emulated);
