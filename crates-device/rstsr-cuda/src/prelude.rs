@@ -29,8 +29,9 @@ pub mod rstsr_traits {
 pub mod rstsr_structs {
     pub use crate::buffer::CudaBuffer;
     pub use crate::compute_mode::{
-        ComputeMode, ComputeOpFamily, ComputePolicy, ComputeRule, FixedMantissaBits, MatMulResolution, MatMulRoute,
-        OutputType, Reduction, ResolutionVerdict, WorkspaceOom, WorkspacePolicy, WorkspaceSizing,
+        CapabilityEntry, ComputeCapabilities, ComputeMode, ComputeOpFamily, ComputePolicy, ComputeRule,
+        FixedMantissaBits, MatMulResolution, MatMulRoute, OutputType, Reduction, ResolutionVerdict, WorkspaceOom,
+        WorkspacePolicy, WorkspaceSizing,
     };
     pub use crate::device::DeviceCuda;
     pub use crate::event::CudaEvent;

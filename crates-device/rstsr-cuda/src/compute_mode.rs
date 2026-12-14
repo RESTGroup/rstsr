@@ -191,7 +191,120 @@ impl fmt::Display for ComputePolicy {
     }
 }
 
-/// Operation family grouped by vendor control surface.
+impl ComputePolicy {
+    /// Every policy, in canonical order.
+    pub const ALL: [Self; 8] = [
+        Self::Effective,
+        Self::Pedantic,
+        Self::Performant,
+        Self::Reduced(Reduction::Tf32),
+        Self::Reduced(Reduction::Fp16),
+        Self::Reduced(Reduction::Bf16),
+        Self::Reduced(Reduction::Acc16F),
+        Self::Emulated,
+    ];
+}
+
+/// One row of a [`ComputeCapabilities`] report: whether a `(op, output, policy)` triple passes
+/// the backend's capability gate on this device and its loaded libraries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CapabilityEntry {
+    /// Operation family.
+    pub op: ComputeOpFamily,
+    /// Output storage type.
+    pub output: OutputType,
+    /// Compute policy.
+    pub policy: ComputePolicy,
+    /// The rule admits the call: it would not be refused for capability reasons.
+    /// Not a promise that emulation engages, nor that the call is faster.
+    pub resolvable: bool,
+    /// Short explanation: the control/descriptor mapping when resolvable, or the refusal reason.
+    pub note: &'static str,
+}
+
+/// Host-side snapshot of which compute policies this device and its loaded CUDA libraries can
+/// resolve, grouped by operation family and output type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ComputeCapabilities {
+    /// CUDA device name (e.g. `"NVIDIA GeForce RTX 5070 Laptop GPU"`).
+    pub device_name: String,
+    /// Compute capability `(major, minor)`.
+    pub compute_capability: (i32, i32),
+    /// Loaded `libcublas` version (`cublasGetVersion_v2`), if loadable.
+    pub cublas_version: Option<i32>,
+    /// Loaded `libcublasLt` version (`cublasLtGetVersion`), if loadable.
+    pub cublaslt_version: Option<usize>,
+    /// Loaded `libcusolver` version (`cusolverGetVersion`), if loadable.
+    pub cusolver_version: Option<i32>,
+    /// Loaded `libcutensor` version (`cutensorGetVersion`), if loadable and compiled with
+    /// cuTENSOR bindings.
+    pub cutensor_version: Option<usize>,
+    /// Every `(op, output, policy)` entry in canonical order
+    /// (`ComputeOpFamily::ALL` × `OutputType::ALL` × `ComputePolicy::ALL`).
+    pub entries: Vec<CapabilityEntry>,
+}
+
+impl ComputeCapabilities {
+    /// Whether the `(op, output, policy)` triple passes the capability gate of this device.
+    /// `false` when the triple is not part of the report.
+    pub fn supports(&self, op: ComputeOpFamily, output: OutputType, policy: ComputePolicy) -> bool {
+        self.entry(op, output, policy).is_some_and(|e| e.resolvable)
+    }
+
+    /// The report row of the `(op, output, policy)` triple, if covered.
+    pub fn entry(&self, op: ComputeOpFamily, output: OutputType, policy: ComputePolicy) -> Option<&CapabilityEntry> {
+        self.entries.iter().find(|e| e.op == op && e.output == output && e.policy == policy)
+    }
+}
+
+/// Dotted `major.minor.patch` of a vendor integer version, or `unavailable`.
+fn fmt_vendor_version(major: i64, minor: i64, patch: i64) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
+/// The dotted vendor version of `v`, or `unavailable` without one.
+fn fmt_int_version(v: Option<i32>) -> String {
+    v.map(|v| fmt_vendor_version((v / 10000).into(), (v % 10000 / 100).into(), (v % 100).into()))
+        .unwrap_or_else(|| "unavailable".into())
+}
+
+/// The dotted vendor version of `v`, or `unavailable` without one.
+fn fmt_size_version(v: Option<usize>) -> String {
+    v.map(|v| fmt_vendor_version((v / 10000) as i64, (v % 10000 / 100) as i64, (v % 100) as i64))
+        .unwrap_or_else(|| "unavailable".into())
+}
+
+impl fmt::Display for ComputeCapabilities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (maj, min) = self.compute_capability;
+        writeln!(f, "CUDA compute capabilities: device \"{}\", sm_{maj}.{min}", self.device_name)?;
+        writeln!(
+            f,
+            "  cuBLAS {} | cuBLASLt {} | cuSOLVER {} | cuTENSOR {}",
+            fmt_int_version(self.cublas_version),
+            fmt_size_version(self.cublaslt_version),
+            fmt_int_version(self.cusolver_version),
+            fmt_size_version(self.cutensor_version),
+        )?;
+        for family in ComputeOpFamily::ALL {
+            writeln!(f, "{}:", family)?;
+            writeln!(f, "  output  policy            resolvable  note")?;
+            for entry in self.entries.iter().filter(|e| e.op == family) {
+                writeln!(
+                    f,
+                    "  {:<7} {:<17} {:<11} {}",
+                    entry.output,
+                    entry.policy,
+                    if entry.resolvable { "yes" } else { "no" },
+                    entry.note,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ComputeOpFamily {

@@ -541,6 +541,101 @@ pub(crate) fn candidates(plan: CublasPlan) -> Chain {
     }
 }
 
+/// The serving note of one driver, for the capability report.
+fn driver_note(driver: GemmDriver) -> &'static str {
+    match driver {
+        GemmDriver::CublasLt => "served by the cublasLt driver with the plan's compute descriptor",
+        GemmDriver::CublasEx => "served by the cublasGemmEx driver with the plan's compute type",
+        GemmDriver::Cublas => "served by the classic typed gemm entry with the handle math mode",
+        GemmDriver::Tiled => "served by the in-house tiled kernel",
+        GemmDriver::Naive => "served by the in-house naive kernel",
+    }
+}
+
+/// Whether one GEMM `(output, policy)` triple passes the shared capability gates, without
+/// launching anything, querying heuristics or allocating workspace.
+///
+/// Pure host evaluation of the same gates the drivers run: [`plan`] on the same-dtype
+/// `(output, output -> output)` triple, [`candidates`], and the per-driver controls
+/// ([`cublas_lt::controls`], [`cublas_ex::controls`],
+/// [`crate::cublas_wrap::gate::classic_gemm_controls`]). Returns whether at least one
+/// enabled candidate serves the policy, and the first refusal reason otherwise.
+pub(crate) fn gemm_capability(
+    output: OutputType,
+    policy: ComputePolicy,
+    flags: &CudaRuntimeFlags,
+    cc: (i32, i32),
+    cublas_version: Option<i32>,
+    cublaslt_version: Option<usize>,
+) -> (bool, &'static str) {
+    use self::cublas_ex::ExAsk;
+    use crate::cublas_wrap::gate::{classic_gemm_controls, ClassicAsk, CublasRuntime};
+    use crate::cublas_wrap::symbols;
+    use num::Complex;
+
+    let mode = ComputeMode::new(policy);
+    let plan = match output {
+        OutputType::F32 => plan::<f32, f32, f32>(mode),
+        OutputType::F64 => plan::<f64, f64, f64>(mode),
+        OutputType::C32 => plan::<Complex<f32>, Complex<f32>, Complex<f32>>(mode),
+        OutputType::C64 => plan::<Complex<f64>, Complex<f64>, Complex<f64>>(mode),
+        OutputType::F16 => plan::<half::f16, half::f16, half::f16>(mode),
+        OutputType::BF16 => plan::<half::bf16, half::bf16, half::bf16>(mode),
+    };
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(why) => return (false, why),
+    };
+    let cublas_rt = CublasRuntime { cc, version: cublas_version };
+    // the cuBLASLt route carries no gate of its own for the emulation workspace and the mantissa
+    // readback: they live in the build step, so mirror them here for `Emulated`
+    let lt_emulation_ready = policy != ComputePolicy::Emulated
+        || (flags.workspace_policy.cap_bytes() > 0
+            && (!matches!(output, OutputType::F64 | OutputType::C64)
+                || !flags.verify_compute
+                || symbols::has_fixedpoint_mantissa_pointer()));
+    let mut first_refusal: Option<&'static str> = None;
+    for driver in candidates(plan).iter() {
+        if !flags.matmul_drivers.contains(driver.flag()) {
+            continue;
+        }
+        let served = match driver {
+            GemmDriver::CublasLt => {
+                lt_emulation_ready && cublaslt_version.is_some() && cublas_lt::controls(plan, cc).is_ok()
+            },
+            GemmDriver::CublasEx => {
+                cublas_version.is_some() && matches!(cublas_ex::controls(plan, flags, cublas_rt), ExAsk::Run(_))
+            },
+            GemmDriver::Cublas => {
+                cublas_version.is_some()
+                    && matches!(classic_gemm_controls(output, mode, flags, cublas_rt), ClassicAsk::Run(_))
+            },
+            GemmDriver::Tiled | GemmDriver::Naive => true,
+        };
+        if served {
+            return (true, driver_note(driver));
+        }
+        if first_refusal.is_none() {
+            first_refusal = Some(match driver {
+                GemmDriver::CublasLt => match cublas_lt::controls(plan, cc) {
+                    Err(Refusal::Cannot(why)) => why,
+                    _ => "the cublasLt driver declined this policy",
+                },
+                GemmDriver::CublasEx => match cublas_ex::controls(plan, flags, cublas_rt) {
+                    ExAsk::No(why) => why,
+                    _ => "the cublasGemmEx driver declined this policy",
+                },
+                GemmDriver::Cublas => match classic_gemm_controls(output, mode, flags, cublas_rt) {
+                    ClassicAsk::No(why) => why,
+                    _ => "the classic gemm entries declined this policy",
+                },
+                GemmDriver::Tiled | GemmDriver::Naive => "the in-house kernels declined this policy",
+            });
+        }
+    }
+    (false, first_refusal.unwrap_or("every matmul driver is disabled by the `matmul_drivers` flag"))
+}
+
 /// Whether the symmetric form is tried before the chain: the layout condition of the BLAS devices
 /// ([`CallerGeom::is_syrk`]), the same buffer for both operands, `beta` zero, one type, the output
 /// type allowed by [`MatMulUseSyrk`], and the classic driver enabled (which owns the routine).
