@@ -1,8 +1,8 @@
 //! The matmul drivers: the candidate table and the ordered dispatch.
 //!
 //! A driver takes a resolved [`Problem`] and answers with a [`Verdict`]: it ran, or it declined
-//! with the reason. Selection is the candidate table of the type triple ([`candidates`]), in the
-//! chain order, filtered by the enabled set ([`MatMulDrivers`]); every driver that can serve the
+//! with the reason. Selection is the candidate table of the plan ([`candidates`]), in the chain
+//! order, filtered by the enabled set ([`MatMulDrivers`]); every driver that can serve the
 //! triple is tried in turn until one runs. An error is returned only when nothing ran.
 //!
 //! A driver that declines never enqueues anything, so fall-through cannot change the answer.
@@ -14,7 +14,10 @@ use std::any::TypeId;
 
 use super::flags::{MatMulDrivers, MatMulUseSyrk};
 use super::geom::GemmGeom;
-use super::mode::{ComputeType16F, ComputeType32F, ComputeType64F, CudaMatMulMode};
+use crate::compute_mode::{
+    dtype_name, format_ws, resolve_rules_for_output, triple_name, ComputeMode, ComputePolicy, MatMulResolution,
+    MatMulRoute, OutputType, Reduction, ResolutionVerdict, ResolvedRule, WorkspaceSizing,
+};
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
 use cudarc::cublas::sys;
@@ -84,6 +87,8 @@ pub(crate) enum Refusal {
     NoCublas,
     /// `libcublasLt` is not loadable on this machine.
     NoCublasLt,
+    /// cuBLASLt offered no emulation-capable algorithm within this workspace cap.
+    NoEmulationAlgo { cap: usize },
 }
 
 impl core::fmt::Display for Refusal {
@@ -94,14 +99,29 @@ impl core::fmt::Display for Refusal {
             Self::CublasLtStatus(status) => write!(f, "cuBLASLt status {status:?}"),
             Self::NoCublas => write!(f, "libcublas is not loadable"),
             Self::NoCublasLt => write!(f, "libcublasLt is not loadable"),
+            Self::NoEmulationAlgo { cap: 0 } => write!(f, "no emulation-capable algorithm (0 B workspace cap)"),
+            Self::NoEmulationAlgo { cap } => {
+                write!(f, "no emulation-capable algorithm within {} workspace cap", format_ws(*cap))
+            },
         }
     }
+}
+
+/// What a run reports about the workspace it used and the arithmetic it verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct RunInfo {
+    /// The workspace bytes the route provided or required (`0` when none).
+    pub workspace_bytes: usize,
+    /// How the workspace budget was sized.
+    pub workspace_sizing: WorkspaceSizing,
+    /// Retained mantissa bits read back from the device under `verify_compute` (`None` otherwise).
+    pub verified: Option<u32>,
 }
 
 /// What a driver did with a problem.
 pub(crate) enum Verdict {
     /// The product is enqueued.
-    Ran,
+    Ran(RunInfo),
     /// Nothing was enqueued; the next driver is asked.
     Declined(Refusal),
 }
@@ -118,18 +138,6 @@ pub(crate) struct Problem<'a, TA, TB, TC, TBuf> {
     pub beta: TC,
     /// Whether the driver must add `beta * c`; false means `c` holds nothing to read.
     pub read_c: bool,
-}
-
-impl<TA, TB, TC, TBuf> Problem<'_, TA, TB, TC, TBuf> {
-    /// The type names of the triple, for messages.
-    pub fn triple(&self) -> String
-    where
-        TA: CudaDType,
-        TB: CudaDType,
-        TC: CudaDType,
-    {
-        format!("{} x {} -> {}", TA::CNAME, TB::CNAME, TC::CNAME)
-    }
 }
 
 /// The problem's three buffers read as `A`, `B`, `C`.
@@ -215,34 +223,45 @@ pub(crate) struct CublasGemmTypes {
     pub c: sys::cudaDataType_t,
 }
 
-/// The problem of one call as the cuBLAS drivers see it: the types of its three matrices and the
-/// compute mode.
-///
-/// The mode is the one **valid for the triple**: one the triple cannot serve was resolved to the
-/// family default before ([`plan`]), so a driver only maps, never downgrades.
+/// The storage triple of one call, with the compute mode it was resolved to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum CublasPlan {
-    /// `f32 x f32 -> f32`: the 32F mode.
-    F32(ComputeType32F),
-    /// `f64 x f64 -> f64`: the 64F mode.
-    F64(ComputeType64F),
-    /// `Complex<f32> x Complex<f32> -> Complex<f32>`: the 32F mode.
-    C32(ComputeType32F),
-    /// `Complex<f64>` throughout: the 64F mode.
-    C64(ComputeType64F),
-    /// `f16 x f16 -> f16`: the 16F mode.
-    F16(ComputeType16F),
-    /// `f16 x f16 -> f32`: the 32F mode.
-    F16F32(ComputeType32F),
-    /// `bf16 x bf16 -> bf16`: the 16F mode.
-    BF16(ComputeType16F),
-    /// `bf16 x bf16 -> f32`: the 32F mode.
-    BF16F32(ComputeType32F),
+    /// `f32 x f32 -> f32`.
+    F32(ComputeMode),
+    /// `f64 x f64 -> f64`.
+    F64(ComputeMode),
+    /// `Complex<f32>` throughout.
+    C32(ComputeMode),
+    /// `Complex<f64>` throughout.
+    C64(ComputeMode),
+    /// `f16 x f16 -> f16`.
+    F16(ComputeMode),
+    /// `f16 x f16 -> f32`.
+    F16F32(ComputeMode),
+    /// `bf16 x bf16 -> bf16`.
+    BF16(ComputeMode),
+    /// `bf16 x bf16 -> f32`.
+    BF16F32(ComputeMode),
     /// No cuBLAS problem: integers, or operands of different dtypes.
     None,
 }
 
 impl CublasPlan {
+    /// The compute mode of the plan, or `None` without a cuBLAS problem.
+    pub fn mode(self) -> Option<ComputeMode> {
+        match self {
+            Self::F32(m)
+            | Self::F64(m)
+            | Self::C32(m)
+            | Self::C64(m)
+            | Self::F16(m)
+            | Self::F16F32(m)
+            | Self::BF16(m)
+            | Self::BF16F32(m) => Some(m),
+            Self::None => None,
+        }
+    }
+
     /// The `cudaDataType_t` of the three matrices, in **geom** operand order (`a`, `b`, output);
     /// `None` without a cuBLAS problem.
     pub fn gemm_types(self) -> Option<CublasGemmTypes> {
@@ -261,95 +280,202 @@ impl CublasPlan {
         Some(CublasGemmTypes { a, b, c })
     }
 
-    /// The `cublasGemmEx`/cuBLASLt compute type. The fixed-point emulation is `Some` on 13.0+;
-    /// cuBLASLt is not a candidate for it because it does not emulate the mode.
-    pub fn compute(self) -> Option<sys::cublasComputeType_t> {
+    /// The `half` scales of a 16-bit accumulation, as opposed to the `f32` scales of the other
+    /// half-output plans.
+    pub fn half_scales(self) -> bool {
+        matches!(self, Self::F16(mode) if mode.policy == ComputePolicy::Reduced(Reduction::Acc16F))
+    }
+
+    /// The `cublasGemmEx`/cuBLASLt compute type, or the reason the policy does not apply.
+    ///
+    /// The value is the ABI-stable header number, so the loaded library decides whether it can run
+    /// it; a runtime capability check (not this function) refuses a policy the library cannot.
+    pub fn compute(self) -> core::result::Result<u32, &'static str> {
         match self {
-            Self::F32(mode) | Self::C32(mode) | Self::F16F32(mode) | Self::BF16F32(mode) => Some(mode.gemm_ex()),
-            Self::F64(mode) | Self::C64(mode) => mode.gemm_ex(),
-            Self::F16(mode) | Self::BF16(mode) => Some(mode.gemm_ex()),
-            Self::None => None,
+            Self::F32(m) | Self::C32(m) | Self::F16F32(m) | Self::BF16F32(m) => compute_32f(m.policy),
+            Self::F64(m) | Self::C64(m) => compute_64f(m.policy),
+            Self::F16(m) => compute_16f(m.policy),
+            Self::BF16(m) => compute_bf16(m.policy),
+            Self::None => Err("no cuBLAS problem for this type triple"),
         }
     }
 }
 
-/// The plan of one call: the type triple with its mode, the mode resolved to one the triple can
-/// serve. Every `CudaMatMulMode` impl pairs an output type with the mode enum of its family, so
-/// the mode is re-typed by the output type's `TypeId` (the shape `rules/code-concepts.md` names).
-///
-/// A mode the triple cannot serve resolves to the family default silently: the `Fast*` modes of
-/// the 32F family down-convert `f32` inputs, so they are not for complex inputs nor for half
-/// inputs with an `f32` output; `Acc16F` accumulates `f16` only, so a `bf16` output keeps the
-/// default. `Pedantic` is served by every triple, so it is never downgraded.
-pub(crate) fn plan<TA: 'static, TB: 'static, TC: CudaMatMulMode>(mode: &TC::Mode) -> CublasPlan {
+/// The compute type of a 32F-family storage triple.
+fn compute_32f(policy: ComputePolicy) -> core::result::Result<u32, &'static str> {
+    use crate::cublas_wrap::symbols as s;
+    match policy {
+        ComputePolicy::Effective => Ok(s::CUBLAS_COMPUTE_32F),
+        ComputePolicy::Pedantic => Ok(s::CUBLAS_COMPUTE_32F_PEDANTIC),
+        ComputePolicy::Reduced(Reduction::Tf32) => Ok(s::CUBLAS_COMPUTE_32F_FAST_TF32),
+        ComputePolicy::Reduced(Reduction::Fp16) => Ok(s::CUBLAS_COMPUTE_32F_FAST_16F),
+        ComputePolicy::Reduced(Reduction::Bf16) => Ok(s::CUBLAS_COMPUTE_32F_FAST_16BF),
+        ComputePolicy::Emulated => Ok(s::CUBLAS_COMPUTE_32F_EMULATED_16BFX9),
+        // non-emulation is acceptable: fall back to plain arithmetic when the library has no
+        // emulation strategy to ask for
+        ComputePolicy::Performant => {
+            if s::has_emulation_strategy() {
+                Ok(s::CUBLAS_COMPUTE_32F_EMULATED_16BFX9)
+            } else {
+                Ok(s::CUBLAS_COMPUTE_32F)
+            }
+        },
+        ComputePolicy::Reduced(Reduction::Acc16F) => Err("16-bit accumulation applies to f16 x f16 -> f16 only"),
+    }
+}
+
+/// The compute type of a 64F-family storage triple.
+fn compute_64f(policy: ComputePolicy) -> core::result::Result<u32, &'static str> {
+    use crate::cublas_wrap::symbols as s;
+    match policy {
+        ComputePolicy::Effective => Ok(s::CUBLAS_COMPUTE_64F),
+        ComputePolicy::Pedantic => Ok(s::CUBLAS_COMPUTE_64F_PEDANTIC),
+        ComputePolicy::Emulated => Ok(s::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT),
+        ComputePolicy::Performant => {
+            if s::has_emulation_strategy() && s::has_fixedpoint_mantissa_control() {
+                Ok(s::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+            } else {
+                Ok(s::CUBLAS_COMPUTE_64F)
+            }
+        },
+        _ => Err("this compute policy does not apply to a 64-bit output"),
+    }
+}
+
+/// The compute type of an `f16` output.
+fn compute_16f(policy: ComputePolicy) -> core::result::Result<u32, &'static str> {
+    use crate::cublas_wrap::symbols as s;
+    match policy {
+        ComputePolicy::Effective => Ok(s::CUBLAS_COMPUTE_32F),
+        ComputePolicy::Pedantic => Ok(s::CUBLAS_COMPUTE_32F_PEDANTIC),
+        ComputePolicy::Reduced(Reduction::Acc16F) => Ok(s::CUBLAS_COMPUTE_16F),
+        _ => Err("this compute policy does not apply to an f16 output"),
+    }
+}
+
+/// The compute type of a `bf16` output.
+fn compute_bf16(policy: ComputePolicy) -> core::result::Result<u32, &'static str> {
+    use crate::cublas_wrap::symbols as s;
+    match policy {
+        ComputePolicy::Effective => Ok(s::CUBLAS_COMPUTE_32F),
+        ComputePolicy::Pedantic => Ok(s::CUBLAS_COMPUTE_32F_PEDANTIC),
+        _ => Err("bf16 has no 16-bit accumulation"),
+    }
+}
+
+/// The storage triple of one call, apart from the compute mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TripleKind {
+    F32,
+    F64,
+    C32,
+    C64,
+    F16,
+    F16F32,
+    BF16,
+    BF16F32,
+    None,
+}
+
+fn triple_kind<TA: 'static, TB: 'static, TC: 'static>() -> TripleKind {
     use num::Complex;
     if same::<TC, f32>() {
-        // SAFETY: these output types have `Mode` of the family named here.
-        let mode32 = unsafe { *(mode as *const TC::Mode as *const ComputeType32F) };
         if same::<TA, f32>() && same::<TB, f32>() {
-            CublasPlan::F32(mode32)
+            TripleKind::F32
         } else if same::<TA, half::f16>() && same::<TB, half::f16>() {
-            CublasPlan::F16F32(resolve_32f(mode32))
+            TripleKind::F16F32
         } else if same::<TA, half::bf16>() && same::<TB, half::bf16>() {
-            CublasPlan::BF16F32(resolve_32f(mode32))
+            TripleKind::BF16F32
         } else {
-            CublasPlan::None
+            TripleKind::None
         }
     } else if same::<TC, f64>() {
-        // SAFETY: as above.
-        CublasPlan::F64(if same::<TA, f64>() && same::<TB, f64>() {
-            unsafe { *(mode as *const TC::Mode as *const ComputeType64F) }
+        if same::<TA, f64>() && same::<TB, f64>() {
+            TripleKind::F64
         } else {
-            return CublasPlan::None;
-        })
+            TripleKind::None
+        }
     } else if same::<TC, Complex<f32>>() {
-        // SAFETY: as above.
-        let mode32 = unsafe { *(mode as *const TC::Mode as *const ComputeType32F) };
         if same::<TA, Complex<f32>>() && same::<TB, Complex<f32>>() {
-            CublasPlan::C32(resolve_32f(mode32))
+            TripleKind::C32
         } else {
-            CublasPlan::None
+            TripleKind::None
         }
     } else if same::<TC, Complex<f64>>() {
-        // SAFETY: as above.
-        let mode64 = unsafe { *(mode as *const TC::Mode as *const ComputeType64F) };
         if same::<TA, Complex<f64>>() && same::<TB, Complex<f64>>() {
-            // the fixed-point emulation is a real-`f64` math mode
-            CublasPlan::C64(if mode64 == ComputeType64F::EmulatedFixedPoint {
-                ComputeType64F::default()
-            } else {
-                mode64
-            })
+            TripleKind::C64
         } else {
-            CublasPlan::None
+            TripleKind::None
         }
     } else if same::<TC, half::f16>() {
-        // SAFETY: as above.
-        let mode16 = unsafe { *(mode as *const TC::Mode as *const ComputeType16F) };
         if same::<TA, half::f16>() && same::<TB, half::f16>() {
-            CublasPlan::F16(mode16)
+            TripleKind::F16
         } else {
-            CublasPlan::None
+            TripleKind::None
         }
     } else if same::<TC, half::bf16>() {
-        // SAFETY: as above.
-        let mode16 = unsafe { *(mode as *const TC::Mode as *const ComputeType16F) };
         if same::<TA, half::bf16>() && same::<TB, half::bf16>() {
-            CublasPlan::BF16(if mode16 == ComputeType16F::Acc16F { ComputeType16F::default() } else { mode16 })
+            TripleKind::BF16
         } else {
-            CublasPlan::None
+            TripleKind::None
         }
     } else {
-        CublasPlan::None
+        TripleKind::None
     }
 }
 
-/// A 32F mode for inputs that are not `f32`: the `Fast*` conversions do not apply.
-fn resolve_32f(mode: ComputeType32F) -> ComputeType32F {
-    match mode {
-        ComputeType32F::Default | ComputeType32F::Pedantic => mode,
-        _ => ComputeType32F::Default,
+/// The plan of one call: the storage triple with the mode it serves, or the reason the mode does
+/// not fit that triple.
+///
+/// Applicability (a mismatch is "does not fit", never a silent downgrade):
+/// - `Effective` and `Pedantic` serve every triple.
+/// - `Reduced(Tf32 | Fp16 | Bf16)` serves `f32 x f32 -> f32` only.
+/// - `Reduced(Acc16F)` serves `f16 x f16 -> f16` only (`bf16` has no 16-bit accumulation).
+/// - `Emulated` serves `f32 x f32 -> f32`, `f64 x f64 -> f64` and `Complex<f64>` throughout.
+/// - `Performant` serves every floating-point and complex output: a non-emulation algorithm is
+///   acceptable, so the half triples and the mixed triples (which run on the naive kernel) fit too.
+/// - A fixed mantissa count fits `f64`/`c64` and no `f32` output (BF16x9 has no mantissa control).
+pub(crate) fn plan<TA: 'static, TB: 'static, TC: 'static>(
+    mode: ComputeMode,
+) -> core::result::Result<CublasPlan, &'static str> {
+    let kind = triple_kind::<TA, TB, TC>();
+    let floating_output = OutputType::of_type::<TC>().is_some();
+    let fits = match mode.policy {
+        ComputePolicy::Effective | ComputePolicy::Pedantic => true,
+        ComputePolicy::Reduced(Reduction::Tf32 | Reduction::Fp16 | Reduction::Bf16) => {
+            matches!(kind, TripleKind::F32)
+        },
+        ComputePolicy::Reduced(Reduction::Acc16F) => matches!(kind, TripleKind::F16),
+        ComputePolicy::Emulated => matches!(kind, TripleKind::F32 | TripleKind::F64 | TripleKind::C64),
+        ComputePolicy::Performant => floating_output,
+    };
+    if !fits {
+        return Err(match mode.policy {
+            ComputePolicy::Reduced(_) => "the reduced-precision policy does not apply to this type triple",
+            ComputePolicy::Emulated => "floating-point emulation is not available for this type triple",
+            ComputePolicy::Performant => "the performant policy applies to floating-point and complex outputs only",
+            _ => "the policy does not apply to this type triple",
+        });
     }
+    if mode.precision.is_some() {
+        if matches!(kind, TripleKind::F32 | TripleKind::F16F32 | TripleKind::BF16F32) {
+            return Err("the BF16x9 emulation has no fixed mantissa control");
+        }
+        if !matches!(kind, TripleKind::F64 | TripleKind::C64) {
+            return Err("a fixed mantissa bit count applies to f64 and c64 outputs only");
+        }
+    }
+    Ok(match kind {
+        TripleKind::F32 => CublasPlan::F32(mode),
+        TripleKind::F64 => CublasPlan::F64(mode),
+        TripleKind::C32 => CublasPlan::C32(mode),
+        TripleKind::C64 => CublasPlan::C64(mode),
+        TripleKind::F16 => CublasPlan::F16(mode),
+        TripleKind::F16F32 => CublasPlan::F16F32(mode),
+        TripleKind::BF16 => CublasPlan::BF16(mode),
+        TripleKind::BF16F32 => CublasPlan::BF16F32(mode),
+        TripleKind::None => CublasPlan::None,
+    })
 }
 
 /// An ordered candidate list: at most one entry per driver.
@@ -379,43 +505,39 @@ impl Chain {
 /// The rows of the table with the tiled kernel: every driver, in the chain order.
 const ACCELERATED: [GemmDriver; 5] = GemmDriver::ALL;
 
-/// The drivers that can serve `(TA, TB) -> TC` under `mode`, in the chain order.
+/// The drivers that can serve `plan`, in the chain order.
 ///
-/// Pure: a table lookup on the type triple and the mode, with no layout input. (Layout decides
-/// whether a listed driver *can*; that is the run-time fall-through.)
+/// Pure: a table lookup on the plan, with no layout input. (Layout decides whether a listed driver
+/// *can*; that is the run-time fall-through.)
 ///
-/// | call | mode | candidates in order |
+/// | plan | policy | candidates in order |
 /// |---|---|---|
-/// | `f32 -> f32` | any 32F mode | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
-/// | `f64 -> f64` | `Default` / `Pedantic` | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
-/// | `f64 -> f64` | `EmulatedFixedPoint` | cuBLAS, `cublasEx` |
-/// | `c32`, `c64` | `Default` / `Pedantic` | cuBLASLt, `cublasEx`, cuBLAS, naive |
-/// | `f16 -> f16` | `Default` / `Pedantic` | cuBLASLt, `cublasEx`, naive |
-/// | `f16 -> f16` | `Acc16F` | cuBLASLt, `cublasEx`, naive |
-/// | `f16 -> f32`, `bf16 -> bf16`, `bf16 -> f32` | `Default` / `Pedantic` | cuBLASLt, `cublasEx`, naive |
-/// | anything else | — | naive |
+/// | `f32 -> f32` | `Effective`, `Pedantic`, `Performant`, `Reduced(..)` | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
+/// | `f64 -> f64` | `Effective`, `Pedantic`, `Performant` | cuBLASLt, `cublasEx`, cuBLAS, tiled, naive |
+/// | `c32`, `c64` | `Effective`, `Pedantic`, `Performant` | cuBLASLt, `cublasEx`, cuBLAS, naive |
+/// | half triples | `Effective`, `Pedantic`, `Performant`, `Reduced(Acc16F)` | cuBLASLt, `cublasEx`, naive |
+/// | `f32`/`f64`/`c64` | `Emulated` | cuBLASLt, `cublasEx`, cuBLAS |
+/// | anything else | any | naive |
 ///
-/// (Modes are resolved by [`plan`] first, so `f16 -> f32` under `FastTF32` arrives here as
-/// `Default`.) The tiled and naive kernels are mode-agnostic: they compute in the output precision
-/// (or better), which every mode allows except the fixed-point emulation (native FP64 is a
-/// different arithmetic, so that row has neither the tiled nor the naive kernel). Only the cuBLAS
-/// drivers read the plan.
-pub(crate) fn candidates<TA: 'static, TB: 'static, TC: CudaMatMulMode>(mode: &TC::Mode) -> Chain {
-    match plan::<TA, TB, TC>(mode) {
-        CublasPlan::F32(_) => Chain::new(&ACCELERATED),
-        CublasPlan::F64(ComputeType64F::EmulatedFixedPoint) => {
-            // cuBLASLt accepts the 13.x compute type but does not emulate it; `cublasGemmEx` does.
-            // No reference fallback: Tiled/Naive compute native FP64, a different arithmetic.
-            Chain::new(&[GemmDriver::Cublas, GemmDriver::CublasEx])
-        },
-        CublasPlan::F64(_) => Chain::new(&ACCELERATED),
+/// The tiled and naive kernels keep serving the accuracy they meet or exceed (`Effective`,
+/// `Pedantic`, `Performant`, `Reduced`); they cannot emulate, so an `Emulated` rule has the cuBLAS
+/// drivers only.
+pub(crate) fn candidates(plan: CublasPlan) -> Chain {
+    let Some(mode) = plan.mode() else {
+        return Chain::new(&[GemmDriver::Naive]);
+    };
+    if mode.policy == ComputePolicy::Emulated {
+        return Chain::new(&[GemmDriver::CublasLt, GemmDriver::CublasEx, GemmDriver::Cublas]);
+    }
+    match plan {
+        CublasPlan::None => Chain::new(&[GemmDriver::Naive]),
+        CublasPlan::F32(_) | CublasPlan::F64(_) => Chain::new(&ACCELERATED),
         CublasPlan::C32(_) | CublasPlan::C64(_) => {
             Chain::new(&[GemmDriver::CublasLt, GemmDriver::CublasEx, GemmDriver::Cublas, GemmDriver::Naive])
         },
         CublasPlan::F16(_) | CublasPlan::F16F32(_) | CublasPlan::BF16(_) | CublasPlan::BF16F32(_) => {
             Chain::new(&[GemmDriver::CublasLt, GemmDriver::CublasEx, GemmDriver::Naive])
         },
-        CublasPlan::None => Chain::new(&[GemmDriver::Naive]),
     }
 }
 
@@ -427,108 +549,449 @@ fn syrk_applies<TA: 'static, TB: 'static, TC: 'static, TBuf>(
     enabled: MatMulDrivers,
     use_syrk: MatMulUseSyrk,
 ) -> bool {
+    syrk_applies_layout::<TA, TB, TC>(
+        &p.geom,
+        std::ptr::eq(p.a.device_ptr() as *const u8, p.b.device_ptr() as *const u8),
+        p.read_c,
+        enabled,
+        use_syrk,
+    )
+}
+
+/// [`syrk_applies`] on the geometry alone (the resolution path has no buffers).
+fn syrk_applies_layout<TA: 'static, TB: 'static, TC: 'static>(
+    geom: &GemmGeom,
+    same_ab_buf: bool,
+    read_c: bool,
+    enabled: MatMulDrivers,
+    use_syrk: MatMulUseSyrk,
+) -> bool {
     same::<TA, TB>()
         && same::<TB, TC>()
-        && !p.read_c
-        && p.geom.n_batch == 1
-        && p.geom.caller().is_syrk()
-        && std::ptr::eq(p.a.device_ptr() as *const u8, p.b.device_ptr() as *const u8)
+        && !read_c
+        && geom.n_batch == 1
+        && geom.caller().is_syrk()
+        && same_ab_buf
         && use_syrk.takes::<TC>()
         && enabled.contains(GemmDriver::Cublas.flag())
 }
 
-/// Reject a mantissa width for the emulation: `cudarc` 0.19 binds no entry that applies it.
-pub(super) fn check_fixedpoint_mantissa(mode: ComputeType64F, bits: u32) -> Result<()> {
-    if mode == ComputeType64F::EmulatedFixedPoint && bits != 0 {
-        rstsr_raise!(
-            UnImplemented,
-            "cuda matmul: fixedpoint_mantissa_bits = {bits} cannot be applied: \
-             cudarc 0.19 binds no entry for the fixed-point mantissa bit count"
-        )?
-    }
-    Ok(())
+/// One dispatch attempt: a rule, the route, and why it did or did not run.
+struct Attempt {
+    /// Index among the matching declared rules (or per-call modes); `None` for the built-in.
+    rule_index: Option<usize>,
+    /// The rule's compute mode.
+    mode: ComputeMode,
+    /// The route attempted; `None` when no route was reached for this rule.
+    route: Option<MatMulRoute>,
+    outcome: AttemptOutcome,
 }
 
-/// Run the problem on the first enabled driver that takes it.
-pub(crate) fn dispatch<TA, TB, TC, TBuf>(
+/// What one dispatch attempt did.
+enum AttemptOutcome {
+    /// The route enqueued the product, with the workspace it used.
+    Ran(RunInfo),
+    /// The route declined; the next one is asked.
+    Declined(Refusal),
+    /// The rule does not fit the type triple.
+    DoesNotFit(&'static str),
+    /// The rule fits, but none of its candidate drivers is enabled.
+    NoEnabledRoute(Chain),
+}
+
+impl Attempt {
+    fn ran(rule: &ResolvedRule, route: MatMulRoute, info: RunInfo) -> Self {
+        Self { rule_index: rule.rule_index, mode: rule.mode, route: Some(route), outcome: AttemptOutcome::Ran(info) }
+    }
+
+    fn declined(rule: &ResolvedRule, route: MatMulRoute, refusal: Refusal) -> Self {
+        Self {
+            rule_index: rule.rule_index,
+            mode: rule.mode,
+            route: Some(route),
+            outcome: AttemptOutcome::Declined(refusal),
+        }
+    }
+
+    fn does_not_fit(rule: &ResolvedRule, reason: &'static str) -> Self {
+        Self { rule_index: rule.rule_index, mode: rule.mode, route: None, outcome: AttemptOutcome::DoesNotFit(reason) }
+    }
+
+    fn no_enabled_route(rule: &ResolvedRule, chain: Chain) -> Self {
+        Self {
+            rule_index: rule.rule_index,
+            mode: rule.mode,
+            route: None,
+            outcome: AttemptOutcome::NoEnabledRoute(chain),
+        }
+    }
+}
+
+/// Format one trace line for an attempt that reached a route.
+fn trace_attempt<TA, TB, TC, TBuf>(
     p: &Problem<'_, TA, TB, TC, TBuf>,
     flags: &crate::flags::CudaRuntimeFlags,
-    mode: &TC::Mode,
-) -> Result<()>
-where
-    TA: NaiveScalar,
-    TB: NaiveScalar,
-    TC: NaiveScalar + CudaMatMulMode,
-    TBuf: 'static,
+    attempt: &Attempt,
+) where
+    TA: CudaDType,
+    TB: CudaDType,
+    TC: CudaDType,
 {
-    let plan = plan::<TA, TB, TC>(mode);
-    if let CublasPlan::F64(mode) = plan {
-        check_fixedpoint_mantissa(mode, flags.fixedpoint_mantissa_bits)?;
+    if !flags.trace_matmul {
+        return;
     }
-    let enabled = flags.matmul_drivers;
-    let trace = |what: &str, verdict: &Verdict| {
-        if flags.trace_matmul {
-            let g = &p.geom;
-            eprintln!(
-                "[rstsr-cuda matmul] {} {}x{}x{} batch {} mode {:?}: {} -> {}",
-                p.triple(),
-                g.m,
-                g.k,
-                g.n,
-                g.n_batch,
-                mode,
-                what,
-                match verdict {
-                    Verdict::Ran => "ran".to_string(),
-                    Verdict::Declined(r) => format!("declined ({r})"),
-                }
-            );
-        }
+    let Some(route) = attempt.route else {
+        return;
     };
-    // the symmetric form first: `a @ a^T` with a fresh output is half the work of the gemm
-    if syrk_applies::<TA, TB, TC, TBuf>(p, enabled, flags.matmul_use_syrk) {
-        let verdict = syrk::run(p, plan, flags.fixedpoint_mantissa_bits)?;
-        trace("cublas (syrk)", &verdict);
-        if let Verdict::Ran = verdict {
-            return Ok(());
-        }
-    }
-    let mut declined: Vec<(&'static str, Refusal)> = Vec::new();
-    for driver in candidates::<TA, TB, TC>(mode).iter() {
-        if !enabled.contains(driver.flag()) {
-            continue;
-        }
-        let verdict = match driver {
-            GemmDriver::CublasLt => cublas_lt::run(p, plan)?,
-            GemmDriver::CublasEx => cublas_ex::run(p, plan)?,
-            GemmDriver::Cublas => cublas::run(p, plan, flags.fixedpoint_mantissa_bits)?,
-            GemmDriver::Tiled => tiled::run(p)?,
-            GemmDriver::Naive => naive::run(p)?,
-        };
-        trace(driver.name(), &verdict);
-        match verdict {
-            Verdict::Ran => return Ok(()),
-            Verdict::Declined(r) => declined.push((driver.name(), r)),
-        }
-    }
+    let (workspace_bytes, workspace_sizing, verified, verdict) = match &attempt.outcome {
+        AttemptOutcome::Ran(info) => {
+            (info.workspace_bytes, info.workspace_sizing, info.verified, ResolutionVerdict::Ran)
+        },
+        AttemptOutcome::Declined(reason) => {
+            (0, WorkspaceSizing::None, None, ResolutionVerdict::Declined(reason.to_string()))
+        },
+        AttemptOutcome::DoesNotFit(_) | AttemptOutcome::NoEnabledRoute(_) => return,
+    };
+    let resolution = MatMulResolution {
+        triple: triple_name::<TA, TB, TC>(),
+        output: OutputType::of_type::<TC>(),
+        rule_index: attempt.rule_index,
+        policy: attempt.mode.policy,
+        precision: attempt.mode.precision,
+        driver: Some(route),
+        workspace_bytes,
+        workspace_sizing,
+        verdict,
+        verified,
+    };
     let g = &p.geom;
-    let why: Vec<String> = declined.iter().map(|(name, r)| format!("{name}: {r}")).collect();
-    rstsr_raise!(
-        UnImplemented,
-        "cuda matmul: no enabled driver can serve {} ({}x{} @ {}x{}, batch {}); enabled {:?}; {}",
-        p.triple(),
+    eprintln!("{}", resolution.trace_line(g.m, g.k, g.n, g.n_batch));
+}
+
+/// The failure of an exhausted rule list: the triple, the shape, the rules and every reason.
+fn exhaustion_message(
+    geom: &GemmGeom,
+    triple: &str,
+    output_name: &str,
+    attempts: &[Attempt],
+    flags: &crate::flags::CudaRuntimeFlags,
+) -> String {
+    let g = geom;
+    let mut groups: Vec<(Option<usize>, ComputeMode, Vec<&Attempt>)> = Vec::new();
+    for attempt in attempts {
+        match groups.last_mut() {
+            Some((rule_index, mode, list)) if *rule_index == attempt.rule_index && *mode == attempt.mode => {
+                list.push(attempt)
+            },
+            _ => groups.push((attempt.rule_index, attempt.mode, vec![attempt])),
+        }
+    }
+    let tried: Vec<String> = groups
+        .iter()
+        .map(|(rule_index, mode, list)| {
+            let label = match rule_index {
+                Some(i) => {
+                    let prec = match mode.precision {
+                        Some(bits) => format!(" prec={bits}"),
+                        None => String::new(),
+                    };
+                    format!("rule#{i} {}{prec}", mode.policy)
+                },
+                None => "built-in [Effective]".to_string(),
+            };
+            let body = list
+                .iter()
+                .map(|attempt| match &attempt.outcome {
+                    AttemptOutcome::Ran(info) => {
+                        format!("ran (ws {}, {})", format_ws(info.workspace_bytes), info.workspace_sizing)
+                    },
+                    AttemptOutcome::Declined(r) => {
+                        format!("{}: {r}", attempt.route.map(|route| route.name()).unwrap_or("none"))
+                    },
+                    AttemptOutcome::DoesNotFit(reason) => format!("does not fit ({reason})"),
+                    AttemptOutcome::NoEnabledRoute(chain) => format!(
+                        "no enabled driver is a candidate (candidates: {})",
+                        chain.iter().map(|d| d.name()).collect::<Vec<_>>().join(", ")
+                    ),
+                })
+                .collect::<Vec<_>>()
+                .join("; ");
+            format!("{label}: {body}")
+        })
+        .collect();
+    format!(
+        "cuda matmul: no route can serve {triple} ({}x{} @ {}x{}, batch {}); output type {}; tried: {}; \
+         matmul_drivers {:?}; workspace_policy {:?}; append a rule that accepts another arithmetic (such as \
+         ComputePolicy::Effective) to `compute_fallback`, or pass one in the per-call policy list",
         g.m,
         g.k,
         g.k,
         g.n,
         g.n_batch,
-        enabled,
-        if why.is_empty() {
-            "no enabled driver is a candidate for this type triple".to_string()
-        } else {
-            format!("declined: {}", why.join("; "))
-        }
+        output_name,
+        tried.join(" | "),
+        flags.matmul_drivers,
+        flags.workspace_policy
     )
+}
+
+/// What one route attempt answered: the launch path enqueues and the resolve path queries.
+pub(crate) type RouteAttempt = core::result::Result<RunInfo, Refusal>;
+
+/// The rule and route that served a problem.
+struct ServedRoute {
+    rule: ResolvedRule,
+    route: MatMulRoute,
+    info: RunInfo,
+}
+
+/// Walk the rules in order, trying each one's candidate routes until a route serves the problem.
+///
+/// This is the single copy of the selection control flow: a rule that does not fit the triple
+/// advances, a fitting rule asks the symmetric form first (exact policies only) and then its
+/// candidate chain, `NoEmulationAlgo` under `Emulated` ends the rule instead of falling through to
+/// native arithmetic, and an exhausted list returns every attempt in order. `on_attempt` sees each
+/// attempt as it completes, so a hard error from a later route does not lose the earlier ones.
+fn walk_rules(
+    rules: &[ResolvedRule],
+    enabled: MatMulDrivers,
+    syrk_applies: bool,
+    plan_of: impl Fn(ComputeMode) -> core::result::Result<CublasPlan, &'static str>,
+    mut attempt: impl FnMut(MatMulRoute, CublasPlan) -> Result<RouteAttempt>,
+    mut on_attempt: impl FnMut(&Attempt),
+) -> Result<(Vec<Attempt>, Option<ServedRoute>)> {
+    let mut attempts: Vec<Attempt> = Vec::new();
+    // report an attempt as it completes, then keep it for the exhaustion message
+    macro_rules! record {
+        ($attempt:expr) => {{
+            let attempt = $attempt;
+            on_attempt(&attempt);
+            attempts.push(attempt);
+        }};
+    }
+    for rule in rules {
+        let plan = match plan_of(rule.mode) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                record!(Attempt::does_not_fit(rule, reason));
+                continue;
+            },
+        };
+        let mut reached_a_route = false;
+        // the symmetric form first: `a @ a^T` with a fresh output is half the work of the gemm
+        if syrk_applies && matches!(rule.mode.policy, ComputePolicy::Effective | ComputePolicy::Pedantic) {
+            reached_a_route = true;
+            let route = MatMulRoute::Syrk;
+            match attempt(route, plan)? {
+                Ok(info) => {
+                    record!(Attempt::ran(rule, route, info));
+                    return Ok((attempts, Some(ServedRoute { rule: *rule, route, info })));
+                },
+                Err(refusal) => record!(Attempt::declined(rule, route, refusal)),
+            }
+        }
+        for driver in candidates(plan).iter() {
+            if !enabled.contains(driver.flag()) {
+                continue;
+            }
+            reached_a_route = true;
+            let route = MatMulRoute::from(driver);
+            match attempt(route, plan)? {
+                Ok(info) => {
+                    record!(Attempt::ran(rule, route, info));
+                    return Ok((attempts, Some(ServedRoute { rule: *rule, route, info })));
+                },
+                Err(refusal) => {
+                    let no_emulation_algo = matches!(refusal, Refusal::NoEmulationAlgo { .. });
+                    record!(Attempt::declined(rule, route, refusal));
+                    // cuBLASLt has definitively confirmed that no emulation-capable algorithm fits
+                    // this GPU/toolkit/shape/cap: falling through to the other cuBLAS entries would
+                    // silently answer native arithmetic where the rule asked for emulation.
+                    if no_emulation_algo && rule.mode.policy == ComputePolicy::Emulated {
+                        break;
+                    }
+                },
+            }
+        }
+        if !reached_a_route {
+            record!(Attempt::no_enabled_route(rule, candidates(plan)));
+        }
+    }
+    Ok((attempts, None))
+}
+
+/// Run the problem under the first rule and route that takes it.
+///
+/// The rule list is the per-call list when `override_modes` is `Some`, else the device's
+/// `compute_fallback` entries for the output type; an empty list resolves to the built-in
+/// `[Effective]`. A rule that does not fit the triple advances silently; exhausting the list is an
+/// error carrying every rule's reason.
+pub(crate) fn dispatch<TA, TB, TC, TBuf>(
+    p: &Problem<'_, TA, TB, TC, TBuf>,
+    flags: &crate::flags::CudaRuntimeFlags,
+    override_modes: Option<&[ComputeMode]>,
+) -> Result<()>
+where
+    TA: NaiveScalar,
+    TB: NaiveScalar,
+    TC: NaiveScalar,
+    TBuf: 'static,
+{
+    let output = OutputType::of_type::<TC>();
+    let output_name = dtype_name::<TC>();
+    let rules = resolve_rules_for_output(output, &flags.compute_fallback, override_modes, output_name)?;
+    let enabled = flags.matmul_drivers;
+    let syrk_applies = syrk_applies::<TA, TB, TC, TBuf>(p, enabled, flags.matmul_use_syrk);
+    let (attempts, served) = walk_rules(
+        &rules,
+        enabled,
+        syrk_applies,
+        plan::<TA, TB, TC>,
+        |route, plan| {
+            let verdict = match route {
+                MatMulRoute::Syrk => syrk::run(p, plan, flags)?,
+                MatMulRoute::CublasLt => cublas_lt::run(p, plan, flags)?,
+                MatMulRoute::CublasEx => cublas_ex::run(p, plan, flags)?,
+                MatMulRoute::Cublas => cublas::run(p, plan, flags)?,
+                MatMulRoute::Tiled => tiled::run(p)?,
+                MatMulRoute::Naive => naive::run(p)?,
+            };
+            Ok(match verdict {
+                Verdict::Ran(info) => Ok(info),
+                Verdict::Declined(refusal) => Err(refusal),
+            })
+        },
+        // every attempt is traced as it completes, so a hard error from a later route keeps the
+        // trace
+        |attempt| trace_attempt(p, flags, attempt),
+    )?;
+    if served.is_some() {
+        return Ok(());
+    }
+    let message = exhaustion_message(&p.geom, &triple_name::<TA, TB, TC>(), output_name, &attempts, flags);
+    rstsr_raise!(UnImplemented, "{}", message)
+}
+
+/// Check a verified emulated product's retained mantissa bit count against the rule.
+///
+/// `Emulated` requires the emulation to have run (a positive readback, not the sentinel) and, when
+/// a fixed count was requested, exactly that count. `Performant` accepts a non-emulation product:
+/// its readback is recorded when one ran and dropped otherwise.
+pub(crate) fn verify_readback(mode: ComputeMode, readback: i32) -> Result<Option<u32>> {
+    match mode.policy {
+        ComputePolicy::Emulated => {
+            if readback == crate::stream::MANTISSA_SENTINEL || readback <= 0 {
+                rstsr_raise!(
+                    RuntimeError,
+                    "cuda matmul: fixed-point emulation did not run (the mantissa readback is {readback}; the \
+                     emulation was asked for eagerly, but the launched product left the slot untouched)"
+                )?;
+            }
+            if let Some(expected) = mode.precision {
+                if readback as u32 != expected.bits() {
+                    rstsr_raise!(
+                        RuntimeError,
+                        "cuda matmul: fixed-point emulation retained {readback} mantissa bits, but {} were \
+                         requested",
+                        expected.bits()
+                    )?;
+                }
+            }
+            Ok(Some(readback as u32))
+        },
+        ComputePolicy::Performant => {
+            if readback != crate::stream::MANTISSA_SENTINEL && readback > 0 {
+                Ok(Some(readback as u32))
+            } else {
+                Ok(None)
+            }
+        },
+        _ => Ok(None),
+    }
+}
+
+/// The resolution of a fitting route.
+fn fitted(
+    triple: &str,
+    output: Option<OutputType>,
+    rule: ResolvedRule,
+    route: MatMulRoute,
+    info: RunInfo,
+) -> MatMulResolution {
+    MatMulResolution {
+        triple: triple.to_string(),
+        output,
+        rule_index: rule.rule_index,
+        policy: rule.mode.policy,
+        precision: rule.mode.precision,
+        driver: Some(route),
+        workspace_bytes: info.workspace_bytes,
+        workspace_sizing: info.workspace_sizing,
+        verdict: ResolutionVerdict::Ran,
+        verified: info.verified,
+    }
+}
+
+/// Resolve a GEMM geometry without launching anything or allocating the workspace.
+///
+/// Shares the rule selection, the plan, the candidate chain, the cuBLASLt heuristic query and the
+/// classic/`cublasGemmEx` capability and workspace arithmetic of [`dispatch`] through
+/// [`walk_rules`]. `ptrs` are the three folded device addresses in **geom** order (`a`, `b`, `c`);
+/// a resolution that does not know a buffer's address (a fresh output, a shapes-only query) passes
+/// `0` for it, which reads as the most-aligned class.
+pub(crate) fn resolve_layouts<TA, TB, TC>(
+    device: &DeviceCuda,
+    geom: &GemmGeom,
+    same_ab_buf: bool,
+    read_c: bool,
+    ptrs: [u64; 3],
+    flags: &crate::flags::CudaRuntimeFlags,
+    override_modes: Option<&[ComputeMode]>,
+) -> Result<MatMulResolution>
+where
+    TA: CudaDType,
+    TB: CudaDType,
+    TC: CudaDType,
+{
+    let output = OutputType::of_type::<TC>();
+    let output_name = dtype_name::<TC>();
+    let triple = triple_name::<TA, TB, TC>();
+    let rules = resolve_rules_for_output(output, &flags.compute_fallback, override_modes, output_name)?;
+    let enabled = flags.matmul_drivers;
+    let syrk_applies = syrk_applies_layout::<TA, TB, TC>(geom, same_ab_buf, read_c, enabled, flags.matmul_use_syrk);
+    let (attempts, served) = walk_rules(
+        &rules,
+        enabled,
+        syrk_applies,
+        plan::<TA, TB, TC>,
+        |route, plan| match route {
+            MatMulRoute::Syrk => syrk::resolve(device, geom, plan, flags),
+            MatMulRoute::CublasLt => cublas_lt::resolve(device, geom, plan, ptrs, flags),
+            MatMulRoute::CublasEx => cublas_ex::resolve(device, geom, plan, flags),
+            MatMulRoute::Cublas => cublas::resolve(device, geom, plan, flags),
+            MatMulRoute::Tiled => tiled::resolve::<TC>(geom),
+            MatMulRoute::Naive => naive::resolve(geom),
+        },
+        // a resolution launches nothing: it reports through its return value, not the trace
+        |_| {},
+    )?;
+    if let Some(served) = served {
+        return Ok(fitted(&triple, output, served.rule, served.route, served.info));
+    }
+    let message = exhaustion_message(geom, &triple, output_name, &attempts, flags);
+    let last = attempts.last().expect("a rule list always has at least one entry");
+    Ok(MatMulResolution {
+        triple,
+        output,
+        rule_index: last.rule_index,
+        policy: last.mode.policy,
+        precision: last.mode.precision,
+        driver: None,
+        workspace_bytes: 0,
+        workspace_sizing: WorkspaceSizing::None,
+        verdict: ResolutionVerdict::Declined(message),
+        verified: None,
+    })
 }
 
 /// The on-device bytes of a scalar argument (at most 16 bytes).
@@ -544,168 +1007,243 @@ pub(crate) fn scalar_bytes<T>(x: &T) -> [u8; 16] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::matmul::mode::{ComputeType16F, ComputeType32F, ComputeType64F};
+    use crate::compute_mode::{ComputeRule, WorkspacePolicy};
+    use num::Complex;
 
     fn names(c: &Chain) -> Vec<&'static str> {
         c.iter().map(|d| d.name()).collect()
     }
 
-    /// Every 32F mode gives the full chain to `f32 -> f32`.
+    fn plan_effectively_fits<TA: 'static, TB: 'static, TC: 'static>(policy: ComputePolicy) -> bool {
+        plan::<TA, TB, TC>(ComputeMode::new(policy)).is_ok()
+    }
+
+    /// `Effective` and `Pedantic` fit every triple, including the ones without a cuBLAS problem.
     #[test]
-    fn table_32f() {
-        let chain = ["cublasLt", "cublasEx", "cublas", "tiled", "naive"];
-        let modes = [
-            ComputeType32F::default(),
-            ComputeType32F::Pedantic,
-            ComputeType32F::Fast16F,
-            ComputeType32F::Fast16BF,
-            ComputeType32F::FastTF32,
-        ];
-        for mode in modes {
-            assert_eq!(names(&candidates::<f32, f32, f32>(&mode)), chain, "{mode:?}");
+    fn effective_and_pedantic_fit_every_triple() {
+        for policy in [ComputePolicy::Effective, ComputePolicy::Pedantic] {
+            assert!(plan_effectively_fits::<f32, f32, f32>(policy));
+            assert!(plan_effectively_fits::<f64, f64, f64>(policy));
+            assert!(plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(policy));
+            assert!(plan_effectively_fits::<Complex<f64>, Complex<f64>, Complex<f64>>(policy));
+            assert!(plan_effectively_fits::<half::f16, half::f16, half::f16>(policy));
+            assert!(plan_effectively_fits::<half::f16, half::f16, f32>(policy));
+            assert!(plan_effectively_fits::<half::bf16, half::bf16, half::bf16>(policy));
+            assert!(plan_effectively_fits::<half::bf16, half::bf16, f32>(policy));
+            assert!(plan_effectively_fits::<i32, i32, i32>(policy));
+            assert!(plan_effectively_fits::<f32, f64, f64>(policy));
+            assert!(plan_effectively_fits::<half::f16, half::bf16, f32>(policy));
         }
     }
 
-    /// `f64 -> f64`: the full chain, except that the fixed-point emulation is served by the
-    /// classic handle and `cublasGemmEx` (no cuBLASLt, no reference fallback).
+    /// The input down-conversions serve `f32 x f32 -> f32` only.
     #[test]
-    fn table_64f() {
-        let chain = ["cublasLt", "cublasEx", "cublas", "tiled", "naive"];
-        assert_eq!(names(&candidates::<f64, f64, f64>(&ComputeType64F::default())), chain);
-        assert_eq!(names(&candidates::<f64, f64, f64>(&ComputeType64F::Pedantic)), chain);
-        // cuBLASLt accepts the 13.x compute type but does not emulate it; no reference fallback.
-        assert_eq!(names(&candidates::<f64, f64, f64>(&ComputeType64F::EmulatedFixedPoint)), ["cublas", "cublasEx"]);
-    }
-
-    /// The plan is keyed by the type triple: the family mode for the accelerated triples, none for
-    /// the others.
-    #[test]
-    fn plan_by_type_triple() {
-        use num::Complex;
-        let p32 = CublasPlan::F32(ComputeType32F::FastTF32);
-        assert_eq!(plan::<f32, f32, f32>(&ComputeType32F::FastTF32), p32);
-        assert_eq!(plan::<f64, f64, f64>(&ComputeType64F::Pedantic), CublasPlan::F64(ComputeType64F::Pedantic));
-        assert_eq!(
-            plan::<Complex<f64>, Complex<f64>, Complex<f64>>(&ComputeType64F::default()),
-            CublasPlan::C64(ComputeType64F::default())
-        );
-        assert_eq!(plan::<i32, i32, i32>(&()), CublasPlan::None);
-        assert_eq!(
-            plan::<half::f16, half::f16, half::f16>(&ComputeType16F::default()),
-            CublasPlan::F16(ComputeType16F::default())
-        );
-        assert_eq!(
-            plan::<half::f16, half::f16, f32>(&ComputeType32F::default()),
-            CublasPlan::F16F32(ComputeType32F::Default)
-        );
-        assert_eq!(
-            plan::<half::bf16, half::bf16, half::bf16>(&ComputeType16F::default()),
-            CublasPlan::BF16(ComputeType16F::Default)
-        );
-        assert_eq!(
-            plan::<half::bf16, half::bf16, f32>(&ComputeType32F::default()),
-            CublasPlan::BF16F32(ComputeType32F::Default)
-        );
-        // operands of another dtype than the output names
-        assert_eq!(plan::<half::f16, half::bf16, f32>(&ComputeType32F::default()), CublasPlan::None);
-        assert_eq!(plan::<f32, f64, f64>(&ComputeType64F::default()), CublasPlan::None);
-    }
-
-    /// A mode the triple cannot serve is the family default by the time a driver sees it;
-    /// `Pedantic` is served everywhere and never downgraded.
-    #[test]
-    fn modes_the_triple_cannot_serve_resolve_to_default() {
-        use num::Complex;
-        let fast = [ComputeType32F::Fast16F, ComputeType32F::Fast16BF, ComputeType32F::FastTF32];
-        for mode in fast {
-            assert_eq!(
-                plan::<num::Complex<f32>, Complex<f32>, Complex<f32>>(&mode),
-                CublasPlan::C32(ComputeType32F::Default),
-                "{mode:?}"
-            );
-            assert_eq!(
-                plan::<half::f16, half::f16, f32>(&mode),
-                CublasPlan::F16F32(ComputeType32F::Default),
-                "{mode:?}"
-            );
-            assert_eq!(
-                plan::<half::bf16, half::bf16, f32>(&mode),
-                CublasPlan::BF16F32(ComputeType32F::Default),
-                "{mode:?}"
-            );
+    fn input_reductions_fit_f32_only() {
+        for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16] {
+            let policy = ComputePolicy::Reduced(reduction);
+            assert!(plan_effectively_fits::<f32, f32, f32>(policy));
+            assert!(!plan_effectively_fits::<f64, f64, f64>(policy));
+            assert!(!plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(policy));
+            assert!(!plan_effectively_fits::<half::f16, half::f16, f32>(policy));
+            assert!(!plan_effectively_fits::<half::bf16, half::bf16, f32>(policy));
+            assert!(!plan_effectively_fits::<i32, i32, i32>(policy));
         }
+        let err = plan::<f64, f64, f64>(ComputeMode::reduced(Reduction::Tf32)).unwrap_err();
+        assert!(err.contains("reduced-precision"), "{err}");
+        let err = plan::<half::f16, half::f16, f32>(ComputeMode::reduced(Reduction::Bf16)).unwrap_err();
+        assert!(err.contains("reduced-precision"), "{err}");
+    }
+
+    /// 16-bit accumulation serves `f16 x f16 -> f16` only.
+    #[test]
+    fn acc16f_fits_f16_output_only() {
+        let policy = ComputePolicy::Reduced(Reduction::Acc16F);
+        assert!(plan_effectively_fits::<half::f16, half::f16, half::f16>(policy));
+        assert!(!plan_effectively_fits::<half::bf16, half::bf16, half::bf16>(policy));
+        assert!(!plan_effectively_fits::<half::f16, half::f16, f32>(policy));
+        assert!(!plan_effectively_fits::<f32, f32, f32>(policy));
+    }
+
+    /// `Emulated` serves `f32`, real `f64` and complex `f64`; never half or mixed storage.
+    #[test]
+    fn emulation_fits_f32_f64_and_c64_only() {
+        let policy = ComputePolicy::Emulated;
+        assert!(plan_effectively_fits::<f32, f32, f32>(policy));
+        assert!(plan_effectively_fits::<f64, f64, f64>(policy));
+        assert!(plan_effectively_fits::<Complex<f64>, Complex<f64>, Complex<f64>>(policy));
+        assert!(!plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(policy));
+        assert!(!plan_effectively_fits::<half::f16, half::f16, half::f16>(policy));
+        assert!(!plan_effectively_fits::<half::bf16, half::bf16, f32>(policy));
+        assert!(!plan_effectively_fits::<f32, f64, f64>(policy));
+        assert!(!plan_effectively_fits::<i32, i32, i32>(policy));
+    }
+
+    /// `Performant` fits every floating-point and complex output: non-emulation is acceptable,
+    /// so the half triples and the mixed triples (which run on the naive kernel) fit too.
+    #[test]
+    fn performant_fits_every_floating_output() {
+        let policy = ComputePolicy::Performant;
+        for fits in [
+            plan_effectively_fits::<f32, f32, f32>(policy),
+            plan_effectively_fits::<f64, f64, f64>(policy),
+            plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(policy),
+            plan_effectively_fits::<Complex<f64>, Complex<f64>, Complex<f64>>(policy),
+            plan_effectively_fits::<half::f16, half::f16, half::f16>(policy),
+            plan_effectively_fits::<half::f16, half::f16, f32>(policy),
+            plan_effectively_fits::<half::bf16, half::bf16, half::bf16>(policy),
+            plan_effectively_fits::<half::bf16, half::bf16, f32>(policy),
+            plan_effectively_fits::<f32, f64, f64>(policy),
+            plan_effectively_fits::<half::f16, half::bf16, f32>(policy),
+        ] {
+            assert!(fits);
+        }
+        // integer outputs never carry a compute rule
+        assert!(!plan_effectively_fits::<i32, i32, i32>(policy));
+    }
+
+    /// Every `OutputType` has a successful `ComputeRule::for_all(Performant)`.
+    #[test]
+    fn performant_fits_every_output_type() {
+        let rules = crate::compute_mode::ComputeRule::for_all(ComputePolicy::Performant);
+        assert_eq!(rules.len(), OutputType::ALL.len());
+    }
+
+    /// A fixed mantissa count fits `f64`/`c64`; an `f32` output says why it never can.
+    #[test]
+    fn fixed_mantissa_count_fits_the_64f_family() {
+        let fixed = ComputeMode::emulated_fixed(55);
+        assert!(plan::<f64, f64, f64>(fixed).is_ok());
+        assert!(plan::<Complex<f64>, Complex<f64>, Complex<f64>>(fixed).is_ok());
+        let err = plan::<f32, f32, f32>(fixed).unwrap_err();
+        assert!(err.contains("BF16x9"), "{err}");
+        // the count rides on the plan
+        assert_eq!(plan::<f64, f64, f64>(fixed), Ok(CublasPlan::F64(fixed)));
+    }
+
+    /// The plan carries the mode it was asked for, and the storage of the triple.
+    #[test]
+    fn plan_keeps_the_mode_and_storage() {
+        let mode = ComputeMode::reduced(Reduction::Tf32);
+        assert_eq!(plan::<f32, f32, f32>(mode), Ok(CublasPlan::F32(mode)));
+        assert_eq!(plan::<f64, f64, f64>(ComputeMode::effective()), Ok(CublasPlan::F64(ComputeMode::effective())));
         assert_eq!(
-            plan::<Complex<f32>, Complex<f32>, Complex<f32>>(&ComputeType32F::Pedantic),
-            CublasPlan::C32(ComputeType32F::Pedantic)
+            plan::<Complex<f64>, Complex<f64>, Complex<f64>>(ComputeMode::pedantic()),
+            Ok(CublasPlan::C64(ComputeMode::pedantic()))
+        );
+        assert_eq!(plan::<i32, i32, i32>(ComputeMode::effective()), Ok(CublasPlan::None));
+        assert_eq!(
+            plan::<half::f16, half::f16, half::f16>(ComputeMode::effective()),
+            Ok(CublasPlan::F16(ComputeMode::effective()))
         );
         assert_eq!(
-            plan::<half::f16, half::f16, f32>(&ComputeType32F::Pedantic),
-            CublasPlan::F16F32(ComputeType32F::Pedantic)
+            plan::<half::f16, half::f16, f32>(ComputeMode::effective()),
+            Ok(CublasPlan::F16F32(ComputeMode::effective()))
         );
-        // no bf16 accumulation exists; the fixed-point emulation is real only
+        assert!(plan::<half::bf16, half::bf16, half::bf16>(ComputeMode::reduced(Reduction::Acc16F)).is_err());
         assert_eq!(
-            plan::<Complex<f64>, Complex<f64>, Complex<f64>>(&ComputeType64F::EmulatedFixedPoint),
-            CublasPlan::C64(ComputeType64F::Default)
-        );
-        assert_eq!(
-            plan::<half::bf16, half::bf16, half::bf16>(&ComputeType16F::Acc16F),
-            CublasPlan::BF16(ComputeType16F::Default)
+            plan::<half::bf16, half::bf16, half::bf16>(ComputeMode::effective()),
+            Ok(CublasPlan::BF16(ComputeMode::effective()))
         );
         assert_eq!(
-            plan::<half::f16, half::f16, half::f16>(&ComputeType16F::Acc16F),
-            CublasPlan::F16(ComputeType16F::Acc16F)
+            plan::<half::bf16, half::bf16, f32>(ComputeMode::effective()),
+            Ok(CublasPlan::BF16F32(ComputeMode::effective()))
         );
+        // operands of another storage than the output names
+        assert_eq!(plan::<half::f16, half::bf16, f32>(ComputeMode::effective()), Ok(CublasPlan::None));
+        assert_eq!(plan::<f32, f64, f64>(ComputeMode::effective()), Ok(CublasPlan::None));
+    }
+
+    /// The default policy behaves like the library default: the full chain for the accelerated
+    /// triples.
+    #[test]
+    fn candidates_effective() {
+        let full = ["cublasLt", "cublasEx", "cublas", "tiled", "naive"];
+        let blas = ["cublasLt", "cublasEx", "cublas", "naive"];
+        let half = ["cublasLt", "cublasEx", "naive"];
+        let effective = ComputeMode::effective();
+        let plan = |kind: CublasPlan| candidates(kind);
+        assert_eq!(names(&plan(CublasPlan::F32(effective))), full);
+        assert_eq!(names(&plan(CublasPlan::F64(effective))), full);
+        assert_eq!(names(&plan(CublasPlan::C32(effective))), blas);
+        assert_eq!(names(&plan(CublasPlan::C64(effective))), blas);
+        assert_eq!(names(&plan(CublasPlan::F16(effective))), half);
+        assert_eq!(names(&plan(CublasPlan::F16F32(effective))), half);
+        assert_eq!(names(&plan(CublasPlan::BF16(effective))), half);
+        assert_eq!(names(&plan(CublasPlan::BF16F32(effective))), half);
+        assert_eq!(names(&plan(CublasPlan::None)), ["naive"]);
+    }
+
+    /// A reduction keeps the chains its arithmetic meets or exceeds.
+    #[test]
+    fn candidates_reduced() {
+        let full = ["cublasLt", "cublasEx", "cublas", "tiled", "naive"];
+        let half = ["cublasLt", "cublasEx", "naive"];
+        for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16] {
+            assert_eq!(names(&candidates(CublasPlan::F32(ComputeMode::reduced(reduction)))), full);
+        }
+        assert_eq!(names(&candidates(CublasPlan::F16(ComputeMode::reduced(Reduction::Acc16F)))), half);
+    }
+
+    /// Emulation is served by the cuBLAS drivers only, cuBLASLt first.
+    #[test]
+    fn candidates_emulated() {
+        let mode = ComputeMode::emulated();
+        assert_eq!(names(&candidates(CublasPlan::F32(mode))), ["cublasLt", "cublasEx", "cublas"]);
+        assert_eq!(names(&candidates(CublasPlan::F64(mode))), ["cublasLt", "cublasEx", "cublas"]);
+        assert_eq!(names(&candidates(CublasPlan::C64(mode))), ["cublasLt", "cublasEx", "cublas"]);
+    }
+
+    /// `Performant` keeps the full chain of its triple (cuBLASLt first, tiled/naive as layout
+    /// fallbacks), because the non-emulation routes are acceptable.
+    #[test]
+    fn candidates_performant() {
+        let mode = ComputeMode::new(ComputePolicy::Performant);
+        let full = ["cublasLt", "cublasEx", "cublas", "tiled", "naive"];
+        let blas = ["cublasLt", "cublasEx", "cublas", "naive"];
+        let half = ["cublasLt", "cublasEx", "naive"];
+        assert_eq!(names(&candidates(CublasPlan::F32(mode))), full);
+        assert_eq!(names(&candidates(CublasPlan::F64(mode))), full);
+        assert_eq!(names(&candidates(CublasPlan::C32(mode))), blas);
+        assert_eq!(names(&candidates(CublasPlan::C64(mode))), blas);
+        assert_eq!(names(&candidates(CublasPlan::F16(mode))), half);
+        assert_eq!(names(&candidates(CublasPlan::BF16F32(mode))), half);
     }
 
     /// Every plan names the storage of its three matrices and a compute type, except the
-    /// fixed-point emulation.
+    /// fixed-point emulation without its binding.
     #[test]
     fn plan_gemm_types_and_compute() {
-        use num::Complex;
         use sys::cudaDataType_t as D;
         let gemm_types = |p: CublasPlan| p.gemm_types().map(|s| (s.a, s.b, s.c));
-        assert_eq!(
-            gemm_types(CublasPlan::F32(ComputeType32F::default())),
-            Some((D::CUDA_R_32F, D::CUDA_R_32F, D::CUDA_R_32F))
-        );
-        assert_eq!(
-            gemm_types(CublasPlan::C64(ComputeType64F::default())),
-            Some((D::CUDA_C_64F, D::CUDA_C_64F, D::CUDA_C_64F))
-        );
-        assert_eq!(
-            gemm_types(CublasPlan::F16F32(ComputeType32F::default())),
-            Some((D::CUDA_R_16F, D::CUDA_R_16F, D::CUDA_R_32F))
-        );
-        assert_eq!(
-            gemm_types(CublasPlan::BF16F32(ComputeType32F::default())),
-            Some((D::CUDA_R_16BF, D::CUDA_R_16BF, D::CUDA_R_32F))
-        );
-        assert_eq!(
-            gemm_types(CublasPlan::BF16(ComputeType16F::default())),
-            Some((D::CUDA_R_16BF, D::CUDA_R_16BF, D::CUDA_R_16BF))
-        );
+        let effective = ComputeMode::effective();
+        assert_eq!(gemm_types(CublasPlan::F32(effective)), Some((D::CUDA_R_32F, D::CUDA_R_32F, D::CUDA_R_32F)));
+        assert_eq!(gemm_types(CublasPlan::C64(effective)), Some((D::CUDA_C_64F, D::CUDA_C_64F, D::CUDA_C_64F)));
+        assert_eq!(gemm_types(CublasPlan::F16F32(effective)), Some((D::CUDA_R_16F, D::CUDA_R_16F, D::CUDA_R_32F)));
+        assert_eq!(gemm_types(CublasPlan::BF16F32(effective)), Some((D::CUDA_R_16BF, D::CUDA_R_16BF, D::CUDA_R_32F)));
+        assert_eq!(gemm_types(CublasPlan::BF16(effective)), Some((D::CUDA_R_16BF, D::CUDA_R_16BF, D::CUDA_R_16BF)));
         assert_eq!(gemm_types(CublasPlan::None), None);
-        assert_eq!(
-            plan::<Complex<f32>, Complex<f32>, Complex<f32>>(&ComputeType32F::Pedantic).compute(),
-            Some(sys::cublasComputeType_t::CUBLAS_COMPUTE_32F_PEDANTIC)
-        );
-        assert_eq!(
-            plan::<half::f16, half::f16, half::f16>(&ComputeType16F::Acc16F).compute(),
-            Some(sys::cublasComputeType_t::CUBLAS_COMPUTE_16F)
-        );
-        #[cfg(cublas_fixedpoint_math)]
-        assert_eq!(
-            plan::<f64, f64, f64>(&ComputeType64F::EmulatedFixedPoint).compute(),
-            Some(sys::cublasComputeType_t::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
-        );
-        #[cfg(not(cublas_fixedpoint_math))]
-        assert_eq!(plan::<f64, f64, f64>(&ComputeType64F::EmulatedFixedPoint).compute(), None);
+        use crate::cublas_wrap::symbols as s;
+        assert_eq!(CublasPlan::C32(ComputeMode::pedantic()).compute(), Ok(s::CUBLAS_COMPUTE_32F_PEDANTIC));
+        assert_eq!(CublasPlan::F16(ComputeMode::reduced(Reduction::Acc16F)).compute(), Ok(s::CUBLAS_COMPUTE_16F));
+        assert_eq!(CublasPlan::F32(ComputeMode::emulated()).compute(), Ok(s::CUBLAS_COMPUTE_32F_EMULATED_16BFX9));
+        assert_eq!(CublasPlan::F64(ComputeMode::emulated()).compute(), Ok(s::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT));
+        // `Performant` falls back to plain arithmetic when the library has no emulation strategy;
+        // either value is a valid compute type of the family.
+        assert!(matches!(
+            CublasPlan::F64(ComputeMode::new(ComputePolicy::Performant)).compute(),
+            Ok(s::CUBLAS_COMPUTE_64F | s::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT)
+        ));
+        assert!(matches!(
+            CublasPlan::F32(ComputeMode::new(ComputePolicy::Performant)).compute(),
+            Ok(s::CUBLAS_COMPUTE_32F | s::CUBLAS_COMPUTE_32F_EMULATED_16BFX9)
+        ));
+        assert!(CublasPlan::F16(ComputeMode::reduced(Reduction::Acc16F)).half_scales());
+        assert!(!CublasPlan::F16(effective).half_scales());
     }
 
     /// The scale of a half output is `f32`; a type of another family has none.
     #[test]
     fn scales_of_the_output_type() {
-        use num::Complex;
         assert_eq!(scale::<f32, f32>(1.5), Some(1.5));
         assert_eq!(scale::<f32, half::f16>(half::f16::from_f32(1.5)), Some(1.5));
         assert_eq!(scale::<f32, half::bf16>(half::bf16::from_f32(1.5)), Some(1.5));
@@ -715,36 +1253,146 @@ mod tests {
         assert_eq!(scale::<f64, f32>(1.5), None);
     }
 
-    /// Every other triple starts and ends at naive, whatever the mode.
+    /// The readback verification: an emulated rule requires a written, non-sentinel count that
+    /// matches the requested bits; a performant rule records it when present; other policies do
+    /// not read it.
     #[test]
-    fn table_by_type_triple() {
-        let naive = ["naive"];
-        let blas = ["cublasLt", "cublasEx", "cublas", "naive"];
-        let half = ["cublasLt", "cublasEx", "naive"];
-        assert_eq!(names(&candidates::<i32, i32, i32>(&())), naive);
-        assert_eq!(names(&candidates::<f32, f64, f64>(&ComputeType64F::default())), naive, "mixed operands");
-        assert_eq!(names(&candidates::<f32, f64, f32>(&ComputeType32F::default())), naive, "mixed operands, f32 out");
-        assert_eq!(
-            names(&candidates::<half::f16, half::bf16, f32>(&ComputeType32F::default())),
-            naive,
-            "mixed operands, f32 out"
+    fn readback_verification() {
+        let emulated = ComputeMode::emulated();
+        assert_eq!(verify_readback(emulated, 55).unwrap(), Some(55));
+        for bad in [crate::stream::MANTISSA_SENTINEL, 0, -1, i32::MIN] {
+            let err = verify_readback(emulated, bad).unwrap_err();
+            let msg = format!("{err:?}");
+            assert!(msg.contains("did not run") && msg.contains(&bad.to_string()), "{msg}");
+        }
+        let fixed = ComputeMode::emulated_fixed(40);
+        assert_eq!(verify_readback(fixed, 40).unwrap(), Some(40));
+        let err = verify_readback(fixed, 39).unwrap_err();
+        let msg = format!("{err:?}");
+        assert!(msg.contains("39") && msg.contains("40"), "{msg}");
+        // the vendor's dynamic control reports the bits it chose, which are not checked
+        assert_eq!(verify_readback(emulated, 37).unwrap(), Some(37));
+
+        let performant = ComputeMode::performant();
+        assert_eq!(verify_readback(performant, 55).unwrap(), Some(55));
+        assert_eq!(verify_readback(performant, crate::stream::MANTISSA_SENTINEL).unwrap(), None);
+        assert_eq!(verify_readback(performant, 0).unwrap(), None);
+        for mode in [ComputeMode::effective(), ComputeMode::pedantic(), ComputeMode::reduced(Reduction::Tf32)] {
+            assert_eq!(verify_readback(mode, 55).unwrap(), None);
+        }
+    }
+
+    /// A contiguous row-major geometry of `m x k @ k x n`, for the message tests.
+    fn geom_of(m: usize, k: usize, n: usize) -> GemmGeom {
+        use crate::matmul::geom::resolve_geom;
+        let layout = |shape: &[usize]| {
+            let mut stride = vec![1isize; shape.len()];
+            for i in (0..shape.len().saturating_sub(1)).rev() {
+                stride[i] = stride[i + 1] * shape[i + 1] as isize;
+            }
+            Layout::<IxD>::new(shape.to_vec(), stride, 0).unwrap()
+        };
+        let (la, lb, lc) = (layout(&[m, k]), layout(&[k, n]), layout(&[m, n]));
+        resolve_geom(RowMajor, &lc, &la, &lb).unwrap()
+    }
+
+    fn flags_with(drivers: MatMulDrivers, policy: WorkspacePolicy) -> crate::flags::CudaRuntimeFlags {
+        crate::flags::CudaRuntimeFlags { matmul_drivers: drivers, workspace_policy: policy, ..Default::default() }
+    }
+
+    /// A configured rule list in which no rule fits the triple still names the full triple and the
+    /// output type the rules were keyed on, with every rule's reason and both tuning knobs.
+    #[test]
+    fn configured_rules_that_do_not_fit_name_the_triple_and_output() {
+        let device_rules = vec![
+            ComputeRule::new(OutputType::F64, ComputeMode::reduced(Reduction::Tf32)),
+            ComputeRule::new(OutputType::F64, ComputeMode::emulated_fixed(55)),
+        ];
+        let resolved = resolve_rules_for_output(Some(OutputType::F64), &device_rules, None, "f64").unwrap();
+        let attempts: Vec<Attempt> = resolved
+            .iter()
+            .map(|rule| match plan::<f64, f64, f64>(rule.mode) {
+                Ok(plan) => Attempt::no_enabled_route(rule, candidates(plan)),
+                Err(reason) => Attempt::does_not_fit(rule, reason),
+            })
+            .collect();
+        let flags = flags_with(MatMulDrivers::none(), WorkspacePolicy::Fixed(16 << 20));
+        let msg = exhaustion_message(&geom_of(4, 5, 6), "f64 x f64 -> f64", "f64", &attempts, &flags);
+
+        assert!(msg.contains("no route can serve f64 x f64 -> f64"), "{msg}");
+        assert!(msg.contains("4x5 @ 5x6, batch 1"), "{msg}");
+        assert!(msg.contains("output type f64"), "{msg}");
+        assert!(msg.contains("rule#0 Reduced(Tf32): does not fit (the reduced-precision policy"), "{msg}");
+        assert!(msg.contains("rule#1 Emulated prec=fixed(55): no enabled driver is a candidate"), "{msg}");
+        assert!(msg.contains("candidates: cublasLt, cublasEx, cublas"), "{msg}");
+        assert!(msg.contains("matmul_drivers MatMulDrivers(none)"), "{msg}");
+        assert!(msg.contains("workspace_policy Fixed(16777216)"), "{msg}");
+    }
+
+    /// Every kind of refusal appears with its own reason in the exhaustion message, under the
+    /// built-in rule as well as declared ones.
+    #[test]
+    fn exhaustion_message_names_every_rule_and_reason() {
+        let built_in = ResolvedRule { rule_index: None, mode: ComputeMode::effective() };
+        let emulated = ResolvedRule { rule_index: Some(0), mode: ComputeMode::emulated() };
+        let attempts = vec![
+            Attempt::does_not_fit(&built_in, "the policy does not apply to this type triple"),
+            Attempt::declined(&emulated, MatMulRoute::CublasLt, Refusal::NoEmulationAlgo { cap: 32 << 20 }),
+            Attempt::declined(
+                &emulated,
+                MatMulRoute::CublasEx,
+                Refusal::CublasStatus(cudarc::cublas::sys::cublasStatus_t::CUBLAS_STATUS_NOT_SUPPORTED),
+            ),
+        ];
+        let flags = flags_with(MatMulDrivers::CUBLAS_LT, WorkspacePolicy::Fixed(32 << 20));
+        let msg = exhaustion_message(&geom_of(2, 2, 2), "f64 x f64 -> f64", "f64", &attempts, &flags);
+
+        assert!(msg.contains("built-in [Effective]: does not fit (the policy does not apply"), "{msg}");
+        assert!(
+            msg.contains("rule#0 Emulated: cublasLt: no emulation-capable algorithm within 32 MiB workspace cap"),
+            "{msg}"
         );
-        assert_eq!(names(&candidates::<half::f16, half::f16, f32>(&ComputeType32F::default())), half);
-        assert_eq!(names(&candidates::<half::bf16, half::bf16, f32>(&ComputeType32F::default())), half);
-        assert_eq!(names(&candidates::<half::f16, half::f16, half::f16>(&ComputeType16F::default())), half);
-        assert_eq!(names(&candidates::<half::f16, half::f16, half::f16>(&ComputeType16F::Acc16F)), half);
-        assert_eq!(names(&candidates::<half::bf16, half::bf16, half::bf16>(&ComputeType16F::default())), half);
-        assert_eq!(
-            names(&candidates::<num::Complex<f64>, num::Complex<f64>, num::Complex<f64>>(&ComputeType64F::default())),
-            blas
+        assert!(msg.contains("cublasEx: cuBLAS status CUBLAS_STATUS_NOT_SUPPORTED"), "{msg}");
+        assert!(msg.contains("matmul_drivers MatMulDrivers(cublasLt)"), "{msg}");
+        assert!(msg.contains("workspace_policy Fixed("), "{msg}");
+    }
+
+    /// A hard error from a route still reports every attempt completed before it: the trace is
+    /// emitted as attempts complete, not from the list the walk returns (the failing route itself
+    /// has no verdict to report, only the error the walk propagates).
+    #[test]
+    fn a_hard_error_keeps_the_earlier_attempts_reported() {
+        let rule = ResolvedRule { rule_index: None, mode: ComputeMode::effective() };
+        let mut seen: Vec<Option<MatMulRoute>> = Vec::new();
+        let walked = walk_rules(
+            &[rule],
+            MatMulDrivers::all(),
+            false,
+            |_| Ok(CublasPlan::F32(ComputeMode::effective())),
+            |route, _| {
+                if route == MatMulRoute::CublasEx {
+                    Err(rstsr_error!(RuntimeError, "the workspace allocation failed"))
+                } else {
+                    Ok(Err(Refusal::Cannot("declined for the test")))
+                }
+            },
+            |attempt| seen.push(attempt.route),
         );
-        // the emulation of the 64F family is real `f64` only: a `c64` output keeps the default
-        assert_eq!(
-            names(&candidates::<num::Complex<f64>, num::Complex<f64>, num::Complex<f64>>(
-                &ComputeType64F::EmulatedFixedPoint
-            )),
-            blas
-        );
+        let Err(err) = walked else {
+            panic!("the second route's hard error should propagate");
+        };
+        assert!(format!("{err:?}").contains("the workspace allocation failed"), "{err:?}");
+        assert_eq!(seen, [Some(MatMulRoute::CublasLt)]);
+    }
+
+    /// A no-emulation-algorithm refusal names the budget it was asked under.
+    #[test]
+    fn no_emulation_algo_names_the_cap() {
+        let refusal = Refusal::NoEmulationAlgo { cap: 32 << 20 };
+        let msg = refusal.to_string();
+        assert!(msg.contains("no emulation-capable algorithm") && msg.contains("32 MiB"), "{msg}");
+        let zero = Refusal::NoEmulationAlgo { cap: 0 }.to_string();
+        assert!(zero.contains("0 B workspace cap"), "{zero}");
     }
 
     /// The candidate list holds every driver at most once and never overflows.

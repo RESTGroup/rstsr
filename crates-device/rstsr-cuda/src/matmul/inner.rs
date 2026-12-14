@@ -1,20 +1,17 @@
 //! The device entries: the inner function the drivers are dispatched from, and `DeviceMatMulAPI`.
 
+use crate::compute_mode::ComputeMode;
 use crate::matmul::drivers::{self, NaiveScalar, Problem};
 use crate::matmul::geom::resolve_geom;
-use crate::matmul::mode::CudaMatMulMode;
 use crate::prelude_dev::*;
 
-/// `c = alpha * (a @ b) + beta * c`, with the compute `mode` of the output type given by the
-/// caller instead of read from the device flags.
+/// `c = alpha * (a @ b) + beta * c`, using either `override_modes` (if `Some`) or the device's
+/// `compute_fallback` rules for output type `TC`.
 ///
 /// `c` is the output buffer: `TC` for the `beta` path, `MaybeUninit<TC>` for the fresh one. With
 /// `beta == 0` it is never read, which is the whole of the `matmul_uninit` contract.
-///
-/// The drivers are tried in the chain order, filtered by `flags.matmul_drivers`; the first one
-/// that takes the problem runs it, and an error is returned only when none did.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn matmul_with_mode_inner<TA, TB, TC, DA, DB, DC, TBuf>(
+pub(crate) fn matmul_inner<TA, TB, TC, DA, DB, DC, TBuf>(
     device: &DeviceCuda,
     c: &CudaBuffer<TBuf>,
     lc: &Layout<DC>,
@@ -24,7 +21,7 @@ pub(crate) fn matmul_with_mode_inner<TA, TB, TC, DA, DB, DC, TBuf>(
     lb: &Layout<DB>,
     alpha: TC,
     beta: TC,
-    mode: <TC as CudaMatMulMode>::Mode,
+    override_modes: Option<&[ComputeMode]>,
 ) -> Result<()>
 where
     DA: DimAPI,
@@ -32,7 +29,7 @@ where
     DC: DimAPI,
     TA: NaiveScalar,
     TB: NaiveScalar,
-    TC: NaiveScalar + CudaMatMulMode,
+    TC: NaiveScalar,
     TBuf: 'static,
 {
     let geom = resolve_geom(device.default_order(), &lc.to_dim::<IxD>()?, &la.to_dim::<IxD>()?, &lb.to_dim::<IxD>()?)?;
@@ -50,7 +47,7 @@ where
         // `beta == 0` means "do not read c": the `MaybeUninit` slots are written, never touched.
         read_c: !beta.is_zero(),
     };
-    drivers::dispatch(&problem, &device.flags(), &mode)
+    drivers::dispatch(&problem, &device.flags(), override_modes)
 }
 
 impl<TA, TB, TC, DA, DB, DC> DeviceMatMulAPI<TA, TB, TC, DA, DB, DC> for DeviceCuda
@@ -66,7 +63,7 @@ where
     // takes the rest (integers, operands of different dtypes).
     TA: NaiveScalar,
     TB: NaiveScalar,
-    TC: NaiveScalar + CudaMatMulMode,
+    TC: NaiveScalar,
 {
     fn matmul(
         &self,
@@ -79,8 +76,7 @@ where
         alpha: TC,
         beta: TC,
     ) -> Result<()> {
-        let mode = TC::matmul_mode(&self.flags());
-        matmul_with_mode_inner(self, c, lc, a, la, b, lb, alpha, beta, mode)
+        matmul_inner(self, c, lc, a, la, b, lb, alpha, beta, None)
     }
 
     fn matmul_uninit(
@@ -93,7 +89,6 @@ where
         lb: &Layout<DB>,
         alpha: TC,
     ) -> Result<()> {
-        let mode = TC::matmul_mode(&self.flags());
-        matmul_with_mode_inner(self, c, lc, a, la, b, lb, alpha, <TC as num::Zero>::zero(), mode)
+        matmul_inner(self, c, lc, a, la, b, lb, alpha, <TC as num::Zero>::zero(), None)
     }
 }

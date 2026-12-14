@@ -3,12 +3,15 @@
 //! `cudarc` gates part of its `cublas` bindings on the CUDA version it is built for (the
 //! `CUDARC_CUDA_VERSION` environment variable, else an explicit `cuda-XXXXX` feature, else
 //! `nvcc --version` under `cuda-version-from-build-system`): `cublasSetMathMode` from 12.9 on,
-//! the fixed-point FP64 emulation math mode from 13.0 on. A dependency's features are not
-//! visible to `cfg`, so the version is resolved here the same way `cudarc` resolves it, and
-//! turned into:
+//! the fixed-point FP64 emulation math mode from 13.0 on. A dependency's features are not visible
+//! to `cfg`, so the version is resolved here the same way `cudarc` resolves it, and turned into:
 //!
 //! - `cublas_math_mode`: the handle math-mode entries are bound;
 //! - `cublas_fixedpoint_math`: `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` is bound.
+//!
+//! The default build probes the loaded library instead of linking it (see
+//! `cublas_wrap::symbols`), so these cfgs gate only that module's `dynamic-linking` declarations
+//! and the tests' expectations.
 //!
 //! This script sees this crate's features, not `cudarc`'s: a `cudarc` version feature enabled by
 //! another crate directly is invisible here. In that case set `CUDARC_CUDA_VERSION` to the version

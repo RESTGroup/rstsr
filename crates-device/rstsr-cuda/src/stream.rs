@@ -1,6 +1,7 @@
 //! Stream wrapper for `DeviceCuda`.
 
 use crate::buffer::CudaBuffer;
+use crate::compute_mode::is_oom;
 use crate::cublas_wrap::CublasHandle;
 use crate::cusolver_wrap::{handle::new_handle, CusolverHandle};
 use crate::device::DeviceCuda;
@@ -10,7 +11,12 @@ use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::CudaContext;
 use cudarc::driver::CudaStream;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+
+/// Value the mantissa readback slot is primed with before a verified emulated product. The
+/// documented "emulation not used" value `-1` was never observed to be written, so an untouched
+/// slot is how "the emulation did not run" is recognised.
+pub(crate) const MANTISSA_SENTINEL: i32 = -12345;
 
 /// A CUDA stream of one ordinal. Identity is (handle, context); the device
 /// value's stream participates in `same_device` strictly.
@@ -26,9 +32,12 @@ pub struct CudaStreamObj {
     /// dlopening `libcublas`, which either works once or never — retrying per launch would turn a
     /// missing library into a per-call panic.
     cublas_slot: OnceLock<Option<Arc<CublasHandle>>>,
-    /// The cuBLASLt workspace of this stream (32 MiB, lazy): scratch memory of the kernels, so
-    /// two streams never share one.
-    cublaslt_workspace_slot: OnceLock<Option<Arc<CudaBuffer<u8>>>>,
+    /// The GEMM workspace of this stream: scratch memory of the cuBLASLt and classic/`cublasGemmEx`
+    /// kernels, grow-only and resettable. Two streams never share one.
+    gemm_workspace_slot: Mutex<Option<Arc<CudaBuffer<u8>>>>,
+    /// The one-element device slot a verified emulated product writes its retained mantissa bit
+    /// count into (4 bytes, allocated on first verification only).
+    mantissa_readback_slot: Mutex<Option<CudaBuffer<i32>>>,
     /// The cuSOLVER handle bound to this stream, or a cached "not available" (same
     /// reasoning as the cuBLAS slot: probing dlopens `libcusolver`, which either
     /// works once or never).
@@ -56,7 +65,8 @@ impl CudaStreamObj {
             stream,
             ordinal: ctx.ordinal(),
             cublas_slot: OnceLock::new(),
-            cublaslt_workspace_slot: OnceLock::new(),
+            gemm_workspace_slot: Mutex::new(None),
+            mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
@@ -76,7 +86,8 @@ impl CudaStreamObj {
             stream,
             ordinal,
             cublas_slot: OnceLock::new(),
-            cublaslt_workspace_slot: OnceLock::new(),
+            gemm_workspace_slot: Mutex::new(None),
+            mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
@@ -99,7 +110,7 @@ impl CudaStreamObj {
             .get_or_init(|| {
                 let made =
                     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| CudaBlas::new(self.stream.clone())));
-                made.ok().and_then(|r| r.ok()).map(|blas| Arc::new(CublasHandle::new(blas)))
+                made.ok().and_then(|r| r.ok()).map(|blas| Arc::new(CublasHandle::new(blas, self.stream.clone())))
             })
             .as_ref()
     }
@@ -125,13 +136,104 @@ impl CudaStreamObj {
             .as_ref()
     }
 
-    /// The cuBLASLt workspace of this stream, or `None` when it could not be allocated (cached).
-    pub(crate) fn cublaslt_workspace(self: &Arc<Self>) -> Option<&Arc<CudaBuffer<u8>>> {
-        self.cublaslt_workspace_slot
-            .get_or_init(|| {
-                CudaBuffer::new_f(self, crate::matmul::drivers::cublas_lt::WORKSPACE_BYTES).ok().map(Arc::new)
-            })
-            .as_ref()
+    /// Acquire the GEMM workspace of this stream for `required` bytes, growing the cached buffer
+    /// when needed and never above `ceiling`.
+    ///
+    /// `required == 0` returns `None` without touching the slot. With `grow_with_headroom`, a
+    /// replacement buffer is 1.5x the cached size (capped at `ceiling`), so a slightly larger
+    /// problem does not reallocate on every call. An allocation failure falls back to the exact
+    /// `required` size; a second failure releases the cached buffer (detaching the handle from it
+    /// with a stream reset first) and retries once. A replaced buffer drops only after the launches
+    /// that read it were enqueued, so its release is ordered against in-flight work.
+    pub(crate) fn acquire_gemm_workspace(
+        self: &Arc<Self>,
+        required: usize,
+        ceiling: usize,
+        grow_with_headroom: bool,
+    ) -> Result<Option<Arc<CudaBuffer<u8>>>> {
+        if required == 0 {
+            return Ok(None);
+        }
+        debug_assert!(required <= ceiling, "the workspace requirement exceeds its ceiling");
+        let mut slot = self.gemm_workspace_slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(buffer) = slot.as_ref() {
+            if buffer.len() >= required {
+                return Ok(Some(buffer.clone()));
+            }
+        }
+        let current = slot.as_ref().map_or(0, |buffer| buffer.len());
+        let alloc_size = if grow_with_headroom && current > 0 {
+            required.max(current.saturating_mul(3) / 2).min(ceiling)
+        } else {
+            required.min(ceiling)
+        };
+        let last = match CudaBuffer::new_f(self, alloc_size) {
+            Ok(buffer) => {
+                *slot = Some(Arc::new(buffer));
+                return Ok(slot.clone());
+            },
+            Err(err) if alloc_size > required && is_oom(&err) => match CudaBuffer::new_f(self, required) {
+                Ok(buffer) => {
+                    *slot = Some(Arc::new(buffer));
+                    return Ok(slot.clone());
+                },
+                Err(err) => err,
+            },
+            Err(err) => return Err(err),
+        };
+        if current == 0 || !is_oom(&last) {
+            return Err(last);
+        }
+        // the cached buffer still holds the memory: detach it from the handle, release it, retry
+        if let Some(Some(blas)) = self.cublas_slot.get() {
+            crate::cublas_wrap::reset_workspace(blas)?;
+        }
+        drop(slot.take());
+        let buffer = CudaBuffer::new_f(self, required)?;
+        *slot = Some(Arc::new(buffer));
+        Ok(slot.clone())
+    }
+
+    /// The byte length of the currently cached GEMM workspace (`0` if none).
+    pub fn gemm_workspace_bytes(&self) -> usize {
+        self.gemm_workspace_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |buffer| buffer.len())
+    }
+
+    /// Release the cached GEMM workspace of this stream.
+    ///
+    /// The handle's workspace is returned to the library's default pool first, so the handle never
+    /// holds a pointer into the freed buffer; the buffer is then dropped, which returns its memory
+    /// to this stream's pool in stream order.
+    pub fn release_gemm_workspace(&self) {
+        self.release_gemm_workspace_f().rstsr_unwrap()
+    }
+
+    /// Fallible form of [`CudaStreamObj::release_gemm_workspace`].
+    ///
+    /// The slot is locked first and held across the handle's workspace reset, matching
+    /// the order `acquire_gemm_workspace` takes (slot before the handle's lock).
+    pub fn release_gemm_workspace_f(&self) -> Result<()> {
+        let mut slot = self.gemm_workspace_slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(Some(blas)) = self.cublas_slot.get() {
+            crate::cublas_wrap::reset_workspace(blas)?;
+        }
+        slot.take();
+        Ok(())
+    }
+
+    /// Lock the mantissa readback slot of this stream and prime it with [`MANTISSA_SENTINEL`].
+    ///
+    /// The lock is always taken **before** the cublasLt state and the cuBLAS handle's lock (the
+    /// order is readback -> `lt_state` -> workspace -> `blas.api`), and it is held for the whole
+    /// verified call so two threads never share the one-element slot.
+    pub(crate) fn lock_mantissa_readback(self: &Arc<Self>) -> Result<MantissaReadbackGuard<'_>> {
+        let mut slot = self.mantissa_readback_slot.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            *slot = Some(CudaBuffer::new_f(self, 1)?);
+        }
+        let buffer = slot.as_ref().expect("the slot was just filled");
+        crate::transfer::upload_scalar(buffer, 0, &MANTISSA_SENTINEL)?;
+        Ok(MantissaReadbackGuard { exec: self, slot })
     }
 
     /// The cuTENSOR workspace of this stream, or `None` when `bytes` is `0` or the allocation
@@ -165,6 +267,34 @@ impl CudaStreamObj {
     /// Fallible form of [`CudaStreamObj::synchronize`].
     pub fn synchronize_f(&self) -> Result<()> {
         map_driver_result(self.stream.synchronize())
+    }
+}
+
+/// A locked, sentinel-primed mantissa readback slot of one stream.
+///
+/// The guard is acquired before the cuBLASLt state and the cuBLAS handle's lock and held for the
+/// whole verified call; it releases the slot when dropped.
+pub(crate) struct MantissaReadbackGuard<'a> {
+    exec: &'a Arc<CudaStreamObj>,
+    slot: MutexGuard<'a, Option<CudaBuffer<i32>>>,
+}
+
+impl MantissaReadbackGuard<'_> {
+    fn buffer(&self) -> &CudaBuffer<i32> {
+        self.slot.as_ref().expect("the guard primes the slot")
+    }
+
+    /// The device address the product writes its retained mantissa bit count into.
+    pub(crate) fn device_ptr_on(&self) -> *mut core::ffi::c_int {
+        self.buffer().device_ptr_on(self.exec) as *mut core::ffi::c_int
+    }
+
+    /// Synchronize the stream and read back the retained mantissa bit count.
+    pub(crate) fn sync_and_read(&self) -> Result<i32> {
+        let mut bits = MANTISSA_SENTINEL;
+        crate::transfer::download_scalar(self.buffer(), 0, &mut bits)?;
+        self.exec.synchronize_f()?;
+        Ok(bits)
     }
 }
 

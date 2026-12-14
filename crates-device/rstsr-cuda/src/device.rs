@@ -1,7 +1,10 @@
 //! The CUDA device type.
 
 use crate::buffer::CudaBuffer;
-use crate::flags::{self, ComputeType32F, CudaRuntimeFlags};
+use crate::compute_mode::{ComputeMode, MatMulResolution, ResolutionVerdict, WorkspaceOom, WorkspacePolicy};
+use crate::dtype::CudaDType;
+use crate::flags::{self, CudaRuntimeFlags};
+use crate::matmul::geom::resolve_geom;
 use crate::registry::{ordinal_obj, CudaOrdinalObj};
 use crate::stream::CudaStreamObj;
 use rstsr_core::prelude_dev::*;
@@ -134,12 +137,12 @@ impl DeviceCuda {
 
     /// Resolve flags at launch time: override if pinned, else the global.
     pub fn flags(&self) -> CudaRuntimeFlags {
-        self.flags.unwrap_or_else(flags::default_flags)
+        self.flags.clone().unwrap_or_else(flags::default_flags)
     }
 
     /// The stored flags override (comparison uses this, not [`Self::flags`]).
     pub fn flags_override(&self) -> Option<CudaRuntimeFlags> {
-        self.flags
+        self.flags.clone()
     }
 
     /// Pin (`Some`) or unpin (`None`) the flags of this device value.
@@ -154,9 +157,299 @@ impl DeviceCuda {
         self
     }
 
-    /// Shortcut accessor for the common flag.
-    pub fn compute_type_32f(&self) -> ComputeType32F {
-        self.flags().compute_type_32f
+    /// The GEMM workspace policy this device value resolves to.
+    pub fn workspace_policy(&self) -> WorkspacePolicy {
+        self.flags().workspace_policy
+    }
+
+    /// Pin a GEMM workspace policy on this device value.
+    pub fn set_workspace_policy(&mut self, policy: WorkspacePolicy) {
+        let mut flags = self.flags();
+        flags.workspace_policy = policy;
+        self.flags = Some(flags);
+    }
+
+    /// Immutable twin of [`DeviceCuda::set_workspace_policy`].
+    pub fn with_workspace_policy(mut self, policy: WorkspacePolicy) -> Self {
+        self.set_workspace_policy(policy);
+        self
+    }
+
+    /// The workspace OOM policy this device value resolves to.
+    pub fn workspace_oom(&self) -> WorkspaceOom {
+        self.flags().workspace_oom
+    }
+
+    /// Pin a workspace OOM policy on this device value.
+    pub fn set_workspace_oom(&mut self, oom: WorkspaceOom) {
+        let mut flags = self.flags();
+        flags.workspace_oom = oom;
+        self.flags = Some(flags);
+    }
+
+    /// Immutable twin of [`DeviceCuda::set_workspace_oom`].
+    pub fn with_workspace_oom(mut self, oom: WorkspaceOom) -> Self {
+        self.set_workspace_oom(oom);
+        self
+    }
+
+    /// Release the cached GEMM workspace of this device value's stream.
+    ///
+    /// The cuBLAS handle is reset to the library's default workspace pool first, so the buffer is
+    /// not freed under a handle that still points into it; the memory then returns to the stream's
+    /// pool in stream order.
+    pub fn release_gemm_workspace(&self) {
+        self.stream.release_gemm_workspace()
+    }
+
+    /// Fallible form of [`DeviceCuda::release_gemm_workspace`].
+    pub fn release_gemm_workspace_f(&self) -> Result<()> {
+        self.stream.release_gemm_workspace_f()
+    }
+
+    /// The byte length of the GEMM workspace currently cached on this device value's stream.
+    pub fn gemm_workspace_bytes(&self) -> usize {
+        self.stream.gemm_workspace_bytes()
+    }
+
+    /// Resolve how `a @ b` would run under this device value's compute rules, without launching
+    /// anything or allocating the GEMM workspace.
+    ///
+    /// The result names the rule that fits, the route that would take it, and the workspace the
+    /// route would need; `driver` is `None` and the verdict carries the exhaustion message when no
+    /// rule and route fits. Pass the operands as a call would (`a` and `b` in their mathematical
+    /// roles); the output address is unknown before a launch, so the cuBLASLt alignment class of
+    /// `c` is resolved as the most-aligned one.
+    pub fn resolve_matmul<TA, TB, TC, DA, DB>(
+        &self,
+        a: impl TensorViewAPI<Type = TA, Backend = DeviceCuda, Dim = DA>,
+        b: impl TensorViewAPI<Type = TB, Backend = DeviceCuda, Dim = DB>,
+    ) -> MatMulResolution
+    where
+        DA: DimAPI,
+        DB: DimAPI,
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+        TA: core::ops::Mul<TB, Output = TC>,
+        LayoutMatMulConfig<DA, DB>: LayoutMatMulAPI<DA, DB, DC = IxD>,
+    {
+        self.resolve_matmul_f::<TA, TB, TC, DA, DB>(a, b).rstsr_unwrap()
+    }
+
+    /// Fallible form of [`DeviceCuda::resolve_matmul`].
+    pub fn resolve_matmul_f<TA, TB, TC, DA, DB>(
+        &self,
+        a: impl TensorViewAPI<Type = TA, Backend = DeviceCuda, Dim = DA>,
+        b: impl TensorViewAPI<Type = TB, Backend = DeviceCuda, Dim = DB>,
+    ) -> Result<MatMulResolution>
+    where
+        DA: DimAPI,
+        DB: DimAPI,
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+        TA: core::ops::Mul<TB, Output = TC>,
+        LayoutMatMulConfig<DA, DB>: LayoutMatMulAPI<DA, DB, DC = IxD>,
+    {
+        self.resolve_matmul_as_f::<TC, TA, TB, DA, DB>(a, b)
+    }
+
+    /// [`DeviceCuda::resolve_matmul`] with an explicit output type, for mixed-storage products
+    /// such as `f16 @ f16 -> f32`.
+    pub fn resolve_matmul_as<TC, TA, TB, DA, DB>(
+        &self,
+        a: impl TensorViewAPI<Type = TA, Backend = DeviceCuda, Dim = DA>,
+        b: impl TensorViewAPI<Type = TB, Backend = DeviceCuda, Dim = DB>,
+    ) -> MatMulResolution
+    where
+        DA: DimAPI,
+        DB: DimAPI,
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+        LayoutMatMulConfig<DA, DB>: LayoutMatMulAPI<DA, DB, DC = IxD>,
+    {
+        self.resolve_matmul_as_f::<TC, TA, TB, DA, DB>(a, b).rstsr_unwrap()
+    }
+
+    /// Fallible form of [`DeviceCuda::resolve_matmul_as`].
+    pub fn resolve_matmul_as_f<TC, TA, TB, DA, DB>(
+        &self,
+        a: impl TensorViewAPI<Type = TA, Backend = DeviceCuda, Dim = DA>,
+        b: impl TensorViewAPI<Type = TB, Backend = DeviceCuda, Dim = DB>,
+    ) -> Result<MatMulResolution>
+    where
+        DA: DimAPI,
+        DB: DimAPI,
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+        LayoutMatMulConfig<DA, DB>: LayoutMatMulAPI<DA, DB, DC = IxD>,
+    {
+        self.resolve_matmul_with::<TC, TA, TB, DA, DB>(a, b, None)
+    }
+
+    /// [`DeviceCuda::resolve_matmul_as`] under an ordered per-call list of compute modes
+    /// (replacing the device rules for the output type).
+    pub fn resolve_matmul_with_policies<TC, TA, TB, DA, DB>(
+        &self,
+        a: impl TensorViewAPI<Type = TA, Backend = DeviceCuda, Dim = DA>,
+        b: impl TensorViewAPI<Type = TB, Backend = DeviceCuda, Dim = DB>,
+        modes: impl IntoIterator<Item = impl Into<ComputeMode>>,
+    ) -> MatMulResolution
+    where
+        DA: DimAPI,
+        DB: DimAPI,
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+        LayoutMatMulConfig<DA, DB>: LayoutMatMulAPI<DA, DB, DC = IxD>,
+    {
+        self.resolve_matmul_with_policies_f::<TC, TA, TB, DA, DB>(a, b, modes).rstsr_unwrap()
+    }
+
+    /// Fallible form of [`DeviceCuda::resolve_matmul_with_policies`].
+    pub fn resolve_matmul_with_policies_f<TC, TA, TB, DA, DB>(
+        &self,
+        a: impl TensorViewAPI<Type = TA, Backend = DeviceCuda, Dim = DA>,
+        b: impl TensorViewAPI<Type = TB, Backend = DeviceCuda, Dim = DB>,
+        modes: impl IntoIterator<Item = impl Into<ComputeMode>>,
+    ) -> Result<MatMulResolution>
+    where
+        DA: DimAPI,
+        DB: DimAPI,
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+        LayoutMatMulConfig<DA, DB>: LayoutMatMulAPI<DA, DB, DC = IxD>,
+    {
+        let modes: Vec<ComputeMode> = modes.into_iter().map(Into::into).collect();
+        self.resolve_matmul_with::<TC, TA, TB, DA, DB>(a, b, Some(&modes))
+    }
+
+    /// The shared body of the `resolve_matmul*` entries.
+    fn resolve_matmul_with<TC, TA, TB, DA, DB>(
+        &self,
+        a: impl TensorViewAPI<Type = TA, Backend = DeviceCuda, Dim = DA>,
+        b: impl TensorViewAPI<Type = TB, Backend = DeviceCuda, Dim = DB>,
+        modes: Option<&[ComputeMode]>,
+    ) -> Result<MatMulResolution>
+    where
+        DA: DimAPI,
+        DB: DimAPI,
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+        LayoutMatMulConfig<DA, DB>: LayoutMatMulAPI<DA, DB, DC = IxD>,
+    {
+        let (a, b) = (a.view(), b.view());
+        rstsr_assert!(self.same_device(a.device()), DeviceMismatch)?;
+        rstsr_assert!(self.same_device(b.device()), DeviceMismatch)?;
+        let order = a.device().default_order();
+        let (la, lb) = (a.layout().to_dim::<IxD>()?, b.layout().to_dim::<IxD>()?);
+        let cfg = LayoutMatMulConfig::<DA, DB>::layout_matmul(a.layout(), b.layout(), order)?;
+        let lc = cfg.lc;
+        let geom = resolve_geom(order, &lc, &la, &lb)?;
+        let flags = a.device().flags();
+        let fold =
+            |base: *const u8, off: usize, esz: usize| (base as u64).wrapping_add((off as u64).wrapping_mul(esz as u64));
+        let (pa, ea, pb, eb) = if geom.swapped {
+            (
+                b.raw().device_ptr() as *const u8,
+                core::mem::size_of::<TB>(),
+                a.raw().device_ptr() as *const u8,
+                core::mem::size_of::<TA>(),
+            )
+        } else {
+            (
+                a.raw().device_ptr() as *const u8,
+                core::mem::size_of::<TA>(),
+                b.raw().device_ptr() as *const u8,
+                core::mem::size_of::<TB>(),
+            )
+        };
+        // the output does not exist yet: its address class is unknown
+        let ptrs = [fold(pa, geom.a.0, ea), fold(pb, geom.b.0, eb), 0];
+        let same_ab_buf = std::ptr::eq(a.raw().device_ptr() as *const u8, b.raw().device_ptr() as *const u8);
+        crate::matmul::drivers::resolve_layouts::<TA, TB, TC>(
+            a.device(),
+            &geom,
+            same_ab_buf,
+            false,
+            ptrs,
+            &flags,
+            modes,
+        )
+    }
+
+    /// Resolve a contiguous product of `m x k` with `k x n` into `m x n` (with an optional leading
+    /// batch axis), without allocating or launching anything.
+    pub fn resolve_matmul_shapes<TA, TB, TC>(&self, m: usize, n: usize, k: usize, batch: usize) -> MatMulResolution
+    where
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+    {
+        self.resolve_matmul_shapes_f::<TA, TB, TC>(m, n, k, batch).rstsr_unwrap()
+    }
+
+    /// Fallible form of [`DeviceCuda::resolve_matmul_shapes`].
+    pub fn resolve_matmul_shapes_f<TA, TB, TC>(
+        &self,
+        m: usize,
+        n: usize,
+        k: usize,
+        batch: usize,
+    ) -> Result<MatMulResolution>
+    where
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+    {
+        let order = self.default_order();
+        let (la, lb, lc) = if batch <= 1 {
+            (contiguous_layout(order, &[m, k])?, contiguous_layout(order, &[k, n])?, contiguous_layout(order, &[m, n])?)
+        } else {
+            (
+                contiguous_layout(order, &[batch, m, k])?,
+                contiguous_layout(order, &[batch, k, n])?,
+                contiguous_layout(order, &[batch, m, n])?,
+            )
+        };
+        let geom = resolve_geom(order, &lc, &la, &lb)?;
+        let flags = self.flags();
+        crate::matmul::drivers::resolve_layouts::<TA, TB, TC>(self, &geom, false, false, [0; 3], &flags, None)
+    }
+
+    /// The GEMM workspace bytes a contiguous product of these shapes would need on this device,
+    /// without allocating it.
+    pub fn gemm_workspace_requirement<TA, TB, TC>(&self, m: usize, n: usize, k: usize, batch: usize) -> usize
+    where
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+    {
+        self.gemm_workspace_requirement_f::<TA, TB, TC>(m, n, k, batch).rstsr_unwrap()
+    }
+
+    /// Fallible form of [`DeviceCuda::gemm_workspace_requirement`]: the decline reason when no
+    /// rule and route fits the shapes.
+    pub fn gemm_workspace_requirement_f<TA, TB, TC>(&self, m: usize, n: usize, k: usize, batch: usize) -> Result<usize>
+    where
+        TA: CudaDType,
+        TB: CudaDType,
+        TC: CudaDType,
+    {
+        let resolved = self.resolve_matmul_shapes_f::<TA, TB, TC>(m, n, k, batch)?;
+        if resolved.is_ran() {
+            Ok(resolved.workspace_bytes)
+        } else {
+            match resolved.verdict {
+                ResolutionVerdict::Declined(reason) => Err(rstsr_error!(UnImplemented, "{}", reason)),
+                ResolutionVerdict::Ran => Ok(resolved.workspace_bytes),
+            }
+        }
     }
 
     /// The ordinal's default stream.
@@ -198,6 +491,24 @@ impl DeviceCuda {
     pub fn memory_info_f(&self) -> Result<(usize, usize)> {
         self.ordinal.memory_info_f()
     }
+}
+
+/// A contiguous layout of `shape` in the given major order.
+fn contiguous_layout(order: FlagOrder, shape: &[usize]) -> Result<Layout<IxD>> {
+    let mut stride = vec![1isize; shape.len()];
+    match order {
+        FlagOrder::RowMajor => {
+            for i in (0..shape.len().saturating_sub(1)).rev() {
+                stride[i] = stride[i + 1] * shape[i + 1] as isize;
+            }
+        },
+        FlagOrder::ColMajor => {
+            for i in 1..shape.len() {
+                stride[i] = stride[i - 1] * shape[i - 1] as isize;
+            }
+        },
+    }
+    Layout::<IxD>::new(shape.to_vec(), stride, 0)
 }
 
 impl Default for DeviceCuda {

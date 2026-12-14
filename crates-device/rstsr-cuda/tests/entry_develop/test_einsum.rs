@@ -471,7 +471,7 @@ fn flags_exercise() {
     // operands must live on the flagged device: the engine reads the flags of
     // the device the tensors carry.
     let saved = dev.flags();
-    let mut flags = saved;
+    let mut flags = saved.clone();
     flags.cutensor_compute_64f = rstsr_cuda::einsum::CutensorCompute64F::F32;
     flags.trace_einsum = true;
     let dev = dev.with_flags(flags);

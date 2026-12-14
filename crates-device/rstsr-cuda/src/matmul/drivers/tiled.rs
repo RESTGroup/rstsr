@@ -56,7 +56,7 @@
 use std::any::TypeId;
 
 use super::super::geom::GemmGeom;
-use super::{Buffers as Uniform, Problem, Refusal, Verdict};
+use super::{Buffers as Uniform, Problem, Refusal, RunInfo, Verdict};
 use crate::dtype::CudaDType;
 use crate::kernel::{order_input, order_output, FlatLaunch};
 use crate::kernels::elementwise::planned_function;
@@ -222,6 +222,56 @@ where
     Ok(Verdict::Declined(Refusal::Cannot("the single-type tiled kernel covers f32 and f64 only")))
 }
 
+/// Whether the tiled kernel can serve this geometry, and with which lane axes.
+pub(super) enum TiledFit {
+    /// Serve, with the axis each operand's lanes follow.
+    Serve { lane_a: LaneAxis, lane_b: LaneAxis },
+    /// Decline, for this reason.
+    Decline(&'static str),
+}
+
+/// The layout checks of the tiled kernel (pure: no stream, no allocation).
+pub(super) fn fit<TC: 'static>(geom: &GemmGeom) -> TiledFit {
+    if TypeId::of::<TC>() != TypeId::of::<f32>() && TypeId::of::<TC>() != TypeId::of::<f64>() {
+        return TiledFit::Decline("the single-type tiled kernel covers f32 and f64 only");
+    }
+    let GemmGeom { m, n, k, n_batch, .. } = geom;
+    let (m, n, k, n_batch) = (*m, *n, *k, *n_batch);
+    if m > i32::MAX as usize || n > i32::MAX as usize || k > i32::MAX as usize {
+        return TiledFit::Decline("a dimension exceeds i32");
+    }
+    let grid_y = (m as u64).div_ceil(BM as u64);
+    if grid_y > u16::MAX as u64 || n_batch as u64 > u16::MAX as u64 {
+        return TiledFit::Decline("more than 65535 row tiles or batch slices (the grid limit on y and z)");
+    }
+    // Batch: one grid slice per output matrix, so the batch offset must be affine.
+    if geom.affine_batch().is_none() {
+        return TiledFit::Decline("the batch part is not one linear run (grid.z carries an affine batch only)");
+    }
+    let (_, sam, sak) = geom.a;
+    let (_, sbk, sbn) = geom.b;
+    // An operand with no unit-stride axis: the lanes have nothing to follow.
+    let Some(lane_a) = lane_axis(sam, sak, m, k) else {
+        return TiledFit::Decline("an operand has no unit-stride axis (strides of the left operand)");
+    };
+    let Some(lane_b) = lane_axis(sbn, sbk, n, k) else {
+        return TiledFit::Decline("the right operand has no unit-stride axis");
+    };
+    TiledFit::Serve { lane_a, lane_b }
+}
+
+/// Resolve (without launching or allocating) whether the tiled kernel can serve this problem.
+pub(super) fn resolve<TC: 'static>(geom: &GemmGeom) -> Result<super::cublas::Served<RunInfo>> {
+    match fit::<TC>(geom) {
+        TiledFit::Serve { .. } => Ok(Ok(RunInfo {
+            workspace_bytes: 0,
+            workspace_sizing: crate::compute_mode::WorkspaceSizing::None,
+            verified: None,
+        })),
+        TiledFit::Decline(why) => Ok(Err(Refusal::Cannot(why))),
+    }
+}
+
 /// Launch `c = alpha * a @ b + beta * c`, or decline with the reason. Errors are launch failures.
 ///
 /// `c` is read by address only (its element type is `T` or `MaybeUninit<T>`), and it is not read
@@ -238,29 +288,16 @@ fn typed<T: CudaDType, TA, TB, TC, TBuf>(
     let (m, n, k, n_batch) = (*m, *n, *k, *n_batch);
     let decline = |what: &'static str| Ok(Verdict::Declined(Refusal::Cannot(what)));
 
-    if m > i32::MAX as usize || n > i32::MAX as usize || k > i32::MAX as usize {
-        return decline("a dimension exceeds i32");
-    }
+    let (lane_a, lane_b) = match fit::<T>(geom) {
+        TiledFit::Serve { lane_a, lane_b } => (lane_a, lane_b),
+        TiledFit::Decline(why) => return decline(why),
+    };
     let grid_x = (n as u64).div_ceil(BN as u64);
     let grid_y = (m as u64).div_ceil(BM as u64);
-    if grid_y > u16::MAX as u64 || n_batch as u64 > u16::MAX as u64 {
-        return decline("more than 65535 row tiles or batch slices (the grid limit on y and z)");
-    }
-    // Batch: one grid slice per output matrix, so the batch offset must be affine.
-    if geom.affine_batch().is_none() {
-        return decline("the batch part is not one linear run (grid.z carries an affine batch only)");
-    }
     let [sa_b, sb_b, sc_b] = geom.affine_batch().unwrap_or([0; 3]);
     let (a_off, sam, sak) = geom.a;
     let (b_off, sbk, sbn) = geom.b;
     let (c_off, scm, scn) = geom.c;
-    // An operand with no unit-stride axis: the lanes have nothing to follow.
-    let Some(lane_a) = lane_axis(sam, sak, m, k) else {
-        return decline("an operand has no unit-stride axis (strides of the left operand)");
-    };
-    let Some(lane_b) = lane_axis(sbn, sbk, n, k) else {
-        return decline("the right operand has no unit-stride axis");
-    };
 
     let exec = p.device.stream();
     let (buf_a, buf_b) = if geom.swapped { (u.b, u.a) } else { (u.a, u.b) };
@@ -339,7 +376,7 @@ fn typed<T: CudaDType, TA, TB, TC, TBuf>(
     // the tile product is enqueued: order the output's allocation stream behind it
     let _gc = order_output(u.c, exec)?;
 
-    Ok(Verdict::Ran)
+    Ok(Verdict::Ran(RunInfo { workspace_bytes: 0, workspace_sizing: WorkspaceSizing::None, verified: None }))
 }
 
 #[cfg(test)]
