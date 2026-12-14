@@ -1,7 +1,7 @@
 //! The CUDA `gesvd` translation: the twin of `driver_impl/lapack/svd/gesvd.rs`
 //! (ADR-0009), tier for tier — the generic 64-bit entry (`dataTypeA` and the
 //! compute type select the scalar, where the CPU file calls one typed FFI entry
-//! per dtype), the `_work` tier with the layout branch ([`gesvd_work`]) and the
+//! per dtype), the `_work` tier with the layout branch (`gesvd_work`) and the
 //! driver tier with query, workspace and the compute call as two statements
 //! (the [`CusolverGesvdDriverAPI`] impl for [`DeviceCuda`]).
 //!
@@ -13,11 +13,11 @@
 //! - The operands pass as tensor views rather than pointers.
 //! - `superb` has no cuSOLVER counterpart and is not an operand here (the CPU backs it up from
 //!   `work`/`rwork`); the builder returns it zero-filled.
-//! - The row-major arm's `u_t`/`vt_t` scratch is [`output_scratch`], the CPU thunk's
+//! - The row-major arm's `u_t`/`vt_t` scratch is `output_scratch`, the CPU thunk's
 //!   `uninitialized_vec` pair: the routine writes it, then it is relayed into the caller's operand
 //!   (the CPU's `orderchange_out_c2r`).
 //! - cuSOLVER's `Xgesvd` refuses a wide operand (`m < n`), where the CPU entry takes any shape:
-//!   [`gesvd_wide`] factors the conjugate transpose and relays the factors back (a declared
+//!   `gesvd_wide` factors the conjugate transpose and relays the factors back (a declared
 //!   deviation, not a translation row).
 //! - `Xgesvd`'s host workspace is used during the host phase before the call returns; it does not
 //!   make the call wait for the device work (measured: the call returns with `cudaStreamQuery`

@@ -1,6 +1,6 @@
 //! The CUDA `orgqr` translation: the twin of `driver_impl/lapack/qr/orgqr.rs`
 //! (ADR-0009). The typed FFI entry ([`CusolverOrgqrScalar`]) and the
-//! factored-operand tier ([`orgqr_factor`]: the workspace query, the workspace
+//! factored-operand tier (`orgqr_factor`: the workspace query, the workspace
 //! and the call, which is what the CPU's high tier does) carry the library
 //! call; the seam impl ([`CusolverOrgqrDriverAPI`] for [`DeviceCuda`]) adds the
 //! layout branch of the CPU `_work` thunk around it.
@@ -249,7 +249,7 @@ pub(crate) unsafe fn orgqr_factor<T: CudaBlasFloat + CusolverOrgqrScalar>(
     })
 }
 
-/// The layout branch of the CPU `_work` thunk around [`orgqr_factor`]:
+/// The layout branch of the CPU `_work` thunk around `orgqr_factor`:
 /// column-major passes the caller's buffer through `lda`; row-major raises the
 /// `-5` of Fortran argument numbering on an illegal leading dimension (a host
 /// check here), relays the operand out into a tight column-major scratch

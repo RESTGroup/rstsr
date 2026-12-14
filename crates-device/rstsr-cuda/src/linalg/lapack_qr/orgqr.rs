@@ -64,7 +64,7 @@ where
     T: CudaBlasFloat + CusolverScalar,
     DeviceCuda: CusolverOrgqrDriverAPI<T>,
 {
-    /// Generate the first `k` columns of `Q` from the output of [`GEQRF_`]; the
+    /// Generate the first `k` columns of `Q` from the output of `GEQRF_`; the
     /// result overwrites `a`.
     pub fn internal_run(self) -> Result<TensorMutable2<'a, T, DeviceCuda>> {
         let Self { a, tau, k } = self;

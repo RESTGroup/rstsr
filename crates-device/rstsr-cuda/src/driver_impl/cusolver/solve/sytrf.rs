@@ -1,6 +1,6 @@
 //! The CUDA `sytrf` translation: the twin of `driver_impl/lapack/solve/sytrf.rs`
 //! (ADR-0009). The typed FFI entry ([`CusolverSytrfScalar`]) and the
-//! factored-operand tier ([`sytrf_factor`]: the workspace query, the
+//! factored-operand tier (`sytrf_factor`: the workspace query, the
 //! workspace and the call, which is what the CPU's high tier does) carry the
 //! library call; the seam impl ([`CusolverSytrfDriverAPI`] for [`DeviceCuda`])
 //! adds the layout branch of the CPU `_work` thunk around it — the two tiers
@@ -242,7 +242,7 @@ pub(crate) unsafe fn sytrf_factor<T: CudaBlasFloat + CusolverSytrfScalar>(
     })
 }
 
-/// The layout branch of the CPU `_work` thunk around [`sytrf_factor`]:
+/// The layout branch of the CPU `_work` thunk around `sytrf_factor`:
 /// column-major passes the caller's buffer through `lda`; row-major raises
 /// the `-5` of Fortran argument numbering on an illegal leading dimension (a
 /// host check here), relays the operand out into a tight column-major

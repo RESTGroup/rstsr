@@ -328,10 +328,10 @@ unsafe fn sygvd_work_on_handle<T: CusolverSygvdScalar>(
 }
 
 /// The LAPACKE `_work` tier of `sygvd` on the device's own handle.
-/// See [`sygvd_work_on_handle`].
+/// See `sygvd_work_on_handle`.
 ///
 /// # Safety
-/// See [`sygvd_work_on_handle`].
+/// See `sygvd_work_on_handle`.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn sygvd_work<T: CusolverSygvdScalar>(
     device: &DeviceCuda,

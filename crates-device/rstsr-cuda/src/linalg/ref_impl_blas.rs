@@ -526,7 +526,7 @@ where
 
 /// Factor one matrix slice and split the factors (the twin of the CPU
 /// `ref_impl_ldl_into_f`). The CPU's host-side pivot loop is the device's
-/// [`ldl_split`] kit, and a singular factor stays data: the slot's
+/// `ldl_split` kit, and a singular factor stays data: the slot's
 /// `NegativeOnly` rule fails only an illegal call, and the exactly-zero
 /// pivot on the diagonal of `d` is the `ldl` contract.
 pub fn ref_impl_ldl_into_f<T>(

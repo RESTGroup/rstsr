@@ -1,7 +1,7 @@
 //! The CUDA `potrf` translation: the twin of `driver_impl/lapack/solve/potrf.rs`
-//! (ADR-0009), tier for tier — the typed FFI entry ([`xpotrf_ffi`], the
+//! (ADR-0009), tier for tier — the typed FFI entry (`xpotrf_ffi`, the
 //! `lapack_ffi::lapack::func_` of the CPU file), the `_work` tier with the
-//! layout branch ([`potrf_work`]) and the driver tier with the workspace
+//! layout branch (`potrf_work`) and the driver tier with the workspace
 //! query, the workspace and the compute call as two statements (the
 //! [`CusolverPotrfDriverAPI`] impl for [`DeviceCuda`]). The builder above it
 //! (`linalg/lapack_solve/potrf.rs`) holds the seam trait and maps `info` (the

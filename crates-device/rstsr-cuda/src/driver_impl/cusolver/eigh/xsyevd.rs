@@ -2,7 +2,7 @@
 //! (ADR-0009), tier for tier — the generic 64-bit entry (`dataTypeA` and the
 //! compute type select the scalar, where the CPU file calls one typed FFI
 //! entry per dtype), the `_work` tier with the
-//! layout branch ([`syevd_work`]) and the driver tier with query, workspace
+//! layout branch (`syevd_work`) and the driver tier with query, workspace
 //! and the compute call as two statements (the [`CusolverSyevdDriverAPI`]
 //! impl for [`DeviceCuda`]). The builder above it
 //! (`linalg/lapack_eigh/syevd.rs`) holds the seam trait and maps `info` (the

@@ -15,7 +15,7 @@ use std::sync::Arc;
 ///
 /// The default is the per-stream slot, lazily grown to the plan's requirement under
 /// `CudaRuntimeFlags::workspace_policy`
-/// ([`CudaStreamObj::acquire_cutensor_workspace`][crate::stream::CudaStreamObj::acquire_cutensor_workspace]);
+/// (`CudaStreamObj::acquire_cutensor_workspace`, crate-visible);
 /// `CutensorWorkspace` is for callers that want their own size or lifetime.
 #[derive(Clone)]
 pub struct CutensorWorkspace {
@@ -29,7 +29,7 @@ impl CutensorWorkspace {
     }
 
     /// Wrap a per-stream slot buffer acquired from
-    /// [`CudaStreamObj::acquire_cutensor_workspace`][crate::stream::CudaStreamObj::acquire_cutensor_workspace].
+    /// `CudaStreamObj::acquire_cutensor_workspace` (crate-visible).
     pub fn from_slot(buf: Arc<CudaBuffer<u8>>) -> Self {
         Self { buf }
     }
