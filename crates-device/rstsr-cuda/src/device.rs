@@ -157,25 +157,29 @@ impl DeviceCuda {
         self
     }
 
-    /// The GEMM workspace policy this device value resolves to.
+    /// The workspace policy this device value resolves to (governs both the GEMM and the cuTENSOR
+    /// per-stream workspaces; cuSOLVER's LAPACK work buffers are independent).
     pub fn workspace_policy(&self) -> WorkspacePolicy {
         self.flags().workspace_policy
     }
 
-    /// Pin a GEMM workspace policy on this device value.
+    /// Pin a workspace policy on this device value (governs both the GEMM and the cuTENSOR
+    /// per-stream workspaces).
     pub fn set_workspace_policy(&mut self, policy: WorkspacePolicy) {
         let mut flags = self.flags();
         flags.workspace_policy = policy;
         self.flags = Some(flags);
     }
 
-    /// Immutable twin of [`DeviceCuda::set_workspace_policy`].
+    /// Immutable twin of [`DeviceCuda::set_workspace_policy`] (governs both the GEMM and the
+    /// cuTENSOR per-stream workspaces).
     pub fn with_workspace_policy(mut self, policy: WorkspacePolicy) -> Self {
         self.set_workspace_policy(policy);
         self
     }
 
-    /// The workspace OOM policy this device value resolves to.
+    /// The workspace OOM policy this device value resolves to (governs both the GEMM and the
+    /// cuTENSOR per-stream workspace allocations).
     pub fn workspace_oom(&self) -> WorkspaceOom {
         self.flags().workspace_oom
     }
@@ -210,6 +214,25 @@ impl DeviceCuda {
     /// The byte length of the GEMM workspace currently cached on this device value's stream.
     pub fn gemm_workspace_bytes(&self) -> usize {
         self.stream.gemm_workspace_bytes()
+    }
+
+    /// The byte length of the cuTENSOR workspace currently cached on this device value's stream.
+    #[cfg(cutensor_bindings)]
+    pub fn cutensor_workspace_bytes(&self) -> usize {
+        self.stream.cutensor_workspace_bytes()
+    }
+
+    /// Release the cached cuTENSOR workspace of this device value's stream (the memory returns to
+    /// the stream's pool in stream order).
+    #[cfg(cutensor_bindings)]
+    pub fn release_cutensor_workspace(&self) {
+        self.stream.release_cutensor_workspace()
+    }
+
+    /// Fallible form of [`DeviceCuda::release_cutensor_workspace`].
+    #[cfg(cutensor_bindings)]
+    pub fn release_cutensor_workspace_f(&self) -> Result<()> {
+        self.stream.release_cutensor_workspace_f()
     }
 
     /// Resolve how `a @ b` would run under this device value's compute rules, without launching

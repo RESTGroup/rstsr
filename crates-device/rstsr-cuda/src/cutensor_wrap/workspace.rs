@@ -13,10 +13,10 @@ use std::sync::Arc;
 /// `required_workspace` (the planning of [`crate::cutensor_wrap`] takes the workspace size as the
 /// plan limit).
 ///
-/// The default is [`crate::flags::DEFAULT_CUTENSOR_WORKSPACE_BYTES`] per stream
-/// ([`CudaStreamObj::cutensor_workspace`][crate::stream::CudaStreamObj::cutensor_workspace], sized
-/// by `CudaRuntimeFlags::cutensor_workspace_bytes`); `CutensorWorkspace` is for callers that want
-/// their own size or lifetime.
+/// The default is the per-stream slot, lazily grown to the plan's requirement under
+/// `CudaRuntimeFlags::workspace_policy`
+/// ([`CudaStreamObj::acquire_cutensor_workspace`][crate::stream::CudaStreamObj::acquire_cutensor_workspace]);
+/// `CutensorWorkspace` is for callers that want their own size or lifetime.
 #[derive(Clone)]
 pub struct CutensorWorkspace {
     buf: Arc<CudaBuffer<u8>>,
@@ -28,7 +28,8 @@ impl CutensorWorkspace {
         Ok(Self { buf: Arc::new(CudaBuffer::new_f(stream, bytes)?) })
     }
 
-    /// Wrap the per-stream default slot buffer.
+    /// Wrap a per-stream slot buffer acquired from
+    /// [`CudaStreamObj::acquire_cutensor_workspace`][crate::stream::CudaStreamObj::acquire_cutensor_workspace].
     pub fn from_slot(buf: Arc<CudaBuffer<u8>>) -> Self {
         Self { buf }
     }
@@ -69,7 +70,9 @@ impl core::fmt::Debug for CutensorWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::flags::DEFAULT_CUTENSOR_WORKSPACE_BYTES;
+    use crate::compute_mode::WorkspacePolicy;
+    use cudarc::cutensor::sys;
+    use rstsr_core::prelude::rt;
 
     fn device_or_skip() -> Option<DeviceCuda> {
         if !crate::registry::is_available() {
@@ -89,27 +92,64 @@ mod tests {
         let ws = CutensorWorkspace::new_f(device.stream(), 1 << 20).expect("allocate 1 MiB");
         assert_eq!(ws.len(), 1 << 20);
         assert!(!ws.is_empty());
-
-        // The per-stream default slot: sized by the device's flag (128 MiB by default), canonical
-        // per stream, and wrapped into a `CutensorWorkspace` for the execute calls.
-        let bytes = device.flags().cutensor_workspace_bytes;
-        assert_eq!(bytes, DEFAULT_CUTENSOR_WORKSPACE_BYTES);
-        let slot = device.stream().cutensor_workspace(bytes).expect("the default workspace slot");
-        assert_eq!(slot.len(), DEFAULT_CUTENSOR_WORKSPACE_BYTES);
-        let again = device.stream().cutensor_workspace(bytes).expect("the slot is canonical");
-        assert!(Arc::ptr_eq(slot, again));
-        let wrapped = CutensorWorkspace::from_slot(slot.clone());
-        assert_eq!(wrapped.len(), DEFAULT_CUTENSOR_WORKSPACE_BYTES);
     }
 
-    /// With the flag at `0`, the default slot is `None` (run without workspace). The test uses a
-    /// fresh stream and a device-value flag override, so it races nothing global.
+    /// The per-stream slot: starts empty, a zero request never allocates, a smaller requirement
+    /// reuses the cached buffer, a larger one grows it, and release resets it. Runs on a fresh
+    /// stream, so it races nothing global.
     #[test]
-    fn zero_flag_means_no_default_workspace() {
+    fn stream_slot_is_lazy_grow_only_and_resettable() {
         let Some(device) = device_or_skip() else { return };
-        let flags = CudaRuntimeFlags { cutensor_workspace_bytes: 0, ..Default::default() };
-        let device = device.with_flags(flags);
         let stream = Arc::new(CudaStreamObj::new_f(&device).expect("fresh stream"));
-        assert!(stream.cutensor_workspace(0).is_none(), "the 0 flag is no workspace");
+        assert_eq!(stream.cutensor_workspace_bytes(), 0);
+        let none = stream.acquire_cutensor_workspace(0, 64 << 20, true).expect("zero request");
+        assert!(none.is_none(), "a zero request needs no buffer");
+        assert_eq!(stream.cutensor_workspace_bytes(), 0);
+
+        let one_mib = stream.acquire_cutensor_workspace(1 << 20, 64 << 20, true).expect("grow to 1 MiB");
+        assert_eq!(one_mib.as_ref().map(|b| b.len()), Some(1 << 20));
+        assert_eq!(stream.cutensor_workspace_bytes(), 1 << 20);
+        let smaller = stream.acquire_cutensor_workspace(512 << 10, 64 << 20, true).expect("reuse");
+        assert!(Arc::ptr_eq(smaller.as_ref().expect("cached"), one_mib.as_ref().expect("cached")));
+
+        let two_mib = stream.acquire_cutensor_workspace(2 << 20, 64 << 20, true).expect("grow to 2 MiB");
+        let grown = two_mib.as_ref().expect("cached").len();
+        assert!((2 << 20..=(3 << 20)).contains(&grown), "2 MiB need, 1.5x headroom capped: {grown}");
+        assert_eq!(stream.cutensor_workspace_bytes(), grown);
+        stream.release_cutensor_workspace();
+        assert_eq!(stream.cutensor_workspace_bytes(), 0);
+    }
+
+    /// `WorkspacePolicy::None` runs a contraction without allocating any stream workspace.
+    #[test]
+    fn workspace_policy_none_allocates_no_slot() {
+        let Some(device) = device_or_skip() else { return };
+        let device = device.with_workspace_policy(WorkspacePolicy::None);
+        let (m, n, k) = (8_usize, 8_usize, 8_usize);
+        let av: Vec<f64> = (0..m * k).map(|i| (i % 7) as f64 - 3.0).collect();
+        let bv: Vec<f64> = (0..k * n).map(|i| (i % 5) as f64 - 2.0).collect();
+        let dv: Vec<f64> = vec![0.0; m * n];
+        let a = rt::asarray((av, &device)).into_shape([m, k]);
+        let b = rt::asarray((bv, &device)).into_shape([k, n]);
+        let mut d = rt::asarray((dv, &device)).into_shape([m, n]);
+        let ident = sys::cutensorOperator_t::CUTENSOR_OP_IDENTITY;
+        crate::cutensor_wrap::contract(
+            &device,
+            a.view(),
+            &[0, 1],
+            ident,
+            b.view(),
+            &[1, 2],
+            ident,
+            None::<TensorView<'_, f64, DeviceCuda, IxD>>,
+            d.view_mut(),
+            &[0, 2],
+            1.0f64,
+            0.0f64,
+            crate::cutensor_wrap::compute_desc::desc_64f().unwrap(),
+            None,
+        )
+        .expect("contraction without workspace");
+        assert_eq!(device.cutensor_workspace_bytes(), 0, "no stream workspace was allocated");
     }
 }

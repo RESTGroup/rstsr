@@ -5,10 +5,6 @@ use crate::matmul::{MatMulDrivers, MatMulUseSyrk};
 use rstsr_core::prelude_dev::*;
 use std::sync::RwLock;
 
-/// The default per-stream cuTENSOR workspace size (the size cuTENSOR's own documentation
-/// recommends for contractions; non-GEMM `f64` contractions use 32-36 MiB of it).
-pub const DEFAULT_CUTENSOR_WORKSPACE_BYTES: usize = 128 << 20;
-
 /// Runtime flags of a CUDA device (additive; `Clone`, not `Copy`).
 ///
 /// Two layers:
@@ -29,9 +25,11 @@ pub struct CudaRuntimeFlags {
     /// output type with no matching entries uses the built-in `[ComputePolicy::Effective]`; when
     /// matching entries exist they are tried in order and exhausting the list returns an error.
     pub compute_fallback: Vec<ComputeRule>,
-    /// Per-stream GEMM workspace sizing policy (default: `WorkspacePolicy::Auto { cap: 512 MiB }`).
+    /// Per-stream workspace sizing policy, governing both the GEMM and the cuTENSOR workspaces
+    /// (default: `WorkspacePolicy::Auto { cap: 512 MiB }`; cuSOLVER's LAPACK work buffers are
+    /// independent of it).
     pub workspace_policy: WorkspacePolicy,
-    /// Behaviour when our own GEMM workspace allocation fails with OOM (default:
+    /// Behaviour when our own workspace allocation (GEMM or cuTENSOR) fails with OOM (default:
     /// `WorkspaceOom::Fail`).
     pub workspace_oom: WorkspaceOom,
     /// Opt-in verification of fixed-point emulation: when set, fixed-point emulated matmuls wire
@@ -45,9 +43,6 @@ pub struct CudaRuntimeFlags {
     /// Print one line per matmul attempt: the triple, shape, rule, policy, precision, route,
     /// and verdict.
     pub trace_matmul: bool,
-    /// The per-stream cuTENSOR workspace in bytes; `0` runs cuTENSOR without a workspace. Read
-    /// when a stream first needs one, so later changes do not resize streams already initialized.
-    pub cutensor_workspace_bytes: usize,
     /// Compute descriptor of the einsum/tensordot calls with an `f32` or `Complex<f32>` output
     /// (cuTENSOR's own switch).
     #[cfg(cutensor_bindings)]
@@ -81,7 +76,6 @@ impl Default for CudaRuntimeFlags {
             matmul_drivers: MatMulDrivers::all(),
             matmul_use_syrk: MatMulUseSyrk::Scientific,
             trace_matmul: false,
-            cutensor_workspace_bytes: DEFAULT_CUTENSOR_WORKSPACE_BYTES,
             #[cfg(cutensor_bindings)]
             cutensor_compute_32f: crate::einsum::CutensorCompute32F::F32,
             #[cfg(cutensor_bindings)]
@@ -102,7 +96,6 @@ static CUDA_FLAGS_DEFAULT: RwLock<CudaRuntimeFlags> = RwLock::new(CudaRuntimeFla
     matmul_drivers: MatMulDrivers::all(),
     matmul_use_syrk: MatMulUseSyrk::Scientific,
     trace_matmul: false,
-    cutensor_workspace_bytes: DEFAULT_CUTENSOR_WORKSPACE_BYTES,
     #[cfg(cutensor_bindings)]
     cutensor_compute_32f: crate::einsum::CutensorCompute32F::F32,
     #[cfg(cutensor_bindings)]
@@ -130,14 +123,12 @@ mod tests {
 
     /// The hand-written default matches the static the flags are read from.
     #[test]
-    fn default_flags_carry_the_workspace_size() {
+    fn default_flags_match_the_static() {
         let flags = default_flags();
         assert!(flags.compute_fallback.is_empty());
         assert_eq!(flags.workspace_policy, WorkspacePolicy::Auto { cap: 512 << 20 });
         assert_eq!(flags.workspace_oom, WorkspaceOom::Fail);
         assert!(!flags.verify_compute);
-        assert_eq!(flags.cutensor_workspace_bytes, DEFAULT_CUTENSOR_WORKSPACE_BYTES);
-        assert_eq!(flags.cutensor_workspace_bytes, 128 << 20);
         assert_eq!(flags.matmul_drivers, MatMulDrivers::all());
         assert_eq!(flags.matmul_use_syrk, MatMulUseSyrk::Scientific);
         assert!(!flags.trace_matmul);

@@ -3,6 +3,7 @@
 //! operation families live here (contraction, trinary contraction, reduction, permutation,
 //! elementwise binary/trinary), one file away from the RAII object layer.
 
+use crate::compute_mode::{is_oom, shrink_ladder, workspace_oom_error, WorkspaceOom, WorkspacePolicy};
 use crate::cutensor_wrap::descriptor::TensorDescriptor;
 use crate::cutensor_wrap::dtype::CutensorDType;
 use crate::cutensor_wrap::error;
@@ -14,34 +15,74 @@ use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
 use std::sync::Arc;
 
-/// The one-shot preamble: the handle from the device's ordinal slot, and the workspace (the
-/// argument if given, else the stream slot; a flag-driven slot that failed to allocate is a
-/// `MemoryError`, not a silent no-workspace run). The `CutensorWorkspace` return is the slot
-/// allocation (or a clone of the argument); keep it alive for the duration of the call.
-pub(crate) fn entry(
+/// The handle from the device's ordinal slot, or the library-unavailable error.
+pub(crate) fn handle(device: &DeviceCuda) -> Result<Arc<CutensorHandle>> {
+    device.ordinal_obj().cutensor().cloned().ok_or_else(error::unavailable)
+}
+
+/// Plan one one-shot call at the workspace ceiling and acquire the workspace itself.
+///
+/// With a caller-owned `workspace`, the plan is built at that buffer's size and the workspace is
+/// a clone of it. Without one, the plan is built at the device's `workspace_policy` cap, the plan
+/// names the bytes it actually needs, and the per-stream slot grows lazily to exactly that — the
+/// cap is never allocated eagerly. An OOM under `WorkspaceOom::Fail` reports; under
+/// `WorkspaceOom::Shrink` the plan is rebuilt at smaller budgets (down to a no-workspace plan)
+/// and the shrunk plan is returned with whatever workspace fits.
+pub(crate) fn plan_and_workspace(
     device: &DeviceCuda,
+    handle: &Arc<CutensorHandle>,
+    make_op: impl Fn() -> Result<OperationDescriptor>,
+    pref: &PlanPreference,
     workspace: Option<&CutensorWorkspace>,
-) -> rstsr_core::prelude_dev::Result<(Arc<CutensorHandle>, Option<CutensorWorkspace>)> {
-    let handle = device.ordinal_obj().cutensor().cloned().ok_or_else(error::unavailable)?;
-    let ws = match workspace {
-        Some(ws) => Some(ws.clone()),
-        None => {
-            let bytes = device.flags().cutensor_workspace_bytes;
-            if bytes == 0 {
-                None
-            } else {
-                let buf = device.stream().cutensor_workspace(bytes).ok_or_else(|| {
-                    rstsr_error!(
-                        MemoryError,
-                        "cutensor: the default cuTENSOR workspace of {bytes} bytes could not \
-                         be allocated"
-                    )
-                })?;
-                Some(CutensorWorkspace::from_slot(buf.clone()))
-            }
-        },
+) -> Result<(Plan, Option<CutensorWorkspace>)> {
+    if let Some(ws) = workspace {
+        let op = make_op()?;
+        let plan = Plan::new(handle, op, pref, ws.len() as u64)?;
+        return Ok((plan, Some(ws.clone())));
+    }
+    let flags = device.flags();
+    let cap = flags.workspace_policy.cap_bytes();
+    let grow_with_headroom = matches!(flags.workspace_policy, WorkspacePolicy::Auto { .. });
+    let replan = |limit: u64| -> Result<Plan> {
+        let op = make_op()?;
+        Plan::new(handle, op, pref, limit)
     };
-    Ok((handle, ws))
+    let plan = replan(cap as u64)?;
+    let required = plan.required_workspace() as usize;
+    if required == 0 {
+        return Ok((plan, None));
+    }
+    match device.stream().acquire_cutensor_workspace(required, cap, grow_with_headroom) {
+        Ok(buffer) => Ok((plan, buffer.map(CutensorWorkspace::from_slot))),
+        Err(err) if is_oom(&err) => match flags.workspace_oom {
+            WorkspaceOom::Fail => Err(workspace_oom_error(required, flags.workspace_policy, flags.workspace_oom, err)),
+            WorkspaceOom::Shrink { floor, steps } => {
+                let mut last = err;
+                let mut shrunk = None;
+                for budget in shrink_ladder(required.min(cap), floor, steps) {
+                    let replan = replan(budget as u64)?;
+                    let replan_req = replan.required_workspace() as usize;
+                    if replan_req == 0 {
+                        shrunk = Some((replan, None));
+                        break;
+                    }
+                    match device.stream().acquire_cutensor_workspace(replan_req, budget, false) {
+                        Ok(buffer) => {
+                            shrunk = Some((replan, buffer.map(CutensorWorkspace::from_slot)));
+                            break;
+                        },
+                        Err(err) if is_oom(&err) => last = err,
+                        Err(err) => return Err(err),
+                    }
+                }
+                match shrunk {
+                    Some((plan, ws)) => Ok((plan, ws)),
+                    None => Err(workspace_oom_error(required, flags.workspace_policy, flags.workspace_oom, last)),
+                }
+            },
+        },
+        Err(err) => Err(err),
+    }
 }
 
 /// Execute the contraction `D = alpha * opA(A) * opB(B) + beta * C` in one call: descriptors,
@@ -91,24 +132,25 @@ where
     TB: CutensorDType,
     TD: CutensorDType,
 {
-    let (handle, ws_slot) = entry(device, workspace)?;
-    let ws = ws_slot.as_ref();
     let (a, b, d) = (a.view(), b.view(), d.view_mut());
     let c = c.as_ref().map(|v| v.view());
     let d_view = d.view();
-    let desc_d = TensorDescriptor::new::<TD>(&handle, &d_view)?;
-    let desc_a = TensorDescriptor::new::<TA>(&handle, &a)?;
-    let desc_b = TensorDescriptor::new::<TB>(&handle, &b)?;
-    let op = OperationDescriptor::new_contraction::<TD>(
-        &handle, &desc_a, mode_a, op_a, &desc_b, mode_b, op_b, &desc_d, mode_d, &desc_d, mode_d, compute,
-    )?;
+    let handle = handle(device)?;
     let pref = PlanPreference::new(
         &handle,
         sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
         sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
     )?;
-    let plan = Plan::new(&handle, op, &pref, ws.map_or(0, |w| w.len() as u64))?;
-    plan.contract(device, a, b, c, d, alpha, beta, ws)
+    let make_op = || {
+        let desc_d = TensorDescriptor::new::<TD>(&handle, &d_view)?;
+        let desc_a = TensorDescriptor::new::<TA>(&handle, &a)?;
+        let desc_b = TensorDescriptor::new::<TB>(&handle, &b)?;
+        OperationDescriptor::new_contraction::<TD>(
+            &handle, &desc_a, mode_a, op_a, &desc_b, mode_b, op_b, &desc_d, mode_d, &desc_d, mode_d, compute,
+        )
+    };
+    let (plan, ws) = plan_and_workspace(device, &handle, make_op, &pref, workspace)?;
+    plan.contract(device, a, b, c, d, alpha, beta, ws.as_ref())
 }
 
 /// Execute the reduction `D = alpha * opReduce(opA(A)) + beta * C` in one call: the modes of `A`
@@ -137,23 +179,24 @@ pub fn reduce<T: CutensorDType>(
     compute: sys::cutensorComputeDescriptor_t,
     workspace: Option<&CutensorWorkspace>,
 ) -> rstsr_core::prelude_dev::Result<()> {
-    let (handle, ws_slot) = entry(device, workspace)?;
-    let ws = ws_slot.as_ref();
     let (a, d) = (a.view(), d.view_mut());
     let c = c.as_ref().map(|v| v.view());
     let d_view = d.view();
-    let desc_d = TensorDescriptor::new::<T>(&handle, &d_view)?;
-    let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
-    let op = OperationDescriptor::new_reduction::<T>(
-        &handle, &desc_a, mode_a, op_a, &desc_d, mode_d, &desc_d, mode_d, op_reduce, compute,
-    )?;
+    let handle = handle(device)?;
     let pref = PlanPreference::new(
         &handle,
         sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
         sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
     )?;
-    let plan = Plan::new(&handle, op, &pref, ws.map_or(0, |w| w.len() as u64))?;
-    plan.reduce(device, a, c, d, alpha, beta, ws)
+    let make_op = || {
+        let desc_d = TensorDescriptor::new::<T>(&handle, &d_view)?;
+        let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
+        OperationDescriptor::new_reduction::<T>(
+            &handle, &desc_a, mode_a, op_a, &desc_d, mode_d, &desc_d, mode_d, op_reduce, compute,
+        )
+    };
+    let (plan, ws) = plan_and_workspace(device, &handle, make_op, &pref, workspace)?;
+    plan.reduce(device, a, c, d, alpha, beta, ws.as_ref())
 }
 
 /// Execute the permutation `B = alpha * opA(A)` in one call: `mode_b` is the output's label
@@ -172,20 +215,21 @@ pub fn permute<T: CutensorDType>(
     compute: sys::cutensorComputeDescriptor_t,
     workspace: Option<&CutensorWorkspace>,
 ) -> rstsr_core::prelude_dev::Result<()> {
-    let (handle, ws_slot) = entry(device, workspace)?;
-    let ws = ws_slot.as_ref();
     let (a, b) = (a.view(), b.view_mut());
     let b_view = b.view();
-    let desc_b = TensorDescriptor::new::<T>(&handle, &b_view)?;
-    let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
-    let op = OperationDescriptor::new_permutation::<T>(&handle, &desc_a, mode_a, op_a, &desc_b, mode_b, compute)?;
+    let handle = handle(device)?;
     let pref = PlanPreference::new(
         &handle,
         sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
         sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
     )?;
-    let plan = Plan::new(&handle, op, &pref, ws.map_or(0, |w| w.len() as u64))?;
-    plan.permute(device, a, b, alpha, ws)
+    let make_op = || {
+        let desc_b = TensorDescriptor::new::<T>(&handle, &b_view)?;
+        let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
+        OperationDescriptor::new_permutation::<T>(&handle, &desc_a, mode_a, op_a, &desc_b, mode_b, compute)
+    };
+    let (plan, ws) = plan_and_workspace(device, &handle, make_op, &pref, workspace)?;
+    plan.permute(device, a, b, alpha, ws.as_ref())
 }
 
 /// Execute the elementwise binary `D = op_ac(alpha * opA(A), gamma * opC(C))` in one call —
@@ -211,23 +255,24 @@ pub fn elementwise_binary<T: CutensorDType>(
     compute: sys::cutensorComputeDescriptor_t,
     workspace: Option<&CutensorWorkspace>,
 ) -> rstsr_core::prelude_dev::Result<()> {
-    let (handle, ws_slot) = entry(device, workspace)?;
-    let ws = ws_slot.as_ref();
     let (a, d) = (a.view(), d.view_mut());
     let c = c.as_ref().map(|v| v.view());
     let d_view = d.view();
-    let desc_d = TensorDescriptor::new::<T>(&handle, &d_view)?;
-    let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
-    let op = OperationDescriptor::new_elementwise_binary::<T>(
-        &handle, &desc_a, mode_a, op_a, &desc_d, mode_d, &desc_d, mode_d, op_ac, compute,
-    )?;
+    let handle = handle(device)?;
     let pref = PlanPreference::new(
         &handle,
         sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
         sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
     )?;
-    let plan = Plan::new(&handle, op, &pref, ws.map_or(0, |w| w.len() as u64))?;
-    plan.elementwise_binary(device, a, c, d, alpha, gamma, ws)
+    let make_op = || {
+        let desc_d = TensorDescriptor::new::<T>(&handle, &d_view)?;
+        let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
+        OperationDescriptor::new_elementwise_binary::<T>(
+            &handle, &desc_a, mode_a, op_a, &desc_d, mode_d, &desc_d, mode_d, op_ac, compute,
+        )
+    };
+    let (plan, ws) = plan_and_workspace(device, &handle, make_op, &pref, workspace)?;
+    plan.elementwise_binary(device, a, c, d, alpha, gamma, ws.as_ref())
 }
 
 /// Execute the elementwise trinary
@@ -257,24 +302,26 @@ pub fn elementwise_trinary<T: CutensorDType>(
     compute: sys::cutensorComputeDescriptor_t,
     workspace: Option<&CutensorWorkspace>,
 ) -> rstsr_core::prelude_dev::Result<()> {
-    let (handle, ws_slot) = entry(device, workspace)?;
-    let ws = ws_slot.as_ref();
     let (a, b, d) = (a.view(), b.view(), d.view_mut());
     let c = c.as_ref().map(|v| v.view());
     let d_view = d.view();
-    let desc_d = TensorDescriptor::new::<T>(&handle, &d_view)?;
-    let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
-    let desc_b = TensorDescriptor::new::<T>(&handle, &b)?;
-    let op = OperationDescriptor::new_elementwise_trinary::<T>(
-        &handle, &desc_a, mode_a, op_a, &desc_b, mode_b, op_b, &desc_d, mode_d, &desc_d, mode_d, op_ab, op_abc, compute,
-    )?;
+    let handle = handle(device)?;
     let pref = PlanPreference::new(
         &handle,
         sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
         sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
     )?;
-    let plan = Plan::new(&handle, op, &pref, ws.map_or(0, |w| w.len() as u64))?;
-    plan.elementwise_trinary(device, a, b, c, d, alpha, beta, gamma, ws)
+    let make_op = || {
+        let desc_d = TensorDescriptor::new::<T>(&handle, &d_view)?;
+        let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
+        let desc_b = TensorDescriptor::new::<T>(&handle, &b)?;
+        OperationDescriptor::new_elementwise_trinary::<T>(
+            &handle, &desc_a, mode_a, op_a, &desc_b, mode_b, op_b, &desc_d, mode_d, &desc_d, mode_d, op_ab, op_abc,
+            compute,
+        )
+    };
+    let (plan, ws) = plan_and_workspace(device, &handle, make_op, &pref, workspace)?;
+    plan.elementwise_trinary(device, a, b, c, d, alpha, beta, gamma, ws.as_ref())
 }
 
 /// Execute the trinary contraction `E = alpha * opA(A) * opB(B) * opC(C) + beta * opD(D)` in
@@ -306,24 +353,25 @@ pub fn contract_trinary<T: CutensorDType>(
     compute: sys::cutensorComputeDescriptor_t,
     workspace: Option<&CutensorWorkspace>,
 ) -> rstsr_core::prelude_dev::Result<()> {
-    let (handle, ws_slot) = entry(device, workspace)?;
-    let ws = ws_slot.as_ref();
     let (a, b, c, e) = (a.view(), b.view(), c.view(), e.view_mut());
     let d = d.as_ref().map(|v| v.view());
     let e_view = e.view();
-    let desc_e = TensorDescriptor::new::<T>(&handle, &e_view)?;
-    let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
-    let desc_b = TensorDescriptor::new::<T>(&handle, &b)?;
-    let desc_c = TensorDescriptor::new::<T>(&handle, &c)?;
-    let op = OperationDescriptor::new_contraction_trinary::<T>(
-        &handle, &desc_a, mode_a, op_a, &desc_b, mode_b, op_b, &desc_c, mode_c, op_c, &desc_e, mode_e, &desc_e, mode_e,
-        compute,
-    )?;
+    let handle = handle(device)?;
     let pref = PlanPreference::new(
         &handle,
         sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
         sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
     )?;
-    let plan = Plan::new(&handle, op, &pref, ws.map_or(0, |w| w.len() as u64))?;
-    plan.contract_trinary(device, a, b, c, d, e, alpha, beta, ws)
+    let make_op = || {
+        let desc_e = TensorDescriptor::new::<T>(&handle, &e_view)?;
+        let desc_a = TensorDescriptor::new::<T>(&handle, &a)?;
+        let desc_b = TensorDescriptor::new::<T>(&handle, &b)?;
+        let desc_c = TensorDescriptor::new::<T>(&handle, &c)?;
+        OperationDescriptor::new_contraction_trinary::<T>(
+            &handle, &desc_a, mode_a, op_a, &desc_b, mode_b, op_b, &desc_c, mode_c, op_c, &desc_e, mode_e, &desc_e,
+            mode_e, compute,
+        )
+    };
+    let (plan, ws) = plan_and_workspace(device, &handle, make_op, &pref, workspace)?;
+    plan.contract_trinary(device, a, b, c, d, e, alpha, beta, ws.as_ref())
 }

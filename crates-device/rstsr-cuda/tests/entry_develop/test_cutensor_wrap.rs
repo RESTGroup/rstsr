@@ -884,13 +884,11 @@ fn plan_reuse_and_layout_mismatch() {
         cudarc::cutensor::sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
     )
     .unwrap();
-    let ws = dev
-        .stream()
-        .cutensor_workspace(dev.flags().cutensor_workspace_bytes)
-        .map(|w| CutensorWorkspace::from_slot(w.clone()));
-    let limit = ws.as_ref().map_or(0, |w| w.len() as u64);
-    let plan = Plan::new(&handle, op, &pref, limit).unwrap();
+    let cap = dev.workspace_policy().cap_bytes() as u64;
+    let plan = Plan::new(&handle, op, &pref, cap).unwrap();
     println!("required workspace: {} B", plan.required_workspace());
+    let ws = (plan.required_workspace() > 0)
+        .then(|| CutensorWorkspace::new_f(dev.stream(), plan.required_workspace() as usize).unwrap());
 
     let run = |d: &mut Tensor<f64, DeviceCuda, IxD>, a_view| -> Vec<f64> {
         plan.contract(
@@ -948,7 +946,7 @@ fn plan_reuse_and_layout_mismatch() {
         cutensor_wrap::compute_desc::desc_64f().unwrap(),
     )
     .unwrap();
-    let plan2 = Plan::new(&handle, op2, &pref, limit).unwrap();
+    let plan2 = Plan::new(&handle, op2, &pref, cap).unwrap();
     plan2
         .contract(
             &dev,
