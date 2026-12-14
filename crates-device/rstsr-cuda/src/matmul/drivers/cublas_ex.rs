@@ -441,10 +441,14 @@ mod tests {
     #[test]
     fn emulated_64f_sets_the_emulated_compute_type() {
         let flags = CudaRuntimeFlags::default();
+        // a library without the emulation entries can only refuse
+        let capable = symbols::has_emulation_strategy();
         for plan in [CublasPlan::F64(ComputeMode::emulated()), CublasPlan::C64(ComputeMode::emulated())] {
             let ExAsk::Run(controls) = controls(plan, &flags, rt((12, 0), Some(130_800))) else {
-                panic!("{plan:?} should run");
+                assert!(!capable, "{plan:?} should run on this library");
+                continue;
             };
+            assert!(capable);
             assert_eq!(controls.compute, symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
             assert_eq!(controls.emulation_strategy, Some(symbols::STRATEGY_EAGER));
             assert!(controls.fixedpoint_emulated);

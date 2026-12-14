@@ -889,10 +889,17 @@ mod tests {
     #[test]
     fn emulated_64f_needs_sm80_and_13_0() {
         let flags = CudaRuntimeFlags::default();
+        // the version gate is observable only when the loaded library exports the emulation
+        // entries; without them every synthetic runtime refuses
+        let capable = symbols::has_emulation_strategy() && symbols::has_math_mode();
         for plan in [CublasPlan::F64(ComputeMode::emulated()), CublasPlan::C64(ComputeMode::emulated())] {
             assert!(matches!(controls(plan, &flags, rt((7, 5), Some(130_800))), ClassicAsk::No(_)));
             assert!(matches!(controls(plan, &flags, rt((8, 0), Some(120_900))), ClassicAsk::No(_)));
-            assert!(matches!(controls(plan, &flags, rt((9, 0), Some(130_800))), ClassicAsk::Run(_)));
+            if capable {
+                assert!(matches!(controls(plan, &flags, rt((9, 0), Some(130_800))), ClassicAsk::Run(_)));
+            } else {
+                assert!(matches!(controls(plan, &flags, rt((9, 0), Some(130_800))), ClassicAsk::No(_)));
+            }
         }
     }
 

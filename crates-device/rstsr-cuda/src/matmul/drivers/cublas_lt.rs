@@ -1280,28 +1280,36 @@ mod tests {
     /// strategy for `Emulated`, the performant strategy for `Performant`, plain otherwise.
     #[test]
     fn emulation_controls_follow_the_policy() {
-        // `Emulated` without the loaded library's emulation descriptor declines; with it, the
-        // controls name the emulated compute type and the eager strategy.
+        // the controls depend on the loaded library: without the emulation descriptor, or below
+        // the needed version, `Emulated` declines; with both, the eager strategy is requested
+        let lt_ready = symbols::has_lt_emulation_desc() && symbols::has_lt_algo_cap();
+        let f64_ready = lt_ready && symbols::at_least(symbols::cublaslt_version(), 130_000);
+        let f32_ready = lt_ready && symbols::at_least(symbols::cublaslt_version(), 120_900);
         match controls(CublasPlan::F64(ComputeMode::emulated()), (12, 0)) {
             Ok(c) => {
+                assert!(f64_ready);
                 assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
                 assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_EAGER));
-                assert!(symbols::has_lt_emulation_desc());
             },
-            Err(Refusal::Cannot(why)) => assert!(!symbols::has_lt_emulation_desc() || why.contains("13.0"), "{why}"),
+            Err(Refusal::Cannot(_)) => assert!(!f64_ready),
             Err(r) => panic!("unexpected refusal: {r}"),
         }
-        let fixed = CublasPlan::F64(ComputeMode::emulated_fixed(55));
-        match controls(fixed, (12, 0)) {
-            Ok(c) => assert_eq!(c.fixed_bits, Some(55)),
+        match controls(CublasPlan::F64(ComputeMode::emulated_fixed(55)), (12, 0)) {
+            Ok(c) => {
+                assert!(f64_ready);
+                assert_eq!(c.fixed_bits, Some(55));
+            },
+            Err(Refusal::Cannot(_)) => assert!(!f64_ready),
             Err(r) => panic!("unexpected refusal: {r}"),
         }
         // `f32` emulation is BF16x9 with no mantissa control
         match controls(CublasPlan::F32(ComputeMode::emulated()), (10, 0)) {
             Ok(c) => {
+                assert!(f32_ready);
                 assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9);
                 assert_eq!(c.fixed_bits, None);
             },
+            Err(Refusal::Cannot(_)) => assert!(!f32_ready),
             Err(r) => panic!("unexpected refusal: {r}"),
         }
         // `Emulated` on an output type without emulation declines
