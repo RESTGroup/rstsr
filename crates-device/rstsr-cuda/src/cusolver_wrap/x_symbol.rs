@@ -19,7 +19,10 @@
 use crate::cusolver_wrap::route::{gate, Gate};
 use crate::prelude_dev::*;
 use core::ffi::{c_int, c_void};
-use cudarc::cusolver::sys::{cublasFillMode_t, cudaDataType, cusolverDnHandle_t, cusolverDnParams_t, cusolverStatus_t};
+use cudarc::cusolver::sys::{
+    cublasFillMode_t, cudaDataType, cusolverDnHandle_t, cusolverDnParams_t, cusolverEigMode_t, cusolverEigType_t,
+    cusolverStatus_t,
+};
 use std::sync::OnceLock;
 
 /// `cusolverDnXsytrf_bufferSize` and `cusolverDnXhetrf_bufferSize`.
@@ -104,6 +107,60 @@ pub(crate) struct IndefiniteEntry {
     pub(crate) factorize: IndefiniteFactorize,
 }
 
+/// `cusolverDnXsygvd_bufferSize`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) type SygvdBufferSize = unsafe extern "C" fn(
+    cusolverDnHandle_t,
+    cusolverDnParams_t,
+    cusolverEigType_t,
+    cusolverEigMode_t,
+    cublasFillMode_t,
+    i64,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *const c_void,
+    cudaDataType,
+    *mut usize,
+    *mut usize,
+) -> cusolverStatus_t;
+
+/// `cusolverDnXsygvd`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) type Sygvd = unsafe extern "C" fn(
+    cusolverDnHandle_t,
+    cusolverDnParams_t,
+    cusolverEigType_t,
+    cusolverEigMode_t,
+    cublasFillMode_t,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    cudaDataType,
+    *mut c_void,
+    usize,
+    *mut c_void,
+    usize,
+    *mut c_int,
+) -> cusolverStatus_t;
+
+/// The generalized eigensolver and its workspace query.
+#[derive(Clone, Copy)]
+pub(crate) struct SygvdEntry {
+    pub(crate) buffer_size: SygvdBufferSize,
+    pub(crate) sygvd: Sygvd,
+}
+
 /// The Hermitian solve and its workspace query.
 #[derive(Clone, Copy)]
 pub(crate) struct HermitianSolveEntry {
@@ -117,6 +174,8 @@ const XHETRF: &[u8] = b"cusolverDnXhetrf\0";
 const XHETRF_BUFFER_SIZE: &[u8] = b"cusolverDnXhetrf_bufferSize\0";
 const XHETRS: &[u8] = b"cusolverDnXhetrs\0";
 const XHETRS_BUFFER_SIZE: &[u8] = b"cusolverDnXhetrs_bufferSize\0";
+const XSYGVD: &[u8] = b"cusolverDnXsygvd\0";
+const XSYGVD_BUFFER_SIZE: &[u8] = b"cusolverDnXsygvd_bufferSize\0";
 
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
 /// or Hermitian form is reachable: the pin first, then the loaded library.
@@ -127,7 +186,7 @@ pub(crate) fn indefinite_available(hermitian: bool) -> bool {
     static SYMMETRIC: OnceLock<bool> = OnceLock::new();
     static HERMITIAN: OnceLock<bool> = OnceLock::new();
     let (symbol, cache) = if hermitian { (XHETRF_BUFFER_SIZE, &HERMITIAN) } else { (XSYTRF_BUFFER_SIZE, &SYMMETRIC) };
-    *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol).is_ok())
+    *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol, "CUDA 13.4 or newer").is_ok())
 }
 
 /// Whether the generic Hermitian solve is reachable.
@@ -136,7 +195,19 @@ pub(crate) fn hermitian_solve_available() -> bool {
         return false;
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
-    *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE).is_ok())
+    *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE, "CUDA 13.4 or newer").is_ok())
+}
+
+/// Whether the generic generalized eigensolver is reachable: the pin first,
+/// then the loaded library.
+pub(crate) fn sygvd_available() -> bool {
+    match gate() {
+        Gate::Legacy => return false,
+        Gate::Generic => return true,
+        Gate::Auto => {},
+    }
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer").is_ok())
 }
 
 /// The factorization entry of the symmetric or the Hermitian form, resolved
@@ -149,9 +220,9 @@ pub(crate) fn indefinite_entry(hermitian: bool) -> Result<IndefiniteEntry> {
         return Ok(*entry);
     }
     let (factorize, buffer_size) = if hermitian {
-        (resolve(XHETRF)?, resolve(XHETRF_BUFFER_SIZE)?)
+        (resolve(XHETRF, "CUDA 13.4 or newer")?, resolve(XHETRF_BUFFER_SIZE, "CUDA 13.4 or newer")?)
     } else {
-        (resolve(XSYTRF)?, resolve(XSYTRF_BUFFER_SIZE)?)
+        (resolve(XSYTRF, "CUDA 13.4 or newer")?, resolve(XSYTRF_BUFFER_SIZE, "CUDA 13.4 or newer")?)
     };
     let entry = IndefiniteEntry { buffer_size, factorize };
     let _ = cache.set(entry);
@@ -164,16 +235,34 @@ pub(crate) fn hermitian_solve_entry() -> Result<HermitianSolveEntry> {
     if let Some(entry) = SOLVE.get() {
         return Ok(*entry);
     }
-    let entry = HermitianSolveEntry { buffer_size: resolve(XHETRS_BUFFER_SIZE)?, solve: resolve(XHETRS)? };
+    let entry = HermitianSolveEntry {
+        buffer_size: resolve(XHETRS_BUFFER_SIZE, "CUDA 13.4 or newer")?,
+        solve: resolve(XHETRS, "CUDA 13.4 or newer")?,
+    };
     let _ = SOLVE.set(entry);
     Ok(entry)
 }
 
-#[cfg(all(feature = "dynamic-linking", cusolver_x_symbols))]
+/// The generalized eigensolver entry, resolved once per process.
+pub(crate) fn sygvd_entry() -> Result<SygvdEntry> {
+    static SYGVD: OnceLock<SygvdEntry> = OnceLock::new();
+    if let Some(entry) = SYGVD.get() {
+        return Ok(*entry);
+    }
+    let entry = SygvdEntry {
+        buffer_size: resolve(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer")?,
+        sygvd: resolve(XSYGVD, "CUDA 13.2 or newer")?,
+    };
+    let _ = SYGVD.set(entry);
+    Ok(entry)
+}
+
+#[cfg(feature = "dynamic-linking")]
 mod linked {
     use super::*;
 
     extern "C" {
+        #[cfg(cusolver_x_symbols)]
         fn cusolverDnXsytrf(
             handle: cusolverDnHandle_t,
             params: cusolverDnParams_t,
@@ -203,6 +292,7 @@ mod linked {
             device_bytes: *mut usize,
             host_bytes: *mut usize,
         ) -> cusolverStatus_t;
+        #[cfg(cusolver_x_symbols)]
         fn cusolverDnXhetrf(
             handle: cusolverDnHandle_t,
             params: cusolverDnParams_t,
@@ -232,6 +322,7 @@ mod linked {
             device_bytes: *mut usize,
             host_bytes: *mut usize,
         ) -> cusolverStatus_t;
+        #[cfg(cusolver_x_symbols)]
         fn cusolverDnXhetrs(
             handle: cusolverDnHandle_t,
             params: cusolverDnParams_t,
@@ -267,32 +358,79 @@ mod linked {
             device_bytes: *mut usize,
             host_bytes: *mut usize,
         ) -> cusolverStatus_t;
+        #[cfg(cusolver_xsygvd)]
+        fn cusolverDnXsygvd(
+            handle: cusolverDnHandle_t,
+            params: cusolverDnParams_t,
+            itype: cusolverEigType_t,
+            jobz: cusolverEigMode_t,
+            uplo: cublasFillMode_t,
+            n: i64,
+            data_type_a: cudaDataType,
+            a: *mut c_void,
+            lda: i64,
+            data_type_b: cudaDataType,
+            b: *mut c_void,
+            ldb: i64,
+            data_type_w: cudaDataType,
+            w: *mut c_void,
+            compute_type: cudaDataType,
+            buffer_on_device: *mut c_void,
+            device_bytes: usize,
+            buffer_on_host: *mut c_void,
+            host_bytes: usize,
+            info: *mut c_int,
+        ) -> cusolverStatus_t;
+        #[cfg(cusolver_xsygvd)]
+        fn cusolverDnXsygvd_bufferSize(
+            handle: cusolverDnHandle_t,
+            params: cusolverDnParams_t,
+            itype: cusolverEigType_t,
+            jobz: cusolverEigMode_t,
+            uplo: cublasFillMode_t,
+            n: i64,
+            data_type_a: cudaDataType,
+            a: *const c_void,
+            lda: i64,
+            data_type_b: cudaDataType,
+            b: *const c_void,
+            ldb: i64,
+            data_type_w: cudaDataType,
+            w: *const c_void,
+            compute_type: cudaDataType,
+            device_bytes: *mut usize,
+            host_bytes: *mut usize,
+        ) -> cusolverStatus_t;
     }
 
     /// The address of `symbol` in the build: `None` when the entry is not one
     /// this module declares.
     pub(super) fn address(symbol: &'static [u8]) -> Option<*const c_void> {
-        let address: *const c_void = if symbol == XSYTRF {
-            cusolverDnXsytrf as *const c_void
-        } else if symbol == XSYTRF_BUFFER_SIZE {
-            cusolverDnXsytrf_bufferSize as *const c_void
-        } else if symbol == XHETRF {
-            cusolverDnXhetrf as *const c_void
-        } else if symbol == XHETRF_BUFFER_SIZE {
-            cusolverDnXhetrf_bufferSize as *const c_void
-        } else if symbol == XHETRS {
-            cusolverDnXhetrs as *const c_void
-        } else if symbol == XHETRS_BUFFER_SIZE {
-            cusolverDnXhetrs_bufferSize as *const c_void
-        } else {
-            return None;
+        let address: *const c_void = match symbol {
+            #[cfg(cusolver_x_symbols)]
+            sym if sym == XSYTRF => cusolverDnXsytrf as *const c_void,
+            #[cfg(cusolver_x_symbols)]
+            sym if sym == XSYTRF_BUFFER_SIZE => cusolverDnXsytrf_bufferSize as *const c_void,
+            #[cfg(cusolver_x_symbols)]
+            sym if sym == XHETRF => cusolverDnXhetrf as *const c_void,
+            #[cfg(cusolver_x_symbols)]
+            sym if sym == XHETRF_BUFFER_SIZE => cusolverDnXhetrf_bufferSize as *const c_void,
+            #[cfg(cusolver_x_symbols)]
+            sym if sym == XHETRS => cusolverDnXhetrs as *const c_void,
+            #[cfg(cusolver_x_symbols)]
+            sym if sym == XHETRS_BUFFER_SIZE => cusolverDnXhetrs_bufferSize as *const c_void,
+            #[cfg(cusolver_xsygvd)]
+            sym if sym == XSYGVD => cusolverDnXsygvd as *const c_void,
+            #[cfg(cusolver_xsygvd)]
+            sym if sym == XSYGVD_BUFFER_SIZE => cusolverDnXsygvd_bufferSize as *const c_void,
+            _ => return None,
         };
         Some(address)
     }
 }
 
 /// The pinned route, then the symbol itself.
-fn resolve<T: Copy>(symbol: &'static [u8]) -> Result<T> {
+fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> {
     if gate() == Gate::Legacy {
         return Err(rstsr_error!(
             UnImplemented,
@@ -312,24 +450,19 @@ fn resolve<T: Copy>(symbol: &'static [u8]) -> Result<T> {
         }
         cudarc::cusolver::sys::culib().get::<T>(symbol).map(|symbol| *symbol)
     };
-    #[cfg(all(feature = "dynamic-linking", cusolver_x_symbols))]
+    #[cfg(feature = "dynamic-linking")]
     let resolved = linked::address(symbol).ok_or(()).map(|address| {
         debug_assert_eq!(core::mem::size_of::<T>(), core::mem::size_of::<*const c_void>());
         // SAFETY: the address is one of the declarations below, and `T` is the
         // signature of that same routine
         unsafe { core::mem::transmute_copy::<*const c_void, T>(&address) }
     });
-    #[cfg(all(feature = "dynamic-linking", not(cusolver_x_symbols)))]
-    let resolved: core::result::Result<T, ()> = Err(());
-    or_missing(resolved, name)
+    or_missing(resolved, name, required)
 }
 
 /// A symbol the library does not export is the answer, not a crash.
-fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str) -> Result<T> {
+fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str, required: &'static str) -> Result<T> {
     resolved.map_err(|_| {
-        rstsr_error!(
-            UnImplemented,
-            "cusolver: this cuSOLVER library does not export `{name}` (CUDA 13.4 or newer is required)"
-        )
+        rstsr_error!(UnImplemented, "cusolver: this cuSOLVER library does not export `{name}` ({required} is required)")
     })
 }

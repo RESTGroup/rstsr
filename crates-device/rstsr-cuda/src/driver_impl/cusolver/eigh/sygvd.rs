@@ -24,6 +24,7 @@ use crate::buffer::CudaBuffer;
 use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
 use crate::device::DeviceCuda;
+use crate::driver_impl::cusolver::eigh::xsygvd::{xsygvd_available, xsygvd_driver};
 use crate::dtype::{CudaBlasFloat, CudaDType};
 use crate::linalg::info::InfoSlot;
 use crate::linalg::lapack_eigh::sygvd::CusolverSygvdDriverAPI;
@@ -379,6 +380,11 @@ where
         w: *mut T::Real,
         info: &InfoSlot,
     ) -> Result<()> {
+        // the generic 64-bit route (CUDA >= 13.2) where the loaded library has it
+        if xsygvd_available() {
+            // SAFETY: the caller's contract is this function's
+            return unsafe { xsygvd_driver(device, order, itype, jobz, uplo, n, a, b, w, info) };
+        }
         run_cusolver_with_rules::<T>(device, "sygvd", |raw_handle| {
             // Query optimal working array(s) size: no packing needed (the CPU
             // thunk's query short-circuit; a Hermitian buffer read in the other
@@ -432,5 +438,190 @@ where
                 )
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cusolver_wrap::route::{forced_gate, Gate};
+    use crate::cusolver_wrap::x_symbol::sygvd_available;
+    use crate::linalg::info::InfoRule;
+    use num::Complex;
+    use rstsr::prelude::*;
+
+    /// A symmetric `A` and symmetric positive definite `B` (symmetric, so
+    /// the same flat array reads the same in either order).
+    const A_DATA: [f64; 9] = [4.0, 1.0, 0.0, 1.0, 3.0, 1.0, 0.0, 1.0, 2.0];
+    const B_DATA: [f64; 9] = [3.0, 1.0, 0.0, 1.0, 4.0, 1.0, 0.0, 1.0, 3.0];
+    const N: usize = 3;
+
+    /// A genuinely complex Hermitian `A` (non-zero imaginary off-diagonals)
+    /// and Hermitian positive definite `B`, in column-major order.
+    fn complex_hermitian_ab() -> (Vec<Complex<f64>>, Vec<Complex<f64>>) {
+        let a = vec![
+            Complex::new(4.0, 0.0),
+            Complex::new(1.0, -1.0),
+            Complex::new(0.0, 0.5),
+            Complex::new(1.0, 1.0),
+            Complex::new(3.0, 0.0),
+            Complex::new(0.5, -0.5),
+            Complex::new(0.0, -0.5),
+            Complex::new(0.5, 0.5),
+            Complex::new(2.0, 0.0),
+        ];
+        let b = vec![
+            Complex::new(5.0, 0.0),
+            Complex::new(0.5, -0.25),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.5, 0.25),
+            Complex::new(4.0, 0.0),
+            Complex::new(0.25, -0.5),
+            Complex::new(0.0, 0.0),
+            Complex::new(0.25, 0.5),
+            Complex::new(3.0, 0.0),
+        ];
+        (a, b)
+    }
+
+    fn mat_vec(m: &[Complex<f64>], x: &[Complex<f64>]) -> Vec<Complex<f64>> {
+        let n = x.len();
+        // `m` is column-major
+        (0..n).map(|i| (0..n).map(|j| m[j * n + i] * x[j]).sum()).collect()
+    }
+
+    fn norm(x: &[Complex<f64>]) -> f64 {
+        x.iter().map(|v| v.norm_sqr()).sum::<f64>().sqrt()
+    }
+
+    /// The residual of one eigenpair under the defining relation of `itype`,
+    /// normalized by the scales of the operands.
+    fn residual(itype: i32, a: &[Complex<f64>], b: &[Complex<f64>], lambda: f64, x: &[Complex<f64>]) -> f64 {
+        let scale = norm(a) * norm(b) * norm(x) + f64::MIN_POSITIVE;
+        let (l, r) = match itype {
+            1 => (mat_vec(a, x), mat_vec(b, x)),
+            2 => (mat_vec(a, &mat_vec(b, x)), x.to_vec()),
+            3 => (mat_vec(b, &mat_vec(a, x)), x.to_vec()),
+            _ => unreachable!(),
+        };
+        let res: Vec<Complex<f64>> = l.into_iter().zip(r).map(|(l, r)| l - lambda * r).collect();
+        norm(&res) / scale
+    }
+
+    /// One generalized eigensolve through the driver under a pinned gate,
+    /// the eigenvalues and eigenvectors read back to the host.
+    fn run_sygvd_ab<T>(
+        device: &DeviceCuda,
+        order: FlagOrder,
+        itype: i32,
+        gate: Gate,
+        a_col: &[T],
+        b_col: &[T],
+    ) -> (Vec<<T as num::complex::ComplexFloat>::Real>, Vec<Complex<f64>>)
+    where
+        T: CusolverSygvdScalar + Copy + Into<Complex<f64>>,
+        <T as num::complex::ComplexFloat>::Real: Into<f64>,
+    {
+        let to_order = |col: &[T]| -> Vec<T> {
+            match order {
+                ColMajor => col.to_vec(),
+                RowMajor => (0..N).flat_map(|i| (0..N).map(move |j| col[j * N + i])).collect(),
+            }
+        };
+        let layout = match order {
+            ColMajor => [N, N].f(),
+            RowMajor => [N, N].c(),
+        };
+        let a = rt::asarray((to_order(a_col), layout.clone(), device)).into_dim::<Ix2>();
+        let b = rt::asarray((to_order(b_col), layout, device)).into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let mut b = TensorMutable::Owned(b);
+        let mut w: Tensor<<T as num::complex::ComplexFloat>::Real, DeviceCuda, Ix1> =
+            zeros_f(([N], device)).rstsr_unwrap().into_dim::<Ix1>();
+        let info = InfoSlot::new_f(device.stream(), "Lapack SYGVD", InfoRule::AnyNonzero).rstsr_unwrap();
+        let _pin = forced_gate(gate);
+        // SAFETY: live operands of the sizes the driver is called with
+        unsafe {
+            <DeviceCuda as CusolverSygvdDriverAPI<T>>::driver_sygvd(
+                device,
+                order,
+                itype,
+                'V',
+                Lower,
+                N,
+                &mut a,
+                &mut b,
+                w.as_mut_ptr(),
+                &info,
+            )
+        }
+        .rstsr_unwrap();
+        info.report(device, a.view()).rstsr_unwrap();
+        let w_host: Vec<<T as num::complex::ComplexFloat>::Real> =
+            crate::transfer::d2h_full(w.view().raw()).rstsr_unwrap();
+        let owned = a.into_owned();
+        let contig = owned.to_contig(ColMajor);
+        let v_host = DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+        (w_host, v_host.into_iter().map(Into::into).collect())
+    }
+
+    /// The two routes agree on the eigenvalues, and each route's eigenvectors
+    /// satisfy the defining relation of `itype` (the construction oracle).
+    fn check_routes_agree<T>(order: FlagOrder, itype: i32, a_col: &[T], b_col: &[T])
+    where
+        T: CusolverSygvdScalar + Copy + Into<Complex<f64>>,
+        <T as num::complex::ComplexFloat>::Real: Into<f64>,
+    {
+        if !crate::registry::is_available() || !sygvd_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a_c: Vec<Complex<f64>> = a_col.iter().copied().map(Into::into).collect();
+        let b_c: Vec<Complex<f64>> = b_col.iter().copied().map(Into::into).collect();
+        let (w_generic, v_generic) = run_sygvd_ab::<T>(&device, order, itype, Gate::Generic, a_col, b_col);
+        let (w_legacy, v_legacy) = run_sygvd_ab::<T>(&device, order, itype, Gate::Legacy, a_col, b_col);
+        for j in 0..N {
+            let (wg, wl): (f64, f64) = (w_generic[j].into(), w_legacy[j].into());
+            assert!(
+                (wg - wl).abs() <= 1e-10 * (1.0 + wl.abs()),
+                "itype {itype}: eigenvalues disagree: {w_generic:?} vs {w_legacy:?}"
+            );
+            let x_generic = &v_generic[j * N..(j + 1) * N];
+            let x_legacy = &v_legacy[j * N..(j + 1) * N];
+            let r_generic = residual(itype, &a_c, &b_c, w_generic[j].into(), x_generic);
+            let r_legacy = residual(itype, &a_c, &b_c, w_legacy[j].into(), x_legacy);
+            assert!(r_generic < 1e-10, "itype {itype}: generic residual {r_generic}");
+            assert!(r_legacy < 1e-10, "itype {itype}: legacy residual {r_legacy}");
+        }
+    }
+
+    #[test]
+    fn generic_and_legacy_agree_f64_col_major() {
+        for itype in 1..=3 {
+            check_routes_agree::<f64>(ColMajor, itype, &A_DATA, &B_DATA);
+        }
+    }
+
+    #[test]
+    fn generic_and_legacy_agree_f64_row_major() {
+        for itype in 1..=3 {
+            check_routes_agree::<f64>(RowMajor, itype, &A_DATA, &B_DATA);
+        }
+    }
+
+    #[test]
+    fn generic_and_legacy_agree_complex_col_major() {
+        let (a, b) = complex_hermitian_ab();
+        for itype in 1..=3 {
+            check_routes_agree::<Complex<f64>>(ColMajor, itype, &a, &b);
+        }
+    }
+
+    #[test]
+    fn generic_and_legacy_agree_complex_row_major() {
+        let (a, b) = complex_hermitian_ab();
+        for itype in 1..=3 {
+            check_routes_agree::<Complex<f64>>(RowMajor, itype, &a, &b);
+        }
     }
 }
