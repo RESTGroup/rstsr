@@ -456,8 +456,9 @@ fn ext_tensordot_promotion() {
     assert_close(&to_host(&got), &want, "ext f64 x f64 (same dtype)");
 }
 
-/// The flags reach the engine: a non-default descriptor resolves and runs;
-/// the trace prints without breaking anything.
+/// The compute rules reach the engine: a rule cuTENSOR cannot serve
+/// exhausts the list with a named error; the default `[Effective]` path
+/// still runs; the trace prints without breaking anything.
 #[test]
 fn flags_exercise() {
     let Some(dev) = device_or_skip() else { return };
@@ -466,23 +467,34 @@ fn flags_exercise() {
     let bv = data(k * n, 52);
     let want = oracle_f64(av.clone(), &[m, k], bv.clone(), &[k, n], (vec![1], vec![0]));
 
-    // f64 family forced to plain fp32 accumulate (a resolution change; the
-    // accuracy stays within the fp32-accumulated budget of these sizes). The
-    // operands must live on the flagged device: the engine reads the flags of
-    // the device the tensors carry.
+    // A rule the cuTENSOR gate refuses for an `f64` output (no
+    // reduced-precision descriptor): the list exhausts and the error names
+    // the rule, the output type and the escape hatch. The operands must
+    // live on the flagged device: the engine reads the flags of the device
+    // the tensors carry.
     let saved = dev.flags();
     let mut flags = saved.clone();
-    flags.cutensor_compute_64f = rstsr_cuda::einsum::CutensorCompute64F::F32;
+    flags.compute_fallback = vec![ComputeRule::new(OutputType::F64, ComputePolicy::Reduced(Reduction::Tf32))];
     flags.trace_einsum = true;
-    let dev = dev.with_flags(flags);
-    let a = rt::asarray((av, &dev)).into_shape([m, k]);
-    let b = rt::asarray((bv, &dev)).into_shape([k, n]);
+    let dev_flagged = dev.clone().with_flags(flags);
+    let a = rt::asarray((av.clone(), &dev_flagged)).into_shape([m, k]);
+    let b = rt::asarray((bv.clone(), &dev_flagged)).into_shape([k, n]);
+    let err = rt::cuda::tensordot_f(a.view(), b.view(), 1).unwrap_err();
+    let msg = format!("{err}");
+    assert!(msg.contains("no serving compute rule"), "{msg}");
+    assert!(msg.contains("rule#0"), "{msg}");
+    assert!(msg.contains("f64 output"), "{msg}");
+    assert!(msg.contains("ComputePolicy::Effective"), "{msg}");
+
+    // the default path (no matching rule -> built-in `Effective`) still runs
+    let dev_default = dev.with_flags(saved);
+    let a = rt::asarray((av, &dev_default)).into_shape([m, k]);
+    let b = rt::asarray((bv, &dev_default)).into_shape([k, n]);
     let got = rt::cuda::tensordot(a.view(), b.view(), 1);
-    let _dev = dev.with_flags(saved);
     let got_f64: Vec<f64> = to_host(&got);
     assert!(
-        got_f64.iter().zip(&want).all(|(&g, &w)| (g - w).abs() < 1e-4),
-        "fp32-accumulated contraction within budget"
+        got_f64.iter().zip(&want).all(|(&g, &w)| (g - w).abs() < 1e-6),
+        "the default `[Effective]` path within the strict budget"
     );
 }
 

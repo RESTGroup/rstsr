@@ -33,8 +33,6 @@ pub mod rstsr_structs {
         OutputType, Reduction, ResolutionVerdict, WorkspaceOom, WorkspacePolicy, WorkspaceSizing,
     };
     pub use crate::device::DeviceCuda;
-    #[cfg(cutensor_bindings)]
-    pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F};
     pub use crate::event::CudaEvent;
     pub use crate::flags::CudaRuntimeFlags;
     pub use crate::linalg::LinalgPoison;

@@ -12,8 +12,6 @@ pub use crate::compute_mode::{
 pub use crate::cutensor_wrap;
 pub use crate::device::DeviceCuda;
 pub use crate::dtype::CudaBlasFloat;
-#[cfg(cutensor_bindings)]
-pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F, CutensorComputeMode};
 pub use crate::event::CudaEvent;
 pub use crate::flags::{default_flags, set_default_flags, CudaRuntimeFlags};
 pub use crate::matmul::{MatMulDrivers, MatMulUseSyrk, MatMulWithPolicy, TensorCudaMatMulAPI};

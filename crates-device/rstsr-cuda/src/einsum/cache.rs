@@ -90,6 +90,12 @@ const CAP: usize = 256;
 /// The signatures follow the wrap's one-shots (the engine's constants: the
 /// operators are `IDENTITY` / `ADD`, `alpha = 1`, `beta = 0`, `c = None`).
 /// `ops` carries the step's one, two or three prepared operands.
+///
+/// When `require_nonzero_workspace` is true (an `Emulated` rule), a plan whose
+/// required workspace is `0` indicates cuTENSOR fell back to native arithmetic;
+/// this function returns `Ok(false)` **before** enqueuing so `d` is untouched.
+/// Otherwise it enqueues the step and returns `Ok(true)`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn execute<T>(
     dev: &DeviceCuda,
     family: Family,
@@ -98,7 +104,8 @@ pub(crate) fn execute<T>(
     d: &mut TensorViewMut<'_, T, DeviceCuda, IxD>,
     modes_d: &[i32],
     compute: sys::cutensorComputeDescriptor_t,
-) -> Result<()>
+    require_nonzero_workspace: bool,
+) -> Result<bool>
 where
     T: CutensorDType,
     T::Scalar: num::One,
@@ -218,6 +225,19 @@ where
         let t_plan = Instant::now();
         let (mut plan, hit) = make_plan(cap as u64)?;
         let required = usize::try_from(plan.required_workspace())?;
+        if require_nonzero_workspace && required == 0 {
+            if trace {
+                let inputs: Vec<&[usize]> = ops.iter().map(|(v, _)| v.shape().as_slice()).collect();
+                eprintln!(
+                    "cuda einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] ws 0 B, declined (native fallback)",
+                    core::any::type_name::<T>(),
+                    descriptor_name(compute),
+                    inputs,
+                    d.shape().as_slice()
+                );
+            }
+            return Ok(false);
+        }
         let mut ws: Option<CutensorWorkspace> = None;
         if required > 0 {
             match dev.stream().acquire_cutensor_workspace(required, cap, grow_with_headroom) {
@@ -229,10 +249,15 @@ where
                     WorkspaceOom::Shrink { floor, steps } => {
                         let mut last = err;
                         let mut shrunk = None;
+                        let mut fell_back_native = false;
                         for budget in shrink_ladder(required.min(cap), floor, steps) {
                             let (replan, _) = make_plan(budget as u64)?;
                             let replan_req = usize::try_from(replan.required_workspace())?;
                             if replan_req == 0 {
+                                if require_nonzero_workspace {
+                                    fell_back_native = true;
+                                    break;
+                                }
                                 shrunk = Some((replan, None));
                                 break;
                             }
@@ -250,6 +275,7 @@ where
                                 plan = replan;
                                 ws = replan_ws;
                             },
+                            None if fell_back_native => return Ok(false),
                             None => {
                                 return Err(workspace_oom_error(
                                     required,
@@ -320,5 +346,6 @@ where
             plan.required_workspace()
         );
     }
-    executed
+    executed?;
+    Ok(true)
 }

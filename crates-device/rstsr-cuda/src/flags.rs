@@ -21,6 +21,9 @@ use std::sync::RwLock;
 pub struct CudaRuntimeFlags {
     /// Ordered per-output compute-policy fallback rules.
     ///
+    /// Governs the GEMM routes, the typed BLAS-3 (`trsm`) and cuSOLVER linalg drivers, and the
+    /// cuTENSOR contractions.
+    ///
     /// Rules are keyed by exact output storage type ([`crate::compute_mode::OutputType`]). An
     /// output type with no matching entries uses the built-in `[ComputePolicy::Effective]`; when
     /// matching entries exist they are tried in order and exhausting the list returns an error.
@@ -43,13 +46,6 @@ pub struct CudaRuntimeFlags {
     /// Print one line per matmul attempt: the triple, shape, rule, policy, precision, route,
     /// and verdict.
     pub trace_matmul: bool,
-    /// Compute descriptor of the einsum/tensordot calls with an `f32` or `Complex<f32>` output
-    /// (cuTENSOR's own switch).
-    #[cfg(cutensor_bindings)]
-    pub cutensor_compute_32f: crate::einsum::CutensorCompute32F,
-    /// Compute descriptor of the einsum/tensordot calls with an `f64` or `Complex<f64>` output.
-    #[cfg(cutensor_bindings)]
-    pub cutensor_compute_64f: crate::einsum::CutensorCompute64F,
     /// Print one line per einsum/tensordot step: subscripts, family, dtype, descriptor, planning
     /// time and any retries.
     #[cfg(cutensor_bindings)]
@@ -77,10 +73,6 @@ impl Default for CudaRuntimeFlags {
             matmul_use_syrk: MatMulUseSyrk::Scientific,
             trace_matmul: false,
             #[cfg(cutensor_bindings)]
-            cutensor_compute_32f: crate::einsum::CutensorCompute32F::F32,
-            #[cfg(cutensor_bindings)]
-            cutensor_compute_64f: crate::einsum::CutensorCompute64F::F64,
-            #[cfg(cutensor_bindings)]
             trace_einsum: false,
             linalg_check_info: false,
             trace_linalg: false,
@@ -96,10 +88,6 @@ static CUDA_FLAGS_DEFAULT: RwLock<CudaRuntimeFlags> = RwLock::new(CudaRuntimeFla
     matmul_drivers: MatMulDrivers::all(),
     matmul_use_syrk: MatMulUseSyrk::Scientific,
     trace_matmul: false,
-    #[cfg(cutensor_bindings)]
-    cutensor_compute_32f: crate::einsum::CutensorCompute32F::F32,
-    #[cfg(cutensor_bindings)]
-    cutensor_compute_64f: crate::einsum::CutensorCompute64F::F64,
     #[cfg(cutensor_bindings)]
     trace_einsum: false,
     linalg_check_info: false,
@@ -134,11 +122,7 @@ mod tests {
         assert!(!flags.trace_matmul);
         assert!(!flags.trace_linalg);
         #[cfg(cutensor_bindings)]
-        {
-            assert_eq!(flags.cutensor_compute_32f, crate::einsum::CutensorCompute32F::F32);
-            assert_eq!(flags.cutensor_compute_64f, crate::einsum::CutensorCompute64F::F64);
-            assert!(!flags.trace_einsum);
-        }
+        assert!(!flags.trace_einsum);
         assert_eq!(CudaRuntimeFlags::default(), flags);
     }
 }

@@ -199,39 +199,45 @@ that refusal; a pairwise path (`true` or any named optimizer) serves any operand
 # Compute modes
 
 cuTENSOR computes each step under a *compute descriptor*: the arithmetic and the storage formats
-it may down-convert the inputs to. The mode is keyed by the **output** type, as for matmul, but it
-is a separate set of flags: the matmul compute rules (`compute_fallback`) are not read here, and a product
-and a contraction on one device may use different precisions.
+it may down-convert the inputs to. Contractions follow the device's `compute_fallback` rules — the
+same per-output policy list the GEMM routes, `trsm` and the cuSOLVER drivers read — keyed by the
+**output** type (the rule syntax is in the compute-policy documentation of the flags). The default
+of an output type with no matching rule is `Effective`; a product and a contraction on one device
+may use different precisions when their output types carry different rules.
 
-| flag | read by contractions with an output of | variants |
-|---|---|---|
-| [`CudaRuntimeFlags::cutensor_compute_32f`]: [`CutensorCompute32F`] | `f32`, `Complex<f32>` | `F32` (default), `TF32`, `TF32x3`, `BF16`, `F16`, `F16x4`, `BF16x9` |
-| [`CudaRuntimeFlags::cutensor_compute_64f`]: [`CutensorCompute64F`] | `f64`, `Complex<f64>` | `F64` (default), `F32`, `INT8x8` |
-| — | `f16`, `bf16` | no flag: `F32` always (operands in the half, accumulation in `f32`) |
+Per output type, the policies resolve to descriptors as:
 
-The variant names follow cuTENSOR's descriptors, the count-first compensated ones spelled
-format-first (`TF32x3` is cuTENSOR's `3XTF32`, `F16x4` its `4X16F`, `BF16x9` its `9X16BF`,
-`INT8x8` its `8XINT8`); the trace and the version notes below keep the library's spelling.
+- `Effective` and `Pedantic`: the strict descriptor of the output's format (`32F`, `64F`). For
+  `f16` / `bf16` storage the strict descriptor is `32F` as well: the vendor's table lists no
+  other descriptor for 16-bit output, and `Pedantic` runs the same `32F` (a documented
+  same-descriptor policy).
+- `Reduced(Tf32)`: the `TF32` descriptor — the `f32` inputs down-converted to TF32 (10 mantissa
+  bits) for the tensor cores, fp32 accumulate. An `f32` / `c32` output only; the fastest `f32`
+  path on Ampere and newer, at a relative error around 1e-3 in the crate's tests (the tests hold
+  `32F` to 1e-6).
+- `Reduced(Fp16)` / `Reduced(Bf16)`: the `16F` / `16BF` descriptors — the inputs down-converted
+  to half / bfloat16 products. An `f32` output only: the vendor's table has no complex row for
+  these.
+- `Reduced(Acc16F)`: 16-bit accumulation, an `f16` output on `16F` and a `bf16` output on `16BF`.
+- `Emulated`: the `8XINT8` descriptor for an `f64` / `c64` output — cuTENSOR's 8-bit fixed-point
+  FP64 emulation. Hopper and newer by the vendor's documentation (no runtime query exists); a
+  fixed mantissa count, `verify_compute == true` (cuTENSOR has no readback), and
+  `WorkspacePolicy::None` do not fit; before executing, the plan must ask for a positive workspace
+  (`CUTENSOR_PLAN_REQUIRED_WORKSPACE > 0`), since a zero-workspace plan is native `64F` (the rule
+  then declines without enqueuing and the list advances).
+- `Performant`: never fits — cuTENSOR exposes no performance-strategy control. Spell
+  `[Emulated, Effective]` to emulate where possible and run native otherwise.
 
-- `F32` / `F64`: the strict descriptors, full precision in the output's format.
-- `TF32`: the `f32` inputs down-converted to TF32 (10 mantissa bits) for the tensor cores; the
-  fastest `f32` path on Ampere and newer, at a relative error around 1e-3 in the crate's tests
-  (the tests hold `F32` to 1e-6).
-- `TF32x3`: TF32 tensor cores with a 3-pass error compensation, `f32`-like accuracy at about
-  a third of `TF32`'s throughput.
-- `BF16`, `F16`, `F16x4`, `BF16x9`: down-conversion to `bf16` or `f16`, the last two with
-  multi-pass compensation; `INT8x8` (64F): an 8-bit fixed-point emulation. Available from
-  cuTENSOR 2.x on, see [resolution](#resolution-and-fallback).
-- `Complex<f32>` keeps `TF32`, `TF32x3` and `BF16x9`, and silently resolves the
-  `f16` / `bf16` product modes (`BF16`, `F16`, `F16x4`) to `F32`: the library has no complex
-  half contraction descriptor.
+Every other combination refuses the rule by name: the rule list advances, and a decline is never
+a silent downgrade to a stricter descriptor.
 
 ## Setting a mode
 
 Through the device flags, in the two layers every CUDA flag has: a device value pins them with
 [`with_flags`](crate::device::DeviceCuda::with_flags), and a device value without an override
 reads the process-global default at the call, which [`set_default_flags`] replaces (start from
-[`default_flags`] to change one field).
+[`default_flags`] to change one field). The `compute_fallback` rules are shared with the GEMM
+and linalg routes: a rule for `f32` puts those matmuls on TF32 tensor cores too.
 
 ```rust
 # use rstsr::prelude::*;
@@ -239,9 +245,12 @@ reads the process-global default at the call, which [`set_default_flags`] replac
 # if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
-// this device value: every `f32` / `c32` contraction on TF32 tensor cores
+// this device value: every `f32` / `c32` contraction (and matmul) on TF32 tensor cores
 let mut flags = CudaRuntimeFlags::default();
-flags.cutensor_compute_32f = CutensorCompute32F::TF32;
+flags.compute_fallback = ComputeRule::for_types(
+    [OutputType::F32, OutputType::C32],
+    ComputePolicy::Reduced(Reduction::Tf32),
+);
 let dev = DeviceCuda::new(0).with_flags(flags);
 let a: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 2.0], [3.0, 4.0]], &dev);
 let b: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 0.0], [1.0, 1.0]], &dev);
@@ -254,7 +263,7 @@ println!("{c}");
 // or the process default, for every device value without an override
 // (`set_default_flags` and `default_flags` are in `rt::cuda`)
 let mut flags = rt::cuda::default_flags();
-flags.cutensor_compute_32f = CutensorCompute32F::TF32;
+flags.compute_fallback = ComputeRule::for_all(ComputePolicy::Reduced(Reduction::Tf32));
 rt::cuda::set_default_flags(flags);
 rt::cuda::set_default_flags(CudaRuntimeFlags::default()); // (restored here; a program sets it once)
 ```
@@ -268,21 +277,23 @@ is not built; the precedence, when it is, is per-call over device flags over the
 ## Resolution and fallback
 
 A descriptor is a symbol of the loaded `libcutensor`, and which symbols exist depends on its
-version (`9X16BF` from 2.2, `8XINT8` from 2.4, `4X16F` from 2.5, ...). Resolution is **silent**:
-a mode whose symbol the library lacks resolves to the strict descriptor (`F32` / `F64`), with no
-error and no warning. Then at run time a step whose plan cuTENSOR declines under the resolved
-descriptor is retried **once** with the strict descriptor. Both are visible in
-[the trace](#trace_einsum), which names the descriptor that actually ran:
+version (`9X16BF` from 2.2, `8XINT8` from 2.4, `4X16F` from 2.5, ...). A rule whose descriptor
+symbol the library lacks does not fit: the rule list advances, naming the missing symbol — there
+is no silent downgrade to the strict descriptor. Likewise, a step whose plan cuTENSOR declines
+under the rule's descriptor makes the rule not fit and the list advances; the one retry inside a
+rule is the stride-0 materialization of a broadcast operand (a layout retry, the descriptor
+stays the rule's own). Only when every rule is exhausted is an error raised, naming the step,
+the output type and every attempted rule with its reason, and suggesting
+`ComputePolicy::Effective`. Each attempt is visible in [the trace](#trace_einsum):
 
 ```text
-cuda einsum: step [0, 1] x [1, 2] -> [0, 2] [Contract f32 TF32 [1024, 1024] x [1024, 1024] -> [1024, 1024]] planned in 383.2µs, ws 4.0 MiB, ok in 6.2ms
-cuda einsum: step [0, 1] x [1, 2] -> [0, 2] (TF32) declined, retrying the strict descriptor
-cuda einsum: step [0, 1] x [1, 2] -> [0, 2] [Contract f32 32F [1024, 1024] x [1024, 1024] -> [1024, 1024]] planned in 380.1µs, ws 4.0 MiB, ok in 6.6ms
+cuda einsum: rule#0 (Emulated) does not fit: 8XINT8 FP64 emulation requires compute capability 9.0 or newer (Hopper; the vendor's documented requirement, no runtime query exists)
+cuda einsum: step [(0, 1)] -> [(0, 2)] [Contract f64 64F [1024, 1024] x [1024, 1024] -> [1024, 1024]] planned in 380.1µs, ws 4.0 MiB, ok in 6.6ms
 ```
 
-The descent is never silent the other way: a mode the output type cannot serve is resolved before
-the call (the complex downgrade above), and a descriptor the hardware declines is reported by
-the trace line. An error is returned only when the strict descriptor is declined too.
+On `Emulated` over an `f64` / `c64` output the proof is the plan: before launching, the plan's
+required workspace must be positive, or nothing is enqueued, the rule is recorded as `cuTENSOR
+fell back to native 64F at this workspace cap`, and the list advances.
 
 # Other flags
 
@@ -291,11 +302,10 @@ the trace line. An error is returned only when the strict descriptor is declined
   workspace the plan requires and the step's total time (a failed step's line ends with the
   error instead). The line of a multi-step contraction appears once per step; the engine prints
   nothing on success otherwise.
-- [`CudaRuntimeFlags::cutensor_workspace_bytes`]: the workspace budget the plans are created
-  within, per stream (the default is 128 MiB, allocated on the first cuTENSOR call of a stream
-  and shared with `cutensor_wrap`). A plan that needs more than the budget runs a slower
-  algorithm within it; the required size is in the trace line. This is the one flag read by
-  `cutensor_wrap` too.
+- [`CudaRuntimeFlags::workspace_policy`]: the workspace budget the plans are created within,
+  per stream (the default is `Auto { cap: 512 MiB }`; acquired on demand and shared with
+  `cutensor_wrap`). A plan that needs more than the budget runs a slower algorithm within it;
+  the required size is in the trace line. This is the one flag read by `cutensor_wrap` too.
 
 No algorithm or JIT flag: every plan is `CUTENSOR_ALGO_DEFAULT` with JIT off, cuTENSOR's own
 heuristic choice. No environment variable is read.
@@ -429,6 +439,4 @@ a machine without a GPU means nothing ran.
 [`set_default_flags`]: crate::flags::set_default_flags
 [`default_flags`]: crate::flags::default_flags
 [`CudaRuntimeFlags::trace_einsum`]: crate::flags::CudaRuntimeFlags::trace_einsum
-[`CudaRuntimeFlags::cutensor_compute_32f`]: crate::flags::CudaRuntimeFlags::cutensor_compute_32f
-[`CudaRuntimeFlags::cutensor_compute_64f`]: crate::flags::CudaRuntimeFlags::cutensor_compute_64f
-[`CudaRuntimeFlags::cutensor_workspace_bytes`]: crate::flags::CudaRuntimeFlags::cutensor_workspace_bytes
+[`CudaRuntimeFlags::workspace_policy`]: crate::flags::CudaRuntimeFlags::workspace_policy
