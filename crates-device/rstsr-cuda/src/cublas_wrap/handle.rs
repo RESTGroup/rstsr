@@ -46,8 +46,8 @@ impl CublasHandle {
         &self.stream
     }
 
-    /// The raw `cublasHandle_t`, for a query that reads no handle state (a version probe). A
-    /// caller must hold the guard from [`Self::lock`] around every use.
+    /// The raw `cublasHandle_t`, for a query that reads no handle state (a version probe); such a
+    /// probe needs no guard, every other use must hold the guard from [`Self::lock`].
     pub(crate) fn raw_handle(&self) -> cudarc::cublas::sys::cublasHandle_t {
         *self.blas.handle()
     }

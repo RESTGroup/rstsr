@@ -151,12 +151,13 @@
 //! matmul driver table and the addressing rules are all pure functions and are tested there.
 //!
 //! `CUDARC_CUDA_VERSION` (else an explicit `cuda-XXXXX` feature, else `nvcc`) picks the cuBLAS
-//! bindings `cudarc` compiles, so it also picks what the
-//! matmul drivers can do: with the 12.6 bindings of the lines above the classic entries take no
-//! math mode (so `Pedantic` and the `Reduced(..)` policies leave it out), and neither the FP64
-//! fixed-point nor the FP32 BF16x9 emulation is bound; those drivers then decline and the chain
-//! falls through. Left unset, the version comes from `nvcc` (13.0 or newer carries everything);
-//! `entry_develop::test_matmul_policy` expects whichever was built.
+//! bindings `cudarc` compiles. The matmul drivers ask the **loaded** libraries what they can do:
+//! the classic entries take a math mode whenever `libcublas` exports one, and the emulation
+//! controls whenever it exports them, so a library older than 12.9 (no math mode) or than 13.0
+//! (no fixed-point emulation) makes those policies decline and the chain falls through. Only the
+//! `dynamic-linking` feature makes the build's pin the gate, since there the symbols are linked
+//! instead of probed. Left unset, the version comes from `nvcc` (13.0 or newer carries
+//! everything); `entry_develop::test_matmul_policy` expects whichever was built.
 //!
 //! `entry_develop::test_matmul_policy` also runs the type-triple layout matrix: every accelerated
 //! triple, eight argument shapes (plain, inner dot, the syrk look-alike, batched, transposed,

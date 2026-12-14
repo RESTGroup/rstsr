@@ -164,13 +164,27 @@ fn check_f64(d: &DeviceCuda, what: &str, m: usize, k: usize, n: usize, tol: f64)
     assert!(err <= tol, "{what}: max rel err {err:.3e} > {tol:.1e}");
 }
 
-/// Whether this build's `cudarc` bindings carry the handle math mode a policy needs.
+/// Whether the loaded `libcublas` exports the handle math mode: the classic entries probe the
+/// loaded library, so the answer comes from a resolution, not from this build's bindings.
+fn classic_math_mode_served() -> bool {
+    let d = device(MatMulDrivers::CUBLAS, |f| f.compute_fallback = f32_rule(ComputePolicy::Pedantic));
+    d.resolve_matmul_shapes::<f32, f32, f32>(8, 8, 8, 1).is_ran()
+}
+
+/// Whether the loaded libraries and this device can serve fixed-point `f64` emulation, asked the
+/// same way.
+fn fixedpoint_served() -> bool {
+    let d = device(MatMulDrivers::all(), |f| f.compute_fallback = f64_rule(ComputePolicy::Emulated));
+    d.resolve_matmul_shapes::<f64, f64, f64>(8, 8, 8, 1).is_ran()
+}
+
+/// Whether the classic entries can apply the handle math mode a policy needs.
 fn classic_serves(policy: ComputePolicy) -> bool {
     match policy {
         ComputePolicy::Effective => true,
         ComputePolicy::Reduced(Reduction::Bf16) => false,
         ComputePolicy::Pedantic | ComputePolicy::Reduced(Reduction::Fp16) | ComputePolicy::Reduced(Reduction::Tf32) => {
-            cfg!(cublas_math_mode)
+            classic_math_mode_served()
         },
         _ => true,
     }
@@ -316,7 +330,7 @@ fn check_rounded<S, C>(
 }
 
 /// The cuBLAS drivers alone, then the chain. The classic entries take `Pedantic` as a handle math
-/// mode, which this build's bindings carry from CUDA 12.9 on: without them the classic driver is
+/// mode, which the loaded `libcublas` exports from CUDA 12.9 on: without it the classic driver is
 /// left out of a `Pedantic` run (it refuses, as `policies_32f` checks).
 fn drivers(classic_serves_pedantic: bool) -> impl Iterator<Item = MatMulDrivers> {
     let all = [MatMulDrivers::CUBLAS_LT, MatMulDrivers::CUBLAS_EX, MatMulDrivers::CUBLAS, MatMulDrivers::all()];
@@ -351,7 +365,7 @@ fn policies_32f() {
             check_f32(&classic, &format!("{name}, cublas"), m, k, n, tol);
         } else {
             let msg = matmul_err_f32(&classic, data(4, 5), data(4, 6));
-            let why = if policy == ComputePolicy::Reduced(Reduction::Bf16) { "bf16" } else { "cudarc bindings" };
+            let why = if policy == ComputePolicy::Reduced(Reduction::Bf16) { "bf16" } else { "libcublas" };
             assert!(msg.contains("cublas: cannot serve") && msg.contains(why), "{name}: {msg}");
         }
     }
@@ -373,7 +387,7 @@ fn policies_64f() {
         let all = device(MatMulDrivers::all(), set);
         check_f64(&all, &format!("{name}, chain"), m, k, n, tol);
         let classic = device(MatMulDrivers::CUBLAS, set);
-        if cfg!(cublas_math_mode) {
+        if classic_math_mode_served() {
             check_f64(&classic, &format!("{name}, cublas"), m, k, n, tol);
         }
     }
@@ -382,7 +396,7 @@ fn policies_64f() {
     let classic = device(MatMulDrivers::CUBLAS, set);
     let ex = device(MatMulDrivers::CUBLAS_EX, set);
     let all = device(MatMulDrivers::all(), set);
-    if cfg!(cublas_fixedpoint_math) {
+    if fixedpoint_served() {
         // the default mantissa width of cuBLAS: measured, then held with a margin
         check_f64(&classic, "fixed point, cublas", m, k, n, 1e-9);
         check_f64(&ex, "fixed point, cublasEx", m, k, n, 1e-9);
@@ -395,7 +409,7 @@ fn policies_64f() {
     }
     // cuBLASLt emulates the 64F family too
     let lt = device(MatMulDrivers::CUBLAS_LT, set);
-    if cfg!(cublas_fixedpoint_math) {
+    if fixedpoint_served() {
         check_f64(&lt, "fixed point, cublasLt", m, k, n, 1e-9);
     } else {
         let msg = matmul_err(&lt, data(4, 5), data(4, 6));
@@ -409,7 +423,7 @@ fn policies_64f() {
 fn fixed_mantissa_count_is_applied() {
     require_cuda!();
     let (m, k, n) = (200usize, 300usize, 180usize);
-    if cfg!(cublas_fixedpoint_math) {
+    if fixedpoint_served() {
         for forced in [MatMulDrivers::CUBLAS, MatMulDrivers::CUBLAS_EX, MatMulDrivers::CUBLAS_LT] {
             // 30 retained bits: rounding of the operands, then ordinary summation error
             let d = device(forced, |f| f.compute_fallback = f64_rule(ComputeMode::emulated_fixed(30)));
@@ -451,8 +465,8 @@ fn syrk_honors_the_compute_policy() {
     // forced on the classic entries, `a @ a.t()` under `Reduced(Tf32)` must come out at TF32
     // accuracy (the form declines; the gemm applies the math mode) — the form used to run plain
     // `f32` here
-    if !cfg!(cublas_math_mode) {
-        eprintln!("  [f32 syrk] skipped: this build has no cublasSetMathMode");
+    if !classic_math_mode_served() {
+        eprintln!("  [f32 syrk] skipped: the loaded libcublas exports no cublasSetMathMode");
         return;
     }
     let dcpu = DeviceCpuSerial::default();
@@ -504,13 +518,13 @@ fn policies_complex() {
         (|z: Complex<f64>| z) as fn(Complex<f64>) -> Complex<f64>,
     );
     for (policy, name) in [(ComputePolicy::Effective, "effective"), (ComputePolicy::Pedantic, "pedantic")] {
-        for forced in drivers(policy == ComputePolicy::Effective || cfg!(cublas_math_mode)) {
+        for forced in drivers(policy == ComputePolicy::Effective || classic_math_mode_served()) {
             let d = device(forced, |f| f.compute_fallback = c32_rule(policy));
             check_complex::<Complex<f32>>(&d, &format!("c32 {name}, {forced:?}"), m, k, n, 1e-5, c32.0, c32.1);
         }
     }
     for (policy, name) in [(ComputePolicy::Effective, "effective"), (ComputePolicy::Pedantic, "pedantic")] {
-        for forced in drivers(policy == ComputePolicy::Effective || cfg!(cublas_math_mode)) {
+        for forced in drivers(policy == ComputePolicy::Effective || classic_math_mode_served()) {
             let d = device(forced, |f| f.compute_fallback = c64_rule(policy));
             check_complex::<Complex<f64>>(&d, &format!("c64 {name}, {forced:?}"), m, k, n, 1e-13, c64.0, c64.1);
         }
@@ -525,7 +539,7 @@ fn policies_complex() {
     }
     // a c64 output does emulate: on the chain (cuBLASLt first) and on the classic typed entry
     let emulated = device(MatMulDrivers::all(), |f| f.compute_fallback = c64_rule(ComputePolicy::Emulated));
-    if cfg!(cublas_fixedpoint_math) {
+    if fixedpoint_served() {
         check_complex::<Complex<f64>>(&emulated, "c64 emulated, chain", m, k, n, 1e-13, c64.0, c64.1);
         let classic = device(MatMulDrivers::CUBLAS, |f| f.compute_fallback = c64_rule(ComputePolicy::Emulated));
         check_complex::<Complex<f64>>(&classic, "c64 emulated, cublas", m, k, n, 1e-13, c64.0, c64.1);
@@ -1327,8 +1341,8 @@ fn policy_output_type_matrix() {
 #[test]
 fn f64_policy_accuracy_band() {
     require_cuda!();
-    if !cfg!(cublas_fixedpoint_math) {
-        eprintln!("skipping: this build's bindings have no fixed-point emulation");
+    if !fixedpoint_served() {
+        eprintln!("skipping: the loaded libraries cannot serve fixed-point emulation here");
         return;
     }
     const N: usize = 512;

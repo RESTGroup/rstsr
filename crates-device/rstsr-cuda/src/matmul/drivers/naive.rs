@@ -154,7 +154,6 @@ fn bytes_isize(v: &[isize]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_ne_bytes()).collect()
 }
 
-/// Run the problem on the naive kernel. Errors are launch failures.
 /// Resolve (without launching or allocating) whether the naive kernel can serve this problem.
 pub(super) fn resolve(geom: &GemmGeom) -> Result<super::cublas::Served<RunInfo>> {
     let rank = geom.caller().batch.iter().map(|part| part.shape.len()).max().unwrap_or(0);
@@ -164,6 +163,7 @@ pub(super) fn resolve(geom: &GemmGeom) -> Result<super::cublas::Served<RunInfo>>
     Ok(Ok(RunInfo { workspace_bytes: 0, workspace_sizing: crate::compute_mode::WorkspaceSizing::None, verified: None }))
 }
 
+/// Run the problem on the naive kernel. Errors are launch failures.
 pub(super) fn run<TA, TB, TC, TBuf>(p: &Problem<'_, TA, TB, TC, TBuf>) -> Result<Verdict>
 where
     TA: NaiveScalar,

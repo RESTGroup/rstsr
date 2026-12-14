@@ -750,20 +750,30 @@ struct ServedRoute {
 /// This is the single copy of the selection control flow: a rule that does not fit the triple
 /// advances, a fitting rule asks the symmetric form first (exact policies only) and then its
 /// candidate chain, `NoEmulationAlgo` under `Emulated` ends the rule instead of falling through to
-/// native arithmetic, and an exhausted list returns every attempt in order.
+/// native arithmetic, and an exhausted list returns every attempt in order. `on_attempt` sees each
+/// attempt as it completes, so a hard error from a later route does not lose the earlier ones.
 fn walk_rules(
     rules: &[ResolvedRule],
     enabled: MatMulDrivers,
     syrk_applies: bool,
     plan_of: impl Fn(ComputeMode) -> core::result::Result<CublasPlan, &'static str>,
     mut attempt: impl FnMut(MatMulRoute, CublasPlan) -> Result<RouteAttempt>,
+    mut on_attempt: impl FnMut(&Attempt),
 ) -> Result<(Vec<Attempt>, Option<ServedRoute>)> {
     let mut attempts: Vec<Attempt> = Vec::new();
+    // report an attempt as it completes, then keep it for the exhaustion message
+    macro_rules! record {
+        ($attempt:expr) => {{
+            let attempt = $attempt;
+            on_attempt(&attempt);
+            attempts.push(attempt);
+        }};
+    }
     for rule in rules {
         let plan = match plan_of(rule.mode) {
             Ok(plan) => plan,
             Err(reason) => {
-                attempts.push(Attempt::does_not_fit(rule, reason));
+                record!(Attempt::does_not_fit(rule, reason));
                 continue;
             },
         };
@@ -774,10 +784,10 @@ fn walk_rules(
             let route = MatMulRoute::Syrk;
             match attempt(route, plan)? {
                 Ok(info) => {
-                    attempts.push(Attempt::ran(rule, route, info));
+                    record!(Attempt::ran(rule, route, info));
                     return Ok((attempts, Some(ServedRoute { rule: *rule, route, info })));
                 },
-                Err(refusal) => attempts.push(Attempt::declined(rule, route, refusal)),
+                Err(refusal) => record!(Attempt::declined(rule, route, refusal)),
             }
         }
         for driver in candidates(plan).iter() {
@@ -788,12 +798,12 @@ fn walk_rules(
             let route = MatMulRoute::from(driver);
             match attempt(route, plan)? {
                 Ok(info) => {
-                    attempts.push(Attempt::ran(rule, route, info));
+                    record!(Attempt::ran(rule, route, info));
                     return Ok((attempts, Some(ServedRoute { rule: *rule, route, info })));
                 },
                 Err(refusal) => {
                     let no_emulation_algo = matches!(refusal, Refusal::NoEmulationAlgo { .. });
-                    attempts.push(Attempt::declined(rule, route, refusal));
+                    record!(Attempt::declined(rule, route, refusal));
                     // cuBLASLt has definitively confirmed that no emulation-capable algorithm fits
                     // this GPU/toolkit/shape/cap: falling through to the other cuBLAS entries would
                     // silently answer native arithmetic where the rule asked for emulation.
@@ -804,7 +814,7 @@ fn walk_rules(
             }
         }
         if !reached_a_route {
-            attempts.push(Attempt::no_enabled_route(rule, candidates(plan)));
+            record!(Attempt::no_enabled_route(rule, candidates(plan)));
         }
     }
     Ok((attempts, None))
@@ -832,23 +842,29 @@ where
     let rules = resolve_rules_for_output(output, &flags.compute_fallback, override_modes, output_name)?;
     let enabled = flags.matmul_drivers;
     let syrk_applies = syrk_applies::<TA, TB, TC, TBuf>(p, enabled, flags.matmul_use_syrk);
-    let (attempts, served) = walk_rules(&rules, enabled, syrk_applies, plan::<TA, TB, TC>, |route, plan| {
-        let verdict = match route {
-            MatMulRoute::Syrk => syrk::run(p, plan, flags)?,
-            MatMulRoute::CublasLt => cublas_lt::run(p, plan, flags)?,
-            MatMulRoute::CublasEx => cublas_ex::run(p, plan, flags)?,
-            MatMulRoute::Cublas => cublas::run(p, plan, flags)?,
-            MatMulRoute::Tiled => tiled::run(p)?,
-            MatMulRoute::Naive => naive::run(p)?,
-        };
-        Ok(match verdict {
-            Verdict::Ran(info) => Ok(info),
-            Verdict::Declined(refusal) => Err(refusal),
-        })
-    })?;
-    for attempt in &attempts {
-        trace_attempt(p, flags, attempt);
-    }
+    let (attempts, served) = walk_rules(
+        &rules,
+        enabled,
+        syrk_applies,
+        plan::<TA, TB, TC>,
+        |route, plan| {
+            let verdict = match route {
+                MatMulRoute::Syrk => syrk::run(p, plan, flags)?,
+                MatMulRoute::CublasLt => cublas_lt::run(p, plan, flags)?,
+                MatMulRoute::CublasEx => cublas_ex::run(p, plan, flags)?,
+                MatMulRoute::Cublas => cublas::run(p, plan, flags)?,
+                MatMulRoute::Tiled => tiled::run(p)?,
+                MatMulRoute::Naive => naive::run(p)?,
+            };
+            Ok(match verdict {
+                Verdict::Ran(info) => Ok(info),
+                Verdict::Declined(refusal) => Err(refusal),
+            })
+        },
+        // every attempt is traced as it completes, so a hard error from a later route keeps the
+        // trace
+        |attempt| trace_attempt(p, flags, attempt),
+    )?;
     if served.is_some() {
         return Ok(());
     }
@@ -943,15 +959,22 @@ where
     let rules = resolve_rules_for_output(output, &flags.compute_fallback, override_modes, output_name)?;
     let enabled = flags.matmul_drivers;
     let syrk_applies = syrk_applies_layout::<TA, TB, TC>(geom, same_ab_buf, read_c, enabled, flags.matmul_use_syrk);
-    let (attempts, served) =
-        walk_rules(&rules, enabled, syrk_applies, plan::<TA, TB, TC>, |route, plan| match route {
+    let (attempts, served) = walk_rules(
+        &rules,
+        enabled,
+        syrk_applies,
+        plan::<TA, TB, TC>,
+        |route, plan| match route {
             MatMulRoute::Syrk => syrk::resolve(device, geom, plan, flags),
             MatMulRoute::CublasLt => cublas_lt::resolve(device, geom, plan, ptrs, flags),
             MatMulRoute::CublasEx => cublas_ex::resolve(device, geom, plan, flags),
             MatMulRoute::Cublas => cublas::resolve(device, geom, plan, flags),
             MatMulRoute::Tiled => tiled::resolve::<TC>(geom),
             MatMulRoute::Naive => naive::resolve(geom),
-        })?;
+        },
+        // a resolution launches nothing: it reports through its return value, not the trace
+        |_| {},
+    )?;
     if let Some(served) = served {
         return Ok(fitted(&triple, output, served.rule, served.route, served.info));
     }
@@ -1334,6 +1357,34 @@ mod tests {
         assert!(msg.contains("workspace_policy Fixed("), "{msg}");
     }
 
+    /// A hard error from a route still reports every attempt completed before it: the trace is
+    /// emitted as attempts complete, not from the list the walk returns (the failing route itself
+    /// has no verdict to report, only the error the walk propagates).
+    #[test]
+    fn a_hard_error_keeps_the_earlier_attempts_reported() {
+        let rule = ResolvedRule { rule_index: None, mode: ComputeMode::effective() };
+        let mut seen: Vec<Option<MatMulRoute>> = Vec::new();
+        let walked = walk_rules(
+            &[rule],
+            MatMulDrivers::all(),
+            false,
+            |_| Ok(CublasPlan::F32(ComputeMode::effective())),
+            |route, _| {
+                if route == MatMulRoute::CublasEx {
+                    Err(rstsr_error!(RuntimeError, "the workspace allocation failed"))
+                } else {
+                    Ok(Err(Refusal::Cannot("declined for the test")))
+                }
+            },
+            |attempt| seen.push(attempt.route),
+        );
+        let Err(err) = walked else {
+            panic!("the second route's hard error should propagate");
+        };
+        assert!(format!("{err:?}").contains("the workspace allocation failed"), "{err:?}");
+        assert_eq!(seen, [Some(MatMulRoute::CublasLt)]);
+    }
+
     /// A no-emulation-algorithm refusal names the budget it was asked under.
     #[test]
     fn no_emulation_algo_names_the_cap() {
@@ -1344,8 +1395,7 @@ mod tests {
         assert!(zero.contains("0 B workspace cap"), "{zero}");
     }
 
-    /// The candidate list holds every driver at most once and never overflows.    /// The candidate
-    /// list holds every driver at most once and never overflows.
+    /// The candidate list holds every driver at most once and never overflows.
     #[test]
     fn chain_bounds() {
         assert_eq!(Chain::new(&GemmDriver::ALL).iter().collect::<Vec<_>>(), GemmDriver::ALL.to_vec());

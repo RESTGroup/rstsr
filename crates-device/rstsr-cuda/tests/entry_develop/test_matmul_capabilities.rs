@@ -52,6 +52,13 @@ fn c64_rule(policy: impl Into<ComputeMode>) -> Vec<ComputeRule> {
     ComputeRule::for_types([OutputType::C64], policy)
 }
 
+/// Whether the classic entries can serve fixed-point `f64` emulation: the drivers probe the loaded
+/// library, so the resolution answers, not this build's bindings.
+fn classic_fixedpoint_served() -> bool {
+    let d = device(MatMulDrivers::CUBLAS, |f| f.compute_fallback = f64_rule(ComputePolicy::Emulated));
+    d.resolve_matmul_shapes::<f64, f64, f64>(8, 8, 8, 1).is_ran()
+}
+
 /// `max |got - want| / max |want|`.
 fn rel_err(got: &[f64], want: &[f64]) -> f64 {
     let scale = want.iter().fold(0.0, |s: f64, &x| s.max(x.abs()));
@@ -122,8 +129,8 @@ fn f64_emulation_verifies_on_every_route() {
         (MatMulDrivers::CUBLAS_EX, "cublasEx"),
         (MatMulDrivers::CUBLAS, "cublas"),
     ] {
-        if drivers == MatMulDrivers::CUBLAS && !cfg!(cublas_fixedpoint_math) {
-            eprintln!("  [f64 {name}] skipped: the bindings carry no fixed-point math mode");
+        if drivers == MatMulDrivers::CUBLAS && !classic_fixedpoint_served() {
+            eprintln!("  [f64 {name}] skipped: the loaded libcublas exports no fixed-point math mode");
             continue;
         }
         let verdict = |mode: ComputeMode| {

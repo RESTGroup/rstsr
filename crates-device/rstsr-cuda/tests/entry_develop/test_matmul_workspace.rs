@@ -43,6 +43,13 @@ fn f64_rule(policy: impl Into<ComputeMode>) -> Vec<ComputeRule> {
     ComputeRule::for_types([OutputType::F64], policy)
 }
 
+/// Whether the loaded libraries and this device can serve fixed-point `f64` emulation: the drivers
+/// probe the loaded library, so the resolution answers, not this build's bindings.
+fn fixedpoint_served() -> bool {
+    let d = device(MatMulDrivers::all(), |f| f.compute_fallback = f64_rule(ComputePolicy::Emulated));
+    d.resolve_matmul_shapes::<f64, f64, f64>(8, 8, 8, 1).is_ran()
+}
+
 /// `max |got - want| / max |want|`, elementwise over the `f64` values of both.
 fn rel_err(got: &[f64], want: &[f64]) -> f64 {
     let scale = want.iter().fold(0.0, |s: f64, &x| s.max(x.abs()));
@@ -145,8 +152,8 @@ fn workspace_none_provides_no_buffer() {
 #[test]
 fn emulated_policy_requires_a_non_zero_workspace() {
     require_cuda!();
-    if !cfg!(cublas_fixedpoint_math) {
-        eprintln!("skipping: this build's bindings have no fixed-point emulation");
+    if !fixedpoint_served() {
+        eprintln!("skipping: the loaded libraries cannot serve fixed-point emulation here");
         return;
     }
     let policies = [WorkspacePolicy::None, WorkspacePolicy::Fixed(0), WorkspacePolicy::Auto { cap: 0 }];
@@ -168,8 +175,8 @@ fn emulated_policy_requires_a_non_zero_workspace() {
 #[test]
 fn emulated_classic_respects_the_cap() {
     require_cuda!();
-    if !cfg!(cublas_fixedpoint_math) {
-        eprintln!("skipping: this build's bindings have no fixed-point emulation");
+    if !fixedpoint_served() {
+        eprintln!("skipping: the loaded libraries cannot serve fixed-point emulation here");
         return;
     }
     let d = device(MatMulDrivers::CUBLAS_EX, |f| {
@@ -271,8 +278,8 @@ fn a_scoped_gemm_leaves_the_library_default_workspace_for_trsm() {
 
     // an emulated rule grows the cache to the device value's cap; the same reset must still leave
     // `trsm` on the library's default pool
-    if !cfg!(cublas_fixedpoint_math) {
-        eprintln!("  [workspace/trsm] skipping the emulated phase: no fixed-point bindings");
+    if !fixedpoint_served() {
+        eprintln!("  [workspace/trsm] skipping the emulated phase: the loaded libraries cannot emulate");
         return;
     }
     let mut emulated_flags = flags.clone();

@@ -209,15 +209,16 @@ fall-through cannot change the answer, and an error is returned only when nothin
 | [`MatMulDrivers`] flag | routine | serves | declines when |
 |---|---|---|---|
 | `CUBLAS_LT` | `cublasLtMatmul`; the algorithm is chosen by `cublasLtMatmulAlgoGetHeuristic` and cached per problem | every cuBLAS triple below, `Reduced(Bf16)` included | the layout has no cuBLAS expression; no algorithm for the problem; `libcublasLt` is not loadable; the workspace could not be allocated |
-| `CUBLAS_EX` | `cublasGemmEx` / `cublasGemmStridedBatchedEx`, the compute type as an argument | every cuBLAS triple below; the FP64 fixed-point and FP32 BF16x9 emulations from their bindings | as above, `libcublas`; an emulation this build has no compute type for |
-| `CUBLAS` | the typed entries `cublasSgemm`/`Dgemm`/`Cgemm`/`Zgemm` (and strided-batched), the policy as a handle math mode; `cublasSsyrk`/`Dsyrk`/`Csyrk`/`Zsyrk` for [the symmetric form](#the-symmetric-form) | `f32`, `f64`, `c32`, `c64` | as above; a policy with no handle math mode (`Reduced(Bf16)`; every policy but `Effective` without the CUDA 12.9 bindings) |
+| `CUBLAS_EX` | `cublasGemmEx` / `cublasGemmStridedBatchedEx`, the compute type as an argument | every cuBLAS triple below; the FP64 fixed-point and FP32 BF16x9 emulations when the loaded library provides them | as above, `libcublas`; an emulation the loaded library has no compute type for |
+| `CUBLAS` | the typed entries `cublasSgemm`/`Dgemm`/`Cgemm`/`Zgemm` (and strided-batched), the policy as a handle math mode; `cublasSsyrk`/`Dsyrk`/`Csyrk`/`Zsyrk` for [the symmetric form](#the-symmetric-form) | `f32`, `f64`, `c32`, `c64` | as above; a policy with no handle math mode (`Reduced(Bf16)`; every policy but `Effective` when the loaded library exports no `cublasSetMathMode`) |
 | `TILED` | the tiled SIMT kernel (`drivers/tiled.rs`, `64 x 64` tiles of the output) | `f32` and `f64`, one dtype throughout; the output strides are free (a transposed output), and an operand needs a unit-stride or extent-1 axis (a reversed operand whose other axis is contiguous) | a batch that is not one linear run; an operand with no unit-stride axis; more than 65535 row tiles or batch slices |
 | `NAIVE` | one thread per output element (`drivers/naive.rs`), full layout addressing | every type triple and every layout the rule table admits | a batch of rank over 16 |
 
 The naive driver accepts everything, so the chain is total for the triples of the rule table. The
 tiled and naive kernels are policy-agnostic: they compute in the output precision or better, which
-`Effective`, `Pedantic` and `Reduced(..)` allow, so a rule with one of those policies can use them.
-They cannot emulate, so `Emulated` and `Performant` are served by the cuBLAS drivers only.
+`Effective`, `Pedantic`, `Reduced(..)` and `Performant` allow (a `Performant` rule may answer
+without emulation), so a rule with one of those policies can use them. They cannot emulate, so an
+`Emulated` rule has the cuBLAS drivers only.
 
 Before the chain, one special form is tried: a fresh output of `a @ a.t()` is half the work of the
 gemm and runs as one `?syrk` call when the conditions hold (see
@@ -479,10 +480,10 @@ refused and the message names the triple and the policy.
   `cublasGemmEx` routes enforce the compute-capability floor, and cuBLASLt additionally requires an
   algorithm that reports emulation support.
 
-The tests hold `Effective`/`Pedantic` to a relative error of 1e-5 (1e-13 for `f64`), `Performant` to
-1e-3 (1e-9 for `f64`, 2e-2 for the half outputs), `Reduced(Tf32)`/`Reduced(Fp16)` to 1e-2,
-`Reduced(Bf16)` to 5e-2, `Reduced(Acc16F)` to 5e-3 and the fixed-point emulation to 1e-9 against an
-`f64` reference.
+The tests hold `Effective`/`Pedantic` to a relative error of 1e-5 (1e-13 for `f64`, 2e-2 for the
+half outputs), `Performant` to 1e-3 (1e-9 for `f64`, 2e-2 for the half outputs),
+`Reduced(Tf32)`/`Reduced(Fp16)` to 1e-2, `Reduced(Bf16)` to 5e-2, `Reduced(Acc16F)` to 5e-3 and the
+fixed-point emulation to 1e-9 against an `f64` reference.
 
 ## Exhaustion
 
@@ -731,13 +732,13 @@ when a fixed count was requested; the route (`syrk`, `cublasLt`, `cublasEx`, `cu
 | policy | cuBLASLt | `cublasGemmEx` | classic cuBLAS | `?syrk` | tiled/naive |
 |---|---|---|---|---|---|
 | `Effective` | yes | yes | yes (handle untouched) | yes | yes |
-| `Pedantic` | yes | yes | yes, `CUBLAS_PEDANTIC_MATH` (CUDA 12.9 bindings or newer) | yes | yes |
-| `Reduced(Tf32)`, `Reduced(Fp16)` | yes | yes | yes, `CUBLAS_TF32_TENSOR_OP_MATH` / `CUBLAS_TENSOR_OP_MATH` (12.9 or newer) | declines, the gemm serves it | yes |
+| `Pedantic` | yes | yes | yes, `CUBLAS_PEDANTIC_MATH` (when the loaded library exports it) | yes | yes |
+| `Reduced(Tf32)`, `Reduced(Fp16)` | yes | yes | yes, `CUBLAS_TF32_TENSOR_OP_MATH` / `CUBLAS_TENSOR_OP_MATH` (same condition) | declines, the gemm serves it | yes |
 | `Reduced(Bf16)` | yes | yes | declines, no math mode converts to bf16 | declines, the gemm serves it | yes |
 | `Reduced(Acc16F)` | yes | yes | — (no half entries) | — | yes (the kernel accumulates in `f32`) |
 | `Emulated`, `f64`/`c64` | yes, 13.0 or newer; the algorithm must report emulation support | yes, `CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT` (13.0 or newer) | yes, `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` (13.0 or newer); the typed complex entry emulates too | declines | declines (they cannot emulate) |
 | `Emulated`, `f32` | yes, BF16x9 (compute capability 10.0/10.3, cuBLASLt 12.9 or newer) | yes, `CUBLAS_COMPUTE_32F_EMULATED_16BFX9` (same requirements) | yes, `CUBLAS_FP32_EMULATED_BF16X9_MATH` (same requirements) | declines | declines (they cannot emulate) |
-| `Performant` | yes; sets `PERFORMANT`, plain arithmetic when emulation is unavailable | yes; same | yes; same | declines | yes on the triples the cuBLAS entries do not take (half and mixed storage run here) |
+| `Performant` | yes; sets `PERFORMANT`, plain arithmetic when emulation is unavailable | yes; same | yes; same | declines | yes, as the layout fallbacks (and the only route for half and mixed storage) |
 
 A driver that cannot express a policy declines, and the next candidate runs; forced alone, the
 decline is the error. An `Emulated` rule has no reference fallback: its candidate list is the
@@ -746,10 +747,12 @@ than letting the classic entries answer native arithmetic (see [Exhaustion](#exh
 
 The capabilities are checked at run time against the **loaded** libraries and the device, not the
 build's feature set: an in-crate symbol lookup, `cublasGetVersion_v2`/`cublasLtGetVersion`, the
-device's compute capability, and the cuBLASLt algorithm capability bit. The bindings are chosen by
-`CUDARC_CUDA_VERSION`, an explicit `cuda-XXXXX` feature, or `nvcc`, see the
-[crate documentation](crate#running-the-tests): with the 12.6 bindings the classic entries take no
-math mode at all, so `Pedantic` and the `Reduced(..)` policies leave the classic driver out of a run,
+device's compute capability, and the cuBLASLt algorithm capability bit. Which bindings `cudarc`
+compiles is chosen by `CUDARC_CUDA_VERSION`, an explicit `cuda-XXXXX` feature, or `nvcc`, see the
+[crate documentation](crate#running-the-tests); in the default build that pin gates no policy,
+because the entries are probed. Under the `dynamic-linking` feature the symbols are linked instead
+of probed, and there the pin is the gate: a build pinned below 12.9 has no math-mode entries and
+one below 13.0 no fixed-point emulation, so those policies leave the classic driver out of a run
 and the chain still serves them on cuBLASLt and `cublasGemmEx`.
 
 ## Per-call policies

@@ -501,7 +501,9 @@ mod linked {
 mod tests {
     use super::*;
 
-    /// The compute types, math modes and strategies are the header values, not the bindings'.
+    /// The compute types, math modes and strategies are pinned to the header numbers the drivers
+    /// pass as raw `u32`; the bindings' enums may lack a variant under an older pin, so this pins
+    /// the values rather than cross-checking them against those enums.
     #[test]
     fn compute_type_values_match_the_headers() {
         assert_eq!(CUBLAS_COMPUTE_16F, 64);
@@ -526,7 +528,8 @@ mod tests {
         assert_eq!(CUBLAS_GEMM_DEFAULT, -1);
     }
 
-    /// The descriptor and capability attributes are the header values.
+    /// The descriptor and capability attributes are pinned to their header numbers, for the same
+    /// reason as the compute types.
     #[test]
     fn descriptor_attribute_values_match_the_headers() {
         assert_eq!(CUBLASLT_MATMUL_DESC_TRANSA, 3);
