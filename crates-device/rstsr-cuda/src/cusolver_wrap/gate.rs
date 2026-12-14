@@ -130,7 +130,7 @@ pub(crate) fn check_bf16x9_capability(rt: CusolverRuntime) -> core::result::Resu
         return Err("BF16x9 emulation requires compute capability 10.0 or 10.3");
     }
     if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_BF16X9) {
-        return Err("the loaded libcusolver has no BF16x9 emulation (12.0.7 or newer needed)");
+        return Err("the loaded libcusolver has no BF16x9 emulation (cuSOLVER 12.0.7, CUDA 13.1, or newer)");
     }
     if !symbols::has_emulation_strategy() {
         return Err("the loaded libcusolver does not export cusolverDnSetEmulationStrategy");
@@ -148,7 +148,7 @@ pub(crate) fn check_fixedpoint_capability(rt: CusolverRuntime) -> core::result::
         return Err("fixed-point emulation requires compute capability 8.0 or newer");
     }
     if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_FIXEDPOINT) {
-        return Err("the loaded libcusolver has no fixed-point FP64 emulation (12.2.0 or newer needed)");
+        return Err("the loaded libcusolver has no fixed-point FP64 emulation (cuSOLVER 12.2.0, CUDA 13.2, or newer)");
     }
     if !symbols::has_emulation_strategy() {
         return Err("the loaded libcusolver does not export cusolverDnSetEmulationStrategy");
@@ -234,7 +234,7 @@ pub(crate) fn cusolver_controls(
                     }
                     if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
                         return CusolverAsk::No(
-                            "the loaded libcusolver has no fixed-point mantissa control (12.2.0 or newer needed)",
+                            "the loaded libcusolver has no fixed-point mantissa control (cuSOLVER 12.2.0, CUDA 13.2, or newer)",
                         );
                     }
                     let fixedpoint_mantissa = match mode.precision {

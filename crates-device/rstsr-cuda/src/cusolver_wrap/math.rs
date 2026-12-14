@@ -63,6 +63,12 @@ struct Applied {
     mantissa_bits: Option<i32>,
 }
 
+/// Why a scope's control could not be applied; `call` is not run.
+enum ApplyFailure {
+    MissingSymbol(&'static str),
+    CusolverStatus(sys::cusolverStatus_t),
+}
+
 /// Run `call` on the handle with `scope` applied, restoring every modified control afterwards.
 ///
 /// The handle's lock is taken here and held for the whole call, serializing the scope against
@@ -74,11 +80,6 @@ struct Applied {
 ///
 /// The only [`Err`] is a control that could not be put back after the call, which would leak the
 /// modified state into later calls of this crate.
-enum ApplyFailure {
-    MissingSymbol(&'static str),
-    CusolverStatus(sys::cusolverStatus_t),
-}
-
 pub(crate) fn with_compute_scope<T>(
     solver: &CusolverHandle,
     scope: CusolverHandleScope,

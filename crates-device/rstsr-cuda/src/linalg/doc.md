@@ -123,17 +123,18 @@ an arithmetic policy unless the vendor documents the engagement.
 | policy | `Blas3` (`trsm`) | `Cusolver` |
 |---|---|---|
 | `Effective` | no control touched: the library's defaults and the process environment | the same |
-| `Pedantic` | a documented no-op: `CUBLAS_PEDANTIC_MATH` is not a BLAS-3 mode, so the gate runs the default controls | a documented no-op: cuSOLVER has no pedantic math mode |
-| `Performant` | the `PERFORMANT` emulation strategy with a call-scoped workspace; a native result is acceptable | `CUSOLVER_DEFAULT_MATH` plus the `PERFORMANT` strategy; never proof-checked, never refused by `verify_compute` or `WorkspacePolicy::None` |
+| `Pedantic` | the default controls: the gate sets no BLAS-3 mode (`CUBLAS_PEDANTIC_MATH` is documented for typed routine calls; it is not set here) | a documented no-op: cuSOLVER has no pedantic math mode |
+| `Performant` | the emulated math mode with the `PERFORMANT` strategy and a call-scoped workspace; needs the emulation capability, and a native result is acceptable once it fits | the emulated math mode (BF16x9 / fixed-point) with the `PERFORMANT` strategy; needs the emulation capability; never proof-checked, never refused by `verify_compute` or `WorkspacePolicy::None` |
 | `Reduced(Tf32)` | `CUBLAS_TF32_TENSOR_OP_MATH` on `f32` and `c32` only | refused: cuSOLVER has no reduced-precision math mode |
 | `Reduced(Fp16)`, `Reduced(Bf16)`, `Reduced(Acc16F)` | refused (no such BLAS-3 math mode; complex outputs have no 16-bit row) | refused |
-| `Emulated` on `f32` | BF16x9 (compute capability 10.0 or 10.3, cuBLAS 12.9+); refused elsewhere | BF16x9 (compute capability 10.0 or 10.3, cuSOLVER 12.0.7+) |
-| `Emulated` on `f64`/`c64` | fixed-point (compute capability 8.0+, cuBLAS 13.0+) with a call-scoped workspace; `verify_compute` reads the retained bits back | fixed-point (compute capability 8.0+, cuSOLVER 12.2+) |
+| `Emulated` on `f32` | BF16x9 (compute capability 10.0 or 10.3, cuBLAS 12.9+); refused elsewhere | BF16x9 (compute capability 10.0 or 10.3, cuSOLVER 12.0.7+ / CUDA 13.1+) |
+| `Emulated` on `f64`/`c64` | fixed-point (compute capability 8.0+, cuBLAS 13.0+) with a call-scoped workspace; `verify_compute` reads the retained bits back | fixed-point (compute capability 8.0+, cuSOLVER 12.2+ / CUDA 13.2+) |
 | `Emulated` + `FixedMantissaBits(n)` | the same, at `n` bits | the same, at `n` bits |
 
-`Pedantic` running the default controls is deliberate: the caller asked for
-the strictest arithmetic the vendor *names*, and on these two families the
-vendor names none stricter than the default. The rule fits and the trace
+`Pedantic` running the default controls is deliberate: on these two families
+the gate sets no stricter control — cuSOLVER names no pedantic math mode, and
+BLAS-3 leaves the handle's default math mode although cuBLAS documents
+`CUBLAS_PEDANTIC_MATH` for typed routine calls. The rule fits and the trace
 shows it; the promise is "no looser than the default", not bitwise identity.
 
 ### `verify_compute`, workspace and the two families differ
@@ -203,8 +204,8 @@ in the shape of `trace_matmul`:
 
 ```text
 [rstsr-cuda linalg] op=potrf family=cusolver output=f64 rule=built-in policy=Effective verdict=ran
-[rstsr-cuda linalg] op=trsm family=blas3 output=f64 rule=#0 policy=Emulated verdict=ran verified=52
-[rstsr-cuda linalg] op=syevd family=cusolver output=f64 rule=#0 policy=Emulated verdict=declined (cuSOLVER provides no readback; ...)
+[rstsr-cuda linalg] op=trsm family=blas3 output=f64 rule=rule#0 policy=Emulated verdict=ran verified=52
+[rstsr-cuda linalg] op=syevd family=cusolver output=f64 rule=rule#0 policy=Emulated verdict=declined (cuSOLVER provides no readback; ...)
 ```
 
 ### Two facts of the `trsm` entry
@@ -229,7 +230,7 @@ bound is narrowed.
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in the translation: enqueued on the handle's stream under the handle lock, at the handle's own math mode, the leading dimensions derived from the operands |
-| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in the translation the workspace-size query (a host call, made on every call), the (device, host) byte workspace pair (the host side pinned and word-aligned), then `cusolverDnXpotrf(handle, params, uplo, n, dataTypeA, ptr_a, lda, computeType, ..)` through `potrf_work`: enqueued, `info` written to device memory. The route is the generic entry, ungated on every supported toolkit |
+| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in the translation the workspace-size query (a host call, made on every call), the (device, host) byte workspace pair (the host side pinned and word-aligned), then `cusolverDnXpotrf(handle, params, uplo, n, dataTypeA, ptr_a, lda, computeType, ..)` through `potrf_work_on_handle` in the compute-rule walk: enqueued, `info` written to device memory. The route is the generic entry, ungated on every supported toolkit |
 | `B::driver_syevd(order, jobz, uplo, n, a, lda, w) -> info` | `DeviceCuda::driver_syevd(&device, order, jobz, uplo, n, &mut a, w, &info)?` (the seam; `driver_sygvd(.., &mut a, &mut b, ..)`): `lda` derived from the operand in the translation, the two tiers of the CPU vendor file, `info` the builder's slot |
 | the `RowMajor` arm of `driver_impl/lapack/<family>/<routine>.rs`: `a_t` from `uninitialized_vec`, `orderchange_out_r2c/c2r_ix2_cpu_serial` | `layout`: `pack_r2c` (a `CudaBuffer` scratch, the `relayout2d` kernel) and `unpack_c2r` (the same kernel, the write-back) — the CPU bridge packs a full-matrix output, so this one packs; the flag-flip route of the one-triangle builders does not serve one |
 | `if *info != 0 { return *info; }` before the back-transpose | the write-back kernel reads the slot on the device and returns early on a nonzero `info`: the rule without a host wait |

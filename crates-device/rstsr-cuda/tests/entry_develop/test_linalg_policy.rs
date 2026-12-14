@@ -587,9 +587,14 @@ fn composite_entries_resolve_per_driver_call() {
 
     let d = dev(|f| f.compute_fallback = rule::<f32>(ComputePolicy::Emulated));
     let a = mat(a32.clone(), &d, n);
-    err_msg(rt::linalg::qr_f((a.view(), QrMode::Reduced)));
-    err_msg(rt::linalg::pinv_f(a.view()));
-    err_msg(rt::linalg::matrix_power_f((a.view(), 3)));
+    for (what, msg) in [
+        ("qr", err_msg(rt::linalg::qr_f((a.view(), QrMode::Reduced)))),
+        ("pinv", err_msg(rt::linalg::pinv_f(a.view()))),
+        ("matrix_power", err_msg(rt::linalg::matrix_power_f((a.view(), 3)))),
+    ] {
+        assert!(msg.contains("no compute rule serves") || msg.contains("no route can serve"), "{what}: {msg}");
+        assert!(msg.contains("ComputePolicy::Effective"), "{what}: {msg}");
+    }
 
     let d = dev(|f| f.compute_fallback = rules::<f32>(ComputePolicy::Emulated, ComputePolicy::Effective));
     let a = mat(a32.clone(), &d, n);

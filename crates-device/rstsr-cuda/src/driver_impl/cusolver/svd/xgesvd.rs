@@ -402,11 +402,10 @@ where
         ldvt: usize,
         info: &InfoSlot,
     ) -> Result<()> {
-        // cuSOLVER refuses a wide operand: factor its conjugate transpose.
-        // This arm works on the packed factor, so it skips `_work`'s
-        // row-major leading-dimension check, which applies to the caller's
-        // `a` before packing. It must run before the rule list takes the
-        // handle lock: the recursion enters `run_cusolver_with_rules` again.
+        // cuSOLVER refuses a wide operand: factor its conjugate transpose, before the rule list
+        // takes the handle lock (the recursion enters it again). This arm works on the packed
+        // factor, so it skips `_work`'s row-major leading-dimension check, which applies to the
+        // caller's `a` before packing.
         if m < n {
             return unsafe { gesvd_wide(device, jobu, jobvt, m, n, a, s, u, vt, info) };
         }

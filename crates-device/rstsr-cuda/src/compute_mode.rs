@@ -17,7 +17,9 @@
 //!   no arithmetic outcome. `Effective` leaves the vendor's arithmetic controls untouched, so
 //!   vendor environment variables still apply. `Performant` explicitly sets the vendor's
 //!   `PERFORMANT` strategy where the backend offers one (and does not fit where none exists, e.g.
-//!   cuTENSOR); a non-emulation product is an acceptable outcome there.
+//!   cuTENSOR); a non-emulation product is an acceptable outcome there. On the handle-mode families
+//!   (BLAS-3, cuSOLVER) the strategy applies to an emulated math mode, so `Performant` also needs
+//!   the emulation capability and does not fit without it.
 
 use core::fmt;
 use std::any::TypeId;
@@ -166,7 +168,8 @@ pub enum ComputePolicy {
     /// Vendor may use accuracy-preserving emulation when it estimates a performance win. Sets
     /// strategy `PERFORMANT` explicitly where the backend offers one, so environment variables
     /// cannot override a per-device policy; a non-emulation algorithm is acceptable. Does not fit
-    /// where the backend offers no `PERFORMANT` strategy (e.g. cuTENSOR).
+    /// where the backend offers no `PERFORMANT` strategy (e.g. cuTENSOR), nor on the handle-mode
+    /// families (BLAS-3, cuSOLVER) without the emulation capability the strategy applies to.
     Performant,
     /// Stricter arithmetic semantics and reduced algorithmic freedom (`*_PEDANTIC` compute types
     /// and `CUBLAS_PEDANTIC_MATH`). Not a promise of bitwise IEEE equivalence across devices.

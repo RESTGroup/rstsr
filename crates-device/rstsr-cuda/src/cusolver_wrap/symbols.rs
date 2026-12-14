@@ -32,9 +32,11 @@ pub(crate) const STRATEGY_EAGER: u32 = 2;
 pub(crate) const MANTISSA_CONTROL_DYNAMIC: u32 = 0;
 pub(crate) const MANTISSA_CONTROL_FIXED: u32 = 1;
 
-/// First cuSOLVER version whose BF16x9 emulation the loaded library provides.
+/// First cuSOLVER version whose BF16x9 emulation the loaded library provides (the product version
+/// `cusolverGetVersion` reports; 12.0.7 ships with CUDA 13.1).
 pub(crate) const CUSOLVER_VERSION_BF16X9: i32 = 12_007;
-/// First cuSOLVER version whose fixed-point mantissa control the loaded library provides.
+/// First cuSOLVER version whose fixed-point mantissa control the loaded library provides (the
+/// product version `cusolverGetVersion` reports; 12.2.0 ships with CUDA 13.2).
 pub(crate) const CUSOLVER_VERSION_FIXEDPOINT: i32 = 12_200;
 
 pub(crate) type GetVersion = unsafe extern "C" fn(*mut c_int) -> sys::cusolverStatus_t;

@@ -46,14 +46,19 @@ scientific-compute cards such as H100) would be overfit to hardware that will no
    `Performant` name a procedure (touch nothing / ask the vendor's `PERFORMANT` strategy) and commit
    to no outcome. Consequences:
    - an arithmetic policy fits only on positive vendor proof. A status-success is not proof.
-     `Emulated` on cuTENSOR is admitted only when the executed plan asks for a positive
-     workspace (a zero-workspace plan is the library's native fallback); `Emulated` on cuBLASLt
-     GEMM only on the algorithm's emulation capability bit.
+     `Emulated` on cuTENSOR is admitted only when the plan asks for a positive workspace (a
+     zero-workspace plan is the library's native fallback) — an admission check, not a readback,
+     so `verify_compute` still declines it as it declines cuSOLVER's; `Emulated` on cuBLASLt GEMM
+     only on the algorithm's emulation capability bit.
    - `Performant` fits only where a vendor `PERFORMANT` strategy constant exists (cuBLAS,
      cuBLASLt, cuSOLVER) and never on cuTENSOR, which has none. It is never proof-checked and never
-     refused by `verify_compute` or `WorkspacePolicy::None`.
-   - `Pedantic` is a documented no-op where the vendor names nothing stricter (BLAS-3, cuSOLVER):
-     the rule fits and runs the default controls.
+     refused by `verify_compute` or `WorkspacePolicy::None`. On the two handle-mode families the
+     strategy applies to an emulated math mode, so `Performant` there also needs the emulation
+     capability and sets that mode; without it the rule does not fit, where the GEMM routes answer
+     with native arithmetic instead.
+   - `Pedantic` fits and runs the default controls on both handle-mode families: cuSOLVER names no
+     pedantic math mode, and BLAS-3 leaves the handle's default math mode although cuBLAS
+     documents `CUBLAS_PEDANTIC_MATH` for typed routine calls.
 
 3. **One shared gate per family.** `cublas_wrap::gate::blas3_controls`,
    `cusolver_wrap::gate::cusolver_controls` and `einsum::flags::cutensor_controls` are pure
@@ -79,8 +84,9 @@ scientific-compute cards such as H100) would be overfit to hardware that will no
 6. **cuTENSOR joins the workspace policy.** The standalone `cutensor_workspace_bytes` is gone; a
    per-stream slot grows lazily to the plan's requirement under `WorkspacePolicy`, with
    `WorkspaceOom::Shrink` replanning through the plan cache. The plan cache is keyed at the cap.
-   The proof of an emulated contraction is the plan's `required_workspace > 0`, checked before
-   anything is enqueued, so a declined rule leaves the output untouched.
+   The admission check of an emulated contraction is the plan's `required_workspace > 0`, checked
+   before anything is enqueued, so a declined rule leaves the output untouched; there is no
+   readback, so `verify_compute` declines the policy.
 
 7. **Per driver call, not per entry.** A composite entry (`qr`, `cho_solve`, `pinv`,
    `matrix_power`) resolves the rules at each driver call it makes, so a rule that fits one

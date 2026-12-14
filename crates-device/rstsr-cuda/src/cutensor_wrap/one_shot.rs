@@ -48,7 +48,7 @@ pub(crate) fn plan_and_workspace(
         Plan::new(handle, op, pref, limit)
     };
     let plan = replan(cap as u64)?;
-    let required = plan.required_workspace() as usize;
+    let required = usize::try_from(plan.required_workspace())?;
     if required == 0 {
         return Ok((plan, None));
     }
@@ -61,7 +61,7 @@ pub(crate) fn plan_and_workspace(
                 let mut shrunk = None;
                 for budget in shrink_ladder(required.min(cap), floor, steps) {
                     let replan = replan(budget as u64)?;
-                    let replan_req = replan.required_workspace() as usize;
+                    let replan_req = usize::try_from(replan.required_workspace())?;
                     if replan_req == 0 {
                         shrunk = Some((replan, None));
                         break;

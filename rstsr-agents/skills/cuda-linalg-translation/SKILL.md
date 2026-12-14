@@ -73,7 +73,7 @@ the closed list is `driver-translation-parity` §5):
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in `driver_impl/cublas/blas3/trsm.rs`: enqueued on the handle's stream |
-| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in `driver_impl/cusolver/solve/xpotrf.rs` the generic `cusolverDnXpotrf`: the `_bufferSize` query (a host call), the `XWorkspace` pair, the FFI call through `potrf_work` (`T::CUDA_DATA_TYPE`/`T::CUDA_COMPUTE_TYPE`), then the info contract with the same name (§5) |
+| `B::driver_potrf(..) -> info` and `map_lapack_info(info, "Lapack POTRF")` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in `driver_impl/cusolver/solve/xpotrf.rs` the generic `cusolverDnXpotrf`: the `_bufferSize` query (a host call), the `XWorkspace` pair, the FFI call through `potrf_work_on_handle` inside the compute-rule walk (`T::CUDA_DATA_TYPE`/`T::CUDA_COMPUTE_TYPE`), then the info contract with the same name (§5) |
 | `T: BlasFloat`, `B: XDriverAPI<T>` | `T: CudaBlasFloat`, `T: XScalar` (a scalar trait per routine, carrying the library functions only) plus the seam `DeviceCuda: XDriverAPI<T>` (one implementor by construction; the builder names no library atom). `T::Real` from `CudaBlasFloat` (its `BlasFloat` supertrait carries the projection), the FFI atom from the library's scalar trait (§3). A routine trait that writes a real output pins `Real: CudaDType`; a helper with no scalar bound spells `<T as num::complex::ComplexFloat>::Real` |
 | `blas_int` | `usize` in the builder, `i32::try_from(..)?` at the FFI boundary |
 | reference impls: `device.with_blas_num_threads(nthreads, task)` (the CPU thread-pool pin) | `task()` directly — no host thread pool on the device path |
@@ -107,6 +107,13 @@ House rules from the owner's reviews:
 - No decision, plan, probe or wave ids in rstsr code: comments, module docs
   and commit messages name the reason, never a `D..`/`P..` id or a trajectory
   reference (rule `code-style-general-guide`).
+- **The cuSOLVER `_work` tier splits in two.** The CPU `_work` twin stays as
+  the tier's own entry, and `<routine>_work_on_handle` carries the same body
+  on a raw `cusolverDnHandle_t`; the driver tier calls that one inside
+  `run_cusolver_with_rules`, so one rule's handle scope spans the workspace
+  query, the workspace allocation and the compute call (ADR-0017). The split
+  is a declared difference from the CPU twin (skill
+  `driver-translation-parity` R4).
 
 ## 3. The scalar traits: one fact per trait
 

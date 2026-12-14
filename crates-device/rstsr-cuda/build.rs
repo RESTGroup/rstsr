@@ -38,9 +38,9 @@ fn main() {
     if (major, minor) >= (13, 0) {
         println!("cargo:rustc-cfg=cublas_fixedpoint_math");
     }
-    // `cusolverDnGet/SetMathMode` and `cusolverDnGet/SetEmulationStrategy` are declared in
-    // `cusolverDn.h` from 13.1 on
-    if (major, minor) >= (13, 1) {
+    // `cusolverDnGet/SetMathMode` and `cusolverDnGet/SetEmulationStrategy` are new in cuSOLVER 13.0
+    // (cudarc declares them from `cuda-13000` on)
+    if (major, minor) >= (13, 0) {
         println!("cargo:rustc-cfg=cusolver_emulation_math");
     }
     // `cusolverDnGet/SetFixedPointEmulationMantissaControl` and `MaxMantissaBitCount` from 13.2 on

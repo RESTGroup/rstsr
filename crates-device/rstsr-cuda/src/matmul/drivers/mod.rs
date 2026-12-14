@@ -570,7 +570,6 @@ pub(crate) fn gemm_capability(
 ) -> (bool, &'static str) {
     use self::cublas_ex::ExAsk;
     use crate::cublas_wrap::gate::{classic_gemm_controls, ClassicAsk, CublasRuntime};
-    use crate::cublas_wrap::symbols;
     use num::Complex;
 
     let mode = ComputeMode::new(policy);
@@ -587,13 +586,11 @@ pub(crate) fn gemm_capability(
         Err(why) => return (false, why),
     };
     let cublas_rt = CublasRuntime { cc, version: cublas_version };
-    // the cuBLASLt route carries no gate of its own for the emulation workspace and the mantissa
-    // readback: they live in the build step, so mirror them here for `Emulated`
-    let lt_emulation_ready = policy != ComputePolicy::Emulated
-        || (flags.workspace_policy.cap_bytes() > 0
-            && (!matches!(output, OutputType::F64 | OutputType::C64)
-                || !flags.verify_compute
-                || symbols::has_fixedpoint_mantissa_pointer()));
+    // the cuBLASLt route carries no gate of its own for the emulation workspace: it lives in the
+    // build step, so mirror it here for `Emulated`. The mantissa readback needs no mirror: the
+    // route wires it through the emulation descriptor, which `cublas_lt::controls` already
+    // requires
+    let lt_emulation_ready = policy != ComputePolicy::Emulated || flags.workspace_policy.cap_bytes() > 0;
     let mut first_refusal: Option<&'static str> = None;
     for driver in candidates(plan).iter() {
         if !flags.matmul_drivers.contains(driver.flag()) {
@@ -1103,7 +1100,7 @@ mod tests {
     /// Input down-conversions fit by output storage: TF32 serves `f32` and `c32`, FP16 and BF16
     /// serve `f32` only.
     #[test]
-    fn input_reductions_fit_f32_only() {
+    fn input_reductions_fit_by_output_storage() {
         let tf32 = ComputePolicy::Reduced(Reduction::Tf32);
         assert!(plan_effectively_fits::<f32, f32, f32>(tf32));
         assert!(plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(tf32));
