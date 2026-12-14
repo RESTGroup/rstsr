@@ -40,15 +40,21 @@ methods of `matmul::drivers::cublas::CublasGemmScalar`, a subtrait of
 - Every call on the cuBLAS handle goes through `with_compute_scope` (the
   mode-only `with_math_mode` is its twin): the classic `gemm` and `?syrk` with
   a mode and an optional workspace, `cublasGemmEx` with the emulation controls
-  and its workspace, and `trsm` with neither (it takes the lock only and keeps
-  the library's default workspace). No call leaves a mode, a control or an
-  attached workspace behind.
+  and its workspace, and `trsm` with the controls its compute rule names (the
+  `gate::blas3_controls` of the linalg compute policy: a math mode for
+  `Reduced(Tf32)`, the emulation controls and a call-scoped workspace for
+  `Emulated`/`Performant`, neither for `Effective`/`Pedantic`). No call leaves
+  a mode, a control or an attached workspace behind.
 - Measured on this library (`matmul/drivers/syrk.rs`): a `?syrk` under
   `CUBLAS_TF32_TENSOR_OP_MATH` is plain `f32` arithmetic;
   `CUBLAS_TENSOR_OP_MATH` is deprecated.
-- Measured the same way for `?trsm` (f64, f32, c32, c64): the result is
-  bit-identical under the default, `Pedantic` and `TF32` modes — the mode
-  does not reach the solve, which is why `trsm` asks for none.
+- The handle mode reaches `?trsm` unevenly, and the vendor decides: on one
+  Blackwell card and CUDA 13.4, `Dtrsm`/`Ztrsm` return the fixed-point
+  emulated result under `CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH` while
+  `Strsm`/`Ctrsm` honour `CUBLAS_TF32_TENSOR_OP_MATH` only from `N = 1024`
+  on. The gate admits an arithmetic policy on the vendor's documented
+  capability, and the fit promises the control was set, not the engagement of
+  every routine (the linalg compute policy, "Engagement is the vendor's").
 - A workspace attached with `cublasSetWorkspace` is call-scoped, not persistent:
   the vendor contract keeps it on every later call of the handle, and only a
   `cublasSetStream` returns the library to its default pool. `with_compute_scope`

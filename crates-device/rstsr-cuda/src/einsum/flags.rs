@@ -1,6 +1,5 @@
 //! The cuTENSOR compute policy gate: the sibling of
-//! [`cublas_wrap::gate::blas3_controls`](crate::cublas_wrap::gate::blas3_controls) and
-//! [`cusolver_wrap::gate::cusolver_controls`](crate::cusolver_wrap::gate::cusolver_controls),
+//! `cublas_wrap::gate::blas3_controls` and `cusolver_wrap::gate::cusolver_controls`,
 //! mapping one [`ComputePolicy`] onto a cuTENSOR compute descriptor per output type.
 //!
 //! The gate is pure: it names the descriptor by its kind, and the executor resolves the actual

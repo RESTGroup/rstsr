@@ -457,7 +457,7 @@ fixed-point tests):
 | `Effective` | yes | yes | yes | yes | yes | yes |
 | `Pedantic` | yes | yes | yes | yes | yes | yes |
 | `Performant` | yes | yes | yes | yes | yes | yes |
-| `Reduced(Tf32)` | yes | no | no | no | no | no |
+| `Reduced(Tf32)` | yes | no | yes | no | no | no |
 | `Reduced(Fp16)` | yes | no | no | no | no | no |
 | `Reduced(Bf16)` | yes | no | no | no | no | no |
 | `Reduced(Acc16F)` | no | no | no | no | yes | no |
@@ -471,8 +471,10 @@ refused and the message names the triple and the policy.
   plain arithmetic when the vendor cannot emulate; the half and mixed triples it admits run on the
   naive kernel. Integer outputs take no compute rule at all: they always run the naive kernel, and a
   non-`Effective` per-call rule on an integer output is a configuration error.
-- `Reduced(Tf32 | Fp16 | Bf16)` applies to `f32 x f32 -> f32` only; `Reduced(Acc16F)` to
-  `f16 x f16 -> f16` only (`bf16` has no 16-bit accumulation).
+- `Reduced(Tf32)` applies to `f32 x f32 -> f32` and `Complex<f32> x Complex<f32> -> Complex<f32>`
+  (the vendor's TF32 math mode serves the complex product too); `Reduced(Fp16 | Bf16)` to
+  `f32 x f32 -> f32` only; `Reduced(Acc16F)` to `f16 x f16 -> f16` only (`bf16` has no 16-bit
+  accumulation).
 - `Emulated` fits `f32` (BF16x9), real `f64`, and `Complex<f64>`; never `Complex<f32>`, half, or
   mixed storage. `Emulated` on `f32` needs compute capability 10.0 or 10.3 and a loaded
   cuBLAS/cuBLASLt 12.9 or newer, so it is refused on compute capability 12.0. Fixed-point `f64`/`c64`
@@ -663,6 +665,24 @@ To learn the count the vendor actually retained, set `verify_compute` and read `
 [`trace_matmul`](#trace_matmul) line.
 
 ## Resolving, verifying, and tracing
+
+The same policy vocabulary serves the typed BLAS-3 entry (`trsm`) and the cuSOLVER linalg drivers,
+with a per-family control surface; see the [linalg compute policy](crate::linalg#compute-policy)
+and the [cuTENSOR contractions](crate::einsum#compute-modes).
+[`DeviceCuda::compute_capabilities`] reports, without launching anything, what every family's gate
+admits on this device and its loaded libraries:
+
+```rust
+# use rstsr::prelude::*;
+# use rstsr_cuda::prelude_dev::*;
+# if !rstsr_cuda::registry::is_available() { return; }
+let caps = DeviceCuda::new(0).compute_capabilities();
+let tf32_c32 = caps.supports(ComputeOpFamily::Gemm, OutputType::C32, ComputePolicy::Reduced(Reduction::Tf32));
+// `Performant` is a cuBLAS strategy: it fits here, and never on cuTENSOR
+let performant_gemm = caps.supports(ComputeOpFamily::Gemm, OutputType::F64, ComputePolicy::Performant);
+let performant_cutensor = caps.supports(ComputeOpFamily::Cutensor, OutputType::F64, ComputePolicy::Performant);
+# assert!(tf32_c32 && performant_gemm && !performant_cutensor);
+```
 
 ### `resolve_matmul` family
 
@@ -911,3 +931,5 @@ nothing ran.
 [`WorkspaceSizing`]: crate::compute_mode::WorkspaceSizing
 [`CudaRuntimeFlags`]: crate::flags::CudaRuntimeFlags
 [`MatMulWithPolicy`]: crate::matmul::MatMulWithPolicy
+[`ComputeOpFamily`]: crate::compute_mode::ComputeOpFamily
+[`DeviceCuda::compute_capabilities`]: crate::device::DeviceCuda::compute_capabilities

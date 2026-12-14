@@ -5,7 +5,7 @@
 //! `_work` tier, as in the CPU file (cblas takes row-major natively).
 //!
 //! The compute rules run through the shared BLAS-3 gate
-//! ([`crate::cublas_wrap::gate::blas3_controls`]): every rule of the device's
+//! (`cublas_wrap::gate::blas3_controls`): every rule of the device's
 //! fallback list is attempted in order, and an exhausted list raises
 //! `UnImplemented` naming every attempt.
 
