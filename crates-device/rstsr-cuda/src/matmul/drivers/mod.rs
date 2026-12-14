@@ -429,7 +429,8 @@ fn triple_kind<TA: 'static, TB: 'static, TC: 'static>() -> TripleKind {
 ///
 /// Applicability (a mismatch is "does not fit", never a silent downgrade):
 /// - `Effective` and `Pedantic` serve every triple.
-/// - `Reduced(Tf32 | Fp16 | Bf16)` serves `f32 x f32 -> f32` only.
+/// - `Reduced(Tf32)` serves `f32 x f32 -> f32` and `Complex<f32>` throughout.
+/// - `Reduced(Fp16 | Bf16)` serves `f32 x f32 -> f32` only.
 /// - `Reduced(Acc16F)` serves `f16 x f16 -> f16` only (`bf16` has no 16-bit accumulation).
 /// - `Emulated` serves `f32 x f32 -> f32`, `f64 x f64 -> f64` and `Complex<f64>` throughout.
 /// - `Performant` serves every floating-point and complex output: a non-emulation algorithm is
@@ -442,9 +443,8 @@ pub(crate) fn plan<TA: 'static, TB: 'static, TC: 'static>(
     let floating_output = OutputType::of_type::<TC>().is_some();
     let fits = match mode.policy {
         ComputePolicy::Effective | ComputePolicy::Pedantic => true,
-        ComputePolicy::Reduced(Reduction::Tf32 | Reduction::Fp16 | Reduction::Bf16) => {
-            matches!(kind, TripleKind::F32)
-        },
+        ComputePolicy::Reduced(Reduction::Tf32) => matches!(kind, TripleKind::F32 | TripleKind::C32),
+        ComputePolicy::Reduced(Reduction::Fp16 | Reduction::Bf16) => matches!(kind, TripleKind::F32),
         ComputePolicy::Reduced(Reduction::Acc16F) => matches!(kind, TripleKind::F16),
         ComputePolicy::Emulated => matches!(kind, TripleKind::F32 | TripleKind::F64 | TripleKind::C64),
         ComputePolicy::Performant => floating_output,
@@ -874,40 +874,9 @@ where
 
 /// Check a verified emulated product's retained mantissa bit count against the rule.
 ///
-/// `Emulated` requires the emulation to have run (a positive readback, not the sentinel) and, when
-/// a fixed count was requested, exactly that count. `Performant` accepts a non-emulation product:
-/// its readback is recorded when one ran and dropped otherwise.
+/// Delegates to the shared gate; the operation name in the errors is `"matmul"`.
 pub(crate) fn verify_readback(mode: ComputeMode, readback: i32) -> Result<Option<u32>> {
-    match mode.policy {
-        ComputePolicy::Emulated => {
-            if readback == crate::stream::MANTISSA_SENTINEL || readback <= 0 {
-                rstsr_raise!(
-                    RuntimeError,
-                    "cuda matmul: fixed-point emulation did not run (the mantissa readback is {readback}; the \
-                     emulation was asked for eagerly, but the launched product left the slot untouched)"
-                )?;
-            }
-            if let Some(expected) = mode.precision {
-                if readback as u32 != expected.bits() {
-                    rstsr_raise!(
-                        RuntimeError,
-                        "cuda matmul: fixed-point emulation retained {readback} mantissa bits, but {} were \
-                         requested",
-                        expected.bits()
-                    )?;
-                }
-            }
-            Ok(Some(readback as u32))
-        },
-        ComputePolicy::Performant => {
-            if readback != crate::stream::MANTISSA_SENTINEL && readback > 0 {
-                Ok(Some(readback as u32))
-            } else {
-                Ok(None)
-            }
-        },
-        _ => Ok(None),
-    }
+    crate::cublas_wrap::gate::verify_readback_for("matmul", mode, readback)
 }
 
 /// The resolution of a fitting route.
@@ -1036,21 +1005,31 @@ mod tests {
         }
     }
 
-    /// The input down-conversions serve `f32 x f32 -> f32` only.
+    /// Input down-conversions fit by output storage: TF32 serves `f32` and `c32`, FP16 and BF16
+    /// serve `f32` only.
     #[test]
     fn input_reductions_fit_f32_only() {
-        for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16] {
+        let tf32 = ComputePolicy::Reduced(Reduction::Tf32);
+        assert!(plan_effectively_fits::<f32, f32, f32>(tf32));
+        assert!(plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(tf32));
+        assert!(!plan_effectively_fits::<f64, f64, f64>(tf32));
+        assert!(!plan_effectively_fits::<half::f16, half::f16, f32>(tf32));
+        assert!(!plan_effectively_fits::<half::bf16, half::bf16, f32>(tf32));
+        assert!(!plan_effectively_fits::<i32, i32, i32>(tf32));
+        let compute = CublasPlan::C32(ComputeMode::reduced(Reduction::Tf32)).compute();
+        assert_eq!(compute, Ok(crate::cublas_wrap::symbols::CUBLAS_COMPUTE_32F_FAST_TF32));
+        for reduction in [Reduction::Fp16, Reduction::Bf16] {
             let policy = ComputePolicy::Reduced(reduction);
             assert!(plan_effectively_fits::<f32, f32, f32>(policy));
-            assert!(!plan_effectively_fits::<f64, f64, f64>(policy));
             assert!(!plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(policy));
+            assert!(!plan_effectively_fits::<f64, f64, f64>(policy));
             assert!(!plan_effectively_fits::<half::f16, half::f16, f32>(policy));
             assert!(!plan_effectively_fits::<half::bf16, half::bf16, f32>(policy));
             assert!(!plan_effectively_fits::<i32, i32, i32>(policy));
         }
         let err = plan::<f64, f64, f64>(ComputeMode::reduced(Reduction::Tf32)).unwrap_err();
         assert!(err.contains("reduced-precision"), "{err}");
-        let err = plan::<half::f16, half::f16, f32>(ComputeMode::reduced(Reduction::Bf16)).unwrap_err();
+        let err = plan::<Complex<f32>, Complex<f32>, Complex<f32>>(ComputeMode::reduced(Reduction::Bf16)).unwrap_err();
         assert!(err.contains("reduced-precision"), "{err}");
     }
 

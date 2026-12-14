@@ -5,8 +5,8 @@
 
 pub use crate::buffer::CudaBuffer;
 pub use crate::compute_mode::{
-    ComputeMode, ComputePolicy, ComputeRule, FixedMantissaBits, MatMulResolution, MatMulRoute, OutputType, Reduction,
-    ResolutionVerdict, WorkspaceOom, WorkspacePolicy, WorkspaceSizing,
+    ComputeMode, ComputeOpFamily, ComputePolicy, ComputeRule, FixedMantissaBits, MatMulResolution, MatMulRoute,
+    OutputType, Reduction, ResolutionVerdict, WorkspaceOom, WorkspacePolicy, WorkspaceSizing,
 };
 #[cfg(cutensor_bindings)]
 pub use crate::cutensor_wrap;

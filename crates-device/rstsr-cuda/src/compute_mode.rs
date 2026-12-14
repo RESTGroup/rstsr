@@ -4,8 +4,20 @@
 //! ([`OutputType`]). A device holds an ordered fallback list
 //! ([`CudaRuntimeFlags::compute_fallback`](crate::flags::CudaRuntimeFlags::compute_fallback)) of
 //! [`ComputeRule`] entries; empty entries for an output type fall back to the built-in
-//! `[ComputePolicy::Effective]`, while a non-empty matching list is tried in order and errors on
+//! [`ComputePolicy::Effective`], while a non-empty matching list is tried in order and errors on
 //! exhaustion.
+//!
+//! Policies split into two groups by what they promise:
+//!
+//! - **Arithmetic policies** ([`ComputePolicy::Pedantic`], [`ComputePolicy::Reduced`],
+//!   [`ComputePolicy::Emulated`]) name an observable arithmetic outcome. A call that cannot deliver
+//!   that outcome is refused ("does not fit") so the fallback list advances: a successful control
+//!   status alone is never sufficient proof of fit.
+//! - **Procedure policies** ([`ComputePolicy::Effective`], [`ComputePolicy::Performant`]) commit to
+//!   no arithmetic outcome. `Effective` leaves the vendor's arithmetic controls untouched, so
+//!   vendor environment variables still apply. `Performant` explicitly sets the vendor's
+//!   `PERFORMANT` strategy where the backend offers one (and does not fit where none exists, e.g.
+//!   cuTENSOR); a non-emulation product is an acceptable outcome there.
 
 use core::fmt;
 use std::any::TypeId;
@@ -100,24 +112,27 @@ impl fmt::Display for OutputType {
 
 /// Reduced-precision compute option carried by [`ComputePolicy::Reduced`].
 ///
-/// Applicability by triple:
-/// - [`Reduction::Tf32`], [`Reduction::Fp16`], [`Reduction::Bf16`]: input down-conversion,
-///   applicable to `f32 x f32 -> f32` only.
-/// - [`Reduction::Acc16F`]: 16-bit accumulation, applicable to `f16 x f16 -> f16` only (`bf16` has
-///   no 16-bit accumulation).
+/// Applicability by output storage type:
+/// - [`Reduction::Tf32`]: input down-conversion to TF32 tensor cores, applicable to `f32` and `c32`
+///   outputs.
+/// - [`Reduction::Fp16`], [`Reduction::Bf16`]: input down-conversion, applicable to `f32` outputs
+///   only.
+/// - [`Reduction::Acc16F`]: 16-bit accumulation, applicable to `f16` outputs (and to `bf16` on
+///   cuTENSOR, whose `16BF` accumulation mode serves `bf16` contractions).
 ///
 /// An inapplicable reduction reports "does not fit" so the fallback vector advances rather than
 /// silently downgrading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reduction {
-    /// Allow down-converting `f32` inputs to TF32 tensor cores (`f32 x f32 -> f32`).
+    /// Allow down-converting `f32` inputs to TF32 tensor cores (`f32` and `c32` outputs).
     Tf32,
-    /// Allow down-converting `f32` inputs to FP16 tensor cores (`f32 x f32 -> f32`).
+    /// Allow down-converting `f32` inputs to FP16 tensor cores (`f32` output).
     Fp16,
-    /// Allow down-converting `f32` inputs to BF16 tensor cores (`f32 x f32 -> f32`).
+    /// Allow down-converting `f32` inputs to BF16 tensor cores (`f32` output).
     Bf16,
-    /// Accumulate in 16-bit floating point (`f16 x f16 -> f16` only).
+    /// Accumulate in 16-bit floating point (`f16` output; `bf16` on cuTENSOR's `16BF`
+    /// accumulation).
     Acc16F,
 }
 
@@ -133,16 +148,25 @@ impl fmt::Display for Reduction {
 }
 
 /// Dtype-agnostic numeric compute policy.
+///
+/// Arithmetic policies ([`Pedantic`](ComputePolicy::Pedantic),
+/// [`Reduced`](ComputePolicy::Reduced), [`Emulated`](ComputePolicy::Emulated)) name an observable
+/// arithmetic outcome; a call that cannot deliver it is refused so the fallback list advances. A
+/// successful control status alone is never sufficient proof of fit. Procedure policies
+/// ([`Effective`](ComputePolicy::Effective), [`Performant`](ComputePolicy::Performant)) commit to
+/// no arithmetic outcome.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ComputePolicy {
     /// Library default arithmetic. Environment-sensitive: vendor environment variables such as
-    /// `CUBLAS_EMULATION_STRATEGY` still apply because no emulation controls are modified.
+    /// `CUBLAS_EMULATION_STRATEGY` still apply because no emulation controls are modified. Leaves
+    /// the vendor's arithmetic controls untouched.
     #[default]
     Effective,
     /// Vendor may use accuracy-preserving emulation when it estimates a performance win. Sets
-    /// strategy `PERFORMANT` explicitly so environment variables cannot override a per-device
-    /// policy; a non-emulation algorithm is acceptable.
+    /// strategy `PERFORMANT` explicitly where the backend offers one, so environment variables
+    /// cannot override a per-device policy; a non-emulation algorithm is acceptable. Does not fit
+    /// where the backend offers no `PERFORMANT` strategy (e.g. cuTENSOR).
     Performant,
     /// Stricter arithmetic semantics and reduced algorithmic freedom (`*_PEDANTIC` compute types
     /// and `CUBLAS_PEDANTIC_MATH`). Not a promise of bitwise IEEE equivalence across devices.
@@ -164,6 +188,44 @@ impl fmt::Display for ComputePolicy {
             Self::Reduced(r) => write!(f, "Reduced({r})"),
             Self::Emulated => f.write_str("Emulated"),
         }
+    }
+}
+
+/// Operation family grouped by vendor control surface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ComputeOpFamily {
+    /// Per-call descriptor (cuBLASLt) or compute type (`cublasGemmEx`) plus handle controls:
+    /// the only family with an algorithm capability bit.
+    Gemm,
+    /// Typed cuBLAS entries governed by the handle math mode (`trsm`, `trmm`, `symm`,
+    /// `hemm`, `syrk`, `herk`, `syr2k`, `her2k`, ...); which members engage is the vendor's
+    /// per-routine, per-toolkit decision.
+    Blas3,
+    /// cuSOLVER LAPACK drivers.
+    Cusolver,
+    /// cuTENSOR contractions.
+    Cutensor,
+}
+
+impl ComputeOpFamily {
+    /// Every operation family, in canonical order.
+    pub const ALL: [Self; 4] = [Self::Gemm, Self::Blas3, Self::Cusolver, Self::Cutensor];
+
+    /// Short lower-case family name matching trace and diagnostic output.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gemm => "gemm",
+            Self::Blas3 => "blas3",
+            Self::Cusolver => "cusolver",
+            Self::Cutensor => "cutensor",
+        }
+    }
+}
+
+impl fmt::Display for ComputeOpFamily {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -695,6 +757,24 @@ pub(crate) fn triple_name<TA: CudaDType, TB: CudaDType, TC: CudaDType>() -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every operation family carries its canonical name and `Display`.
+    #[test]
+    fn op_families_have_names() {
+        assert_eq!(ComputeOpFamily::ALL, [
+            ComputeOpFamily::Gemm,
+            ComputeOpFamily::Blas3,
+            ComputeOpFamily::Cusolver,
+            ComputeOpFamily::Cutensor,
+        ]);
+        assert_eq!(ComputeOpFamily::Gemm.name(), "gemm");
+        assert_eq!(ComputeOpFamily::Blas3.name(), "blas3");
+        assert_eq!(ComputeOpFamily::Cusolver.name(), "cusolver");
+        assert_eq!(ComputeOpFamily::Cutensor.name(), "cutensor");
+        for family in ComputeOpFamily::ALL {
+            assert_eq!(family.to_string(), family.name());
+        }
+    }
 
     #[test]
     fn trace_line_formats_one_attempt() {
