@@ -278,14 +278,22 @@ info.report(&device, a.view())?;
   **run time** — probe it (§8).
 - Handles: one per `CudaStreamObj`, created lazily on first use. A
   `cublasHandle_t` is not thread-safe, so every linalg call goes through
-  `with_math_mode(&blas, mode, |h| ..)`, which takes the handle's lock and
-  holds it for the call (`cublasGemmEx` goes through it with no mode).
-  The cuSOLVER handle is cudarc's `DnHandle`: documented thread-safe, no
-  lock. Every item of both layers is `pub(crate)` but the scalar traits.
-- Math modes: only matmul sets one (`gemm`, `?syrk`), per call, restoring
-  the previous mode inside the lock. `trsm`, `cublasGemmEx` and cuSOLVER
-  ask for none: measured, `?trsm` is bit-identical under the default,
-  `Pedantic` and `TF32` modes. The mode functions are cfg-gated by
+  `with_compute_scope(&blas, scope, |h| ..)`, which takes the handle's lock
+  and holds it for the call. The cuSOLVER handle is cudarc's `DnHandle` plus
+  a mutex over its arithmetic controls: an ordinary call needs no guard,
+  a call that sets a math mode, an emulation strategy or a mantissa control
+  runs under `with_compute_scope`. Every item of both layers is `pub(crate)`
+  but the scalar traits.
+- Compute policy: every driver call (`trsm` and every cuSOLVER routine)
+  resolves the device's `compute_fallback` rules through the family's shared
+  gate (`cublas_wrap::gate::blas3_controls`,
+  `cusolver_wrap::gate::cusolver_controls`; ADR-0017), never by a silent
+  downgrade. Do not add a per-routine mode or a per-card engagement table;
+  a routine the vendor leaves native under a mode is the vendor's
+  classification. An earlier measurement that `?trsm` ignores the math mode
+  held only of small shapes: on CUDA 13.4 `Strsm`/`Ctrsm` honour TF32 from
+  `N = 1024` and `Dtrsm`/`Ztrsm` return the fixed-point emulated result.
+  The mode functions are cfg-gated by
   `cublas_math_mode`: bound from CUDA 12.9 on, absent at the CUDA 12.6 pin
   of the `docs` feature (where matmul's classic driver declines a mode) —
   which is why `cargo check -p rstsr-cuda --features docs` is part of the

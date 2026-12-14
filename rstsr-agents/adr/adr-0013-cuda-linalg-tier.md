@@ -9,6 +9,10 @@ rstsr_meta:
 
 # ADR 0013 - CUDA linalg tier: sharing boundary and memory discipline
 
+*Amended 2026-12-14 by ADR-0017: `trsm` and the cuSOLVER drivers now resolve the runtime
+compute policy (the handle math mode and emulation controls), and the cuSOLVER handle carries a
+lock over those controls. The memory contract of §6 is unchanged.*
+
 ## Context
 
 The BLAS devices serve `rt::linalg` through four layers: the LAPACKE
@@ -159,12 +163,14 @@ Two modules wrap the libraries: `cublas_wrap` and `cusolver_wrap` — one
 handle per stream, created lazily; status → `Error`, where `Err` means
 nothing was enqueued; flag conversion as free functions; the math-mode
 policy (matmul's classic driver and `?syrk` set a mode per call and
-restore it; `trsm`, `cublasGemmEx` and cuSOLVER ask for none — `?trsm` was
-measured bit-identical under the default, pedantic and TF32 modes); the
+restore it; `trsm` and cuSOLVER set the controls their compute rule names
+under the handle lock — ADR-0017; the earlier note that `?trsm` was
+bit-identical under every mode held only of small shapes); the
 workspace size queried on every call (a host call of 0.02–0.15 µs), the
 buffer allocated from the stream-ordered pool. The cuBLAS handle carries
 the lock — every call of the crate goes through `with_math_mode`; the
-cuSOLVER handle is cudarc's `DnHandle`, documented thread-safe. A run-time
+cuSOLVER handle is cudarc's `DnHandle` with a lock over its arithmetic
+controls (ADR-0017). A run-time
 route gate (`cusolver_wrap/route.rs`, `RSTSR_CUDA_GATE`) pins one arm for
 diagnostics: a routine with both routes takes the legacy typed entry where
 the gate says legacy or no generic entry is available (a `dynamic-linking`
