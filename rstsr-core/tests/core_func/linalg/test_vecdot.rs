@@ -121,7 +121,7 @@ mod custom_vecdot {
 
         // Sum of empty is 0
         assert_eq!(result.to_scalar(), 0);
-        assert_eq!(result.stride(), &[][..]);
+        assert!(result.stride().is_empty());
 
         let a: Tensor<i32, _> = rt::zeros(([2, 0], &device));
         let b: Tensor<i32, _> = rt::zeros(([2, 0], &device));
