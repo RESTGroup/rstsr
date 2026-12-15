@@ -61,9 +61,8 @@ where
     Complex<T::Real>: CudaDType,
     DeviceCuda: CusolverGeevDriverAPI<T>,
 {
-    /// Run standard GEEV, returning `(w, vr)`. A mutable input is scratch and
-    /// must be treated as destroyed. Left vectors are refused before any call.
-    pub fn internal_run(self) -> Result<GeevOutput<'a, T>> {
+    /// Run standard GEEV, returning `(w, vr)` and its unreported info slot.
+    pub(in crate::linalg) fn internal_run_with_info(self) -> Result<(GeevOutput<'a, T>, InfoSlot)> {
         let Self { a, left, right } = self;
         rstsr_assert!(!left, UnImplemented, "eig: left and both-sided eigenvectors are not implemented on CUDA")?;
         let device = a.device().clone();
@@ -71,10 +70,11 @@ where
         let mut a = overwritable_convert_with_order(a, order)?;
         let [n, m] = *a.view().shape();
         rstsr_assert_eq!(n, m, InvalidLayout, "Lapack GEEV: A must be square, got {n} x {m}")?;
+        let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero)?;
         if n == 0 {
             let w = zeros_f(([0], &device))?.into_dim::<Ix1>();
             let vr = if right { Some(zeros_f(([0, 0], &device))?.into_dim::<Ix2>()) } else { None };
-            return Ok((w, vr));
+            return Ok(((w, vr), info));
         }
         let mut w: TensorMutable<'_, Complex<T::Real>, DeviceCuda, Ix1> =
             TensorMutable::Owned(unsafe { empty_f(([n].c(), &device))?.into_dim::<Ix1>() });
@@ -83,7 +83,6 @@ where
         } else {
             None
         };
-        let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero)?;
         // SAFETY: live square A, n eigenvalues and optional n x n VR.
         unsafe {
             DeviceCuda::driver_geev(
@@ -97,15 +96,28 @@ where
                 &info,
             )?
         };
-        info.report(&device, w.view())?;
-        if let Some(vr) = &vr {
+        Ok(((w.into_owned(), vr.map(|v| v.into_owned())), info))
+    }
+
+    /// Run standard GEEV, returning `(w, vr)`. A mutable input is scratch and
+    /// must be treated as destroyed. Left vectors are refused before any call.
+    pub fn internal_run(self) -> Result<GeevOutput<'a, T>> {
+        let (output, info) = self.internal_run_with_info()?;
+        let device = output.0.device().clone();
+        info.report(&device, output.0.view())?;
+        if let Some(vr) = &output.1 {
             info.report(&device, vr.view())?;
         }
-        Ok((w.into_owned(), vr.map(|v| v.into_owned())))
+        Ok(output)
     }
 
     pub fn run(self) -> Result<GeevOutput<'a, T>> {
         self.internal_run()
+    }
+
+    /// Run without reporting; the entry reports the assembled final outputs.
+    pub(in crate::linalg) fn run_with_info(self) -> Result<(GeevOutput<'a, T>, InfoSlot)> {
+        self.internal_run_with_info()
     }
 }
 

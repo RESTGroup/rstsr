@@ -153,6 +153,28 @@ where
     Ok((w, None, vr))
 }
 
+/// Diagonalize one slice while retaining its info for final-output reporting.
+#[allow(clippy::type_complexity)]
+pub(in crate::linalg) fn ref_impl_eig_simple_with_info_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    left: bool,
+    right: bool,
+) -> Result<(
+    (
+        Tensor<Complex<T::Real>, DeviceCuda, Ix1>,
+        Option<Tensor<Complex<T::Real>, DeviceCuda, Ix2>>,
+        Option<Tensor<Complex<T::Real>, DeviceCuda, Ix2>>,
+    ),
+    crate::linalg::info::InfoSlot,
+)>
+where
+    T: CudaGeevFloat,
+    Complex<T::Real>: CudaDType,
+{
+    let ((w, vr), info) = GEEV::default().a(a).left(left).right(right).build()?.run_with_info()?;
+    Ok(((w, None, vr), info))
+}
+
 /// n-dim `eig`/`eigvals` of the standard problem over every square stack
 /// slice (the standard branch of the CPU
 /// [`ref_impl_eig_nd_f`](rstsr_linalg_traits::ref_impl_blas::ref_impl_eig_nd_f)):
@@ -214,20 +236,28 @@ where
     let w_stack = StackLayout::new(w.layout(), if homogeneous { 2 } else { 1 }, order)?;
     let vr_stack = vr.as_ref().map(|v| StackLayout::new(v.layout(), 2, order)).transpose()?;
     for i in 0..stack.len() {
-        let a_slice = stack_slice_at_mut(converted.view_mut(), &stack, i)?.into_dim::<Ix2>();
-        let (w_i, _, vr_i) = with_slice_index(i, || ref_impl_eig_simple_f(a_slice.into(), false, right))?;
-        let dst = stack_slice_at_mut(w.view_mut(), &w_stack, i)?;
-        if homogeneous {
-            let beta: Tensor<Complex<T::Real>, DeviceCuda, Ix1> = ones_f(([n], &device))?.into_dim::<Ix1>();
-            let mut dst = dst.into_dim::<Ix2>();
-            dst.i_mut((0, ..)).assign_f(w_i)?;
-            dst.i_mut((1, ..)).assign_f(beta)?;
-        } else {
-            dst.into_dim::<Ix1>().assign_f(w_i)?;
-        }
-        if let (Some(dst), Some(v_i)) = (vr.as_mut(), vr_i) {
-            stack_slice_at_mut(dst.view_mut(), vr_stack.as_ref().unwrap(), i)?.into_dim::<Ix2>().assign_f(v_i)?;
-        }
+        with_slice_index(i, || {
+            let a_slice = stack_slice_at_mut(converted.view_mut(), &stack, i)?.into_dim::<Ix2>();
+            let ((w_i, _, vr_i), info) = ref_impl_eig_simple_with_info_f(a_slice.into(), false, right)?;
+            let mut dst = stack_slice_at_mut(w.view_mut(), &w_stack, i)?;
+            if homogeneous {
+                let beta: Tensor<Complex<T::Real>, DeviceCuda, Ix1> = ones_f(([n], &device))?.into_dim::<Ix1>();
+                let mut dst = dst.view_mut().into_dim::<Ix2>();
+                dst.i_mut((0, ..)).assign_f(w_i)?;
+                dst.i_mut((1, ..)).assign_f(beta)?;
+            } else {
+                dst.view_mut().into_dim::<Ix1>().assign_f(w_i)?;
+            }
+            if let (Some(dst), Some(v_i)) = (vr.as_mut(), vr_i) {
+                stack_slice_at_mut(dst.view_mut(), vr_stack.as_ref().unwrap(), i)?.into_dim::<Ix2>().assign_f(v_i)?;
+            }
+            info.report(&device, dst.view())?;
+            if let Some(vr_i) = vr.as_ref() {
+                let dst = stack_slice_at(vr_i.view(), vr_stack.as_ref().unwrap(), i)?;
+                info.report(&device, dst)?;
+            }
+            Ok::<(), Error>(())
+        })?;
     }
     Ok((w, None, vr))
 }
