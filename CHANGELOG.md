@@ -1,5 +1,103 @@
 # Changelog
 
+## v0.11.0-alpha.1 -- 2026-12-15
+
+New device backends (`rstsr-cuda`, `rstsr-accelerate`) and the BLAS linalg
+surface extended with stacked entries, factorizations and SciPy matrix
+functions.
+
+This will be the last version that strongly human-in-loop. For future versions of RSTSR, code-agent automatic implementation may be introduced.
+
+API breaking changes
+
+- `det` on the BLAS devices returns the batch-shaped `Tensor<T, IxD>` (a 0-d
+  tensor for a 2-D input, read with `.to_scalar()`); the allocating `solve`,
+  `solve_triangular` and `solve_symmetric` return `IxD`, and generalized `eigh`
+  accepts stacked operands. (RESTGroup/rstsr#168)
+- `EigResult` carries `eigenvalues`, `left` and `right`, replacing the two-field
+  struct; `EigRightResult` is removed, and `eig` returns
+  `EigResult<W, Option<VL>, Option<VR>>`. (RESTGroup/rstsr#170)
+- `to_vec` / `to_vec_f` and `into_vec` / `into_vec_f` gather a host `Vec`; the
+  backend buffer is returned by `to_raw` / `into_raw`. (RESTGroup/rstsr#185)
+- `rstsr-aocl` requires a BLIS exporting `bli_thread_set_num_threads_local`
+  (AOCL 5.3 and 6.0 do). (RESTGroup/rstsr#179)
+
+API breaking changes (user should not feel that)
+
+- Device trait implementors: `BlasDriverBaseAPI` absorbs the linalg-tier bounds
+  and the `GEMV` / `GEES` / `TRSYL` driver traits, the device `var` / `std`
+  traits take `correction`, and `DeviceChangeAPI` states its storage bound in
+  projection form. (RESTGroup/rstsr#167, #176, #177, #178, #185, #197)
+
+New features
+
+- `rstsr-cuda`: CUDA backend on cuBLAS, cuTENSOR and cuSOLVER, with NVRTC
+  kernels, pinned host memory, async streaming and per-call compute policies;
+  facade `cuda` / `cutensor` features and `rt::cuda`. (RESTGroup/rstsr#178,
+  #181, #191, #197, #198, #199)
+- `rstsr-accelerate`: Apple Accelerate BLAS/LAPACK backend, `accelerate`
+  facade feature. (RESTGroup/rstsr#187)
+- BLAS devices: stacked linalg entries; `qr`; `eig` / `eigvals`; `lstsq`;
+  `lu` / `ldl`; `cho_factor` / `cho_solve`; `schur` and the SciPy matrix
+  functions; `matrix_norm`, `vector_norm`, `matrix_rank`, `matrix_power`;
+  BLAS-2 `gemv`. (RESTGroup/rstsr#167, #168, #169, #170, #172, #173, #174, #175,
+  #177)
+- `rstsr-cuda`: cuSOLVER linalg entries (`solve_triangular`, `cholesky`,
+  `eigh`, `lu`, `qr`, `svd`, `det`, `inv`, `ldl`, norms and `matrix_power`
+  among them). (RESTGroup/rstsr#191, #197)
+- Tensor helpers: `get_index` / `get_index_f`, `as_ptr` / `as_mut_ptr`, and
+  `TensorView::into_vec`; CUDA `allclose_all` over arbitrary layouts and
+  complex `round`. (RESTGroup/rstsr#185)
+
+Behavior change
+
+- `arange` follows NumPy 2 length and fill rules. (RESTGroup/rstsr#178)
+- LAPACK driver errors no longer repeat the `Lapack` prefix. (RESTGroup/rstsr#172)
+
+Enhancement
+
+- `var` / `std` apply `correction` in the device reduction. (RESTGroup/rstsr#178)
+- `cholesky` on a row-major device factors on the transposed view instead of a
+  column-major copy. (RESTGroup/rstsr#174)
+- The BLAS/LAPACK FFI dependencies move to the lazy per-symbol loaders.
+  (RESTGroup/rstsr#188)
+
+Bug Fix
+
+- LAPACK driver thunks propagate their return value, so bridge failures surface
+  instead of returning stale output as `Ok`. (RESTGroup/rstsr#171)
+- `solve_general` returns `InvalidLayout` for a too-low-rank `b` instead of
+  panicking. (RESTGroup/rstsr#172)
+- `potrf` writes back an off-order `view_mut()` input, and `trsm` with an empty
+  right-hand side returns the `Mut` variants. (RESTGroup/rstsr#177)
+- BLAS thread control: OpenBLAS thread-pin deadlock and AOCL cross-thread
+  thread-count leak. (RESTGroup/rstsr#179)
+- `eigh` / `eigvalsh` refuse subset requests with `UnImplemented` instead of
+  discarding them; generalized `eigvalsh` accepts stacked operands like
+  `eigh`. (RESTGroup/rstsr#191)
+
+Documentation
+
+- The book moves into `book/` and is published at
+  https://restgroup.github.io/rstsr/; the agent workflow moves into
+  `rstsr-agents/`. (RESTGroup/rstsr#186, #192)
+
+Dev infrastructure
+
+- Shared BLAS device sources and linalg conformance bodies live in
+  `rstsr-blas-traits` via tracked symlinks; CI adds tier-3 CUDA, tier-2
+  Accelerate and macOS OpenBLAS jobs. (RESTGroup/rstsr#180, #187, #191)
+- Slow conformance cells run at 128. (RESTGroup/rstsr#195)
+- `RSTSR_DEV` linking fixes for backend rpath and arm64 OpenBLAS.
+  (RESTGroup/rstsr#183, #190)
+
+New contributor
+
+- Yang Qian ([@atlaschan1310](https://github.com/atlaschan1310)): `rstsr-cuda`
+  device backend. (RESTGroup/rstsr#178)
+- Ionizing ([@Ionizing](https://github.com/Ionizing)): original Apple
+  Accelerate device implementation. (RESTGroup/rstsr#68, #187)
+
 ## v0.10.4 -- 2026-11-17
 
 Dtype conversion, triangular pack/unpack free functions, and a device-API
