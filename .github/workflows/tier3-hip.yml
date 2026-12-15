@@ -1,0 +1,113 @@
+# Tier 3 — rstsr-hip.
+#
+# Like tier3-cuda, there is deliberately **no GPU runner** here, and no fake
+# hardware-green run: the HIP hardware tests start with a device check and
+# would end green after executing nothing on this runner. This job instead:
+#
+#   1. runs the host-side tests (`--lib`) and doctests, which need no GPU;
+#   2. compiles the hardware test suite (`--all-targets`) so a signature break
+#      fails here rather than on the AMD GPU host;
+#   3. pins the hiprc ABI deterministically (`docs` -> `hiprc/rocm-07140`) so
+#      the build never calls toolkit detection — this runner has no ROCm;
+#   4. checks that the `cfg`s `build.rs` derives for HIP are exactly the pin's
+#      facts (math mode on, no fixed-point/emulation/X-symbols), and that the
+#      hiprc dependency resolves to exactly `0.2.0` (`=0.2.0` pin);
+#   5. compiles and runs the facade (`rstsr`) with `hip`, and with `cuda+hip`
+#      together, so `rt::hip` wiring and CUDA/HIP coexistence cannot rot;
+#   6. re-runs the unit tests under `--features alloc_trace`;
+#   7. packages `rstsr-hip` and verifies the tarball contains dereferenced
+#      sources (the shared sources are relative symlinks; a published crate
+#      must carry their content, not dangling links).
+#
+# The real-HIP runs (entries with `--test-threads=1` and `/opt/rocm/lib` on
+# the loader path) happen on the AMD GPU host; see
+# `crates-device/rstsr-hip/tests/README.md`.
+name: tier3-hip
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+env:
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  alloc-trace:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: host-side unit tests with the live-buffer witness
+        run: cargo test -p rstsr-hip --lib --release --features "docs,alloc_trace"
+      - name: linalg builders and entries with the witness (device cases skip without a GPU)
+        run: cargo test -p rstsr-hip --test entry_develop test_linalg --release --features "docs,alloc_trace"
+
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: host-side unit tests (deterministic no-toolkit ABI)
+        run: cargo test -p rstsr-hip --lib --release --features docs
+      - name: host-side unit tests with hipTensor bindings
+        run: cargo test -p rstsr-hip --lib --release --features "docs,hiptensor"
+      - name: doctests (compile; HIP examples skip without a device or libhiptensor)
+        run: cargo test -p rstsr-hip --doc --release --features docs
+      - name: compile the hardware test suite (not run — no device on this runner)
+        run: cargo test -p rstsr-hip --all-targets --no-run --release --features "docs,hiptensor"
+      - name: facade hip feature (rt::hip prelude wiring; test skips without a device)
+        run: cargo test -p rstsr --no-default-features --features "hip backtrace row_major" --lib
+      - name: facade cuda+hip coexistence (CUDA 13.0 ABI pin; no toolkit on this runner)
+        env:
+          CUDARC_CUDA_VERSION: "13040"
+        run: cargo test -p rstsr --no-default-features --features "cuda,hip,hiptensor backtrace row_major" --lib
+      - name: the build's cfgs match the HIP facts
+        run: |
+          cfgs=$(cargo rustc -p rstsr-hip --lib --features docs -- --print cfg)
+          echo "$cfgs"
+          grep -qx rstsr_hip <<<"$cfgs"
+          grep -qx cublas_math_mode <<<"$cfgs"
+          for absent in cublas_fixedpoint_math cusolver_x_symbols cusolver_xsygvd cusolver_emulation_math cusolver_fixedpoint_mantissa; do
+            ! grep -q "$absent" <<<"$cfgs"
+          done
+      - name: the hiprc dependency resolves to exactly 0.2.0
+        run: cargo tree -p rstsr-hip --features docs -i hiprc | grep -qx 'hiprc v0.2.0'
+
+  package-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: package rstsr-hip
+        run: cargo package -p rstsr-hip --features docs --allow-dirty
+      - name: the packaged crate carries dereferenced sources, not symlinks
+        run: |
+          file=$(ls target/package/rstsr-hip-*.crate | head -1)
+          tar -tzf "$file" | grep -E '\->' && { echo "symlink found in package"; exit 1; } || true
+          dir=target/package/extracted
+          mkdir -p "$dir"
+          tar -xzf "$file" -C "$dir"
+          links=$(find "$dir" -type l | head)
+          if [ -n "$links" ]; then echo "symlinks remain after extraction:"; echo "$links"; exit 1; fi
+      - name: the extracted package compiles standalone
+        env:
+          CARGO_TARGET_DIR: target/package-target
+        run: |
+          # the extraction sits inside the workspace directory; detach it so cargo
+          # resolves the packaged (materialized) manifest on its own
+          echo '[workspace]' >> target/package/extracted/rstsr-hip-*/Cargo.toml
+          cargo check -p rstsr-hip --features docs --manifest-path target/package/extracted/rstsr-hip-*/Cargo.toml
+
+  msrv:
+    runs-on: ubuntu-latest
+    # hiprc 0.2.0 requires Rust 1.88; the workspace itself stays at 1.82, so
+    # this explicit check is the only gate proving the HIP crate's MSRV claim.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - name: install Rust 1.88
+        run: rustup toolchain install 1.88 --profile minimal
+      - name: check rstsr-hip on Rust 1.88
+        run: cargo +1.88 check -p rstsr-hip --features docs

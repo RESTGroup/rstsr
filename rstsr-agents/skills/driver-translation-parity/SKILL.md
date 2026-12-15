@@ -142,32 +142,29 @@ Decisions the tree encodes:
   device's are `kernels/transpose.rs::relayout2d` (row K). They are the
   same primitive in the two memory models — §4.
 
-## 3. Why the device crate owns its tree (and the CPU vendors do not)
+## 3. Device-tree ownership and CUDA/HIP sharing
 
-The CPU builders are **shared**: `DeviceBLAS` is one type, the vendor
-libraries differ behind `lapack_ffi`, and every vendor crate symlinks the
-same `driver_impl/`. On the device there is one vendor library per crate
-(cuSOLVER in `rstsr-cuda`), one device type (`DeviceCuda`), and the
-builder cannot be shared anyway: `BlasDriverBaseAPI<T>` pins `Raw = Vec<T>`,
-which `DeviceCuda` (raw `CudaBuffer<T>`) cannot implement. So the device
-crate **carries its own copy of every builder file**, line for line, and
-the seam trait is **redeclared** beside it (row S). The cost is
-duplication of ~150 lines per builder; the `Raw`-generic alternative
-(option C of OP-1: `Vec<T>` → a device buffer behind the same trait)
-would make the seams literally identical, and the owner rejected it
-(2026-12-07) because it would force the seam signatures to agree across
-two libraries whose eigensolver APIs genuinely differ (`syevd`/`heevd`,
-the real workspaces, the `X` variants) — the duplication is the price of
-point-to-point functionality, and a HIP backend would be a fresh
-translation, not a symlinked twin.
+The CPU builders are **shared**: `DeviceBLAS` is one type, the vendor libraries
+differ behind `lapack_ffi`, and every CPU vendor crate symlinks the same
+`driver_impl/`. CPU-to-CUDA cannot share that tree: `BlasDriverBaseAPI<T>` pins
+`Raw = Vec<T>`, which `DeviceCuda` cannot implement. The CUDA crate therefore
+**carries its own copy of every builder file**, line for line, and redeclares
+the seam trait beside it (row S). This remains the R1-R2 translation boundary.
+The `Raw`-generic alternative (option C of OP-1) stays rejected because it
+would force signatures to agree across libraries whose APIs genuinely differ.
 
-The seam's shape follows from the same fact: the capability stays on the
-scalar trait (`T: CusolverSyevdScalar`), the builder adds
-`DeviceCuda: CusolverSyevdDriverAPI<T>`, and the seam has **one
-implementor by construction**. It is the builder/translation boundary — the
-builder names no library atom (no `cudarc`, no handle, no
-`CusolverScalar`) — not a device abstraction, which is why it can be
-redeclared per routine with no list (row S).
+CUDA-to-HIP is a different boundary, settled by ADR-0018 on 2026-12-15. Where
+sound, `rstsr-hip` symlinks the CUDA implementation instead of making a fresh
+translation file pair. The same builder and seam definitions serve both crates;
+HIP is not thereby declared a textual CPU translation. Backend differences use
+small `cfg(rstsr_hip)` arms at the lowest seam, with an explicit HIP mapping or
+refusal. A file dominated by backend control flow becomes a documented real-
+file exception rather than accumulating cfg branches.
+
+The seam's shape is unchanged: the capability stays on the scalar trait, the
+builder bounds its device by the seam, and the builder names no library atom.
+There is one implementor per compiled backend, not a new device abstraction or
+a second driver registry.
 
 ## 4. The memory model, stated once
 
@@ -441,12 +438,15 @@ skill:
 - **OP-4 — shared test bodies are preferred**; if the shared body hits a
   problem, the maintainer is asked — the body is not forked per device
   silently.
-- **OP-5 — the scope is CUDA-first.** HIP is expected to be similar; when
-  a HIP backend lands, the skill/ADR scope is widened then (rows F, H and
-  the kernel name are the CUDA-specific parts). The HIP translation is a
-  **new translation file pair**, not a symlinked/twinned CUDA one (the
-  owner, 2026-12-07); option C is not applied for it either — the same
-  rule, a fresh translation against that library's own API.
+- **OP-5 — the scope includes HIP sharing.** The original 2026-12-07 ruling was
+  CUDA-first and expected HIP to be a fresh translation file pair. **Amended
+  2026-12-15 by ADR-0018:** HIP uses relative symlinks to the CUDA
+  implementation where sound, with small `cfg(rstsr_hip)` exceptions at the
+  lowest seam. Rows F and H, literal symbols and signatures, and the kernel
+  target remain vendor-specific and require an explicit mapping or refusal. A
+  file dominated by backend control flow becomes a documented real-file
+  exception. Option C of OP-1 is not revived, and R1-R4 continue to govern the
+  CPU-to-CUDA translation rather than asserting CPU-to-HIP textual parity.
 
 **OP-1 — settled: shape A, the tensor operand** (the owner, 2026-12-07).
 `a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>` at the seam, `lda`

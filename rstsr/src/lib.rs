@@ -187,3 +187,47 @@ fn test_cuda_prelude() {
     // the top-level alias module `rstsr::cuda` carries the same prelude
     let _: fn(&crate::cuda::prelude::DeviceCuda) = rt::cuda::synchronize;
 }
+
+#[cfg(feature = "hip")]
+#[test]
+fn test_hip_prelude() {
+    use crate::prelude::*;
+
+    // the hipTensor wrapper module is reachable through both facade paths; the accessor is
+    // fallible and never panics, so this needs no GPU and no loadable libhiptensor
+    #[cfg(feature = "hiptensor")]
+    {
+        let _ = rt::hip::cutensor_wrap::compute_desc::desc_32f();
+        let _ = hip::cutensor_wrap::compute_desc::desc_64f();
+        let _: fn(&rt::hip::DeviceHip) = rt::hip::synchronize;
+    }
+
+    // the HIP backend is surfaced through the prelude namespace `rt::hip`
+    if !rt::hip::is_available() {
+        println!("skipping: no HIP device visible");
+        return;
+    }
+
+    let device_cpu = DeviceCpuSerial::default();
+    let device = rt::hip::device_f(0).unwrap();
+
+    // default-feature path: DeviceFaer must be able to hand a tensor to DeviceHip and back
+    #[cfg(feature = "faer")]
+    {
+        let faer = DeviceFaer::default();
+        let a_faer = rt::arange_f((0.0, 4.0, 1.0, &faer)).unwrap();
+        let on_hip: Tensor<f64, rt::hip::DeviceHip, IxD> = a_faer.to_device_f(&device).unwrap();
+        let _: Tensor<f64, DeviceFaer, IxD> = on_hip.to_device_f(&faer).unwrap();
+    }
+
+    let a: Tensor<f64, rt::hip::DeviceHip, IxD> = rt::arange_f((0.0, 5.0, 1.0, &device)).unwrap();
+    let b = rt::sin_f(&a).unwrap();
+    rt::hip::synchronize(&device);
+    let host = b.to_device_f(&device_cpu).unwrap();
+    let expected = rt::sin_f(rt::arange_f((0.0, 5.0, 1.0, &device_cpu)).unwrap()).unwrap();
+    // GPU transcendentals differ from libm in the last ulp; compare with a tolerance
+    assert!(rt::allclose_f(&expected, &host, None).unwrap());
+
+    // the canonical HIP alias module `rstsr::hip` carries the same prelude
+    let _: fn(&crate::hip::prelude::DeviceHip) = rt::hip::synchronize;
+}

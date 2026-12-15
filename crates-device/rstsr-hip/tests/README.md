@@ -1,5 +1,8 @@
 # rstsr-hip tests
 
+The authoritative support statement (versions, policies, refusals) is
+[`../support.md`](../support.md).
+
 This crate has two shared conformance entries, one HIP development entry, and one
 issue-regression entry:
 

@@ -14,6 +14,15 @@
 //! documentation for the per-module surface and the execution model (it is the
 //! same code: streams, kernels through hipRTC code objects, hipBLAS/hipBLASLt/
 //! hipSOLVER machine layers, hipTensor where the hardware serves).
+//!
+//! HIP-specific facts: the MSRV is 1.88 (hiprc 0.2.0) and the facade `hip`
+//! feature raises the build's MSRV accordingly; the environment and cache use
+//! the HIP-native `RSTSR_HIP_*` / `rstsr/hip` names; the default compute
+//! policy is `Effective`, with `Emulated`/`Reduced` (and hipSOLVER
+//! `Pedantic`/`Performant`) refused rather than silently substituted; complex
+//! eigh runs after a HIP-only Hermitian-diagonal canonicalization. The
+//! authoritative support statement — versions, features, policies, supported
+//! surface and current refusals — is `support.md` in the crate root.
 
 #![allow(clippy::needless_return)]
 

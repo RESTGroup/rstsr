@@ -2,15 +2,25 @@
 
 `rstsr-hip` is the HIP/ROCm backend of [RSTSR](https://github.com/RESTGroup/rstsr): device tensors,
 hipBLAS/hipBLASLt matmul, hipRTC elementwise kernels, HIP streams/events, pinned host memory, the
-hipSOLVER linalg entries, and optional hipTensor einsum/tensordot entries.
+hipSOLVER linalg entries, and optional hipTensor einsum/tensordot entries. It shares one physical
+implementation with `rstsr-cuda` (see [ADR-0018][adr-0018]), with HIP-specific
+routes and the documented capability refusals.
 
 ## Requirements
 
-- ROCm/HIP 7.x (the shared implementation is compiled against `hiprc 0.2.0`, which requires Rust 1.88).
-- `LD_LIBRARY_PATH` pointing at the ROCm libraries (for example `/opt/rocm/lib`) when the crate is
-  built with the default runtime loading.
-- The installed HIP toolkit and architecture are detected by `hiprc`; the generated-kernel target is
-  the device's native `gfx<N>` code object (hipRTC emits `.hsaco`, never PTX).
+- **Rust 1.88** for this crate (and for any `rstsr` build that enables the `hip`/`hiptensor`
+  features): `hiprc 0.2.0` requires it. The rest of the RSTSR workspace stays at 1.82.
+- `hiprc` is pinned to **exactly 0.2.0**; its `import_as_cuda` layer targets the cudarc 0.19.10
+  ABI. The HIP ABI must map onto one of its supported ROCm/DTK nodes; building needs no HIP
+  toolkit at all (see below), running needs the HIP runtime
+  libraries on the loader path (typically `/opt/rocm/lib`).
+- The generated-kernel target is the device's native `gfx<N>` code object (hipRTC emits `.hsaco`,
+  never PTX); the cache lives under `<XDG cache>/rstsr/hip/`.
+
+The tested configuration is two AMD Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP
+7.17; other hardware and ROCm releases are covered only by hiprc's ABI compatibility and are not
+validated. The authoritative support statement — versions, features, environment variables,
+policies, and every current refusal — is [`support.md`](support.md).
 
 ## Usage
 
@@ -25,18 +35,32 @@ rt::hip::synchronize(&device);
 # Ok::<(), rstsr::Error>(())
 ```
 
-For the facade, enable the `hip` feature (and optionally `hiptensor`) on `rstsr`. The runtime
-environment uses the HIP-native `RSTSR_HIP_*` names and the compiled-kernel cache lives under the
-`rstsr/hip` subdirectory of the XDG cache.
+For the facade, enable the `hip` feature (and optionally `hiptensor`) on `rstsr`. `hip` and
+`cuda` may be enabled together: the device types are distinct nominal types in distinct
+namespaces (`rt::hip::*` vs `rt::cuda::*`). The runtime environment uses the HIP-native
+`RSTSR_HIP_*` names (`RSTSR_HIP_LOG`, `RSTSR_HIP_GATE`, `RSTSR_HIP_CACHE*`).
+
+## Building without a HIP toolkit
+
+Compilation does not need ROCm installed: the `docs` feature pins the hiprc ABI node
+(`rocm-07140`) so the build is deterministic on toolkit-less machines (CI, docs.rs):
+
+```bash
+cargo check -p rstsr-hip --features docs
+```
 
 ## Compute policies
 
-The HIP backend reports its own library versions and availability. It has no math-mode/emulation
-controls for hipSOLVER and no FP32 BF16x9 or FP64 fixed-point emulation for hipBLAS/hipBLASLt, so
-`Emulated` and `Reduced` policies are refused explicitly instead of silently running plain
-arithmetic. hipTensor support is optional and off by default; when the installed library and device
-cannot serve a contraction (for example the `R_64F` descriptor on `gfx1201` returns
-`ARCH_MISMATCH`), the entry declines with `UnImplemented` rather than falling back to the host.
+The HIP backend reports its own library versions and availability. The default compute policy is
+`Effective`. `Emulated` and `Reduced` are refused with named errors where the HIP libraries
+expose no matching math-mode/emulation controls — plain arithmetic is never silently run in
+place of a requested policy — and hipSOLVER accepts `Effective` only. hipTensor support is
+optional and off by default; availability is decided by a cached per-ordinal contraction-plan
+probe, and unsupported contractions decline with `UnImplemented` before any real work, with no
+host fallback.
 
-See the crate documentation and `tests/README.md` for the test surface and the known expected
-refusals.
+See [`support.md`](support.md) for the full policy behavior, the supported linalg surface, the
+current refusals (f64/c64 solve-with-RHS, complex Hermitian `ldl`), and
+[`tests/README.md`](tests/README.md) for the test surface and expected refusals.
+
+[adr-0018]: https://github.com/RESTGroup/rstsr/blob/main/rstsr-agents/adr/adr-0018-cuda-hip-shared-source.md
