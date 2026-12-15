@@ -941,7 +941,7 @@ where
     let variant = plan_variant(&[&po]);
     // flat fill of a whole 16-B-aligned buffer takes the vector entry
     let is_flat_all = matches!(po, OperandPlan::Flat) && lc.offset() == 0;
-    let vec_fill = is_flat_all && n >= 1024 && n % 2 == 0;
+    let vec_fill = is_flat_all && n >= 1024 && n & 1 == 0;
     let entry = match variant {
         PlanVariant::Flat if vec_fill => "rstsr_fill_v",
         PlanVariant::Flat => "rstsr_fill_f",

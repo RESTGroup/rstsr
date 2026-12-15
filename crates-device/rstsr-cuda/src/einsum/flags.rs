@@ -66,7 +66,7 @@ pub(crate) enum CutensorAsk {
     No(&'static str),
 }
 
-/// [HIP] hipTensor spells descriptors as enum values and lacks the
+/// HIP: hipTensor spells descriptors as enum values and lacks the
 /// TF32/3XTF32/9X16BF/8XINT8/4X16F family: the trace line names only the
 /// descriptors it has.
 #[cfg(rstsr_hip)]

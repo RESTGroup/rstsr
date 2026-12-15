@@ -41,7 +41,7 @@ pub(crate) unsafe fn zero_diagonal_imag<T: CudaDType>(
     let src = assemble_source(T::INCLUDES, &DIAG_BODY.replace("@T@", T::CNAME));
     let key = make_key(device.ordinal_obj(), "rstsr_eigh_zero_diag_imag", &src, &[])?;
     let f = device.ordinal_obj().kernel_function(&key)?;
-    let grid = n.div_ceil(BLOCK).min(MAX_BLOCKS).max(1) as u32;
+    let grid = n.div_ceil(BLOCK).clamp(1, MAX_BLOCKS) as u32;
     // the caller guarantees the pointer and extents; the launch orders on the
     // device stream before the subsequent eigensolver call
     FlatLaunch::new(device.stream(), &f, 0)

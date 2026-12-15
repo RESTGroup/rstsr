@@ -612,8 +612,8 @@ mod tests {
     fn capability_checks_are_conjunctions() {
         #[cfg(rstsr_hip)]
         {
-            let checks: [fn(CusolverRuntime) -> core::result::Result<(), &'static str>; 2] =
-                [check_bf16x9_capability, check_fixedpoint_capability];
+            type Check = fn(CusolverRuntime) -> core::result::Result<(), &'static str>;
+            let checks: [Check; 2] = [check_bf16x9_capability, check_fixedpoint_capability];
             for check in checks {
                 let err = check(rt((10, 3), Some(i32::MAX))).unwrap_err();
                 assert!(err.contains("no ") && err.contains("emulation controls"), "{err}");

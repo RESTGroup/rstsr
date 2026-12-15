@@ -60,6 +60,7 @@ mod names {
 
 #[cfg(not(rstsr_hip))]
 mod names {
+    #[allow(dead_code)]
     pub(crate) const BACKEND: &str = "CUDA";
     pub(crate) const BACKEND_LOWER: &str = "cuda";
     pub(crate) const ENV_PREFIX: &str = "RSTSR_CUDA";
@@ -70,6 +71,7 @@ mod names {
     pub(crate) const LIBBLAS: &str = "libcublas";
     pub(crate) const LIBBLASLT: &str = "libcublasLt";
     pub(crate) const LIBSOLVER: &str = "libcusolver";
+    #[allow(dead_code)]
     pub(crate) const LIBTENSOR: &str = "libcutensor";
     pub(crate) const BLAS_LOWER: &str = "cublas";
     pub(crate) const SOLVER_LOWER: &str = "cusolver";
@@ -80,6 +82,7 @@ mod names {
     pub(crate) const NO_BLAS_DEVICE: &str = "libcublas is not available on this device";
     pub(crate) const NO_SOLVER_DEVICE: &str = "libcusolver is not available on this device";
     pub(crate) const NO_TENSOR_LIB: &str = "libcutensor is not loadable on this machine";
+    #[allow(dead_code)]
     pub(crate) const TENSOR_BINDINGS_OFF: &str = "cuTENSOR bindings are not enabled for this CUDA pin";
     pub(crate) const SERVED_BLAS3: &str = "served by the typed cuBLAS entries with the handle math mode";
     pub(crate) const SERVED_SOLVER: &str = "served by the cuSOLVER drivers with the handle math mode";

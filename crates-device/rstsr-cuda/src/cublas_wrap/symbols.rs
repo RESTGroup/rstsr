@@ -25,6 +25,7 @@ use std::sync::OnceLock;
 #[cfg(not(rstsr_hip))]
 mod compute_values {
     pub(crate) const CUBLAS_COMPUTE_16F: u32 = 64;
+    #[allow(dead_code)]
     pub(crate) const CUBLAS_COMPUTE_16F_PEDANTIC: u32 = 65;
     pub(crate) const CUBLAS_COMPUTE_32F: u32 = 68;
     pub(crate) const CUBLAS_COMPUTE_32F_PEDANTIC: u32 = 69;
@@ -59,6 +60,7 @@ pub(crate) use compute_values::*;
 
 #[cfg(not(rstsr_hip))]
 mod math_values {
+    #[allow(dead_code)]
     pub(crate) const CUBLAS_DEFAULT_MATH: u32 = 0;
     pub(crate) const CUBLAS_TENSOR_OP_MATH: u32 = 1;
     pub(crate) const CUBLAS_PEDANTIC_MATH: u32 = 2;
@@ -85,6 +87,7 @@ pub(crate) use math_values::*;
 /// Emulation strategies (`cublasEmulationStrategy_t`, `cudaEmulationStrategy_t`).
 /// hipBLAS has no emulation strategy API; the HIP gates refuse before use.
 #[cfg(not(rstsr_hip))]
+#[allow(dead_code)]
 pub(crate) const STRATEGY_DEFAULT: u32 = 0;
 #[cfg(not(rstsr_hip))]
 pub(crate) const STRATEGY_PERFORMANT: u32 = 1;

@@ -28,7 +28,7 @@ fn f64_solve_symmetric_refused_before_input_change() {
     let a = rt::asarray((a_data.clone(), [2, 2].c(), &device)).into_dim::<Ix2>();
     let b = rt::asarray((b_data.clone(), [2, 1].c(), &device)).into_dim::<Ix2>();
 
-    let err = rt::linalg::solve_symmetric_f((a.view(), b.view())).err().expect("f64 solve_symmetric refused");
+    let err = rt::linalg::solve_symmetric_f((a.view(), b.view())).expect_err("f64 solve_symmetric refused");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
     assert_eq!(host_nd(&a), a_data, "solve_symmetric refusal modified A");
     assert_eq!(host_nd(&b), b_data, "solve_symmetric refusal modified B");
@@ -49,7 +49,7 @@ fn c64_hermitian_solve_symmetric_refused() {
     let a = rt::asarray((a_data.clone(), [2, 2].c(), &device)).into_dim::<Ix2>();
     let b = rt::asarray((b_data.clone(), [2, 1].c(), &device)).into_dim::<Ix2>();
 
-    let err = rt::linalg::solve_symmetric_f((a.view(), b.view())).err().expect("c64 Hermitian solve refused");
+    let err = rt::linalg::solve_symmetric_f((a.view(), b.view())).expect_err("c64 Hermitian solve refused");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
     assert_eq!(host_nd(&a), a_data, "Hermitian refusal modified A");
     assert_eq!(host_nd(&b), b_data, "Hermitian refusal modified B");

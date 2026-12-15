@@ -341,7 +341,7 @@ enum ArchRequest {
     Ptx,
     Sm(u32),
     Compute(u32),
-    /// [HIP] one exact `gfx<N>` code-object target.
+    /// HIP: one exact `gfx<N>` code-object target.
     Gfx(u32),
 }
 
@@ -353,7 +353,7 @@ pub enum KernelArch {
     /// PTX for `compute_<n>` (never constructed on HIP).
     #[cfg_attr(rstsr_hip, allow(dead_code))]
     Ptx(u32),
-    /// [HIP] a native `gfx<n>` code object (hipRTC emits ELF only).
+    /// HIP: a native `gfx<n>` code object (hipRTC emits ELF only).
     #[cfg(rstsr_hip)]
     Gfx(u32),
 }
@@ -789,7 +789,7 @@ impl CudaOrdinalObj {
         Ok(target)
     }
 
-    /// [HIP] the native gfx target: hipRTC emits that code object, and there
+    /// HIP: the native gfx target: hipRTC emits that code object, and there
     /// is no supported-arch query to consult.
     #[cfg(rstsr_hip)]
     fn resolve_auto_target(&self) -> Result<KernelArch> {

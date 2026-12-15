@@ -6,7 +6,7 @@
 //! the version and supported-arch queries, and the unsafe calls behind safe
 //! helpers.
 //!
-//! [HIP] hipRTC has no CUBIN/PTX split (one `hiprtcGetCode*` returning an ELF
+//! HIP: hipRTC has no CUBIN/PTX split (one `hiprtcGetCode*` returning an ELF
 //! code object) and no supported-arch query, and its compile needs the
 //! structured `CompileOptions` (Clang spellings), so everything here is
 //! CUDA-only; the HIP crate compiles through `compile_ptx_with_opts` in

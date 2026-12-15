@@ -50,7 +50,7 @@ use CusolverScalar as GesvdBound;
 #[cfg(rstsr_hip)]
 use GesvdAtom as GesvdBound;
 
-/// [HIP] The typed legacy `?gesvd` pair (call + workspace query) per scalar.
+/// HIP: the typed legacy `?gesvd` pair (call + workspace query) per scalar.
 ///
 /// ROCm's hipSOLVER has no `Xgesvd`; the legacy typed entries are the device
 /// routine. The workspace query answers one device `lwork` (elements of the

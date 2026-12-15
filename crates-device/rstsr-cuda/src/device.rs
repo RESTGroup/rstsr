@@ -968,9 +968,14 @@ mod capabilities_tests {
         let pre_hopper = caps((8, 0), Some(130_000), Some(130_000), Some(12_200), Some(20008), |_| {});
         let e = pre_hopper.entry(ComputeOpFamily::Cutensor, OutputType::F64, ComputePolicy::Emulated).unwrap();
         assert!(!e.resolvable);
-        #[cfg(rstsr_hip)]
+        #[cfg(all(rstsr_hip, cutensor_bindings))]
         {
             assert!(e.note.contains("emulation controls"), "{}", e.note);
+            return;
+        }
+        #[cfg(all(rstsr_hip, not(cutensor_bindings)))]
+        {
+            assert!(e.note.contains(crate::backend::TENSOR_BINDINGS_OFF), "{}", e.note);
             return;
         }
         #[cfg(not(rstsr_hip))]
