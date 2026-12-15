@@ -24,6 +24,19 @@ pub mod rstsr_traits {
     pub use crate::matmul::TensorCudaMatMulAPI;
     pub use crate::pinned::{TensorPinnedHostViewAPI, TensorPinnedHostViewMutAPI};
     pub use crate::sync::CudaSyncAPI;
+    // Canonical HIP spellings of the shared type/trait names.
+    #[cfg(rstsr_hip)]
+    pub use crate::dtype::{
+        CudaArith as HipArith, CudaBitwise as HipBitwise, CudaBlasFloat as HipBlasFloat, CudaCmp as HipCmp,
+        CudaComplexFrom as HipComplexFrom, CudaDType as HipDType, CudaEqCmp as HipEqCmp, CudaFloat as HipFloat,
+        CudaInt as HipInt, CudaQuery as HipQuery, CudaReal as HipReal, CudaTranscend as HipTranscend,
+    };
+    #[cfg(all(rstsr_hip, cutensor_bindings))]
+    pub use crate::einsum::TensorCudaEinsumFromAPI as TensorHipEinsumFromAPI;
+    #[cfg(rstsr_hip)]
+    pub use crate::matmul::TensorCudaMatMulAPI as TensorHipMatMulAPI;
+    #[cfg(rstsr_hip)]
+    pub use crate::sync::CudaSyncAPI as HipSyncAPI;
 }
 
 pub mod rstsr_structs {
@@ -41,6 +54,21 @@ pub mod rstsr_structs {
     pub use crate::pinned::{pinned_flags, DeviceCudaPinned, PinnedBuffer};
     pub use crate::registry::CudaOrdinalObj;
     pub use crate::stream::CudaStreamObj;
+    // Canonical HIP spellings of the shared type names.
+    #[cfg(rstsr_hip)]
+    pub use crate::buffer::CudaBuffer as HipBuffer;
+    #[cfg(rstsr_hip)]
+    pub use crate::device::DeviceCuda as DeviceHip;
+    #[cfg(rstsr_hip)]
+    pub use crate::event::CudaEvent as HipEvent;
+    #[cfg(rstsr_hip)]
+    pub use crate::flags::CudaRuntimeFlags as HipRuntimeFlags;
+    #[cfg(rstsr_hip)]
+    pub use crate::pinned::DeviceCudaPinned as DeviceHipPinned;
+    #[cfg(rstsr_hip)]
+    pub use crate::registry::CudaOrdinalObj as HipOrdinalObj;
+    #[cfg(rstsr_hip)]
+    pub use crate::stream::CudaStreamObj as HipStreamObj;
 }
 
 pub mod rstsr_funcs {

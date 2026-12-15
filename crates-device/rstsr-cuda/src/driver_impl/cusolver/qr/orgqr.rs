@@ -27,6 +27,9 @@ use cudarc::cusolver::sys::{
     cusolverDnSorgqr_bufferSize, cusolverDnZungqr, cusolverDnZungqr_bufferSize,
 };
 use duplicate::duplicate_item;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 
 /// The scalars the `cusolverDn<t>orgqr`/`?ungqr` pair covers: one routine per

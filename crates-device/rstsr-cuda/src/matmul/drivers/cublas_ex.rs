@@ -15,8 +15,13 @@
 use crate::dtype::CudaDType;
 use core::ffi::c_void;
 use cudarc::cublas::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
-use super::cublas::{classic_workspace, classic_workspace_plan, scope_verdict, with_gemm_call, Runtime, Served};
+#[cfg(not(rstsr_hip))]
+use super::cublas::{classic_workspace, classic_workspace_plan};
+use super::cublas::{scope_verdict, with_gemm_call, ClassicWorkspace, Runtime, Served};
 use super::{scale, AlignedScale, CublasGemmTypes, CublasPlan, Problem, Refusal, RunInfo, Verdict};
 use crate::compute_mode::ComputePolicy;
 use crate::cublas_wrap::{symbols, with_compute_scope, HandleComputeScope};
@@ -152,100 +157,120 @@ pub(super) enum ExAsk {
 /// The controls of `plan`, from the loaded library and the device's capability.
 pub(super) fn controls(plan: CublasPlan, flags: &CudaRuntimeFlags, rt: Runtime) -> ExAsk {
     let Some(mode) = plan.mode() else {
-        return ExAsk::No("no cuBLAS problem for this type triple");
+        return ExAsk::No(crate::backend::NO_GEMM_PROBLEM);
     };
-    let Ok(plain) = plan.compute() else {
-        return ExAsk::No("no cuBLAS compute type for this type triple");
-    };
-    let no_workspace = classic_workspace_plan(flags.workspace_policy, true).0 == 0;
-    match mode.policy {
-        ComputePolicy::Effective | ComputePolicy::Pedantic | ComputePolicy::Reduced(_) => {
-            ExAsk::Run(ExControls { compute: plain, ..Default::default() })
-        },
-        ComputePolicy::Emulated => match plan {
-            CublasPlan::F64(_) | CublasPlan::C64(_) => {
-                if let Err(why) = crate::compute_mode::cc_serves_fixedpoint(rt.cc) {
-                    return ExAsk::No(why);
-                }
-                if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT) {
-                    return ExAsk::No("the loaded libcublas has no fixed-point FP64 emulation (13.0 or newer needed)");
-                }
-                if !symbols::has_emulation_strategy() {
-                    return ExAsk::No("the loaded libcublas does not export cublasSetEmulationStrategy");
-                }
-                if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
-                    return ExAsk::No(
-                        "the loaded libcublas has no fixed-point mantissa control (13.0 or newer needed)",
-                    );
-                }
-                if flags.verify_compute && !symbols::has_fixedpoint_mantissa_pointer() {
-                    return ExAsk::No("the loaded libcublas cannot read the retained mantissa bit count back");
-                }
-                if no_workspace {
-                    return ExAsk::No(
-                        "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
-                    );
-                }
-                ExAsk::Run(ExControls {
-                    compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
-                    emulation_strategy: Some(symbols::STRATEGY_EAGER),
-                    fixedpoint_mantissa: fixedpoint_control(mode),
-                    fixedpoint_emulated: true,
-                })
+    #[cfg(rstsr_hip)]
+    {
+        let _ = (flags, rt);
+        return match mode.policy {
+            ComputePolicy::Effective | ComputePolicy::Pedantic | ComputePolicy::Performant => match plan.compute() {
+                Ok(compute) => ExAsk::Run(ExControls { compute, ..Default::default() }),
+                Err(why) => ExAsk::No(why),
             },
-            CublasPlan::F32(_) => {
-                if let Err(why) = crate::compute_mode::cc_serves_bf16x9(rt.cc) {
-                    return ExAsk::No(why);
-                }
-                if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9) {
-                    return ExAsk::No("the loaded libcublas has no BF16x9 emulation (12.9 or newer needed)");
-                }
-                if !symbols::has_emulation_strategy() {
-                    return ExAsk::No("the loaded libcublas does not export cublasSetEmulationStrategy");
-                }
-                if no_workspace {
-                    return ExAsk::No(
-                        "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
-                    );
-                }
-                ExAsk::Run(ExControls {
-                    compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
-                    emulation_strategy: Some(symbols::STRATEGY_EAGER),
-                    ..Default::default()
-                })
+            ComputePolicy::Reduced(_) => {
+                ExAsk::No("hipBLAS initial support declines reduced-precision compute policies")
             },
-            _ => ExAsk::No("floating-point emulation is not available for this type triple"),
-        },
-        ComputePolicy::Performant => match plan {
-            CublasPlan::F64(_) | CublasPlan::C64(_)
-                if symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT)
-                    && symbols::has_emulation_strategy() =>
-            {
-                ExAsk::Run(ExControls {
-                    compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    fixedpoint_mantissa: if symbols::has_fixedpoint_mantissa_control() { Some(None) } else { None },
-                    fixedpoint_emulated: true,
-                })
+            ComputePolicy::Emulated => ExAsk::No("hipBLAS has no floating-point emulation controls"),
+        };
+    }
+    #[cfg(not(rstsr_hip))]
+    {
+        let Ok(plain) = plan.compute() else {
+            return ExAsk::No(crate::backend::NO_GEMM_COMPUTE);
+        };
+        let no_workspace = classic_workspace_plan(flags.workspace_policy, true).0 == 0;
+        match mode.policy {
+            ComputePolicy::Effective | ComputePolicy::Pedantic | ComputePolicy::Reduced(_) => {
+                ExAsk::Run(ExControls { compute: plain, ..Default::default() })
             },
-            CublasPlan::F32(_)
-                if symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9)
-                    && symbols::has_emulation_strategy() =>
-            {
-                ExAsk::Run(ExControls {
-                    compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    ..Default::default()
-                })
+            ComputePolicy::Emulated => match plan {
+                CublasPlan::F64(_) | CublasPlan::C64(_) => {
+                    if let Err(why) = crate::compute_mode::cc_serves_fixedpoint(rt.cc) {
+                        return ExAsk::No(why);
+                    }
+                    if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT) {
+                        return ExAsk::No(
+                            "the loaded libcublas has no fixed-point FP64 emulation (13.0 or newer needed)",
+                        );
+                    }
+                    if !symbols::has_emulation_strategy() {
+                        return ExAsk::No("the loaded libcublas does not export cublasSetEmulationStrategy");
+                    }
+                    if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
+                        return ExAsk::No(
+                            "the loaded libcublas has no fixed-point mantissa control (13.0 or newer needed)",
+                        );
+                    }
+                    if flags.verify_compute && !symbols::has_fixedpoint_mantissa_pointer() {
+                        return ExAsk::No("the loaded libcublas cannot read the retained mantissa bit count back");
+                    }
+                    if no_workspace {
+                        return ExAsk::No(
+                            "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+                        );
+                    }
+                    ExAsk::Run(ExControls {
+                        compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
+                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                        fixedpoint_mantissa: fixedpoint_control(mode),
+                        fixedpoint_emulated: true,
+                    })
+                },
+                CublasPlan::F32(_) => {
+                    if let Err(why) = crate::compute_mode::cc_serves_bf16x9(rt.cc) {
+                        return ExAsk::No(why);
+                    }
+                    if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9) {
+                        return ExAsk::No("the loaded libcublas has no BF16x9 emulation (12.9 or newer needed)");
+                    }
+                    if !symbols::has_emulation_strategy() {
+                        return ExAsk::No("the loaded libcublas does not export cublasSetEmulationStrategy");
+                    }
+                    if no_workspace {
+                        return ExAsk::No(
+                            "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+                        );
+                    }
+                    ExAsk::Run(ExControls {
+                        compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
+                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                        ..Default::default()
+                    })
+                },
+                _ => ExAsk::No("floating-point emulation is not available for this type triple"),
             },
-            // a non-emulation product is acceptable for `Performant`
-            _ => ExAsk::Run(ExControls { compute: plain, ..Default::default() }),
-        },
+            ComputePolicy::Performant => match plan {
+                CublasPlan::F64(_) | CublasPlan::C64(_)
+                    if symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT)
+                        && symbols::has_emulation_strategy() =>
+                {
+                    ExAsk::Run(ExControls {
+                        compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                        fixedpoint_mantissa: if symbols::has_fixedpoint_mantissa_control() { Some(None) } else { None },
+                        fixedpoint_emulated: true,
+                    })
+                },
+                CublasPlan::F32(_)
+                    if symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9)
+                        && symbols::has_emulation_strategy() =>
+                {
+                    ExAsk::Run(ExControls {
+                        compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                        ..Default::default()
+                    })
+                },
+                // a non-emulation product is acceptable for `Performant`
+                _ => ExAsk::Run(ExControls { compute: plain, ..Default::default() }),
+            },
+        }
     }
 }
 
 /// `FIXED(bits)` when a fixed count was asked for, else `DYNAMIC`, when the library has the
 /// control.
+#[cfg(not(rstsr_hip))]
 fn fixedpoint_control(mode: crate::compute_mode::ComputeMode) -> Option<Option<u32>> {
     match mode.precision {
         Some(bits) => Some(Some(bits.bits())),
@@ -333,7 +358,14 @@ where
             } else {
                 None
             };
-        let ws = match classic_workspace(exec, plan, flags)? {
+        // HIP: hipBLAS gemm_ex with a user workspace can drop the last K term after an earlier 1D
+        // call; leave gemm_ex on hipBLAS-managed memory.
+        #[cfg(rstsr_hip)]
+        let ws: Served<ClassicWorkspace> =
+            Ok(ClassicWorkspace { buffer: None, bytes: 0, sizing: WorkspaceSizing::None });
+        #[cfg(not(rstsr_hip))]
+        let ws: Served<ClassicWorkspace> = classic_workspace(exec, plan, flags)?;
+        let ws = match ws {
             Ok(ws) => ws,
             Err(r) => return Ok(Verdict::Declined(r)),
         };
@@ -391,7 +423,11 @@ pub(super) fn resolve(
     if let ExAsk::No(why) = controls(plan, flags, rt) {
         return Ok(Err(Refusal::Cannot(why)));
     }
+    #[cfg(not(rstsr_hip))]
     let emulated_policy = matches!(mode.policy, ComputePolicy::Emulated | ComputePolicy::Performant);
+    #[cfg(rstsr_hip)]
+    let (bytes, sizing) = (0, WorkspaceSizing::None);
+    #[cfg(not(rstsr_hip))]
     let (bytes, sizing) = classic_workspace_plan(flags.workspace_policy, emulated_policy);
     if mode.policy == ComputePolicy::Emulated && bytes == 0 {
         return Ok(Err(Refusal::Cannot(

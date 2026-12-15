@@ -9,6 +9,7 @@
 //! user's output subscript, so the final step writes the output layout
 //! directly.
 
+use crate::backend::BACKEND_LOWER as backend;
 use opt_einsum_path::paths::PathOptimizer;
 use opt_einsum_path::typing::SizeLimitType;
 use rstsr_core::prelude_dev::*;
@@ -37,14 +38,13 @@ pub(crate) fn plan(
     memory_limit: impl Into<SizeLimitType>,
 ) -> Result<Vec<Step>> {
     let (_, info) = opt_einsum_path::contract_path(subscripts, shapes, optimize, memory_limit)
-        .map_err(|e| rstsr_error!(InvalidValue, "cuda einsum: {e}"))?;
+        .map_err(|e| rstsr_error!(InvalidValue, "{backend} einsum: {e}"))?;
     info.contraction_list
         .iter()
         .map(|ct| {
-            let (inputs, output) = ct
-                .einsum_str
-                .split_once("->")
-                .ok_or_else(|| rstsr_error!(RuntimeError, "cuda einsum: malformed path step '{}'", ct.einsum_str))?;
+            let (inputs, output) = ct.einsum_str.split_once("->").ok_or_else(|| {
+                rstsr_error!(RuntimeError, "{backend} einsum: malformed path step '{}'", ct.einsum_str)
+            })?;
             Ok(Step {
                 inputs: inputs.split(',').map(str::to_string).collect(),
                 output: output.to_string(),

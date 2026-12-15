@@ -67,20 +67,23 @@ fn issue_189_default_kernels_are_cubin() {
     let idx = vec![2isize, 0, 2, 63];
     close(host_nd(&rt::index_select(&a, 0, idx.clone())), host_nd(&rt::index_select(&a_cpu, 0, idx)), "index_select");
 
-    let (mut cubins, mut ptxs) = (0usize, 0usize);
+    // [HIP] the artifact is a `.hsaco` ELF code object; the issue's rule is
+    // "the default emits native binary artifacts, never PTX", so count binary
+    // extensions against any textual artifact regardless of backend
+    let (mut bins, mut ptxs) = (0usize, 0usize);
     for entry in std::fs::read_dir(&cache).expect("cache directory") {
         let path = entry.expect("cache entry").path();
         match path.extension().and_then(|e| e.to_str()) {
-            Some("cubin") => cubins += 1,
+            Some("cubin") | Some("hsaco") => bins += 1,
             Some("ptx") => ptxs += 1,
             _ => {},
         }
     }
     let _ = std::fs::remove_dir_all(&cache);
-    if cubins == 0 && ptxs > 0 {
+    if bins == 0 && ptxs > 0 {
         eprintln!("skipping: auto fell back to PTX (NVRTC does not support this device)");
         return;
     }
-    assert!(cubins > 0, "the default emitted no CUBIN artifacts: {cubins} cubin, {ptxs} ptx");
-    assert_eq!(ptxs, 0, "the default emitted PTX artifacts: {cubins} cubin, {ptxs} ptx");
+    assert!(bins > 0, "the default emitted no binary artifacts: {bins} binary, {ptxs} ptx");
+    assert_eq!(ptxs, 0, "the default emitted PTX artifacts: {bins} binary, {ptxs} ptx");
 }

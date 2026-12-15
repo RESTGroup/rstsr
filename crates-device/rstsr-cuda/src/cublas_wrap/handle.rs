@@ -2,6 +2,9 @@
 
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::CudaStream;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// A cuBLAS handle plus the lock that makes sharing it between threads legal.

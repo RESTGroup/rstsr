@@ -5,6 +5,9 @@
 
 use crate::buffer::CudaBuffer;
 use crate::dtype::{is_int_cname, CudaDType};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// `&mut CudaBuffer<TA> -> &mut CudaBuffer<TC>` after a TypeId equality check.
 ///

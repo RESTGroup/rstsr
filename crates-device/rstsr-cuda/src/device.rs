@@ -525,16 +525,23 @@ impl DeviceCuda {
             self.stream().cublas().and_then(|b| crate::cublas_wrap::symbols::cublas_version(b.raw_handle()));
         let cublaslt_version = crate::cublas_wrap::symbols::cublaslt_version();
         let cusolver_version = crate::cusolver_wrap::symbols::cusolver_version();
+        let cusolver_available = crate::cusolver_wrap::symbols::cusolver_available();
         #[cfg(cutensor_bindings)]
         let cutensor_version = crate::cutensor_wrap::handle::cutensor_raw_version();
         #[cfg(not(cutensor_bindings))]
         let cutensor_version = None;
+        #[cfg(rstsr_hip)]
+        let device_arch = self.ordinal_obj().gfx_arch_number().ok().map(|n| format!("gfx{n}"));
+        #[cfg(not(rstsr_hip))]
+        let device_arch = Some(format!("sm_{}.{}", cc.0, cc.1));
         Ok(build_compute_capabilities(
             device_name,
+            device_arch,
             cc,
             cublas_version,
             cublaslt_version,
             cusolver_version,
+            cusolver_available,
             cutensor_version,
             &flags,
         ))
@@ -557,10 +564,12 @@ impl DeviceCuda {
 /// Pure: no GPU launch, no workspace allocation, no heuristic query.
 pub(crate) fn build_compute_capabilities(
     device_name: String,
+    device_arch: Option<String>,
     cc: (i32, i32),
     cublas_version: Option<i32>,
     cublaslt_version: Option<usize>,
     cusolver_version: Option<i32>,
+    cusolver_available: bool,
     cutensor_version: Option<usize>,
     flags: &CudaRuntimeFlags,
 ) -> ComputeCapabilities {
@@ -586,43 +595,39 @@ pub(crate) fn build_compute_capabilities(
                     ),
                     ComputeOpFamily::Blas3 => {
                         if cublas_version.is_none() {
-                            (false, "libcublas is not available on this device")
+                            (false, crate::backend::NO_BLAS_DEVICE)
                         } else {
                             match blas3_controls(output, mode, flags, cublas_rt) {
-                                ClassicAsk::Run(_) => {
-                                    (true, "served by the typed cuBLAS entries with the handle math mode")
-                                },
+                                ClassicAsk::Run(_) => (true, crate::backend::SERVED_BLAS3),
                                 ClassicAsk::No(why) => (false, why),
                             }
                         }
                     },
                     ComputeOpFamily::Cusolver => {
-                        if cusolver_version.is_none() {
-                            (false, "libcusolver is not available on this device")
+                        if !cusolver_available {
+                            (false, crate::backend::NO_SOLVER_DEVICE)
                         } else {
                             match cusolver_controls(output, mode, flags, cusolver_rt) {
-                                CusolverAsk::Run(_) => {
-                                    (true, "served by the cuSOLVER drivers with the handle math mode")
-                                },
+                                CusolverAsk::Run(_) => (true, crate::backend::SERVED_SOLVER),
                                 CusolverAsk::No(why) => (false, why),
                             }
                         }
                     },
                     #[cfg(not(cutensor_bindings))]
-                    ComputeOpFamily::Cutensor => (false, "cuTENSOR bindings are not enabled for this CUDA pin"),
+                    ComputeOpFamily::Cutensor => (false, crate::backend::TENSOR_BINDINGS_OFF),
                     #[cfg(cutensor_bindings)]
                     ComputeOpFamily::Cutensor => {
                         use crate::einsum::flags::cutensor_controls;
                         if cutensor_version.is_none() {
-                            (false, "libcutensor is not loadable on this machine")
+                            (false, crate::backend::NO_TENSOR_LIB)
                         } else {
                             match cutensor_controls(output, mode, flags, cc) {
                                 crate::einsum::flags::CutensorAsk::No(why) => (false, why),
                                 crate::einsum::flags::CutensorAsk::Run(desc) => {
                                     if desc.resolve().is_ok() {
-                                        (true, "served by the cuTENSOR contraction with the gate's compute descriptor")
+                                        (true, crate::backend::SERVED_TENSOR)
                                     } else {
-                                        (false, "the loaded libcutensor does not export this compute descriptor")
+                                        (false, crate::backend::TENSOR_DESC_MISSING)
                                     }
                                 },
                             }
@@ -635,10 +640,12 @@ pub(crate) fn build_compute_capabilities(
     }
     ComputeCapabilities {
         device_name,
+        device_arch,
         compute_capability: cc,
         cublas_version,
         cublaslt_version,
         cusolver_version,
+        cusolver_available,
         cutensor_version,
         entries,
     }
@@ -758,7 +765,14 @@ impl<T: Copy> DeviceAPI<T> for DeviceCuda {}
 /// Display prints `cuda:<ordinal>`; `Debug` is the detailed form.
 impl core::fmt::Display for DeviceCuda {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "cuda:{}", self.ordinal.ordinal())
+        #[cfg(rstsr_hip)]
+        {
+            write!(f, "hip:{}", self.ordinal.ordinal())
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            write!(f, "cuda:{}", self.ordinal.ordinal())
+        }
     }
 }
 
@@ -802,7 +816,21 @@ mod capabilities_tests {
     ) -> ComputeCapabilities {
         let mut flags = CudaRuntimeFlags::default();
         edit(&mut flags);
-        build_compute_capabilities("test gpu".into(), cc, cublas, cublaslt, cusolver, cutensor, &flags)
+        #[cfg(rstsr_hip)]
+        let arch = Some(format!("gfx{}{:02}", cc.0, cc.1));
+        #[cfg(not(rstsr_hip))]
+        let arch = Some(format!("sm_{}.{}", cc.0, cc.1));
+        build_compute_capabilities(
+            "test gpu".into(),
+            arch,
+            cc,
+            cublas,
+            cublaslt,
+            cusolver,
+            cusolver.is_some(),
+            cutensor,
+            &flags,
+        )
     }
 
     fn capable() -> ComputeCapabilities {
@@ -864,12 +892,12 @@ mod capabilities_tests {
             .entry(ComputeOpFamily::Blas3, OutputType::F64, ComputePolicy::Effective)
             .unwrap()
             .note
-            .contains("libcublas is not available"));
+            .contains(crate::backend::NO_BLAS_DEVICE));
         assert!(report
             .entry(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Effective)
             .unwrap()
             .note
-            .contains("libcusolver is not available"));
+            .contains(crate::backend::NO_SOLVER_DEVICE));
     }
 
     /// The driver enable set participates: only the classic entries can serve, and an empty set
@@ -934,13 +962,21 @@ mod capabilities_tests {
         let pre_hopper = caps((8, 0), Some(130_000), Some(130_000), Some(12_200), Some(20008), |_| {});
         let e = pre_hopper.entry(ComputeOpFamily::Cutensor, OutputType::F64, ComputePolicy::Emulated).unwrap();
         assert!(!e.resolvable);
-        assert!(e.note.contains("9.0"), "{}", e.note);
-        // with the library present, the descriptor of a capable device resolves; without cuTENSOR
-        // bindings or the library, the availability reason is reported instead
-        #[cfg(cutensor_bindings)]
-        if crate::cutensor_wrap::handle::libcutensor_available() {
-            let hopper = capable();
-            assert!(hopper.supports(ComputeOpFamily::Cutensor, OutputType::F64, ComputePolicy::Emulated));
+        #[cfg(rstsr_hip)]
+        {
+            assert!(e.note.contains("emulation controls"), "{}", e.note);
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            assert!(e.note.contains("9.0"), "{}", e.note);
+            // with the library present, the descriptor of a capable device resolves; without
+            // cuTENSOR bindings or the library, the availability reason is reported instead
+            #[cfg(cutensor_bindings)]
+            if crate::cutensor_wrap::handle::libcutensor_available() {
+                let hopper = capable();
+                assert!(hopper.supports(ComputeOpFamily::Cutensor, OutputType::F64, ComputePolicy::Emulated));
+            }
         }
     }
 
@@ -957,14 +993,30 @@ mod capabilities_tests {
     /// section per family; missing libraries print `unavailable`.
     #[test]
     fn display_is_readable() {
-        let report = caps((9, 0), Some(130_800), None, None, Some(20008), |_| {});
+        #[cfg(rstsr_hip)]
+        let tensor_version = 2_004_000;
+        #[cfg(not(rstsr_hip))]
+        let tensor_version = 20008;
+        let report = caps((9, 0), Some(130_800), None, None, Some(tensor_version), |_| {});
         let text = report.to_string();
         assert!(text.contains("test gpu"), "{text}");
-        assert!(text.contains("sm_9.0"), "{text}");
-        assert!(text.contains("cuBLAS 13.8.0"), "{text}");
-        assert!(text.contains("cuBLASLt unavailable"), "{text}");
-        assert!(text.contains("cuSOLVER unavailable"), "{text}");
-        assert!(text.contains("cuTENSOR 2.0.8"), "{text}");
+        #[cfg(rstsr_hip)]
+        {
+            assert!(text.contains("HIP device capabilities"), "{text}");
+            assert!(text.contains("gfx900"), "{text}");
+            assert!(text.contains("hipBLAS 13.8.0"), "{text}");
+            assert!(text.contains("hipBLASLt unavailable"), "{text}");
+            assert!(text.contains("hipSOLVER unavailable"), "{text}");
+            assert!(text.contains("hipTensor 2.4.0"), "{text}");
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            assert!(text.contains("sm_9.0"), "{text}");
+            assert!(text.contains("cuBLAS 13.8.0"), "{text}");
+            assert!(text.contains("cuBLASLt unavailable"), "{text}");
+            assert!(text.contains("cuSOLVER unavailable"), "{text}");
+            assert!(text.contains("cuTENSOR 2.0.8"), "{text}");
+        }
         for family in ComputeOpFamily::ALL {
             assert!(text.contains(&format!("{family}:")), "{text}");
         }

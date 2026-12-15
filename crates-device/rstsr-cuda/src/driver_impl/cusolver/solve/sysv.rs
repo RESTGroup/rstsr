@@ -64,9 +64,8 @@ where
         rstsr_assert!(
             xhetrf_available() && hermitian_solve_available(),
             UnImplemented,
-            "cusolver: the Hermitian (complex) factorization needs `cusolverDnXhetrf` (CUDA 13.4), \
-             which this cuSOLVER library does not export; the legacy `?sytrf` factors the symmetric \
-             matrix, not the Hermitian one"
+            "{}",
+            crate::backend::SOLVER_XHETRF_MISSING
         )?;
         true
     } else {
@@ -112,6 +111,13 @@ where
         b: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
         info: &InfoSlot,
     ) -> Result<()> {
+        #[cfg(rstsr_hip)]
+        if nrhs > 0 && core::any::TypeId::of::<T>() == core::any::TypeId::of::<f64>() {
+            return Err(rstsr_error!(
+                UnImplemented,
+                "HIP SYSV: hipSOLVER's f64 sytrs solve returns NaN; refusing f64 solve_symmetric with a right-hand side (nrhs == 0 factor-only remains supported)"
+            ));
+        }
         // the CPU thunk checks A's leading dimension before anything runs; B's
         // was validated by the builder's `testify_ld` before the factorization
         // (the seam does not carry it)
@@ -220,9 +226,19 @@ mod tests {
         assert!((x[0] - Complex::new(0.45, 0.15)).norm() < 1e-12, "{x:?}");
         assert!((x[1] - Complex::new(-0.1, -0.2)).norm() < 1e-12, "{x:?}");
         // A = [[2, 1+i], [1-i, 3]], b = (1, 0): det = 4
-        let x = solve(false, None).rstsr_unwrap();
-        assert!((x[0] - Complex::new(0.75, 0.0)).norm() < 1e-12, "{x:?}");
-        assert!((x[1] - Complex::new(-0.25, 0.25)).norm() < 1e-12, "{x:?}");
+        #[cfg(rstsr_hip)]
+        {
+            // hipSOLVER exports no Xhetrf, and the Hermitian form must not fall back to ?sytrf.
+            let err = solve(false, None).expect_err("hipSOLVER has no Hermitian complex factorization");
+            let text = err.to_string();
+            assert!(text.contains("Xhetrf"), "{text}");
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            let x = solve(false, None).rstsr_unwrap();
+            assert!((x[0] - Complex::new(0.75, 0.0)).norm() < 1e-12, "{x:?}");
+            assert!((x[1] - Complex::new(-0.25, 0.25)).norm() < 1e-12, "{x:?}");
+        }
     }
 
     /// Both arms answer the same system: the generic pair and the legacy

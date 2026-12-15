@@ -1,0 +1,1 @@
+../../rstsr-cuda/src/assignment.rs

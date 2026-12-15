@@ -5,10 +5,16 @@ use crate::event::CudaEvent;
 use crate::prelude_dev::*;
 use core::mem::MaybeUninit;
 use cudarc::driver::{result as dr, sys, CudaContext, CudaStream};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 /// `cuMemHostAlloc` flags accepted by [`PinnedBuffer::with_flags_f`].
 pub mod pinned_flags {
+    #[cfg(rstsr_hip)]
+    use hiprc::import_as_cuda as cudarc;
+
     /// `cudaHostAllocDefault`: cached, pageable-locked pages (the default).
     pub const DEFAULT: u32 = 0;
     /// `cudaHostAllocPortable`: usable by every context of the process.
@@ -69,7 +75,9 @@ impl<T> PinnedBuffer<T> {
         ctx.bind_to_thread().map_err(map_driver_error)?;
         // BLOCKING_SYNC: a waiting host thread sleeps instead of spinning; the wake-up latency is
         // negligible against a chunk-sized copy.
-        let event = ctx.new_event(Some(sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC)).map_err(map_driver_error)?;
+        let event = ctx
+            .new_event(Some(crate::event::new_event_flags(sys::CUevent_flags::CU_EVENT_BLOCKING_SYNC)))
+            .map_err(map_driver_error)?;
         // Empty buffers keep a T-aligned dangling pointer (a null pointer is not a valid slice
         // base).
         let ptr = if byte_len == 0 {

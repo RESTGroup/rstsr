@@ -39,9 +39,14 @@ use crate::buffer::CudaBuffer;
 use crate::error::{map_driver_error, map_driver_result};
 use crate::registry::CudaOrdinalObj;
 use crate::stream::CudaStreamObj;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use rstsr_core::prelude_dev::*;
 
-use cudarc::driver::sys::{CUevent, CUevent_flags, CUevent_wait_flags, CUresult};
+#[cfg(not(rstsr_hip))]
+use cudarc::driver::sys::CUresult;
+use cudarc::driver::sys::{CUevent, CUevent_flags, CUevent_wait_flags};
 use cudarc::driver::{result as dr, CudaFunction, CudaStream};
 use cudarc::nvrtc::{CompileOptions, Ptx};
 use std::collections::hash_map::DefaultHasher;
@@ -86,7 +91,16 @@ __device__ double rstsr_cdiv_count(double a, rstsr_usz n) { return a / (double)n
 "#;
 
 /// Bump when generated-source semantics or the disk payload change.
-const FORMAT_VERSION: u32 = 5;
+/// The warp-sync mask type: CUDA takes a 32-bit mask; HIP's RDNA shuffles
+/// demand a 64-bit one (`sizeof(MaskT) == 8` static assert; the runtime
+/// trims it for wave32).
+#[cfg(not(rstsr_hip))]
+pub(crate) const WARP_MASK_DEF: &str = "typedef unsigned int RSTSR_WARP_MASK_T;\n#define RSTSR_WARP_MASK 0xffffffffu\n";
+#[cfg(rstsr_hip)]
+pub(crate) const WARP_MASK_DEF: &str =
+    "typedef unsigned long long RSTSR_WARP_MASK_T;\n#define RSTSR_WARP_MASK 0xffffffffffffffffull\n";
+
+const FORMAT_VERSION: u32 = 6;
 
 /// Math helpers shared by elementwise kernels: NumPy-parity remainder
 /// (CPU `ExtReal::ext_rem` semantics) and shift-square integer pow
@@ -202,8 +216,10 @@ impl KernelKey {
     }
 }
 
-/// One cached compilation result: PTX text or CUBIN bytes.
+/// One cached compilation result: PTX text or CUBIN bytes (CUDA), or one
+/// binary HSACO code object (HIP — hipRTC emits ELF only).
 enum KernelImage {
+    #[cfg_attr(rstsr_hip, allow(dead_code))] // never constructed on HIP
     Ptx(String),
     Cubin(Vec<u8>),
 }
@@ -211,42 +227,73 @@ enum KernelImage {
 impl KernelImage {
     fn into_module_image(self) -> Ptx {
         match self {
+            #[cfg(not(rstsr_hip))]
             Self::Ptx(src) => Ptx::from_src(src),
+            #[cfg(rstsr_hip)]
+            Self::Ptx(_) => unreachable!("hipRTC emits binary code objects only"),
             Self::Cubin(bytes) => Ptx::from_binary(bytes),
         }
     }
 
     fn as_bytes(&self) -> &[u8] {
         match self {
+            #[cfg(not(rstsr_hip))]
             Self::Ptx(src) => src.as_bytes(),
+            #[cfg(rstsr_hip)]
+            Self::Ptx(_) => unreachable!("hipRTC emits binary code objects only"),
             Self::Cubin(bytes) => bytes,
         }
     }
 }
 
-/// NVRTC search path for the toolkit headers our dtype includes need
-/// (`cuda_fp16.h` / `cuda_bf16.h`; NVRTC has no builtin copy). Resolved
-/// once: the paths enter the cache key, so the lookup must also be cheap.
+/// RTC search path for the headers our dtype includes need (`cuda_fp16.h` /
+/// `cuda_bf16.h` on CUDA, `hip/hip_fp16.h` / `hip/hip_bf16.h` on HIP; the RTC
+/// front ends have no builtin copy). Resolved once: the paths enter the cache
+/// key, so the lookup must also be cheap.
 fn nvrtc_include_dirs() -> &'static [String] {
     static DIRS: OnceLock<Vec<String>> = OnceLock::new();
     DIRS.get_or_init(|| {
         let mut candidates: Vec<PathBuf> = Vec::new();
-        if let Some(p) = std::env::var_os("RSTSR_CUDA_INCLUDE") {
+        if let Some(p) = std::env::var_os(crate::backend::env_name("INCLUDE")) {
             candidates.push(PathBuf::from(p));
         }
+        #[cfg(not(rstsr_hip))]
         for key in ["CUDA_HOME", "CUDA_PATH", "CUDA_ROOT", "CUDA_TOOLKIT_ROOT_DIR"] {
             if let Some(p) = std::env::var_os(key) {
                 candidates.push(PathBuf::from(p).join("include"));
             }
         }
+        // [HIP] last resort `/usr/include`: a distro ROCm install may shadow
+        // the toolkit's headers, so the toolkit's own directory comes first
+        #[cfg(rstsr_hip)]
+        {
+            for key in ["HIP_PATH", "ROCM_PATH"] {
+                if let Some(p) = std::env::var_os(key) {
+                    candidates.push(PathBuf::from(p).join("include"));
+                }
+            }
+            candidates.push(PathBuf::from("/opt/rocm/include"));
+        }
+        #[cfg(not(rstsr_hip))]
         candidates.push(PathBuf::from("/usr/local/cuda/include"));
         candidates.push(PathBuf::from("/usr/include"));
         candidates
             .into_iter()
-            .filter(|d| d.join("cuda_fp16.h").is_file())
+            .filter(|d| probe_header(d).is_some_and(|p| p.is_file()))
             .map(|d| d.to_string_lossy().into_owned())
             .collect()
     })
+}
+
+/// The header the dtype includes need, under this backend.
+#[cfg(not(rstsr_hip))]
+fn probe_header(d: &Path) -> Option<PathBuf> {
+    Some(d.join("cuda_fp16.h"))
+}
+
+#[cfg(rstsr_hip)]
+fn probe_header(d: &Path) -> Option<PathBuf> {
+    Some(d.join("hip").join("hip_fp16.h"))
 }
 
 /// `RSTSR_CUDA_STRICT_FP=1`: forbid FMA contraction (`-fmad=true` is NVRTC's **default**).
@@ -262,20 +309,28 @@ fn nvrtc_include_dirs() -> &'static [String] {
 /// Rust's). This knob removes exactly one of the three differences — see the crate docs.
 fn strict_fp() -> bool {
     static F: OnceLock<bool> = OnceLock::new();
-    *F.get_or_init(|| matches!(std::env::var("RSTSR_CUDA_STRICT_FP").as_deref(), Ok("1") | Ok("true")))
+    *F.get_or_init(|| matches!(std::env::var(crate::backend::env_name("STRICT_FP")).as_deref(), Ok("1") | Ok("true")))
 }
 
-/// Library-fixed compile options. `arch` enters separately.
+/// Library-fixed compile options. `arch` enters separately. On HIP the
+/// defaults (`-std`, the include path, the FMA policy) move into the
+/// structured `CompileOptions` fields at compile time, so only the caller's
+/// extras travel through the cache key (the key still carries them on CUDA).
 fn compile_options(extra: &[&str]) -> Vec<String> {
-    let mut opts: Vec<String> = vec!["--std=c++17".into()];
-    opts.extend(nvrtc_include_dirs().iter().map(|d| format!("--include-path={d}")));
-    opts.extend(extra.iter().map(|s| s.to_string()));
-    if strict_fp() {
-        opts.push("--fmad=false".into());
+    #[cfg(rstsr_hip)]
+    return extra.iter().map(|s| s.to_string()).collect();
+    #[cfg(not(rstsr_hip))]
+    {
+        let mut opts: Vec<String> = vec!["--std=c++17".into()];
+        opts.extend(nvrtc_include_dirs().iter().map(|d| format!("--include-path={d}")));
+        opts.extend(extra.iter().map(|s| s.to_string()));
+        if strict_fp() {
+            opts.push("--fmad=false".into());
+        }
+        #[cfg(debug_assertions)]
+        opts.push("-lineinfo".into());
+        opts
     }
-    #[cfg(debug_assertions)]
-    opts.push("-lineinfo".into());
-    opts
 }
 
 /// One `RSTSR_CUDA_ARCH` request, before the device resolves it.
@@ -286,27 +341,41 @@ enum ArchRequest {
     Ptx,
     Sm(u32),
     Compute(u32),
+    /// [HIP] one exact `gfx<N>` code-object target.
+    Gfx(u32),
 }
 
 /// A resolved target: the NVRTC arch and the artifact it produces.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum KernelArch {
+    /// CUBIN for `sm_<n>`.
     Cubin(u32),
+    /// PTX for `compute_<n>` (never constructed on HIP).
+    #[cfg_attr(rstsr_hip, allow(dead_code))]
     Ptx(u32),
+    /// [HIP] a native `gfx<n>` code object (hipRTC emits ELF only).
+    #[cfg(rstsr_hip)]
+    Gfx(u32),
 }
 
 impl KernelArch {
-    /// The NVRTC target spelling: `sm_<n>` or `compute_<n>`.
+    /// The RTC target spelling: `sm_<n>`, `compute_<n>`, or `gfx<n>`.
     pub fn as_str(self) -> String {
         match self {
             Self::Cubin(n) => format!("sm_{n}"),
             Self::Ptx(n) => format!("compute_{n}"),
+            #[cfg(rstsr_hip)]
+            Self::Gfx(n) => format!("gfx{n}"),
         }
     }
 
+    // only the CUDA policy paths read it back (the HIP notice compares bools)
+    #[cfg_attr(rstsr_hip, allow(dead_code))]
     fn number(self) -> u32 {
         match self {
             Self::Cubin(n) | Self::Ptx(n) => n,
+            #[cfg(rstsr_hip)]
+            Self::Gfx(n) => n,
         }
     }
 
@@ -314,6 +383,8 @@ impl KernelArch {
         match self {
             Self::Cubin(_) => "cubin",
             Self::Ptx(_) => "ptx",
+            #[cfg(rstsr_hip)]
+            Self::Gfx(_) => "hsaco",
         }
     }
 }
@@ -335,15 +406,16 @@ const DEFAULT_REQUEST: ArchRequest = ArchRequest::Auto;
 fn arch_override() -> ArchRequest {
     static OV: OnceLock<ArchRequest> = OnceLock::new();
     *OV.get_or_init(|| {
-        let Ok(raw) = std::env::var("RSTSR_CUDA_ARCH") else {
+        let Ok(raw) = std::env::var(crate::backend::env_name("ARCH")) else {
             return DEFAULT_REQUEST;
         };
         match parse_arch_override(&raw) {
             Some(a) => a,
             None => {
                 eprintln!(
-                    "rstsr-cuda: ignoring RSTSR_CUDA_ARCH={raw:?}; expected auto, cubin, ptx, \
-                     sm_XY, or compute_XY; using auto"
+                    "rstsr-{}: ignoring {}={raw:?}; expected auto, cubin, ptx, sm_XY, or compute_XY; using auto",
+                    crate::backend::BACKEND_LOWER,
+                    crate::backend::env_name("ARCH")
                 );
                 DEFAULT_REQUEST
             },
@@ -364,6 +436,9 @@ fn parse_arch_override(raw: &str) -> Option<ArchRequest> {
         "cubin" => Some(ArchRequest::Cubin),
         "ptx" => Some(ArchRequest::Ptx),
         _ => {
+            if let Some(digits) = raw.strip_prefix("gfx") {
+                return arch_digits(digits).map(ArchRequest::Gfx);
+            }
             if let Some(digits) = raw.strip_prefix("sm_") {
                 return arch_digits(digits).map(ArchRequest::Sm);
             }
@@ -383,6 +458,7 @@ fn arch_digits(digits: &str) -> Option<u32> {
 }
 
 /// Empty query results are an error; `None` means the query itself failed.
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 fn non_empty(archs: Option<&[u32]>) -> core::result::Result<Option<&[u32]>, String> {
     match archs {
         Some([]) => Err("NVRTC reports no supported architectures".to_string()),
@@ -390,6 +466,7 @@ fn non_empty(archs: Option<&[u32]>) -> core::result::Result<Option<&[u32]>, Stri
     }
 }
 
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 fn arch_bounds(archs: &[u32]) -> (u32, u32) {
     let min = *archs.iter().min().expect("non-empty");
     let max = *archs.iter().max().expect("non-empty");
@@ -401,6 +478,7 @@ fn arch_bounds(archs: &[u32]) -> (u32, u32) {
 /// The exact native arch is CUBIN when NVRTC supports it. If the device is
 /// newer than NVRTC, cap to NVRTC's highest arch and use PTX; if the device is
 /// older than every supported arch, no safe target exists.
+#[cfg(not(rstsr_hip))]
 fn auto_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<KernelArch, String> {
     let Some(archs) = non_empty(supported)? else {
         return Ok(KernelArch::Cubin(device));
@@ -418,6 +496,7 @@ fn auto_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<K
     Err(format!("device compute_{device} is older than every arch supported by NVRTC (sm_{min}..sm_{max})"))
 }
 
+#[cfg(not(rstsr_hip))]
 fn cubin_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<KernelArch, String> {
     if let Some(archs) = non_empty(supported)? {
         if !archs.contains(&device) {
@@ -428,8 +507,18 @@ fn cubin_target(device: u32, supported: Option<&[u32]>) -> core::result::Result<
     Ok(KernelArch::Cubin(device))
 }
 
+/// The hostability verdict of an explicit override: the requested number on
+/// CUDA (the notice re-derives the verdict), the override-matches-native
+/// boolean on HIP.
+#[cfg(not(rstsr_hip))]
+type HostabilityCheck = u32;
+#[cfg(rstsr_hip)]
+type HostabilityCheck = bool;
+
 /// Map one `RSTSR_CUDA_ARCH` request to a target; the policy is pure and
-/// testable.
+/// testable. [HIP] the resolution happens in `arch_target` instead (one
+/// native gfx target), so the whole CUDA policy stays out of the HIP build.
+#[cfg(not(rstsr_hip))]
 fn resolve_arch(
     request: ArchRequest,
     device: u32,
@@ -441,27 +530,29 @@ fn resolve_arch(
         ArchRequest::Ptx => Ok(KernelArch::Ptx(device)),
         ArchRequest::Sm(n) => Ok(KernelArch::Cubin(n)),
         ArchRequest::Compute(n) => Ok(KernelArch::Ptx(n)),
+        // the CUDA policy has no gfx request (arch_target refuses it)
+        ArchRequest::Gfx(_) => Err("RSTSR_CUDA_ARCH=gfx<N> is the HIP spelling; this CUDA                                     build resolves auto/cubin/sm_N/compute_N/ptx".to_string()),
     }
 }
 
 fn log_enabled() -> bool {
     static LOG: OnceLock<bool> = OnceLock::new();
-    *LOG.get_or_init(|| matches!(std::env::var("RSTSR_CUDA_LOG").as_deref(), Ok("1") | Ok("true")))
+    *LOG.get_or_init(|| matches!(std::env::var(crate::backend::env_name("LOG")).as_deref(), Ok("1") | Ok("true")))
 }
 
 fn cache_dir() -> Option<PathBuf> {
-    if let Some(v) = std::env::var_os("RSTSR_CUDA_CACHE") {
+    if let Some(v) = std::env::var_os(crate::backend::env_name("CACHE")) {
         if v == "off" {
             return None;
         }
     }
-    if let Some(d) = std::env::var_os("RSTSR_CUDA_CACHE_DIR") {
+    if let Some(d) = std::env::var_os(crate::backend::env_name("CACHE_DIR")) {
         return Some(PathBuf::from(d));
     }
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))?;
-    Some(base.join("rstsr").join("cuda"))
+    Some(base.join("rstsr").join(crate::backend::CACHE_SUBDIR))
 }
 
 /// Per-ordinal compiled-kernel cache. Lives in `CudaOrdinalObj`'s
@@ -510,6 +601,10 @@ impl CudaOrdinalObj {
             return Ok(f);
         }
         let image = self.load_or_compile_image(key)?;
+        // HIP has no PTX JIT, so there is no PTX-version refusal to name: a
+        // load failure is a wrong-arch code object or a corrupt cache, and
+        // the driver's own message carries it.
+        #[cfg(not(rstsr_hip))]
         let module = self.context().load_module(image.into_module_image()).map_err(|e| {
             if e.0 == CUresult::CUDA_ERROR_UNSUPPORTED_PTX_VERSION {
                 self.unsupported_ptx_error(key)
@@ -517,6 +612,8 @@ impl CudaOrdinalObj {
                 map_driver_error(e)
             }
         })?;
+        #[cfg(rstsr_hip)]
+        let module = self.context().load_module(image.into_module_image()).map_err(map_driver_error)?;
         let function = Arc::new(module.load_function(&key.name).map_err(map_driver_error)?);
         let cache = self.kernel_cache();
         let mut entries = cache.entries.lock().unwrap_or_else(|e| e.into_inner());
@@ -525,8 +622,9 @@ impl CudaOrdinalObj {
     }
 
     /// The driver refused a PTX image; for an `auto` cap, name both limits.
+    #[cfg(not(rstsr_hip))]
     fn unsupported_ptx_error(&self, key: &KernelKey) -> Error {
-        let raw = std::env::var("RSTSR_CUDA_ARCH").unwrap_or_else(|_| "<unset>".to_string());
+        let raw = std::env::var(crate::backend::env_name("ARCH")).unwrap_or_else(|_| "<unset>".to_string());
         let capped = match self.device_number().ok() {
             Some(d) if matches!(arch_override(), ArchRequest::Auto) && key.arch.number() != d => {
                 Some((key.arch.number(), d))
@@ -559,17 +657,41 @@ impl CudaOrdinalObj {
     fn compile_now(&self, key: &KernelKey) -> Result<KernelImage> {
         let options: Vec<String> = key.options.split('\u{1}').map(|s| s.to_string()).collect();
         let arch = key.arch.as_str();
-        if matches!(key.arch, KernelArch::Cubin(_)) {
-            let cubin = compile::compile_cubin(&key.source, &arch, &options).map_err(|e| {
-                rstsr_error!(DeviceError, "NVRTC CUBIN compile failed for kernel `{}` ({}): {e}", key.name, arch)
-            })?;
-            return Ok(KernelImage::Cubin(cubin));
+        #[cfg(not(rstsr_hip))]
+        {
+            if matches!(key.arch, KernelArch::Cubin(_)) {
+                let cubin = compile::compile_cubin(&key.source, &arch, &options).map_err(|e| {
+                    rstsr_error!(DeviceError, "NVRTC CUBIN compile failed for kernel `{}` ({}): {e}", key.name, arch)
+                })?;
+                return Ok(KernelImage::Cubin(cubin));
+            }
+            let arch = arch_static(&arch);
+            let opts = CompileOptions { arch: Some(arch), options, ..Default::default() };
+            let ptx = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts)
+                .map_err(|e| rstsr_error!(DeviceError, "NVRTC compile failed for kernel `{}`: {e:?}", key.name))?;
+            Ok(KernelImage::Ptx(ptx.to_src()))
         }
-        let arch = arch_static(&arch);
-        let opts = CompileOptions { arch: Some(arch), options, ..Default::default() };
-        let ptx = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts)
-            .map_err(|e| rstsr_error!(DeviceError, "NVRTC compile failed for kernel `{}`: {e:?}", key.name))?;
-        Ok(KernelImage::Ptx(ptx.to_src()))
+        // [HIP] hipRTC: one structured-options path; the target arch rides in
+        // `options` (`--offload-arch=gfx…`), so hipRTC never detects the
+        // *current* device and a non-default ordinal gets its own arch.
+        #[cfg(rstsr_hip)]
+        {
+            let options: Vec<String> = options.into_iter().chain([format!("--offload-arch={arch}")]).collect();
+            let opts = CompileOptions {
+                include_paths: nvrtc_include_dirs().to_vec(),
+                // RSTSR_CUDA_STRICT_FP: forbid FMA contraction (clang spelling)
+                fmad: (!strict_fp()).then_some(true),
+                options,
+                ..Default::default()
+            };
+            let code = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts)
+                .map_err(|e| rstsr_error!(DeviceError, "hipRTC compile failed for kernel `{}`: {e}", key.name))?;
+            let bytes = match code {
+                Ptx::Bytes(bytes) => bytes,
+                _ => return Err(rstsr_error!(DeviceError, "hipRTC returned a non-binary code object")),
+            };
+            Ok(KernelImage::Cubin(bytes))
+        }
     }
 
     /// Resolved target of this ordinal; `auto` is cached after the first
@@ -579,6 +701,7 @@ impl CudaOrdinalObj {
         // the disk-cache hash, so overriding it here cannot leave the three out of step.
         let request = arch_override();
         let (target, hostability_check) = match request {
+            #[cfg(not(rstsr_hip))]
             ArchRequest::Auto => {
                 let cached = self.arch_slot.get_or_init(|| self.resolve_auto_target());
                 let target = match cached {
@@ -587,12 +710,29 @@ impl CudaOrdinalObj {
                 };
                 (target, None)
             },
+            // [HIP] hipRTC emits a native code object only; `cubin` is its alias
+            #[cfg(rstsr_hip)]
+            ArchRequest::Auto | ArchRequest::Cubin => {
+                let cached = self.arch_slot.get_or_init(|| self.resolve_auto_target());
+                let target = match cached {
+                    Ok(t) => *t,
+                    Err(e) => return Err(rstsr_error!(DeviceError, "arch query failed: {e}")),
+                };
+                (target, None)
+            },
+            #[cfg(not(rstsr_hip))]
             ArchRequest::Cubin => {
                 let device = self.device_number()?;
                 let target = resolve_arch(request, device, compile::supported_archs())
-                    .map_err(|e| rstsr_error!(DeviceError, "RSTSR_CUDA_ARCH=cubin: {e}"))?;
+                    .map_err(|e| rstsr_error!(DeviceError, "{}={}: {e}", crate::backend::env_name("ARCH"), "cubin"))?;
                 (target, None)
             },
+            #[cfg(rstsr_hip)]
+            ArchRequest::Gfx(n) => {
+                let native = self.gfx_arch_number()?;
+                (KernelArch::Gfx(n), Some(n == native))
+            },
+            #[cfg(not(rstsr_hip))]
             request => {
                 let device = self.device_number()?;
                 let target = resolve_arch(request, device, compile::supported_archs())
@@ -603,27 +743,62 @@ impl CudaOrdinalObj {
                 };
                 (target, hostability_check)
             },
+            #[cfg(rstsr_hip)]
+            request => return Err(rstsr_error!(
+                DeviceError,
+                "{}={request:?} has no HIP meaning: hipRTC emits a native gfx code object only (no PTX JIT, no cross-arch fallback); use auto, cubin, or gfx<N>",
+                crate::backend::env_name("ARCH")
+            )),
         };
         self.note_arch(target, hostability_check);
         Ok(target)
     }
 
+    /// The numeric `gfx` arch of this ordinal (e.g. `gfx1201` -> 1201), from
+    /// the device properties' `gcnArchName` (feature suffixes like
+    /// `:xnack-` stripped, as hipRTC spells targets).
+    #[cfg(rstsr_hip)]
+    pub(crate) fn gfx_arch_number(&self) -> Result<u32> {
+        use std::ffi::CStr;
+        let props = hiprc::hip::result::device::get_properties(self.ordinal() as i32).map_err(map_driver_error)?;
+        // SAFETY: `gcnArchName` is a NUL-terminated device-property array
+        let name = unsafe { CStr::from_ptr(props.gcnArchName.as_ptr()) }.to_string_lossy();
+        let base = name.split(':').next().unwrap_or(&name);
+        let digits = base
+            .strip_prefix("gfx")
+            .ok_or_else(|| rstsr_error!(DeviceError, "device arch {base:?} is not a gfx name"))?;
+        digits.parse::<u32>().map_err(|_| rstsr_error!(DeviceError, "device arch {base:?} has no numeric gfx number"))
+    }
+
+    #[cfg(not(rstsr_hip))]
     fn device_number(&self) -> Result<u32> {
         let (major, minor) = self.compute_capability_f()?;
         Ok((major as u32) * 10 + (minor as u32))
     }
 
+    #[cfg(not(rstsr_hip))]
     fn resolve_auto_target(&self) -> Result<KernelArch> {
         let device = self.device_number()?;
         let target = auto_target(device, compile::supported_archs()).map_err(|e| rstsr_error!(DeviceError, "{e}"))?;
         if let KernelArch::Ptx(n) = target {
-            eprintln!("rstsr-cuda: NVRTC cannot target native sm_{device}; compiling compute_{n} PTX instead");
+            eprintln!(
+                "rstsr-{}: NVRTC cannot target native sm_{device}; compiling compute_{n} PTX instead",
+                crate::backend::BACKEND_LOWER
+            );
         }
         Ok(target)
     }
 
-    fn note_arch(&self, target: KernelArch, hostability_check: Option<u32>) {
+    /// [HIP] the native gfx target: hipRTC emits that code object, and there
+    /// is no supported-arch query to consult.
+    #[cfg(rstsr_hip)]
+    fn resolve_auto_target(&self) -> Result<KernelArch> {
+        Ok(KernelArch::Gfx(self.gfx_arch_number()?))
+    }
+
+    fn note_arch(&self, target: KernelArch, hostability_check: Option<HostabilityCheck>) {
         self.arch_notice_slot.get_or_init(|| {
+            #[cfg(not(rstsr_hip))]
             if let Some(n) = hostability_check {
                 debug_assert_eq!(target.number(), n);
                 if let Ok((major, minor)) = self.compute_capability_f() {
@@ -633,16 +808,30 @@ impl CudaOrdinalObj {
                     };
                     if !hostable {
                         eprintln!(
-                            "rstsr-cuda: compiling {target} on compute_{major}{minor}; it is a \
-                             cross-compile target and will not load on this device"
+                            "rstsr-{}: compiling {target} on compute_{major}{minor}; it is a \
+                             cross-compile target and will not load on this device",
+                            crate::backend::BACKEND_LOWER
                         );
                     }
+                }
+            }
+            // [HIP] `hostability_check` is the override-matches-native verdict
+            #[cfg(rstsr_hip)]
+            if let Some(hostable) = hostability_check {
+                if !hostable {
+                    let native =
+                        self.gfx_arch_number().map(|n| format!("gfx{n}")).unwrap_or_else(|_| "<unknown>".into());
+                    eprintln!(
+                        "rstsr-{}: compiling {target} on native {native}; it is a cross-compile \
+                         target and will not load on this device",
+                        crate::backend::BACKEND_LOWER
+                    );
                 }
             }
             if !log_enabled() {
                 return;
             }
-            let raw = std::env::var("RSTSR_CUDA_ARCH").unwrap_or_else(|_| "<unset>".to_string());
+            let raw = std::env::var(crate::backend::env_name("ARCH")).unwrap_or_else(|_| "<unset>".to_string());
             let device = self
                 .compute_capability_f()
                 .map(|(major, minor)| format!("{major}.{minor}"))
@@ -651,8 +840,9 @@ impl CudaOrdinalObj {
             let cache = cache_dir().map(|p| p.display().to_string()).unwrap_or_else(|| "<off>".to_string());
             let artifact = target.artifact_extension();
             eprintln!(
-                "rstsr-cuda: kernel target: ordinal={} device={name:?} cc={device} raw={raw:?} \
+                "rstsr-{}: kernel target: ordinal={} device={name:?} cc={device} raw={raw:?} \
                  target={target} artifact={artifact} cache={cache} nvrtc={}",
+                crate::backend::BACKEND_LOWER,
                 self.ordinal(),
                 compile::nvrtc_version()
             );
@@ -662,6 +852,7 @@ impl CudaOrdinalObj {
 
 /// The load-failure message; `capped` is `(nvrtc, device)` when `auto` had
 /// to fall back to PTX on a newer device.
+#[cfg(not(rstsr_hip))]
 fn unsupported_ptx_message(name: &str, arch: KernelArch, raw: &str, capped: Option<(u32, u32)>) -> String {
     if let Some((n, d)) = capped {
         return format!(
@@ -680,7 +871,8 @@ fn unsupported_ptx_message(name: &str, arch: KernelArch, raw: &str, capped: Opti
 }
 
 fn read_cached_image(path: &Path, extension: &str) -> Option<KernelImage> {
-    if extension == "cubin" {
+    // every HIP artifact is an ELF code object (`hsaco`); CUDA carries `cubin`
+    if cfg!(rstsr_hip) || extension == "cubin" {
         let bytes = std::fs::read(path).ok()?;
         if bytes.starts_with(b"\x7fELF") {
             Some(KernelImage::Cubin(bytes))
@@ -729,6 +921,7 @@ pub fn make_key(ordinal: &CudaOrdinalObj, name: &str, source: &str, extra: &[&st
 
 /// Intern one `&'static str` per distinct arch (the safe NVRTC layer
 /// takes `&'static str`; the set is bounded by the visible devices).
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 fn arch_static(arch: &str) -> &'static str {
     static ARCHES: OnceLock<Mutex<HashMap<String, &'static str>>> = OnceLock::new();
     let mut guard = ARCHES.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap_or_else(|e| e.into_inner());
@@ -1003,6 +1196,7 @@ __device__ rstsr_usz rstsr_iter_offset(rstsr_usz lin, int rank,
 /// kernel body.
 pub(crate) fn assemble_source(includes: &[&str], body: &str) -> String {
     let mut s = String::from(CUDA_PRELUDE);
+    s.push_str(WARP_MASK_DEF);
     s.push_str(&crate::kernels::splice_includes(includes));
     let _ = write!(s, "\n{INDEX_HELPER}");
     let _ = write!(s, "\n{MATH_HELPER}");
@@ -1024,11 +1218,15 @@ mod tests {
         assert_eq!(parse_arch_override("ptx"), Some(ArchRequest::Ptx));
         assert_eq!(parse_arch_override("sm_80"), Some(ArchRequest::Sm(80)));
         assert_eq!(parse_arch_override("compute_120"), Some(ArchRequest::Compute(120)));
+        assert_eq!(parse_arch_override("gfx1201"), Some(ArchRequest::Gfx(1201)));
         // Only the documented spellings; a typo is warned about, not silently forced.
         for bad in [
             "AUTO",
             "CUBIN",
             "PTX",
+            "GFX1201",
+            "gfx1201 ",
+            "gfx12o1",
             "sm_",
             "compute_",
             "sm_x",
@@ -1046,29 +1244,39 @@ mod tests {
     fn arch_numbers_compare_like_capabilities() {
         assert_eq!(KernelArch::Ptx(80).number(), 80);
         assert_eq!(KernelArch::Cubin(120).number(), 120);
+        #[cfg(rstsr_hip)]
+        {
+            assert_eq!(KernelArch::Gfx(1201).number(), 1201);
+            assert_eq!(KernelArch::Gfx(1201).as_str(), "gfx1201");
+            assert_eq!(KernelArch::Gfx(1201).artifact_extension(), "hsaco");
+        }
         assert!(KernelArch::Ptx(86).number() > KernelArch::Ptx(80).number());
         assert!(KernelArch::Ptx(86).number() < KernelArch::Ptx(90).number());
     }
 
     #[test]
+    #[cfg(not(rstsr_hip))]
     fn auto_target_prefers_native_cubin() {
         assert_eq!(auto_target(86, Some(&[70, 75, 80, 86])), Ok(KernelArch::Cubin(86)));
         assert_eq!(auto_target(86, None), Ok(KernelArch::Cubin(86)));
     }
 
     #[test]
+    #[cfg(not(rstsr_hip))]
     fn auto_target_caps_to_nvrtc_and_falls_back_to_ptx() {
         assert_eq!(auto_target(89, Some(&[70, 75, 80, 86])), Ok(KernelArch::Ptx(86)));
         assert_eq!(auto_target(82, Some(&[70, 75, 80, 86])), Ok(KernelArch::Ptx(80)));
     }
 
     #[test]
+    #[cfg(not(rstsr_hip))]
     fn auto_target_refuses_a_device_older_than_nvrtc() {
         assert!(auto_target(60, Some(&[70, 75, 80])).is_err());
         assert!(auto_target(86, Some(&[])).is_err());
     }
 
     #[test]
+    #[cfg(not(rstsr_hip))]
     fn cubin_target_requires_nvrtc_support() {
         assert_eq!(cubin_target(86, Some(&[70, 86])), Ok(KernelArch::Cubin(86)));
         assert_eq!(cubin_target(86, None), Ok(KernelArch::Cubin(86)));
@@ -1077,6 +1285,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(rstsr_hip))]
     fn aliases_resolve_to_the_same_target() {
         let supported = Some(&[70, 75, 80, 86][..]);
         assert_eq!(resolve_arch(ArchRequest::Auto, 86, supported), resolve_arch(ArchRequest::Cubin, 86, supported));
@@ -1106,14 +1315,17 @@ mod tests {
     }
 
     #[test]
+    #[cfg(not(rstsr_hip))]
     fn unsupported_ptx_message_names_both_limits_only_when_capped() {
         let capped = unsupported_ptx_message("k", KernelArch::Ptx(86), "auto", Some((86, 89)));
-        for needle in ["compute_86", "sm_89", "RSTSR_CUDA_ARCH=\"auto\""] {
+        let arch_env = crate::backend::env_name("ARCH");
+        for needle in ["compute_86", "sm_89", &format!("{arch_env}=\"auto\"")] {
             assert!(capped.contains(needle), "{capped}");
         }
         let explicit = unsupported_ptx_message("k", KernelArch::Ptx(86), "ptx", None);
-        assert!(explicit.contains("RSTSR_CUDA_ARCH=cubin"));
-        assert!(explicit.contains("RSTSR_CUDA_ARCH=\"ptx\""));
+        let arch_env = crate::backend::env_name("ARCH");
+        assert!(explicit.contains(&format!("{arch_env}=cubin")));
+        assert!(explicit.contains(&format!("{arch_env}=\"ptx\"")));
         assert!(!explicit.contains("NVRTC cannot target"));
     }
 
@@ -1123,5 +1335,10 @@ mod tests {
         assert_eq!(KernelArch::Ptx(86).artifact_extension(), "ptx");
         assert_eq!(KernelArch::Cubin(86).to_string(), "sm_86");
         assert_eq!(KernelArch::Ptx(86).to_string(), "compute_86");
+        #[cfg(rstsr_hip)]
+        {
+            assert_eq!(KernelArch::Gfx(1201).artifact_extension(), "hsaco");
+            assert_eq!(KernelArch::Gfx(1201).to_string(), "gfx1201");
+        }
     }
 }

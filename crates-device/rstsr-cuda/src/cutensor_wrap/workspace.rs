@@ -2,6 +2,9 @@
 
 use crate::buffer::CudaBuffer;
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 /// An owning device workspace passed to the cuTENSOR execute calls.
@@ -133,7 +136,7 @@ mod tests {
         let b = rt::asarray((bv, &device)).into_shape([k, n]);
         let mut d = rt::asarray((dv, &device)).into_shape([m, n]);
         let ident = sys::cutensorOperator_t::CUTENSOR_OP_IDENTITY;
-        crate::cutensor_wrap::contract(
+        let result = crate::cutensor_wrap::contract(
             &device,
             a.view(),
             &[0, 1],
@@ -148,8 +151,19 @@ mod tests {
             0.0f64,
             crate::cutensor_wrap::compute_desc::desc_64f().unwrap(),
             None,
-        )
-        .expect("contraction without workspace");
+        );
+        match result {
+            Ok(()) => {},
+            // hipTensor on some devices (gfx1201 included) rejects the f64 descriptor with
+            // `ARCH_MISMATCH`; that is a decline, and it must still leave the slot empty.
+            #[cfg(rstsr_hip)]
+            Err(err) => {
+                let text = err.to_string();
+                assert!(text.contains("ARCH_MISMATCH"), "unexpected failure: {text}");
+            },
+            #[cfg(not(rstsr_hip))]
+            Err(err) => panic!("contraction without workspace failed: {err}"),
+        }
         assert_eq!(device.cutensor_workspace_bytes(), 0, "no stream workspace was allocated");
     }
 }

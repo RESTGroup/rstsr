@@ -1,11 +1,15 @@
 //! Tensor descriptors: extent, stride, dtype and pointer alignment of one operand.
 
+use crate::backend::TENSOR_LOWER as tensor_backend;
 use crate::cutensor_wrap::dtype::CutensorDType;
 use crate::cutensor_wrap::error::{self, Stage};
 use crate::cutensor_wrap::handle::CutensorHandle;
 use crate::cutensor_wrap::operation::OperandPlan;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// The alignment of `cudaMalloc`, which cuTENSOR's own examples declare.
 const MAX_ALIGNMENT: usize = 256;
@@ -32,7 +36,7 @@ fn validate_layout(extent: &[usize], stride: &[isize]) -> Result<(Vec<i64>, Vec<
     if extent.len() != stride.len() {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: tensor descriptor: extent length {} does not match stride length {}",
+            "{tensor_backend}: tensor descriptor: extent length {} does not match stride length {}",
             extent.len(),
             stride.len()
         ));
@@ -40,14 +44,14 @@ fn validate_layout(extent: &[usize], stride: &[isize]) -> Result<(Vec<i64>, Vec<
     if let Some(&s) = stride.iter().find(|&&s| s < 0) {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: tensor descriptor: negative stride {s} (flip the operand into a \
+            "{tensor_backend}: tensor descriptor: negative stride {s} (flip the operand into a \
              materialized copy first; cuTENSOR has no negative strides)"
         ));
     }
     if let Some(&e) = extent.iter().find(|&&e| e == 0) {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: tensor descriptor: zero extent {e} (empty operands are refused; \
+            "{tensor_backend}: tensor descriptor: zero extent {e} (empty operands are refused; \
              cuTENSOR rejects them with a bare INVALID_VALUE)"
         ));
     }
@@ -105,7 +109,7 @@ impl TensorDescriptor {
                 if !a.is_power_of_two() || (a as usize) < esz {
                     return Err(rstsr_error!(
                         InvalidValue,
-                        "cutensor: tensor descriptor: declared alignment {a} must be a power of \
+                        "{tensor_backend}: tensor descriptor: declared alignment {a} must be a power of \
                          two and at least the element size {esz}"
                     ));
                 }
@@ -116,7 +120,7 @@ impl TensorDescriptor {
                 if computed < esz {
                     return Err(rstsr_error!(
                         InvalidValue,
-                        "cutensor: tensor descriptor: the operand pointer's alignment \
+                        "{tensor_backend}: tensor descriptor: the operand pointer's alignment \
                          ({computed} bytes) is below its element size ({esz} bytes)"
                     ));
                 }

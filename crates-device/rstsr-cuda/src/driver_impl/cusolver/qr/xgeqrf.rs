@@ -22,6 +22,9 @@ use crate::linalg::lapack_qr::geqrf::CusolverGeqrfDriverAPI;
 use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{cusolverDnXgeqrf, cusolverDnXgeqrf_bufferSize};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// One column-major `cusolverDnXgeqrf` call, enqueued on the handle's stream;
 /// `tau` and `info` are written to device memory.
@@ -205,7 +208,7 @@ pub(crate) unsafe fn geqrf_work<T: CudaBlasFloat + CusolverScalar>(
     let handle = device
         .stream()
         .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+        .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::SOLVER_UNAVAILABLE))?;
     // SAFETY: live operands; the workspace pair is sized by the driver tier
     match unsafe { geqrf_work_on_handle(device, handle.cu(), order, m, n, a, lda, tau, params, workspace, info)? } {
         CusolverCallOutcome::Ran => Ok(()),

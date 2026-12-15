@@ -5,6 +5,9 @@ use crate::prelude_dev::*;
 use crate::registry::{ordinal_obj, CudaOrdinalObj};
 use core::mem::MaybeUninit;
 use cudarc::driver::{CudaContext, ValidAsZeroBits};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 /// Device of page-locked host tensors (`Raw = PinnedBuffer<T>`).

@@ -12,6 +12,7 @@
 //! one-shot with `CUTENSOR_OP_CONJ` (advanced usage; see the module doc of
 //! `einsum`).
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::cutensor_wrap::CutensorDType;
 use crate::einsum::engine::{alloc_contig, run_plan};
 use crate::einsum::parse::{self, ZeroCase};
@@ -35,13 +36,13 @@ where
     T::Scalar: num::One,
 {
     let views = operands.view_list();
-    rstsr_assert!(!views.is_empty(), InvalidValue, "cuda einsum: at least one operand is required")?;
+    rstsr_assert!(!views.is_empty(), InvalidValue, "{backend} einsum: at least one operand is required")?;
     let dev = views[0].device().clone();
     for (i, v) in views.iter().enumerate().skip(1) {
         rstsr_assert!(
             v.device().same_device(&dev),
             DeviceMismatch,
-            "cuda einsum: operand {i} is on another device than operand 0"
+            "{backend} einsum: operand {i} is on another device than operand 0"
         )?;
     }
     let shapes: Vec<Vec<usize>> = views.iter().map(|v| v.shape().to_vec()).collect();
@@ -53,13 +54,13 @@ where
         rstsr_assert!(
             !out.layout().is_broadcasted(),
             InvalidLayout,
-            "cuda einsum: the output must not be a broadcast view (stride 0 with extent > 1)"
+            "{backend} einsum: the output must not be a broadcast view (stride 0 with extent > 1)"
         )?;
         rstsr_assert_eq!(
             out.shape().as_slice(),
             out_shape.as_slice(),
             InvalidLayout,
-            "cuda einsum: the output's shape does not match the contraction"
+            "{backend} einsum: the output's shape does not match the contraction"
         )?;
     }
 
@@ -109,10 +110,7 @@ where
     T::Scalar: num::One,
 {
     if dev.ordinal_obj().cutensor().is_none() {
-        return Err(rstsr_error!(
-            UnImplemented,
-            "cuda einsum: libcutensor is not loadable on this machine (no fallback engine)"
-        ));
+        return Err(rstsr_error!(UnImplemented, "{backend} einsum: {}", crate::backend::TENSOR_NOT_LOADABLE));
     }
     let steps = path::plan(subscripts, shapes, optimize, memory_limit)?;
     run_plan(dev, problem, &steps, views, out)

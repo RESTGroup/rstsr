@@ -9,6 +9,7 @@
 //! fallback list is attempted in order, and an exhausted list raises
 //! `UnImplemented` naming every attempt.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::compute_mode::{resolve_rules_for_output, rule_label, trace_linalg_line, ComputePolicy, OutputType};
 use crate::cublas_wrap::gate::{
     acquire_cublas_workspace, blas3_controls, verify_readback_for, ClassicAsk, CublasRuntime,
@@ -23,6 +24,9 @@ use crate::linalg::blas3::trsm::CublasTrsmDriverAPI;
 use crate::prelude_dev::*;
 use cudarc::cublas::sys::{cublasCtrsm_v2, cublasDtrsm_v2, cublasStrsm_v2, cublasZtrsm_v2};
 use duplicate::duplicate_item;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 use std::sync::Arc;
 
@@ -200,7 +204,7 @@ where
         let blas = device
             .stream()
             .cublas()
-            .ok_or_else(|| rstsr_error!(UnImplemented, "cublas: cuBLAS is not available on this device"))?;
+            .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::BLAS_UNAVAILABLE))?;
         let args = trsm_args(side, uplo, transa, diag, m, n, lda, ldb)?;
         run_with_rules(device, blas, &args, T::OUTPUT_TYPE, &alpha, ptr_a, ptr_b)
     }
@@ -323,7 +327,7 @@ unsafe fn run_with_rules<T: CublasTrsmScalar>(
     }
     rstsr_raise!(
         UnImplemented,
-        "cuda trsm: no compute rule serves the output type {output} (workspace_policy {:?}); attempted: {}; \
+        "{backend} trsm: no compute rule serves the output type {output} (workspace_policy {:?}); attempted: {}; \
          append ComputePolicy::Effective to the compute_fallback rules to run with library-default arithmetic",
         flags.workspace_policy,
         reasons.join("; ")

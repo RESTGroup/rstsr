@@ -49,7 +49,11 @@
 //! because `__syncwarp()` forces the warp back together after the output guard, which is divergent
 //! whenever several outputs share a warp.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 use super::reduce_plan::{ReducePlan, BLOCK};
@@ -138,6 +142,7 @@ fn render(template: &str, subs: &[(&str, &str)]) -> String {
 
 fn assemble(includes: &[&str], body: &str) -> String {
     let mut s = String::from(crate::kernel::CUDA_PRELUDE);
+    s.push_str(crate::kernel::WARP_MASK_DEF);
     s.push_str(&super::splice_includes(includes));
     let _ = write!(s, "\n{body}");
     s
@@ -199,11 +204,11 @@ where
     let grid_blocks = n_out.div_ceil(opb);
     // one block per output tile: the grid is a u32 in the driver API
     if grid_blocks > u32::MAX as usize {
-        rstsr_raise!(UnImplemented, "cuda vecdot: grid exceeds u32")?;
+        rstsr_raise!(UnImplemented, "{backend} vecdot: grid exceeds u32")?;
     }
     if !lanes.is_power_of_two() || block % lanes != 0 {
         // A malformed plan is a bug in `classify_reduce`, not a user error; say so loudly.
-        rstsr_raise!(InvalidLayout, "cuda vecdot: plan has lanes={lanes}, block={block}")?;
+        rstsr_raise!(InvalidLayout, "{backend} vecdot: plan has lanes={lanes}, block={block}")?;
     }
 
     let exec = device.stream();

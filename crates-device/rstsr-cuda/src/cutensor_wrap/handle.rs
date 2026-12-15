@@ -1,9 +1,13 @@
 //! The cuTENSOR library handle.
 
+use crate::backend::TENSOR_LOWER as tensor_backend;
 use crate::cutensor_wrap::error::{self, Stage};
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
 use cudarc::driver::CudaContext;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Whether `libcutensor` can be loaded on this machine (no panic). Under `dynamic-linking` the
@@ -145,7 +149,7 @@ impl CutensorHandle {
 
     fn cache_file(path: impl AsRef<std::path::Path>) -> Result<std::ffi::CString> {
         std::ffi::CString::new(path.as_ref().as_os_str().to_string_lossy().as_bytes())
-            .map_err(|_| rstsr_error!(InvalidValue, "cutensor: cache path contains a NUL byte"))
+            .map_err(|_| rstsr_error!(InvalidValue, "{tensor_backend}: cache path contains a NUL byte"))
     }
 
     /// Write the handle's plan cache to `path` (thread-safe per the header; no lock).
@@ -199,6 +203,12 @@ impl CutensorHandle {
     fn query_version() -> (u32, u32, u32) {
         // SAFETY: a pure version query; the library is loaded by the time a handle exists.
         let v = unsafe { sys::cutensorGetVersion() };
+        #[cfg(rstsr_hip)]
+        {
+            // hipTensor encodes major * 1_000_000 + minor * 1_000 + patch.
+            return ((v / 1_000_000) as u32, ((v / 1_000) % 1_000) as u32, (v % 1_000) as u32);
+        }
+        #[cfg(not(rstsr_hip))]
         ((v / 10000) as u32, ((v % 10000) / 100) as u32, (v % 100) as u32)
     }
 }

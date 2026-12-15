@@ -11,6 +11,9 @@ use crate::prelude_dev::*;
 use cudarc::driver::result;
 use cudarc::driver::sys::CUdeviceptr;
 use cudarc::driver::{DevicePtr, DevicePtrMut};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// Base device address of `raw` as a raw `CUdeviceptr` (byte view).
 pub(crate) fn base_ptr<T>(raw: &CudaBuffer<T>) -> CUdeviceptr {

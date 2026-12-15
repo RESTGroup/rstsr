@@ -40,6 +40,9 @@ use cudarc::cusolver::sys::{
     cusolverDnSsytrf_bufferSize, cusolverDnZsytrf, cusolverDnZsytrf_bufferSize,
 };
 use duplicate::duplicate_item;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 
 /// The scalars the `cusolverDn<t>sytrf` pair covers: one routine per dtype.
@@ -280,13 +283,7 @@ where
         let hermitian = HERMI && T::IS_COMPLEX;
         if hermitian {
             // the Hermitian form has no legacy route
-            rstsr_assert!(
-                xhetrf_available(),
-                UnImplemented,
-                "cusolver: the Hermitian (complex) factorization needs `cusolverDnXhetrf` (CUDA 13.4), \
-                 which this cuSOLVER library does not export; the legacy `?sytrf` factors the \
-                 symmetric matrix, not the Hermitian one"
-            )?;
+            rstsr_assert!(xhetrf_available(), UnImplemented, "{}", crate::backend::SOLVER_XHETRF_MISSING)?;
         }
         if hermitian || xsytrf_available() {
             let mut pivots: Tensor<i64, DeviceCuda, Ix1> = zeros_f(([n], device))?.into_dim::<Ix1>();
@@ -372,21 +369,31 @@ mod tests {
         let mut ipiv = rt::asarray((vec![0i32; 2], [2].c(), &device)).into_dim::<Ix1>();
         let info = InfoSlot::new_f(device.stream(), "Lapack HETRF", InfoRule::NegativeOnly).rstsr_unwrap();
         // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
-        unsafe {
+        let result = unsafe {
             <DeviceCuda as CusolverSytrfDriverAPI<Complex<f64>, true>>::driver_sytrf(
                 &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
             )
+        };
+        #[cfg(rstsr_hip)]
+        {
+            let err = result.expect_err("hipSOLVER has no Hermitian complex factorization");
+            let text = err.to_string();
+            assert!(text.contains("Xhetrf"), "{text}");
+            return;
         }
-        .rstsr_unwrap();
-        info.report(&device, a.view()).rstsr_unwrap();
-        let view = a.view();
-        let contig = view.to_contig(RowMajor);
-        let host = DeviceToCpuAPI::<Complex<f64>>::to_cpu_vec(contig.storage()).rstsr_unwrap();
-        assert!((host[0] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
-        assert!((host[2] - Complex::new(0.5, -0.5)).norm() < 1e-14, "{host:?}");
-        assert!((host[3] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
-        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
-        assert_eq!(pivots, [1, 2]);
+        #[cfg(not(rstsr_hip))]
+        {
+            result.rstsr_unwrap();
+            info.report(&device, a.view()).rstsr_unwrap();
+            let view = a.view();
+            let contig = view.to_contig(RowMajor);
+            let host = DeviceToCpuAPI::<Complex<f64>>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+            assert!((host[0] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+            assert!((host[2] - Complex::new(0.5, -0.5)).norm() < 1e-14, "{host:?}");
+            assert!((host[3] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+            let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+            assert_eq!(pivots, [1, 2]);
+        }
     }
 
     /// The pinned legacy arm, as on a library without the generic entry: the

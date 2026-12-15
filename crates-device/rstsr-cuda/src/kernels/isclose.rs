@@ -9,6 +9,7 @@
 use super::elementwise::{plan_bytes, planned_function, subs_disc, PlanBytes};
 use super::plan::plan_operand;
 use super::reduce_unary::render;
+use crate::backend::BACKEND_LOWER as backend;
 use crate::buffer::CudaBuffer;
 use crate::dtype::CudaDType;
 use crate::kernel::{assemble_source, make_key, order_input, FlatLaunch};
@@ -29,7 +30,7 @@ const WARP_AND_STORE: &str = r#"
     __syncwarp();
     const int lane = (int)((unsigned)threadIdx.x & (unsigned)(warpSize - 1));
     for (int off = warpSize >> 1; off > 0; off >>= 1) {
-        int other = __shfl_down_sync(0xffffffffu, acc, off);
+        int other = __shfl_down_sync(RSTSR_WARP_MASK, acc, off);
         acc = ((lane + off < warpSize) ? (acc & other) : acc);
     }
     if (lane == 0) { parts[blockIdx.x] = acc; }
@@ -103,7 +104,7 @@ where
         + DeviceToCpuAPI<i32>,
 {
     let n = la.size();
-    rstsr_assert_eq!(n, lb.size(), InvalidLayout, "cuda allclose: operand layouts have different sizes")?;
+    rstsr_assert_eq!(n, lb.size(), InvalidLayout, "{backend} allclose: operand layouts have different sizes")?;
     let order = device.default_order();
     let pa = plan_operand(la, order, n);
     let pb = plan_operand(lb, order, n);

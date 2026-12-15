@@ -1,0 +1,66 @@
+//! RSTSR HIP (ROCm) device backend — the `rstsr-cuda` twin on `hiprc`.
+//!
+//! Every module here is a **symlink** into `../rstsr-cuda/src/` (one physical
+//! source tree compiled twice, once against cudarc, once against
+//! `hiprc::import_as_cuda`); the shared files select their HIP arms on the
+//! crate-private `cfg(rstsr_hip)` the build script sets unconditionally.
+//!
+//! - [`DeviceHip`]: the canonical HIP device type (a zero-cost alias of the shared `DeviceCuda`
+//!   struct the shared tree spells; both spellings are the same nominal type).
+//! - [`hiprc`] / [`cudarc`]: the `hiprc` bindings and its `import_as_cuda` layer under the name the
+//!   shared sources spell, so their `use cudarc::…` lines compile unchanged.
+//!
+//! The module list mirrors `rstsr-cuda`'s `lib.rs`; see that crate's
+//! documentation for the per-module surface and the execution model (it is the
+//! same code: streams, kernels through hipRTC code objects, hipBLAS/hipBLASLt/
+//! hipSOLVER machine layers, hipTensor where the hardware serves).
+
+#![allow(clippy::needless_return)]
+
+pub mod adv_index_ops;
+pub mod arg_ops;
+pub mod assignment;
+pub(crate) mod backend;
+pub mod buffer;
+pub mod compute_mode;
+pub mod conversion;
+pub mod cpu;
+pub mod creation;
+pub mod cublas_wrap;
+pub mod cusolver_wrap;
+#[cfg(cutensor_bindings)]
+pub mod cutensor_wrap;
+pub mod device;
+pub mod driver_impl;
+pub mod dtype;
+#[cfg(cutensor_bindings)]
+pub mod einsum;
+pub mod error;
+pub mod event;
+pub mod flags;
+pub mod format;
+pub mod kernel;
+pub(crate) mod kernels;
+pub mod linalg;
+pub mod matmul;
+pub mod pinned;
+pub mod prelude;
+pub mod prelude_dev;
+
+pub(crate) mod kernels_ops;
+pub mod operators;
+pub mod reduce_ops;
+pub mod registry;
+pub mod scan_ops;
+pub mod stream;
+pub mod sync;
+pub mod transfer;
+
+/// Re-exported HIP bindings (`hiprc`, and the `import_as_cuda` compatibility
+/// layer under the name the shared sources spell).
+pub use hiprc;
+pub use hiprc::import_as_cuda as cudarc;
+
+/// The canonical HIP device name: the shared tree spells the struct
+/// `DeviceCuda`; both spellings are the same zero-cost type.
+pub use crate::device::DeviceCuda as DeviceHip;

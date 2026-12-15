@@ -37,6 +37,7 @@
 //!   are a separate increment.
 
 #![allow(clippy::type_complexity)]
+use crate::backend::BACKEND_LOWER as backend;
 
 use core::mem::MaybeUninit;
 
@@ -83,11 +84,11 @@ where
     ) -> Result<()> {
         let (lc, la) = (lc.to_dim::<IxD>()?, la.to_dim::<IxD>()?);
         let axis = rstsr_check_axis!(axis as isize, lc.ndim())?;
-        check_rest_shapes(lc.shape(), la.shape(), axis, "cuda index_select")?;
+        check_rest_shapes(lc.shape(), la.shape(), axis, "{backend} index_select")?;
         if lc.shape()[axis] != indices.len() {
             rstsr_raise!(
                 InvalidLayout,
-                "cuda index_select: axis {axis} of the output is {} but {} indices were given",
+                "{backend} index_select: axis {axis} of the output is {} but {} indices were given",
                 lc.shape()[axis],
                 indices.len()
             )?;
@@ -98,7 +99,7 @@ where
             if max >= la.shape()[axis] {
                 rstsr_raise!(
                     IndexError,
-                    "cuda index_select: index {max} is out of range for axis {axis} of extent {}",
+                    "{backend} index_select: index {max} is out of range for axis {axis} of extent {}",
                     la.shape()[axis]
                 )?;
             }
@@ -130,11 +131,11 @@ where
         lvalue: &Layout<IxD>,
     ) -> Result<()> {
         let axis = rstsr_check_axis!(axis as isize, la.ndim())?;
-        check_rest_shapes(lvalue.shape(), la.shape(), axis, "cuda index_put")?;
+        check_rest_shapes(lvalue.shape(), la.shape(), axis, "{backend} index_put")?;
         if lvalue.shape()[axis] != indices.len() {
             rstsr_raise!(
                 InvalidLayout,
-                "cuda index_put: the value has {} on axis {axis} but {} indices were given",
+                "{backend} index_put: the value has {} on axis {axis} but {} indices were given",
                 lvalue.shape()[axis],
                 indices.len()
             )?;
@@ -143,7 +144,7 @@ where
             if max >= la.shape()[axis] {
                 rstsr_raise!(
                     IndexError,
-                    "cuda index_put: index {max} is out of range for axis {axis} of extent {}",
+                    "{backend} index_put: index {max} is out of range for axis {axis} of extent {}",
                     la.shape()[axis]
                 )?;
             }
@@ -155,7 +156,7 @@ where
             if let Some(w) = sorted.windows(2).find(|w| w[0] == w[1]) {
                 rstsr_raise!(
                     InvalidValue,
-                    "cuda index_put: index {} appears more than once; the CPU resolves repeats as \
+                    "{backend} index_put: index {} appears more than once; the CPU resolves repeats as \
                      last-write-wins, which is not expressible without an ordering between threads. \
                      Deduplicate the indices, or use the CPU device.",
                     w[0]

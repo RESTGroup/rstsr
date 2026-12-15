@@ -7,9 +7,13 @@ use super::symbols;
 use crate::compute_mode::{resolve_rules_for_output, rule_label, trace_linalg_line, ComputeMode, OutputType};
 use crate::flags::CudaRuntimeFlags;
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// The device and loaded-library facts a runtime capability check needs.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) struct CusolverRuntime {
     /// Compute capability, `(major, minor)`.
     pub cc: (i32, i32),
@@ -62,7 +66,7 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
     let solver = device
         .stream()
         .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+        .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::SOLVER_UNAVAILABLE))?;
     let flags = device.flags();
     let output = T::OUTPUT_TYPE;
     let rules = resolve_rules_for_output(Some(output), &flags.compute_fallback, None, output.name())?;
@@ -75,7 +79,14 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
             CusolverAsk::Run(scope) => scope,
             CusolverAsk::No(why) => {
                 if flags.trace_linalg {
-                    trace_linalg_line(routine, "cusolver", output, &label, rule.mode, &format!("declined ({why})"));
+                    trace_linalg_line(
+                        routine,
+                        crate::backend::SOLVER,
+                        output,
+                        &label,
+                        rule.mode,
+                        &format!("declined ({why})"),
+                    );
                 }
                 reasons.push(format!("{label}: {why}"));
                 continue;
@@ -85,16 +96,16 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
         let declined = match outcome {
             CusolverScopeOutcome::Called(CusolverCallOutcome::Ran) => {
                 if flags.trace_linalg {
-                    trace_linalg_line(routine, "cusolver", output, &label, rule.mode, "ran");
+                    trace_linalg_line(routine, crate::backend::SOLVER, output, &label, rule.mode, "ran");
                 }
                 return Ok(());
             },
             CusolverScopeOutcome::Called(CusolverCallOutcome::Declined(status))
             | CusolverScopeOutcome::CusolverStatus(status) => {
-                format!("cuSOLVER status {status:?}")
+                format!("{} status {status:?}", crate::backend::SOLVER)
             },
             CusolverScopeOutcome::MissingSymbol(sym) => {
-                format!("the loaded libcusolver does not export {sym}")
+                format!("the loaded {} does not export {sym}", crate::backend::LIBSOLVER)
             },
         };
         if flags.trace_linalg {
@@ -104,8 +115,9 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
     }
     rstsr_raise!(
         UnImplemented,
-        "cuda {routine}: no compute rule serves the output type {} (verify_compute {}); attempted: {}; \
+        "{} {routine}: no compute rule serves the output type {} (verify_compute {}); attempted: {}; \
          append ComputePolicy::Effective to the compute_fallback rules to run with library-default arithmetic",
+        crate::backend::BACKEND_LOWER,
         output.name(),
         flags.verify_compute,
         reasons.join("; ")
@@ -114,34 +126,54 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
 
 /// Whether the loaded library can run BF16x9 `f32` emulation: Blackwell hardware with a
 /// 12.0.7-or-newer libcusolver exporting the math-mode and emulation-strategy entries.
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) fn check_bf16x9_capability(rt: CusolverRuntime) -> core::result::Result<(), &'static str> {
-    crate::compute_mode::cc_serves_bf16x9(rt.cc)?;
-    if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_BF16X9) {
-        return Err("the loaded libcusolver has no BF16x9 emulation (cuSOLVER 12.0.7, CUDA 13.1, or newer)");
+    #[cfg(rstsr_hip)]
+    {
+        let _ = rt;
+        Err("hipSOLVER has no BF16x9 emulation controls")
     }
-    if !symbols::has_emulation_strategy() {
-        return Err("the loaded libcusolver does not export cusolverDnSetEmulationStrategy");
+    #[cfg(not(rstsr_hip))]
+    {
+        crate::compute_mode::cc_serves_bf16x9(rt.cc)?;
+        if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_BF16X9) {
+            return Err("the loaded libcusolver has no BF16x9 emulation (cuSOLVER 12.0.7, CUDA 13.1, or newer)");
+        }
+        if !symbols::has_emulation_strategy() {
+            return Err("the loaded libcusolver does not export cusolverDnSetEmulationStrategy");
+        }
+        if !symbols::has_math_mode() {
+            return Err("the loaded libcusolver does not export cusolverDnSetMathMode");
+        }
+        Ok(())
     }
-    if !symbols::has_math_mode() {
-        return Err("the loaded libcusolver does not export cusolverDnSetMathMode");
-    }
-    Ok(())
 }
 
 /// Whether the loaded library can run fixed-point `f64` emulation: compute capability 8.0 or
 /// newer with a 12.2.0-or-newer libcusolver exporting the math-mode and emulation-strategy entries.
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) fn check_fixedpoint_capability(rt: CusolverRuntime) -> core::result::Result<(), &'static str> {
-    crate::compute_mode::cc_serves_fixedpoint(rt.cc)?;
-    if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_FIXEDPOINT) {
-        return Err("the loaded libcusolver has no fixed-point FP64 emulation (cuSOLVER 12.2.0, CUDA 13.2, or newer)");
+    #[cfg(rstsr_hip)]
+    {
+        let _ = rt;
+        Err("hipSOLVER has no fixed-point FP64 emulation controls")
     }
-    if !symbols::has_emulation_strategy() {
-        return Err("the loaded libcusolver does not export cusolverDnSetEmulationStrategy");
+    #[cfg(not(rstsr_hip))]
+    {
+        crate::compute_mode::cc_serves_fixedpoint(rt.cc)?;
+        if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_FIXEDPOINT) {
+            return Err(
+                "the loaded libcusolver has no fixed-point FP64 emulation (cuSOLVER 12.2.0, CUDA 13.2, or newer)",
+            );
+        }
+        if !symbols::has_emulation_strategy() {
+            return Err("the loaded libcusolver does not export cusolverDnSetEmulationStrategy");
+        }
+        if !symbols::has_math_mode() {
+            return Err("the loaded libcusolver does not export cusolverDnSetMathMode");
+        }
+        Ok(())
     }
-    if !symbols::has_math_mode() {
-        return Err("the loaded libcusolver does not export cusolverDnSetMathMode");
-    }
-    Ok(())
 }
 
 /// The controls of one linalg rule, from the loaded library and the device's capability.
@@ -157,84 +189,109 @@ pub(crate) fn cusolver_controls(
     rt: CusolverRuntime,
 ) -> CusolverAsk {
     if matches!(output, OutputType::F16 | OutputType::BF16) {
-        return CusolverAsk::No("cuSOLVER drivers cover f32, f64, c32, and c64 only");
+        return CusolverAsk::No(match crate::backend::SOLVER_LOWER {
+            "hipsolver" => "hipSOLVER drivers cover f32, f64, c32, and c64 only",
+            _ => "cuSOLVER drivers cover f32, f64, c32, and c64 only",
+        });
     }
-    match mode.policy {
-        crate::compute_mode::ComputePolicy::Effective => CusolverAsk::Run(CusolverHandleScope::default()),
-        crate::compute_mode::ComputePolicy::Pedantic => {
-            if !symbols::has_math_mode() {
-                CusolverAsk::No("the loaded libcusolver does not export cusolverDnSetMathMode")
-            } else {
-                CusolverAsk::Run(CusolverHandleScope {
-                    math: Some(symbols::CUSOLVER_DEFAULT_MATH),
-                    ..Default::default()
-                })
-            }
-        },
-        crate::compute_mode::ComputePolicy::Reduced(_) => {
-            CusolverAsk::No("cuSOLVER has no reduced-precision math mode")
-        },
-        crate::compute_mode::ComputePolicy::Performant => match output {
-            OutputType::F32 | OutputType::C32 => match check_bf16x9_capability(rt) {
-                Ok(()) => CusolverAsk::Run(CusolverHandleScope {
-                    math: Some(symbols::CUSOLVER_FP32_EMULATED_BF16X9_MATH),
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    fixedpoint_mantissa: None,
-                }),
-                Err(why) => CusolverAsk::No(why),
+    #[cfg(rstsr_hip)]
+    {
+        let _ = (flags, rt);
+        return match mode.policy {
+            crate::compute_mode::ComputePolicy::Effective => CusolverAsk::Run(CusolverHandleScope::default()),
+            crate::compute_mode::ComputePolicy::Pedantic => {
+                CusolverAsk::No("hipSOLVER has no math-mode controls, so Pedantic does not fit")
             },
-            OutputType::F64 | OutputType::C64 => match check_fixedpoint_capability(rt) {
-                Ok(()) => CusolverAsk::Run(CusolverHandleScope {
-                    math: Some(symbols::CUSOLVER_FP64_EMULATED_FIXEDPOINT_MATH),
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    fixedpoint_mantissa: symbols::has_fixedpoint_mantissa_control().then_some(None),
-                }),
-                Err(why) => CusolverAsk::No(why),
+            crate::compute_mode::ComputePolicy::Reduced(_) => {
+                CusolverAsk::No("hipSOLVER has no reduced-precision math mode")
             },
-            OutputType::F16 | OutputType::BF16 => unreachable!("guarded above"),
-        },
-        crate::compute_mode::ComputePolicy::Emulated => {
-            if flags.verify_compute {
-                return CusolverAsk::No(
-                    "cuSOLVER provides no emulation verification readback or capability bit; disable verify_compute or append ComputePolicy::Effective",
-                );
-            }
-            match output {
-                OutputType::F32 | OutputType::C32 => {
-                    if mode.precision.is_some() {
-                        return CusolverAsk::No("the BF16x9 emulation has no fixed mantissa control");
-                    }
-                    if let Err(why) = check_bf16x9_capability(rt) {
-                        return CusolverAsk::No(why);
-                    }
+            crate::compute_mode::ComputePolicy::Performant => CusolverAsk::No(
+                "hipSOLVER has no emulation strategy; Performant does not fit the handle-mode linalg family",
+            ),
+            crate::compute_mode::ComputePolicy::Emulated => {
+                CusolverAsk::No("hipSOLVER has no floating-point emulation controls")
+            },
+        };
+    }
+    #[cfg(not(rstsr_hip))]
+    {
+        match mode.policy {
+            crate::compute_mode::ComputePolicy::Effective => CusolverAsk::Run(CusolverHandleScope::default()),
+            crate::compute_mode::ComputePolicy::Pedantic => {
+                if !symbols::has_math_mode() {
+                    CusolverAsk::No("the loaded libcusolver does not export cusolverDnSetMathMode")
+                } else {
                     CusolverAsk::Run(CusolverHandleScope {
+                        math: Some(symbols::CUSOLVER_DEFAULT_MATH),
+                        ..Default::default()
+                    })
+                }
+            },
+            crate::compute_mode::ComputePolicy::Reduced(_) => {
+                CusolverAsk::No("cuSOLVER has no reduced-precision math mode")
+            },
+            crate::compute_mode::ComputePolicy::Performant => match output {
+                OutputType::F32 | OutputType::C32 => match check_bf16x9_capability(rt) {
+                    Ok(()) => CusolverAsk::Run(CusolverHandleScope {
                         math: Some(symbols::CUSOLVER_FP32_EMULATED_BF16X9_MATH),
-                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
                         fixedpoint_mantissa: None,
-                    })
+                    }),
+                    Err(why) => CusolverAsk::No(why),
                 },
-                OutputType::F64 | OutputType::C64 => {
-                    if let Err(why) = check_fixedpoint_capability(rt) {
-                        return CusolverAsk::No(why);
-                    }
-                    if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
-                        return CusolverAsk::No(
-                            "the loaded libcusolver has no fixed-point mantissa control (cuSOLVER 12.2.0, CUDA 13.2, or newer)",
-                        );
-                    }
-                    let fixedpoint_mantissa = match mode.precision {
-                        Some(bits) => Some(Some(bits.bits())),
-                        None => symbols::has_fixedpoint_mantissa_control().then_some(None),
-                    };
-                    CusolverAsk::Run(CusolverHandleScope {
+                OutputType::F64 | OutputType::C64 => match check_fixedpoint_capability(rt) {
+                    Ok(()) => CusolverAsk::Run(CusolverHandleScope {
                         math: Some(symbols::CUSOLVER_FP64_EMULATED_FIXEDPOINT_MATH),
-                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
-                        fixedpoint_mantissa,
-                    })
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                        fixedpoint_mantissa: symbols::has_fixedpoint_mantissa_control().then_some(None),
+                    }),
+                    Err(why) => CusolverAsk::No(why),
                 },
                 OutputType::F16 | OutputType::BF16 => unreachable!("guarded above"),
-            }
-        },
+            },
+            crate::compute_mode::ComputePolicy::Emulated => {
+                if flags.verify_compute {
+                    return CusolverAsk::No(
+                    "cuSOLVER provides no emulation verification readback or capability bit; disable verify_compute or append ComputePolicy::Effective",
+                );
+                }
+                match output {
+                    OutputType::F32 | OutputType::C32 => {
+                        if mode.precision.is_some() {
+                            return CusolverAsk::No("the BF16x9 emulation has no fixed mantissa control");
+                        }
+                        if let Err(why) = check_bf16x9_capability(rt) {
+                            return CusolverAsk::No(why);
+                        }
+                        CusolverAsk::Run(CusolverHandleScope {
+                            math: Some(symbols::CUSOLVER_FP32_EMULATED_BF16X9_MATH),
+                            emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                            fixedpoint_mantissa: None,
+                        })
+                    },
+                    OutputType::F64 | OutputType::C64 => {
+                        if let Err(why) = check_fixedpoint_capability(rt) {
+                            return CusolverAsk::No(why);
+                        }
+                        if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
+                            return CusolverAsk::No(
+                            "the loaded libcusolver has no fixed-point mantissa control (cuSOLVER 12.2.0, CUDA 13.2, or newer)",
+                        );
+                        }
+                        let fixedpoint_mantissa = match mode.precision {
+                            Some(bits) => Some(Some(bits.bits())),
+                            None => symbols::has_fixedpoint_mantissa_control().then_some(None),
+                        };
+                        CusolverAsk::Run(CusolverHandleScope {
+                            math: Some(symbols::CUSOLVER_FP64_EMULATED_FIXEDPOINT_MATH),
+                            emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                            fixedpoint_mantissa,
+                        })
+                    },
+                    OutputType::F16 | OutputType::BF16 => unreachable!("guarded above"),
+                }
+            },
+        }
     }
 }
 
@@ -270,6 +327,7 @@ mod tests {
 
     /// Whether this machine actually exposes the entries, so the gate's answers on a capable
     /// runtime are known.
+    #[cfg(not(rstsr_hip))]
     fn math_mode() -> bool {
         symbols::has_math_mode()
     }
@@ -345,12 +403,21 @@ mod tests {
     fn pedantic_is_default_math_or_refused() {
         let f = flags();
         let ask = cusolver_controls(OutputType::F64, ComputeMode::pedantic(), &f, rt((9, 0), None));
-        if math_mode() {
-            assert_eq!(mode_of(&ask), Some(symbols::CUSOLVER_DEFAULT_MATH));
-            assert_eq!(strategy_of(&ask), None);
-        } else {
-            let CusolverAsk::No(why) = ask else { panic!("pedantic without math mode must be refused") };
-            assert!(why.contains("cusolverDnSetMathMode"), "{why}");
+        #[cfg(rstsr_hip)]
+        {
+            let CusolverAsk::No(why) = ask else { panic!("hipSOLVER Pedantic must be refused") };
+            assert!(why.contains("math-mode controls"), "{why}");
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            if math_mode() {
+                assert_eq!(mode_of(&ask), Some(symbols::CUSOLVER_DEFAULT_MATH));
+                assert_eq!(strategy_of(&ask), None);
+            } else {
+                let CusolverAsk::No(why) = ask else { panic!("pedantic without math mode must be refused") };
+                assert!(why.contains("cusolverDnSetMathMode"), "{why}");
+            }
         }
     }
 
@@ -427,26 +494,39 @@ mod tests {
     #[test]
     fn emulated_32f() {
         let f = flags();
-        let bf16x9 = capable_bf16x9(Some(12_200)) && strategy();
-        // fixed mantissa has no control in the BF16x9 emulation
-        let ask = cusolver_controls(OutputType::F32, ComputeMode::emulated_fixed(52), &f, rt((10, 0), Some(12_200)));
-        let CusolverAsk::No(why) = ask else { panic!("fixed mantissa must be refused") };
-        assert!(why.contains("no fixed mantissa control"), "{why}");
+        #[cfg(rstsr_hip)]
+        {
+            for output in [OutputType::F32, OutputType::C32] {
+                let ask = cusolver_controls(output, ComputeMode::emulated(), &f, rt((10, 0), Some(12_200)));
+                let CusolverAsk::No(why) = ask else { panic!("hipSOLVER emulation must be refused") };
+                assert!(why.contains("emulation"), "{why}");
+            }
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            let bf16x9 = capable_bf16x9(Some(12_200)) && strategy();
+            // fixed mantissa has no control in the BF16x9 emulation
+            let ask =
+                cusolver_controls(OutputType::F32, ComputeMode::emulated_fixed(52), &f, rt((10, 0), Some(12_200)));
+            let CusolverAsk::No(why) = ask else { panic!("fixed mantissa must be refused") };
+            assert!(why.contains("no fixed mantissa control"), "{why}");
 
-        // c32 follows f32
-        let ask = cusolver_controls(OutputType::C32, ComputeMode::emulated(), &f, rt((10, 0), Some(12_200)));
-        if bf16x9 {
-            assert_eq!(mode_of(&ask), Some(symbols::CUSOLVER_FP32_EMULATED_BF16X9_MATH));
-            assert_eq!(strategy_of(&ask), Some(symbols::STRATEGY_EAGER));
-        } else {
+            // c32 follows f32
+            let ask = cusolver_controls(OutputType::C32, ComputeMode::emulated(), &f, rt((10, 0), Some(12_200)));
+            if bf16x9 {
+                assert_eq!(mode_of(&ask), Some(symbols::CUSOLVER_FP32_EMULATED_BF16X9_MATH));
+                assert_eq!(strategy_of(&ask), Some(symbols::STRATEGY_EAGER));
+            } else {
+                assert!(matches!(ask, CusolverAsk::No(_)));
+            }
+
+            // not Blackwell, or too old a library: refused with the capability reason
+            let ask = cusolver_controls(OutputType::F32, ComputeMode::emulated(), &f, rt((9, 0), Some(12_200)));
+            assert!(matches!(ask, CusolverAsk::No(_)));
+            let ask = cusolver_controls(OutputType::F32, ComputeMode::emulated(), &f, rt((10, 0), Some(12_000)));
             assert!(matches!(ask, CusolverAsk::No(_)));
         }
-
-        // not Blackwell, or too old a library: refused with the capability reason
-        let ask = cusolver_controls(OutputType::F32, ComputeMode::emulated(), &f, rt((9, 0), Some(12_200)));
-        assert!(matches!(ask, CusolverAsk::No(_)));
-        let ask = cusolver_controls(OutputType::F32, ComputeMode::emulated(), &f, rt((10, 0), Some(12_000)));
-        assert!(matches!(ask, CusolverAsk::No(_)));
     }
 
     /// `Emulated` on a 64-bit output: eager fixed-point emulation with the mantissa controls the
@@ -454,42 +534,54 @@ mod tests {
     #[test]
     fn emulated_64f() {
         let f = flags();
-        let vf = flags_verify();
-        let fixedpoint = capable_fixedpoint(Some(12_200)) && strategy();
-
-        // verify_compute refuses even on a capable runtime, but not `Performant`
-        let ask = cusolver_controls(OutputType::F64, ComputeMode::emulated(), &vf, rt((9, 0), Some(12_200)));
-        let CusolverAsk::No(why) = ask else { panic!("verify_compute must refuse emulated") };
-        assert!(why.contains("verification readback"), "{why}");
-        let ask = cusolver_controls(OutputType::F64, ComputeMode::performant(), &vf, rt((9, 0), Some(12_200)));
-        assert_eq!(fixedpoint, matches!(ask, CusolverAsk::Run(_)));
-
-        // eager fixed-point emulation with DYNAMIC mantissa when the control exists
-        let ask = cusolver_controls(OutputType::F64, ComputeMode::emulated(), &f, rt((9, 0), Some(12_200)));
-        if fixedpoint {
-            assert_eq!(mode_of(&ask), Some(symbols::CUSOLVER_FP64_EMULATED_FIXEDPOINT_MATH));
-            assert_eq!(strategy_of(&ask), Some(symbols::STRATEGY_EAGER));
-            assert_eq!(mantissa_of(&ask), if mantissa() { Some(None) } else { None });
-        } else {
-            assert!(matches!(ask, CusolverAsk::No(_)));
-        }
-
-        // a fixed mantissa count is honoured when the control exists, refused when it does not
-        let ask = cusolver_controls(OutputType::C64, ComputeMode::emulated_fixed(55), &f, rt((9, 0), Some(12_200)));
-        if fixedpoint {
-            if mantissa() {
-                assert_eq!(mantissa_of(&ask), Some(Some(55)));
-            } else {
-                let CusolverAsk::No(why) = ask else { panic!("fixed mantissa must be refused") };
-                assert!(why.contains("mantissa control"), "{why}");
+        #[cfg(rstsr_hip)]
+        {
+            for output in [OutputType::F64, OutputType::C64] {
+                let ask = cusolver_controls(output, ComputeMode::emulated(), &f, rt((9, 0), Some(12_200)));
+                let CusolverAsk::No(why) = ask else { panic!("hipSOLVER emulation must be refused") };
+                assert!(why.contains("emulation"), "{why}");
             }
-        } else {
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            let vf = flags_verify();
+            let fixedpoint = capable_fixedpoint(Some(12_200)) && strategy();
+
+            // verify_compute refuses even on a capable runtime, but not `Performant`
+            let ask = cusolver_controls(OutputType::F64, ComputeMode::emulated(), &vf, rt((9, 0), Some(12_200)));
+            let CusolverAsk::No(why) = ask else { panic!("verify_compute must refuse emulated") };
+            assert!(why.contains("verification readback"), "{why}");
+            let ask = cusolver_controls(OutputType::F64, ComputeMode::performant(), &vf, rt((9, 0), Some(12_200)));
+            assert_eq!(fixedpoint, matches!(ask, CusolverAsk::Run(_)));
+
+            // eager fixed-point emulation with DYNAMIC mantissa when the control exists
+            let ask = cusolver_controls(OutputType::F64, ComputeMode::emulated(), &f, rt((9, 0), Some(12_200)));
+            if fixedpoint {
+                assert_eq!(mode_of(&ask), Some(symbols::CUSOLVER_FP64_EMULATED_FIXEDPOINT_MATH));
+                assert_eq!(strategy_of(&ask), Some(symbols::STRATEGY_EAGER));
+                assert_eq!(mantissa_of(&ask), if mantissa() { Some(None) } else { None });
+            } else {
+                assert!(matches!(ask, CusolverAsk::No(_)));
+            }
+
+            // a fixed mantissa count is honoured when the control exists, refused when it does not
+            let ask = cusolver_controls(OutputType::C64, ComputeMode::emulated_fixed(55), &f, rt((9, 0), Some(12_200)));
+            if fixedpoint {
+                if mantissa() {
+                    assert_eq!(mantissa_of(&ask), Some(Some(55)));
+                } else {
+                    let CusolverAsk::No(why) = ask else { panic!("fixed mantissa must be refused") };
+                    assert!(why.contains("mantissa control"), "{why}");
+                }
+            } else {
+                assert!(matches!(ask, CusolverAsk::No(_)));
+            }
+
+            // pre-12.2.0 libraries are refused by the version check
+            let ask = cusolver_controls(OutputType::F64, ComputeMode::emulated(), &f, rt((9, 0), Some(12_007)));
             assert!(matches!(ask, CusolverAsk::No(_)));
         }
-
-        // pre-12.2.0 libraries are refused by the version check
-        let ask = cusolver_controls(OutputType::F64, ComputeMode::emulated(), &f, rt((9, 0), Some(12_007)));
-        assert!(matches!(ask, CusolverAsk::No(_)));
     }
 
     /// `WorkspacePolicy::None` does not refuse any cuSOLVER `Emulated` or `Performant` rule:
@@ -518,22 +610,35 @@ mod tests {
     /// conjunctions each refuse with their own reason.
     #[test]
     fn capability_checks_are_conjunctions() {
-        // CC gate: only (10,0) and (10,3) serve BF16x9
-        for cc in [(9, 0), (10, 1), (11, 0), (12, 0)] {
-            let err = check_bf16x9_capability(rt(cc, Some(i32::MAX))).unwrap_err();
-            assert!(err.contains("compute capability"), "{err}");
+        #[cfg(rstsr_hip)]
+        {
+            let checks: [fn(CusolverRuntime) -> core::result::Result<(), &'static str>; 2] =
+                [check_bf16x9_capability, check_fixedpoint_capability];
+            for check in checks {
+                let err = check(rt((10, 3), Some(i32::MAX))).unwrap_err();
+                assert!(err.contains("no ") && err.contains("emulation controls"), "{err}");
+            }
+            return;
         }
-        assert!(check_bf16x9_capability(rt((10, 3), Some(i32::MAX))).is_ok() || !strategy() || !math_mode());
-        // version gate
-        let err = check_bf16x9_capability(rt((10, 0), Some(12_006))).unwrap_err();
-        assert!(err.contains("12.0.7"), "{err}");
-        let err = check_fixedpoint_capability(rt((10, 0), Some(12_199))).unwrap_err();
-        assert!(err.contains("12.2.0"), "{err}");
-        // fixed-point CC gate: 8.0 or newer
-        let err = check_fixedpoint_capability(rt((7, 5), Some(i32::MAX))).unwrap_err();
-        assert!(err.contains("compute capability"), "{err}");
-        assert!(check_fixedpoint_capability(rt((8, 0), Some(i32::MAX))).is_ok() || !strategy() || !math_mode());
-        assert!(check_fixedpoint_capability(rt((9, 0), Some(i32::MAX))).is_ok() || !strategy() || !math_mode());
+        #[cfg(not(rstsr_hip))]
+        {
+            // CC gate: only (10,0) and (10,3) serve BF16x9
+            for cc in [(9, 0), (10, 1), (11, 0), (12, 0)] {
+                let err = check_bf16x9_capability(rt(cc, Some(i32::MAX))).unwrap_err();
+                assert!(err.contains("compute capability"), "{err}");
+            }
+            assert!(check_bf16x9_capability(rt((10, 3), Some(i32::MAX))).is_ok() || !strategy() || !math_mode());
+            // version gate
+            let err = check_bf16x9_capability(rt((10, 0), Some(12_006))).unwrap_err();
+            assert!(err.contains("12.0.7"), "{err}");
+            let err = check_fixedpoint_capability(rt((10, 0), Some(12_199))).unwrap_err();
+            assert!(err.contains("12.2.0"), "{err}");
+            // fixed-point CC gate: 8.0 or newer
+            let err = check_fixedpoint_capability(rt((7, 5), Some(i32::MAX))).unwrap_err();
+            assert!(err.contains("compute capability"), "{err}");
+            assert!(check_fixedpoint_capability(rt((8, 0), Some(i32::MAX))).is_ok() || !strategy() || !math_mode());
+            assert!(check_fixedpoint_capability(rt((9, 0), Some(i32::MAX))).is_ok() || !strategy() || !math_mode());
+        }
     }
 
     /// A fixed `FixedMantissaBits` reaches the scope as `FIXED(bits)` only through `Emulated` on a
@@ -542,23 +647,38 @@ mod tests {
     fn fixed_mantissa_bits_route_correctly() {
         let f = flags();
         let bits = FixedMantissaBits::new(48);
-        // `Emulated` on f32 refuses it
-        let ask = cusolver_controls(
-            OutputType::F32,
-            ComputeMode::emulated().with_precision(bits),
-            &f,
-            rt((10, 0), Some(12_200)),
-        );
-        assert!(matches!(ask, CusolverAsk::No(why) if why.contains("no fixed mantissa control")));
-        // `Emulated` on f64 carries it when the control exists
-        if capable_fixedpoint(Some(12_200)) && mantissa() {
+        #[cfg(rstsr_hip)]
+        {
             let ask = cusolver_controls(
-                OutputType::F64,
+                OutputType::F32,
                 ComputeMode::emulated().with_precision(bits),
                 &f,
-                rt((9, 0), Some(12_200)),
+                rt((10, 0), Some(12_200)),
             );
-            assert_eq!(mantissa_of(&ask), Some(Some(48)));
+            let CusolverAsk::No(why) = ask else { panic!("hipSOLVER emulation must be refused") };
+            assert!(why.contains("emulation"), "{why}");
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            // `Emulated` on f32 refuses it
+            let ask = cusolver_controls(
+                OutputType::F32,
+                ComputeMode::emulated().with_precision(bits),
+                &f,
+                rt((10, 0), Some(12_200)),
+            );
+            assert!(matches!(ask, CusolverAsk::No(why) if why.contains("no fixed mantissa control")));
+            // `Emulated` on f64 carries it when the control exists
+            if capable_fixedpoint(Some(12_200)) && mantissa() {
+                let ask = cusolver_controls(
+                    OutputType::F64,
+                    ComputeMode::emulated().with_precision(bits),
+                    &f,
+                    rt((9, 0), Some(12_200)),
+                );
+                assert_eq!(mantissa_of(&ask), Some(Some(48)));
+            }
         }
     }
 }

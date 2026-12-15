@@ -224,6 +224,7 @@
 pub mod adv_index_ops;
 pub mod arg_ops;
 pub mod assignment;
+pub(crate) mod backend;
 pub mod buffer;
 pub mod compute_mode;
 pub mod conversion;

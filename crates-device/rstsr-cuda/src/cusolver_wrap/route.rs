@@ -8,6 +8,9 @@
 //! `RSTSR_CUDA_GATE` pins an arm for a test or a caller who wants the
 //! conservative route, and the probe is the default.
 
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::OnceLock;
 
 /// The route `RSTSR_CUDA_GATE` forces. `Auto` asks the loaded library; the
@@ -29,7 +32,11 @@ pub(crate) fn parse_gate(value: Option<&str>) -> Gate {
         Some(value) if value.eq_ignore_ascii_case("x") || value.eq_ignore_ascii_case("generic") => Gate::Generic,
         Some(value) if value.eq_ignore_ascii_case("legacy") => Gate::Legacy,
         Some(value) => {
-            eprintln!("rstsr-cuda: unknown RSTSR_CUDA_GATE={value:?}; using auto");
+            eprintln!(
+                "rstsr-{}: unknown {}={value:?}; using auto",
+                crate::backend::BACKEND_LOWER,
+                crate::backend::env_name("GATE")
+            );
             Gate::Auto
         },
     }
@@ -48,7 +55,7 @@ pub(crate) fn gate() -> Gate {
         return forced;
     }
     static GATE: OnceLock<Gate> = OnceLock::new();
-    *GATE.get_or_init(|| parse_gate(std::env::var("RSTSR_CUDA_GATE").ok().as_deref()))
+    *GATE.get_or_init(|| parse_gate(std::env::var(crate::backend::env_name("GATE")).ok().as_deref()))
 }
 
 /// Pin the route for this thread until the returned guard drops: the device

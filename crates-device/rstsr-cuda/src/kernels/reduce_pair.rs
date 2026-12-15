@@ -53,6 +53,10 @@
 //! too — threads past `n_out` must not `return`, and lanes past `n_contract` keep the identity
 //! (zero for both slots of an addition), which is what makes the tail block harmless.
 
+use crate::backend::BACKEND_LOWER as backend;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 use cudarc::driver::CudaFunction;
@@ -296,8 +300,8 @@ extern "C" __global__ void @NAME@(
         acc2 = RSTSR_COMB2(acc2, partial[split * n_out + cta * n_out + j]);
     }
     for (int off = 16; off > 0; off >>= 1) {
-        @TACC@ o = RSTSR_SHFL(0xffffffffu, acc, off);
-        @TACC@ o2 = RSTSR_SHFL(0xffffffffu, acc2, off);
+        @TACC@ o = RSTSR_SHFL(RSTSR_WARP_MASK, acc, off);
+        @TACC@ o2 = RSTSR_SHFL(RSTSR_WARP_MASK, acc2, off);
         acc = ((lane + off < 32) ? RSTSR_COMB1(acc, o) : acc);
         acc2 = ((lane + off < 32) ? RSTSR_COMB2(acc2, o2) : acc2);
     }
@@ -341,10 +345,10 @@ where
 
     let grid_blocks = plan.grid_blocks();
     if grid_blocks > u32::MAX as usize {
-        rstsr_raise!(UnImplemented, "cuda {}: grid exceeds u32", op.name())?;
+        rstsr_raise!(UnImplemented, "{backend} {}: grid exceeds u32", op.name())?;
     }
     if !lanes.is_power_of_two() || block % lanes != 0 {
-        rstsr_raise!(InvalidLayout, "cuda {}: plan has lanes={lanes}, block={block}", op.name())?;
+        rstsr_raise!(InvalidLayout, "{backend} {}: plan has lanes={lanes}, block={block}", op.name())?;
     }
 
     let exec = device.stream();

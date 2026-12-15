@@ -1,7 +1,15 @@
 //! Error mapping from cuTENSOR statuses to RSTSR errors.
 
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use rstsr_core::prelude_dev::*;
+
+#[cfg(rstsr_hip)]
+const BACKEND: &str = "hiptensor";
+#[cfg(not(rstsr_hip))]
+const BACKEND: &str = "cutensor";
 
 /// The stage of the cuTENSOR pipeline an error occurred in; names the error message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +54,14 @@ impl Stage {
 
 /// The "libcutensor is not loadable" error (an error, never cudarc's panic).
 pub fn not_loadable() -> Error {
+    #[cfg(rstsr_hip)]
+    {
+        return rstsr_error!(
+            UnImplemented,
+            "hiptensor: load library: libhiptensor is not loadable (check LD_LIBRARY_PATH)"
+        );
+    }
+    #[cfg(not(rstsr_hip))]
     rstsr_error!(
         UnImplemented,
         "cutensor: load library: libcutensor is not loadable (the pip wheel ships only \
@@ -57,6 +73,15 @@ pub fn not_loadable() -> Error {
 /// The "cuTENSOR is not usable on this device" error for the entry points that resolve the
 /// per-ordinal handle: the library did not load, or its handle could not be created.
 pub fn unavailable() -> Error {
+    #[cfg(rstsr_hip)]
+    {
+        return rstsr_error!(
+            UnImplemented,
+            "hiptensor: load library: hipTensor is not available on this device (libhiptensor did not \
+             load, or hiptensorCreate failed on it)"
+        );
+    }
+    #[cfg(not(rstsr_hip))]
     rstsr_error!(
         UnImplemented,
         "cutensor: load library: cuTENSOR is not available on this device (libcutensor did not \
@@ -76,7 +101,7 @@ pub fn unavailable() -> Error {
 /// | everything else | `RuntimeError` |
 pub fn status_error(stage: Stage, status: sys::cutensorStatus_t, ctx: &str) -> Error {
     let ctx = if ctx.is_empty() { String::new() } else { format!("; {ctx}") };
-    let msg = format!("cutensor: {}: {} ({status:?}){ctx}", stage.as_str(), error_string(status));
+    let msg = format!("{BACKEND}: {}: {} ({status:?}){ctx}", stage.as_str(), error_string(status));
     status_variant(status, msg)
 }
 
@@ -92,6 +117,10 @@ pub(crate) fn check(stage: Stage, status: sys::cutensorStatus_t, ctx: &str) -> R
 /// The variant half of [`status_error`], factored out so the table is unit-testable without the
 /// library (`cutensorGetErrorString` is FFI).
 fn status_variant(status: sys::cutensorStatus_t, msg: String) -> Error {
+    #[cfg(rstsr_hip)]
+    if status == sys::cutensorStatus_t::HIPTENSOR_STATUS_ARCH_MISMATCH {
+        return rstsr_error!(UnImplemented, "{msg}");
+    }
     match status {
         sys::cutensorStatus_t::CUTENSOR_STATUS_NOT_SUPPORTED => rstsr_error!(UnImplemented, "{msg}"),
         sys::cutensorStatus_t::CUTENSOR_STATUS_INVALID_VALUE => rstsr_error!(InvalidValue, "{msg}"),
@@ -114,11 +143,17 @@ fn status_variant(status: sys::cutensorStatus_t, msg: String) -> Error {
 /// loadable (cudarc's loader panics there; this must never).
 fn error_string(status: sys::cutensorStatus_t) -> String {
     if !crate::cutensor_wrap::handle::libcutensor_available() {
+        #[cfg(rstsr_hip)]
+        return format!("hipTensor status {status:?}");
+        #[cfg(not(rstsr_hip))]
         return format!("cuTENSOR status {status:?}");
     }
     // SAFETY: returns a static NUL-terminated string owned by the library; the library is loaded.
     let ptr = unsafe { sys::cutensorGetErrorString(status) };
     if ptr.is_null() {
+        #[cfg(rstsr_hip)]
+        return format!("hipTensor status {status:?}");
+        #[cfg(not(rstsr_hip))]
         return format!("cuTENSOR status {status:?}");
     }
     // SAFETY: the pointer is NUL-terminated for the lifetime of the process.
@@ -155,22 +190,33 @@ mod tests {
     #[test]
     fn status_table() {
         use sys::cutensorStatus_t as S;
-        let cases = [
-            (S::CUTENSOR_STATUS_NOT_SUPPORTED, "UnImplemented"),
+        let mut cases: Vec<(S, &str)> = vec![
+            (S::CUTENSOR_STATUS_NOT_INITIALIZED, "RuntimeError"),
             (S::CUTENSOR_STATUS_INVALID_VALUE, "InvalidValue"),
             (S::CUTENSOR_STATUS_ALLOC_FAILED, "MemoryError"),
             (S::CUTENSOR_STATUS_INSUFFICIENT_WORKSPACE, "MemoryError"),
+            (S::CUTENSOR_STATUS_INTERNAL_ERROR, "RuntimeError"),
+            (S::CUTENSOR_STATUS_IO_ERROR, "RuntimeError"),
+        ];
+
+        #[cfg(rstsr_hip)]
+        cases.extend([
+            (S::CUTENSOR_STATUS_NOT_SUPPORTED, "UnImplemented"),
+            (S::CUTENSOR_STATUS_ARCH_MISMATCH, "UnImplemented"),
+            (S::HIPTENSOR_STATUS_CK_ERROR, "DeviceError"),
+            (S::HIPTENSOR_STATUS_HIP_ERROR, "DeviceError"),
+        ]);
+        #[cfg(not(rstsr_hip))]
+        cases.extend([
+            (S::CUTENSOR_STATUS_NOT_SUPPORTED, "UnImplemented"),
             (S::CUTENSOR_STATUS_CUDA_ERROR, "DeviceError"),
             (S::CUTENSOR_STATUS_CUBLAS_ERROR, "DeviceError"),
             (S::CUTENSOR_STATUS_EXECUTION_FAILED, "DeviceError"),
             (S::CUTENSOR_STATUS_ARCH_MISMATCH, "DeviceError"),
             (S::CUTENSOR_STATUS_INSUFFICIENT_DRIVER, "DeviceError"),
-            (S::CUTENSOR_STATUS_NOT_INITIALIZED, "RuntimeError"),
             (S::CUTENSOR_STATUS_MAPPING_ERROR, "RuntimeError"),
-            (S::CUTENSOR_STATUS_INTERNAL_ERROR, "RuntimeError"),
             (S::CUTENSOR_STATUS_LICENSE_ERROR, "RuntimeError"),
-            (S::CUTENSOR_STATUS_IO_ERROR, "RuntimeError"),
-        ];
+        ]);
         for (status, want) in cases {
             let err = status_variant(status, "msg".into());
             assert_eq!(variant_of(&err), want, "status {status:?}");
@@ -183,8 +229,16 @@ mod tests {
         let err =
             status_error(Stage::Plan, sys::cutensorStatus_t::CUTENSOR_STATUS_NOT_SUPPORTED, "ij,jk->ik f32 x c32");
         let text = err.to_string();
-        assert!(text.contains("cutensor: plan:"), "{text}");
-        assert!(text.contains("CUTENSOR_STATUS_NOT_SUPPORTED"), "{text}");
+        #[cfg(rstsr_hip)]
+        {
+            assert!(text.contains("hiptensor: plan:"), "{text}");
+            assert!(text.contains("HIPTENSOR_STATUS_NOT_SUPPORTED"), "{text}");
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            assert!(text.contains("cutensor: plan:"), "{text}");
+            assert!(text.contains("CUTENSOR_STATUS_NOT_SUPPORTED"), "{text}");
+        }
         assert!(text.contains("ij,jk->ik f32 x c32"), "{text}");
     }
 

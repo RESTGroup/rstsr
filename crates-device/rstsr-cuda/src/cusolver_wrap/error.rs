@@ -1,6 +1,9 @@
 //! Error mapping from cuSOLVER statuses to RSTSR errors.
 
 use cudarc::cusolver::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use rstsr_core::prelude_dev::*;
 
 /// Map a cuSOLVER status to an RSTSR error, naming the stage. The status of a
@@ -15,7 +18,7 @@ use rstsr_core::prelude_dev::*;
 /// | everything else (`NOT_INITIALIZED`, …) | `RuntimeError` |
 pub(crate) fn status_error(stage: &'static str, status: sys::cusolverStatus_t) -> Error {
     use sys::cusolverStatus_t as S;
-    let msg = format!("cusolver: {stage}: cuSOLVER status {status:?}");
+    let msg = format!("{}: {stage}: {} status {status:?}", crate::backend::SOLVER_LOWER, crate::backend::SOLVER);
     match status {
         S::CUSOLVER_STATUS_NOT_SUPPORTED | S::CUSOLVER_STATUS_ARCH_MISMATCH => rstsr_error!(UnImplemented, "{msg}"),
         S::CUSOLVER_STATUS_INVALID_VALUE => rstsr_error!(InvalidValue, "{msg}"),

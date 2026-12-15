@@ -29,6 +29,9 @@
 use core::ffi::c_void;
 use cudarc::cublas::sys as cb;
 use cudarc::cublaslt::sys as lt;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -302,79 +305,93 @@ pub(crate) struct LtControls {
 /// arithmetic (non-emulation is acceptable).
 pub(super) fn controls(plan: CublasPlan, cc: (i32, i32)) -> Served<LtControls> {
     let Some(mode) = plan.mode() else {
-        return Err(Refusal::Cannot("no cuBLAS problem for this type triple"));
+        return Err(Refusal::Cannot(crate::backend::NO_GEMM_PROBLEM));
     };
     let plain = || match plan.compute() {
         Ok(compute) => Ok(LtControls { compute, emulation_strategy: None, fixed_bits: None }),
         Err(why) => Err(Refusal::Cannot(why)),
     };
-    let version = symbols::cublaslt_version();
-    let emulation_desc_ready = || -> Served<()> {
-        if !symbols::has_lt_emulation_desc() {
-            return Err(Refusal::Cannot("the loaded libcublasLt does not export the emulation descriptor"));
-        }
-        if !symbols::has_lt_algo_cap() {
-            return Err(Refusal::Cannot("the loaded libcublasLt does not export the algorithm capability query"));
-        }
-        Ok(())
-    };
-    match mode.policy {
-        ComputePolicy::Emulated => match plan {
-            CublasPlan::F64(_) | CublasPlan::C64(_) => {
-                if !symbols::at_least(version, 130_000) {
-                    return Err(Refusal::Cannot(
-                        "the loaded libcublasLt has no fixed-point FP64 emulation (13.0 or newer needed)",
-                    ));
-                }
-                emulation_desc_ready()?;
-                Ok(LtControls {
-                    compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
-                    emulation_strategy: Some(symbols::STRATEGY_EAGER),
-                    fixed_bits: mode.precision.map(|bits| bits.bits()),
-                })
+    #[cfg(rstsr_hip)]
+    {
+        let _ = cc;
+        return match mode.policy {
+            ComputePolicy::Effective | ComputePolicy::Pedantic | ComputePolicy::Performant => plain(),
+            ComputePolicy::Reduced(_) => {
+                Err(Refusal::Cannot("hipBLASLt initial support declines reduced-precision compute policies"))
             },
-            CublasPlan::F32(_) => {
-                if !symbols::at_least(version, 120_900) {
-                    return Err(Refusal::Cannot(
-                        "the loaded libcublasLt has no BF16x9 emulation (12.9 or newer needed)",
-                    ));
-                }
-                if let Err(why) = crate::compute_mode::cc_serves_bf16x9(cc) {
-                    return Err(Refusal::Cannot(why));
-                }
-                emulation_desc_ready()?;
-                Ok(LtControls {
-                    compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
-                    emulation_strategy: Some(symbols::STRATEGY_EAGER),
-                    fixed_bits: None,
-                })
+            ComputePolicy::Emulated => Err(Refusal::Cannot("hipBLASLt has no floating-point emulation controls")),
+        };
+    }
+    #[cfg(not(rstsr_hip))]
+    {
+        let version = symbols::cublaslt_version();
+        let emulation_desc_ready = || -> Served<()> {
+            if !symbols::has_lt_emulation_desc() {
+                return Err(Refusal::Cannot(crate::backend::NO_EMULATION_DESC));
+            }
+            if !symbols::has_lt_algo_cap() {
+                return Err(Refusal::Cannot(crate::backend::NO_ALGO_CAP));
+            }
+            Ok(())
+        };
+        match mode.policy {
+            ComputePolicy::Emulated => match plan {
+                CublasPlan::F64(_) | CublasPlan::C64(_) => {
+                    if !symbols::at_least(version, 130_000) {
+                        return Err(Refusal::Cannot(
+                            "the loaded libcublasLt has no fixed-point FP64 emulation (13.0 or newer needed)",
+                        ));
+                    }
+                    emulation_desc_ready()?;
+                    Ok(LtControls {
+                        compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
+                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                        fixed_bits: mode.precision.map(|bits| bits.bits()),
+                    })
+                },
+                CublasPlan::F32(_) => {
+                    if !symbols::at_least(version, 120_900) {
+                        return Err(Refusal::Cannot(
+                            "the loaded libcublasLt has no BF16x9 emulation (12.9 or newer needed)",
+                        ));
+                    }
+                    if let Err(why) = crate::compute_mode::cc_serves_bf16x9(cc) {
+                        return Err(Refusal::Cannot(why));
+                    }
+                    emulation_desc_ready()?;
+                    Ok(LtControls {
+                        compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
+                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                        fixed_bits: None,
+                    })
+                },
+                _ => Err(Refusal::Cannot("floating-point emulation is not available for this type triple")),
             },
-            _ => Err(Refusal::Cannot("floating-point emulation is not available for this type triple")),
-        },
-        ComputePolicy::Performant => match plan {
-            CublasPlan::F64(_) | CublasPlan::C64(_)
-                if symbols::at_least(version, 130_000) && symbols::has_lt_emulation_desc() =>
-            {
-                Ok(LtControls {
-                    compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    fixed_bits: None,
-                })
-            },
-            CublasPlan::F32(_)
-                if symbols::at_least(version, 120_900)
-                    && symbols::has_lt_emulation_desc()
-                    && crate::compute_mode::cc_serves_bf16x9(cc).is_ok() =>
-            {
-                Ok(LtControls {
-                    compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    fixed_bits: None,
-                })
+            ComputePolicy::Performant => match plan {
+                CublasPlan::F64(_) | CublasPlan::C64(_)
+                    if symbols::at_least(version, 130_000) && symbols::has_lt_emulation_desc() =>
+                {
+                    Ok(LtControls {
+                        compute: symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT,
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                        fixed_bits: None,
+                    })
+                },
+                CublasPlan::F32(_)
+                    if symbols::at_least(version, 120_900)
+                        && symbols::has_lt_emulation_desc()
+                        && crate::compute_mode::cc_serves_bf16x9(cc).is_ok() =>
+                {
+                    Ok(LtControls {
+                        compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                        fixed_bits: None,
+                    })
+                },
+                _ => plain(),
             },
             _ => plain(),
-        },
-        _ => plain(),
+        }
     }
 }
 
@@ -441,20 +458,30 @@ fn query_budget(
             continue;
         }
         // the algorithm's configuration for exactly these descriptors (workspace, tiles, ...)
-        let mut checked: lt::cublasLtMatmulHeuristicResult_t = unsafe { core::mem::zeroed() };
-        let status =
-            unsafe { lt::cublasLtMatmulAlgoCheck(handle, desc, l_a, l_b, l_c, l_d, &heuristic.algo, &mut checked) };
-        if !succeeded(status) || !succeeded(checked.state) {
+        // [HIP] hipBLASLt has no `AlgoCheck`: the heuristic result is the only validation.
+        #[cfg(not(rstsr_hip))]
+        let (algo, workspace_size) = {
+            let mut checked: lt::cublasLtMatmulHeuristicResult_t = unsafe { core::mem::zeroed() };
+            let status =
+                unsafe { lt::cublasLtMatmulAlgoCheck(handle, desc, l_a, l_b, l_c, l_d, &heuristic.algo, &mut checked) };
+            if !succeeded(status) || !succeeded(checked.state) {
+                continue;
+            }
+            (checked.algo, checked.workspaceSize)
+        };
+        #[cfg(rstsr_hip)]
+        let (algo, workspace_size) = {
+            let _ = (handle, desc, l_a, l_b, l_c, l_d);
+            (heuristic.algo, heuristic.workspaceSize)
+        };
+        if workspace_size > max_ws {
             continue;
         }
-        if checked.workspaceSize > max_ws {
-            continue;
-        }
-        let emu_capable = algo_emu_capable(&checked.algo);
+        let emu_capable = algo_emu_capable(&algo);
         if require_emu && !emu_capable {
             continue;
         }
-        return Ok((checked.algo, checked.workspaceSize, emu_capable));
+        return Ok((algo, workspace_size, emu_capable));
     }
     if require_emu {
         // No offered algorithm carries the emulation capability bit within this budget (and at a
@@ -504,7 +531,7 @@ unsafe fn build(
 ) -> Served<Entry> {
     let require_emu = compute_policy == ComputePolicy::Emulated;
     let Some(create_desc) = symbols::lt_matmul_desc_create() else {
-        return Err(Refusal::Cannot("the loaded libcublasLt does not export cublasLtMatmulDescCreate"));
+        return Err(Refusal::Cannot(crate::backend::NO_LT_DESC_CREATE));
     };
     let mut desc: lt::cublasLtMatmulDesc_t = core::ptr::null_mut();
     if let Some(r) = refused(unsafe { create_desc(&mut desc as *mut _ as *mut *mut c_void, controls.compute, scale) }) {
@@ -526,20 +553,20 @@ unsafe fn build(
     };
     let op = |t: bool| if t { cb::cublasOperation_t::CUBLAS_OP_T } else { cb::cublasOperation_t::CUBLAS_OP_N };
     let Some(status) = set_desc(entry.desc, symbols::CUBLASLT_MATMUL_DESC_TRANSA, &op(a.transa)) else {
-        return Err(Refusal::Cannot("the loaded libcublasLt does not export cublasLtMatmulDescSetAttribute"));
+        return Err(Refusal::Cannot(crate::backend::NO_LT_SET_ATTR));
     };
     if let Some(r) = refused(status) {
         return Err(r);
     }
     let Some(status) = set_desc(entry.desc, symbols::CUBLASLT_MATMUL_DESC_TRANSB, &op(a.transb)) else {
-        return Err(Refusal::Cannot("the loaded libcublasLt does not export cublasLtMatmulDescSetAttribute"));
+        return Err(Refusal::Cannot(crate::backend::NO_LT_SET_ATTR));
     };
     if let Some(r) = refused(status) {
         return Err(r);
     }
     if let Some(strategy) = controls.emulation_strategy {
         let Some(create_emu) = symbols::lt_emulation_desc_create() else {
-            return Err(Refusal::Cannot("the loaded libcublasLt does not export the emulation descriptor"));
+            return Err(Refusal::Cannot(crate::backend::NO_EMULATION_DESC));
         };
         let mut emu_desc: *mut c_void = core::ptr::null_mut();
         if let Some(r) = refused(unsafe { create_emu(&mut emu_desc) }) {
@@ -548,23 +575,21 @@ unsafe fn build(
         entry.emu_desc = emu_desc;
         let strategy = strategy as i32;
         let Some(status) = set_emu_desc(emu_desc, symbols::CUBLASLT_EMULATION_DESC_STRATEGY, &strategy) else {
-            return Err(Refusal::Cannot("the loaded libcublasLt does not export the emulation descriptor attributes"));
+            return Err(Refusal::Cannot(crate::backend::NO_EMULATION_DESC_ATTRS));
         };
         if let Some(r) = refused(status) {
             return Err(r);
         }
         if controls.compute == symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT {
             let Some(status) = set_fixedpoint(emu_desc, controls.fixed_bits) else {
-                return Err(Refusal::Cannot(
-                    "the loaded libcublasLt does not export the emulation descriptor attributes",
-                ));
+                return Err(Refusal::Cannot(crate::backend::NO_EMULATION_DESC_ATTRS));
             };
             if let Some(r) = refused(status) {
                 return Err(r);
             }
         }
         let Some(status) = attach_emu_desc(entry.desc, emu_desc) else {
-            return Err(Refusal::Cannot("the loaded libcublasLt does not export cublasLtMatmulDescSetAttribute"));
+            return Err(Refusal::Cannot(crate::backend::NO_LT_SET_ATTR));
         };
         if let Some(r) = refused(status) {
             return Err(r);
@@ -675,7 +700,12 @@ impl CublasLtHandle {
         let mut handle = core::mem::MaybeUninit::<lt::cublasLtHandle_t>::uninit();
         let status = unsafe { lt::cublasLtCreate(handle.as_mut_ptr()) };
         if !succeeded(status) {
-            rstsr_raise!(RuntimeError, "cuda matmul: cuBLASLt status {status:?} while creating the handle")?;
+            rstsr_raise!(
+                RuntimeError,
+                "{} matmul: {} status {status:?} while creating the handle",
+                crate::backend::BACKEND_LOWER,
+                crate::backend::BLASLT
+            )?;
         }
         Ok(Self { handle: unsafe { handle.assume_init() }, locked: Mutex::new(HashMap::new()) })
     }
@@ -707,7 +737,7 @@ where
     TBuf: 'static,
 {
     if plan.gemm_types().is_none() {
-        return Ok(Verdict::Declined(Refusal::Cannot("no cuBLAS problem for this type triple")));
+        return Ok(Verdict::Declined(Refusal::Cannot(crate::backend::NO_GEMM_PROBLEM)));
     }
     if let Err(why) = plan.compute() {
         return Ok(Verdict::Declined(Refusal::Cannot(why)));
@@ -742,13 +772,13 @@ pub(super) fn resolve(
     flags: &CudaRuntimeFlags,
 ) -> Result<Served<RunInfo>> {
     let Some(st) = plan.gemm_types() else {
-        return Ok(Err(Refusal::Cannot("no cuBLAS problem for this type triple")));
+        return Ok(Err(Refusal::Cannot(crate::backend::NO_GEMM_PROBLEM)));
     };
     if plan.compute().is_err() {
-        return Ok(Err(Refusal::Cannot("no cuBLAS compute type for this type triple")));
+        return Ok(Err(Refusal::Cannot(crate::backend::NO_GEMM_COMPUTE)));
     }
     let Some(scale) = scale_type(plan) else {
-        return Ok(Err(Refusal::Cannot("no cuBLAS problem for this type triple")));
+        return Ok(Err(Refusal::Cannot(crate::backend::NO_GEMM_PROBLEM)));
     };
     let cc = device.compute_capability_f()?;
     let controls = match controls(plan, cc) {
@@ -807,10 +837,10 @@ where
     };
     let (alpha, beta) = (AlignedScale(alpha), AlignedScale(beta));
     let Some(st) = plan.gemm_types() else {
-        return Ok(Verdict::Declined(Refusal::Cannot("no cuBLAS problem for this type triple")));
+        return Ok(Verdict::Declined(Refusal::Cannot(crate::backend::NO_GEMM_PROBLEM)));
     };
     let Some(scale) = scale_type(plan) else {
-        return Ok(Verdict::Declined(Refusal::Cannot("no cuBLAS problem for this type triple")));
+        return Ok(Verdict::Declined(Refusal::Cannot(crate::backend::NO_GEMM_PROBLEM)));
     };
     // SAFETY: `cudaDataType_t` is the same enum in both modules.
     let scale: lt::cudaDataType_t = unsafe { retyped(scale) };
@@ -874,7 +904,7 @@ where
                                 // no algorithm at this budget: the next rule should get the call
                                 Err(_) => {
                                     return Ok(Verdict::Declined(Refusal::Cannot(
-                                        "no cuBLASLt algorithm fits after workspace OOM shrink",
+                                        crate::backend::NO_LT_ALGO_AFTER_OOM,
                                     )));
                                 },
                             };
@@ -938,17 +968,13 @@ where
                 symbols::CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER,
                 &pointer,
             ) else {
-                return Ok(Verdict::Declined(Refusal::Cannot(
-                    "the loaded libcublasLt does not export the emulation descriptor attributes",
-                )));
+                return Ok(Verdict::Declined(Refusal::Cannot(crate::backend::NO_EMULATION_DESC_ATTRS)));
             };
             if let Some(r) = refused(status) {
                 return Ok(Verdict::Declined(r));
             }
             let Some(status) = attach_emu_desc(entry.desc, entry.emu_desc) else {
-                return Ok(Verdict::Declined(Refusal::Cannot(
-                    "the loaded libcublasLt does not export cublasLtMatmulDescSetAttribute",
-                )));
+                return Ok(Verdict::Declined(Refusal::Cannot(crate::backend::NO_LT_SET_ATTR)));
             };
             if let Some(r) = refused(status) {
                 return Ok(Verdict::Declined(r));
@@ -990,7 +1016,9 @@ where
         if !cleared || !attached {
             rstsr_raise!(
                 RuntimeError,
-                "cuda matmul: the cuBLASLt emulation descriptor could not be cleared after the product was enqueued"
+                "{} matmul: the {} emulation descriptor could not be cleared after the product was enqueued",
+                crate::backend::BACKEND_LOWER,
+                crate::backend::BLASLT
             )?;
         }
     }
@@ -1277,43 +1305,61 @@ mod tests {
     /// strategy for `Emulated`, the performant strategy for `Performant`, plain otherwise.
     #[test]
     fn emulation_controls_follow_the_policy() {
-        // the controls depend on the loaded library: without the emulation descriptor, or below
-        // the needed version, `Emulated` declines; with both, the eager strategy is requested
-        let version = symbols::cublaslt_version();
-        let lt_ready = symbols::has_lt_emulation_desc() && symbols::has_lt_algo_cap();
-        let f64_ready = lt_ready && symbols::at_least(version, 130_000);
-        let f32_ready = lt_ready && symbols::at_least(version, 120_900);
-        match controls(CublasPlan::F64(ComputeMode::emulated()), (12, 0)) {
-            Ok(c) => {
-                assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
-                assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_EAGER));
-            },
-            Err(Refusal::Cannot(why)) => {
-                assert!(!f64_ready);
-                // a library below the version gate is told which version it needs
-                if !symbols::at_least(version, 130_000) {
-                    assert!(why.contains("13.0"), "{why}");
-                }
-            },
-            Err(r) => panic!("unexpected refusal: {r}"),
+        #[cfg(rstsr_hip)]
+        {
+            for plan in [
+                CublasPlan::F32(ComputeMode::emulated()),
+                CublasPlan::F64(ComputeMode::emulated()),
+                CublasPlan::C32(ComputeMode::emulated()),
+                CublasPlan::F16(ComputeMode::emulated()),
+            ] {
+                let err = controls(plan, (12, 0)).expect_err("hipBLASLt has no emulation controls");
+                assert!(err.to_string().contains("emulation controls"), "{err}");
+            }
+            let effective = controls(CublasPlan::F64(ComputeMode::effective()), (12, 0)).unwrap();
+            assert_eq!(effective.compute, symbols::CUBLAS_COMPUTE_64F);
+            return;
         }
-        match controls(CublasPlan::F64(ComputeMode::emulated_fixed(55)), (12, 0)) {
-            Ok(c) => assert_eq!(c.fixed_bits, Some(55)),
-            Err(Refusal::Cannot(_)) => assert!(!f64_ready),
-            Err(r) => panic!("unexpected refusal: {r}"),
-        }
-        // `f32` emulation is BF16x9 with no mantissa control
-        match controls(CublasPlan::F32(ComputeMode::emulated()), (10, 0)) {
-            Ok(c) => {
-                assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9);
-                assert_eq!(c.fixed_bits, None);
-            },
-            Err(Refusal::Cannot(_)) => assert!(!f32_ready),
-            Err(r) => panic!("unexpected refusal: {r}"),
-        }
-        // `Emulated` on an output type without emulation declines
-        for plan in [CublasPlan::C32(ComputeMode::emulated()), CublasPlan::F16(ComputeMode::emulated())] {
-            assert!(matches!(controls(plan, (10, 0)), Err(Refusal::Cannot(_))));
+        #[cfg(not(rstsr_hip))]
+        {
+            // the controls depend on the loaded library: without the emulation descriptor, or below
+            // the needed version, `Emulated` declines; with both, the eager strategy is requested
+            let version = symbols::cublaslt_version();
+            let lt_ready = symbols::has_lt_emulation_desc() && symbols::has_lt_algo_cap();
+            let f64_ready = lt_ready && symbols::at_least(version, 130_000);
+            let f32_ready = lt_ready && symbols::at_least(version, 120_900);
+            match controls(CublasPlan::F64(ComputeMode::emulated()), (12, 0)) {
+                Ok(c) => {
+                    assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT);
+                    assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_EAGER));
+                },
+                Err(Refusal::Cannot(why)) => {
+                    assert!(!f64_ready);
+                    // a library below the version gate is told which version it needs
+                    if !symbols::at_least(version, 130_000) {
+                        assert!(why.contains("13.0"), "{why}");
+                    }
+                },
+                Err(r) => panic!("unexpected refusal: {r}"),
+            }
+            match controls(CublasPlan::F64(ComputeMode::emulated_fixed(55)), (12, 0)) {
+                Ok(c) => assert_eq!(c.fixed_bits, Some(55)),
+                Err(Refusal::Cannot(_)) => assert!(!f64_ready),
+                Err(r) => panic!("unexpected refusal: {r}"),
+            }
+            // `f32` emulation is BF16x9 with no mantissa control
+            match controls(CublasPlan::F32(ComputeMode::emulated()), (10, 0)) {
+                Ok(c) => {
+                    assert_eq!(c.compute, symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9);
+                    assert_eq!(c.fixed_bits, None);
+                },
+                Err(Refusal::Cannot(_)) => assert!(!f32_ready),
+                Err(r) => panic!("unexpected refusal: {r}"),
+            }
+            // `Emulated` on an output type without emulation declines
+            for plan in [CublasPlan::C32(ComputeMode::emulated()), CublasPlan::F16(ComputeMode::emulated())] {
+                assert!(matches!(controls(plan, (10, 0)), Err(Refusal::Cannot(_))));
+            }
         }
     }
 
@@ -1337,6 +1383,9 @@ mod tests {
         let eager_key = key_with_scale(&a, ptrs, st, scale, &eager, auto());
         assert_ne!(base, eager_key, "the compute type is part of the key");
         assert_ne!(eager_key, key_with_scale(&a, ptrs, st, scale, &fixed, auto()), "the precision");
+        #[cfg(rstsr_hip)]
+        let _ = &performant;
+        #[cfg(not(rstsr_hip))]
         assert_ne!(eager_key, key_with_scale(&a, ptrs, st, scale, &performant, auto()), "the strategy");
     }
 

@@ -5,6 +5,9 @@ use crate::flags;
 use crate::matmul::drivers::cublas_lt::CublasLtHandle;
 use crate::prelude_dev::*;
 use cudarc::driver::CudaContext;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 

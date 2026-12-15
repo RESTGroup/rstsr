@@ -11,6 +11,9 @@ use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::CudaContext;
 use cudarc::driver::CudaStream;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Value the mantissa readback slot is primed with before a verified emulated product. The

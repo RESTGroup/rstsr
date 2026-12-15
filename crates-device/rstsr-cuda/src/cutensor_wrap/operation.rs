@@ -1,11 +1,15 @@
 //! Operation descriptors: one cuTENSOR operation (its operands, modes, operators and compute).
 
+use crate::backend::TENSOR_LOWER as tensor_backend;
 use crate::cutensor_wrap::descriptor::TensorDescriptor;
 use crate::cutensor_wrap::dtype::{CutensorDType, CutensorScalar};
 use crate::cutensor_wrap::error::{self, Stage};
 use crate::cutensor_wrap::handle::CutensorHandle;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// cuTENSOR's per-operand mode limit.
 const MAX_MODES: usize = 64;
@@ -36,7 +40,7 @@ pub(crate) fn validate_operand(plan: &OperandPlan, facts: &OperandFacts, name: &
     if facts.extent != plan.extent.as_slice() || facts.stride != plan.stride.as_slice() {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operand {name} does not match the planned layout (planned extent \
+            "{tensor_backend}: operand {name} does not match the planned layout (planned extent \
              {:?} stride {:?}, got extent {:?} stride {:?}); a plan only serves the layout it \
              was planned for",
             plan.extent,
@@ -48,7 +52,7 @@ pub(crate) fn validate_operand(plan: &OperandPlan, facts: &OperandFacts, name: &
     if facts.dtype != plan.dtype {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operand {name} has dtype {got:?}, planned for {want:?}",
+            "{tensor_backend}: operand {name} has dtype {got:?}, planned for {want:?}",
             got = facts.dtype,
             want = plan.dtype
         ));
@@ -56,7 +60,7 @@ pub(crate) fn validate_operand(plan: &OperandPlan, facts: &OperandFacts, name: &
     if facts.alignment < plan.alignment {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operand {name} has pointer alignment {} bytes, below the planned \
+            "{tensor_backend}: operand {name} has pointer alignment {} bytes, below the planned \
              declaration of {} bytes",
             facts.alignment,
             plan.alignment
@@ -72,7 +76,7 @@ fn check_lengths(name: &str, modes: &[i32], extent: &[i64]) -> Result<()> {
     if modes.len() != extent.len() {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operation descriptor: operand {name} has {} modes but {} extents",
+            "{tensor_backend}: operation descriptor: operand {name} has {} modes but {} extents",
             modes.len(),
             extent.len()
         ));
@@ -80,7 +84,7 @@ fn check_lengths(name: &str, modes: &[i32], extent: &[i64]) -> Result<()> {
     if modes.len() > MAX_MODES {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operation descriptor: operand {name} has {} modes, above cuTENSOR's \
+            "{tensor_backend}: operation descriptor: operand {name} has {} modes, above cuTENSOR's \
              limit of {MAX_MODES}",
             modes.len()
         ));
@@ -93,7 +97,7 @@ fn check_no_duplicates(name: &str, modes: &[i32]) -> Result<()> {
         if modes[..i].contains(m) {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cutensor: operation descriptor: mode {m} appears twice in operand {name} \
+                "{tensor_backend}: operation descriptor: mode {m} appears twice in operand {name} \
                  (describe a diagonal view instead: extent/stride of the repeated mode)"
             ));
         }
@@ -124,7 +128,7 @@ fn check_contraction_operands(
     if c.0 != d.0 || c.1 != d.1 {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operation descriptor: descC must equal descD (cuTENSOR requirement); \
+            "{tensor_backend}: operation descriptor: descC must equal descD (cuTENSOR requirement); \
              got C modes {:?} extents {:?} vs D modes {:?} extents {:?}",
             c.0,
             c.1,
@@ -136,7 +140,7 @@ fn check_contraction_operands(
         if !a.0.contains(m) && !b.0.contains(m) {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cutensor: operation descriptor: output mode {m} occurs in no input"
+                "{tensor_backend}: operation descriptor: output mode {m} occurs in no input"
             ));
         }
     }
@@ -158,7 +162,7 @@ fn check_same_operand(
     if mode_a != mode_b || desc_a.plan() != desc_b.plan() {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operation descriptor: desc{name_a} must equal desc{name_b} (cuTENSOR \
+            "{tensor_backend}: operation descriptor: desc{name_a} must equal desc{name_b} (cuTENSOR \
              requirement); {name_a} and {name_b} differ in modes or layout facts"
         ));
     }
@@ -184,7 +188,7 @@ fn check_extent_consistency<'a>(operands: impl IntoIterator<Item = (&'a str, &'a
                     if *slot.get() != e {
                         return Err(rstsr_error!(
                             InvalidValue,
-                            "cutensor: operation descriptor: mode {m} has extent {e} in \
+                            "{tensor_backend}: operation descriptor: mode {m} has extent {e} in \
                              operand {name} but {} elsewhere",
                             slot.get()
                         ));
@@ -203,7 +207,7 @@ fn check_output_strides(modes: &[i32], extent: &[i64], stride: &[i64]) -> Result
         if s == 0 && e > 1 {
             return Err(rstsr_error!(
                 InvalidLayout,
-                "cutensor: operation descriptor: output mode {m} has extent {e} and stride 0 \
+                "{tensor_backend}: operation descriptor: output mode {m} has extent {e} and stride 0 \
                  (a broadcast output writes garbage on every cuTENSOR version)"
             ));
         }
@@ -229,7 +233,7 @@ fn check_contraction_trinary_operands(
     if d.0 != e.0 || d.1 != e.1 {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operation descriptor: descD must equal descE (cuTENSOR requirement); \
+            "{tensor_backend}: operation descriptor: descD must equal descE (cuTENSOR requirement); \
              got D modes {:?} extents {:?} vs E modes {:?} extents {:?}",
             d.0,
             d.1,
@@ -241,7 +245,7 @@ fn check_contraction_trinary_operands(
         if !a.0.contains(m) && !b.0.contains(m) && !c.0.contains(m) && !d.0.contains(m) {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cutensor: operation descriptor: output mode {m} occurs in no input"
+                "{tensor_backend}: operation descriptor: output mode {m} occurs in no input"
             ));
         }
     }
@@ -259,7 +263,7 @@ fn check_reduction_operands(a: OperandModes<'_>, c: OperandModes<'_>, d: Operand
     if c.0 != d.0 || c.1 != d.1 {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operation descriptor: descC must equal descD (cuTENSOR requirement); \
+            "{tensor_backend}: operation descriptor: descC must equal descD (cuTENSOR requirement); \
              got C modes {:?} extents {:?} vs D modes {:?} extents {:?}",
             c.0,
             c.1,
@@ -271,7 +275,7 @@ fn check_reduction_operands(a: OperandModes<'_>, c: OperandModes<'_>, d: Operand
         if !a.0.contains(m) {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cutensor: operation descriptor: output mode {m} occurs in no input"
+                "{tensor_backend}: operation descriptor: output mode {m} occurs in no input"
             ));
         }
     }
@@ -292,7 +296,7 @@ fn check_permutation_operands(a: OperandModes<'_>, b: OperandModes<'_>) -> Resul
     if sa != sb {
         return Err(rstsr_error!(
             InvalidValue,
-            "cutensor: operation descriptor: permutation operands must share one mode set \
+            "{tensor_backend}: operation descriptor: permutation operands must share one mode set \
              (sorted); got A {:?} vs B {:?}",
             a.0,
             b.0
@@ -320,7 +324,7 @@ fn check_elementwise_operands<'a>(
         if set != set_d {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cutensor: operation descriptor: elementwise operand {name} must have the \
+                "{tensor_backend}: operation descriptor: elementwise operand {name} must have the \
                  output's mode set (sorted); got {:?} vs D {:?}",
                 om.0,
                 d.0
@@ -460,7 +464,10 @@ impl OperationDescriptor {
         compute: sys::cutensorComputeDescriptor_t,
     ) -> Result<Self> {
         if !handle.has_symbol(b"cutensorCreateContractionTrinary\0") {
-            return Err(rstsr_error!(UnImplemented, "cutensor: trinary contraction requires libcutensor >= 2.1.1"));
+            return Err(rstsr_error!(
+                UnImplemented,
+                "{tensor_backend}: trinary contraction requires libcutensor >= 2.1.1"
+            ));
         }
         check_contraction_trinary_operands(
             (mode_a, &desc_a.extent, &desc_a.stride),
@@ -527,7 +534,7 @@ impl OperationDescriptor {
             // `this` drops on return, destroying the descriptor.
             return Err(rstsr_error!(
                 InvalidValue,
-                "cutensor: operation descriptor: the compute descriptor implies scalar type \
+                "{tensor_backend}: operation descriptor: the compute descriptor implies scalar type \
                  {scalar_type:?} but the output dtype needs {want:?}; the host scalars would be \
                  misread (cuTENSOR never checks the pointer)"
             ));

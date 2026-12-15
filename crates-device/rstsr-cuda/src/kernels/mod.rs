@@ -9,6 +9,8 @@
 //!   see dtype.rs complex INCLUDES).
 
 pub(crate) mod adv_index;
+#[cfg(rstsr_hip)]
+pub(crate) mod eigh;
 pub(crate) mod elementwise;
 pub(crate) mod exprs;
 pub(crate) mod isclose;

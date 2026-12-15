@@ -53,6 +53,7 @@
 //!   kernel (kernels/isclose.rs): the promoted `isclose` predicate is evaluated elementwise over
 //!   the broadcast layouts, so broadcast/strided operands are planned, not compacted first.
 #![allow(clippy::type_complexity)]
+use crate::backend::BACKEND_LOWER as backend;
 
 use core::mem::MaybeUninit;
 
@@ -172,7 +173,7 @@ where
     let host: Vec<TOut> = DeviceToCpuAPI::<TOut>::to_cpu_vec::<DataOwned<CudaBuffer<TOut>>>(&st)?;
     match host.into_iter().next() {
         Some(v) => Ok(v),
-        None => rstsr_raise!(InvalidValue, "cuda reduce: full reduction produced no element"),
+        None => rstsr_raise!(InvalidValue, "{backend} reduce: full reduction produced no element"),
     }
 }
 
@@ -375,7 +376,7 @@ fn check_dtype_accumulator<T: CudaDType, TOut: CudaDType>() -> Result<()> {
     if is_complex_cname(T::CNAME) && !is_complex_cname(TOut::CNAME) {
         rstsr_raise!(
             UnImplemented,
-            "cuda reduce: cannot accumulate a complex element into a real accumulator ({} -> {})",
+            "{backend} reduce: cannot accumulate a complex element into a real accumulator ({} -> {})",
             T::CNAME,
             TOut::CNAME
         )?;
@@ -756,7 +757,7 @@ where
     let host: Vec<TOut> = DeviceToCpuAPI::<TOut>::to_cpu_vec::<DataOwned<CudaBuffer<TOut>>>(&st)?;
     match host.into_iter().next() {
         Some(v) => Ok(v),
-        None => rstsr_raise!(InvalidValue, "cuda reduce: full reduction produced no element"),
+        None => rstsr_raise!(InvalidValue, "{backend} reduce: full reduction produced no element"),
     }
 }
 

@@ -10,6 +10,8 @@ pub mod prelude;
 
 #[cfg(feature = "cuda")]
 pub mod cuda;
+#[cfg(feature = "hip")]
+pub mod hip;
 
 // re-exported so the crate-level doc pages can link `crate::order_semantics`
 pub use rstsr_core::order_semantics;

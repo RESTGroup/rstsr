@@ -2,6 +2,9 @@
 
 use crate::dtype::CudaDType;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 use rstsr_core::prelude_dev::*;
 

@@ -23,6 +23,9 @@ use cudarc::cusolver::sys::{
     cublasFillMode_t, cudaDataType, cusolverDnHandle_t, cusolverDnParams_t, cusolverEigMode_t, cusolverEigType_t,
     cusolverStatus_t,
 };
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::OnceLock;
 
 /// `cusolverDnXsytrf_bufferSize` and `cusolverDnXhetrf_bufferSize`.
@@ -441,7 +444,10 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
     if gate() == Gate::Legacy {
         return Err(rstsr_error!(
             UnImplemented,
-            "cusolver: `RSTSR_CUDA_GATE=legacy` selects the legacy route, so the generic entry is not used"
+            "{}: `{}={}` selects the legacy route, so the generic entry is not used",
+            crate::backend::SOLVER,
+            crate::backend::env_name("GATE"),
+            "legacy"
         ));
     }
     let name = core::str::from_utf8(&symbol[..symbol.len() - 1]).unwrap_or("the generic entry");
@@ -452,7 +458,9 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
         if !cudarc::cusolver::sys::is_culib_present() {
             return Err(rstsr_error!(
                 UnImplemented,
-                "cusolver: libcusolver is not loadable, so `{name}` is unavailable"
+                "{}: {} is not loadable, so `{name}` is unavailable",
+                crate::backend::SOLVER_LOWER,
+                crate::backend::LIBSOLVER
             ));
         }
         cudarc::cusolver::sys::culib().get::<T>(symbol).map(|symbol| *symbol)
@@ -470,7 +478,12 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
 /// A symbol the library does not export is the answer, not a crash.
 fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str, required: &'static str) -> Result<T> {
     resolved.map_err(|_| {
-        rstsr_error!(UnImplemented, "cusolver: this cuSOLVER library does not export `{name}` ({required} is required)")
+        rstsr_error!(
+            UnImplemented,
+            "{}: this {} library does not export `{name}` ({required} is required)",
+            crate::backend::SOLVER_LOWER,
+            crate::backend::SOLVER
+        )
     })
 }
 

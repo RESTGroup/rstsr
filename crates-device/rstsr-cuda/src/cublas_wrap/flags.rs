@@ -3,6 +3,9 @@
 //! are foreign to this crate.
 
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// `FlagSide` → `cublasSideMode_t`.
 pub(crate) fn side(flag: FlagSide) -> cudarc::cublas::sys::cublasSideMode_t {

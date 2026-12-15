@@ -133,7 +133,7 @@ __device__ T rstsr_abs2(rstsr_complex<T> a) {
 
 // `__shfl_down_sync` has no struct overload; the complex accumulator moves as two real halves.
 template <typename T>
-__device__ rstsr_complex<T> rstsr_cshfl_down(unsigned mask, rstsr_complex<T> v, unsigned off) {
+__device__ rstsr_complex<T> rstsr_cshfl_down(RSTSR_WARP_MASK_T mask, rstsr_complex<T> v, unsigned off) {
     T re = __shfl_down_sync(mask, v.re, off);
     T im = __shfl_down_sync(mask, v.im, off);
     return rstsr_complex<T>(re, im);

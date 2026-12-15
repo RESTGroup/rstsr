@@ -62,6 +62,9 @@
 //! `LD_LIBRARY_PATH` at a directory containing a `libcutensor.so` symlink to it. The Rust tests
 //! run against any installed version by pointing at a different directory.
 
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 pub mod compute_desc;
 pub mod descriptor;
 pub mod dtype;

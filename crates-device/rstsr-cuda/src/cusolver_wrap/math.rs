@@ -2,6 +2,9 @@
 //! lock and restored before it is released.
 
 use cudarc::cusolver::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 use super::handle::CusolverHandle;
 use super::symbols;
@@ -214,7 +217,13 @@ fn check_restore(stage: &'static str, status: sys::cusolverStatus_t) -> Result<(
     if status == sys::cusolverStatus_t::CUSOLVER_STATUS_SUCCESS {
         Ok(())
     } else {
-        rstsr_raise!(RuntimeError, "cuda cusolver: cuSOLVER status {status:?} while restoring {stage} after the call")?
+        rstsr_raise!(
+            RuntimeError,
+            "{} {}: {} status {status:?} while restoring {stage} after the call",
+            crate::backend::BACKEND_LOWER,
+            crate::backend::SOLVER_LOWER,
+            crate::backend::SOLVER
+        )?
     }
 }
 

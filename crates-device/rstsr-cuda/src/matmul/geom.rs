@@ -186,7 +186,11 @@ pub(crate) fn resolve_geom(order: FlagOrder, lc: &Layout<IxD>, la: &Layout<IxD>,
     let cfg = layout_matmul_dyn_row_major_with_lc(&la_c, &lb_c, &lc_c)?;
 
     if cfg.la_matmul.ndim() != 2 || cfg.lb_matmul.ndim() != 2 {
-        rstsr_raise!(UnImplemented, "cuda matmul: the matmul parts of a and b should be matrices")?
+        rstsr_raise!(
+            UnImplemented,
+            "{} matmul: the matmul parts of a and b should be matrices",
+            crate::backend::BACKEND_LOWER
+        )?
     }
 
     let (lay_a, lay_b) = (&cfg.la_matmul, &cfg.lb_matmul);

@@ -10,6 +10,9 @@ use crate::error::map_driver_result;
 use crate::kernels_ops::{copy_cast, copy_same_dtype, fill_dispatch};
 use crate::prelude_dev::*;
 use cudarc::driver::DevicePtrMut;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// Whole-buffer contiguous same-size copy (async; no per-op synchronize —
 /// ordering comes from stream semantics, host reads sync).

@@ -40,6 +40,7 @@
 //! accepts complex; this refuses at compile time through the `CudaReal` bound rather than giving a
 //! wrong answer.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
 
@@ -126,7 +127,7 @@ extern "C" __global__ void @NAME@(
         // Inclusive scan within the warp (`__shfl_up_sync` gives lane-off's value; lanes below
         // `off` must not take it).
         for (int off = 1; off < 32; off <<= 1) {
-            const @TO@ y = __shfl_up_sync(0xffffffffu, x, off);
+            const @TO@ y = __shfl_up_sync(RSTSR_WARP_MASK, x, off);
             if (lane >= off) { x = RSTSR_SCAN_OP(x, y); }
         }
 
@@ -223,7 +224,7 @@ where
     let block = super::reduce_plan::BLOCK;
     let grid = n_lines;
     if grid > u32::MAX as usize {
-        rstsr_raise!(UnImplemented, "cuda {}: grid exceeds u32", op.name())?;
+        rstsr_raise!(UnImplemented, "{backend} {}: grid exceeds u32", op.name())?;
     }
 
     crate::kernel::FlatLaunch::new(exec, &f, grid)

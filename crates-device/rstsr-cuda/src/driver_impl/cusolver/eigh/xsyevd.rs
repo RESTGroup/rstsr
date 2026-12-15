@@ -22,6 +22,9 @@
 //!
 //! The file name carries the route: `xsyevd` calls the generic entry, and a
 //! legacy fallback would be `syevd.rs`.
+//!
+//! On HIP, the imaginary part of the packed A diagonal is zeroed before the
+//! compute call (LAPACK ignores it, hipSOLVER does not).
 
 use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::{flags, CusolverScalar, Params, XWorkspace};
@@ -32,6 +35,9 @@ use crate::linalg::lapack_eigh::syevd::CusolverSyevdDriverAPI;
 use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{cusolverDnXsyevd, cusolverDnXsyevd_bufferSize};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// The LAPACKE `_work` tier of `syevd`: the layout branch of the CPU
 /// thunk. Column-major: the caller's buffer through its `lda`. Row-major:
@@ -69,6 +75,15 @@ unsafe fn syevd_work_on_handle<T: CudaBlasFloat<Real: CudaDType> + CusolverScala
     )?;
     // Allocate memory for temporary array(s) and transpose input matrices
     let mut packed = pack_r2c(device, order, a.view_mut(), "A")?;
+    #[cfg(rstsr_hip)]
+    {
+        // hipSOLVER reads the diagonal imaginary part; LAPACK ignores it.
+        let (a_ptr, lda) = (packed.ptr(), packed.ld());
+        // SAFETY: the packed matrix is live and sized by the driver tier
+        unsafe {
+            crate::kernels::eigh::zero_diagonal_imag(device, a_ptr, n, lda)?;
+        }
+    }
     // SAFETY: live operands; the workspace pair is sized by the driver tier
     let status = unsafe {
         cusolverDnXsyevd(
@@ -125,7 +140,7 @@ pub(crate) unsafe fn syevd_work<T: CudaBlasFloat<Real: CudaDType> + CusolverScal
     let handle = device
         .stream()
         .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+        .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::SOLVER_UNAVAILABLE))?;
     // SAFETY: live operands; the workspace pair is sized by the driver tier
     match unsafe { syevd_work_on_handle(device, handle.cu(), order, jobz, uplo, n, a, w, params, workspace, info)? } {
         CusolverCallOutcome::Ran => Ok(()),

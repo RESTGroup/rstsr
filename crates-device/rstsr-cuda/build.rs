@@ -22,6 +22,9 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=CUDARC_CUDA_VERSION");
+    // the shared sources cfg their HIP twin on `rstsr_hip`, which only
+    // the sibling rstsr-hip crate enables; this crate never sets it
+    println!("cargo:rustc-check-cfg=cfg(rstsr_hip)");
     println!("cargo:rustc-check-cfg=cfg(cublas_math_mode)");
     println!("cargo:rustc-check-cfg=cfg(cublas_fixedpoint_math)");
     println!("cargo:rustc-check-cfg=cfg(cutensor_bindings)");

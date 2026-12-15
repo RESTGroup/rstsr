@@ -28,6 +28,9 @@ use crate::linalg::lapack_solve::potrf::CusolverPotrfDriverAPI;
 use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{cusolverDnXpotrf, cusolverDnXpotrf_bufferSize};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// One column-major `cusolverDnXpotrf` call, enqueued on the handle's stream;
 /// `info` is written to device memory.
@@ -152,7 +155,7 @@ pub(crate) unsafe fn potrf_work<T: CudaBlasFloat + CusolverScalar>(
     let handle = device
         .stream()
         .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+        .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::SOLVER_UNAVAILABLE))?;
     // SAFETY: live operands; the workspace pair is sized by the driver tier
     match unsafe { potrf_work_on_handle(device, handle.cu(), order, uplo, n, a, lda, params, workspace, info)? } {
         CusolverCallOutcome::Ran => Ok(()),
