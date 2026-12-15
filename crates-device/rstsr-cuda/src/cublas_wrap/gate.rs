@@ -250,8 +250,9 @@ pub(crate) fn blas3_controls(
         return ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only");
     }
     match mode.policy {
-        // `Effective` leaves vendor defaults alone; `Pedantic` is a documented no-op on BLAS-3
-        ComputePolicy::Effective | ComputePolicy::Pedantic => ClassicAsk::Run(ClassicControls::default()),
+        // `Effective` leaves vendor defaults alone; `Pedantic` takes the typed-call pedantic mode
+        ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
+        ComputePolicy::Pedantic => math_only(MathMode::Pedantic),
         ComputePolicy::Reduced(Reduction::Tf32) => match output {
             OutputType::F32 | OutputType::C32 => math_only(MathMode::Tf32TensorOp),
             OutputType::F64 | OutputType::C64 => {
@@ -500,15 +501,23 @@ mod tests {
         }
     }
 
-    /// `Effective` and `Pedantic` run with default controls: the handle is untouched.
+    /// `Effective` runs with default controls (the handle is untouched); `Pedantic` takes the
+    /// typed-call pedantic math mode, and is refused where the loaded library cannot set it.
     #[test]
-    fn blas3_effective_and_pedantic_run_default() {
+    fn blas3_effective_runs_default_and_pedantic_takes_the_pedantic_mode() {
         let f = flags();
-        for policy in [ComputePolicy::Effective, ComputePolicy::Pedantic] {
-            for output in [OutputType::F32, OutputType::F64, OutputType::C32, OutputType::C64] {
-                let ask = blas3_controls(output, ComputeMode::new(policy), &f, rt((7, 0), None));
-                let ClassicAsk::Run(c) = ask else { panic!("{policy:?} on {output:?} must run: {ask:?}") };
-                assert_eq!(c, ClassicControls::default(), "{policy:?} on {output:?}");
+        for output in [OutputType::F32, OutputType::F64, OutputType::C32, OutputType::C64] {
+            let ask = blas3_controls(output, ComputeMode::new(ComputePolicy::Effective), &f, rt((7, 0), None));
+            let ClassicAsk::Run(c) = ask else { panic!("effective on {output:?} must run: {ask:?}") };
+            assert_eq!(c, ClassicControls::default(), "effective on {output:?}");
+
+            let ask = blas3_controls(output, ComputeMode::new(ComputePolicy::Pedantic), &f, rt((7, 0), None));
+            if symbols::has_math_mode() {
+                let ClassicAsk::Run(c) = ask else { panic!("pedantic on {output:?} must run: {ask:?}") };
+                assert_eq!(c.math, Some(MathMode::Pedantic.raw()), "pedantic on {output:?}");
+            } else {
+                let ClassicAsk::No(why) = ask else { panic!("pedantic without the math mode must be refused") };
+                assert!(why.contains("cublasSetMathMode"), "{why}");
             }
         }
     }

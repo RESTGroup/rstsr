@@ -56,9 +56,10 @@ scientific-compute cards such as H100) would be overfit to hardware that will no
      strategy applies to an emulated math mode, so `Performant` there also needs the emulation
      capability and sets that mode; without it the rule does not fit, where the GEMM routes answer
      with native arithmetic instead.
-   - `Pedantic` fits and runs the default controls on both handle-mode families: cuSOLVER names no
-     pedantic math mode, and BLAS-3 leaves the handle's default math mode although cuBLAS
-     documents `CUBLAS_PEDANTIC_MATH` for typed routine calls.
+   - `Pedantic` asks for the strictest mode the family names and declines when it cannot be set:
+     BLAS-3 takes `CUBLAS_PEDANTIC_MATH`, the pedantic compute type of a typed call, and declines
+     without `cublasSetMathMode`; cuSOLVER names no pedantic mode, so the rule pins
+     `CUSOLVER_DEFAULT_MATH` and declines without `cusolverDnSetMathMode`.
 
 3. **One shared gate per family.** `cublas_wrap::gate::blas3_controls`,
    `cusolver_wrap::gate::cusolver_controls` and `einsum::flags::cutensor_controls` are pure

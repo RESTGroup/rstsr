@@ -171,8 +171,10 @@ pub enum ComputePolicy {
     /// where the backend offers no `PERFORMANT` strategy (e.g. cuTENSOR), nor on the handle-mode
     /// families (BLAS-3, cuSOLVER) without the emulation capability the strategy applies to.
     Performant,
-    /// Stricter arithmetic semantics and reduced algorithmic freedom (`*_PEDANTIC` compute types
-    /// and `CUBLAS_PEDANTIC_MATH`). Not a promise of bitwise IEEE equivalence across devices.
+    /// Stricter arithmetic semantics and reduced algorithmic freedom: the `*_PEDANTIC` compute
+    /// types on the GEMM routes, `CUBLAS_PEDANTIC_MATH` on BLAS-3, cuSOLVER's default math mode
+    /// (it names no pedantic one) and cuTENSOR's strict descriptor. Not a promise of bitwise IEEE
+    /// equivalence across devices.
     Pedantic,
     /// Explicit reduced-precision arithmetic ([`Reduction`]).
     Reduced(Reduction),

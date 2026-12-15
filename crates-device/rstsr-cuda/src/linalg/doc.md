@@ -123,7 +123,7 @@ an arithmetic policy unless the vendor documents the engagement.
 | policy | `Blas3` (`trsm`) | `Cusolver` |
 |---|---|---|
 | `Effective` | no control touched: the library's defaults and the process environment | the same |
-| `Pedantic` | the default controls: the gate sets no BLAS-3 mode (`CUBLAS_PEDANTIC_MATH` is documented for typed routine calls; it is not set here) | a documented no-op: cuSOLVER has no pedantic math mode |
+| `Pedantic` | `CUBLAS_PEDANTIC_MATH` on the handle (the pedantic compute type of a typed call); declines without `cublasSetMathMode` | cuSOLVER names no pedantic math mode: the rule pins `CUSOLVER_DEFAULT_MATH` and declines without `cusolverDnSetMathMode` |
 | `Performant` | the emulated math mode with the `PERFORMANT` strategy and a call-scoped workspace; needs the emulation capability, and a native result is acceptable once it fits | the emulated math mode (BF16x9 / fixed-point) with the `PERFORMANT` strategy; needs the emulation capability; never proof-checked, never refused by `verify_compute` or `WorkspacePolicy::None` |
 | `Reduced(Tf32)` | `CUBLAS_TF32_TENSOR_OP_MATH` on `f32` and `c32` only | refused: cuSOLVER has no reduced-precision math mode |
 | `Reduced(Fp16)`, `Reduced(Bf16)`, `Reduced(Acc16F)` | refused (no such BLAS-3 math mode; complex outputs have no 16-bit row) | refused |
@@ -131,11 +131,12 @@ an arithmetic policy unless the vendor documents the engagement.
 | `Emulated` on `f64`/`c64` | fixed-point (compute capability 8.0+, cuBLAS 13.0+) with a call-scoped workspace; `verify_compute` reads the retained bits back | fixed-point (compute capability 8.0+, cuSOLVER 12.2+ / CUDA 13.2+) |
 | `Emulated` + `FixedMantissaBits(n)` | the same, at `n` bits | the same, at `n` bits |
 
-`Pedantic` running the default controls is deliberate: on these two families
-the gate sets no stricter control — cuSOLVER names no pedantic math mode, and
-BLAS-3 leaves the handle's default math mode although cuBLAS documents
-`CUBLAS_PEDANTIC_MATH` for typed routine calls. The rule fits and the trace
-shows it; the promise is "no looser than the default", not bitwise identity.
+`Pedantic` asks for the strictest mode each family names and declines where it
+cannot be set: BLAS-3 takes `CUBLAS_PEDANTIC_MATH`, cuSOLVER has no pedantic
+mode and pins its default. The promise stays "no looser than the default", not
+bitwise identity — the vendor engages a handle mode per routine and per toolkit
+(measured on one Blackwell card and CUDA 13.4: inert for `Strsm`/`Dtrsm`, slower
+for `Ctrsm`).
 
 ### `verify_compute`, workspace and the two families differ
 
@@ -231,10 +232,10 @@ let d = DeviceCuda::new(0).with_flags(f);
 # let _ = d;
 ```
 
-`[Performant, Pedantic]` is the same shape with the default math mode pinned
-instead of left to the environment; on cuSOLVER `Pedantic` needs
-`cusolverDnSetMathMode` and declines without it, and on BLAS-3 it runs the same
-controls as `Effective`. The list is resolved per driver call, so an entry that
+`[Performant, Pedantic]` is the same shape with the strictest mode the family
+names after the fast one; `Pedantic` needs `cusolverDnSetMathMode` on cuSOLVER
+and `cublasSetMathMode` on BLAS-3, and declines without it. The list is resolved
+per driver call, so an entry that
 mixes families takes the first fitting rule at each call and fails at the one
 that cannot serve it. [`DeviceCuda::compute_capabilities`] answers which
 `(family, output, policy)` triples fit before anything runs.
@@ -252,7 +253,8 @@ and cuSOLVER it sets an emulated math mode with that strategy, so it fits only
 where that emulation does (BF16x9: compute capability 10.0 or 10.3;
 fixed-point: 8.0 or newer with cuSOLVER 12.2+ — on the 12.0 card above an `f64`
 factorization fits and an `f32` one does not). Append the fallback you accept —
-`Effective`, or `Pedantic` for a pinned default math mode — to the rule vector;
+`Effective`, or `Pedantic` for the strictest mode the family names — to the rule
+vector;
 nothing is appended for you, by decision.
 
 **"Should `Performant` then mean the same thing on every family?"** Fitting it

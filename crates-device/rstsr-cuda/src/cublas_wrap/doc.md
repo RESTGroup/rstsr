@@ -42,8 +42,8 @@ methods of `matmul::drivers::cublas::CublasGemmScalar`, a subtrait of
   a mode and an optional workspace, `cublasGemmEx` with the emulation controls
   and its workspace, and `trsm` with the controls its compute rule names (the
   `gate::blas3_controls` of the linalg compute policy: a math mode for
-  `Reduced(Tf32)`, the emulation controls and a call-scoped workspace for
-  `Emulated`/`Performant`, neither for `Effective`/`Pedantic`). No call leaves
+  `Reduced(Tf32)` and `Pedantic`, the emulation controls and a call-scoped
+  workspace for `Emulated`/`Performant`, none for `Effective`). No call leaves
   a mode, a control or an attached workspace behind.
 - Measured on this library (`matmul/drivers/syrk.rs`): a `?syrk` under
   `CUBLAS_TF32_TENSOR_OP_MATH` is plain `f32` arithmetic;
