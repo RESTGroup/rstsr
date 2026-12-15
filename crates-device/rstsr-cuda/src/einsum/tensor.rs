@@ -131,16 +131,30 @@ where
 /// This entry needs `libcutensor` (dlopened at first use) and declines by
 /// name when it is not loadable. Conjugation is not a parameter; it is a
 /// `cutensor_wrap` one-shot with `CUTENSOR_OP_CONJ`.
-///
-/// ```no_run
-/// # use rstsr::prelude::*;
-/// # let device = rstsr::prelude::cuda::DeviceCuda::new(0);
-/// let a = rt::arange((12., &device)).into_shape([3, 4]);
-/// let b = rt::arange((20., &device)).into_shape([4, 5]);
-/// let c = rt::cuda::einsum("ij,jk->ik", [&a, &b], true, None);
-/// println!("{:?}", c.shape());
-/// # assert_eq!(c.shape(), &[3, 5]);
-/// ```
+#[cfg_attr(
+    rstsr_hip,
+    doc = r#"```no_run
+# use rstsr::prelude::*;
+# let device = rstsr::prelude::hip::DeviceHip::new(0);
+let a = rt::arange((12., &device)).into_shape([3, 4]);
+let b = rt::arange((20., &device)).into_shape([4, 5]);
+let c = rt::hip::einsum("ij,jk->ik", [&a, &b], true, None);
+println!("{:?}", c.shape());
+# assert_eq!(c.shape(), &[3, 5]);
+```"#
+)]
+#[cfg_attr(
+    not(rstsr_hip),
+    doc = r#"```no_run
+# use rstsr::prelude::*;
+# let device = rstsr::prelude::cuda::DeviceCuda::new(0);
+let a = rt::arange((12., &device)).into_shape([3, 4]);
+let b = rt::arange((20., &device)).into_shape([4, 5]);
+let c = rt::cuda::einsum("ij,jk->ik", [&a, &b], true, None);
+println!("{:?}", c.shape());
+# assert_eq!(c.shape(), &[3, 5]);
+```"#
+)]
 pub fn einsum<T>(
     subscripts: &str,
     operands: impl TensorViewListAPI<T, DeviceCuda>,

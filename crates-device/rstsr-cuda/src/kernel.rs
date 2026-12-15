@@ -15,25 +15,44 @@
 //! object from [`crate::device::DeviceCuda::ordinal_obj`], build a key, then
 //! load the function; the per-ordinal memory cache, the resolved target, and
 //! the disk cache are shared with this crate's own kernels.
+#![cfg_attr(
+    rstsr_hip,
+    doc = r##"```no_run
+use rstsr_hip::cudarc::driver::CudaFunction;
+use rstsr_hip::device::DeviceCuda;
+use rstsr_hip::kernel;
+
+# fn main() {
+let dev = DeviceCuda::new(0);
+let src = r#"extern "C" __global__ void ext_k(float* p) { p[0] = 1.0f; }"#;
+let key = kernel::make_key(dev.ordinal_obj(), "ext_k", src, &[]).unwrap();
+let _target = key.arch.as_str();
+let function: std::sync::Arc<CudaFunction> = dev.ordinal_obj().kernel_function(&key).unwrap();
+let _ = function;
+# }
+```"##
+)]
+#![cfg_attr(
+    not(rstsr_hip),
+    doc = r##"```no_run
+use rstsr_cuda::cudarc::driver::CudaFunction;
+use rstsr_cuda::device::DeviceCuda;
+use rstsr_cuda::kernel;
+
+# fn main() {
+let dev = DeviceCuda::new(0);
+let src = r#"extern "C" __global__ void ext_k(float* p) { p[0] = 1.0f; }"#;
+let key = kernel::make_key(dev.ordinal_obj(), "ext_k", src, &[]).unwrap();
+let _target = key.arch.as_str();
+let function: std::sync::Arc<CudaFunction> = dev.ordinal_obj().kernel_function(&key).unwrap();
+let _ = function;
+# }
+```"##
+)]
 //!
-//! ```no_run
-//! use rstsr_cuda::cudarc::driver::CudaFunction;
-//! use rstsr_cuda::device::DeviceCuda;
-//! use rstsr_cuda::kernel;
-//!
-//! # fn main() {
-//! let dev = DeviceCuda::new(0);
-//! let src = r#"extern "C" __global__ void ext_k(float* p) { p[0] = 1.0f; }"#;
-//! let key = kernel::make_key(dev.ordinal_obj(), "ext_k", src, &[]).unwrap();
-//! let _target = key.arch.as_str();
-//! let function: std::sync::Arc<CudaFunction> = dev.ordinal_obj().kernel_function(&key).unwrap();
-//! let _ = function;
-//! # }
-//! ```
-//!
-//! The source must define `void <name>(...)`; the process-wide
-//! `RSTSR_CUDA_ARCH` target and cache settings apply to every crate in the
-//! process.
+//! The source must define `void <name>(...)`; the process-wide target and
+//! cache settings apply to every crate in the process:
+//! `RSTSR_CUDA_ARCH` under `rstsr-cuda`, `RSTSR_HIP_ARCH` under `rstsr-hip`.
 
 use crate::buffer::CudaBuffer;
 use crate::error::{map_driver_error, map_driver_result};

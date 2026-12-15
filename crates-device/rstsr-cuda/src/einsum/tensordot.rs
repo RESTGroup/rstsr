@@ -158,16 +158,30 @@ where
 /// name when it is not loadable — CUDA has no fallback contraction engine.
 /// The served dtypes are the cuTENSOR ones: `f32`, `f64`, `Complex<f32>`,
 /// `Complex<f64>`, `f16`, `bf16`.
-///
-/// ```no_run
-/// # use rstsr::prelude::*;
-/// # let device = rstsr::prelude::cuda::DeviceCuda::new(0);
-/// let a = rt::arange((12., &device)).into_shape([3, 4]);
-/// let b = rt::arange((20., &device)).into_shape([4, 5]);
-/// let c = rt::cuda::tensordot(&a, &b, 1);
-/// println!("{:?}", c.shape());
-/// # assert_eq!(c.shape(), &[3, 5]);
-/// ```
+#[cfg_attr(
+    rstsr_hip,
+    doc = r#"```no_run
+# use rstsr::prelude::*;
+# let device = rstsr::prelude::hip::DeviceHip::new(0);
+let a = rt::arange((12., &device)).into_shape([3, 4]);
+let b = rt::arange((20., &device)).into_shape([4, 5]);
+let c = rt::hip::tensordot(&a, &b, 1);
+println!("{:?}", c.shape());
+# assert_eq!(c.shape(), &[3, 5]);
+```"#
+)]
+#[cfg_attr(
+    not(rstsr_hip),
+    doc = r#"```no_run
+# use rstsr::prelude::*;
+# let device = rstsr::prelude::cuda::DeviceCuda::new(0);
+let a = rt::arange((12., &device)).into_shape([3, 4]);
+let b = rt::arange((20., &device)).into_shape([4, 5]);
+let c = rt::cuda::tensordot(&a, &b, 1);
+println!("{:?}", c.shape());
+# assert_eq!(c.shape(), &[3, 5]);
+```"#
+)]
 pub fn tensordot<T, DA, DB>(
     a: impl TensorViewAPI<Type = T, Backend = DeviceCuda, Dim = DA>,
     b: impl TensorViewAPI<Type = T, Backend = DeviceCuda, Dim = DB>,
