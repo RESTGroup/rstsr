@@ -789,13 +789,19 @@ pub(crate) fn trace_linalg_line(
     );
 }
 
-/// Whether the device meets the vendor's BF16x9 emulation requirement (compute capability 10.0 or
-/// 10.3): the one threshold the cuBLAS, cuBLASLt, `cublasGemmEx` and cuSOLVER gates share.
+/// Whether the device meets the vendor's BF16x9 emulation requirement: the one check the cuBLAS,
+/// cuBLASLt, `cublasGemmEx` and cuSOLVER gates share.
+///
+/// The vendor documents this as an enumeration, not a range — "BF16x9 emulation is available on
+/// NVIDIA GPUs with compute capability 10.0 or 10.3; cuBLAS uses native FP32 on other
+/// architectures" (cuBLAS, floating-point emulation support). A threshold would admit consumer
+/// Blackwell (12.0), where the mode is accepted and the routine then runs native, so the list stays
+/// as documented: a capability the vendor adds later must be listed here.
 pub(crate) fn cc_serves_bf16x9(cc: (i32, i32)) -> core::result::Result<(), &'static str> {
     if matches!(cc, (10, 0) | (10, 3)) {
         Ok(())
     } else {
-        Err("BF16x9 emulation requires compute capability 10.0 or 10.3")
+        Err("the vendor documents BF16x9 emulation on compute capability 10.0 and 10.3 only")
     }
 }
 
@@ -1101,5 +1107,21 @@ mod tests {
         let err = resolve_rules_for_output(None, &[], Some(&[ComputeMode::pedantic()]), "i32").unwrap_err();
         let msg = format!("{err:?}");
         assert!(msg.contains("output") && msg.contains("i32"), "{msg}");
+    }
+
+    /// The BF16x9 check is the vendor's enumeration, not a threshold: the two documented
+    /// capabilities fit, and a newer one is refused until it is documented and listed here. The
+    /// fixed-point requirement is a threshold, so a newer capability passes.
+    #[test]
+    fn bf16x9_is_the_vendors_enumeration() {
+        assert!(cc_serves_bf16x9((10, 0)).is_ok());
+        assert!(cc_serves_bf16x9((10, 3)).is_ok());
+        for cc in [(9, 0), (10, 1), (11, 0), (12, 0), (13, 0)] {
+            let err = cc_serves_bf16x9(cc).unwrap_err();
+            assert!(err.contains("compute capability") && err.contains("10.0 and 10.3"), "{cc:?}: {err}");
+        }
+        assert!(cc_serves_fixedpoint((8, 0)).is_ok());
+        assert!(cc_serves_fixedpoint((13, 0)).is_ok());
+        assert!(cc_serves_fixedpoint((7, 5)).is_err());
     }
 }

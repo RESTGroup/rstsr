@@ -147,6 +147,8 @@ scientific-compute cards such as H100) would be overfit to hardware that will no
 - `Emulated` on `f32` needs compute capability 10.0/10.3 (BF16x9) and is refused on Ampere,
   Hopper and the 12.0 cards; `Emulated` on `f64`/`c64` needs compute capability 8.0 (fixed point)
   or 9.0 (cuTENSOR's `8XINT8`). The classification can change with a driver or toolkit upgrade.
+  The BF16x9 requirement is the vendor's enumeration, not a range, so a capability NVIDIA
+  documents later must be added to the gate's list or the rule refuses it.
 - The cuSOLVER handle is locked across a driver call; two threads on one stream's handle serialize
   on the controls, as they already did on cuBLAS.
 - The cuTENSOR workspace is per stream and grow-only under the cap; the real ceiling is
