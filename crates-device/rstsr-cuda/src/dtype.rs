@@ -137,9 +137,8 @@ pub trait CudaBitwise: CudaDType {}
 )]
 impl CudaBitwise for T {}
 
-/// Real types with CUDA C `<`/`>` and `fmin`/`fmax`-class ordering
-/// (everything CudaCmp covers minus bool and the halfs; bool is not
-/// ordered/`ExtReal` on the CPU devices, so it stays out here too).
+/// Real types with CUDA C `<`/`>` ordering. Reduction min/max use direct
+/// comparisons for integers and NaN-propagating float helpers for floats.
 pub trait CudaReal: CudaDType {}
 #[duplicate_item(
     T;
@@ -222,7 +221,7 @@ pub fn is_signed_int_cname(t: &str) -> bool {
 pub trait CudaBlasFloat:
     CudaArith
     + CudaComplexFrom
-    + num::complex::ComplexFloat
+    + num::complex::ComplexFloat<Real: CudaReal>
     + num::Num
     + num::NumCast
     + Clone

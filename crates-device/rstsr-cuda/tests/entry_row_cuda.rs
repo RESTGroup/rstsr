@@ -102,6 +102,9 @@ pub mod core_func {
         #[path = "test_matmul.rs"]
         pub mod test_matmul;
 
+        #[path = "test_trace.rs"]
+        pub mod test_trace;
+
         #[path = "test_matrix_transpose.rs"]
         pub mod test_matrix_transpose;
 
@@ -183,14 +186,26 @@ pub mod core_func {
         #[path = "test_mean.rs"]
         pub mod test_mean;
 
+        #[path = "test_max.rs"]
+        pub mod test_max;
+
+        #[path = "test_min.rs"]
+        pub mod test_min;
+
         #[path = "test_nanargmax.rs"]
         pub mod test_nanargmax;
 
         #[path = "test_nanargmin.rs"]
         pub mod test_nanargmin;
 
+        #[path = "test_prod.rs"]
+        pub mod test_prod;
+
         #[path = "test_std.rs"]
         pub mod test_std;
+
+        #[path = "test_sum.rs"]
+        pub mod test_sum;
 
         #[path = "test_var.rs"]
         pub mod test_var;

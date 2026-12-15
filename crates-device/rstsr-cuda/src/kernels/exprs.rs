@@ -29,6 +29,18 @@ pub(crate) fn load(t: &str, x: &str) -> String {
     }
 }
 
+/// Nonzero predicate for the unary count fold. Half loads through float;
+/// complex tests each component so tiny values and NaNs are not squared away.
+pub(crate) fn nonzero(t: &str, x: &str) -> String {
+    if is_complex_cname(t) {
+        format!("((({x}).re != 0.0) || (({x}).im != 0.0))")
+    } else if is_half_cname(t) {
+        format!("(({}) != 0.0f)", load(t, x))
+    } else {
+        format!("(({x}) != ({t})0)")
+    }
+}
+
 /// Store expression of compute-type value `x` into C type `t`.
 pub(crate) fn store(t: &str, x: &str) -> String {
     match t {
@@ -435,5 +447,21 @@ mod isclose_tests {
         assert!(e.contains("((equal_nan != 0) && "), "{e}");
         let e = isclose_all_expr("int", "int", "int", "double", "a[i]", "b[i]", "rtol", "atol").unwrap();
         assert!(!e.contains("equal_nan"), "{e}");
+    }
+}
+
+#[cfg(test)]
+mod nonzero_tests {
+    use super::nonzero;
+
+    #[test]
+    fn count_predicates_cover_real_int_bool_half_and_complex() {
+        assert_eq!(nonzero("double", "x"), "((x) != (double)0)");
+        assert_eq!(nonzero("unsigned short", "x"), "((x) != (unsigned short)0)");
+        assert_eq!(nonzero("bool", "x"), "((x) != (bool)0)");
+        assert_eq!(nonzero("__half", "x"), "((__half2float(x)) != 0.0f)");
+        assert_eq!(nonzero("__nv_bfloat16", "x"), "((__bfloat162float(x)) != 0.0f)");
+        assert_eq!(nonzero("rstsr_c32", "x"), "(((x).re != 0.0) || ((x).im != 0.0))");
+        assert_eq!(nonzero("rstsr_c64", "x"), "(((x).re != 0.0) || ((x).im != 0.0))");
     }
 }

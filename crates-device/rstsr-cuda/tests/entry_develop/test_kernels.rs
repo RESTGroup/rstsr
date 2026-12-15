@@ -967,10 +967,8 @@ fn reduce_bool_family() {
     assert_eq!(m.count_nonzero(), 2);
 }
 
-/// `min`/`max` are the only rows whose identity is an infinity, and the only rows where the CPU and
-/// CUDA defaults disagree: `ExtReal::ext_min` propagates NaN (IEEE 754-2019 `minimum`), while
-/// CUDA's `fmin` returns the non-NaN operand. These two cases are what the `RSTSR_MIN` guard exists
-/// for.
+/// Float `min`/`max` use infinity identities and NaN guards; integer rows use exact extrema and
+/// direct comparisons. These cases exercise the `RSTSR_MIN`/`RSTSR_MAX` preamble.
 #[test]
 fn reduce_min_max_nan_and_signed_zero() {
     require_cuda!();

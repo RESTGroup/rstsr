@@ -8,7 +8,7 @@
 //! `LapackDriverAPI` -> the GESVD driver seam, the CPU buffer -> `CudaBuffer`),
 //! except for the count below.
 //!
-//! The device has no `bool` reduction (`ReduceAcc` covers `f32`/`f64` only), so
+//! The device has no `OpSumAPI<bool>` fold (`bool` sum is `OpSumBoolAPI`), so
 //! the singular-value mask is folded on the host: one read of the mask, then
 //! one scalar fill per matrix. Declared deviation; the CPU sums the mask on
 //! the device.

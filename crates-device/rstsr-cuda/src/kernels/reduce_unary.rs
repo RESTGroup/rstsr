@@ -13,16 +13,15 @@
 //! prod     1         A * X                   A * B         V
 //! mean     0         A + X                   A + B         V / n_contract
 //! l2_norm  0         A + abs2(X)             A + B         sqrt(V)
-//! min      +inf      RSTSR_MIN(A, X)         RSTSR_MIN     V
-//! max      -inf      RSTSR_MAX(A, X)         RSTSR_MAX     V
+//! min      +inf/MIN  direct compare          direct       V
+//! max      -inf/MAX  direct compare          direct       V
 //! all      1         A & X                   A & B         V != 0
 //! any      0         A | X                   A | B         V != 0
 //! count_nz 0         A + (X != 0)            A + B         V
 //! ```
 //!
-//! The last three are the rows whose accumulator is *not* the operand type: `all`/`any` fold into
-//! an `int` and `count_nonzero` into an `unsigned long long`, which is why the accumulator travels
-//! as an [`AccSpec`] value rather than being inferred from `T`.
+//! `all`/`any` fold into an `int` and `count_nonzero` into an `unsigned long long`, which is why
+//! the accumulator travels as an [`AccSpec`] value rather than being inferred from `T`.
 //!
 //! `sum`, `prod` and `mean` also run with a complex accumulator (a struct: shuffled as two real
 //! halves, identities constructed rather than cast, `mean` divided by a helper), and `l2_norm`
@@ -47,17 +46,16 @@
 //! Threads beyond `n_out` must not `return` — that would leave part of a warp out of the shuffles —
 //! and *within* a live group, lanes at or past `n_contract` do zero iterations. Both keep
 //! `acc == INIT` and take part in the tree, which is only correct because `INIT` is the operation's
-//! identity: a zero cannot change a sum, `+inf` cannot change a min. Any future op must satisfy the
-//! same property or the tail block silently gains elements.
+//! identity: a zero cannot change a sum, and the exact extrema cannot change an integer min/max.
+//! Any future op must satisfy the same property or the tail block silently gains elements.
 //!
 //! # min/max are NaN-*propagating*
 //!
-//! The CPU folds with `ExtReal::ext_min`, which is IEEE 754-2019 `minimum`: if either operand is
-//! NaN the result is NaN. CUDA's `fmin`/`fmax` are the opposite convention — they return the
-//! non-NaN operand — so the macros below add the guard, and `fmin` is kept for its signed-zero
-//! handling (`minimum(-0.0, +0.0) == -0.0`, which a bare `<` test gets wrong). The *payload* of a
-//! NaN can differ from the CPU's, because which operand is returned depends on the tree shape; that
-//! is not observable in `x != x` terms, and summation order was never promised.
+//! Float folds use IEEE 754-2019 `minimum`/`maximum`: NaN propagates and signed zero is
+//! order-independent. CUDA's `fmin`/`fmax` return the non-NaN operand, so the macros below add the
+//! guard and keep their signed-zero handling. Integer folds compare directly and emit no float
+//! preamble. The *payload* of a NaN can differ from the CPU's, because which operand is returned
+//! depends on the tree shape; that is not observable in `x != x` terms.
 //!
 //! # The tree
 //!
@@ -70,7 +68,7 @@ use crate::prelude_dev::*;
 use std::sync::Arc;
 
 use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
-use crate::dtype::CudaDType;
+use crate::dtype::{is_int_cname, CudaDType};
 use cudarc::driver::CudaFunction;
 use num::Complex;
 
@@ -90,9 +88,10 @@ pub(crate) struct AccSpec {
     /// C name of the accumulator — the same spelling `CudaDType::CNAME` gives this type, so the
     /// buffers and the arithmetic cannot drift apart.
     pub cname: &'static str,
-    /// `+inf`/`-inf`, spelled with compiler builtins rather than `INFINITY`.
-    pub pos_inf: &'static str,
-    pub neg_inf: &'static str,
+    /// Identity for `min`: `+inf` for floats, the exact maximum for integers.
+    pub min_init: &'static str,
+    /// Identity for `max`: `-inf` for floats, the exact minimum for integers.
+    pub max_init: &'static str,
     /// The tree's shuffle for this accumulator: the scalar builtin, or the two-half helper from
     /// the complex header when `cname` is a struct.
     pub shfl: &'static str,
@@ -112,14 +111,14 @@ impl AccSpec {
     /// `__shfl_down_sync` has no `bool` overload and an integer promotion in the overload set is
     /// one silent conversion more than this needs.
     pub(crate) const INT: AccSpec =
-        AccSpec { cname: "int", pos_inf: "", neg_inf: "", shfl: SHFL_SCALAR, zero: SCALAR_ZERO, one: SCALAR_ONE };
+        AccSpec { cname: "int", min_init: "", max_init: "", shfl: SHFL_SCALAR, zero: SCALAR_ZERO, one: SCALAR_ONE };
 
     /// Accumulator for the counting rows (`count_nonzero`, `sum` over `bool`). `usize` and `u64`
     /// are both `unsigned long long` on the device, which is what `CudaDType` gives them.
     pub(crate) const U64: AccSpec = AccSpec {
         cname: "unsigned long long",
-        pos_inf: "",
-        neg_inf: "",
+        min_init: "",
+        max_init: "",
         shfl: SHFL_SCALAR,
         zero: SCALAR_ZERO,
         one: SCALAR_ONE,
@@ -128,10 +127,10 @@ impl AccSpec {
 
 /// The accumulator types the fold table can be written in.
 ///
-/// This exists for the two infinities, not for the name: NVRTC is not assumed to provide
-/// `<math.h>`'s `INFINITY` without an include path. `f32`/`f64` are the scalar rows; the complex
-/// pairs are the struct rows, which the tree moves with [`SHFL_COMPLEX`] and which `sum`, `prod`
-/// and `mean` serve (the ordered rows, `all`/`any` and the counting rows stay real-only).
+/// This exists for the identities, not for the name: NVRTC is not assumed to provide
+/// `<math.h>`'s `INFINITY` without an include path. Floats and integer widths are scalar rows; the
+/// complex pairs are the struct rows, which the tree moves with [`SHFL_COMPLEX`] and which `sum`,
+/// `prod` and `mean` serve. `min`/`max` stay scalar, while counting uses `AccSpec::U64`.
 pub(crate) trait ReduceAcc {
     const SPEC: AccSpec;
 }
@@ -139,8 +138,8 @@ pub(crate) trait ReduceAcc {
 impl ReduceAcc for f32 {
     const SPEC: AccSpec = AccSpec {
         cname: "float",
-        pos_inf: "(__int_as_float(0x7f800000))",
-        neg_inf: "(__int_as_float(0xff800000))",
+        min_init: "(__int_as_float(0x7f800000))",
+        max_init: "(__int_as_float(0xff800000))",
         shfl: SHFL_SCALAR,
         zero: SCALAR_ZERO,
         one: SCALAR_ONE,
@@ -150,8 +149,8 @@ impl ReduceAcc for f32 {
 impl ReduceAcc for f64 {
     const SPEC: AccSpec = AccSpec {
         cname: "double",
-        pos_inf: "(__longlong_as_double(0x7ff0000000000000LL))",
-        neg_inf: "(__longlong_as_double(0xfff0000000000000LL))",
+        min_init: "(__longlong_as_double(0x7ff0000000000000LL))",
+        max_init: "(__longlong_as_double(0xfff0000000000000LL))",
         shfl: SHFL_SCALAR,
         zero: SCALAR_ZERO,
         one: SCALAR_ONE,
@@ -161,8 +160,8 @@ impl ReduceAcc for f64 {
 impl ReduceAcc for Complex<f32> {
     const SPEC: AccSpec = AccSpec {
         cname: "rstsr_c32",
-        pos_inf: "",
-        neg_inf: "",
+        min_init: "",
+        max_init: "",
         shfl: SHFL_COMPLEX,
         zero: COMPLEX_ZERO,
         one: COMPLEX_ONE,
@@ -172,12 +171,53 @@ impl ReduceAcc for Complex<f32> {
 impl ReduceAcc for Complex<f64> {
     const SPEC: AccSpec = AccSpec {
         cname: "rstsr_c64",
-        pos_inf: "",
-        neg_inf: "",
+        min_init: "",
+        max_init: "",
         shfl: SHFL_COMPLEX,
         zero: COMPLEX_ZERO,
         one: COMPLEX_ONE,
     };
+}
+
+macro_rules! impl_integer_acc {
+    ($t:ty, $name:literal, $min_init:literal, $max_init:literal) => {
+        impl ReduceAcc for $t {
+            const SPEC: AccSpec = AccSpec {
+                cname: $name,
+                min_init: $min_init,
+                max_init: $max_init,
+                shfl: SHFL_SCALAR,
+                zero: SCALAR_ZERO,
+                one: SCALAR_ONE,
+            };
+        }
+    };
+}
+
+impl_integer_acc!(i8, "signed char", "(127)", "(-128)");
+impl_integer_acc!(i16, "short", "(32767)", "(-32768)");
+impl_integer_acc!(i32, "int", "(2147483647)", "(-2147483647 - 1)");
+impl_integer_acc!(i64, "long long", "(9223372036854775807LL)", "(-9223372036854775807LL - 1LL)");
+impl_integer_acc!(u8, "unsigned char", "(255ULL)", "(@TACC@)0");
+impl_integer_acc!(u16, "unsigned short", "(65535ULL)", "(@TACC@)0");
+impl_integer_acc!(u32, "unsigned int", "(4294967295ULL)", "(@TACC@)0");
+impl_integer_acc!(u64, "unsigned long long", "(18446744073709551615ULL)", "(@TACC@)0");
+
+impl ReduceAcc for isize {
+    const SPEC: AccSpec = <i64 as ReduceAcc>::SPEC;
+}
+
+impl ReduceAcc for usize {
+    const SPEC: AccSpec = <u64 as ReduceAcc>::SPEC;
+}
+
+/// Promotion-safe unsigned type for modular integer sum/product.
+fn unsigned_arith_cname(cname: &str) -> &'static str {
+    match cname {
+        "signed char" | "short" | "int" | "unsigned char" | "unsigned short" | "unsigned int" => "unsigned int",
+        "long long" | "unsigned long long" => "unsigned long long",
+        _ => panic!("not a supported integer accumulator: {cname}"),
+    }
 }
 
 /// Identities of a scalar accumulator, cast from `int`.
@@ -227,13 +267,23 @@ impl UnaryOp {
         match self {
             Self::Sum | Self::Mean | Self::L2Norm | Self::Any | Self::CountNonZero => acc.zero.to_string(),
             Self::Prod | Self::All => acc.one.to_string(),
-            Self::Min => acc.pos_inf.to_string(),
-            Self::Max => acc.neg_inf.to_string(),
+            Self::Min => acc.min_init.to_string(),
+            Self::Max => acc.max_init.to_string(),
         }
     }
 
     /// `acc = FOLD(acc, x)`, with `A` the accumulator and `X` the element, typed `@TIN@`.
-    fn fold(self) -> &'static str {
+    fn fold(self, tin: &str, acc: &AccSpec) -> String {
+        if is_int_cname(acc.cname) && matches!(self, Self::Sum | Self::Prod | Self::Min | Self::Max) {
+            let arith = unsigned_arith_cname(acc.cname);
+            return match self {
+                Self::Sum | Self::Mean => format!("(({arith})(A) + ({arith})(X))"),
+                Self::Prod => format!("(({arith})(A) * ({arith})(X))"),
+                Self::Min => "((A) < (@TACC@)(X) ? (A) : (@TACC@)(X))".to_string(),
+                Self::Max => "((A) > (@TACC@)(X) ? (A) : (@TACC@)(X))".to_string(),
+                _ => unreachable!("integer arithmetic fold is only used by sum/prod/min/max"),
+            };
+        }
         match self {
             Self::Sum | Self::Mean => "((A) + (@TACC@)(X))",
             Self::Prod => "((A) * (@TACC@)(X))",
@@ -245,13 +295,24 @@ impl UnaryOp {
             Self::All => "((A) & (@TACC@)(X))",
             Self::Any => "((A) | (@TACC@)(X))",
             // The cast wraps the *predicate*, not the element: there is no widening to do here.
-            Self::CountNonZero => "((A) + (@TACC@)((X) != (@TIN@)0))",
+            Self::CountNonZero => return format!("((A) + (@TACC@)({}))", super::exprs::nonzero(tin, "X")),
         }
+        .to_string()
     }
 
     /// `COMB(a, b)` over two accumulators. Must be the same operation `fold` applies, and must be
     /// associative for the tree to be a valid reordering.
-    fn comb(self) -> &'static str {
+    fn comb(self, acc: &AccSpec) -> String {
+        if is_int_cname(acc.cname) && matches!(self, Self::Sum | Self::Prod | Self::Min | Self::Max) {
+            let arith = unsigned_arith_cname(acc.cname);
+            return match self {
+                Self::Sum | Self::Mean => format!("(({arith})(A) + ({arith})(B))"),
+                Self::Prod => format!("(({arith})(A) * ({arith})(B))"),
+                Self::Min => "((A) < (B) ? (A) : (B))".to_string(),
+                Self::Max => "((A) > (B) ? (A) : (B))".to_string(),
+                _ => unreachable!("integer arithmetic combine is only used by sum/prod/min/max"),
+            };
+        }
         match self {
             Self::Sum | Self::Mean | Self::L2Norm => "((A) + (B))",
             Self::Prod => "((A) * (B))",
@@ -261,6 +322,7 @@ impl UnaryOp {
             Self::Any => "((A) | (B))",
             Self::CountNonZero => "((A) + (B))",
         }
+        .to_string()
     }
 
     /// `@TOUT@` value produced from the finished accumulator. Applied once, at the writer, never
@@ -289,13 +351,17 @@ impl UnaryOp {
     }
 
     /// Extra `#define`s the fold text depends on.
-    fn preamble(self) -> &'static str {
+    fn preamble(self, acc: &AccSpec) -> &'static str {
         match self {
             Self::Min | Self::Max => {
-                "\
+                if is_int_cname(acc.cname) {
+                    ""
+                } else {
+                    "\
 #define RSTSR_MIN(x, y) (((x) != (x)) ? (x) : (((y) != (y)) ? (y) : fmin((x), (y))))
 #define RSTSR_MAX(x, y) (((x) != (x)) ? (x) : (((y) != (y)) ? (y) : fmax((x), (y))))
 "
+                }
             },
             _ => "",
         }
@@ -474,6 +540,59 @@ pub(super) fn render(template: &str, subs: &[(&str, &str)]) -> String {
     s
 }
 
+fn render_entry(
+    op: UnaryOp,
+    acc: &AccSpec,
+    name: &str,
+    tin: &str,
+    tout: &str,
+    lanes: u32,
+    block: u32,
+    unroll: usize,
+) -> String {
+    let init = op.init(acc);
+    let opb = (block / lanes).to_string();
+    let lanes_s = lanes.to_string();
+    let log2_s = lanes.trailing_zeros().to_string();
+    let maxw_s = MAX_WARPS_PER_BLOCK.to_string();
+    let unroll_s = unroll.to_string();
+    render(REDUCE_UNARY_ENTRY, &[
+        // Producers before consumers: fold/combine/post contain `@TACC@` references.
+        ("@KEEP_MAP@", KEEP_MAP_STRUCT),
+        ("@PREAMBLE@", op.preamble(acc)),
+        ("@NAME@", name),
+        ("@FOLD@", &op.fold(tin, acc)),
+        ("@COMB@", &op.comb(acc)),
+        ("@POST@", op.post()),
+        ("@PARTIAL@", op.partial()),
+        ("@INIT@", init.as_str()),
+        ("@SHFL@", acc.shfl),
+        ("@TIN@", tin),
+        ("@TACC@", acc.cname),
+        ("@TOUT@", tout),
+        ("@LANES@", lanes_s.as_str()),
+        ("@LOG2_LANES@", log2_s.as_str()),
+        ("@OPB@", opb.as_str()),
+        ("@MAXW@", maxw_s.as_str()),
+        ("@UNROLL@", unroll_s.as_str()),
+    ])
+}
+
+fn render_combine(op: UnaryOp, acc: &AccSpec, name: &str, tout: &str, warp: bool) -> String {
+    let init = op.init(acc);
+    let template = if warp { REDUCE_UNARY_COMBINE_WARP } else { REDUCE_UNARY_COMBINE };
+    render(template, &[
+        ("@PREAMBLE@", op.preamble(acc)),
+        ("@NAME@", name),
+        ("@COMB@", &op.comb(acc)),
+        ("@POST@", op.post()),
+        ("@INIT@", init.as_str()),
+        ("@SHFL@", acc.shfl),
+        ("@TACC@", acc.cname),
+        ("@TOUT@", tout),
+    ])
+}
+
 fn assemble(includes: &[&str], body: &str) -> String {
     let mut s = String::from(crate::kernel::CUDA_PRELUDE);
     s.push_str(&super::splice_includes(includes));
@@ -558,8 +677,6 @@ where
     let name = format!("rstsr_reduce_{}", op.name());
     let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
     let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, acc.cname, TOut::CNAME);
-    let init = op.init(&acc);
-
     // A mixed-dtype instantiation may need both types' includes; the same-dtype case is a no-op.
     let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
     for inc in TOut::INCLUDES.iter().copied() {
@@ -568,34 +685,8 @@ where
         }
     }
 
-    let opb = plan.outputs_per_block.to_string();
-    let lanes_s = lanes.to_string();
-    let log2_s = lanes.trailing_zeros().to_string();
-    let maxw_s = MAX_WARPS_PER_BLOCK.to_string();
-    let unroll_s = unroll.to_string();
-
     let f = reduce_unary_function(device, &name, &disc, &includes, || {
-        render(REDUCE_UNARY_ENTRY, &[
-            // Producers before consumers: `FOLD`/`COMB`/`POST` contain `@TACC@` references, and
-            // `@KEEP_MAP@` is the struct declaration the body uses.
-            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
-            ("@PREAMBLE@", op.preamble()),
-            ("@NAME@", name.as_str()),
-            ("@FOLD@", op.fold()),
-            ("@COMB@", op.comb()),
-            ("@POST@", op.post()),
-            ("@PARTIAL@", op.partial()),
-            ("@INIT@", init.as_str()),
-            ("@SHFL@", acc.shfl),
-            ("@TIN@", TIn::CNAME),
-            ("@TACC@", acc.cname),
-            ("@TOUT@", TOut::CNAME),
-            ("@LANES@", lanes_s.as_str()),
-            ("@LOG2_LANES@", log2_s.as_str()),
-            ("@OPB@", opb.as_str()),
-            ("@MAXW@", maxw_s.as_str()),
-            ("@UNROLL@", unroll_s.as_str()),
-        ])
+        render_entry(op, &acc, &name, TIn::CNAME, TOut::CNAME, lanes, block, unroll)
     })?;
 
     // SAFETY: `MaybeUninit<TOut>` and `TOut` are layout-identical; the kernel writes every visited
@@ -634,17 +725,7 @@ where
             if warp_combine { "W" } else { "T" }
         );
         let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
-            let template = if warp_combine { REDUCE_UNARY_COMBINE_WARP } else { REDUCE_UNARY_COMBINE };
-            render(template, &[
-                ("@PREAMBLE@", op.preamble()),
-                ("@NAME@", name2.as_str()),
-                ("@COMB@", op.comb()),
-                ("@POST@", op.post()),
-                ("@INIT@", init.as_str()),
-                ("@SHFL@", acc.shfl),
-                ("@TACC@", acc.cname),
-                ("@TOUT@", TOut::CNAME),
-            ])
+            render_combine(op, &acc, &name2, TOut::CNAME, warp_combine)
         })?;
         crate::kernel::FlatLaunch::new(exec, &f2, combine_blocks)
             .arg_ptr(c_typed, lc.offset())
@@ -669,6 +750,18 @@ mod tests {
     const SCALAR_ACC: AccSpec = <f64 as ReduceAcc>::SPEC;
     /// A struct accumulator, for the rows whose text is allowed to differ with it.
     const COMPLEX_ACC: AccSpec = <Complex<f64> as ReduceAcc>::SPEC;
+    const INTEGER_ACCS: [AccSpec; 10] = [
+        <i8 as ReduceAcc>::SPEC,
+        <i16 as ReduceAcc>::SPEC,
+        <i32 as ReduceAcc>::SPEC,
+        <i64 as ReduceAcc>::SPEC,
+        <isize as ReduceAcc>::SPEC,
+        <u8 as ReduceAcc>::SPEC,
+        <u16 as ReduceAcc>::SPEC,
+        <u32 as ReduceAcc>::SPEC,
+        <u64 as ReduceAcc>::SPEC,
+        <usize as ReduceAcc>::SPEC,
+    ];
 
     /// Every row of the table, so a new op cannot be added without the checks below seeing it.
     const ALL_OPS: [UnaryOp; 9] = [
@@ -695,9 +788,9 @@ mod tests {
             let init = op.init(&SCALAR_ACC);
             assert!(!init.is_empty(), "{:?}: empty init", op);
             // `fold` and `comb` must consume both macro parameters, or the C macro fails to expand.
-            assert!(op.fold().contains("(A)"), "{:?}: fold must use the accumulator", op);
-            assert!(op.fold().contains("(X)"), "{:?}: fold must use the element", op);
-            assert!(op.comb().contains("(A)") && op.comb().contains("(B)"), "{:?}: comb", op);
+            assert!(op.fold("double", &SCALAR_ACC).contains("(A)"), "{:?}: fold must use the accumulator", op);
+            assert!(op.fold("double", &SCALAR_ACC).contains("(X)"), "{:?}: fold must use the element", op);
+            assert!(op.comb(&SCALAR_ACC).contains("(A)") && op.comb(&SCALAR_ACC).contains("(B)"), "{:?}: comb", op);
             assert!(op.post().contains("(V)"), "{:?}: post must use the accumulator", op);
             assert!(!op.name().contains('@'), "{:?}: unresolved token in the name", op);
         }
@@ -706,11 +799,15 @@ mod tests {
         // promotion would round to the wider type first and narrow on assignment. `count_nonzero`
         // is excluded on purpose: its cast wraps the predicate, not the element.
         for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean, UnaryOp::Min, UnaryOp::Max] {
-            assert!(op.fold().contains("(@TACC@)(X)"), "{:?}: fold must cast the element to the accumulator", op);
+            assert!(
+                op.fold("double", &SCALAR_ACC).contains("(@TACC@)(X)"),
+                "{:?}: fold must cast the element to the accumulator",
+                op
+            );
         }
         // `l2_norm` folds the squared magnitude instead, which keeps the element in its own type
         // for a complex operand and lands in the real accumulator.
-        assert!(UnaryOp::L2Norm.fold().contains("rstsr_abs2(X)"));
+        assert!(UnaryOp::L2Norm.fold("rstsr_c64", &SCALAR_ACC).contains("rstsr_abs2(X)"));
     }
 
     /// Every token that appears in the template or in a table row must have a substitution, and the
@@ -760,11 +857,11 @@ mod tests {
 
         for op in ALL_OPS {
             for text in [
-                op.fold().to_string(),
-                op.comb().to_string(),
+                op.fold("double", &SCALAR_ACC),
+                op.comb(&SCALAR_ACC),
                 op.post().to_string(),
                 op.partial().to_string(),
-                op.preamble().to_string(),
+                op.preamble(&SCALAR_ACC).to_string(),
             ] {
                 for t in tokens(&text) {
                     assert!(order.contains(&t), "{op:?}: {t} has no substitution");
@@ -797,15 +894,15 @@ mod tests {
     /// actually use them — a `0` there would make every negative result wrong.
     #[test]
     fn extremes_start_from_the_infinities() {
-        let sentinel = AccSpec { pos_inf: "POSINF", neg_inf: "NEGINF", ..SCALAR_ACC };
-        assert_eq!(UnaryOp::Min.init(&sentinel), "POSINF");
-        assert_eq!(UnaryOp::Max.init(&sentinel), "NEGINF");
+        let sentinel = AccSpec { min_init: "MIN", max_init: "MAX", ..SCALAR_ACC };
+        assert_eq!(UnaryOp::Min.init(&sentinel), "MIN");
+        assert_eq!(UnaryOp::Max.init(&sentinel), "MAX");
         // The others ignore them entirely.
         for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean, UnaryOp::L2Norm] {
             assert!(!op.init(&sentinel).contains("INF"), "{op:?}");
         }
         // Both spellings must be header-free builtins, or NVRTC fails to compile the kernel.
-        for inf in [<f64 as ReduceAcc>::SPEC.pos_inf, <f32 as ReduceAcc>::SPEC.neg_inf] {
+        for inf in [<f64 as ReduceAcc>::SPEC.min_init, <f32 as ReduceAcc>::SPEC.max_init] {
             assert!(inf.starts_with("(__"), "{inf}: expected a compiler builtin");
         }
     }
@@ -866,9 +963,84 @@ mod tests {
     /// separate NVRTC modules, so each must carry the preamble first, or only the split path fails.
     #[test]
     fn combine_templates_carry_the_preamble() {
-        assert!(UnaryOp::Max.comb().contains("RSTSR_MAX"), "fixture: max combine needs the preamble");
+        assert!(UnaryOp::Max.comb(&SCALAR_ACC).contains("RSTSR_MAX"), "fixture: max combine needs the preamble");
         for t in [REDUCE_UNARY_COMBINE, REDUCE_UNARY_COMBINE_WARP] {
             assert!(t.trim_start().starts_with("@PREAMBLE@"), "combine template must define the preamble first");
+        }
+    }
+
+    #[test]
+    fn integer_specs_have_exact_identities_and_width_aliases() {
+        let expected = [
+            ("signed char", "(127)", "(-128)", "unsigned int"),
+            ("short", "(32767)", "(-32768)", "unsigned int"),
+            ("int", "(2147483647)", "(-2147483647 - 1)", "unsigned int"),
+            ("long long", "(9223372036854775807LL)", "(-9223372036854775807LL - 1LL)", "unsigned long long"),
+            ("long long", "(9223372036854775807LL)", "(-9223372036854775807LL - 1LL)", "unsigned long long"),
+            ("unsigned char", "(255ULL)", "(@TACC@)0", "unsigned int"),
+            ("unsigned short", "(65535ULL)", "(@TACC@)0", "unsigned int"),
+            ("unsigned int", "(4294967295ULL)", "(@TACC@)0", "unsigned int"),
+            ("unsigned long long", "(18446744073709551615ULL)", "(@TACC@)0", "unsigned long long"),
+            ("unsigned long long", "(18446744073709551615ULL)", "(@TACC@)0", "unsigned long long"),
+        ];
+        for (acc, (cname, min, max, arith)) in INTEGER_ACCS.into_iter().zip(expected) {
+            assert_eq!((acc.cname, acc.min_init, acc.max_init), (cname, min, max));
+            assert_eq!(acc.zero, SCALAR_ZERO);
+            assert_eq!(acc.one, "(@TACC@)1");
+            assert_eq!(unsigned_arith_cname(acc.cname), arith);
+        }
+        assert_eq!(<isize as ReduceAcc>::SPEC.cname, <i64 as ReduceAcc>::SPEC.cname);
+        assert_eq!(<usize as ReduceAcc>::SPEC.cname, <u64 as ReduceAcc>::SPEC.cname);
+    }
+
+    #[test]
+    fn integer_folds_use_unsigned_arithmetic_and_direct_extrema() {
+        for acc in INTEGER_ACCS {
+            let arith = unsigned_arith_cname(acc.cname);
+            for op in [UnaryOp::Sum, UnaryOp::Prod] {
+                let fold = op.fold(acc.cname, &acc);
+                let comb = op.comb(&acc);
+                assert!(fold.contains(&format!("({arith})(A)")), "{fold}");
+                assert!(fold.contains(&format!("({arith})(X)")), "{fold}");
+                assert!(comb.contains(&format!("({arith})(A)")), "{comb}");
+                assert!(comb.contains(&format!("({arith})(B)")), "{comb}");
+            }
+            for op in [UnaryOp::Min, UnaryOp::Max] {
+                assert!(op.fold(acc.cname, &acc).contains(" ? "));
+                assert!(op.comb(&acc).contains(" ? "));
+                assert!(!op.fold(acc.cname, &acc).contains("RSTSR_"));
+                assert!(!op.comb(&acc).contains("RSTSR_"));
+                assert_eq!(op.preamble(&acc), "");
+            }
+        }
+    }
+
+    #[test]
+    fn rendered_integer_templates_are_complete() {
+        for acc in INTEGER_ACCS {
+            for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Min, UnaryOp::Max] {
+                let entry = render_entry(op, &acc, "entry", acc.cname, acc.cname, 32, 32, 1);
+                let warp = render_combine(op, &acc, "warp", acc.cname, true);
+                let thread = render_combine(op, &acc, "thread", acc.cname, false);
+                for src in [&entry, &warp, &thread] {
+                    assert!(!src.contains('@'), "{op:?} {}: unresolved token", acc.cname);
+                }
+                assert!(entry.contains("RSTSR_FOLD"));
+                assert!(warp.contains("RSTSR_COMB") && thread.contains("RSTSR_COMB"));
+                if matches!(op, UnaryOp::Sum | UnaryOp::Prod) {
+                    let arith = unsigned_arith_cname(acc.cname);
+                    for src in [&entry, &warp, &thread] {
+                        assert!(src.contains(&format!("({arith})(A)")), "{src}");
+                    }
+                    assert!(entry.contains(&format!("({arith})(X)")));
+                    assert!(warp.contains(&format!("({arith})(B)")));
+                    assert!(thread.contains(&format!("({arith})(B)")));
+                } else {
+                    for src in [&entry, &warp, &thread] {
+                        assert!(!src.contains("fmin") && !src.contains("fmax") && !src.contains("RSTSR_MIN"));
+                    }
+                }
+            }
         }
     }
 }
