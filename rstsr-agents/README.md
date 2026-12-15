@@ -40,6 +40,7 @@ rstsr-agents/
     ├── driver-translation-parity/ #  the device twin's mechanical rule: same tree/tiers/flow, exceptions declared (policy: ADR-0013)
     ├── cuda-linalg-translation/    #  translate/retrofit BLAS/LAPACK routines + linalg entries on rstsr-cuda (policy: ADR-0013)
     ├── update-ffi-dlpack/     #   dlpack-ffi binding updates (checker script; check/update modes)
+    ├── automated-workflow/    #   main-session orchestration: grill -> implement -> review -> PR/CI
     ├── git-commit-coauthor/   #   commit trailers + attribution (+ coauthor.sh)
     └── pr-writeup/            #   PR title and two-part body (changes + details)
 ```

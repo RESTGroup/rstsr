@@ -135,4 +135,6 @@ A small bug fix, whole body:
 
 End the body with the Agent/Model block (`PR summarized by`); its format and
 registry live in skill `git-commit-coauthor`. Use that block as the PR footer,
-rather than a vendor `Generated with ...` footer.
+rather than a vendor `Generated with ...` footer. This footer identifies the PR
+summarizer; it does not replace the complete multi-model `Co-authored-by` block
+required in an explicit squash-merge commit body.
