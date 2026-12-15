@@ -24,12 +24,12 @@
 //!
 //! # Divergences from the CPU reference devices
 //!
-//! - `where` promotes its two value arms through `DTypePromoteAPI`; `clip` promotes the input and
-//!   bounds left-associated through the same lattice. `clip` does not admit half output or
-//!   bool-only operands; `pow` remains same-dtype only.
-//! - The promoting binaries (`maximum`, `minimum`, `pow`, `atan2`, ...) are same-dtype only for the
-//!   same reason. `ext_add`/`ext_sub`/`ext_mul`/`ext_div` do follow the CPU promotion table
-//!   (`integer`/`float`, `real`/`complex` pairs).
+//! - `where`, `clip`, and `pow` promote their operands through `DTypePromoteAPI`; `clip` promotes
+//!   the input and bounds left-associated. `clip` does not admit half output or bool-only operands;
+//!   `pow` does not admit half output or bool-only operands. Other promoting binary families
+//!   (`maximum`, `minimum`, `atan2`, ...) remain same-dtype.
+//!   `ext_add`/`ext_sub`/`ext_mul`/`ext_div` do follow the CPU promotion table (`integer`/`float`,
+//!   `real`/`complex` pairs).
 //! - Transcendental unaries accept `f32`/`f64`/complex only; the CPU devices widen integer inputs
 //!   to float.
 //! - Float-to-integer casts use the C conversion rather than Rust's saturating `as` (`NaN -> 0` and
@@ -49,7 +49,7 @@
 //! |---|---|
 //! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
-//! | elementwise | arithmetic, comparison, transcendentals, unary float families, promoting `where`/`clip` (real clip output; half clip excluded) |
+//! | elementwise | arithmetic, comparison, transcendentals, unary float families, promoting `where`/`clip`/`pow` (real clip and numeric pow outputs; half clip/pow excluded) |
 //! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes); `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand |
 //! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |

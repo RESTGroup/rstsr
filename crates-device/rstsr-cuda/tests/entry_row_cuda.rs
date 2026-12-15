@@ -165,6 +165,9 @@ pub mod core_func {
         #[path = "test_clip.rs"]
         pub mod test_clip;
 
+        #[path = "test_arithmetic.rs"]
+        pub mod test_arithmetic;
+
         #[path = "test_where.rs"]
         pub mod test_where;
 

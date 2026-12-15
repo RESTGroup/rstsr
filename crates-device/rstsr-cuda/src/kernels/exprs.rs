@@ -100,20 +100,19 @@ pub(crate) fn arith_bin(op: char, tc: &str, x: &str, y: &str) -> String {
     format!("(({x}) {op} ({y}))")
 }
 
-/// `pow` element expression; ints use the shift-square `rstsr_ipow`
-/// helper (CPU `ext_pow` for ints), floats/complex `pow`-class.
-pub(crate) fn pow(tx: &str, ty: &str, _tc: &str, x: &str, y: &str) -> String {
-    if is_complex_cname(tx) {
-        return format!("rstsr_cpow({x}, {y})");
+/// `pow` element expression in the promoted output type. Integer output
+/// uses shift-square `rstsr_ipow` (CPU `ext_pow`); float and complex output
+/// use `powf`/`pow` and `rstsr_cpow`. Half output is not admitted by the op.
+pub(crate) fn pow(tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> Result<String> {
+    let x = cast_expr_c(tx, tc, x)?;
+    let y = cast_expr_c(ty, tc, y)?;
+    if is_complex_cname(tc) {
+        return Ok(format!("rstsr_cpow({x}, {y})"));
     }
-    if is_half_cname(tx) || is_half_cname(ty) {
-        let (lx, ly) = (load(tx, x), load(ty, y));
-        return store(tx, &format!("powf({lx}, {ly})"));
+    if is_int_cname(tc) {
+        return Ok(format!("rstsr_ipow({x}, {y})"));
     }
-    if tx.contains("char") || tx.contains("short") || tx.contains("int") || tx.contains("long") {
-        return format!("rstsr_ipow({x}, {y})");
-    }
-    format!("pow({x}, {y})")
+    Ok(format!("pow{}({x}, {y})", f(tc)))
 }
 
 /* #endregion */

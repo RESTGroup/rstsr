@@ -974,6 +974,129 @@ fn regression_integer_pow_negative_scalar_exponent() {
     assert_eq!(host(&rt::pow(&twog, &big)), host(&rt::pow(&twoc, &bigc)), "pow exponent width");
 }
 
+/// Mixed pow dispatches on the promoted output, preserves exact integer
+/// wrapping/truncation, and carries each scalar operand by its own type.
+#[test]
+fn regression_mixed_pow_promotion_methods() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let base = rt::asarray((vec![4i32, 9], &dg));
+    let exp = rt::asarray((vec![0.5f32, 1.0], &dg));
+    let out: Tensor<f64, _, _> = rt::pow(&base, &exp);
+    assert_eq!(host(&out), vec![2.0f64, 9.0]);
+    let scalar_exp: Tensor<f64, _, _> = rt::pow(&base, 0.5f32);
+    let scalar_values = host(&scalar_exp);
+    assert_eq!(scalar_values[0], 2.0);
+    assert!((scalar_values[1] - 3.0).abs() < 1e-12);
+    let scalar_base: Tensor<f64, _, _> = rt::pow(4i32, &exp);
+    assert_eq!(host(&scalar_base), vec![2.0, 4.0]);
+
+    let f32_base = rt::asarray((vec![4.0f32, 9.0], &dg));
+    let f32_exp = rt::asarray((vec![0.5f32, 1.0], &dg));
+    let f32_out: Tensor<f32, _, _> = rt::pow(&f32_base, &f32_exp);
+    let f32_values = host(&f32_out);
+    assert_eq!(f32_values[0], 2.0);
+    assert_eq!(f32_values, vec![2.0, 9.0]);
+    let wide: Tensor<f64, _, _> = rt::pow(&rt::asarray((vec![4.0f32], &dg)), 0.5f64);
+    assert_eq!(host(&wide), vec![2.0]);
+    let two64 = rt::asarray((vec![2i64], &dg));
+    let inf: Tensor<f64, _, _> = rt::pow(&two64, 4294967296u64);
+    assert_eq!(host(&inf), vec![f64::INFINITY]);
+
+    let base_i8 = rt::asarray((vec![100i8], &dg));
+    let base_u8 = rt::asarray((vec![200u8], &dg));
+    assert_eq!(host(&rt::pow(&base_i8, 2i8)), vec![16i8]);
+    assert_eq!(host(&rt::pow(&base_u8, 2u8)), vec![64u8]);
+    assert_eq!(host(&rt::pow(&base_u8, 2i16)), vec![-25536i16]);
+    assert_eq!(host(&rt::pow(&two64, 4294967296i64)), vec![1i64]);
+    assert_eq!(host(&rt::pow(&two64, 4294967296u64)), vec![f64::INFINITY]);
+    let u64_base = rt::asarray((vec![2u64], &dg));
+    let reciprocal: Tensor<f64, _, _> = rt::pow(&u64_base, -1i64);
+    assert_eq!(host(&reciprocal), vec![0.5]);
+    let small = rt::asarray((vec![2i8, 3i8], &dg));
+    assert_eq!(host(&rt::pow(&small, 10i16)), vec![1024i16, -6487]);
+
+    let bool_exp = rt::asarray((vec![false, true], &dg));
+    let bool_base = rt::asarray((vec![true, false], &dg));
+    assert_eq!(host(&rt::pow(&base, &bool_exp)), vec![1i32, 9]);
+    assert_eq!(host(&rt::pow(&bool_base, 2i32)), vec![1i32, 0]);
+    assert_eq!(host(&rt::pow(&bool_base, 0.5f64)), vec![1.0, 0.0]);
+}
+
+/// Both complex widths keep their promoted width and accept negative
+/// exponents, including every scalar-by-value ABI form.
+#[test]
+fn regression_mixed_complex_pow_widths() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    use num::Complex;
+    let c32 = rt::asarray((vec![Complex::new(1.0f32, 1.0), Complex::new(2.0, -1.0)], &dg));
+    let neg32 = rt::asarray((vec![Complex::new(-1.0f32, 0.0), Complex::new(2.0, 0.0)], &dg));
+    let out32: Tensor<Complex<f32>, _, _> = rt::pow(&c32, &neg32);
+    let got32 = host(&out32);
+    assert!((got32[0] - Complex::new(0.5, -0.5)).norm() < 1e-6);
+    assert!((got32[1] - Complex::new(3.0, -4.0)).norm() < 1e-6);
+    let wide: Tensor<Complex<f64>, _, _> = rt::pow(&c32, 2.0f64);
+    let got_wide = host(&wide);
+    assert!((got_wide[0] - Complex::new(0.0, 2.0)).norm() < 1e-12);
+    assert!((got_wide[1] - Complex::new(3.0, -4.0)).norm() < 1e-12);
+    let scalar32: Tensor<Complex<f32>, _, _> = rt::pow(&c32, Complex::new(-1.0f32, 0.0));
+    assert_eq!(host(&scalar32).len(), 2);
+    let scalar32: Tensor<Complex<f64>, _, _> = rt::pow(&c32, -1i32);
+    assert_eq!(host(&scalar32).len(), 2);
+    let scalar_base32: Tensor<Complex<f32>, _, _> = rt::pow(Complex::new(1.0f32, 1.0), &c32);
+    assert_eq!(host(&scalar_base32).len(), 2);
+
+    let c64 = rt::asarray((vec![Complex::new(1.0f64, 1.0), Complex::new(2.0, -1.0)], &dg));
+    let neg = rt::asarray((vec![-1i32, 2], &dg));
+    let out64: Tensor<Complex<f64>, _, _> = rt::pow(&c64, &neg);
+    let got64 = host(&out64);
+    assert!((got64[0] - Complex::new(0.5, -0.5)).norm() < 1e-12);
+    assert!((got64[1] - Complex::new(3.0, -4.0)).norm() < 1e-12);
+    let scalar64: Tensor<Complex<f64>, _, _> = rt::pow(&c64, Complex::new(-1.0f64, 0.0));
+    assert_eq!(host(&scalar64).len(), 2);
+    let scalar64: Tensor<Complex<f64>, _, _> = rt::pow(&c64, -1i32);
+    assert_eq!(host(&scalar64).len(), 2);
+    let scalar_base64: Tensor<Complex<f64>, _, _> = rt::pow(Complex::new(1.0f64, 1.0), &c64);
+    assert_eq!(host(&scalar_base64).len(), 2);
+}
+
+/// Signed tensor-exponent scans cover all broadcast layouts and both base
+/// roles; an empty output returns before any scalar/exponent validation.
+#[test]
+fn regression_mixed_pow_exponent_scans() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let one = rt::asarray((vec![1i64, 2, 3, 4], &dg));
+    let neg = rt::asarray((vec![-1i64, 2, -3, 4], &dg));
+    assert!(rt::pow_f(2i64, &neg).is_err());
+    assert!(rt::pow_f(&one, &neg).is_err());
+    assert!(rt::pow_f(2i64, &neg.flip(0)).is_err());
+    assert!(rt::pow_f(&one, &neg.flip(0)).is_err());
+    assert!(rt::pow_f(2i64, &neg.broadcast_to(vec![2, 4])).is_err());
+    assert!(rt::pow_f(&one, &neg.broadcast_to(vec![2, 4])).is_err());
+    assert!(rt::pow_f(2i64, &neg.i((slice!(1, None),))).is_err());
+    assert!(rt::pow_f(&one, &neg.i((slice!(1, None),))).is_err());
+    let rank4 = neg.into_shape([1, 1, 1, 1, 4]);
+    let rank5 = rank4.broadcast_to(vec![2, 1, 2, 1, 4]);
+    assert!(rt::pow_f(2i64, &rank5).is_err());
+    assert!(rt::pow_f(&one, &rank5).is_err());
+
+    let empty: Tensor<i64, _, _> = rt::zeros(([0, 2], &dg));
+    let empty_neg = rt::asarray((vec![-1i64, -2], &dg));
+    let empty_out: Tensor<i64, _, _> = rt::pow(&empty, -1i64);
+    assert!(host(&empty_out.into_shape([0])).is_empty());
+    let empty_out: Tensor<i64, _, _> = rt::pow(&empty, &empty_neg);
+    assert!(host(&empty_out.into_shape([0])).is_empty());
+    let empty_out: Tensor<i64, _, _> = rt::pow(2i64, &empty);
+    assert!(host(&empty_out.into_shape([0])).is_empty());
+
+    // Unsigned, float and bool exponents never require the integer scan.
+    assert_eq!(host(&rt::pow(2u8, &rt::asarray((vec![3u32], &dg)))), vec![8u32]);
+    assert_eq!(host(&rt::pow(2i32, &rt::asarray((vec![-1.0f64], &dg)))), vec![0.5]);
+    assert_eq!(host(&rt::pow(2i32, &rt::asarray((vec![false, true], &dg)))), vec![1i32, 2]);
+}
+
 /// Column-major devices: the tiled transpose and elementwise paths agree
 /// with the CPU.
 #[test]
