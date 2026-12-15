@@ -3,6 +3,9 @@ pub use crate::DeviceBLAS;
 /// The failed slice of a memory device is NaN-filled; a CPU device leaves the
 /// factorization's factors in place.
 pub(crate) const DESTRUCTIVE_FAIL_IS_NAN: bool = true;
+/// HIP refuses any non-finite factorization operand before the vendor call,
+/// including a value in the triangle the factorization does not reference.
+pub(crate) const NONFINITE_FACTORIZATION_REFUSED: bool = true;
 pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;

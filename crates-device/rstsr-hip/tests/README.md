@@ -10,7 +10,7 @@ issue-regression entry:
 |---|---|---|
 | `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs` |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
-| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the c32 manifest complex-eigh regression, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
+| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
 The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
@@ -58,7 +58,8 @@ this crate has `test_gemm_workspace`), and `test_path_parity` /
 
 HIP-owned development files: `test_eigh_manifest`, `test_gemm_workspace`,
 `test_hiptensor`, `test_multi_device`, `test_linalg_refusals`,
-`test_linalg_symmetric_coverage` and `test_symmetric_solve_f32_c32`.
+`test_linalg_nonfinite`, `test_linalg_symmetric_coverage` and
+`test_symmetric_solve_f32_c32`.
 
 ## Runtime skips
 
@@ -74,6 +75,18 @@ supported by the generated kernel (same reason as the CUDA entry).
   and `Performant` are refused as well.
 - Complex Hermitian factorizations needing `Xhetrf` are refused (`UnImplemented`); they are never
   routed through the symmetric `?sytrf` entry.
+- A non-finite value anywhere in the factorization operand `A` (both triangles, so the
+  unreferenced one too) is refused with `InvalidValue` before packing or calling hipSOLVER:
+  the direct `SYTRF`/`HETRF` builders, `SYSV` factor-only and supported `f32` solve, and `ldl`
+  all reach the HIP-only guard at the `driver_sytrf`/`driver_sysv` seams. Inputs stay
+  unchanged, no NaN is sanitized into a different result, and the `isfinite`/`all` scalar
+  read-back synchronizes the device stream. `test_linalg_nonfinite` covers f64 and c64
+  (plus the f32 solve arm), NaN in both triangles, both orders and `uplo`s, finite-garbage
+  factorization/reconstruction, input preservation, and a small operation after each
+  refusal proving the context remains usable. The driver's `sytrf` unit test exercises the
+  guard helper directly with NaN/Inf for f64, c64 and c32. The shared f64 LDL
+  unreferenced-triangle conformance test accepts this refusal through the per-device
+  `NONFINITE_FACTORIZATION_REFUSED` hook instead of expecting the NaN to be ignored.
 - `c64` `ldl`/`solve_symmetric` are omitted from the shared `func_c64` body because the Hermitian
   path needs `Xhetrf`; the complex-symmetric control remains in `entry_develop`.
 - The whole-file exclusions hide valid arms alongside the refused ones. Equivalent
@@ -164,12 +177,14 @@ Known device/library limitations are reported as declines, not hidden with retri
 fallbacks. The generated-kernel entry test uses `RSTSR_HIP_ARCH` and `RSTSR_HIP_CACHE_DIR`; the
 cache is separate from CUDA (`rstsr/hip`).
 
-**rocSOLVER `sytrf` NaN hazard under investigation**: a NaN even in the
-unreferenced triangle of a factor-only (empty-RHS) f64 SYSV call faulted the GPU
-(`hipErrorIllegalAddress` inside `rocsolver::sytrf_kernel_upper<double>`) and
-wedged the context until the process was killed. The unreferenced-triangle
-control in `test_linalg_symmetric_coverage` therefore uses finite garbage; the
-NaN canary is not run. This factor-only hazard is not covered by the right-hand
-side solve refusal above. The observed RSTSR entry-level trigger was f64,
-column-major, default `Upper`, with a NaN in the unreferenced lower triangle.
-The separate silent c64/c32 solve failures are covered by that refusal.
+**rocSOLVER `sytrf` non-finite input (guarded)**: direct
+`hipsolverDnDsytrf` reproduces a GPU fault for a NaN in the referenced triangle
+(f64, column-major `Upper`, the 5x5 fixture, `hipErrorIllegalAddress` inside
+`rocsolver::sytrf_kernel_upper<double>`); a NaN only in the unreferenced triangle
+did not reproduce. The HIP guard nevertheless refuses any non-finite value in
+the full factorization operand, including the unreferenced triangle, before the
+layout pack or vendor call (see the refusal bullet above). `test_linalg_nonfinite`
+uses 2x2 operands so that removing the guard fails the assertions cleanly rather
+than wedging the suite; a bounded subprocess can still reproduce the 5x5 vendor
+fault. The separate silent c64/c32 solve failures and the f64/c32/c64
+solve-with-right-hand-side refusal above are unchanged.

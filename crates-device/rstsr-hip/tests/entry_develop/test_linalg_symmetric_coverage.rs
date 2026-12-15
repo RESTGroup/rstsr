@@ -227,14 +227,14 @@ fn f64_solve_symmetric_col_major_factor_only() {
     }
 
     // the column-major default triangle is Upper: garbage in the unreferenced
-    // (lower) triangle changes nothing about the factor-only run. The garbage is
-    // finite on purpose: rocSOLVER's `sytrf` faults the GPU (illegal memory
-    // access in `sytrf_kernel_upper`, see tests/README.md) when it is handed a
-    // NaN anywhere in the operand, so a NaN canary is not a runnable HIP check.
+    // (lower) triangle changes nothing about the factor-only run. The linear
+    // index of an f-order matrix is row + col * n, so row > col is `j % n > j / n`.
+    // The garbage is finite; non-finite values (in either triangle) are covered
+    // by the pre-call refusal tests in `test_linalg_nonfinite`.
     let garbage: Vec<f64> = slot_a(1)
         .into_iter()
         .enumerate()
-        .map(|(j, v)| if j / n > j % n { 1.0e30 * (j as f64 + 1.0) } else { v })
+        .map(|(j, v)| if j % n > j / n { 1.0e30 * (j as f64 + 1.0) } else { v })
         .collect();
     let a_garbage = rt::asarray((garbage, [n, n].f(), &device)).into_dim::<Ix2>();
     rt::linalg::solve_symmetric((a_garbage.view(), b0.view()));

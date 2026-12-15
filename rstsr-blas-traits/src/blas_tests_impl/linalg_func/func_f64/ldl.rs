@@ -344,7 +344,8 @@ fn test_ldl_inplace() {
 }
 
 /// Only the selected triangle is read: garbage (NaN) in the other triangle
-/// changes nothing.
+/// changes nothing. A device with a non-finite pre-call guard (HIP) refuses the
+/// operand instead; see `NONFINITE_FACTORIZATION_REFUSED`.
 #[test]
 fn test_ldl_unreferenced_triangle() {
     let device = DeviceBLAS::default();
@@ -361,7 +362,16 @@ fn test_ldl_unreferenced_triangle() {
         }
     }
     let garbage = rt::asarray((values, [n, n].c(), &device)).into_dim::<Ix2>();
-    let result: LdlOut = rt::linalg::ldl((garbage.view(), Lower));
+    let result = rt::linalg::ldl_f((garbage.view(), Lower));
+    if super::NONFINITE_FACTORIZATION_REFUSED {
+        let err = match result {
+            Ok(_) => panic!("a non-finite factorization operand must be refused"),
+            Err(err) => err,
+        };
+        assert!(format!("{err:?}").contains("non-finite"), "{err:?}");
+        return;
+    }
+    let result: LdlOut = result.expect("the finite operand must factor");
     assert_eq!(raw_vec(&result.lu), raw_vec(&reference.lu), "lu, NaN upper triangle");
     assert_eq!(raw_vec(&result.d), raw_vec(&reference.d), "d, NaN upper triangle");
     assert_eq!(perm_vec(&result.perm), perm_vec(&reference.perm), "perm, NaN upper triangle");

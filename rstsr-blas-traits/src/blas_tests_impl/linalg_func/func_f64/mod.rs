@@ -3,6 +3,9 @@ pub use crate::DeviceBLAS;
 /// The failed slice of a memory device is NaN-filled; a CPU device leaves the
 /// factorization's factors in place.
 pub(crate) const DESTRUCTIVE_FAIL_IS_NAN: bool = false;
+/// A device with a pre-call safety guard may refuse a non-finite factorization
+/// operand even in the triangle the routine does not reference.
+pub(crate) const NONFINITE_FACTORIZATION_REFUSED: bool = false;
 pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;

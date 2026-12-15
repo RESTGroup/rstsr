@@ -26,6 +26,8 @@
 use crate::cusolver_wrap::x_symbol::hermitian_solve_available;
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
+#[cfg(rstsr_hip)]
+use crate::driver_impl::cusolver::solve::sytrf::reject_nonfinite_sytrf_input;
 use crate::driver_impl::cusolver::solve::sytrf::{sytrf_factor, CusolverSytrfScalar};
 use crate::driver_impl::cusolver::solve::xhetrf::{xhetrf_available, xhetrf_factor};
 use crate::driver_impl::cusolver::solve::xhetrs::hetrs_solve;
@@ -128,6 +130,8 @@ where
         // was validated by the builder's `testify_ld` before the factorization
         // (the seam does not carry it)
         rstsr_assert!(lda >= n, InvalidLayout, "Lapack SYSV: illegal leading dimension of A (Fortran argument 5)")?;
+        #[cfg(rstsr_hip)]
+        reject_nonfinite_sytrf_input(a.view())?;
         // Allocate memory for temporary array(s) and transpose input matrices
         // SAFETY: `a` is a live operand block
         let mut packed_a = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
@@ -227,23 +231,25 @@ mod tests {
         if !crate::registry::is_available() {
             return;
         }
-        // A = [[2, 1+i], [1+i, 3]], b = (1, 0): det = 6 - 2i
-        let x = solve(true, None).rstsr_unwrap();
-        assert!((x[0] - Complex::new(0.45, 0.15)).norm() < 1e-12, "{x:?}");
-        assert!((x[1] - Complex::new(-0.1, -0.2)).norm() < 1e-12, "{x:?}");
-        // A = [[2, 1+i], [1-i, 3]], b = (1, 0): det = 4
-        #[cfg(rstsr_hip)]
-        {
-            // hipSOLVER exports no Xhetrf, and the Hermitian form must not fall back to ?sytrf.
-            let err = solve(false, None).expect_err("hipSOLVER has no Hermitian complex factorization");
-            let text = err.to_string();
-            assert!(text.contains("Xhetrf"), "{text}");
-        }
         #[cfg(not(rstsr_hip))]
         {
+            // A = [[2, 1+i], [1+i, 3]], b = (1, 0): det = 6 - 2i
+            let x = solve(true, None).rstsr_unwrap();
+            assert!((x[0] - Complex::new(0.45, 0.15)).norm() < 1e-12, "{x:?}");
+            assert!((x[1] - Complex::new(-0.1, -0.2)).norm() < 1e-12, "{x:?}");
+            // A = [[2, 1+i], [1-i, 3]], b = (1, 0): det = 4
             let x = solve(false, None).rstsr_unwrap();
             assert!((x[0] - Complex::new(0.75, 0.0)).norm() < 1e-12, "{x:?}");
             assert!((x[1] - Complex::new(-0.25, 0.25)).norm() < 1e-12, "{x:?}");
+        }
+        #[cfg(rstsr_hip)]
+        {
+            // HIP refuses every complex SYSV solve with a right-hand side (the vendor
+            // silent-NaN case), and the Hermitian form never falls back to ?sytrf.
+            let err = solve(true, None).expect_err("HIP refuses c64 symmetric solve with a right-hand side");
+            assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+            let err = solve(false, None).expect_err("HIP refuses the Hermitian solve before any ?sytrf fallback");
+            assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
         }
     }
 

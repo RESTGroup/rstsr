@@ -129,9 +129,26 @@ guard remains. The canonicalization is HIP-only; CUDA is unchanged.
 
 ## Current refusals
 
-The backend refuses unsupported operations with named `UnImplemented` errors
-before touching the inputs (the refusal tests also assert input preservation):
+The backend refuses unsupported operations with named `UnImplemented` errors,
+and non-finite factorization operands with `InvalidValue`, before touching the
+inputs (the refusal tests also assert input preservation):
 
+- **Non-finite `sytrf`/`hetrf` operands (all dtypes)**: every HIP route that
+  can reach the symmetric-indefinite factorization (`SYTRF`/`HETRF` builders,
+  `SYSV` factor-only and the supported `f32` solve, and `ldl`) runs an
+  HIP-only pre-call guard on the factorization operand `A` and refuses any NaN
+  or Inf with `InvalidValue` before packing or calling hipSOLVER. The check
+  covers both triangles, so a non-finite value even in the triangle the
+  factorization does not reference is refused. Inputs are left unchanged. The
+  guard evaluates `isfinite` over the full operand and reads the boolean
+  `all` result back to the host, which synchronizes the device stream; this
+  HIP-only safety cost is intentional and CUDA behavior is unchanged. No NaN
+  is sanitized into a different result. The directly reproduced vendor fault
+  was a NaN in the referenced triangle (f64 `Upper`, `sytrf_kernel_upper`),
+  so the guard is deliberately broader than that trigger. The check is seated
+  at the two shared driver seams (`driver_sytrf` and `driver_sysv`) before
+  route selection, so typed and generic routes and the direct builder,
+  `SYSV`/`solve_symmetric` and `LDL` entry families are all covered.
 - **f64 `solve_symmetric` with a right-hand side** (`nrhs > 0`): hipSOLVER's
   `Xsytrs` solve returns NaNs with success status on the affected cases, so
   the solve half is refused. The factorization half stays: f64 `ldl` and
@@ -140,7 +157,11 @@ before touching the inputs (the refusal tests also assert input preservation):
   return NaNs with success status for complex-symmetric inputs. Both symmetric
   and Hermitian c64 solves are refused before input modification; c64
   complex-symmetric factor-only/LDL remains supported.
-- **complex Hermitian `ldl` (c64)**: hipSOLVER lacks
+- **c32 `solve_symmetric` with a right-hand side**: the same silent vendor
+  solve failure affects c32; c32 symmetric solves with a right-hand side are
+  refused before input modification. c32 complex-symmetric factor-only/LDL
+  remains supported.
+- **complex Hermitian `ldl` (c64/c32)**: hipSOLVER lacks
   `Xhetrf`/`Xhetrs`, and the legacy complex `?sytrf` is symmetric, not
   Hermitian. Complex-symmetric LDL remains supported.
 
@@ -177,8 +198,9 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 Real entries: `entry_row_hip` (shared core conformance), `entry_linalg_hip`
 (shared linalg conformance), `entry_develop` (HIP contracts: expected
-  refusals, complex-eigh manifest regression, GEMM workspace selection,
-  hipTensor capability probing, and mandatory two-GPU coverage),
+  refusals including the non-finite factorization-operand guard,
+  complex-eigh manifest regression, GEMM workspace selection, hipTensor
+  capability probing, and mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected
 refusals are listed in [`tests/README.md`](tests/README.md). CI
 (`tier3-hip.yml`) compiles and host-tests only; the hardware runs happen on an
