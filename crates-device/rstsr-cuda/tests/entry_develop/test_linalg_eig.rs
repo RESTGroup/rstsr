@@ -81,7 +81,7 @@ where
 
 #[test]
 fn standard_eig_all_dtypes_both_orders() {
-    require_cuda!();
+    require_cuda_geev!();
     check_dtype::<f32>();
     check_dtype::<f64>();
     check_dtype::<Complex<f32>>();
@@ -90,7 +90,7 @@ fn standard_eig_all_dtypes_both_orders() {
 
 #[test]
 fn standard_eig_preserves_mutable_ownership_and_refuses_unsupported_forms() {
-    require_cuda!();
+    require_cuda_geev!();
     let dev = DeviceCuda::default();
     let mut a = rt::asarray((vec![0.0, -1.0, 1.0, 0.0], [2, 2].c(), &dev)).into_dim::<Ix2>();
     let ptr = a.raw().device_ptr() as usize;
@@ -110,7 +110,7 @@ fn standard_eig_preserves_mutable_ownership_and_refuses_unsupported_forms() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn standard_eig_allocation_witness() {
-    require_cuda!();
+    require_cuda_geev!();
     let dev = DeviceCuda::default();
     let a = rt::asarray((vec![0.0, -1.0, 1.0, 0.0], [2, 2].c(), &dev)).into_dim::<Ix2>();
     drop(rt::linalg::eig(a.view()));

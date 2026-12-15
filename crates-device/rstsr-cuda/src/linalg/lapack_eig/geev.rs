@@ -114,11 +114,6 @@ where
     pub fn run(self) -> Result<GeevOutput<'a, T>> {
         self.internal_run()
     }
-
-    /// Run without reporting; the entry reports the assembled final outputs.
-    pub(in crate::linalg) fn run_with_info(self) -> Result<(GeevOutput<'a, T>, InfoSlot)> {
-        self.internal_run_with_info()
-    }
 }
 
 pub type GEEV<'a, T> = GEEV_Builder<'a, T>;

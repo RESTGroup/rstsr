@@ -76,7 +76,11 @@ are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized
 cells at 128) and the residual/orthogonality checks on 5 x 5 stacks. The
 non-symmetric `eig`/`eigvals` files use explicit capability hooks:
 `eig_left_supported` and `eig_generalized_supported` default to full CPU
-behavior and are false in the CUDA roots. The shared bodies are not forked;
+behavior and are false in the CUDA roots, and `eig_standard_supported`
+defaults to full CPU behavior and answers in the CUDA roots with the GEEV
+driver's runtime query (`cusolver_wrap::geev_available`), so a pre-12.6
+runtime skips the standard bodies instead of failing them. The shared bodies
+are not forked;
 `entry_develop::test_linalg_eig` covers all four dtypes, paired signs,
 residuals, homogeneous output, empty inputs, refusals and ownership.
 
@@ -85,6 +89,7 @@ residuals, homogeneous output, empty inputs, refusals and ownership.
   modules — the entry set in `func_f64`, and in `func_c64` the same set plus
   the shared `generalized_eigh` — and carry the device hooks of the shared
    tests — `eig_left_supported`/`eig_generalized_supported` (false on CUDA),
+   `eig_standard_supported` (the runtime query `cusolver_wrap::geev_available`),
    `raising_device` (a failed factorization raises only under the
   `linalg_check_info` flag), `DESTRUCTIVE_FAIL_IS_NAN` (the memory device's
   NaN fill) and the solve oracles (`Some`: the device implements

@@ -159,3 +159,11 @@ pub(crate) fn eig_left_supported() -> bool {
 pub(crate) fn eig_generalized_supported() -> bool {
     true
 }
+
+/// Whether the device solves the standard `eig`/`eigvals` at all: a device
+/// whose runtime lacks the route skips those bodies instead of failing (the
+/// CUDA roots answer with the driver's own availability query).
+#[allow(dead_code)]
+pub(crate) fn eig_standard_supported() -> bool {
+    true
+}

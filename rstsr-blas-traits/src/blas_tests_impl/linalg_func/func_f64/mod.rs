@@ -9,8 +9,8 @@ pub use rstsr_test_manifest::get_vec;
 
 // test helpers: host copies, leading blocks, stacking
 pub(crate) use super::{
-    called_triangle, eig_generalized_supported, eig_left_supported, host, host_row_major, leading_block,
-    other_triangle, perm_vec, perm_vec_f64, raw_vec, stack_tensor, stacked,
+    called_triangle, eig_generalized_supported, eig_left_supported, eig_standard_supported, host, host_row_major,
+    leading_block, other_triangle, perm_vec, perm_vec_f64, raw_vec, stack_tensor, stacked,
 };
 
 mod cho_factor;

@@ -171,7 +171,7 @@ where
     T: CudaGeevFloat,
     Complex<T::Real>: CudaDType,
 {
-    let ((w, vr), info) = GEEV::default().a(a).left(left).right(right).build()?.run_with_info()?;
+    let ((w, vr), info) = GEEV::default().a(a).left(left).right(right).build()?.internal_run_with_info()?;
     Ok(((w, None, vr), info))
 }
 

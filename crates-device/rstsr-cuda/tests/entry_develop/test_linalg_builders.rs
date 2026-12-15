@@ -1088,7 +1088,7 @@ fn check_rotation_eig<R: num::Float + core::fmt::Debug>(w: &[Complex<R>], v: &[C
 
 #[test]
 fn geev_builders_padded_layouts_and_ownership() {
-    require_cuda!();
+    require_cuda_geev!();
     let dev = DeviceCuda::default();
     for order in [RowMajor, ColMajor] {
         for padded in [false, true] {
@@ -1115,7 +1115,7 @@ fn geev_builders_padded_layouts_and_ownership() {
 
 #[test]
 fn geev_complex_row_major_output_scratch_and_values_only() {
-    require_cuda!();
+    require_cuda_geev!();
     let dev = DeviceCuda::default();
     let c = |re: f64, im: f64| Complex::new(re, im);
     let a =

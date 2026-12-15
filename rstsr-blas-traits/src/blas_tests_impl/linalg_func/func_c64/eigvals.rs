@@ -8,6 +8,9 @@ type c64 = num::Complex<f64>;
 /// generalized spectrum.
 #[test]
 fn test_eigvals() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device)).into_dim::<Ix2>();
     let fp = |w: &Tensor<c64, DeviceBLAS, Ix1>| fingerprint(&rt::asarray((super::eig::sorted_spectrum(w), &device)));
@@ -31,6 +34,9 @@ fn test_eigvals() {
 /// is consumed as scratch.
 #[test]
 fn test_eigvals_overloads() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let (a, b) = super::eig::small_operands(&device);
     let ws = rt::linalg::eig((a.view(), EigSide::None)).eigenvalues;
@@ -94,6 +100,9 @@ fn test_eigvals_overloads() {
 }
 #[test]
 fn test_eigvals_nd() {
+    if !eig_standard_supported() {
+        return;
+    }
     for order in [RowMajor, ColMajor] {
         let mut device = DeviceBLAS::default();
         device.set_default_order(order);

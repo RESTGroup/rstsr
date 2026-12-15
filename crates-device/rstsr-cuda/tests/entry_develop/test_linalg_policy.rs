@@ -720,7 +720,7 @@ where
 /// input dtypes.
 #[test]
 fn geev_default_and_pedantic_solve_every_dtype() {
-    require_cuda!();
+    require_cuda_geev!();
     let plain = dev(|_| ());
     let pedantic = dev(|f| f.compute_fallback = ComputeRule::for_all(ComputePolicy::Pedantic));
     for (d, name) in [(&plain, "default"), (&pedantic, "pedantic")] {
@@ -739,7 +739,7 @@ fn geev_default_and_pedantic_solve_every_dtype() {
 /// `Effective` and still solves.
 #[test]
 fn geev_reduced_exhausts_by_input_type_and_pedantic_rescues() {
-    require_cuda!();
+    require_cuda_geev!();
     let exhausts = |msg: String, what: &str| {
         assert!(msg.contains("rule#0") && msg.contains("ComputePolicy::Effective"), "{what}: {msg}");
     };

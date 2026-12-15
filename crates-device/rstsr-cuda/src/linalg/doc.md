@@ -97,7 +97,12 @@ row-major natively).
 Every driver call — the `trsm` entry and each cuSOLVER routine a builder or a
 composite entry reaches — resolves the arithmetic the same way a matmul does:
 from the device's `compute_fallback` rules, keyed by the **output storage
-type**, in order, and never by a silent downgrade. The vocabulary
+type**, in order, and never by a silent downgrade. The one exception is
+`geev`: its rules key on the **input scalar type**, because the vendor writes
+complex `W` and pair-packed real `VR` for a real `A`, so the output storage
+type would name a dtype the driver never sees — a `c32`-keyed rule never
+reaches the `f32` driver, which falls back to `Effective` and still solves.
+The vocabulary
 ([`OutputType`], [`ComputePolicy`], [`ComputeMode`], [`ComputeRule`]) and the
 resolution rule are the matmul's (see
 [the matmul configuration](crate::matmul#configuration)); this section is
@@ -113,7 +118,7 @@ arithmetic.
 | family | routines | control surface | what proves engagement |
 |---|---|---|---|
 | `Blas3` | `trsm` | the cuBLAS handle math mode, plus the emulation controls and a call-scoped workspace for `Emulated` | the fixed-point mantissa readback (`f64`/`c64`); none on `f32`/`c32` |
-| `Cusolver` | `potrf`, `getrf`, `getrs`, `sytrf`, `hetrf`, `sytrs`, `hetrs`, `geqrf`, `orgqr`, `syevd`, `sygvd`, `gesvd` | cuSOLVER's own handle math mode (`cusolverDnSetMathMode`) and emulation strategy | nothing: cuSOLVER exposes no readback |
+| `Cusolver` | `potrf`, `getrf`, `getrs`, `sytrf`, `hetrf`, `sytrs`, `hetrs`, `geqrf`, `orgqr`, `syevd`, `sygvd`, `geev`, `gesvd` | cuSOLVER's own handle math mode (`cusolverDnSetMathMode`) and emulation strategy | nothing: cuSOLVER exposes no readback |
 
 Neither family has a per-call compute descriptor, so the arithmetic is a
 **handle** setting the vendor engages per routine and per toolkit. That is

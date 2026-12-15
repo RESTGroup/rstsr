@@ -258,6 +258,9 @@ pub(super) fn assert_parity(
 /// spectrum, `|vl|` / `|vr|` in spectrum order, and GEEV's unit-norm columns.
 #[test]
 fn test_eig() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let a = rt::asarray((leading_block(&get_vec::<c64>('a'), 128, 1024), [128, 128].c(), &device)).into_dim::<Ix2>();
     let side = if eig_left_supported() { EigSide::Both } else { EigSide::Right };
@@ -361,6 +364,9 @@ fn assert_form_gh(r: &EigOutH, left: bool, right: bool, re: &EigOut, what: &str)
 /// each form, since they are consumed as scratch).
 #[test]
 fn test_eig_overloads() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let (a, b) = small_operands(&device);
     let side = if eig_left_supported() { EigSide::Both } else { EigSide::Right };
@@ -473,6 +479,9 @@ fn test_eig_overloads() {
 /// for the standard and the generalized problem.
 #[test]
 fn test_eig_homogeneous() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let (a, b) = small_operands(&device);
     let r = rt::linalg::eig((a.view(), Homogeneous));
@@ -487,6 +496,9 @@ fn test_eig_homogeneous() {
 /// The docstring example: a 90-degree rotation has the eigenvalues `±i`.
 #[test]
 fn test_eig_docstring() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let a = rt::asarray((
         vec![c64::new(0.0, 0.0), c64::new(-1.0, 0.0), c64::new(1.0, 0.0), c64::new(0.0, 0.0)],
@@ -551,6 +563,9 @@ fn test_eigvals_generalized_degenerate() {
 
 #[test]
 fn test_eig_nd() {
+    if !eig_standard_supported() {
+        return;
+    }
     for order in [RowMajor, ColMajor] {
         let mut device = DeviceBLAS::default();
         device.set_default_order(order);
@@ -736,6 +751,9 @@ fn test_eig_nd_generalized() {
 /// into `(w, v)`.
 #[test]
 fn test_eig_result_conversions() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let a = rt::asarray((get_vec::<c64>('b')[..16].to_vec(), [4, 4].c(), &device)).into_dim::<Ix2>();
     if eig_left_supported() {
@@ -757,12 +775,32 @@ fn test_eig_result_pair_rejects_both() {
     let _: (Spec, Block) = r.into();
 }
 
+/// The panic message of a caught payload (the conversion refusals below).
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    payload
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| payload.downcast_ref::<&'static str>().map(|s| (*s).to_string()))
+        .unwrap_or_else(|| "non-string panic payload".to_string())
+}
+
+/// The one-sided conversion refuses a result without eigenvectors. The solve
+/// itself must succeed, so a runtime without the standard route skips instead
+/// of failing on the wrong panic message.
 #[test]
-#[should_panic(expected = "EigResult: no eigenvector side is present")]
 fn test_eig_result_pair_rejects_none() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let a = rt::asarray((get_vec::<c64>('b')[..16].to_vec(), [4, 4].c(), &device)).into_dim::<Ix2>();
-    let _: (Spec, Block) = rt::linalg::eig((a.view(), EigSide::None)).into();
+    let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _: (Spec, Block) = rt::linalg::eig((a.view(), EigSide::None)).into();
+    }))
+    .err()
+    .map(panic_message)
+    .unwrap_or_else(|| panic!("the None-pair conversion must refuse"));
+    assert!(message.contains("EigResult: no eigenvector side is present"), "{message}");
 }
 
 #[test]
@@ -776,21 +814,37 @@ fn test_eig_result_triple_rejects_left() {
 }
 
 #[test]
-#[should_panic(expected = "EigResult: only the right eigenvectors are present")]
 fn test_eig_result_triple_rejects_right() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let a = rt::asarray((get_vec::<c64>('b')[..16].to_vec(), [4, 4].c(), &device)).into_dim::<Ix2>();
-    let r = rt::linalg::eig((a.view(), EigSide::Right));
-    let _: (Spec, Block, Block) = r.into();
+    let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let r = rt::linalg::eig((a.view(), EigSide::Right));
+        let _: (Spec, Block, Block) = r.into();
+    }))
+    .err()
+    .map(panic_message)
+    .unwrap_or_else(|| panic!("the right-triple conversion must refuse"));
+    assert!(message.contains("EigResult: only the right eigenvectors are present"), "{message}");
 }
 
 #[test]
-#[should_panic(expected = "EigResult: no eigenvector side is present")]
 fn test_eig_result_triple_rejects_none() {
+    if !eig_standard_supported() {
+        return;
+    }
     let device = DeviceBLAS::default();
     let a = rt::asarray((get_vec::<c64>('b')[..16].to_vec(), [4, 4].c(), &device)).into_dim::<Ix2>();
-    let r = rt::linalg::eig((a.view(), EigSide::None));
-    let _: (Spec, Block, Block) = r.into();
+    let message = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let r = rt::linalg::eig((a.view(), EigSide::None));
+        let _: (Spec, Block, Block) = r.into();
+    }))
+    .err()
+    .map(panic_message)
+    .unwrap_or_else(|| panic!("the None-triple conversion must refuse"));
+    assert!(message.contains("EigResult: no eigenvector side is present"), "{message}");
 }
 
 /// The static-dim overloads type the result by `a`: a `b` with more batch
