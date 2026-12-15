@@ -14,6 +14,8 @@ where
     ///
     /// Implementations must initialize every logical element of `lc`, including writing zero to
     /// every output when the contracted axes have size zero. An empty output requires no writes.
+    ///
+    /// See also [`vecdot`](crate::tensor::linalg::vecdot).
     fn vecdot(
         &self,
         c: &mut <Self as DeviceRawAPI<MaybeUninit<TC>>>::Raw,
