@@ -155,7 +155,7 @@ pub(crate) fn dtod_full<T>(src: &CudaBuffer<T>, dst: &mut CudaBuffer<T>) -> Resu
     Ok(())
 }
 
-/// [HIP] Cross-ordinal device-to-device copy through the peer path.
+/// HIP: cross-ordinal device-to-device copy through the peer path.
 ///
 /// The raw D2D copy is tried first; peer access is queried and enabled only if the driver
 /// reports it as not enabled. A failed or unsupported peer copy is a named error (the caller's

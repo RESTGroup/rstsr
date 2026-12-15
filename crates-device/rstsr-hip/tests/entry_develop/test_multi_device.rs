@@ -145,7 +145,7 @@ extern "C" __global__ void ext_multi_device_write(float* p, float v) {
         // Mixed-ordinal arithmetic is a DeviceMismatch.
         let mixed_a = rt::asarray((vec![1.0f64, 2.0], &w0));
         let mixed_b = rt::asarray((vec![3.0f64, 4.0], &w1));
-        let err = rt::add_f(&mixed_a, &mixed_b).err().expect("mixed-ordinal add refused");
+        let err = rt::add_f(&mixed_a, &mixed_b).expect_err("mixed-ordinal add refused");
         assert!(matches!(err.inner, RSTSRError::DeviceMismatch(_)), "mixed-ordinal arithmetic: {err:?}");
 
         // Same-ordinal relabeling is zero-copy; `to_device` borrows and stays zero-copy too.
@@ -170,7 +170,7 @@ extern "C" __global__ void ext_multi_device_write(float* p, float v) {
 
         // Cross-ordinal `change_device` refuses; `to_device`/`into_device` copy exactly.
         let cross = rt::asarray((vec![7.0f64, 8.0], &w0));
-        let err = cross.change_device_f(&w1).err().expect("cross-ordinal change_device refused");
+        let err = cross.change_device_f(&w1).expect_err("cross-ordinal change_device refused");
         assert!(matches!(err.inner, RSTSRError::DeviceMismatch(_)), "cross-ordinal change_device: {err:?}");
         assert!(format!("{err}").contains("into_device"), "refusal names into_device: {err}");
 
@@ -229,11 +229,11 @@ extern "C" __global__ void ext_multi_device_write(float* p, float v) {
         assert!(ev0.is_complete_f().unwrap(), "same-ordinal event completes");
 
         let ev1 = rstsr_hip::event::CudaEvent::new_f(&w1).unwrap();
-        let err = ev1.record_f(w0.stream()).err().expect("cross-ordinal record refused");
+        let err = ev1.record_f(w0.stream()).expect_err("cross-ordinal record refused");
         assert!(matches!(err.inner, RSTSRError::DeviceMismatch(_)), "cross-ordinal record: {err:?}");
-        let err = ev1.wait_f(w0.stream()).err().expect("cross-ordinal wait refused");
+        let err = ev1.wait_f(w0.stream()).expect_err("cross-ordinal wait refused");
         assert!(matches!(err.inner, RSTSRError::DeviceMismatch(_)), "cross-ordinal wait: {err:?}");
-        let err = ev0.wait_f(w1.stream()).err().expect("cross-ordinal wait refused");
+        let err = ev0.wait_f(w1.stream()).expect_err("cross-ordinal wait refused");
         assert!(matches!(err.inner, RSTSRError::DeviceMismatch(_)), "cross-ordinal wait: {err:?}");
     }
 

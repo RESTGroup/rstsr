@@ -60,7 +60,7 @@ probe, and unsupported contractions decline with `UnImplemented` before any real
 host fallback.
 
 See [`support.md`](support.md) for the full policy behavior, the supported linalg surface, the
-current refusals (f64/c64 solve-with-RHS, complex Hermitian `ldl`), and
+current refusals (f64/c32/c64 solve-with-RHS, complex Hermitian `ldl`), and
 [`tests/README.md`](tests/README.md) for the test surface and expected refusals.
 
 [adr-0018]: https://github.com/RESTGroup/rstsr/blob/main/rstsr-agents/adr/adr-0018-cuda-hip-shared-source.md

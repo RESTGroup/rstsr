@@ -62,7 +62,7 @@ fn c64_hermitian_ldl_refused() {
     let a_data = vec![c64(2.0, 0.0), c64(1.0, -1.0), c64(1.0, 1.0), c64(2.0, 0.0)];
     let a = rt::asarray((a_data.clone(), [2, 2].c(), &device)).into_dim::<Ix2>();
 
-    let err = rt::linalg::ldl_f(a.view()).err().expect("c64 Hermitian ldl refused");
+    let err = rt::linalg::ldl_f(a.view()).expect_err("c64 Hermitian ldl refused");
     let msg = format!("{err:?}");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{msg}");
     assert!(msg.contains("Xhetrf"), "{msg}");
@@ -90,7 +90,7 @@ fn c64_symmetric_solve_refused_before_input_change() {
     // HIP's complex-symmetric SYSV solve returns silent NaN results (no failure
     // record) for larger right-hand sides, so every c64 solve with a right-hand
     // side is refused before the inputs change; factor-only and LDL stay enabled
-    let err = rt::linalg::solve_symmetric_f((a.view(), b.view(), false)).err().expect("c64 symmetric solve refused");
+    let err = rt::linalg::solve_symmetric_f((a.view(), b.view(), false)).expect_err("c64 symmetric solve refused");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
     assert_eq!(host_nd(&a), a_data, "symmetric refusal modified A");
     assert!(host_nd(&b).iter().all(|v| !v.re.is_nan() && !v.im.is_nan()), "refusal NaNed B");

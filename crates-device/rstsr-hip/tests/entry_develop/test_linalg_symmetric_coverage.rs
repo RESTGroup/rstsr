@@ -108,10 +108,10 @@ fn c64_ldl_ndim_error() {
     require_device!();
     let device = device_row();
     let v = rt::asarray((get_vec::<c64>('a')[..4].to_vec(), [4usize], &device)).into_dim::<Ix1>();
-    let msg = format!("{}", rt::linalg::ldl_f((v.view(),)).err().expect("1-D a must fail"));
+    let msg = format!("{}", rt::linalg::ldl_f((v.view(),)).expect_err("1-D a must fail"));
     assert!(msg.contains("InvalidLayout"), "1-D error message: {msg}");
     let a = rt::asarray((get_vec::<c64>('a')[..12].to_vec(), [3usize, 4].c(), &device)).into_dim::<Ix2>();
-    let msg = format!("{}", rt::linalg::ldl_f((a.view(),)).err().expect("non-square a must fail"));
+    let msg = format!("{}", rt::linalg::ldl_f((a.view(),)).expect_err("non-square a must fail"));
     assert!(msg.contains("InvalidLayout") && msg.contains("square"), "non-square error message: {msg}");
 }
 

@@ -83,7 +83,7 @@ fn hiptensor_baseline_probe_and_entries() {
     let mut out = rt::asarray((sentinel.clone(), [2, 2].c(), &device)).into_dim::<Ix2>();
     assert_eq!(device.cutensor_workspace_bytes(), 0, "no hipTensor workspace before the refusal");
 
-    let err = rstsr_hip::einsum::einsum_f("ij,jk->ik", [&a, &b], true, None).err().expect("einsum refused");
+    let err = rstsr_hip::einsum::einsum_f("ij,jk->ik", [&a, &b], true, None).expect_err("einsum refused");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "einsum refusal: {err:?}");
     assert!(format!("{err}").contains("hiptensor"), "einsum refusal names the backend: {err}");
 
@@ -93,7 +93,7 @@ fn hiptensor_baseline_probe_and_entries() {
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "einsum_with_output refusal: {err:?}");
     assert_eq!(host_nd(&out), sentinel, "einsum_with_output refusal modified the output");
 
-    let err = rstsr_hip::einsum::tensordot_f(&a, &b, 1).err().expect("tensordot refused");
+    let err = rstsr_hip::einsum::tensordot_f(&a, &b, 1).expect_err("tensordot refused");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "tensordot refusal: {err:?}");
     assert!(format!("{err}").contains("hiptensor"), "tensordot refusal names the backend: {err}");
 

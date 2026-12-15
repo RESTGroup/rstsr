@@ -94,7 +94,7 @@ impl CutensorHandle {
         Ok(Self { ptr, ctx, plan_lock: Mutex::new(()), version: Self::query_version() })
     }
 
-    /// [HIP] Probe that this ordinal can plan a minimal f32 1x1 contraction.
+    /// HIP: probe that this ordinal can plan a minimal f32 1x1 contraction.
     ///
     /// The 1x1 problem uses real tensor/operation descriptors, a plan preference and a plan; no
     /// device buffer is allocated and nothing is launched. A descriptor, preference or plan

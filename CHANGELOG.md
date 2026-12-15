@@ -11,7 +11,7 @@ New features
   HIP aliases (`DeviceHip`, `Hip*` traits/types); facade `hip` / `hiptensor`
   features and `rt::hip`. Complex c32/c64 standard and generalized `eigh` run
   after a HIP-only Hermitian-diagonal canonicalization; unsupported policies
-  and routines (`Emulated`/`Reduced`, f64/c64 `solve_symmetric` with a
+  and routines (`Emulated`/`Reduced`, f64/c32/c64 `solve_symmetric` with a
   right-hand side, complex Hermitian `ldl`) refuse with named errors.
   `rstsr-hip` requires Rust 1.88; the rest of the workspace stays at 1.82.
 
