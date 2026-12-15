@@ -2,6 +2,9 @@
 //! creation, elementwise ops, stream mixing — all vs CPU reference
 //! (copy-and-compare parity shape).
 
+use half::{bf16, f16};
+use num::complex::Complex;
+use num::Zero;
 use rstsr::prelude::*;
 use rstsr_cuda::prelude_dev::*;
 use rstsr_cuda::registry::is_available;
@@ -771,6 +774,94 @@ fn vecdot_multi_axis_output_vs_cpu() {
     let want = host_nd(&rt::vecdot(&a_cpu, &b_cpu, 2));
     assert_eq!(got.len(), 32, "(4, 8, 8) contracted on axis 2 leaves 4 * 8 outputs");
     assert_eq!(got, want, "rank-3 input with a two-axis output part");
+}
+
+#[test]
+fn vecdot_complex_conjugate_exact() {
+    require_cuda!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+    macro_rules! check {
+        ($t:ty, $zero:expr) => {{
+            let a_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> =
+                rt::asarray((vec![Complex::new(1., 0.), Complex::new(0., 2.), Complex::new(3., 0.)], &dcpu));
+            let b_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> =
+                rt::asarray((vec![Complex::new(1., 0.), Complex::new(2., 0.), Complex::new(3., 0.)], &dcpu));
+            let want = Complex::new(10., -4.);
+            assert_eq!(host_nd(&rt::vecdot(&a_cpu, &b_cpu, None)), vec![want]);
+            let got = host_nd(&rt::vecdot(&a_cpu.to_device(&d), &b_cpu.to_device(&d), None));
+            assert_eq!(got, vec![want]);
+            let empty_a: Tensor<Complex<$t>, _, _> = rt::zeros(([0], &d));
+            let empty_b: Tensor<Complex<$t>, _, _> = rt::zeros(([0], &d));
+            assert_eq!(host_nd(&rt::vecdot(&empty_a, &empty_b, None)), vec![$zero]);
+        }};
+    }
+    check!(f32, Complex::zero());
+    check!(f64, Complex::zero());
+}
+
+#[test]
+fn vecdot_complex_multi_output_shared_stage() {
+    require_cuda!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+    macro_rules! check {
+        ($t:ty) => {{
+            let mut av = Vec::new();
+            let mut bv = Vec::new();
+            for p in 0..512 {
+                for i in 0..64 {
+                    av.push(Complex::new((1 + p % 3) as $t, ((i % 5) as $t) - 2.));
+                    bv.push(Complex::new((2 - i % 3) as $t, (1 + p % 2) as $t));
+                }
+            }
+            let a_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> = rt::asarray((av, &dcpu)).into_shape([512, 64]);
+            let b_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> = rt::asarray((bv, &dcpu)).into_shape([512, 64]);
+            let want = host_vec1(&rt::vecdot(&a_cpu, &b_cpu, None));
+            let got = host_vec1(&rt::vecdot(&a_cpu.to_device(&d), &b_cpu.to_device(&d), None));
+            assert_eq!(got, want, "c{} multi-output shared-stage conjugate", core::mem::size_of::<$t>() * 4);
+        }};
+    }
+    check!(f32);
+    check!(f64);
+}
+
+#[test]
+fn vecdot_half_bf16_accumulate_in_output_type() {
+    require_cuda!();
+    let d = DeviceCuda::new(0);
+    macro_rules! check {
+        ($t:ty, $av:expr, $bv:expr, $want:expr) => {{
+            // These trees differ from an f32 accumulation rounded once at the end, so they
+            // enforce same-type half accumulation rather than accidental f32 promotion.
+            let av: Vec<$t> = $av.into_iter().map(<$t>::from_f64).collect();
+            let bv: Vec<$t> = $bv.into_iter().map(<$t>::from_f64).collect();
+            let a: Tensor<$t, _, _> = rt::asarray((av, &d));
+            let b: Tensor<$t, _, _> = rt::asarray((bv, &d));
+            assert_eq!(host_nd(&rt::vecdot(&a, &b, None)), vec![<$t>::from_f64($want)]);
+        }};
+    }
+    check!(f16, vec![-2047.9375, -0.25, 0.75, 2048.0625], vec![2., -0.5, 2., 2.], 2.);
+    check!(bf16, vec![-32., -31.75, 0., 4.5], vec![2., -2., 1., 0.5], 2.);
+}
+
+#[test]
+fn vecdot_empty_from_offset_strided_foreign_stream() {
+    require_cuda!();
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+    let a: Tensor<f64, _, _> = rt::zeros(([2, 3, 0], &d1));
+    let b: Tensor<f64, _, _> = rt::zeros(([2, 3, 0], &d1));
+    let mut storage: Tensor<f64, _, _> = rt::asarray((vec![7.; 10], &d1)).into_shape([2, 5]);
+    // Destination allocation belongs to stream 1; the fill executes on stream 2.
+    storage.device_mut().set_stream(d2.stream().clone());
+    let mut c = storage.i_mut((slice!(0isize, None::<isize>), slice!(1, 4)));
+    rt::vecdot_from(&mut c, &a, &b, None);
+    assert_eq!(host_nd(&c), vec![0.; 6]);
+    drop(c);
+    assert_eq!(host_nd(&storage), vec![7., 0., 0., 0., 7., 7., 0., 0., 0., 7.]);
 }
 
 /* #endregion */

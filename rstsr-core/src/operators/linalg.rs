@@ -7,6 +7,10 @@ where
     DC: DimAPI,
     Self: DeviceAPI<TA> + DeviceAPI<TB> + DeviceAPI<MaybeUninit<TC>>,
 {
+    /// Computes the vector dot product into `c` under `lc`.
+    ///
+    /// Implementations must initialize every logical element of `lc`, including writing zero to
+    /// every output when the contracted axes have size zero. An empty output requires no writes.
     fn vecdot(
         &self,
         c: &mut <Self as DeviceRawAPI<MaybeUninit<TC>>>::Raw,

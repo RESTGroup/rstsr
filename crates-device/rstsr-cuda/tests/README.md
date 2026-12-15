@@ -90,14 +90,14 @@ stacks.
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (249 tests)
+## Enabled subset (255 tests)
 
 | Category | Shared files |
 |---|---|
 | `creation` | `test_arange`, `test_eye`, `test_full`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
-| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer` |
+| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_comparison` |
@@ -124,8 +124,9 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
-| `linalg` | `test_trace`, `test_vecdot` | only `f32`/`f64` reductions are implemented |
-| `operators` | `test_arithmetic` | integer/unsigned power and negation bounds are incomplete |
+| `linalg` | `test_trace` | only `f32`/`f64` reductions are implemented |
+| `linalg` | `test_vecdot_layout` | broadcast-output and strided-input reductions are not supported by the S4 planner |
+| `operators` | `test_arithmetic` | mixed-width integer power (`i8` x `i16`) is not implemented |
 | `operators` | `test_clip` | integer/unsigned elementwise bounds are incomplete |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
 | `operators` | `test_where` | mixed-dtype and borrowed-input `where` forms are not implemented |

@@ -27,14 +27,19 @@
 //! - `where` and `clip` are same-dtype only; the CPU devices promote scalar and mixed tensor
 //!   operands through `DTypePromoteAPI`.
 //! - The promoting binaries (`maximum`, `minimum`, `pow`, `atan2`, ...) are same-dtype only for the
-//!   same reason. `ext_add`/`ext_sub`/`ext_mul`/`ext_div` do follow the CPU promotion table
-//!   (`integer`/`float`, `real`/`complex` pairs).
+//!   same reason. `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and `ext_bitand`/`ext_bitor`/`ext_bitxor`
+//!   follow the CPU promotion table (`integer`/`float`, `real`/`complex` pairs; bitwise results
+//!   stay bool/integer). `ext_shl`/`ext_shr` follow the CPU array-API shift rules (out-of-range
+//!   left counts give 0, right counts saturate), unlike the ordinary `shl`/`shr` operators, whose
+//!   shift count is masked to the element width.
 //! - Transcendental unaries accept `f32`/`f64`/complex only; the CPU devices widen integer inputs
 //!   to float.
 //! - Float-to-integer casts use the C conversion rather than Rust's saturating `as` (`NaN -> 0` and
 //!   out-of-range clamping differ); integer-to-float and width changes follow the CPU.
-//! - Integer division and remainder by zero yield `0` (NumPy); the CPU reference devices panic on
-//!   Rust's `/` and `%`.
+//! - Integer division and remainder by zero yield `0` (NumPy), and signed `MIN % -1` is defined as
+//!   `0` there; the CPU reference devices panic on Rust's `/` and `%` (and wrap at the type minimum
+//!   in release). Arithmetic negation (`-a`, `ext_neg`) is likewise defined at the signed-integer
+//!   minimum (wrap).
 //! - Integer `matmul` wraps on overflow (C semantics, as NumPy does); the CPU reference devices
 //!   panic in debug builds.
 //! - `fill`/`ones`/`zeros` take the kernel path for every supported dtype (complex included).
@@ -48,7 +53,7 @@
 //! |---|---|
 //! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
-//! | elementwise | arithmetic, comparison, transcendentals, unary float families, `where`, `clip` (same dtype) |
+//! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, `where`, `clip` (same dtype); `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and the promoting `ext_bit*`/`ext_shl`/`ext_shr` follow the CPU promotion table; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
 //! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes); `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand |
 //! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |

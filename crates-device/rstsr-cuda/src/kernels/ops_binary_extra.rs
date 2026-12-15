@@ -3,7 +3,7 @@
 //! Split out of `operators.rs` for file size; same impl conventions.
 
 use crate::buffer::CudaBuffer;
-use crate::dtype::{CudaArith, CudaBitwise, CudaComplexFrom, CudaDType, CudaInt};
+use crate::dtype::{is_signed_int_cname, CudaArith, CudaBitwise, CudaComplexFrom, CudaDType, CudaInt};
 use crate::kernels::elementwise;
 use crate::prelude_dev::*;
 use rstsr_dtype_traits::DTypePromoteAPI;
@@ -471,5 +471,296 @@ impl_ext_arith_cuda!(OpExtAddAPI, '+');
 impl_ext_arith_cuda!(OpExtSubAPI, '-');
 impl_ext_arith_cuda!(OpExtMulAPI, '*');
 impl_ext_arith_cuda!(OpExtDivAPI, '/');
+
+// /* #endregion */
+// /* #region promoting bitwise and array-API shifts (ext_bit*/ext_shl/shr) */
+/// Mixed-dtype bitwise (`rt::ext_bitand`/`ext_bitor`/`ext_bitxor`): both
+/// operands are cast to the promotion result `TA::Res`, whose `CudaBitwise`
+/// bound confines the result to bool and the integer widths — float,
+/// complex and half stay excluded exactly where the CPU
+/// `BitAnd<Output = Res>` bound excludes them.
+macro_rules! impl_ext_bitwise_cuda {
+    ($OpAPI:ident, $opchar:expr) => {
+        impl<TA, TB, D> $OpAPI<TA, TB, D> for DeviceCuda
+        where
+            Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+                + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+                + DeviceRawAPI<MaybeUninit<TA::Res>, Raw = CudaBuffer<MaybeUninit<TA::Res>>>,
+            TA: CudaDType + DTypePromoteAPI<TB>,
+            TB: CudaDType,
+            TA::Res: CudaDType + CudaBitwise,
+            D: DimAPI,
+        {
+            type TOut = TA::Res;
+
+            fn op_mutc_refa_refb(
+                &self,
+                c: &mut CudaBuffer<MaybeUninit<TA::Res>>,
+                lc: &Layout<D>,
+                a: &CudaBuffer<TA>,
+                la: &Layout<D>,
+                b: &CudaBuffer<TB>,
+                lb: &Layout<D>,
+            ) -> Result<()> {
+                let tc = <TA::Res as CudaDType>::CNAME;
+                let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "a[ia]")?;
+                let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "b[ib]")?;
+                let expr = format!("(({x}) {} ({y}))", $opchar);
+                elementwise::binary_launch::<TA::Res, TA, TB>(self, c, lc, a, la, b, lb, &expr)
+            }
+
+            fn op_mutc_refa_numb(
+                &self,
+                c: &mut CudaBuffer<MaybeUninit<TA::Res>>,
+                lc: &Layout<D>,
+                a: &CudaBuffer<TA>,
+                la: &Layout<D>,
+                b: TB,
+            ) -> Result<()> {
+                let tc = <TA::Res as CudaDType>::CNAME;
+                let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "t[it]")?;
+                let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "v")?;
+                let expr = format!("(({x}) {} ({y}))", $opchar);
+                elementwise::scalar_launch::<TA::Res, TA, TB>(self, c, lc, a, la, &b, &expr)
+            }
+
+            fn op_mutc_numa_refb(
+                &self,
+                c: &mut CudaBuffer<MaybeUninit<TA::Res>>,
+                lc: &Layout<D>,
+                a: TA,
+                b: &CudaBuffer<TB>,
+                lb: &Layout<D>,
+            ) -> Result<()> {
+                let tc = <TA::Res as CudaDType>::CNAME;
+                let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "v")?;
+                let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "t[it]")?;
+                let expr = format!("(({x}) {} ({y}))", $opchar);
+                elementwise::scalar_launch::<TA::Res, TB, TA>(self, c, lc, b, lb, &a, &expr)
+            }
+        }
+    };
+}
+
+impl_ext_bitwise_cuda!(OpExtBitAndAPI, "&");
+impl_ext_bitwise_cuda!(OpExtBitOrAPI, "|");
+impl_ext_bitwise_cuda!(OpExtBitXorAPI, "^");
+
+/// Array-API shift expression on `x` (value) and `y` (count) cast to the
+/// promoted result C type `tc` of width `bits`; `shl` picks the
+/// zero-out-of-range rule over the saturating one. The CPU ext rule —
+/// negative, unrepresentable, or full-width left counts give 0, right
+/// counts clamp at `bits - 1` — is decided *before* any C shift, so no
+/// out-of-range count ever reaches the kernel. The left shift runs in the
+/// unsigned twin of `tc` (signed-overflow shifts are C UB; the CPU ext
+/// rule, like NumPy, wraps).
+fn ext_shift_expr(tx: &str, ty: &str, tc: &str, x: &str, y: &str, bits: usize, shl: bool) -> Result<String> {
+    let val = crate::kernels_ops::cast_expr_c(tx, tc, x)?;
+    let cnt = crate::kernels_ops::cast_expr_c(ty, tc, y)?;
+    let out_of_range = if is_signed_int_cname(tc) {
+        format!("(({cnt}) < 0 || ({cnt}) >= {bits})")
+    } else {
+        format!("(({cnt}) >= {bits})")
+    };
+    if shl {
+        let ut = unsigned_twin(tc);
+        Ok(format!("({out_of_range} ? ({tc})0 : (({tc})((({ut})({val})) << ({cnt}))))"))
+    } else {
+        // clamp the count, then shift once: signed `>>` is arithmetic on
+        // CUDA (the CPU/Rust semantics)
+        Ok(format!("(({val}) >> ({out_of_range} ? ({tc}){lm1} : ({cnt})))", lm1 = bits - 1))
+    }
+}
+
+/// The unsigned C type of the same width (signed left shifts go through
+/// it to stay defined; unsigned types shift in themselves).
+fn unsigned_twin(tc: &str) -> &'static str {
+    match tc {
+        "signed char" => "unsigned char",
+        "short" => "unsigned short",
+        "int" => "unsigned int",
+        _ => "unsigned long long",
+    }
+}
+
+/// Mixed-dtype array-API shifts (`rt::ext_shl`/`ext_shr`): semantics
+/// mirror the CPU ext rows, not the masked ordinary shifts.
+macro_rules! impl_ext_shift_cuda {
+    ($OpAPI:ident, $shl:expr) => {
+        impl<TA, TB, D> $OpAPI<TA, TB, D> for DeviceCuda
+        where
+            Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+                + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+                + DeviceRawAPI<MaybeUninit<TA::Res>, Raw = CudaBuffer<MaybeUninit<TA::Res>>>,
+            TA: CudaDType + DTypePromoteAPI<TB>,
+            TB: CudaDType,
+            TA::Res: CudaDType + CudaInt,
+            D: DimAPI,
+        {
+            type TOut = TA::Res;
+
+            fn op_mutc_refa_refb(
+                &self,
+                c: &mut CudaBuffer<MaybeUninit<TA::Res>>,
+                lc: &Layout<D>,
+                a: &CudaBuffer<TA>,
+                la: &Layout<D>,
+                b: &CudaBuffer<TB>,
+                lb: &Layout<D>,
+            ) -> Result<()> {
+                let bits = core::mem::size_of::<TA::Res>() * 8;
+                let expr =
+                    ext_shift_expr(TA::CNAME, TB::CNAME, <TA::Res as CudaDType>::CNAME, "a[ia]", "b[ib]", bits, $shl)?;
+                elementwise::binary_launch::<TA::Res, TA, TB>(self, c, lc, a, la, b, lb, &expr)
+            }
+
+            fn op_mutc_refa_numb(
+                &self,
+                c: &mut CudaBuffer<MaybeUninit<TA::Res>>,
+                lc: &Layout<D>,
+                a: &CudaBuffer<TA>,
+                la: &Layout<D>,
+                b: TB,
+            ) -> Result<()> {
+                let bits = core::mem::size_of::<TA::Res>() * 8;
+                let expr =
+                    ext_shift_expr(TA::CNAME, TB::CNAME, <TA::Res as CudaDType>::CNAME, "t[it]", "v", bits, $shl)?;
+                elementwise::scalar_launch::<TA::Res, TA, TB>(self, c, lc, a, la, &b, &expr)
+            }
+
+            fn op_mutc_numa_refb(
+                &self,
+                c: &mut CudaBuffer<MaybeUninit<TA::Res>>,
+                lc: &Layout<D>,
+                a: TA,
+                b: &CudaBuffer<TB>,
+                lb: &Layout<D>,
+            ) -> Result<()> {
+                let bits = core::mem::size_of::<TA::Res>() * 8;
+                let expr =
+                    ext_shift_expr(TA::CNAME, TB::CNAME, <TA::Res as CudaDType>::CNAME, "v", "t[it]", bits, $shl)?;
+                elementwise::scalar_launch::<TA::Res, TB, TA>(self, c, lc, b, lb, &a, &expr)
+            }
+        }
+    };
+}
+
+impl_ext_shift_cuda!(OpExtShlAPI, true);
+impl_ext_shift_cuda!(OpExtShrAPI, false);
+
+// /* #endregion */
+// /* #region consuming remainder and shifts */
+/// Left-consuming remainder (owned-left `a % b`, `a % x`): same device
+/// signature as the compound assigns; `exprs::rem` carries the
+/// zero-divisor and `MIN % -1` guards, the NumPy float sign-fix and the
+/// Gaussian complex remainder.
+macro_rules! impl_lconsume_rem_cuda {
+    () => {
+        impl<TA, TB, D> OpLConsumeRemAPI<TA, TB, D> for DeviceCuda
+        where
+            Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>> + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
+            TA: CudaDType + CudaArith,
+            TB: CudaDType + CudaArith,
+            D: DimAPI,
+        {
+            fn op_muta_refb(
+                &self,
+                a: &mut CudaBuffer<TA>,
+                la: &Layout<D>,
+                b: &CudaBuffer<TB>,
+                lb: &Layout<D>,
+            ) -> Result<()> {
+                let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "b[ib]");
+                elementwise::binary_assign_launch::<TA, TB>(self, a, la, b, lb, &expr)
+            }
+
+            fn op_muta_numb(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>, b: TB) -> Result<()> {
+                let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "v");
+                elementwise::scalar_assign_launch::<TA, TB>(self, a, la, &b, &expr)
+            }
+        }
+    };
+}
+
+impl_lconsume_rem_cuda!();
+
+/// Right-consuming remainder (`x % owned_b`, scalar-left `x % a`): the
+/// destination is the *second* operand, so the dividend is the source
+/// expression and the divisor is the destination slot.
+impl<TA, TB, D> OpRConsumeRemAPI<TA, TB, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>> + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
+    TA: CudaDType + CudaArith,
+    TB: CudaDType + CudaArith,
+    D: DimAPI,
+{
+    fn op_muta_refb(&self, b: &mut CudaBuffer<TB>, lb: &Layout<D>, a: &CudaBuffer<TA>, la: &Layout<D>) -> Result<()> {
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TB::CNAME, "b[ib]", "t[it]");
+        elementwise::binary_assign_launch::<TB, TA>(self, b, lb, a, la, &expr)
+    }
+
+    fn op_muta_numb(&self, b: &mut CudaBuffer<TB>, lb: &Layout<D>, a: TA) -> Result<()> {
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TB::CNAME, "v", "t[it]");
+        elementwise::scalar_assign_launch::<TB, TA>(self, b, lb, &a, &expr)
+    }
+}
+
+/// Right-consuming left-shift expression: the value `x` (source type
+/// `tx`) is cast to the destination type `tb` and shifted in its unsigned
+/// twin (signed C `<<` is UB for negative values and `1 << 31`), while
+/// the count `y` keeps its masked-to-width form.
+fn rconsume_shl_expr(tx: &str, tb: &str, x: &str, y: &str, bits: usize) -> Result<String> {
+    let val = crate::kernels_ops::cast_expr_c(tx, tb, x)?;
+    let ut = unsigned_twin(tb);
+    Ok(format!("(({tb})((({ut})({val})) << ({y} & {})))", bits - 1))
+}
+
+/// Right-consuming shifts (`&a << owned_b`, `1 << a`): the mathematical
+/// left operand supplies the value, the owned right operand is both
+/// destination and count; the count is masked to the destination width
+/// like the ordinary CUDA shifts (kept distinct from the ext rules). The
+/// left shift casts the value to the destination `TB` and runs in its
+/// unsigned twin — signed C `<<` is UB for negative values and
+/// `1 << 31`; right shift keeps the arithmetic `>>`.
+macro_rules! impl_rconsume_shift_cuda {
+    ($Trait:ident, $shl:expr) => {
+        impl<TA, TB, D> $Trait<TA, TB, D> for DeviceCuda
+        where
+            Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>> + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
+            TA: CudaDType + CudaInt,
+            TB: CudaDType + CudaInt,
+            D: DimAPI,
+        {
+            fn op_muta_refb(
+                &self,
+                b: &mut CudaBuffer<TB>,
+                lb: &Layout<D>,
+                a: &CudaBuffer<TA>,
+                la: &Layout<D>,
+            ) -> Result<()> {
+                let bits = core::mem::size_of::<TB>() * 8;
+                let expr = if $shl {
+                    rconsume_shl_expr(TA::CNAME, TB::CNAME, "b[ib]", "t[it]", bits)?
+                } else {
+                    format!("(b[ib] >> (t[it] & {}))", bits - 1)
+                };
+                elementwise::binary_assign_launch::<TB, TA>(self, b, lb, a, la, &expr)
+            }
+
+            fn op_muta_numb(&self, b: &mut CudaBuffer<TB>, lb: &Layout<D>, a: TA) -> Result<()> {
+                let bits = core::mem::size_of::<TB>() * 8;
+                let expr = if $shl {
+                    rconsume_shl_expr(TA::CNAME, TB::CNAME, "v", "t[it]", bits)?
+                } else {
+                    format!("(v >> (t[it] & {}))", bits - 1)
+                };
+                elementwise::scalar_assign_launch::<TB, TA>(self, b, lb, &a, &expr)
+            }
+        }
+    };
+}
+
+impl_rconsume_shift_cuda!(OpRConsumeShlAPI, true);
+impl_rconsume_shift_cuda!(OpRConsumeShrAPI, false);
 
 // /* #endregion */

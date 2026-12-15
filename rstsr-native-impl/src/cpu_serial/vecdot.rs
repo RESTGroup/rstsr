@@ -40,6 +40,14 @@ where
     let (lc_b, lbm) = broadcast_layout_to_first(&lc_b, &lbm, order)?;
     rstsr_assert_eq!(lc_b, lc, InvalidLayout, "layout of c seems not broadcasted from a or b after axis sum")?;
 
+    if las.size() == 0 {
+        let layouts = translate_to_col_major(&[&lc], TensorIterOrder::K)?;
+        for idx in IterLayoutColMajor::new(&layouts[0])? {
+            c[idx].write(Zero::zero());
+        }
+        return Ok(());
+    }
+
     // accelarate flags generation
     // - flag_contig_s: summed part have contiguous memory access pattern
     let mut asc = vec![]; // [a]xes [s]ummed [c]ontig

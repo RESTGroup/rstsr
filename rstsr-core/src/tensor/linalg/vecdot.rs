@@ -197,6 +197,9 @@ where
 
 /// Vector dot product of two arrays.
 ///
+/// The destination must have the expected output shape and initialized, non-broadcasted storage.
+/// Every logical output element is overwritten, including when the contraction is empty.
+///
 /// See also [`vecdot`].
 pub fn vecdot_from<TA, TB, TC, DA, DB, DC, B>(
     c: impl TensorViewMutAPI<Type = TC, Backend = B, Dim = DC>,
@@ -291,10 +294,19 @@ where
     let default_order = a.device().default_order();
     let (lam_b, lbm_b) = broadcast_layout(&lam, &lbm, default_order)?;
     // generate output layout
-    let layout_c = match TensorIterOrder::default() {
-        TensorIterOrder::C => lam_b.shape().c(),
-        TensorIterOrder::F => lam_b.shape().f(),
-        _ => get_layout_for_binary_op(&lam_b, &lbm_b, default_order)?,
+    let layout_c = if las.size() == 0 {
+        // An empty contraction still has one zero per output. Do not inherit an underallocated
+        // zero-stride result layout from the empty broadcast parts.
+        match default_order {
+            FlagOrder::RowMajor => lam_b.shape().c(),
+            FlagOrder::ColMajor => lam_b.shape().f(),
+        }
+    } else {
+        match TensorIterOrder::default() {
+            TensorIterOrder::C => lam_b.shape().c(),
+            TensorIterOrder::F => lam_b.shape().f(),
+            _ => get_layout_for_binary_op(&lam_b, &lbm_b, default_order)?,
+        }
     };
     let mut storage_c = device.uninit_impl(layout_c.bounds_index()?.1)?;
     device.vecdot(storage_c.raw_mut(), &layout_c, a.raw(), a.layout(), b.raw(), b.layout(), &axes_a, &axes_b)?;
