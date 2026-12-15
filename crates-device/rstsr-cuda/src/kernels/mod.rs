@@ -9,6 +9,7 @@
 //!   see dtype.rs complex INCLUDES).
 
 pub(crate) mod adv_index;
+pub(crate) mod eig;
 pub(crate) mod elementwise;
 pub(crate) mod exprs;
 pub(crate) mod isclose;

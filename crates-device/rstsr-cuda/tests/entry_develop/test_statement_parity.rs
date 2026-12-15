@@ -37,7 +37,20 @@ struct Pair {
 /// every CPU statement-diff row has its device twin. The name-only
 /// reference-impl pair has its own function-set ratchet instead (the device
 /// implements a subset of that file's routines; see [`NAME_ONLY`]).
-const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[];
+const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[
+    (
+        "src/linalg/func_impl/eig.rs",
+        "blas_impl_eig_f",
+        "device-specific exception: the standard-only stack walker refuses generalized and left/both forms; \
+         the CPU walker dispatches all GEEV/GGEV forms",
+    ),
+    (
+        "src/linalg/func_impl/eigvals.rs",
+        "blas_impl_eigvals_f",
+        "device-specific exception: the standard-only stack walker refuses generalized forms; the CPU \
+         walker dispatches GEEV and GGEV",
+    ),
+];
 
 /// Pairs checked by public-function coverage only, not by a statement diff:
 /// the reference impls call different device primitives per routine (the LU
@@ -60,6 +73,7 @@ const REF_IMPL_FNS: &[&str] = &[
     "ref_impl_eigh_f",
     "ref_impl_eigh_generalized_f",
     "ref_impl_eigh_simple_f",
+    "ref_impl_eig_simple_f",
     "ref_impl_inv_f",
     "ref_impl_ldl_into_f",
     "ref_impl_lu_factor_f",
@@ -384,6 +398,94 @@ const PAIRS: &[Pair] = &[
                 ],
                 reason: "rows M and P: the info contract is the `InfoSlot` (reported on both outputs) and the \
                     seam takes the tensors; zero `nrhs` skips the solve instead of passing a dummy `B`",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/eig.rs",
+        dev: "src/linalg/func_impl/eig.rs",
+        exceptions: &[],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/eigvals.rs",
+        dev: "src/linalg/func_impl/eigvals.rs",
+        exceptions: &[],
+    },
+    Pair {
+        cpu: "rstsr-blas-traits/src/lapack_eig/geev.rs",
+        dev: "src/linalg/lapack_eig/geev.rs",
+        exceptions: &[
+            Exception {
+                cpu: &[],
+                dev: &["rstsr_assert!(!left, UnImplemented, \"eig: left and both-sided eigenvectors are not implemented on CUDA\")?;"],
+                reason: "declared capability difference: left/both are refused before conversion",
+            },
+            Exception {
+                cpu: &["let vl = if left { Some(zeros_f(([0, 0], &device))?.into_dim::<Ix2>()) } else { None };"],
+                dev: &[],
+                reason: "declared capability difference: no left output slot on CUDA",
+            },
+            Exception {
+                cpu: &["return Ok((w, vl, vr));"],
+                dev: &["return Ok((w, vr));"],
+                reason: "declared capability difference: the CUDA output pair omits VL",
+            },
+            Exception {
+                cpu: &[
+                    "let lda = a.view().testify_ld(order, \"A\")?;",
+                    "let ptr_a = a.view_mut().as_mut_ptr();",
+                    "let mut w = unsafe { empty_f(([n].c(), &device))?.into_dim::<Ix1>() };",
+                    "let ptr_w = w.as_mut_ptr();",
+                    "let mut vl = if left { Some(unsafe { empty_f(([n, n], order, &device))?.into_dim::<Ix2>() }) } else { None };",
+                    "let mut vr = if right { Some(unsafe { empty_f(([n, n], order, &device))?.into_dim::<Ix2>() }) } else { None };",
+                    "let (ptr_vl, ldvl) = match vl.as_mut() {",
+                    "Some(v) => (v.view_mut().as_mut_ptr(), v.view().testify_ld(order, \"VL\")?),",
+                    "None => (std::ptr::null_mut(), 1),",
+                    "};",
+                    "let (ptr_vr, ldvr) = match vr.as_mut() {",
+                    "Some(v) => (v.view_mut().as_mut_ptr(), v.view().testify_ld(order, \"VR\")?),",
+                    "None => (std::ptr::null_mut(), 1),",
+                ],
+                dev: &[
+                    "let mut w: TensorMutable<'_, Complex<T::Real>, DeviceBLAS, Ix1> =",
+                    "TensorMutable::Owned(unsafe { empty_f(([n].c(), &device))?.into_dim::<Ix1>() });",
+                    "let mut vr: Option<TensorMutable<'_, Complex<T::Real>, DeviceBLAS, Ix2>> = if right {",
+                    "Some(TensorMutable::Owned(unsafe { empty_f(([n, n], order, &device))?.into_dim::<Ix2>() }))",
+                    "} else {",
+                    "None",
+                ],
+                reason: "rows M and P: the seam takes tensor outputs; no VL and the driver derives pointers and lds",
+            },
+            Exception {
+                cpu: &["let info = unsafe {", "B::driver_geev("],
+                dev: &[
+                    "let info = InfoSlot::new_f(device.stream(), \"Lapack GEEV\", InfoRule::AnyNonzero)?;",
+                    "unsafe {",
+                    "DeviceBLAS::driver_geev(",
+                    "&device,",
+                ],
+                reason: "rows M and P: device info slot and the device seam receiver",
+            },
+            Exception {
+                cpu: &["if left { 'V' } else { 'N' },"],
+                dev: &[],
+                reason: "declared capability difference: jobvl is always N on CUDA",
+            },
+            Exception {
+                cpu: &["ptr_a,", "lda,", "ptr_w,", "ptr_vl,", "ldvl,", "ptr_vr,", "ldvr,", ")"],
+                dev: &["&mut a,", "&mut w,", "vr.as_mut(),", "&info,", ")?"],
+                reason: "row P: tensor operands replace raw pointers and leading dimensions",
+            },
+            Exception {
+                cpu: &["map_lapack_info(info, \"Lapack GEEV\")?;", "Ok((w, vl, vr))"],
+                dev: &[
+                    "info.report(&device, w.view())?;",
+                    "if let Some(vr) = &vr {",
+                    "info.report(&device, vr.view())?;",
+                    "}",
+                    "Ok((w.into_owned(), vr.map(|v| v.into_owned())))",
+                ],
+                reason: "rows M and P: report each requested output through the device info contract",
             },
         ],
     },
@@ -1019,6 +1121,9 @@ fn the_twin_bodies_are_statement_for_statement() {
             continue;
         }
         for (name, dev_body) in &dev_fns {
+            if ABSENT_FUNCTIONS.iter().any(|(dev, f, reason)| *dev == pair.dev && f == name && !reason.is_empty()) {
+                continue;
+            }
             let Some((_, cpu_body)) = cpu_fns.iter().find(|(cpu, _)| cpu == name) else {
                 failures.push_str(&format!("\n{}: `pub fn {name}` has no CPU source\n", pair.cpu));
                 continue;

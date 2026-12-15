@@ -33,7 +33,9 @@ mod cho_factor;
 mod cho_solve;
 mod cholesky;
 mod det;
+mod eig;
 mod eigh;
+mod eigvals;
 mod eigvalsh;
 mod generalized_eigh;
 mod inv;
@@ -79,4 +81,13 @@ pub(crate) fn general_solve_oracle(
     b: TensorView<'_, c64, DeviceBLAS, impl DimAPI>,
 ) -> Option<Tensor<c64, DeviceBLAS, IxD>> {
     Some(rt::linalg::solve_general((a, b)))
+}
+
+/// CUDA implements standard right eigenvectors only.
+pub(crate) fn eig_left_supported() -> bool {
+    false
+}
+/// Generalized QZ is not translated on CUDA.
+pub(crate) fn eig_generalized_supported() -> bool {
+    false
 }

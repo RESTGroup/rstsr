@@ -16,11 +16,13 @@ use crate::buffer::CudaBuffer;
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
+use crate::driver_impl::cusolver::eig::xgeev::CudaGeevFloat;
 use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
 use crate::driver_impl::cusolver::qr::orgqr::CusolverOrgqrScalar;
 use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
 use crate::dtype::{CudaArith, CudaDType};
 use crate::linalg::blas3::trsm::TRSM;
+use crate::linalg::lapack_eig::geev::GEEV;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
 use crate::linalg::lapack_eigh::sygvd::SYGVD;
 use crate::linalg::lapack_qr::geqrf::GEQRF;
@@ -35,7 +37,7 @@ use crate::linalg::lapack_svd::gesvd::{CusolverGesvdDriverAPI, GESVD_Builder, GE
 use crate::linalg::pivots::{ldl_split, lu_permutation, lu_pl_into, permute_rows, slogdet_from_factors};
 use crate::linalg::poison::with_slice_index;
 use crate::prelude_dev::*;
-use num::{Float, FromPrimitive, Zero};
+use num::{Complex, Float, FromPrimitive, Zero};
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
 use rstsr_linalg_traits::stack::{stack_slice_at, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{PinvResult, QrMode, SVDArgs_};
@@ -130,6 +132,26 @@ where
 /* #endregion */
 
 /* #region eigh */
+
+/// Diagonalize one standard nonsymmetric matrix slice. Left vectors are
+/// refused by the builder; a failed slice follows the CUDA info contract.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_eig_simple_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, Ix2>,
+    left: bool,
+    right: bool,
+) -> Result<(
+    Tensor<Complex<T::Real>, DeviceCuda, Ix1>,
+    Option<Tensor<Complex<T::Real>, DeviceCuda, Ix2>>,
+    Option<Tensor<Complex<T::Real>, DeviceCuda, Ix2>>,
+)>
+where
+    T: CudaGeevFloat,
+    Complex<T::Real>: CudaDType,
+{
+    let (w, vr) = GEEV::default().a(a).left(left).right(right).build()?.run()?;
+    Ok((w, None, vr))
+}
 
 /// What one eigensolver call returns: the real eigenvalues, and the
 /// eigenvectors in `a`'s buffer unless only the values were asked for.

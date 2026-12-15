@@ -9,6 +9,7 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 | [`lapack_solve::sytrf`](lapack_solve::sytrf), [`lapack_solve::sysv`](lapack_solve::sysv) | the Bunch–Kaufman factorization and the symmetric solve builders (cuSOLVER) and their seam traits, with the device's pivot kit (`pivots`) |
 | [`lapack_solve::getrf`](lapack_solve::getrf), [`lapack_solve::gesv`](lapack_solve::gesv), [`lapack_solve::getri`](lapack_solve::getri) | the general LU factorization, the general solve and the inversion builders (cuSOLVER) and their seam traits |
 | [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolver builders (cuSOLVER) and their seam traits |
+| [`lapack_eig::geev`](lapack_eig::geev) | the standard nonsymmetric eigensolver builder and its seam trait (generic `Xgeev`, CUDA 12.6+) |
 | [`crate::driver_impl`] | the translations at the CPU `driver_impl/{cblas,lapack}/` paths: the typed FFI entry, the `_work` tier with the layout branch, the driver tier, the seam impl |
 | `layout` | the row-major bridge of the `_work` tiers: the pack and the write-back (the `lapack/` `RowMajor` arm of the BLAS devices) |
 | `kernels/transpose.rs` | the relayout kernel behind `layout`: one 2-D tile copied between two storages of the same matrix, each side through its own strides |
@@ -548,3 +549,22 @@ it asks the same two builders for eigenvalues only.
 [`ComputeRule`]: crate::compute_mode::ComputeRule
 [`ComputeOpFamily`]: crate::compute_mode::ComputeOpFamily
 [`DeviceCuda::compute_capabilities`]: crate::device::DeviceCuda::compute_capabilities
+
+## Standard nonsymmetric eigenproblem
+
+`eig` and `eigvals` use `cusolverDnXgeev` for f32/f64/c32/c64. Only the
+standard problem is implemented: left and both-sided requests, and every
+generalized `(a, b)` form, return `UnImplemented` before conversion (including
+empty inputs). Eigenvalues remain unsorted in library order. Standard
+`Homogeneous` returns `(alpha, beta)` with `beta = 1` in the CPU shape and order.
+
+**Declared device-specific exception to the closed translation table:** real
+A remains real through the query and compute calls, W is complex, and VR is
+NVIDIA/LAPACK's real pair-packed matrix. A device kernel expands positive- and
+negative-imaginary pairs into RSTSR complex columns; complex inputs keep native
+complex A/W/VR. No real A is complex-copied. The workspace query runs on every
+call with the actual packed leading dimensions, and query, workspace, FFI and
+postprocessing share one compute-rule scope keyed by the input/compute scalar
+T. The host workspace keeps the established `XWorkspace` lifetime; no stronger
+asynchronous-lifetime guarantee is made. Row-major writeback and pair expansion
+read `info` on the device and never write it from the host.

@@ -9,7 +9,8 @@ pub use rstsr_test_manifest::get_vec;
 
 // the host copy of a result, for the tests' element reads
 pub(crate) use super::{
-    called_triangle, host, host_row_major, other_triangle, perm_vec, perm_vec_f64, raw_vec, stack_tensor, stacked,
+    called_triangle, host, host_row_major, leading_block, other_triangle, perm_vec, perm_vec_f64, raw_vec,
+    stack_tensor, stacked,
 };
 use rstsr_cuda::prelude_dev::CudaRuntimeFlags;
 
@@ -20,7 +21,9 @@ mod cho_factor;
 mod cho_solve;
 mod cholesky;
 mod det;
+mod eig;
 mod eigh;
+mod eigvals;
 mod eigvalsh;
 mod inv;
 mod ldl;
@@ -73,4 +76,13 @@ pub(crate) fn symmetric_solve_oracle(
     b: TensorView<'_, f64, DeviceBLAS, impl DimAPI>,
 ) -> Option<Tensor<f64, DeviceBLAS, IxD>> {
     Some(rt::linalg::solve_symmetric((a, b)))
+}
+
+/// CUDA implements standard right eigenvectors only.
+pub(crate) fn eig_left_supported() -> bool {
+    false
+}
+/// Generalized QZ is not translated on CUDA.
+pub(crate) fn eig_generalized_supported() -> bool {
+    false
 }

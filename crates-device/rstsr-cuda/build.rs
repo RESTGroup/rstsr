@@ -28,6 +28,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(cutensor_dynamic_loading)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_x_symbols)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_xsygvd)");
+    println!("cargo:rustc-check-cfg=cfg(cusolver_xgeev)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_emulation_math)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_fixedpoint_mantissa)");
 
@@ -54,6 +55,10 @@ fn main() {
     // the cuSOLVER generic eigensolver (Xsygvd) is 13.2+
     if (major, minor) >= (13, 2) {
         println!("cargo:rustc-cfg=cusolver_xsygvd");
+    }
+    // the cuSOLVER generic non-symmetric eigensolver (Xgeev) is 12.6+
+    if (major, minor) >= (12, 6) {
+        println!("cargo:rustc-cfg=cusolver_xgeev");
     }
     if cutensor_bindings(Some((major, minor))) {
         println!("cargo:rustc-cfg=cutensor_bindings");

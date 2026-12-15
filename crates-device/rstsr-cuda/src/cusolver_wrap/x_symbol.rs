@@ -161,6 +161,64 @@ pub(crate) struct SygvdEntry {
     pub(crate) sygvd: Sygvd,
 }
 
+/// `cusolverDnXgeev_bufferSize`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) type GeevBufferSize = unsafe extern "C" fn(
+    cusolverDnHandle_t,
+    cusolverDnParams_t,
+    cusolverEigMode_t,
+    cusolverEigMode_t,
+    i64,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *const c_void,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *mut usize,
+    *mut usize,
+) -> cusolverStatus_t;
+
+/// `cusolverDnXgeev`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) type Geev = unsafe extern "C" fn(
+    cusolverDnHandle_t,
+    cusolverDnParams_t,
+    cusolverEigMode_t,
+    cusolverEigMode_t,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    usize,
+    *mut c_void,
+    usize,
+    *mut c_int,
+) -> cusolverStatus_t;
+
+/// The standard non-symmetric eigensolver and its workspace query.
+#[derive(Clone, Copy)]
+pub(crate) struct GeevEntry {
+    pub(crate) buffer_size: GeevBufferSize,
+    pub(crate) geev: Geev,
+}
+
 /// The Hermitian solve and its workspace query.
 #[derive(Clone, Copy)]
 pub(crate) struct HermitianSolveEntry {
@@ -176,6 +234,8 @@ const XHETRS: &[u8] = b"cusolverDnXhetrs\0";
 const XHETRS_BUFFER_SIZE: &[u8] = b"cusolverDnXhetrs_bufferSize\0";
 const XSYGVD: &[u8] = b"cusolverDnXsygvd\0";
 const XSYGVD_BUFFER_SIZE: &[u8] = b"cusolverDnXsygvd_bufferSize\0";
+const XGEEV: &[u8] = b"cusolverDnXgeev\0";
+const XGEEV_BUFFER_SIZE: &[u8] = b"cusolverDnXgeev_bufferSize\0";
 
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
 /// or Hermitian form is reachable: the pin first, then the loaded library. A
@@ -215,6 +275,17 @@ pub(crate) fn sygvd_available() -> bool {
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
     *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer").is_ok())
+}
+
+/// Whether the generic non-symmetric eigensolver is reachable.
+pub(crate) fn geev_available() -> bool {
+    match gate() {
+        Gate::Legacy => return false,
+        Gate::Generic => return true,
+        Gate::Auto => {},
+    }
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(|| resolve::<GeevBufferSize>(XGEEV_BUFFER_SIZE, "CUDA 12.6 or newer").is_ok())
 }
 
 /// The factorization entry of the symmetric or the Hermitian form, resolved
@@ -261,6 +332,20 @@ pub(crate) fn sygvd_entry() -> Result<SygvdEntry> {
         sygvd: resolve(XSYGVD, "CUDA 13.2 or newer")?,
     };
     let _ = SYGVD.set(entry);
+    Ok(entry)
+}
+
+/// The non-symmetric eigensolver entry, resolved once per process.
+pub(crate) fn geev_entry() -> Result<GeevEntry> {
+    static GEEV: OnceLock<GeevEntry> = OnceLock::new();
+    if let Some(entry) = GEEV.get() {
+        return Ok(*entry);
+    }
+    let entry = GeevEntry {
+        buffer_size: resolve(XGEEV_BUFFER_SIZE, "CUDA 12.6 or newer")?,
+        geev: resolve(XGEEV, "CUDA 12.6 or newer")?,
+    };
+    let _ = GEEV.set(entry);
     Ok(entry)
 }
 
@@ -408,6 +493,53 @@ mod linked {
             device_bytes: *mut usize,
             host_bytes: *mut usize,
         ) -> cusolverStatus_t;
+        #[cfg(cusolver_xgeev)]
+        fn cusolverDnXgeev(
+            handle: cusolverDnHandle_t,
+            params: cusolverDnParams_t,
+            jobvl: cusolverEigMode_t,
+            jobvr: cusolverEigMode_t,
+            n: i64,
+            data_type_a: cudaDataType,
+            a: *mut c_void,
+            lda: i64,
+            data_type_w: cudaDataType,
+            w: *mut c_void,
+            data_type_vl: cudaDataType,
+            vl: *mut c_void,
+            ldvl: i64,
+            data_type_vr: cudaDataType,
+            vr: *mut c_void,
+            ldvr: i64,
+            compute_type: cudaDataType,
+            buffer_on_device: *mut c_void,
+            device_bytes: usize,
+            buffer_on_host: *mut c_void,
+            host_bytes: usize,
+            info: *mut c_int,
+        ) -> cusolverStatus_t;
+        #[cfg(cusolver_xgeev)]
+        fn cusolverDnXgeev_bufferSize(
+            handle: cusolverDnHandle_t,
+            params: cusolverDnParams_t,
+            jobvl: cusolverEigMode_t,
+            jobvr: cusolverEigMode_t,
+            n: i64,
+            data_type_a: cudaDataType,
+            a: *const c_void,
+            lda: i64,
+            data_type_w: cudaDataType,
+            w: *const c_void,
+            data_type_vl: cudaDataType,
+            vl: *const c_void,
+            ldvl: i64,
+            data_type_vr: cudaDataType,
+            vr: *const c_void,
+            ldvr: i64,
+            compute_type: cudaDataType,
+            device_bytes: *mut usize,
+            host_bytes: *mut usize,
+        ) -> cusolverStatus_t;
     }
 
     /// The address of `symbol` in the build: `None` when the entry is not one
@@ -430,6 +562,10 @@ mod linked {
             sym if sym == XSYGVD => cusolverDnXsygvd as *const c_void,
             #[cfg(cusolver_xsygvd)]
             sym if sym == XSYGVD_BUFFER_SIZE => cusolverDnXsygvd_bufferSize as *const c_void,
+            #[cfg(cusolver_xgeev)]
+            sym if sym == XGEEV => cusolverDnXgeev as *const c_void,
+            #[cfg(cusolver_xgeev)]
+            sym if sym == XGEEV_BUFFER_SIZE => cusolverDnXgeev_bufferSize as *const c_void,
             _ => return None,
         };
         Some(address)
@@ -489,6 +625,7 @@ mod tests {
             assert!(indefinite_available(true));
             assert!(hermitian_solve_available());
             assert!(sygvd_available());
+            assert!(geev_available());
         }
         {
             let _pin = forced_gate(Gate::Legacy);
@@ -496,6 +633,7 @@ mod tests {
             assert!(!indefinite_available(true));
             assert!(!hermitian_solve_available());
             assert!(!sygvd_available());
+            assert!(!geev_available());
         }
     }
 }

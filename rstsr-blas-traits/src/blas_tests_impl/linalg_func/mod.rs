@@ -147,3 +147,15 @@ pub(crate) fn leading_block<T: Copy>(flat: &[T], n: usize, full: usize) -> Vec<T
     }
     out
 }
+
+/// Whether the device implements left and both-sided standard eigenvectors.
+#[allow(dead_code)]
+pub(crate) fn eig_left_supported() -> bool {
+    true
+}
+
+/// Whether the device implements the generalized eigenvalue problem.
+#[allow(dead_code)]
+pub(crate) fn eig_generalized_supported() -> bool {
+    true
+}

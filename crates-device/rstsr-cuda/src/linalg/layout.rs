@@ -30,7 +30,7 @@ pub(crate) struct Packed<T> {
     ptr: *mut T,
     ld: usize,
     /// the scratch of a row-major operand; the caller's buffer otherwise
-    scratch: Option<CudaBuffer<T>>,
+    pub(crate) scratch: Option<CudaBuffer<T>>,
 }
 
 // the pointer is the caller's buffer on the device; the bridge is used from
