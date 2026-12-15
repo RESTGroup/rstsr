@@ -13,8 +13,8 @@
 //! prod     1         A * X                   A * B         V
 //! mean     0         A + X                   A + B         V / n_contract
 //! l2_norm  0         A + abs2(X)             A + B         sqrt(V)
-//! min      +inf/MIN  direct compare          direct       V
-//! max      -inf/MAX  direct compare          direct       V
+//! min      +inf/MAX  RSTSR_MIN / direct      direct       V
+//! max      -inf/MIN  RSTSR_MAX / direct      direct       V
 //! all      1         A & X                   A & B         V != 0
 //! any      0         A | X                   A | B         V != 0
 //! count_nz 0         A + (X != 0)            A + B         V
@@ -277,7 +277,7 @@ impl UnaryOp {
         if is_int_cname(acc.cname) && matches!(self, Self::Sum | Self::Prod | Self::Min | Self::Max) {
             let arith = unsigned_arith_cname(acc.cname);
             return match self {
-                Self::Sum | Self::Mean => format!("(({arith})(A) + ({arith})(X))"),
+                Self::Sum => format!("(({arith})(A) + ({arith})(X))"),
                 Self::Prod => format!("(({arith})(A) * ({arith})(X))"),
                 Self::Min => "((A) < (@TACC@)(X) ? (A) : (@TACC@)(X))".to_string(),
                 Self::Max => "((A) > (@TACC@)(X) ? (A) : (@TACC@)(X))".to_string(),
@@ -306,7 +306,7 @@ impl UnaryOp {
         if is_int_cname(acc.cname) && matches!(self, Self::Sum | Self::Prod | Self::Min | Self::Max) {
             let arith = unsigned_arith_cname(acc.cname);
             return match self {
-                Self::Sum | Self::Mean => format!("(({arith})(A) + ({arith})(B))"),
+                Self::Sum => format!("(({arith})(A) + ({arith})(B))"),
                 Self::Prod => format!("(({arith})(A) * ({arith})(B))"),
                 Self::Min => "((A) < (B) ? (A) : (B))".to_string(),
                 Self::Max => "((A) > (B) ? (A) : (B))".to_string(),

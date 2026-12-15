@@ -31,10 +31,11 @@ development checks.
 
 `test_reduce_integer` covers all ten integer dtypes through 64 bits, wrapping
 sum/product (including both split-combine shapes), exact min/max identities,
-empty inputs/outputs, trace offsets and stacks, and CUDA-only half/complex
-`count_nonzero` predicates. Half count cases stay here because the other
-device crates do not depend on the half types; complex count cases remain in
-the shared body.
+empty inputs/outputs, trace offsets and stacks, and the CUDA-only half
+`count_nonzero` predicate. Half count cases stay here because the other device
+crates do not depend on the half types; complex count cases stay in the shared
+body, whose predicate counts an element when either component is nonzero —
+the dev file keeps only a tiny-component hardware smoke of that predicate.
 
 Do **not** add CUDA-only tests to `core_func`. That directory is the shared
 `rstsr-core` conformance body, symlinked here and compiled only through the
@@ -136,10 +137,11 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `operators` | `test_clip` | integer/unsigned elementwise bounds are incomplete |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
 | `operators` | `test_where` | mixed-dtype and borrowed-input `where` forms are not implemented |
-| `reduction` | `test_associated_methods`, `test_reduce_args`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
-| `reduction` | `test_reduce_dtype` | integer output accumulators for `sum`/`prod` are deferred (D4) |
-| `reduction` | `test_reduce_stride0` | stride-zero contraction planning is not implemented (S1) |
-| `reduction` | `test_cumulative` | cumulative scan forms are not enabled |
+| `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
+| `reduction` | `test_reduce_args` | the unraveled-arg reduction (index-tuple output) is deferred by name; the file names no host closures |
+| `reduction` | `test_reduce_dtype` | integer output accumulators are refused by bound; floating-output `*_with_dtype` exists |
+| `reduction` | `test_reduce_stride0` | stride-zero contraction planning is not implemented |
+| `reduction` | `test_cumulative` | `*_with_dtype` scan accumulators are not implemented (same-dtype `cumsum`/`cumprod` exist on the device) |
 | `indexing` | all files | `array_index`, boolean-mask indexing, and `nonzero` are not implemented (scalar `get_index` is available) |
 | `searching` | all files | `nonzero` and `searchsorted` are not implemented |
 | `set` | all files | `unique_*` and `isin` are not implemented |

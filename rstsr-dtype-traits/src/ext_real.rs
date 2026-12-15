@@ -33,7 +33,7 @@ pub trait ExtReal: Clone {
     fn ext_min_value() -> Self;
 
     /// The identity element for `ext_min`-based reductions: the value `v` with
-    /// `ext_min(v, x) == x` for every representable `x`.
+    /// `ext_min(v, x) == x` for every non-NaN `x`.
     ///
     /// Defaults to [`ExtReal::ext_max_value`]. Float types override this with
     /// `+INFINITY`, so an all-`+inf` input reduces to `+inf` instead of `MAX`.
@@ -53,7 +53,7 @@ pub trait ExtReal: Clone {
     fn ext_max_value() -> Self;
 
     /// The identity element for `ext_max`-based reductions: the value `v` with
-    /// `ext_max(v, x) == x` for every representable `x`.
+    /// `ext_max(v, x) == x` for every non-NaN `x`.
     ///
     /// Defaults to [`ExtReal::ext_min_value`]. Float types override this with
     /// `-INFINITY`, so an all-`-inf` input reduces to `-inf` instead of `MIN`.

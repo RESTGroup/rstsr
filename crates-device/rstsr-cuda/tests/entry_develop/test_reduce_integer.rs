@@ -5,7 +5,7 @@ use rstsr_cuda::prelude_dev::*;
 
 macro_rules! integer_reduction_tests {
     ($name:ident, $split_name:ident, $t:ty, $min:expr, $max:expr, $low:expr, $unsigned:expr,
-     $sum_wrap:expr, $prod_wrap:expr, $split_sum:expr) => {
+     $sum_wrap:expr, $prod_wrap:expr) => {
         #[test]
         fn $name() {
             require_cuda!();
@@ -70,10 +70,26 @@ macro_rules! integer_reduction_tests {
             assert_eq!(empty.prod_all(), 1 as $t, "empty prod_all");
             assert_eq!(empty.sum_axes(0).to_vec(), vec![0 as $t; 3]);
             assert!(empty.sum_axes(1).to_vec().is_empty());
-            assert!(rt::min_f(&empty).is_err());
-            assert!(rt::max_f(&empty).is_err());
-            assert!(rt::min_axes_f(&empty, 0).is_err());
-            assert!(rt::max_axes_f(&empty, 1).is_err());
+            let err = rt::min_f(&empty).unwrap_err();
+            assert!(
+                matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for min")),
+                "empty min: {err}"
+            );
+            let err = rt::max_f(&empty).unwrap_err();
+            assert!(
+                matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for max")),
+                "empty max: {err}"
+            );
+            let err = rt::min_axes_f(&empty, 0).unwrap_err();
+            assert!(
+                matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for min")),
+                "empty min_axes: {err}"
+            );
+            let err = rt::max_axes_f(&empty, 1).unwrap_err();
+            assert!(
+                matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for max")),
+                "empty max_axes: {err}"
+            );
 
             let no_output: Tensor<$t, _, _> = rt::zeros(([2, 0], &dev));
             assert_eq!(no_output.sum_all(), 0 as $t);
@@ -105,24 +121,74 @@ macro_rules! integer_reduction_tests {
             let thread_sum = if $unsigned { (<$t>::MAX as u64).wrapping_sub(2047) as $t } else { (-2048i64) as $t };
             let warp_sum = if $unsigned { (<$t>::MAX as u64).wrapping_sub(131071) as $t } else { (-131072i64) as $t };
 
-            // 1024 outputs and split 4 select one thread per output in the combine.
-            let thread: Tensor<$t, _, _> = rt::full(([1024, 2048], max, &dev));
-            assert!(thread.sum_axes(1).to_vec().iter().all(|&x| x == thread_sum), "thread sum: {thread_sum}");
-            assert!(thread.prod_axes(1).to_vec().iter().all(|&x| x == split_prod));
-            assert!(thread.min_axes(1).to_vec().iter().all(|&x| x == max));
-            assert!(thread.max_axes(1).to_vec().iter().all(|&x| x == max));
+            // 1024 outputs and split 4 select one thread per output in the combine; the flat-zero
+            // element is 0, so only the first output departs from the all-MAX sums.
+            {
+                let mut data = vec![max; 1024 * 2048];
+                data[0] = 0 as $t;
+                let thread = rt::asarray((data, &dev)).into_shape([1024, 2048]);
+                let mut sum = vec![thread_sum; 1024];
+                sum[0] = thread_sum.wrapping_sub(max);
+                assert_eq!(thread.sum_axes(1).to_vec(), sum, "thread sum");
+                let mut prod = vec![split_prod; 1024];
+                prod[0] = 0 as $t;
+                assert_eq!(thread.prod_axes(1).to_vec(), prod, "thread prod");
+                let mut min = vec![max; 1024];
+                min[0] = 0 as $t;
+                assert_eq!(thread.min_axes(1).to_vec(), min, "thread min");
+                assert_eq!(thread.max_axes(1).to_vec(), vec![max; 1024], "thread max");
+            }
+
+            // Same geometry with mostly-1 data: MIN and MAX planted in the first output's two
+            // chunks (flat 0 and 512): a combine that drops either chunk loses one extremum.
+            {
+                let mut data = vec![1 as $t; 1024 * 2048];
+                data[0] = <$t>::MIN;
+                data[512] = max;
+                let extrema = rt::asarray((data, &dev)).into_shape([1024, 2048]);
+                let mut min = vec![1 as $t; 1024];
+                min[0] = <$t>::MIN;
+                assert_eq!(extrema.min_axes(1).to_vec(), min, "thread planted min");
+                let mut max_out = vec![1 as $t; 1024];
+                max_out[0] = max;
+                assert_eq!(extrema.max_axes(1).to_vec(), max_out, "thread planted max");
+            }
 
             // Eight outputs and split 512 select a warp per output in the combine.
-            let warp: Tensor<$t, _, _> = rt::full(([131072, 8], max, &dev));
-            assert!(warp.sum_axes(0).to_vec().iter().all(|&x| x == warp_sum), "warp sum: {warp_sum}");
-            assert!(warp.prod_axes(0).to_vec().iter().all(|&x| x == split_prod));
-            assert!(warp.min_axes(0).to_vec().iter().all(|&x| x == max));
-            assert!(warp.max_axes(0).to_vec().iter().all(|&x| x == max));
+            {
+                let mut data = vec![max; 131072 * 8];
+                data[0] = 0 as $t;
+                let warp = rt::asarray((data, &dev)).into_shape([131072, 8]);
+                let mut sum = vec![warp_sum; 8];
+                sum[0] = warp_sum.wrapping_sub(max);
+                assert_eq!(warp.sum_axes(0).to_vec(), sum, "warp sum");
+                let mut prod = vec![split_prod; 8];
+                prod[0] = 0 as $t;
+                assert_eq!(warp.prod_axes(0).to_vec(), prod, "warp prod");
+                let mut min = vec![max; 8];
+                min[0] = 0 as $t;
+                assert_eq!(warp.min_axes(0).to_vec(), min, "warp min");
+                assert_eq!(warp.max_axes(0).to_vec(), vec![max; 8], "warp max");
+            }
+
+            // Plants at flat 0 and 256*8 (row 256, one 256-row chunk down, still output 0).
+            {
+                let mut data = vec![1 as $t; 131072 * 8];
+                data[0] = <$t>::MIN;
+                data[256 * 8] = max;
+                let extrema = rt::asarray((data, &dev)).into_shape([131072, 8]);
+                let mut min = vec![1 as $t; 8];
+                min[0] = <$t>::MIN;
+                assert_eq!(extrema.min_axes(0).to_vec(), min, "warp planted min");
+                let mut max_out = vec![1 as $t; 8];
+                max_out[0] = max;
+                assert_eq!(extrema.max_axes(0).to_vec(), max_out, "warp planted max");
+            }
         }
     };
 }
 
-integer_reduction_tests!(reduce_i8, reduce_i8_split, i8, -128, 127, vec![-4i8, -3, -2, -1], false, -128i8, -2i8, -2i8);
+integer_reduction_tests!(reduce_i8, reduce_i8_split, i8, -128, 127, vec![-4i8, -3, -2, -1], false, -128i8, -2i8);
 integer_reduction_tests!(
     reduce_i16,
     reduce_i16_split,
@@ -132,7 +198,6 @@ integer_reduction_tests!(
     vec![-4i16, -3, -2, -1],
     false,
     -32768i16,
-    -2i16,
     -2i16
 );
 integer_reduction_tests!(
@@ -144,7 +209,6 @@ integer_reduction_tests!(
     vec![-4i32, -3, -2, -1],
     false,
     -2147483647 - 1,
-    -2i32,
     -2i32
 );
 integer_reduction_tests!(
@@ -156,7 +220,6 @@ integer_reduction_tests!(
     vec![-4i64, -3, -2, -1],
     false,
     -9223372036854775807i64 - 1,
-    -2i64,
     -2i64
 );
 integer_reduction_tests!(
@@ -168,22 +231,10 @@ integer_reduction_tests!(
     vec![-4isize, -3, -2, -1],
     false,
     isize::MIN,
-    -2isize,
     -2isize
 );
-integer_reduction_tests!(reduce_u8, reduce_u8_split, u8, 0, 255, vec![0u8, 0, 1, 2], true, 0u8, 254u8, 254u8);
-integer_reduction_tests!(
-    reduce_u16,
-    reduce_u16_split,
-    u16,
-    0,
-    65535,
-    vec![0u16, 0, 1, 2],
-    true,
-    0u16,
-    65534u16,
-    65534u16
-);
+integer_reduction_tests!(reduce_u8, reduce_u8_split, u8, 0, 255, vec![0u8, 0, 1, 2], true, 0u8, 254u8);
+integer_reduction_tests!(reduce_u16, reduce_u16_split, u16, 0, 65535, vec![0u16, 0, 1, 2], true, 0u16, 65534u16);
 integer_reduction_tests!(
     reduce_u32,
     reduce_u32_split,
@@ -193,7 +244,6 @@ integer_reduction_tests!(
     vec![0u32, 0, 1, 2],
     true,
     0u32,
-    4294967294u32,
     4294967294u32
 );
 integer_reduction_tests!(
@@ -205,7 +255,6 @@ integer_reduction_tests!(
     vec![0u64, 0, 1, 2],
     true,
     0u64,
-    18446744073709551614u64,
     18446744073709551614u64
 );
 integer_reduction_tests!(
@@ -217,7 +266,6 @@ integer_reduction_tests!(
     vec![0usize, 0, 1, 2],
     true,
     0usize,
-    usize::MAX - 1,
     usize::MAX - 1
 );
 
