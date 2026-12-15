@@ -9,7 +9,7 @@
 //! fallback list is attempted in order, and an exhausted list raises
 //! `UnImplemented` naming every attempt.
 
-use crate::compute_mode::{resolve_rules_for_output, ComputePolicy, OutputType};
+use crate::compute_mode::{resolve_rules_for_output, rule_label, trace_linalg_line, ComputePolicy, OutputType};
 use crate::cublas_wrap::gate::{
     acquire_cublas_workspace, blas3_controls, verify_readback_for, ClassicAsk, CublasRuntime,
 };
@@ -17,6 +17,7 @@ use crate::cublas_wrap::{
     flags, symbols, with_compute_scope, with_math_mode, CublasHandle, CublasScalar, HandleComputeScope, ScopeOutcome,
 };
 use crate::device::DeviceCuda;
+use crate::dtype::AlignedScale;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::blas3::trsm::CublasTrsmDriverAPI;
 use crate::prelude_dev::*;
@@ -24,11 +25,6 @@ use cudarc::cublas::sys::{cublasCtrsm_v2, cublasDtrsm_v2, cublasStrsm_v2, cublas
 use duplicate::duplicate_item;
 use num::Complex;
 use std::sync::Arc;
-
-/// 16-byte-aligned scalar storage: `cublasZtrsm_v2` dispatches into cuBLASLt, which loads a
-/// `Complex<f64>` scale with an aligned SIMD load while Rust aligns `Complex<f64>` to 8 bytes.
-#[repr(C, align(16))]
-struct AlignedScale<T>(T);
 
 /// The converted cuBLAS arguments of one `trsm` call (flags and dimensions).
 #[doc(hidden)]
@@ -227,22 +223,14 @@ unsafe fn run_with_rules<T: CublasTrsmScalar>(
     let rt = CublasRuntime { cc: device.compute_capability_f()?, version: symbols::cublas_version(blas.raw_handle()) };
     let mut reasons: Vec<String> = Vec::new();
     for rule in &rules {
-        let rule_label = match rule.rule_index {
-            Some(i) => format!("rule#{i}"),
-            None => "built-in".to_string(),
-        };
+        let trace_label = rule_label(rule.rule_index);
         let label = match rule.rule_index {
             Some(i) => format!("rule#{i} {}: ", rule.mode),
             None => format!("built-in [{}]: ", rule.mode),
         };
         let trace = |verdict: &str| {
             if flags.trace_linalg {
-                eprintln!(
-                    "[rstsr-cuda linalg] op=trsm family=blas3 output={} rule={} policy={} verdict={verdict}",
-                    output.name(),
-                    rule_label,
-                    rule.mode
-                );
+                trace_linalg_line("trsm", "blas3", output, &trace_label, rule.mode, verdict);
             }
         };
         let controls = match blas3_controls(output, rule.mode, &flags, rt) {

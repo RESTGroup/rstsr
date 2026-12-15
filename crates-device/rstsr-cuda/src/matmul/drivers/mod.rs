@@ -203,12 +203,7 @@ pub(crate) fn scale<S: Copy + 'static, TC: Copy + 'static>(x: TC) -> Option<S> {
     Some(unsafe { *(&f as *const f32 as *const S) })
 }
 
-/// A scale handed to cuBLAS by pointer, in storage aligned to 16 bytes.
-///
-/// cuBLASLt reads the 16-byte `Complex<f64>` scales with aligned SIMD loads, while the type's own
-/// alignment is 8: a plain local is 16-aligned only by chance (it was not in a debug build).
-#[repr(C, align(16))]
-pub(crate) struct AlignedScale<T>(pub T);
+pub(crate) use crate::dtype::AlignedScale;
 
 fn same<T: 'static, U: 'static>() -> bool {
     TypeId::of::<T>() == TypeId::of::<U>()

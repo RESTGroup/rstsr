@@ -53,9 +53,7 @@ pub(crate) const C64_EMULATES_FIXEDPOINT: bool = true;
 /// Whether the loaded library can run BF16x9 `f32` emulation: Blackwell hardware with a
 /// 12.9-or-newer libcublas exporting the emulation and math-mode entries.
 pub(crate) fn check_bf16x9_capability(rt: CublasRuntime) -> core::result::Result<(), &'static str> {
-    if !matches!(rt.cc, (10, 0) | (10, 3)) {
-        return Err("BF16x9 emulation requires compute capability 10.0 or 10.3");
-    }
+    crate::compute_mode::cc_serves_bf16x9(rt.cc)?;
     if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9) {
         return Err("the loaded libcublas has no BF16x9 emulation (12.9 or newer needed)");
     }
@@ -71,9 +69,7 @@ pub(crate) fn check_bf16x9_capability(rt: CublasRuntime) -> core::result::Result
 /// Whether the loaded library can run fixed-point `f64` emulation: compute capability 8.0 or
 /// newer with a 13.0-or-newer libcublas exporting the emulation and math-mode entries.
 pub(crate) fn check_fixedpoint_capability(rt: CublasRuntime) -> core::result::Result<(), &'static str> {
-    if rt.cc.0 < 8 {
-        return Err("fixed-point emulation requires compute capability 8.0 or newer");
-    }
+    crate::compute_mode::cc_serves_fixedpoint(rt.cc)?;
     if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT) {
         return Err("the loaded libcublas has no fixed-point FP64 emulation (13.0 or newer needed)");
     }

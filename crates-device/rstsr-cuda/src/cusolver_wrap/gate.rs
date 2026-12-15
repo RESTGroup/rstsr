@@ -4,7 +4,7 @@
 
 use super::math::{with_compute_scope, CusolverHandleScope, CusolverScopeOutcome};
 use super::symbols;
-use crate::compute_mode::{resolve_rules_for_output, ComputeMode, OutputType};
+use crate::compute_mode::{resolve_rules_for_output, rule_label, trace_linalg_line, ComputeMode, OutputType};
 use crate::flags::CudaRuntimeFlags;
 use crate::prelude_dev::*;
 
@@ -50,14 +50,6 @@ pub(crate) fn check_or_decline(
     }
 }
 
-/// Trace line of one linalg rule attempt, when the flag is on.
-fn trace_linalg(routine: &str, output: OutputType, label: &str, mode: ComputeMode, verdict: &str) {
-    eprintln!(
-        "[rstsr-cuda linalg] op={routine} family=cusolver output={} rule={label} policy={mode} verdict={verdict}",
-        output.name()
-    );
-}
-
 /// Attempt the device's compute rules in order, running `body` under each
 /// rule's handle scope, then raise naming every reason. The `body` sees the
 /// raw handle with the scope applied and spans the whole call (workspace query,
@@ -78,15 +70,12 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
     let rt = CusolverRuntime { cc, version: symbols::cusolver_version() };
     let mut reasons: Vec<String> = Vec::new();
     for rule in &rules {
-        let label = match rule.rule_index {
-            Some(i) => format!("rule#{i}"),
-            None => "built-in".to_string(),
-        };
+        let label = rule_label(rule.rule_index);
         let scope = match cusolver_controls(output, rule.mode, &flags, rt) {
             CusolverAsk::Run(scope) => scope,
             CusolverAsk::No(why) => {
                 if flags.trace_linalg {
-                    trace_linalg(routine, output, &label, rule.mode, &format!("declined ({why})"));
+                    trace_linalg_line(routine, "cusolver", output, &label, rule.mode, &format!("declined ({why})"));
                 }
                 reasons.push(format!("{label}: {why}"));
                 continue;
@@ -96,7 +85,7 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
         let declined = match outcome {
             CusolverScopeOutcome::Called(CusolverCallOutcome::Ran) => {
                 if flags.trace_linalg {
-                    trace_linalg(routine, output, &label, rule.mode, "ran");
+                    trace_linalg_line(routine, "cusolver", output, &label, rule.mode, "ran");
                 }
                 return Ok(());
             },
@@ -109,7 +98,7 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
             },
         };
         if flags.trace_linalg {
-            trace_linalg(routine, output, &label, rule.mode, &format!("declined ({declined})"));
+            trace_linalg_line(routine, "cusolver", output, &label, rule.mode, &format!("declined ({declined})"));
         }
         reasons.push(format!("{label}: {declined}"));
     }
@@ -126,9 +115,7 @@ pub(crate) fn run_cusolver_with_rules<T: super::scalar::CusolverScalar>(
 /// Whether the loaded library can run BF16x9 `f32` emulation: Blackwell hardware with a
 /// 12.0.7-or-newer libcusolver exporting the math-mode and emulation-strategy entries.
 pub(crate) fn check_bf16x9_capability(rt: CusolverRuntime) -> core::result::Result<(), &'static str> {
-    if !matches!(rt.cc, (10, 0) | (10, 3)) {
-        return Err("BF16x9 emulation requires compute capability 10.0 or 10.3");
-    }
+    crate::compute_mode::cc_serves_bf16x9(rt.cc)?;
     if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_BF16X9) {
         return Err("the loaded libcusolver has no BF16x9 emulation (cuSOLVER 12.0.7, CUDA 13.1, or newer)");
     }
@@ -144,9 +131,7 @@ pub(crate) fn check_bf16x9_capability(rt: CusolverRuntime) -> core::result::Resu
 /// Whether the loaded library can run fixed-point `f64` emulation: compute capability 8.0 or
 /// newer with a 12.2.0-or-newer libcusolver exporting the math-mode and emulation-strategy entries.
 pub(crate) fn check_fixedpoint_capability(rt: CusolverRuntime) -> core::result::Result<(), &'static str> {
-    if rt.cc.0 < 8 {
-        return Err("fixed-point emulation requires compute capability 8.0 or newer");
-    }
+    crate::compute_mode::cc_serves_fixedpoint(rt.cc)?;
     if !symbols::at_least(rt.version, symbols::CUSOLVER_VERSION_FIXEDPOINT) {
         return Err("the loaded libcusolver has no fixed-point FP64 emulation (cuSOLVER 12.2.0, CUDA 13.2, or newer)");
     }

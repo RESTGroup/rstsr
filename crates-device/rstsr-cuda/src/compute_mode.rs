@@ -742,10 +742,7 @@ impl MatMulResolution {
     /// The single-line trace of this resolution: the output of
     /// [`CudaRuntimeFlags::trace_matmul`](crate::flags::CudaRuntimeFlags::trace_matmul).
     pub fn trace_line(&self, m: usize, k: usize, n: usize, batch: usize) -> String {
-        let rule = match self.rule_index {
-            Some(index) => format!("rule#{index}"),
-            None => "built-in".to_string(),
-        };
+        let rule = rule_label(self.rule_index);
         let precision = match self.precision {
             Some(bits) => format!(" prec={bits}"),
             None => String::new(),
@@ -765,6 +762,51 @@ impl MatMulResolution {
             "[rstsr-cuda matmul] {} {}x{}x{} batch {} {} {}{precision} {route}: {verdict}",
             self.triple, m, k, n, batch, rule, self.policy
         )
+    }
+}
+
+/// The label of one rule in a trace line and an exhaustion message: `rule#i`, or `built-in` for
+/// the implicit `[Effective]`.
+pub(crate) fn rule_label(rule_index: Option<usize>) -> String {
+    match rule_index {
+        Some(i) => format!("rule#{i}"),
+        None => "built-in".to_string(),
+    }
+}
+
+/// One `trace_linalg` line, shared by the BLAS-3 and cuSOLVER rule walks.
+pub(crate) fn trace_linalg_line(
+    routine: &str,
+    family: &str,
+    output: OutputType,
+    label: &str,
+    mode: ComputeMode,
+    verdict: &str,
+) {
+    eprintln!(
+        "[rstsr-cuda linalg] op={routine} family={family} output={} rule={label} policy={mode} verdict={verdict}",
+        output.name()
+    );
+}
+
+/// Whether the device meets the vendor's BF16x9 emulation requirement (compute capability 10.0 or
+/// 10.3): the one threshold the cuBLAS, cuBLASLt, `cublasGemmEx` and cuSOLVER gates share.
+pub(crate) fn cc_serves_bf16x9(cc: (i32, i32)) -> core::result::Result<(), &'static str> {
+    if matches!(cc, (10, 0) | (10, 3)) {
+        Ok(())
+    } else {
+        Err("BF16x9 emulation requires compute capability 10.0 or 10.3")
+    }
+}
+
+/// Whether the device meets the vendor's fixed-point FP64 emulation requirement (compute
+/// capability 8.0 or newer): the one threshold the cuBLAS, `cublasGemmEx` and cuSOLVER gates
+/// share.
+pub(crate) fn cc_serves_fixedpoint(cc: (i32, i32)) -> core::result::Result<(), &'static str> {
+    if cc.0 >= 8 {
+        Ok(())
+    } else {
+        Err("fixed-point emulation requires compute capability 8.0 or newer")
     }
 }
 

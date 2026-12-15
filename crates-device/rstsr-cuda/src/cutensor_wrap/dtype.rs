@@ -76,22 +76,7 @@ impl CutensorDType for Complex<f64> {
     const DATA_TYPE: sys::cudaDataType_t = sys::cudaDataType_t::CUDA_C_64F;
 }
 
-/// Host storage for one scalar passed to cuTENSOR by pointer, over-aligned so any load width the
-/// library picks is safe (the cuBLASLt scale lesson: it loads 16-byte `c64` scales with aligned
-/// SIMD loads).
-#[repr(C, align(16))]
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct AlignedScale<T>(pub T);
-
-impl<T> AlignedScale<T> {
-    pub(crate) fn new(value: T) -> Self {
-        Self(value)
-    }
-
-    pub(crate) fn as_ptr(&self) -> *const T {
-        &self.0
-    }
-}
+pub(crate) use crate::dtype::AlignedScale;
 
 #[cfg(test)]
 mod tests {

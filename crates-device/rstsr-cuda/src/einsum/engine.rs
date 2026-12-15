@@ -23,7 +23,7 @@
 //! layout retry; the descriptor stays the rule's own). A rule list exhausted without a serving
 //! rule raises.
 
-use crate::compute_mode::{resolve_rules_for_output, ComputePolicy, OutputType};
+use crate::compute_mode::{resolve_rules_for_output, rule_label, ComputePolicy, OutputType};
 use crate::cutensor_wrap::CutensorDType;
 use crate::einsum::cache;
 use crate::einsum::flags::{cutensor_controls, CutensorAsk};
@@ -240,10 +240,7 @@ where
 
     let mut reasons: Vec<String> = Vec::new();
     for rule in &rules {
-        let label = match rule.rule_index {
-            Some(i) => format!("rule#{i}"),
-            None => "built-in".to_string(),
-        };
+        let label = rule_label(rule.rule_index);
         let does_not_fit = |reasons: &mut Vec<String>, why: String| {
             if trace {
                 eprintln!("cuda einsum: rule {label} ({}) does not fit: {why}", rule.mode);

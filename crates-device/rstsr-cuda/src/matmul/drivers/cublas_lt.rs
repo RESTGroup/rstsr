@@ -339,8 +339,8 @@ pub(super) fn controls(plan: CublasPlan, cc: (i32, i32)) -> Served<LtControls> {
                         "the loaded libcublasLt has no BF16x9 emulation (12.9 or newer needed)",
                     ));
                 }
-                if !bf16x9_capable(cc) {
-                    return Err(Refusal::Cannot("BF16x9 emulation requires compute capability 10.0 or 10.3"));
+                if let Err(why) = crate::compute_mode::cc_serves_bf16x9(cc) {
+                    return Err(Refusal::Cannot(why));
                 }
                 emulation_desc_ready()?;
                 Ok(LtControls {
@@ -362,7 +362,9 @@ pub(super) fn controls(plan: CublasPlan, cc: (i32, i32)) -> Served<LtControls> {
                 })
             },
             CublasPlan::F32(_)
-                if symbols::at_least(version, 120_900) && symbols::has_lt_emulation_desc() && bf16x9_capable(cc) =>
+                if symbols::at_least(version, 120_900)
+                    && symbols::has_lt_emulation_desc()
+                    && crate::compute_mode::cc_serves_bf16x9(cc).is_ok() =>
             {
                 Ok(LtControls {
                     compute: symbols::CUBLAS_COMPUTE_32F_EMULATED_16BFX9,
@@ -374,11 +376,6 @@ pub(super) fn controls(plan: CublasPlan, cc: (i32, i32)) -> Served<LtControls> {
         },
         _ => plain(),
     }
-}
-
-/// Whether the device has the BF16x9 tensor cores the `f32` emulation needs.
-fn bf16x9_capable(cc: (i32, i32)) -> bool {
-    cc == (10, 0) || cc == (10, 3)
 }
 
 /// The scale type of a plan, or `None` when the plan has no cuBLASLt problem.

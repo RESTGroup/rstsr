@@ -178,10 +178,14 @@ const XSYGVD: &[u8] = b"cusolverDnXsygvd\0";
 const XSYGVD_BUFFER_SIZE: &[u8] = b"cusolverDnXsygvd_bufferSize\0";
 
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
-/// or Hermitian form is reachable: the pin first, then the loaded library.
+/// or Hermitian form is reachable: the pin first, then the loaded library. A
+/// pinned arm answers without probing, so `Generic` asks for the generic entry
+/// and the resolve fails by name where the loaded library does not export it.
 pub(crate) fn indefinite_available(hermitian: bool) -> bool {
-    if gate() == Gate::Legacy {
-        return false;
+    match gate() {
+        Gate::Legacy => return false,
+        Gate::Generic => return true,
+        Gate::Auto => {},
     }
     static SYMMETRIC: OnceLock<bool> = OnceLock::new();
     static HERMITIAN: OnceLock<bool> = OnceLock::new();
@@ -189,17 +193,20 @@ pub(crate) fn indefinite_available(hermitian: bool) -> bool {
     *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol, "CUDA 13.4 or newer").is_ok())
 }
 
-/// Whether the generic Hermitian solve is reachable.
+/// Whether the generic Hermitian solve is reachable: the pin first, then the
+/// loaded library.
 pub(crate) fn hermitian_solve_available() -> bool {
-    if gate() == Gate::Legacy {
-        return false;
+    match gate() {
+        Gate::Legacy => return false,
+        Gate::Generic => return true,
+        Gate::Auto => {},
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
     *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE, "CUDA 13.4 or newer").is_ok())
 }
 
 /// Whether the generic generalized eigensolver is reachable: the pin first,
-/// then the loaded library.
+/// then the loaded library, as for the other generic routes.
 pub(crate) fn sygvd_available() -> bool {
     match gate() {
         Gate::Legacy => return false,
@@ -465,4 +472,30 @@ fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str, required: 
     resolved.map_err(|_| {
         rstsr_error!(UnImplemented, "cusolver: this cuSOLVER library does not export `{name}` ({required} is required)")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::cusolver_wrap::route::forced_gate;
+
+    /// A pinned arm answers without probing: `Generic` asks for the generic entry on every route
+    /// (the resolve then fails by name where the library does not export it) and `Legacy` refuses.
+    #[test]
+    fn a_pinned_arm_answers_without_probing() {
+        {
+            let _pin = forced_gate(Gate::Generic);
+            assert!(indefinite_available(false));
+            assert!(indefinite_available(true));
+            assert!(hermitian_solve_available());
+            assert!(sygvd_available());
+        }
+        {
+            let _pin = forced_gate(Gate::Legacy);
+            assert!(!indefinite_available(false));
+            assert!(!indefinite_available(true));
+            assert!(!hermitian_solve_available());
+            assert!(!sygvd_available());
+        }
+    }
 }

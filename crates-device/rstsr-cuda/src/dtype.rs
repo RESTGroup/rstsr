@@ -237,3 +237,22 @@ impl CudaBlasFloat for f32 {}
 impl CudaBlasFloat for f64 {}
 impl CudaBlasFloat for Complex<f32> {}
 impl CudaBlasFloat for Complex<f64> {}
+
+/// Host storage for one scalar handed to a CUDA library by pointer, over-aligned to 16 bytes.
+///
+/// cuBLASLt loads a 16-byte `Complex<f64>` scale with an aligned SIMD load while the type's own
+/// alignment is 8, so a plain local is 16-aligned only by chance (it was not in a debug build);
+/// the same storage serves cuTENSOR's scalars, whose load width the library picks.
+#[repr(C, align(16))]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct AlignedScale<T>(pub T);
+
+impl<T> AlignedScale<T> {
+    pub(crate) fn new(value: T) -> Self {
+        Self(value)
+    }
+
+    pub(crate) fn as_ptr(&self) -> *const T {
+        &self.0
+    }
+}
