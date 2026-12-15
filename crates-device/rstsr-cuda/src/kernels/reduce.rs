@@ -200,9 +200,9 @@ where
         return Ok(());
     }
     if n_contract == 0 {
-        // SAFETY: `MaybeUninit<T>` and `T` are layout-identical; the fill initializes every
+        // SAFETY: layout-identical `MaybeUninit` transmute; the fill initializes every
         // visible output through the stream-guarded, layout-aware assignment path.
-        let c_typed: &mut CudaBuffer<T> = unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<T>> as *mut CudaBuffer<T>) };
+        let c_typed: &mut CudaBuffer<T> = unsafe { crate::assignment::transmute_mut(c) };
         return crate::kernels_ops::fill_dispatch::<T, T, IxD>(device, c_typed, lc, T::zero());
     }
 

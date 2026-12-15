@@ -9,6 +9,9 @@ where
 {
     /// Computes the vector dot product into `c` under `lc`.
     ///
+    /// The first operand `a` is conjugated; `b` is not. For real types the conjugation is the
+    /// identity.
+    ///
     /// Implementations must initialize every logical element of `lc`, including writing zero to
     /// every output when the contracted axes have size zero. An empty output requires no writes.
     fn vecdot(

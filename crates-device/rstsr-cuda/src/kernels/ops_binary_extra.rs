@@ -715,13 +715,23 @@ fn rconsume_shl_expr(tx: &str, tb: &str, x: &str, y: &str, bits: usize) -> Resul
     Ok(format!("(({tb})((({ut})({val})) << ({y} & {})))", bits - 1))
 }
 
+/// Right-consuming right-shift expression: the value is cast to the
+/// destination type `tb` before shifting (a wider source would otherwise
+/// shift in its own narrower width and hit C UB at destination-width
+/// counts), keeping the arithmetic signed `>>` and the masked count.
+fn rconsume_shr_expr(tx: &str, tb: &str, x: &str, y: &str, bits: usize) -> Result<String> {
+    let val = crate::kernels_ops::cast_expr_c(tx, tb, x)?;
+    Ok(format!("(({val}) >> ({y} & {}))", bits - 1))
+}
+
 /// Right-consuming shifts (`&a << owned_b`, `1 << a`): the mathematical
 /// left operand supplies the value, the owned right operand is both
 /// destination and count; the count is masked to the destination width
-/// like the ordinary CUDA shifts (kept distinct from the ext rules). The
-/// left shift casts the value to the destination `TB` and runs in its
-/// unsigned twin — signed C `<<` is UB for negative values and
-/// `1 << 31`; right shift keeps the arithmetic `>>`.
+/// like the ordinary CUDA shifts (kept distinct from the ext rules). Both
+/// shifts cast the value to the destination `TB` first so the source uses
+/// the destination's width; the left shift then runs in
+/// the unsigned twin (signed C `<<` is UB for negative values and
+/// `1 << 31`), the right shift keeps the arithmetic `>>`.
 macro_rules! impl_rconsume_shift_cuda {
     ($Trait:ident, $shl:expr) => {
         impl<TA, TB, D> $Trait<TA, TB, D> for DeviceCuda
@@ -742,7 +752,7 @@ macro_rules! impl_rconsume_shift_cuda {
                 let expr = if $shl {
                     rconsume_shl_expr(TA::CNAME, TB::CNAME, "b[ib]", "t[it]", bits)?
                 } else {
-                    format!("(b[ib] >> (t[it] & {}))", bits - 1)
+                    rconsume_shr_expr(TA::CNAME, TB::CNAME, "b[ib]", "t[it]", bits)?
                 };
                 elementwise::binary_assign_launch::<TB, TA>(self, b, lb, a, la, &expr)
             }
@@ -752,7 +762,7 @@ macro_rules! impl_rconsume_shift_cuda {
                 let expr = if $shl {
                     rconsume_shl_expr(TA::CNAME, TB::CNAME, "v", "t[it]", bits)?
                 } else {
-                    format!("(v >> (t[it] & {}))", bits - 1)
+                    rconsume_shr_expr(TA::CNAME, TB::CNAME, "v", "t[it]", bits)?
                 };
                 elementwise::scalar_assign_launch::<TB, TA>(self, b, lb, &a, &expr)
             }

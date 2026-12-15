@@ -40,6 +40,9 @@
 //!   `0` there; the CPU reference devices panic on Rust's `/` and `%` (and wrap at the type minimum
 //!   in release). Arithmetic negation (`-a`, `ext_neg`) is likewise defined at the signed-integer
 //!   minimum (wrap).
+//! - Consuming floating-point remainder (`rt::rem(a, b)` owned forms, `x % owned`) takes the sign
+//!   of the divisor (NumPy, through the shared remainder kernel), while the CPU consuming routes
+//!   keep Rust `%` and take the dividend's sign. Integer consuming remainders agree.
 //! - Integer `matmul` wraps on overflow (C semantics, as NumPy does); the CPU reference devices
 //!   panic in debug builds.
 //! - `fill`/`ones`/`zeros` take the kernel path for every supported dtype (complex included).

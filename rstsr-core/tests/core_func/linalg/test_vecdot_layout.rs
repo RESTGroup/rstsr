@@ -62,4 +62,22 @@ mod custom_vecdot {
         let expect = rt::asarray((vec![20, 132, 308], &device));
         assert!(rt::allclose(result, expect, None));
     }
+
+    #[test]
+    fn test_vecdot_empty_col_major() {
+        crate::specify_test!("test_vecdot_empty_col_major");
+
+        // An empty contraction still allocates a fresh dense result from the device's
+        // default order (inside the K/default iterator arm), here ColMajor.
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(ColMajor);
+
+        // A broadcast empty contraction has a dense, non-broadcast fresh result.
+        let a: Tensor<i32, _> = rt::zeros(([2, 1, 0], &device));
+        let b: Tensor<i32, _> = rt::zeros(([1, 3, 0], &device));
+        let result = rt::vecdot(&a, &b, None);
+        let expected: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        assert_equal(&result, &expected, None);
+        assert_eq!(result.stride(), &[1, 2]);
+    }
 }

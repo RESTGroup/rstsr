@@ -1259,11 +1259,13 @@ fn core_ext_shift_cpu_rules() {
     assert_eq!(host(&rt::ext_shr(&valg, &cnt)), host(&rt::ext_shr(&valc, &cntc)), "ext_shr basic");
     assert_eq!(host(&rt::ext_shl(&valg, 2i32)), host(&rt::ext_shl(&valc, 2i32)), "ext_shl tensor-scalar");
     assert_eq!(host(&rt::ext_shl(1i32, &cnt)), host(&rt::ext_shl(1i32, &cntc)), "ext_shl scalar-tensor");
+    assert_eq!(host(&rt::ext_shr(&valg, 2i32)), host(&rt::ext_shr(&valc, 2i32)), "ext_shr tensor-scalar");
+    assert_eq!(host(&rt::ext_shr(12345i32, &cnt)), host(&rt::ext_shr(12345i32, &cntc)), "ext_shr scalar-tensor");
 
-    // negative, exact-width, and overflowing counts (promoted width 64):
+    // negative, exact-width, and huge-positive counts (promoted width 64):
     // shl -> 0, shr -> clamp at 63
-    let badg = rt::asarray((vec![-1i64, 64, u64::MAX as i64], &dg));
-    let badc = rt::asarray((vec![-1i64, 64, u64::MAX as i64], &dc));
+    let badg = rt::asarray((vec![-1i64, 64, i64::MAX], &dg));
+    let badc = rt::asarray((vec![-1i64, 64, i64::MAX], &dc));
     let slg = host(&rt::ext_shl(&valg, &badg));
     let slc = host(&rt::ext_shl(&valc, &badc));
     assert_eq!(slg, slc, "ext_shl out-of-range counts vs cpu");
@@ -1322,11 +1324,8 @@ fn core_consume_rem_forms() {
     assert_eq!(rg, rc, "rem owned-right vs cpu");
     assert_eq!(rg, vec![1, 1, 3, 5], "rem owned-right pinned");
 
-    // float remainder on the owned routes takes the sign of the divisor
-    // (NumPy) like every CUDA remainder: the device routes consuming rem
-    // through the shared floored `exprs::rem`, while the CPU's owned route
-    // keeps Rust `%` (dividend sign) — a documented cross-device difference
-    // on this form, not a regression of the CPU semantics
+    // float owned-route remainder takes the divisor's sign (NumPy); the
+    // CPU owned route keeps Rust `%` — see the lib.rs divergence list
     let fg = rt::asarray((vec![-5.5f64, 5.5, -3.0], &dg));
     let f2g = rt::asarray((vec![2.0f64, -2.0, 2.0], &dg));
     let fgot = host(&rt::rem(fg, &f2g));
@@ -1406,6 +1405,34 @@ fn core_rconsume_shift_masked() {
     assert_eq!(host(&valg2), val_before, "value operand untouched");
     // the consumed tensor keeps its own storage identity as the output
     assert_eq!(result.size(), 2, "result is the owned destination");
+}
+
+/// Mixed-width right-consuming shifts (i32 value, i64 owned count): the
+/// value must be cast to the destination width before shifting, so
+/// destination-width counts (32, 40) stay defined. The public `>>`
+/// operator cannot express this form (Rust `Shr` keeps the value's output
+/// type), so the device traits are driven directly.
+#[test]
+fn core_rconsume_shift_mixed_width() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+
+    // tensor method (`op_muta_refb`): count 32 would be UB for an `int`
+    // shifted in its own width, but is ordinary for the i64 destination
+    let val = rt::asarray((vec![5i32, -5], &dg));
+    let cnt = rt::asarray((vec![32i64, 40], &dg));
+    let (storage_a, la) = val.into_raw_parts();
+    let (mut storage_b, lb) = cnt.into_raw_parts();
+    OpRConsumeShrAPI::<i32, i64, _>::op_muta_refb(&dg, storage_b.raw_mut(), &lb, storage_a.raw(), &la).rstsr_unwrap();
+    let result = Tensor::new(storage_b, lb);
+    assert_eq!(host(&result), vec![0, -1], "shr mixed-width tensor form");
+
+    // scalar-left method (`op_muta_numb`): scalar i32 value, i64 counts
+    let cnt = rt::asarray((vec![32i64, 40, 63], &dg));
+    let (mut storage_b, lb) = cnt.into_raw_parts();
+    OpRConsumeShrAPI::<i32, i64, _>::op_muta_numb(&dg, storage_b.raw_mut(), &lb, 5i32).rstsr_unwrap();
+    let result = Tensor::new(storage_b, lb);
+    assert_eq!(host(&result), vec![0, 0, 0], "shr mixed-width scalar-left form");
 }
 
 /// The combined device markers (`DeviceNumAPI`, `DeviceComplexFloatAPI`)
