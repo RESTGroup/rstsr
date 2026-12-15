@@ -14,7 +14,8 @@
 //! The file name carries the route: `xgetrf` calls the generic entry, and a
 //! legacy fallback would be `getrf.rs`.
 
-use crate::cusolver_wrap::{check, CusolverHandle, CusolverScalar, Params, XWorkspace};
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
+use crate::cusolver_wrap::{check, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
@@ -31,7 +32,7 @@ use cudarc::cusolver::sys::{cusolverDnXgetrf, cusolverDnXgetrf_bufferSize};
 /// `a` is an `[m, n]` operand through `lda`; `ipiv` has `min(m, n)` entries.
 #[allow(clippy::too_many_arguments)]
 unsafe fn getrf_ffi<T: CusolverScalar>(
-    handle: &CusolverHandle,
+    raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
     params: &Params,
     m: usize,
     n: usize,
@@ -40,11 +41,11 @@ unsafe fn getrf_ffi<T: CusolverScalar>(
     ipiv: *mut i64,
     workspace: &mut XWorkspace,
     info: &InfoSlot,
-) -> Result<()> {
+) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
     // SAFETY: the caller guarantees live operands
     let status = unsafe {
         cusolverDnXgetrf(
-            handle.cu(),
+            raw_handle,
             params.cu(),
             i64::try_from(m)?,
             i64::try_from(n)?,
@@ -60,28 +61,28 @@ unsafe fn getrf_ffi<T: CusolverScalar>(
             info.device_ptr(),
         )
     };
-    check("getrf", status)
+    Ok(status)
 }
 
-/// The workspace pair `Xgetrf` asks for, sized by the toolkit's query.
+/// The workspace query of `Xgetrf`, on a caller-supplied raw handle: the byte
+/// counts are host outputs, `Ok(Some(status))` declines the call.
 ///
 /// # Safety
 /// `a` is null, or a live device pointer; the query does not read it.
-pub(crate) unsafe fn getrf_workspace<T: CusolverScalar>(
-    device: &DeviceCuda,
-    handle: &CusolverHandle,
+pub(crate) unsafe fn getrf_query<T: CusolverScalar>(
+    raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
     params: &Params,
     m: usize,
     n: usize,
     a: *const T,
     lda: usize,
-) -> Result<XWorkspace> {
-    let mut device_bytes = 0;
-    let mut host_bytes = 0;
+    device_bytes: &mut usize,
+    host_bytes: &mut usize,
+) -> Result<Option<cudarc::cusolver::sys::cusolverStatus_t>> {
     // SAFETY: the sizes are host outputs; `a` is null or live
     let status = unsafe {
         cusolverDnXgetrf_bufferSize(
-            handle.cu(),
+            raw_handle,
             params.cu(),
             i64::try_from(m)?,
             i64::try_from(n)?,
@@ -89,12 +90,11 @@ pub(crate) unsafe fn getrf_workspace<T: CusolverScalar>(
             a.cast::<core::ffi::c_void>(),
             i64::try_from(lda)?,
             T::CUDA_COMPUTE_TYPE,
-            &mut device_bytes,
-            &mut host_bytes,
+            device_bytes,
+            host_bytes,
         )
     };
-    check("getrf buffer size", status)?;
-    XWorkspace::new_f(device, device_bytes, host_bytes)
+    check_or_decline("getrf buffer size", status)
 }
 
 /// The generic factorization of a column-major block, workspace included: the
@@ -113,29 +113,103 @@ pub(crate) unsafe fn xgetrf_factor<T: CudaBlasFloat + CusolverScalar>(
     ipiv: *mut i64,
     info: &InfoSlot,
 ) -> Result<()> {
-    let handle = device
-        .stream()
-        .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    let params = Params::new_f()?;
-    // SAFETY: the caller guarantees a live operand
-    let mut workspace = unsafe { getrf_workspace(device, handle, &params, m, n, a.cast_const(), lda)? };
-    // SAFETY: live operands; the workspace is the pair the query sized
-    unsafe { getrf_ffi(handle, &params, m, n, a, lda, ipiv, &mut workspace, info) }
+    run_cusolver_with_rules::<T>(device, "getrf", |raw_handle| {
+        let params = Params::new_f()?;
+        let mut device_bytes = 0;
+        let mut host_bytes = 0;
+        // SAFETY: the caller guarantees a live operand
+        if let Some(status) = unsafe {
+            getrf_query::<T>(raw_handle, &params, m, n, a.cast_const(), lda, &mut device_bytes, &mut host_bytes)?
+        } {
+            return Ok(CusolverCallOutcome::Declined(status));
+        }
+        let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+        // SAFETY: live operands; the workspace is the pair the query sized
+        let status = unsafe { getrf_ffi::<T>(raw_handle, &params, m, n, a, lda, ipiv, &mut workspace, info)? };
+        Ok(match check_or_decline("getrf", status)? {
+            None => CusolverCallOutcome::Ran,
+            Some(status) => CusolverCallOutcome::Declined(status),
+        })
+    })
 }
 
-/// The LAPACKE `_work` tier of `getrf`: the layout branch of the CPU thunk.
-/// Column-major: the caller's buffer through the given `lda`. Row-major: an
-/// illegal leading dimension is the `-4` of Fortran argument numbering, a host
-/// check here; the operand is relaid out into a tight column-major scratch
-/// (`lda_t = m.max(1)`), the routine is called on it, and the factor is written
-/// back on the slot's rule — `NegativeOnly`, so a complete factorization with a
-/// zero pivot (`info > 0`) is data and its factors land.
+/// The layout branch of the CPU `_work` thunk on a caller-supplied raw
+/// handle: a declined call returns [`CusolverCallOutcome::Declined`] before
+/// the write-back, so the rule list can advance untouched.
 ///
 /// # Safety
 /// `a` a live `[m, n]` operand on the device; `ipiv` `min(m, n)` entries;
 /// `workspace` the pair the driver tier's query sized; all on the device's
 /// stream.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn getrf_work_on_handle<T: CudaBlasFloat + CusolverScalar>(
+    device: &DeviceCuda,
+    raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+    order: FlagOrder,
+    m: usize,
+    n: usize,
+    a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    lda: usize,
+    ipiv: *mut i64,
+    params: &Params,
+    workspace: &mut XWorkspace,
+    info: &InfoSlot,
+) -> Result<CusolverCallOutcome> {
+    match order {
+        // SAFETY: live operands; the workspace pair is sized by the driver tier
+        ColMajor => {
+            let status = unsafe {
+                getrf_ffi::<T>(raw_handle, params, m, n, a.view_mut().as_mut_ptr(), lda, ipiv, workspace, info)?
+            };
+            Ok(match check_or_decline("getrf", status)? {
+                None => CusolverCallOutcome::Ran,
+                Some(status) => CusolverCallOutcome::Declined(status),
+            })
+        },
+        RowMajor => {
+            // Check leading dimension(s): the CPU thunk's `-4` is a host check here
+            rstsr_assert!(
+                lda >= n,
+                InvalidLayout,
+                "Lapack GETRF: illegal leading dimension of A (Fortran argument 4)"
+            )?;
+            // Allocate memory for temporary array(s) and transpose input matrices
+            // SAFETY: `a` is a live operand block
+            let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
+            // Call LAPACK function and adjust info; a declined call returns
+            // before the write-back, which only runs on a computed matrix
+            // SAFETY: `packed` is the tight scratch of `a`
+            let status =
+                unsafe { getrf_ffi::<T>(raw_handle, params, m, n, packed.ptr(), packed.ld(), ipiv, workspace, info)? };
+            let outcome = match check_or_decline("getrf", status)? {
+                None => CusolverCallOutcome::Ran,
+                Some(status) => CusolverCallOutcome::Declined(status),
+            };
+            if matches!(outcome, CusolverCallOutcome::Declined(_)) {
+                return Ok(outcome);
+            }
+            // Transpose output matrices (the CPU thunk: on `info >= 0`)
+            // SAFETY: `packed` borrows `a`, which is unchanged in layout
+            unsafe { unpack_c2r(device, order, &packed, a.view_mut(), "A", info)? };
+            Ok(outcome)
+        },
+    }
+}
+
+/// The LAPACKE `_work` tier of `getrf`: the layout branch of the CPU thunk on
+/// the device's own handle. Column-major: the caller's buffer through the
+/// given `lda`. Row-major: an illegal leading dimension is the `-4` of
+/// Fortran argument numbering, a host check here; the operand is relaid out
+/// into a tight column-major scratch (`lda_t = m.max(1)`), the routine is
+/// called on it, and the factor is written back on the slot's rule —
+/// `NegativeOnly`, so a complete factorization with a zero pivot
+/// (`info > 0`) is data and its factors land.
+///
+/// # Safety
+/// `a` a live `[m, n]` operand on the device; `ipiv` `min(m, n)` entries;
+/// `workspace` the pair the driver tier's query sized; all on the device's
+/// stream.
+#[allow(dead_code)] // the tier twin of the CPU `_work`; the drivers run the rules
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn getrf_work<T: CudaBlasFloat + CusolverScalar>(
     device: &DeviceCuda,
@@ -153,26 +227,10 @@ pub(crate) unsafe fn getrf_work<T: CudaBlasFloat + CusolverScalar>(
         .stream()
         .cusolver()
         .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    match order {
-        // SAFETY: live operands; the workspace pair is sized by the driver tier
-        ColMajor => unsafe { getrf_ffi(handle, params, m, n, a.view_mut().as_mut_ptr(), lda, ipiv, workspace, info) },
-        RowMajor => {
-            // Check leading dimension(s): the CPU thunk's `-4` is a host check here
-            rstsr_assert!(
-                lda >= n,
-                InvalidLayout,
-                "Lapack GETRF: illegal leading dimension of A (Fortran argument 4)"
-            )?;
-            // Allocate memory for temporary array(s) and transpose input matrices
-            // SAFETY: `a` is a live operand block
-            let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
-            // Call LAPACK function and adjust info
-            // SAFETY: `packed` is the tight scratch of `a`
-            unsafe { getrf_ffi(handle, params, m, n, packed.ptr(), packed.ld(), ipiv, workspace, info)? };
-            // Transpose output matrices (the CPU thunk: on `info >= 0`)
-            // SAFETY: `packed` borrows `a`, which is unchanged in layout
-            unsafe { unpack_c2r(device, order, &packed, a.view_mut(), "A", info) }
-        },
+    // SAFETY: live operands; the workspace pair is sized by the driver tier
+    match unsafe { getrf_work_on_handle(device, handle.cu(), order, m, n, a, lda, ipiv, params, workspace, info)? } {
+        CusolverCallOutcome::Ran => Ok(()),
+        CusolverCallOutcome::Declined(status) => check("getrf", status),
     }
 }
 
@@ -190,24 +248,43 @@ where
         ipiv: &mut Tensor<i32, DeviceCuda, Ix1>,
         info: &InfoSlot,
     ) -> Result<()> {
-        let handle = device
-            .stream()
-            .cusolver()
-            .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-        let params = Params::new_f()?;
         let k = m.min(n);
         // SAFETY: the caller's contract is this function's
         let mut pivots: Tensor<i64, DeviceCuda, Ix1> = unsafe { empty_f(([k], device))?.into_dim::<Ix1>() };
-        // the row-major arm factors the tight packed scratch (`lda_t = m`); the
-        // query's size is address-independent, so that arm passes null
-        let (a_query, lda_query): (*const T, usize) = match order {
-            RowMajor => (std::ptr::null(), m.max(1)),
-            _ => (a.view().as_ptr(), lda),
-        };
-        // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
-        let mut workspace = unsafe { getrf_workspace(device, handle, &params, m, n, a_query, lda_query)? };
-        // SAFETY: `a` is a live m x n operand, `pivots` k integers
-        unsafe { getrf_work(device, order, m, n, a, lda, pivots.as_mut_ptr(), &params, &mut workspace, info)? };
+        run_cusolver_with_rules::<T>(device, "getrf", |raw_handle| {
+            let params = Params::new_f()?;
+            // the row-major arm factors the tight packed scratch (`lda_t = m`);
+            // the query's size is address-independent, so that arm passes null
+            let (a_query, lda_query): (*const T, usize) = match order {
+                RowMajor => (std::ptr::null(), m.max(1)),
+                _ => (a.view().as_ptr(), lda),
+            };
+            let mut device_bytes = 0;
+            let mut host_bytes = 0;
+            // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
+            if let Some(status) = unsafe {
+                getrf_query::<T>(raw_handle, &params, m, n, a_query, lda_query, &mut device_bytes, &mut host_bytes)?
+            } {
+                return Ok(CusolverCallOutcome::Declined(status));
+            }
+            let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+            // SAFETY: `a` is a live m x n operand, `pivots` k integers
+            unsafe {
+                getrf_work_on_handle(
+                    device,
+                    raw_handle,
+                    order,
+                    m,
+                    n,
+                    a,
+                    lda,
+                    pivots.as_mut_ptr(),
+                    &params,
+                    &mut workspace,
+                    info,
+                )
+            }
+        })?;
         // the seam keeps the CPU's `i32`: convert, then write the caller's tensor
         let narrowed = pivots.view().astype::<i32>().into_owned();
         ipiv.assign_f(&narrowed)?;

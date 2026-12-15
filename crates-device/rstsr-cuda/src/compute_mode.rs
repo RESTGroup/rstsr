@@ -4,8 +4,22 @@
 //! ([`OutputType`]). A device holds an ordered fallback list
 //! ([`CudaRuntimeFlags::compute_fallback`](crate::flags::CudaRuntimeFlags::compute_fallback)) of
 //! [`ComputeRule`] entries; empty entries for an output type fall back to the built-in
-//! `[ComputePolicy::Effective]`, while a non-empty matching list is tried in order and errors on
+//! [`ComputePolicy::Effective`], while a non-empty matching list is tried in order and errors on
 //! exhaustion.
+//!
+//! Policies split into two groups by what they promise:
+//!
+//! - **Arithmetic policies** ([`ComputePolicy::Pedantic`], [`ComputePolicy::Reduced`],
+//!   [`ComputePolicy::Emulated`]) name an observable arithmetic outcome. A call that cannot deliver
+//!   that outcome is refused ("does not fit") so the fallback list advances: a successful control
+//!   status alone is never sufficient proof of fit.
+//! - **Procedure policies** ([`ComputePolicy::Effective`], [`ComputePolicy::Performant`]) commit to
+//!   no arithmetic outcome. `Effective` leaves the vendor's arithmetic controls untouched, so
+//!   vendor environment variables still apply. `Performant` explicitly sets the vendor's
+//!   `PERFORMANT` strategy where the backend offers one (and does not fit where none exists, e.g.
+//!   cuTENSOR); a non-emulation product is an acceptable outcome there. On the handle-mode families
+//!   (BLAS-3, cuSOLVER) the strategy applies to an emulated math mode, so `Performant` also needs
+//!   the emulation capability and does not fit without it.
 
 use core::fmt;
 use std::any::TypeId;
@@ -100,24 +114,27 @@ impl fmt::Display for OutputType {
 
 /// Reduced-precision compute option carried by [`ComputePolicy::Reduced`].
 ///
-/// Applicability by triple:
-/// - [`Reduction::Tf32`], [`Reduction::Fp16`], [`Reduction::Bf16`]: input down-conversion,
-///   applicable to `f32 x f32 -> f32` only.
-/// - [`Reduction::Acc16F`]: 16-bit accumulation, applicable to `f16 x f16 -> f16` only (`bf16` has
-///   no 16-bit accumulation).
+/// Applicability by output storage type:
+/// - [`Reduction::Tf32`]: input down-conversion to TF32 tensor cores, applicable to `f32` and `c32`
+///   outputs.
+/// - [`Reduction::Fp16`], [`Reduction::Bf16`]: input down-conversion, applicable to `f32` outputs
+///   only.
+/// - [`Reduction::Acc16F`]: 16-bit accumulation, applicable to `f16` outputs (and to `bf16` on
+///   cuTENSOR, whose `16BF` accumulation mode serves `bf16` contractions).
 ///
 /// An inapplicable reduction reports "does not fit" so the fallback vector advances rather than
 /// silently downgrading.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum Reduction {
-    /// Allow down-converting `f32` inputs to TF32 tensor cores (`f32 x f32 -> f32`).
+    /// Allow down-converting `f32` inputs to TF32 tensor cores (`f32` and `c32` outputs).
     Tf32,
-    /// Allow down-converting `f32` inputs to FP16 tensor cores (`f32 x f32 -> f32`).
+    /// Allow down-converting `f32` inputs to FP16 tensor cores (`f32` output).
     Fp16,
-    /// Allow down-converting `f32` inputs to BF16 tensor cores (`f32 x f32 -> f32`).
+    /// Allow down-converting `f32` inputs to BF16 tensor cores (`f32` output).
     Bf16,
-    /// Accumulate in 16-bit floating point (`f16 x f16 -> f16` only).
+    /// Accumulate in 16-bit floating point (`f16` output; `bf16` on cuTENSOR's `16BF`
+    /// accumulation).
     Acc16F,
 }
 
@@ -133,19 +150,31 @@ impl fmt::Display for Reduction {
 }
 
 /// Dtype-agnostic numeric compute policy.
+///
+/// Arithmetic policies ([`Pedantic`](ComputePolicy::Pedantic),
+/// [`Reduced`](ComputePolicy::Reduced), [`Emulated`](ComputePolicy::Emulated)) name an observable
+/// arithmetic outcome; a call that cannot deliver it is refused so the fallback list advances. A
+/// successful control status alone is never sufficient proof of fit. Procedure policies
+/// ([`Effective`](ComputePolicy::Effective), [`Performant`](ComputePolicy::Performant)) commit to
+/// no arithmetic outcome.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum ComputePolicy {
     /// Library default arithmetic. Environment-sensitive: vendor environment variables such as
-    /// `CUBLAS_EMULATION_STRATEGY` still apply because no emulation controls are modified.
+    /// `CUBLAS_EMULATION_STRATEGY` still apply because no emulation controls are modified. Leaves
+    /// the vendor's arithmetic controls untouched.
     #[default]
     Effective,
     /// Vendor may use accuracy-preserving emulation when it estimates a performance win. Sets
-    /// strategy `PERFORMANT` explicitly so environment variables cannot override a per-device
-    /// policy; a non-emulation algorithm is acceptable.
+    /// strategy `PERFORMANT` explicitly where the backend offers one, so environment variables
+    /// cannot override a per-device policy; a non-emulation algorithm is acceptable. Does not fit
+    /// where the backend offers no `PERFORMANT` strategy (e.g. cuTENSOR), nor on the handle-mode
+    /// families (BLAS-3, cuSOLVER) without the emulation capability the strategy applies to.
     Performant,
-    /// Stricter arithmetic semantics and reduced algorithmic freedom (`*_PEDANTIC` compute types
-    /// and `CUBLAS_PEDANTIC_MATH`). Not a promise of bitwise IEEE equivalence across devices.
+    /// Stricter arithmetic semantics and reduced algorithmic freedom: the `*_PEDANTIC` compute
+    /// types on the GEMM routes, `CUBLAS_PEDANTIC_MATH` on BLAS-3, cuSOLVER's default math mode
+    /// (it names no pedantic one) and cuTENSOR's strict descriptor. Not a promise of bitwise IEEE
+    /// equivalence across devices.
     Pedantic,
     /// Explicit reduced-precision arithmetic ([`Reduction`]).
     Reduced(Reduction),
@@ -164,6 +193,157 @@ impl fmt::Display for ComputePolicy {
             Self::Reduced(r) => write!(f, "Reduced({r})"),
             Self::Emulated => f.write_str("Emulated"),
         }
+    }
+}
+
+impl ComputePolicy {
+    /// Every policy, in canonical order.
+    pub const ALL: [Self; 8] = [
+        Self::Effective,
+        Self::Pedantic,
+        Self::Performant,
+        Self::Reduced(Reduction::Tf32),
+        Self::Reduced(Reduction::Fp16),
+        Self::Reduced(Reduction::Bf16),
+        Self::Reduced(Reduction::Acc16F),
+        Self::Emulated,
+    ];
+}
+
+/// One row of a [`ComputeCapabilities`] report: whether a `(op, output, policy)` triple passes
+/// the backend's capability gate on this device and its loaded libraries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CapabilityEntry {
+    /// Operation family.
+    pub op: ComputeOpFamily,
+    /// Output storage type.
+    pub output: OutputType,
+    /// Compute policy.
+    pub policy: ComputePolicy,
+    /// The rule admits the call: it would not be refused for capability reasons.
+    /// Not a promise that emulation engages, nor that the call is faster.
+    pub resolvable: bool,
+    /// Short explanation: the control/descriptor mapping when resolvable, or the refusal reason.
+    pub note: &'static str,
+}
+
+/// Host-side snapshot of which compute policies this device and its loaded CUDA libraries can
+/// resolve, grouped by operation family and output type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ComputeCapabilities {
+    /// CUDA device name (e.g. `"NVIDIA GeForce RTX 5070 Laptop GPU"`).
+    pub device_name: String,
+    /// Compute capability `(major, minor)`.
+    pub compute_capability: (i32, i32),
+    /// Loaded `libcublas` version (`cublasGetVersion_v2`), if loadable.
+    pub cublas_version: Option<i32>,
+    /// Loaded `libcublasLt` version (`cublasLtGetVersion`), if loadable.
+    pub cublaslt_version: Option<usize>,
+    /// Loaded `libcusolver` version (`cusolverGetVersion`), if loadable.
+    pub cusolver_version: Option<i32>,
+    /// Loaded `libcutensor` version (`cutensorGetVersion`), if loadable and compiled with
+    /// cuTENSOR bindings.
+    pub cutensor_version: Option<usize>,
+    /// Every `(op, output, policy)` entry in canonical order
+    /// (`ComputeOpFamily::ALL` × `OutputType::ALL` × `ComputePolicy::ALL`).
+    pub entries: Vec<CapabilityEntry>,
+}
+
+impl ComputeCapabilities {
+    /// Whether the `(op, output, policy)` triple passes the capability gate of this device.
+    /// `false` when the triple is not part of the report.
+    pub fn supports(&self, op: ComputeOpFamily, output: OutputType, policy: ComputePolicy) -> bool {
+        self.entry(op, output, policy).is_some_and(|e| e.resolvable)
+    }
+
+    /// The report row of the `(op, output, policy)` triple, if covered.
+    pub fn entry(&self, op: ComputeOpFamily, output: OutputType, policy: ComputePolicy) -> Option<&CapabilityEntry> {
+        self.entries.iter().find(|e| e.op == op && e.output == output && e.policy == policy)
+    }
+}
+
+/// Dotted `major.minor.patch` of a vendor integer version, or `unavailable`.
+fn fmt_vendor_version(major: i64, minor: i64, patch: i64) -> String {
+    format!("{major}.{minor}.{patch}")
+}
+
+/// The dotted vendor version of `v`, or `unavailable` without one.
+fn fmt_int_version(v: Option<i32>) -> String {
+    v.map(|v| fmt_vendor_version((v / 10000).into(), (v % 10000 / 100).into(), (v % 100).into()))
+        .unwrap_or_else(|| "unavailable".into())
+}
+
+/// The dotted vendor version of `v`, or `unavailable` without one.
+fn fmt_size_version(v: Option<usize>) -> String {
+    v.map(|v| fmt_vendor_version((v / 10000) as i64, (v % 10000 / 100) as i64, (v % 100) as i64))
+        .unwrap_or_else(|| "unavailable".into())
+}
+
+impl fmt::Display for ComputeCapabilities {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (maj, min) = self.compute_capability;
+        writeln!(f, "CUDA compute capabilities: device \"{}\", sm_{maj}.{min}", self.device_name)?;
+        writeln!(
+            f,
+            "  cuBLAS {} | cuBLASLt {} | cuSOLVER {} | cuTENSOR {}",
+            fmt_int_version(self.cublas_version),
+            fmt_size_version(self.cublaslt_version),
+            fmt_int_version(self.cusolver_version),
+            fmt_size_version(self.cutensor_version),
+        )?;
+        for family in ComputeOpFamily::ALL {
+            writeln!(f, "{}:", family)?;
+            writeln!(f, "  output  policy            resolvable  note")?;
+            for entry in self.entries.iter().filter(|e| e.op == family) {
+                writeln!(
+                    f,
+                    "  {:<7} {:<17} {:<11} {}",
+                    entry.output,
+                    entry.policy,
+                    if entry.resolvable { "yes" } else { "no" },
+                    entry.note,
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ComputeOpFamily {
+    /// Per-call descriptor (cuBLASLt) or compute type (`cublasGemmEx`) plus handle controls:
+    /// the only family with an algorithm capability bit.
+    Gemm,
+    /// Typed cuBLAS entries governed by the handle math mode (`trsm`, `trmm`, `symm`,
+    /// `hemm`, `syrk`, `herk`, `syr2k`, `her2k`, ...); which members engage is the vendor's
+    /// per-routine, per-toolkit decision.
+    Blas3,
+    /// cuSOLVER LAPACK drivers.
+    Cusolver,
+    /// cuTENSOR contractions.
+    Cutensor,
+}
+
+impl ComputeOpFamily {
+    /// Every operation family, in canonical order.
+    pub const ALL: [Self; 4] = [Self::Gemm, Self::Blas3, Self::Cusolver, Self::Cutensor];
+
+    /// Short lower-case family name matching trace and diagnostic output.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Gemm => "gemm",
+            Self::Blas3 => "blas3",
+            Self::Cusolver => "cusolver",
+            Self::Cutensor => "cutensor",
+        }
+    }
+}
+
+impl fmt::Display for ComputeOpFamily {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
     }
 }
 
@@ -562,10 +742,7 @@ impl MatMulResolution {
     /// The single-line trace of this resolution: the output of
     /// [`CudaRuntimeFlags::trace_matmul`](crate::flags::CudaRuntimeFlags::trace_matmul).
     pub fn trace_line(&self, m: usize, k: usize, n: usize, batch: usize) -> String {
-        let rule = match self.rule_index {
-            Some(index) => format!("rule#{index}"),
-            None => "built-in".to_string(),
-        };
+        let rule = rule_label(self.rule_index);
         let precision = match self.precision {
             Some(bits) => format!(" prec={bits}"),
             None => String::new(),
@@ -585,6 +762,57 @@ impl MatMulResolution {
             "[rstsr-cuda matmul] {} {}x{}x{} batch {} {} {}{precision} {route}: {verdict}",
             self.triple, m, k, n, batch, rule, self.policy
         )
+    }
+}
+
+/// The label of one rule in a trace line and an exhaustion message: `rule#i`, or `built-in` for
+/// the implicit `[Effective]`.
+pub(crate) fn rule_label(rule_index: Option<usize>) -> String {
+    match rule_index {
+        Some(i) => format!("rule#{i}"),
+        None => "built-in".to_string(),
+    }
+}
+
+/// One `trace_linalg` line, shared by the BLAS-3 and cuSOLVER rule walks.
+pub(crate) fn trace_linalg_line(
+    routine: &str,
+    family: &str,
+    output: OutputType,
+    label: &str,
+    mode: ComputeMode,
+    verdict: &str,
+) {
+    eprintln!(
+        "[rstsr-cuda linalg] op={routine} family={family} output={} rule={label} policy={mode} verdict={verdict}",
+        output.name()
+    );
+}
+
+/// Whether the device meets the vendor's BF16x9 emulation requirement: the one check the cuBLAS,
+/// cuBLASLt, `cublasGemmEx` and cuSOLVER gates share.
+///
+/// The vendor documents this as an enumeration, not a range — "BF16x9 emulation is available on
+/// NVIDIA GPUs with compute capability 10.0 or 10.3; cuBLAS uses native FP32 on other
+/// architectures" (cuBLAS, floating-point emulation support). A threshold would admit consumer
+/// Blackwell (12.0), where the mode is accepted and the routine then runs native, so the list stays
+/// as documented: a capability the vendor adds later must be listed here.
+pub(crate) fn cc_serves_bf16x9(cc: (i32, i32)) -> core::result::Result<(), &'static str> {
+    if matches!(cc, (10, 0) | (10, 3)) {
+        Ok(())
+    } else {
+        Err("the vendor documents BF16x9 emulation on compute capability 10.0 and 10.3 only")
+    }
+}
+
+/// Whether the device meets the vendor's fixed-point FP64 emulation requirement (compute
+/// capability 8.0 or newer): the one threshold the cuBLAS, `cublasGemmEx` and cuSOLVER gates
+/// share.
+pub(crate) fn cc_serves_fixedpoint(cc: (i32, i32)) -> core::result::Result<(), &'static str> {
+    if cc.0 >= 8 {
+        Ok(())
+    } else {
+        Err("fixed-point emulation requires compute capability 8.0 or newer")
     }
 }
 
@@ -695,6 +923,24 @@ pub(crate) fn triple_name<TA: CudaDType, TB: CudaDType, TC: CudaDType>() -> Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every operation family carries its canonical name and `Display`.
+    #[test]
+    fn op_families_have_names() {
+        assert_eq!(ComputeOpFamily::ALL, [
+            ComputeOpFamily::Gemm,
+            ComputeOpFamily::Blas3,
+            ComputeOpFamily::Cusolver,
+            ComputeOpFamily::Cutensor,
+        ]);
+        assert_eq!(ComputeOpFamily::Gemm.name(), "gemm");
+        assert_eq!(ComputeOpFamily::Blas3.name(), "blas3");
+        assert_eq!(ComputeOpFamily::Cusolver.name(), "cusolver");
+        assert_eq!(ComputeOpFamily::Cutensor.name(), "cutensor");
+        for family in ComputeOpFamily::ALL {
+            assert_eq!(family.to_string(), family.name());
+        }
+    }
 
     #[test]
     fn trace_line_formats_one_attempt() {
@@ -861,5 +1107,21 @@ mod tests {
         let err = resolve_rules_for_output(None, &[], Some(&[ComputeMode::pedantic()]), "i32").unwrap_err();
         let msg = format!("{err:?}");
         assert!(msg.contains("output") && msg.contains("i32"), "{msg}");
+    }
+
+    /// The BF16x9 check is the vendor's enumeration, not a threshold: the two documented
+    /// capabilities fit, and a newer one is refused until it is documented and listed here. The
+    /// fixed-point requirement is a threshold, so a newer capability passes.
+    #[test]
+    fn bf16x9_is_the_vendors_enumeration() {
+        assert!(cc_serves_bf16x9((10, 0)).is_ok());
+        assert!(cc_serves_bf16x9((10, 3)).is_ok());
+        for cc in [(9, 0), (10, 1), (11, 0), (12, 0), (13, 0)] {
+            let err = cc_serves_bf16x9(cc).unwrap_err();
+            assert!(err.contains("compute capability") && err.contains("10.0 and 10.3"), "{cc:?}: {err}");
+        }
+        assert!(cc_serves_fixedpoint((8, 0)).is_ok());
+        assert!(cc_serves_fixedpoint((13, 0)).is_ok());
+        assert!(cc_serves_fixedpoint((7, 5)).is_err());
     }
 }

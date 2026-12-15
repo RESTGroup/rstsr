@@ -412,3 +412,81 @@ fn resolution_picks_syrk_for_the_exact_policies() {
     assert!(!tf32.is_ran());
     assert!(matches!(tf32.verdict, ResolutionVerdict::Declined(_)));
 }
+
+/// The non-launching capability report: no workspace is allocated on a fresh stream, every
+/// `(op, output, policy)` triple is covered, and `Display` is readable.
+#[test]
+fn compute_capabilities_report_is_host_only() {
+    require_cuda!();
+    let device = DeviceCuda::new(0).new_stream();
+    assert_eq!(device.gemm_workspace_bytes(), 0, "no GEMM workspace on a fresh stream");
+    assert_eq!(device.cutensor_workspace_bytes(), 0, "no cuTENSOR workspace on a fresh stream");
+
+    let caps = device.compute_capabilities();
+    assert_eq!(caps.compute_capability, device.compute_capability());
+    assert_eq!(caps.entries.len(), 4 * 6 * 8, "every (op, output, policy) triple is covered");
+    for op in ComputeOpFamily::ALL {
+        for output in OutputType::ALL {
+            for policy in ComputePolicy::ALL {
+                assert!(caps.entry(op, output, policy).is_some(), "{op:?} {output:?} {policy:?}");
+            }
+        }
+    }
+    // the report leaves the stream's workspace untouched
+    assert_eq!(device.gemm_workspace_bytes(), 0);
+    assert_eq!(device.cutensor_workspace_bytes(), 0);
+
+    let text = caps.to_string();
+    assert!(text.contains(&caps.device_name), "{text}");
+    assert!(text.contains(&format!("sm_{}.{}", caps.compute_capability.0, caps.compute_capability.1)), "{text}");
+    for family in ComputeOpFamily::ALL {
+        assert!(text.contains(&format!("{family}:")), "{text}");
+    }
+    assert!(!text.is_empty());
+
+    // `Performant` never fits cuTENSOR, on every output and every device
+    for output in OutputType::ALL {
+        assert!(!caps.supports(ComputeOpFamily::Cutensor, output, ComputePolicy::Performant), "{output:?}");
+    }
+}
+
+/// `verify_compute` refuses every emulation without a readback; `Performant` is unaffected.
+#[test]
+fn compute_capabilities_respect_verify_compute() {
+    require_cuda!();
+    let mut flags = CudaRuntimeFlags::default();
+    flags.verify_compute = true;
+    let verified = DeviceCuda::new(0).with_flags(flags).compute_capabilities();
+    assert!(
+        !verified.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Emulated),
+        "cuSOLVER provides no emulation readback"
+    );
+    assert!(
+        !verified.supports(ComputeOpFamily::Cutensor, OutputType::F64, ComputePolicy::Emulated),
+        "cuTENSOR provides no emulation readback"
+    );
+    let plain = DeviceCuda::new(0).compute_capabilities();
+    assert_eq!(
+        plain.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Performant),
+        verified.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Performant),
+        "Performant must be unaffected by verify_compute"
+    );
+}
+
+/// `WorkspacePolicy::None` refuses the workspace-backed emulations; the cuSOLVER gate reads no
+/// workspace policy, so its verdict is unaffected.
+#[test]
+fn compute_capabilities_respect_workspace_none() {
+    require_cuda!();
+    let mut flags = CudaRuntimeFlags::default();
+    flags.workspace_policy = WorkspacePolicy::None;
+    let no_ws = DeviceCuda::new(0).with_flags(flags).compute_capabilities();
+    assert!(!no_ws.supports(ComputeOpFamily::Blas3, OutputType::F64, ComputePolicy::Emulated));
+    assert!(!no_ws.supports(ComputeOpFamily::Cutensor, OutputType::F64, ComputePolicy::Emulated));
+    let plain = DeviceCuda::new(0).compute_capabilities();
+    assert_eq!(
+        plain.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Emulated),
+        no_ws.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Emulated),
+        "the cuSOLVER gate must be unaffected by the workspace policy"
+    );
+}

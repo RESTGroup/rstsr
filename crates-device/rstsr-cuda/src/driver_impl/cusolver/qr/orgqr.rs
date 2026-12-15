@@ -1,6 +1,6 @@
 //! The CUDA `orgqr` translation: the twin of `driver_impl/lapack/qr/orgqr.rs`
 //! (ADR-0009). The typed FFI entry ([`CusolverOrgqrScalar`]) and the
-//! factored-operand tier ([`orgqr_factor`]: the workspace query, the workspace
+//! factored-operand tier (`orgqr_factor`: the workspace query, the workspace
 //! and the call, which is what the CPU's high tier does) carry the library
 //! call; the seam impl ([`CusolverOrgqrDriverAPI`] for [`DeviceCuda`]) adds the
 //! layout branch of the CPU `_work` thunk around it.
@@ -14,6 +14,7 @@
 //! The file name carries the route: no `x` prefix, the typed entry.
 
 use crate::buffer::CudaBuffer;
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::{check, CusolverHandle, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
@@ -67,6 +68,37 @@ pub trait CusolverOrgqrScalar: CudaBlasFloat + CusolverScalar {
         lwork: usize,
         info: *mut i32,
     ) -> Result<()>;
+
+    /// The workspace query on a raw `cusolverDnHandle_t`, returning the
+    /// library status for the compute-policy gate.
+    #[doc(hidden)]
+    unsafe fn orgqr_buffer_size_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: *const Self,
+        lda: usize,
+        tau: *const Self,
+        lwork: &mut usize,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t>;
+
+    /// The call on a raw `cusolverDnHandle_t`, returning the library status
+    /// for the compute-policy gate.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn orgqr_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: *mut Self,
+        lda: usize,
+        tau: *const Self,
+        workspace: *mut Self::Atom,
+        lwork: usize,
+        info: *mut i32,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t>;
 }
 
 #[duplicate_item(
@@ -87,23 +119,9 @@ impl CusolverOrgqrScalar for T {
         tau: *const Self,
         lwork: &mut usize,
     ) -> Result<()> {
-        let mut lwork_i32 = 0i32;
         // SAFETY: the caller guarantees live `a` and `tau`
-        let status = unsafe {
-            buffer_size_func(
-                handle.cu(),
-                i32::try_from(m)?,
-                i32::try_from(n)?,
-                i32::try_from(k)?,
-                // the library declares `a` mutable; it is used for alignment only
-                a.cast::<Self::Atom>().cast_mut(),
-                i32::try_from(lda)?,
-                tau.cast::<Self::Atom>(),
-                &mut lwork_i32,
-            )
-        };
+        let status = unsafe { Self::orgqr_buffer_size_on_handle(handle.cu(), m, n, k, a, lda, tau, lwork)? };
         check("orgqr buffer size", status)?;
-        *lwork = usize::try_from(lwork_i32)?;
         Ok(())
     }
 
@@ -121,9 +139,59 @@ impl CusolverOrgqrScalar for T {
         info: *mut i32,
     ) -> Result<()> {
         // SAFETY: the caller guarantees live `a`, `tau`, `workspace`, `info`
+        let status = unsafe { Self::orgqr_on_handle(handle.cu(), m, n, k, a, lda, tau, workspace, lwork, info)? };
+        check("orgqr", status)?;
+        Ok(())
+    }
+
+    unsafe fn orgqr_buffer_size_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: *const Self,
+        lda: usize,
+        tau: *const Self,
+        lwork: &mut usize,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
+        let mut lwork_i32 = 0i32;
+        // SAFETY: the caller guarantees live `a` and `tau`
+        let status = unsafe {
+            buffer_size_func(
+                raw_handle,
+                i32::try_from(m)?,
+                i32::try_from(n)?,
+                i32::try_from(k)?,
+                // the library declares `a` mutable; it is used for alignment only
+                a.cast::<Self::Atom>().cast_mut(),
+                i32::try_from(lda)?,
+                tau.cast::<Self::Atom>(),
+                &mut lwork_i32,
+            )
+        };
+        if status == cudarc::cusolver::sys::cusolverStatus_t::CUSOLVER_STATUS_SUCCESS {
+            *lwork = usize::try_from(lwork_i32)?;
+        }
+        Ok(status)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn orgqr_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        m: usize,
+        n: usize,
+        k: usize,
+        a: *mut Self,
+        lda: usize,
+        tau: *const Self,
+        workspace: *mut Self::Atom,
+        lwork: usize,
+        info: *mut i32,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
+        // SAFETY: the caller guarantees live `a`, `tau`, `workspace`, `info`
         let status = unsafe {
             orgqr_func(
-                handle.cu(),
+                raw_handle,
                 i32::try_from(m)?,
                 i32::try_from(n)?,
                 i32::try_from(k)?,
@@ -135,7 +203,7 @@ impl CusolverOrgqrScalar for T {
                 info,
             )
         };
-        check("orgqr", status)
+        Ok(status)
     }
 }
 
@@ -156,24 +224,32 @@ pub(crate) unsafe fn orgqr_factor<T: CudaBlasFloat + CusolverOrgqrScalar>(
     tau: *const T,
     info: &InfoSlot,
 ) -> Result<()> {
-    let handle = device
-        .stream()
-        .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    // Query optimal working array(s) size
-    let mut lwork = 0;
-    T::orgqr_buffer_size(handle, m, n, k, a, lda, tau, &mut lwork)?;
-    // the queried size, floored at one element (the CPU's `MAX(1, ·)` clamp)
-    let lwork = lwork.max(1);
-    // allocate memory for work arrays
-    // (a failed allocation is the CPU's `-1010`, raised as a `MemoryError`)
-    let mut workspace = CudaBuffer::<T::Atom>::new_f(device.stream(), lwork)?;
-    // call the routine
-    // SAFETY: the caller guarantees live operands
-    unsafe { T::orgqr(handle, m, n, k, a, lda, tau, workspace.device_ptr_mut(), lwork, info.device_ptr()) }
+    run_cusolver_with_rules::<T>(device, "orgqr", |raw_handle| {
+        // Query optimal working array(s) size
+        let mut lwork = 0;
+        // SAFETY: the caller guarantees live operands
+        let status = unsafe { T::orgqr_buffer_size_on_handle(raw_handle, m, n, k, a, lda, tau, &mut lwork)? };
+        if let Some(status) = check_or_decline("orgqr buffer size", status)? {
+            return Ok(CusolverCallOutcome::Declined(status));
+        }
+        // the queried size, floored at one element (the CPU's `MAX(1, ·)` clamp)
+        let lwork = lwork.max(1);
+        // allocate memory for work arrays
+        // (a failed allocation is the CPU's `-1010`, raised as a `MemoryError`)
+        let mut workspace = CudaBuffer::<T::Atom>::new_f(device.stream(), lwork)?;
+        // call the routine
+        // SAFETY: the caller guarantees live operands
+        let status = unsafe {
+            T::orgqr_on_handle(raw_handle, m, n, k, a, lda, tau, workspace.device_ptr_mut(), lwork, info.device_ptr())?
+        };
+        Ok(match check_or_decline("orgqr", status)? {
+            None => CusolverCallOutcome::Ran,
+            Some(status) => CusolverCallOutcome::Declined(status),
+        })
+    })
 }
 
-/// The layout branch of the CPU `_work` thunk around [`orgqr_factor`]:
+/// The layout branch of the CPU `_work` thunk around `orgqr_factor`:
 /// column-major passes the caller's buffer through `lda`; row-major raises the
 /// `-5` of Fortran argument numbering on an illegal leading dimension (a host
 /// check here), relays the operand out into a tight column-major scratch

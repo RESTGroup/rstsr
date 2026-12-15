@@ -21,6 +21,17 @@ pub(crate) fn libcutensor_available() -> bool {
     }
 }
 
+/// The `cutensorGetVersion` of the loaded library, without creating a handle. Pure host call.
+pub(crate) fn cutensor_raw_version() -> Option<usize> {
+    if !libcutensor_available() {
+        return None;
+    }
+    static CACHE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    // SAFETY: a pure version query that needs no handle or context.
+    let version = *CACHE.get_or_init(|| unsafe { sys::cutensorGetVersion() });
+    (version > 0).then_some(version)
+}
+
 /// Whether the wrapper can run on this machine: a CUDA device is visible and its cuTENSOR handle
 /// could be created. Probing (`skip unless`) for tests and evaluation entry points.
 pub fn is_available() -> bool {

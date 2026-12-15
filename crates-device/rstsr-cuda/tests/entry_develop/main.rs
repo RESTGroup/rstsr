@@ -59,6 +59,7 @@ mod test_kernel_public_api;
 mod test_kernels;
 mod test_linalg_builders;
 mod test_linalg_entries;
+mod test_linalg_policy;
 mod test_matmul_capabilities;
 mod test_matmul_forms;
 mod test_matmul_naive;

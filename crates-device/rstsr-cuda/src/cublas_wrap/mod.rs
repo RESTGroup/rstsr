@@ -1,7 +1,8 @@
 #![doc = include_str!("doc.md")]
 
-mod error;
+pub(crate) mod error;
 pub(crate) mod flags;
+pub(crate) mod gate;
 mod handle;
 mod math;
 mod scalar;

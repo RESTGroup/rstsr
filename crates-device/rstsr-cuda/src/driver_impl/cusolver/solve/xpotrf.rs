@@ -1,7 +1,7 @@
 //! The CUDA `potrf` translation: the twin of `driver_impl/lapack/solve/potrf.rs`
-//! (ADR-0009), tier for tier — the typed FFI entry ([`xpotrf_ffi`], the
+//! (ADR-0009), tier for tier — the typed FFI entry (`xpotrf_ffi`, the
 //! `lapack_ffi::lapack::func_` of the CPU file), the `_work` tier with the
-//! layout branch ([`potrf_work`]) and the driver tier with the workspace
+//! layout branch (`potrf_work`) and the driver tier with the workspace
 //! query, the workspace and the compute call as two statements (the
 //! [`CusolverPotrfDriverAPI`] impl for [`DeviceCuda`]). The builder above it
 //! (`linalg/lapack_solve/potrf.rs`) holds the seam trait and maps `info` (the
@@ -19,7 +19,8 @@
 //! The file name carries the route: `xpotrf` calls the generic entry, and a
 //! legacy fallback would be `potrf.rs`.
 
-use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar, Params, XWorkspace};
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
+use crate::cusolver_wrap::{flags, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
@@ -37,7 +38,7 @@ use cudarc::cusolver::sys::{cusolverDnXpotrf, cusolverDnXpotrf_bufferSize};
 /// tier's query sized.
 #[allow(clippy::too_many_arguments)]
 unsafe fn xpotrf_ffi<T: CusolverScalar>(
-    handle: &CusolverHandle,
+    raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
     params: &Params,
     uplo: FlagUpLo,
     n: usize,
@@ -45,11 +46,11 @@ unsafe fn xpotrf_ffi<T: CusolverScalar>(
     lda: usize,
     workspace: &mut XWorkspace,
     info: &InfoSlot,
-) -> Result<()> {
+) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
     // SAFETY: the caller guarantees live operands
     let status = unsafe {
         cusolverDnXpotrf(
-            handle.cu(),
+            raw_handle,
             params.cu(),
             flags::uplo(uplo),
             i64::try_from(n)?,
@@ -64,20 +65,78 @@ unsafe fn xpotrf_ffi<T: CusolverScalar>(
             info.device_ptr(),
         )
     };
-    crate::cusolver_wrap::check("potrf", status)
+    Ok(status)
 }
 
-/// The LAPACKE `_work` tier of `potrf`: the layout branch of the CPU thunk.
-/// Column-major: the caller's buffer through the given `lda`. Row-major: an
-/// illegal leading dimension is the `-4` of Fortran argument numbering, a host
-/// check here; the operand is relaid out into a tight column-major scratch
-/// (`lda_t = n.max(1)`), the routine is called on it with `uplo` as given, and
-/// the factor is written back — on `info == 0` only, which the kernel reads
-/// on the device.
+/// The layout branch of the CPU `_work` thunk, on a caller-supplied raw
+/// handle: how the compute-policy rules run the call under their own handle
+/// scope. A declined call returns [`CusolverCallOutcome::Declined`] with the
+/// write-back skipped, so the caller's operand is untouched when the rule
+/// list advances.
 ///
 /// # Safety
-/// `a` a live `[n, n]` operand on the device; `workspace` the pair sized by
-/// the driver tier's query; all on the device's stream.
+/// `a` a live `[n, n]` operand on the device; `raw_handle` the scoped handle
+/// of [`run_cusolver_with_rules`]; `workspace` the pair sized by that rule's
+/// query; all on the device's stream.
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn potrf_work_on_handle<T: CudaBlasFloat + CusolverScalar>(
+    device: &DeviceCuda,
+    raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+    order: FlagOrder,
+    uplo: FlagUpLo,
+    n: usize,
+    a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    lda: usize,
+    params: &Params,
+    workspace: &mut XWorkspace,
+    info: &InfoSlot,
+) -> Result<CusolverCallOutcome> {
+    match order {
+        // SAFETY: live operands; the workspace pair is sized by the driver tier
+        ColMajor => {
+            let status =
+                unsafe { xpotrf_ffi(raw_handle, params, uplo, n, a.view_mut().as_mut_ptr(), lda, workspace, info)? };
+            Ok(match check_or_decline("potrf", status)? {
+                None => CusolverCallOutcome::Ran,
+                Some(status) => CusolverCallOutcome::Declined(status),
+            })
+        },
+        RowMajor => {
+            // Check leading dimension(s): the CPU thunk's `-4` is a host check here
+            rstsr_assert!(
+                lda >= n,
+                InvalidLayout,
+                "Lapack POTRF: illegal leading dimension of A (Fortran argument 4)"
+            )?;
+            // Allocate memory for temporary array(s) and transpose input matrices
+            // SAFETY: `a` is a live operand block
+            let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
+            // Call LAPACK function and adjust info; a declined call returns
+            // before the write-back, which only runs on a computed matrix
+            // SAFETY: `packed` is the tight scratch of `a`
+            let status =
+                unsafe { xpotrf_ffi(raw_handle, params, uplo, n, packed.ptr(), packed.ld(), workspace, info)? };
+            let outcome = match check_or_decline("potrf", status)? {
+                None => CusolverCallOutcome::Ran,
+                Some(status) => CusolverCallOutcome::Declined(status),
+            };
+            if matches!(outcome, CusolverCallOutcome::Declined(_)) {
+                return Ok(outcome);
+            }
+            // Transpose output matrices (the CPU thunk: only on `info == 0`)
+            // SAFETY: `packed` borrows `a`, which is unchanged in layout
+            unsafe { unpack_c2r(device, order, &packed, a.view_mut(), "A", info)? };
+            Ok(outcome)
+        },
+    }
+}
+
+/// The LAPACKE `_work` tier of `potrf`: the layout branch of the CPU thunk,
+/// on the device's own handle. See [`potrf_work_on_handle`].
+///
+/// # Safety
+/// See [`potrf_work_on_handle`].
+#[cfg_attr(not(test), allow(dead_code))] // the tier twin of the CPU `_work`; the drivers run the rules
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn potrf_work<T: CudaBlasFloat + CusolverScalar>(
     device: &DeviceCuda,
@@ -94,32 +153,16 @@ pub(crate) unsafe fn potrf_work<T: CudaBlasFloat + CusolverScalar>(
         .stream()
         .cusolver()
         .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    match order {
-        // SAFETY: live operands; the workspace pair is sized by the driver tier
-        ColMajor => unsafe { xpotrf_ffi(handle, params, uplo, n, a.view_mut().as_mut_ptr(), lda, workspace, info) },
-        RowMajor => {
-            // Check leading dimension(s): the CPU thunk's `-4` is a host check here
-            rstsr_assert!(
-                lda >= n,
-                InvalidLayout,
-                "Lapack POTRF: illegal leading dimension of A (Fortran argument 4)"
-            )?;
-            // Allocate memory for temporary array(s) and transpose input matrices
-            // SAFETY: `a` is a live operand block
-            let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
-            // Call LAPACK function and adjust info
-            // SAFETY: `packed` is the tight scratch of `a`
-            unsafe { xpotrf_ffi(handle, params, uplo, n, packed.ptr(), packed.ld(), workspace, info)? };
-            // Transpose output matrices (the CPU thunk: only on `info == 0`)
-            // SAFETY: `packed` borrows `a`, which is unchanged in layout
-            unsafe { unpack_c2r(device, order, &packed, a.view_mut(), "A", info) }
-        },
+    // SAFETY: live operands; the workspace pair is sized by the driver tier
+    match unsafe { potrf_work_on_handle(device, handle.cu(), order, uplo, n, a, lda, params, workspace, info)? } {
+        CusolverCallOutcome::Ran => Ok(()),
+        CusolverCallOutcome::Declined(status) => crate::cusolver_wrap::check("potrf", status),
     }
 }
 
-/// The LAPACKE high tier of `potrf`: the workspace query (cuSOLVER's
-/// `bufferSize` entry), the workspace, then the compute call through the
-/// `_work` tier — two separate statements.
+/// The LAPACKE high tier of `potrf`: the compute-policy rule list runs the
+/// workspace query (cuSOLVER's `bufferSize` entry), the workspace and the
+/// compute call through the `_work` tier under each rule's handle scope.
 impl<T> CusolverPotrfDriverAPI<T> for DeviceCuda
 where
     T: CudaBlasFloat + CusolverScalar,
@@ -133,39 +176,40 @@ where
         lda: usize,
         info: &InfoSlot,
     ) -> Result<()> {
-        let handle = device
-            .stream()
-            .cusolver()
-            .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
         let params = Params::new_f()?;
-        // the row-major arm factors the tight packed scratch (`lda_t = n`); the
-        // query's size is address-independent, so that arm passes null
-        let (a_query, lda_query): (*const T, usize) = match order {
-            RowMajor => (std::ptr::null(), n.max(1)),
-            _ => (a.view().as_ptr(), lda),
-        };
-        let mut device_bytes = 0;
-        let mut host_bytes = 0;
-        // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
-        let status = unsafe {
-            cusolverDnXpotrf_bufferSize(
-                handle.cu(),
-                params.cu(),
-                flags::uplo(uplo),
-                i64::try_from(n)?,
-                T::CUDA_DATA_TYPE,
-                a_query.cast::<core::ffi::c_void>(),
-                i64::try_from(lda_query)?,
-                T::CUDA_COMPUTE_TYPE,
-                &mut device_bytes,
-                &mut host_bytes,
-            )
-        };
-        crate::cusolver_wrap::check("potrf buffer size", status)?;
-        // allocate the pair (a failed allocation is the CPU's `-1010`)
-        let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
-        // call the routine
-        potrf_work(device, order, uplo, n, a, lda, &params, &mut workspace, info)
+        run_cusolver_with_rules::<T>(device, "potrf", |raw_handle| {
+            // the row-major arm factors the tight packed scratch (`lda_t = n`);
+            // the query's size is address-independent, so that arm passes null
+            let (a_query, lda_query): (*const T, usize) = match order {
+                RowMajor => (std::ptr::null(), n.max(1)),
+                _ => (a.view().as_ptr(), lda),
+            };
+            let mut device_bytes = 0;
+            let mut host_bytes = 0;
+            // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
+            let status = unsafe {
+                cusolverDnXpotrf_bufferSize(
+                    raw_handle,
+                    params.cu(),
+                    flags::uplo(uplo),
+                    i64::try_from(n)?,
+                    T::CUDA_DATA_TYPE,
+                    a_query.cast::<core::ffi::c_void>(),
+                    i64::try_from(lda_query)?,
+                    T::CUDA_COMPUTE_TYPE,
+                    &mut device_bytes,
+                    &mut host_bytes,
+                )
+            };
+            if let Some(status) = check_or_decline("potrf buffer size", status)? {
+                return Ok(CusolverCallOutcome::Declined(status));
+            }
+            // allocate the pair (a failed allocation is the CPU's `-1010`)
+            let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+            // call the routine
+            // SAFETY: live operands; the workspace pair is the query's
+            unsafe { potrf_work_on_handle(device, raw_handle, order, uplo, n, a, lda, &params, &mut workspace, info) }
+        })
     }
 }
 

@@ -164,8 +164,8 @@ pub(super) fn controls(plan: CublasPlan, flags: &CudaRuntimeFlags, rt: Runtime) 
         },
         ComputePolicy::Emulated => match plan {
             CublasPlan::F64(_) | CublasPlan::C64(_) => {
-                if rt.cc.0 < 8 {
-                    return ExAsk::No("fixed-point emulation requires compute capability 8.0 or newer");
+                if let Err(why) = crate::compute_mode::cc_serves_fixedpoint(rt.cc) {
+                    return ExAsk::No(why);
                 }
                 if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT) {
                     return ExAsk::No("the loaded libcublas has no fixed-point FP64 emulation (13.0 or newer needed)");
@@ -194,8 +194,8 @@ pub(super) fn controls(plan: CublasPlan, flags: &CudaRuntimeFlags, rt: Runtime) 
                 })
             },
             CublasPlan::F32(_) => {
-                if !matches!(rt.cc, (10, 0) | (10, 3)) {
-                    return ExAsk::No("BF16x9 emulation requires compute capability 10.0 or 10.3");
+                if let Err(why) = crate::compute_mode::cc_serves_bf16x9(rt.cc) {
+                    return ExAsk::No(why);
                 }
                 if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9) {
                     return ExAsk::No("the loaded libcublas has no BF16x9 emulation (12.9 or newer needed)");

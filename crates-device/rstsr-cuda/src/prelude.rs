@@ -29,12 +29,11 @@ pub mod rstsr_traits {
 pub mod rstsr_structs {
     pub use crate::buffer::CudaBuffer;
     pub use crate::compute_mode::{
-        ComputeMode, ComputePolicy, ComputeRule, FixedMantissaBits, MatMulResolution, MatMulRoute, OutputType,
-        Reduction, ResolutionVerdict, WorkspaceOom, WorkspacePolicy, WorkspaceSizing,
+        CapabilityEntry, ComputeCapabilities, ComputeMode, ComputeOpFamily, ComputePolicy, ComputeRule,
+        FixedMantissaBits, MatMulResolution, MatMulRoute, OutputType, Reduction, ResolutionVerdict, WorkspaceOom,
+        WorkspacePolicy, WorkspaceSizing,
     };
     pub use crate::device::DeviceCuda;
-    #[cfg(cutensor_bindings)]
-    pub use crate::einsum::{CutensorCompute32F, CutensorCompute64F};
     pub use crate::event::CudaEvent;
     pub use crate::flags::CudaRuntimeFlags;
     pub use crate::linalg::LinalgPoison;

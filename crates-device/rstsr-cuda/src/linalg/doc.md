@@ -39,8 +39,9 @@ does, the routine asks the loaded library at run time
 (`cusolver_wrap::x_symbol`): the generic entry where the library exports its
 symbol, the legacy typed one otherwise, and the reason is in the routine's
 translation doc. `syevd` and `potrf` have
-only the generic form and call it outright; `sygvd` (13.2) stays on the legacy
-typed call for now.
+only the generic form and call it outright; `sygvd` has both (the generic
+`Xsygvd` from CUDA 13.2 on, the legacy typed call below it) and routes by
+the same gate as `sytrf`.
 
 `sytrf` and `sysv` carry both: the generic `Xsytrf` (CUDA 13.4) and the
 legacy typed `?sytrf` as its fallback, with the solve `Xsytrs`, whose pivots
@@ -85,6 +86,194 @@ with `astype`, and the seam narrows them back to the CPU's `i32`).
 `trsm` has no `_work` tier, as its CPU vendor file has none (cblas takes
 row-major natively).
 
+## Compute policy
+
+Every driver call — the `trsm` entry and each cuSOLVER routine a builder or a
+composite entry reaches — resolves the arithmetic the same way a matmul does:
+from the device's `compute_fallback` rules, keyed by the **output storage
+type**, in order, and never by a silent downgrade. The vocabulary
+([`OutputType`], [`ComputePolicy`], [`ComputeMode`], [`ComputeRule`]) and the
+resolution rule are the matmul's (see
+[the matmul configuration](crate::matmul#configuration)); this section is
+about what the two families here do with it. A composite entry (`qr`,
+`cho_solve`, `pinv`, `matrix_power`, `inv`, `solve_general`, ...) resolves the
+rules **per driver call**: a `qr` is a `geqrf` followed by an `orgqr`, and
+each asks the list afresh, so a rule that fits one routine and not the next
+runs the first and fails the second rather than serving both at the lower
+arithmetic.
+
+### The two families
+
+| family | routines | control surface | what proves engagement |
+|---|---|---|---|
+| `Blas3` | `trsm` | the cuBLAS handle math mode, plus the emulation controls and a call-scoped workspace for `Emulated` | the fixed-point mantissa readback (`f64`/`c64`); none on `f32`/`c32` |
+| `Cusolver` | `potrf`, `getrf`, `getrs`, `sytrf`, `hetrf`, `sytrs`, `hetrs`, `geqrf`, `orgqr`, `syevd`, `sygvd`, `gesvd` | cuSOLVER's own handle math mode (`cusolverDnSetMathMode`) and emulation strategy | nothing: cuSOLVER exposes no readback |
+
+Neither family has a per-call compute descriptor, so the arithmetic is a
+**handle** setting the vendor engages per routine and per toolkit. That is
+why the policy split of the matmul matters here: `Effective` and
+`Performant` are *procedure* policies — they commit to a setting, not to an
+outcome — while `Pedantic`, `Reduced` and `Emulated` are *arithmetic*
+policies, which the gate admits only on positive vendor proof. A routine that
+accepts the handle mode and then runs native arithmetic is **not** a fit for
+an arithmetic policy unless the vendor documents the engagement.
+
+### What each policy does here
+
+| policy | `Blas3` (`trsm`) | `Cusolver` |
+|---|---|---|
+| `Effective` | no control touched: the library's defaults and the process environment | the same |
+| `Pedantic` | `CUBLAS_PEDANTIC_MATH` on the handle (the pedantic compute type of a typed call); declines without `cublasSetMathMode` | cuSOLVER names no pedantic math mode: the rule pins `CUSOLVER_DEFAULT_MATH` and declines without `cusolverDnSetMathMode` |
+| `Performant` | the emulated math mode with the `PERFORMANT` strategy and a call-scoped workspace; needs the emulation capability, and a native result is acceptable once it fits | the emulated math mode (BF16x9 / fixed-point) with the `PERFORMANT` strategy; needs the emulation capability; never proof-checked, never refused by `verify_compute` or `WorkspacePolicy::None` |
+| `Reduced(Tf32)` | `CUBLAS_TF32_TENSOR_OP_MATH` on `f32` and `c32` only | refused: cuSOLVER has no reduced-precision math mode |
+| `Reduced(Fp16)`, `Reduced(Bf16)`, `Reduced(Acc16F)` | refused (no such BLAS-3 math mode; complex outputs have no 16-bit row) | refused |
+| `Emulated` on `f32` | BF16x9 (compute capability 10.0 or 10.3, cuBLAS 12.9+); refused elsewhere | BF16x9 (compute capability 10.0 or 10.3, cuSOLVER 12.0.7+ / CUDA 13.1+) |
+| `Emulated` on `f64`/`c64` | fixed-point (compute capability 8.0+, cuBLAS 13.0+) with a call-scoped workspace; `verify_compute` reads the retained bits back | fixed-point (compute capability 8.0+, cuSOLVER 12.2+ / CUDA 13.2+) |
+| `Emulated` + `FixedMantissaBits(n)` | the same, at `n` bits | the same, at `n` bits |
+
+`Pedantic` asks for the strictest mode each family names and declines where it
+cannot be set: BLAS-3 takes `CUBLAS_PEDANTIC_MATH`, cuSOLVER has no pedantic
+mode and pins its default. The promise stays "no looser than the default", not
+bitwise identity — the vendor engages a handle mode per routine and per toolkit
+(measured on one Blackwell card and CUDA 13.4: inert for `Strsm`/`Dtrsm`, slower
+for `Ctrsm`).
+
+### `verify_compute`, workspace and the two families differ
+
+`Emulated` is the one policy the two families treat differently, and the
+difference is the control surface:
+
+- **`trsm`** has the fixed-point mantissa readback. Under
+  `verify_compute == true` an emulated `f64`/`c64` solve wires a sentinel slot
+  into the control, synchronizes once after the call, and fails if emulation
+  did not run or the fixed count was not honoured (the trace prints
+  `verified=<bits>`). `Emulated` also needs a workspace, so
+  `WorkspacePolicy::None` refuses it before the call.
+- **cuSOLVER** has no readback at all. Under `verify_compute == true` the gate
+  **declines** `Emulated` rather than running an emulation it cannot check,
+  and the message says so. Its LAPACK work buffer is the routine's own
+  (queried per call, [Memory contract](#memory-contract)), independent of
+  `workspace_policy`: `WorkspacePolicy::None` does not refuse an emulated
+  cuSOLVER call.
+
+### Engagement is the vendor's, per routine
+
+A fitted arithmetic policy promises the control was set and the call was
+correct within the policy's tolerance — not that every routine of the family
+computed with that arithmetic. The vendor engages the handle mode per routine:
+on one Blackwell card and CUDA 13.4, `Dtrsm`/`Ztrsm` under the fixed-point
+mode return the emulated result while `Strsm`/`Ctrsm` honour TF32 only from
+`N = 1024` on; cuSOLVER's engagement varies by routine in the same way. No
+per-card or per-routine table is kept: a routine the vendor leaves native
+under a mode is the vendor's classification, and it changes with a toolkit
+upgrade. [`DeviceCuda::compute_capabilities`] reports what the gate *admits*
+per `(family, output, policy)` on this device and these libraries, before
+anything runs:
+
+```rust
+# use rstsr::prelude::*;
+# use rstsr_cuda::prelude_dev::*;
+# if !rstsr_cuda::registry::is_available() { return; }
+let caps = DeviceCuda::new(0).compute_capabilities();
+// admitted on this device and these libraries; not a promise of engagement
+let ok = caps.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Emulated);
+println!("{caps}");
+# let _ = ok;
+```
+
+### Exhaustion, and the trace
+
+The rule list is a fallback chain. A rule that does not fit (the gate refuses
+it, a symbol the loaded library lacks, a `CUBLAS_STATUS_NOT_SUPPORTED` or
+`ARCH_MISMATCH` from the call) advances silently; a list exhausted without a
+serving rule is an `UnImplemented` error naming the routine, the output type,
+every rule with its reason, and the fix — append `ComputePolicy::Effective`:
+
+```text
+cuda trsm: no compute rule serves the output type f64 (workspace_policy Auto { cap: 536870912 }); attempted:
+  rule#0 Reduced(Tf32): TF32 reduced precision applies to f32 and c32 outputs only;
+  append ComputePolicy::Effective to the compute_fallback rules to run with library-default arithmetic
+```
+
+`Effective` is never appended to a non-empty list: a device configured with
+`[Emulated]` for `f64` fails its `potrf` on a pre-Ampere card rather than
+silently factoring at native precision. An output type with no matching rule
+takes the built-in `[Effective]`.
+
+`trace_linalg` (default `false`) prints one stderr line per driver attempt,
+in the shape of `trace_matmul`:
+
+```text
+[rstsr-cuda linalg] op=potrf family=cusolver output=f64 rule=built-in policy=Effective verdict=ran
+[rstsr-cuda linalg] op=trsm family=blas3 output=f64 rule=rule#0 policy=Emulated verdict=ran verified=52
+[rstsr-cuda linalg] op=syevd family=cusolver output=f64 rule=rule#0 policy=Emulated verdict=declined (cuSOLVER provides no readback; ...)
+```
+
+### The rule vector names the fallback
+
+`compute_fallback` is an ordered list per output type and nothing is appended to
+a non-empty one: a rule that does not fit advances to the next rule the caller
+wrote, and an exhausted list raises. A policy one family serves and another does
+not is therefore the caller's to spell out — the same shape cuTENSOR already
+needs, where `Performant` never fits and `[Performant, Effective]` is the
+rescued spelling:
+
+```rust
+# use rstsr::prelude::*;
+# use rstsr_cuda::prelude_dev::*;
+# if !rstsr_cuda::registry::is_available() { return; }
+let mut f = CudaRuntimeFlags::default();
+// the fastest policy that fits, then the library default
+f.compute_fallback = [ComputePolicy::Performant, ComputePolicy::Effective]
+    .into_iter()
+    .flat_map(|policy| ComputeRule::for_types([OutputType::F32], policy))
+    .collect();
+let d = DeviceCuda::new(0).with_flags(f);
+# let _ = d;
+```
+
+`[Performant, Pedantic]` is the same shape with the strictest mode the family
+names after the fast one; `Pedantic` needs `cusolverDnSetMathMode` on cuSOLVER
+and `cublasSetMathMode` on BLAS-3, and declines without it. The list is resolved
+per driver call, so an entry that
+mixes families takes the first fitting rule at each call and fails at the one
+that cannot serve it. [`DeviceCuda::compute_capabilities`] answers which
+`(family, output, policy)` triples fit before anything runs.
+
+### Common issues
+
+**"`[Performant]` runs my matmul but `cholesky` raises `UnImplemented`."**
+Expected, and the error says why: it names the routine, the output type and
+every rule with its reason — for an `f32` `potrf` on a compute-capability 12.0
+card, `rule#0: BF16x9 emulation requires compute capability 10.0 or 10.3`. The
+policy is one value on every family; what differs is what the vendor can do
+with it on this device. On the GEMM routes `Performant` asks the vendor's
+`PERFORMANT` strategy and accepts a native answer, so it always fits; on BLAS-3
+and cuSOLVER it sets an emulated math mode with that strategy, so it fits only
+where that emulation does (BF16x9: compute capability 10.0 or 10.3;
+fixed-point: 8.0 or newer with cuSOLVER 12.2+ — on the 12.0 card above an `f64`
+factorization fits and an `f32` one does not). Append the fallback you accept —
+`Effective`, or `Pedantic` for the strictest mode the family names — to the rule
+vector;
+nothing is appended for you, by decision.
+
+**"Should `Performant` then mean the same thing on every family?"** Fitting it
+on the handle-mode families too, answering with native arithmetic where the
+emulation is incapable, was considered and rejected: the caller names the
+arithmetic it accepts, and a policy that answers native on its own is the silent
+downgrade the vocabulary exists to prevent (ADR-0017, "Considered"). The two
+strengths are documented here rather than unified.
+
+### Two facts of the `trsm` entry
+
+- `cublasZtrsm_v2` dispatches into cuBLASLt, which loads the `Complex<f64>`
+  scale with an aligned SIMD load while Rust aligns `Complex<f64>` to 8
+  bytes: the entry passes `alpha` from 16-byte-aligned storage.
+- `cublasSetWorkspace` is persistent on the handle, so the call-scoped
+  workspace of an emulation policy is followed by a stream reset (the
+  [`cublas_wrap`](crate::cublas_wrap) contract); the other policies leave the
+  library's default pool alone.
+
 ## Why twins
 
 `BlasDriverBaseAPI<T>` pins `Raw = Vec<T>` for every dtype, so
@@ -97,7 +286,7 @@ bound is narrowed.
 | CPU | CUDA |
 |---|---|
 | `B::driver_trsm(ColMajor, side, uplo, transa, diag, m, n, alpha, a, lda, b, ldb)` | `DeviceCuda::driver_trsm(&device, ColMajor, side, uplo, transa, diag, m, n, alpha, &a, &mut b)?` (the seam) → `T::trsm(&blas, side, uplo, transa, diag, m, n, alpha, ptr_a, lda, ptr_b, ldb)?` in the translation: enqueued on the handle's stream under the handle lock, at the handle's own math mode, the leading dimensions derived from the operands |
-| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in the translation the workspace-size query (a host call, made on every call), the (device, host) byte workspace pair (the host side pinned and word-aligned), then `cusolverDnXpotrf(handle, params, uplo, n, dataTypeA, ptr_a, lda, computeType, ..)` through `potrf_work`: enqueued, `info` written to device memory. The route is the generic entry, ungated on every supported toolkit |
+| `B::driver_potrf(ColMajor, uplo_call, n, a, lda) -> info` | `DeviceCuda::driver_potrf(&device, ColMajor, uplo_call, n, &mut a, lda, &info)?` (the seam) → in the translation the workspace-size query (a host call, made on every call), the (device, host) byte workspace pair (the host side pinned and word-aligned), then `cusolverDnXpotrf(handle, params, uplo, n, dataTypeA, ptr_a, lda, computeType, ..)` through `potrf_work_on_handle` in the compute-rule walk: enqueued, `info` written to device memory. The route is the generic entry, ungated on every supported toolkit |
 | `B::driver_syevd(order, jobz, uplo, n, a, lda, w) -> info` | `DeviceCuda::driver_syevd(&device, order, jobz, uplo, n, &mut a, w, &info)?` (the seam; `driver_sygvd(.., &mut a, &mut b, ..)`): `lda` derived from the operand in the translation, the two tiers of the CPU vendor file, `info` the builder's slot |
 | the `RowMajor` arm of `driver_impl/lapack/<family>/<routine>.rs`: `a_t` from `uninitialized_vec`, `orderchange_out_r2c/c2r_ix2_cpu_serial` | `layout`: `pack_r2c` (a `CudaBuffer` scratch, the `relayout2d` kernel) and `unpack_c2r` (the same kernel, the write-back) — the CPU bridge packs a full-matrix output, so this one packs; the flag-flip route of the one-triangle builders does not serve one |
 | `if *info != 0 { return *info; }` before the back-transpose | the write-back kernel reads the slot on the device and returns early on a nonzero `info`: the rule without a host wait |
@@ -352,3 +541,10 @@ a generalized one without it: `InvalidValue`), the subset request
 `itype` outside `1..=3` (the enum conversion, `InvalidValue`); the standard
 form ignores `eig_type`, as the CPU does. `eigvalsh` takes no driver name:
 it asks the same two builders for eigenvalues only.
+
+[`OutputType`]: crate::compute_mode::OutputType
+[`ComputePolicy`]: crate::compute_mode::ComputePolicy
+[`ComputeMode`]: crate::compute_mode::ComputeMode
+[`ComputeRule`]: crate::compute_mode::ComputeRule
+[`ComputeOpFamily`]: crate::compute_mode::ComputeOpFamily
+[`DeviceCuda::compute_capabilities`]: crate::device::DeviceCuda::compute_capabilities

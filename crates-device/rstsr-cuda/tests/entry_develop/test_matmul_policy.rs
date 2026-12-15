@@ -529,9 +529,14 @@ fn policies_complex() {
             check_complex::<Complex<f64>>(&d, &format!("c64 {name}, {forced:?}"), m, k, n, 1e-13, c64.0, c64.1);
         }
     }
-    // an input down-conversion does not fit a c32 output: the only rule is exhausted
+    // TF32 fits a c32 output across the driver chain (cuBLASLt, cublasGemmEx, classic cublas)
     let to_c32 = |z: f64| Complex::new(z as f32, 0.0f32);
-    for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16] {
+    for forced in drivers(classic_math_mode_served()) {
+        let d = device(forced, |f| f.compute_fallback = c32_rule(ComputePolicy::Reduced(Reduction::Tf32)));
+        check_complex::<Complex<f32>>(&d, &format!("c32 tf32, {forced:?}"), m, k, n, 1e-2, c32.0, c32.1);
+    }
+    // the other input down-conversions do not fit a c32 output: the only rule is exhausted
+    for reduction in [Reduction::Fp16, Reduction::Bf16] {
         let policy = ComputePolicy::Reduced(reduction);
         let d = device(MatMulDrivers::all(), |f| f.compute_fallback = c32_rule(policy));
         let msg = matmul_err_stored::<Complex<f32>>(&d, to_c32, data(4, 5), data(4, 6));
@@ -1173,7 +1178,8 @@ fn expected_tolerance(output: OutputType, policy: ComputePolicy, bf16x9: bool) -
             OutputType::F16 | OutputType::BF16 => 2e-2,
             _ => unreachable!("the matrix covers every output type"),
         }),
-        Reduced(Reduction::Tf32 | Reduction::Fp16) => (output == OutputType::F32).then_some(1e-2),
+        Reduced(Reduction::Tf32) => matches!(output, OutputType::F32 | OutputType::C32).then_some(1e-2),
+        Reduced(Reduction::Fp16) => (output == OutputType::F32).then_some(1e-2),
         Reduced(Reduction::Bf16) => (output == OutputType::F32).then_some(5e-2),
         Reduced(Reduction::Acc16F) => (output == OutputType::F16).then_some(5e-3),
         Emulated => match output {

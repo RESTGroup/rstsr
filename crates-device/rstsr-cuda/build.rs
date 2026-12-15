@@ -27,6 +27,9 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(cutensor_bindings)");
     println!("cargo:rustc-check-cfg=cfg(cutensor_dynamic_loading)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_x_symbols)");
+    println!("cargo:rustc-check-cfg=cfg(cusolver_xsygvd)");
+    println!("cargo:rustc-check-cfg=cfg(cusolver_emulation_math)");
+    println!("cargo:rustc-check-cfg=cfg(cusolver_fixedpoint_mantissa)");
 
     let (major, minor) = cudarc_cuda_version().unwrap_or((0, 0));
     if (major, minor) >= (12, 9) {
@@ -35,9 +38,22 @@ fn main() {
     if (major, minor) >= (13, 0) {
         println!("cargo:rustc-cfg=cublas_fixedpoint_math");
     }
+    // `cusolverDnGet/SetMathMode` and `cusolverDnGet/SetEmulationStrategy` are new in cuSOLVER 13.0
+    // (cudarc declares them from `cuda-13000` on)
+    if (major, minor) >= (13, 0) {
+        println!("cargo:rustc-cfg=cusolver_emulation_math");
+    }
+    // `cusolverDnGet/SetFixedPointEmulationMantissaControl` and `MaxMantissaBitCount` from 13.2 on
+    if (major, minor) >= (13, 2) {
+        println!("cargo:rustc-cfg=cusolver_fixedpoint_mantissa");
+    }
     // the cuSOLVER generic indefinite entries (Xsytrf/Xhetrf/Xhetrs) are 13.4+
     if (major, minor) >= (13, 4) {
         println!("cargo:rustc-cfg=cusolver_x_symbols");
+    }
+    // the cuSOLVER generic eigensolver (Xsygvd) is 13.2+
+    if (major, minor) >= (13, 2) {
+        println!("cargo:rustc-cfg=cusolver_xsygvd");
     }
     if cutensor_bindings(Some((major, minor))) {
         println!("cargo:rustc-cfg=cutensor_bindings");
@@ -92,31 +108,36 @@ fn cudarc_cuda_version() -> Option<(u32, u32)> {
 
 /// The CUDA version whose `cuda-XXXXX` feature is enabled, if any.
 ///
-/// The order mirrors `cudarc`'s `SUPPORTED_CUDA_VERSIONS`: when several pins are enabled (Cargo
-/// may unify them from different dependents), the highest one is the version cudarc compiles.
+/// Cargo exposes every enabled feature as `CARGO_FEATURE_<NAME>`, and a cudarc pin is spelled
+/// `cuda-{major}0{minor}0`, so any pin cudarc supports resolves here without a list to extend: a
+/// newer toolkit does not silently disable the crate's cfgs.
 fn cuda_version_from_features() -> Option<(u32, u32)> {
-    const VERSION_FEATURES: &[(u32, u32, &str)] = &[
-        (13, 4, "CARGO_FEATURE_CUDA_13040"),
-        (13, 3, "CARGO_FEATURE_CUDA_13030"),
-        (13, 2, "CARGO_FEATURE_CUDA_13020"),
-        (13, 1, "CARGO_FEATURE_CUDA_13010"),
-        (13, 0, "CARGO_FEATURE_CUDA_13000"),
-        (12, 9, "CARGO_FEATURE_CUDA_12090"),
-        (12, 8, "CARGO_FEATURE_CUDA_12080"),
-        (12, 6, "CARGO_FEATURE_CUDA_12060"),
-        (12, 5, "CARGO_FEATURE_CUDA_12050"),
-        (12, 4, "CARGO_FEATURE_CUDA_12040"),
-        (12, 3, "CARGO_FEATURE_CUDA_12030"),
-        (12, 2, "CARGO_FEATURE_CUDA_12020"),
-        (12, 1, "CARGO_FEATURE_CUDA_12010"),
-        (12, 0, "CARGO_FEATURE_CUDA_12000"),
-        (11, 8, "CARGO_FEATURE_CUDA_11080"),
-        (11, 7, "CARGO_FEATURE_CUDA_11070"),
-        (11, 6, "CARGO_FEATURE_CUDA_11060"),
-        (11, 5, "CARGO_FEATURE_CUDA_11050"),
-        (11, 4, "CARGO_FEATURE_CUDA_11040"),
-    ];
-    VERSION_FEATURES.iter().find(|(_, _, var)| std::env::var_os(var).is_some()).map(|&(major, minor, _)| (major, minor))
+    let (version, unknown) = highest_pin(std::env::vars().map(|(name, _)| name));
+    for name in unknown {
+        println!("cargo:warning=rstsr-cuda: ignoring the CUDA pin feature `{name}`: unrecognized version spelling");
+    }
+    version
+}
+
+/// The highest cudarc pin among the enabled feature names, and the pin names whose spelling this
+/// build script cannot read. A `cuda-*` feature that is not numeric is not a pin.
+fn highest_pin(names: impl Iterator<Item = String>) -> (Option<(u32, u32)>, Vec<String>) {
+    let mut best: Option<(u32, u32)> = None;
+    let mut unknown = Vec::new();
+    for name in names {
+        let Some(digits) = name.strip_prefix("CARGO_FEATURE_CUDA_") else { continue };
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            continue;
+        }
+        match parse_cudarc_version(digits) {
+            Some(version) => match best {
+                Some(current) if current >= version => {},
+                _ => best = Some(version),
+            },
+            None => unknown.push(name),
+        }
+    }
+    (best, unknown)
 }
 
 /// Parse the `{major}0{minor}0` spelling `cudarc` matches `CUDARC_CUDA_VERSION` against: `12060`
@@ -167,5 +188,32 @@ mod tests {
         assert!(!super::cutensor_bindings(Some((11, 4))));
         assert!(!super::cutensor_bindings(Some((0, 0))));
         assert!(!super::cutensor_bindings(None));
+    }
+
+    /// Any pin cudarc supports resolves without a list to extend; the highest enabled pin wins, and
+    /// a spelling this build script cannot read is reported instead of silently ignored.
+    #[test]
+    fn pins_resolve_without_a_list() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::highest_pin(names(&["CARGO_FEATURE_CUDA_13040"]).into_iter()).0, Some((13, 4)));
+        // pins this crate has never heard of
+        assert_eq!(super::highest_pin(names(&["CARGO_FEATURE_CUDA_13050"]).into_iter()).0, Some((13, 5)));
+        assert_eq!(super::highest_pin(names(&["CARGO_FEATURE_CUDA_14000"]).into_iter()).0, Some((14, 0)));
+        // the highest of several enabled pins
+        assert_eq!(
+            super::highest_pin(names(&["CARGO_FEATURE_CUDA_12060", "CARGO_FEATURE_CUDA_13020"]).into_iter()).0,
+            Some((13, 2))
+        );
+        // a non-pin feature is not a version
+        assert_eq!(
+            super::highest_pin(
+                names(&["CARGO_FEATURE_CUDA_VERSION_FROM_BUILD_SYSTEM", "CARGO_FEATURE_DOCS"]).into_iter()
+            ),
+            (None, Vec::new())
+        );
+        // an unreadable pin spelling is reported, never silently dropped
+        let (version, unknown) = super::highest_pin(names(&["CARGO_FEATURE_CUDA_13100"]).into_iter());
+        assert_eq!(version, None);
+        assert_eq!(unknown, vec!["CARGO_FEATURE_CUDA_13100".to_string()]);
     }
 }

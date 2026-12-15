@@ -14,7 +14,6 @@
 use crate::cutensor_wrap::CutensorDType;
 use crate::dtype::CudaDType;
 use crate::einsum::engine::{alloc_contig, contig_layout, run_step, Family};
-use crate::einsum::flags::CutensorComputeMode;
 use crate::einsum::parse::{self, Problem, ZeroCase};
 use crate::prelude_dev::*;
 use rstsr_dtype_traits::{DTypeCastAPI, DTypePromoteAPI};
@@ -41,7 +40,7 @@ pub(crate) fn tensordot_into<T>(
     mut out: TensorViewMut<'_, T, DeviceCuda, IxD>,
 ) -> Result<()>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     if dev.ordinal_obj().cutensor().is_none() {
@@ -68,9 +67,6 @@ where
         ZeroCase::Zerofill => return fill_zeros(dev, out),
     }
 
-    let flags = dev.flags();
-    let desc = <T as CutensorComputeMode>::cutensor_descriptor(<T as CutensorComputeMode>::cutensor_mode(&flags))?;
-    let strict = <T as CutensorComputeMode>::cutensor_strict()?;
     let modes_d: Vec<i32> = problem.output_subscript.chars().map(|c| problem.mode(c)).collect();
 
     let terms: Vec<&str> = problem.input_subscripts.split(',').collect();
@@ -80,16 +76,7 @@ where
     let a_pre = view_with_layout(a, pa.layout.clone())?;
     let b_pre = view_with_layout(b, pb.layout.clone())?;
 
-    run_step::<T>(
-        dev,
-        Family::Contract,
-        &vec![(&a_pre, &pa), (&b_pre, &pb)],
-        &mut out,
-        &modes_d,
-        &format!("{:?}", <T as CutensorComputeMode>::cutensor_mode(&flags)),
-        desc,
-        strict,
-    )
+    run_step::<T>(dev, Family::Contract, &vec![(&a_pre, &pa), (&b_pre, &pb)], &mut out, &modes_d)
 }
 
 /// The same storage carried onto a fresh layout (a step's prepared view).
@@ -137,7 +124,7 @@ pub(crate) fn tensordot_with_option_output<T, DA, DB>(
     output: Option<TensorViewMut<'_, T, DeviceCuda, IxD>>,
 ) -> Result<Option<Tensor<T, DeviceCuda, IxD>>>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
     DA: DimAPI,
     DB: DimAPI,
@@ -189,7 +176,7 @@ pub fn tensordot<T, DA, DB>(
     axes: impl TryInto<AxesPairIndex<isize>, Error: Into<Error>>,
 ) -> Tensor<T, DeviceCuda, IxD>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
     DA: DimAPI,
     DB: DimAPI,
@@ -204,7 +191,7 @@ pub fn tensordot_f<T, DA, DB>(
     axes: impl TryInto<AxesPairIndex<isize>, Error: Into<Error>>,
 ) -> Result<Tensor<T, DeviceCuda, IxD>>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
     DA: DimAPI,
     DB: DimAPI,
@@ -221,7 +208,7 @@ pub fn tensordot_with_output<T, DA, DB, DC>(
     axes: impl TryInto<AxesPairIndex<isize>, Error: Into<Error>>,
     output: impl TensorViewMutAPI<Type = T, Backend = DeviceCuda, Dim = DC>,
 ) where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
     DA: DimAPI,
     DB: DimAPI,
@@ -238,7 +225,7 @@ pub fn tensordot_with_output_f<T, DA, DB, DC>(
     mut output: impl TensorViewMutAPI<Type = T, Backend = DeviceCuda, Dim = DC>,
 ) -> Result<()>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
     DA: DimAPI,
     DB: DimAPI,
@@ -259,7 +246,7 @@ where
     DB: DimAPI,
     DC: DimAPI,
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     fn tensordot(
@@ -304,7 +291,7 @@ where
         + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>,
     TA: CudaDType + DTypePromoteAPI<TB, Res = TC> + DTypeCastAPI<TC>,
     TB: CudaDType + DTypeCastAPI<TC>,
-    TC: CutensorDType + CutensorComputeMode,
+    TC: CutensorDType,
     TC::Scalar: num::One,
 {
     fn ext_tensordot(

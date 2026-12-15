@@ -2,7 +2,7 @@
 //! (ADR-0009), tier for tier — the generic 64-bit entry (`dataTypeA` and the
 //! compute type select the scalar, where the CPU file calls one typed FFI
 //! entry per dtype), the `_work` tier with the
-//! layout branch ([`syevd_work`]) and the driver tier with query, workspace
+//! layout branch (`syevd_work`) and the driver tier with query, workspace
 //! and the compute call as two statements (the [`CusolverSyevdDriverAPI`]
 //! impl for [`DeviceCuda`]). The builder above it
 //! (`linalg/lapack_eigh/syevd.rs`) holds the seam trait and maps `info` (the
@@ -23,6 +23,7 @@
 //! The file name carries the route: `xsyevd` calls the generic entry, and a
 //! legacy fallback would be `syevd.rs`.
 
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::{flags, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
@@ -45,8 +46,9 @@ use cudarc::cusolver::sys::{cusolverDnXsyevd, cusolverDnXsyevd_bufferSize};
 /// `a` a live `[n, n]` operand on the device; `w` `n` reals; `workspace` the
 /// pair sized by the driver tier's query; all on the device's stream.
 #[allow(clippy::too_many_arguments)]
-pub(crate) unsafe fn syevd_work<T: CudaBlasFloat<Real: CudaDType> + CusolverScalar>(
+unsafe fn syevd_work_on_handle<T: CudaBlasFloat<Real: CudaDType> + CusolverScalar>(
     device: &DeviceCuda,
+    raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
     order: FlagOrder,
     jobz: char,
     uplo: FlagUpLo,
@@ -56,11 +58,7 @@ pub(crate) unsafe fn syevd_work<T: CudaBlasFloat<Real: CudaDType> + CusolverScal
     params: &Params,
     workspace: &mut XWorkspace,
     info: &InfoSlot,
-) -> Result<()> {
-    let handle = device
-        .stream()
-        .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+) -> Result<CusolverCallOutcome> {
     // Check leading dimension(s): the CPU thunk's `-5` is a host check here,
     // raised as the builder's `testify_ld` raises it (device memory is not
     // written from the host)
@@ -74,7 +72,7 @@ pub(crate) unsafe fn syevd_work<T: CudaBlasFloat<Real: CudaDType> + CusolverScal
     // SAFETY: live operands; the workspace pair is sized by the driver tier
     let status = unsafe {
         cusolverDnXsyevd(
-            handle.cu(),
+            raw_handle,
             params.cu(),
             flags::jobz(jobz)?,
             flags::uplo(uplo),
@@ -92,9 +90,47 @@ pub(crate) unsafe fn syevd_work<T: CudaBlasFloat<Real: CudaDType> + CusolverScal
             info.device_ptr(),
         )
     };
-    crate::cusolver_wrap::check("syevd", status)?;
-    // Transpose output matrices (the CPU thunk: only on `info == 0`)
-    unpack_c2r(device, order, &packed, a.view_mut(), "A", info)
+    let outcome = match check_or_decline("syevd", status)? {
+        None => CusolverCallOutcome::Ran,
+        Some(status) => CusolverCallOutcome::Declined(status),
+    };
+    // a declined call returns before the write-back, which only runs on a
+    // computed matrix (the CPU thunk: only on `info == 0`)
+    if matches!(outcome, CusolverCallOutcome::Declined(_)) {
+        return Ok(outcome);
+    }
+    unpack_c2r(device, order, &packed, a.view_mut(), "A", info)?;
+    Ok(outcome)
+}
+
+/// The LAPACKE `_work` tier of `syevd`: the layout branch of the CPU
+/// thunk on the device's own handle. See [`syevd_work_on_handle`].
+///
+/// # Safety
+/// See [`syevd_work_on_handle`].
+#[cfg_attr(not(test), allow(dead_code))] // the tier twin of the CPU `_work`; the drivers run the rules
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn syevd_work<T: CudaBlasFloat<Real: CudaDType> + CusolverScalar>(
+    device: &DeviceCuda,
+    order: FlagOrder,
+    jobz: char,
+    uplo: FlagUpLo,
+    n: usize,
+    a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    w: *mut T::Real,
+    params: &Params,
+    workspace: &mut XWorkspace,
+    info: &InfoSlot,
+) -> Result<()> {
+    let handle = device
+        .stream()
+        .cusolver()
+        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+    // SAFETY: live operands; the workspace pair is sized by the driver tier
+    match unsafe { syevd_work_on_handle(device, handle.cu(), order, jobz, uplo, n, a, w, params, workspace, info)? } {
+        CusolverCallOutcome::Ran => Ok(()),
+        CusolverCallOutcome::Declined(status) => crate::cusolver_wrap::check("syevd", status),
+    }
 }
 
 /// The LAPACKE high tier of `syevd`: the workspace query (cuSOLVER's
@@ -115,43 +151,46 @@ where
         w: *mut T::Real,
         info: &InfoSlot,
     ) -> Result<()> {
-        let handle = device
-            .stream()
-            .cusolver()
-            .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-        // Query optimal working array(s) size: the row-major arm factors the
-        // packed scratch; the query's size is address-independent, so that arm
-        // passes null
-        let (a_query, lda_query): (*const T, usize) = match order {
-            ColMajor => (a.view().as_ptr(), a.view().testify_ld(ColMajor, "A")?),
-            RowMajor => (std::ptr::null(), n.max(1)),
-        };
         let params = Params::new_f()?;
-        let mut device_bytes = 0;
-        let mut host_bytes = 0;
-        // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
-        let status = unsafe {
-            cusolverDnXsyevd_bufferSize(
-                handle.cu(),
-                params.cu(),
-                flags::jobz(jobz)?,
-                flags::uplo(uplo),
-                i64::try_from(n)?,
-                T::CUDA_DATA_TYPE,
-                a_query.cast::<core::ffi::c_void>(),
-                i64::try_from(lda_query)?,
-                T::CUDA_W_TYPE,
-                w.cast::<core::ffi::c_void>(),
-                T::CUDA_COMPUTE_TYPE,
-                &mut device_bytes,
-                &mut host_bytes,
-            )
-        };
-        crate::cusolver_wrap::check("syevd buffer size", status)?;
-        // allocate the pair (a failed allocation is the CPU's `-1010`)
-        let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
-        // call the routine
-        syevd_work(device, order, jobz, uplo, n, a, w, &params, &mut workspace, info)
+        run_cusolver_with_rules::<T>(device, "syevd", |raw_handle| {
+            // Query optimal working array(s) size: the row-major arm factors the
+            // packed scratch; the query's size is address-independent, so that arm
+            // passes null
+            let (a_query, lda_query): (*const T, usize) = match order {
+                ColMajor => (a.view().as_ptr(), a.view().testify_ld(ColMajor, "A")?),
+                RowMajor => (std::ptr::null(), n.max(1)),
+            };
+            let mut device_bytes = 0;
+            let mut host_bytes = 0;
+            // SAFETY: the sizes are host outputs; `a_query` is null or the live operand
+            let status = unsafe {
+                cusolverDnXsyevd_bufferSize(
+                    raw_handle,
+                    params.cu(),
+                    flags::jobz(jobz)?,
+                    flags::uplo(uplo),
+                    i64::try_from(n)?,
+                    T::CUDA_DATA_TYPE,
+                    a_query.cast::<core::ffi::c_void>(),
+                    i64::try_from(lda_query)?,
+                    T::CUDA_W_TYPE,
+                    w.cast::<core::ffi::c_void>(),
+                    T::CUDA_COMPUTE_TYPE,
+                    &mut device_bytes,
+                    &mut host_bytes,
+                )
+            };
+            if let Some(status) = check_or_decline("syevd buffer size", status)? {
+                return Ok(CusolverCallOutcome::Declined(status));
+            }
+            // allocate the pair (a failed allocation is the CPU's `-1010`)
+            let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+            // call the routine
+            // SAFETY: live operands; the workspace pair is the query's
+            unsafe {
+                syevd_work_on_handle(device, raw_handle, order, jobz, uplo, n, a, w, &params, &mut workspace, info)
+            }
+        })
     }
 }
 #[cfg(test)]

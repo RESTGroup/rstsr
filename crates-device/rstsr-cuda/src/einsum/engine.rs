@@ -1,5 +1,5 @@
 //! The step executor: run one contraction step through the `cutensor_wrap`
-//! one-shots, with the retry ladder and the trace line.
+//! one-shots, with the compute rule walk and the trace line.
 //!
 //! Four families, chosen by the step's operand count and label sets:
 //! - **contract** — two operands; every input label absent from the step output is summed (Hadamard
@@ -15,16 +15,18 @@
 //! false` (`NoOptimize`) gives one step of all operands, served as a contraction (two), a
 //! trinary (three) or refused (four or more).
 //!
-//! Every step is the overwrite form (`beta = 0`, `c = None`). The retry
-//! ladder is shared: the resolved descriptor, then the strict one when they
-//! differ (a descriptor the hardware declines at plan), then a materialized
-//! retry when a stride-0 broadcast input was declined (an old cuTENSOR
-//! rejects it at the descriptor). Bounded at three attempts; a decline that
-//! survives them is returned.
+//! Every step is the overwrite form (`beta = 0`, `c = None`). The compute policy of each step is
+//! the device's `compute_fallback` rule list: the gate in [`super::flags`] names the descriptor
+//! per rule and the executor resolves it; a decline (a missing symbol, a refused policy, a plan
+//! the library declines) makes the rule not fit and the list advances — never a silent downgrade
+//! to the strict descriptor. The one retry inside a rule is the stride-0 materialization (a
+//! layout retry; the descriptor stays the rule's own). A rule list exhausted without a serving
+//! rule raises.
 
+use crate::compute_mode::{resolve_rules_for_output, rule_label, ComputePolicy, OutputType};
 use crate::cutensor_wrap::CutensorDType;
 use crate::einsum::cache;
-use crate::einsum::flags::CutensorComputeMode;
+use crate::einsum::flags::{cutensor_controls, CutensorAsk};
 use crate::einsum::parse::{OperandPlan, Problem};
 use crate::einsum::path;
 use crate::einsum::tensordot::view_with_layout;
@@ -46,14 +48,9 @@ pub(crate) fn run_plan<T>(
     mut out: TensorViewMut<'_, T, DeviceCuda, IxD>,
 ) -> Result<()>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
-    let flags = dev.flags();
-    let desc = <T as CutensorComputeMode>::cutensor_descriptor(<T as CutensorComputeMode>::cutensor_mode(&flags))?;
-    let strict = <T as CutensorComputeMode>::cutensor_strict()?;
-    let mode_name = format!("{:?}", <T as CutensorComputeMode>::cutensor_mode(&flags));
-
     /// One pending operand of the path: a user view, or an owned
     /// intermediate.
     // both variants are used as they are; boxing `Temp` would allocate once per step
@@ -122,13 +119,13 @@ where
 
         let family = family_of(n, &step.inputs[0], &step.output)?;
         if last {
-            run_step::<T>(dev, family, &ops, &mut out, &modes_d, &mode_name, desc, strict)?;
+            run_step::<T>(dev, family, &ops, &mut out, &modes_d)?;
             return Ok(());
         }
 
         // An intermediate: fresh and contiguous in the step's subscript order.
         let mut temp = alloc_contig::<T>(dev, &target_shape)?;
-        run_step::<T>(dev, family, &ops, &mut temp.view_mut(), &modes_d, &mode_name, desc, strict)?;
+        run_step::<T>(dev, family, &ops, &mut temp.view_mut(), &modes_d)?;
         slots.push(Slot::Temp(temp));
     }
     // The last step returns; a path with only intermediate steps cannot exist.
@@ -193,7 +190,10 @@ pub(crate) fn materialize<T: CutensorDType>(
 }
 
 /// One attempt of a step: the cached plan execute (created on a miss),
-/// overwrite form.
+/// overwrite form. Returns `Ok(true)` if the step ran, or `Ok(false)` when
+/// `require_nonzero_workspace` rejected a zero-workspace native fallback
+/// before enqueuing.
+#[allow(clippy::too_many_arguments)]
 fn attempt<T>(
     dev: &DeviceCuda,
     family: Family,
@@ -202,31 +202,35 @@ fn attempt<T>(
     d: &mut TensorViewMut<'_, T, DeviceCuda, IxD>,
     modes_d: &[i32],
     compute: sys::cutensorComputeDescriptor_t,
-) -> Result<()>
+    require_nonzero_workspace: bool,
+) -> Result<bool>
 where
     T: CutensorDType,
     T::Scalar: num::One,
 {
-    cache::execute::<T>(dev, family, subscripts, ops, d, modes_d, compute)
+    cache::execute::<T>(dev, family, subscripts, ops, d, modes_d, compute, require_nonzero_workspace)
 }
 
-/// Run one step with the retry ladder.
-#[allow(clippy::too_many_arguments)]
+/// Run one step through the device's compute rule list: the gate names the
+/// descriptor per rule, the executor resolves it, and a decline makes the
+/// list advance. The stride-0 materialization retry is a layout retry and
+/// keeps the rule's own descriptor.
 pub(crate) fn run_step<T>(
     dev: &DeviceCuda,
     family: Family,
     ops: &Operands<'_, '_, T>,
     d: &mut TensorViewMut<'_, T, DeviceCuda, IxD>,
     modes_d: &[i32],
-    mode_name: &str,
-    desc: sys::cutensorComputeDescriptor_t,
-    strict_desc: sys::cutensorComputeDescriptor_t,
 ) -> Result<()>
 where
     T: CutensorDType,
     T::Scalar: num::One,
 {
-    let trace = dev.flags().trace_einsum;
+    let flags = dev.flags();
+    let trace = flags.trace_einsum;
+    let output = OutputType::of_type_f::<T>()?;
+    let rules = resolve_rules_for_output(Some(output), &flags.compute_fallback, None, output.name())?;
+    let cc = dev.compute_capability_f()?;
     // The trace speaks in the modes the plan saw (the cache's key facts).
     let subscripts = format!(
         "{} -> {:?}",
@@ -234,33 +238,71 @@ where
         modes_d
     );
 
-    let mut err = attempt::<T>(dev, family, &subscripts, ops, d, modes_d, desc);
-    if err.is_err() && cutensor_wrap::is_decline(err.as_ref().unwrap_err()) && desc != strict_desc {
-        if trace {
-            eprintln!("cuda einsum: step {subscripts} ({mode_name}) declined, retrying the strict descriptor");
+    let mut reasons: Vec<String> = Vec::new();
+    for rule in &rules {
+        let label = rule_label(rule.rule_index);
+        let does_not_fit = |reasons: &mut Vec<String>, why: String| {
+            if trace {
+                eprintln!("cuda einsum: rule {label} ({}) does not fit: {why}", rule.mode);
+            }
+            reasons.push(format!("{label}: {why}"));
+        };
+        let desc = match cutensor_controls(output, rule.mode, &flags, cc) {
+            CutensorAsk::No(why) => {
+                does_not_fit(&mut reasons, why.to_string());
+                continue;
+            },
+            CutensorAsk::Run(desc) => match desc.resolve() {
+                Ok(desc) => desc,
+                Err(err) => {
+                    does_not_fit(&mut reasons, format!("{err}"));
+                    continue;
+                },
+            },
+        };
+        let require_ws = rule.mode.policy == ComputePolicy::Emulated;
+        let mut err = attempt::<T>(dev, family, &subscripts, ops, d, modes_d, desc, require_ws);
+        // a layout retry: the descriptor stays the rule's own
+        if err.is_err()
+            && cutensor_wrap::is_decline(err.as_ref().unwrap_err())
+            && ops.iter().any(|(_, p)| p.has_stride0)
+        {
+            if trace {
+                eprintln!("cuda einsum: step {subscripts} declined, materializing the broadcast operands");
+            }
+            let temps: Vec<Tensor<T, DeviceCuda, IxD>> =
+                ops.iter().map(|(v, _)| materialize::<T>(dev, v)).collect::<Result<_>>()?;
+            let plans2: Vec<OperandPlan> = ops
+                .iter()
+                .zip(temps.iter())
+                .map(|((_, p), t)| OperandPlan {
+                    layout: t.layout().clone(),
+                    modes: p.modes.clone(),
+                    has_stride0: false,
+                })
+                .collect();
+            let views2: Vec<TensorView<'_, T, DeviceCuda, IxD>> = temps.iter().map(|t| t.view()).collect();
+            let ops2: Operands<'_, '_, T> = views2.iter().zip(plans2.iter()).collect();
+            err = attempt::<T>(dev, family, &subscripts, &ops2, d, modes_d, desc, require_ws);
         }
-        err = attempt::<T>(dev, family, &subscripts, ops, d, modes_d, strict_desc);
-    }
-    if err.is_err() && cutensor_wrap::is_decline(err.as_ref().unwrap_err()) && ops.iter().any(|(_, p)| p.has_stride0) {
-        if trace {
-            eprintln!("cuda einsum: step {subscripts} declined, materializing the broadcast operands");
+        match err {
+            // the emulation's proof is the plan: a zero-workspace plan is native 64F (nothing
+            // enqueued)
+            Ok(false) => {
+                does_not_fit(&mut reasons, "cuTENSOR fell back to native 64F at this workspace cap".to_string());
+            },
+            Ok(true) => return Ok(()),
+            Err(err) if cutensor_wrap::is_decline(&err) => {
+                does_not_fit(&mut reasons, format!("cuTENSOR declined at plan: {err}"));
+            },
+            Err(err) => return Err(err),
         }
-        // The last attempt runs the strict descriptor when the resolved one
-        // differs, covering a problem that needs both (a hardware-declined
-        // mode and an old cuTENSOR's stride-0 refusal).
-        let desc3 = if desc != strict_desc { strict_desc } else { desc };
-        let temps: Vec<Tensor<T, DeviceCuda, IxD>> =
-            ops.iter().map(|(v, _)| materialize::<T>(dev, v)).collect::<Result<_>>()?;
-        let plans2: Vec<OperandPlan> = ops
-            .iter()
-            .zip(temps.iter())
-            .map(|((_, p), t)| OperandPlan { layout: t.layout().clone(), modes: p.modes.clone(), has_stride0: false })
-            .collect();
-        let views2: Vec<TensorView<'_, T, DeviceCuda, IxD>> = temps.iter().map(|t| t.view()).collect();
-        let ops2: Operands<'_, '_, T> = views2.iter().zip(plans2.iter()).collect();
-        err = attempt::<T>(dev, family, &subscripts, &ops2, d, modes_d, desc3);
     }
-    let _ = mode_name;
-    err?;
-    Ok(())
+    rstsr_raise!(
+        UnImplemented,
+        "cuda einsum: step '{subscripts}' with a {} output has no serving compute rule (attempted: {}); append \
+         ComputePolicy::Effective to the compute_fallback rules to run with library-default arithmetic",
+        output.name(),
+        reasons.join("; ")
+    )?
 }

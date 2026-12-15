@@ -12,7 +12,8 @@
 //! The file name carries the route: `xgetrs` calls the generic entry, and a
 //! legacy fallback would be `getrs.rs`.
 
-use crate::cusolver_wrap::{check, flags, CusolverScalar, Params};
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
+use crate::cusolver_wrap::{flags, CusolverScalar, Params};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
@@ -40,30 +41,31 @@ pub(crate) unsafe fn getrs_solve<T: CudaBlasFloat + CusolverScalar>(
     ldb: usize,
     info: &InfoSlot,
 ) -> Result<()> {
-    let handle = device
-        .stream()
-        .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    let params = Params::new_f()?;
-    // SAFETY: the caller guarantees live operands
-    let status = unsafe {
-        cusolverDnXgetrs(
-            handle.cu(),
-            params.cu(),
-            flags::trans(trans)?,
-            i64::try_from(n)?,
-            i64::try_from(nrhs)?,
-            T::CUDA_DATA_TYPE,
-            a.cast::<core::ffi::c_void>(),
-            i64::try_from(lda)?,
-            ipiv,
-            T::CUDA_DATA_TYPE,
-            b.cast::<core::ffi::c_void>(),
-            i64::try_from(ldb)?,
-            info.device_ptr(),
-        )
-    };
-    check("getrs", status)
+    run_cusolver_with_rules::<T>(device, "getrs", |raw_handle| {
+        let params = Params::new_f()?;
+        // SAFETY: the caller guarantees live operands
+        let status = unsafe {
+            cusolverDnXgetrs(
+                raw_handle,
+                params.cu(),
+                flags::trans(trans)?,
+                i64::try_from(n)?,
+                i64::try_from(nrhs)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<core::ffi::c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_DATA_TYPE,
+                b.cast::<core::ffi::c_void>(),
+                i64::try_from(ldb)?,
+                info.device_ptr(),
+            )
+        };
+        Ok(match check_or_decline("getrs", status)? {
+            None => CusolverCallOutcome::Ran,
+            Some(status) => CusolverCallOutcome::Declined(status),
+        })
+    })
 }
 
 #[cfg(test)]

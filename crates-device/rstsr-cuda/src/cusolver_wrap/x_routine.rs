@@ -2,6 +2,7 @@
 //! the (device, host) byte workspace pair the X routines take.
 
 use crate::buffer::CudaBuffer;
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::x_symbol::indefinite_entry;
 use crate::cusolver_wrap::{check, flags, CusolverScalar};
 use crate::device::DeviceCuda;
@@ -108,50 +109,55 @@ where
 {
     let routine = if HERMITIAN { "hetrf" } else { "sytrf" };
     let entry = indefinite_entry(HERMITIAN)?;
-    let handle = device
-        .stream()
-        .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    let params = Params::new_f()?;
-    let (mut device_bytes, mut host_bytes) = (0usize, 0usize);
-    // SAFETY: the caller guarantees live operands; the sizes are host outputs
-    let status = unsafe {
-        (entry.buffer_size)(
-            handle.cu(),
-            params.cu(),
-            flags::uplo(uplo),
-            i64::try_from(n)?,
-            T::CUDA_DATA_TYPE,
-            a.cast::<c_void>(),
-            i64::try_from(lda)?,
-            ipiv,
-            T::CUDA_COMPUTE_TYPE,
-            &mut device_bytes,
-            &mut host_bytes,
-        )
-    };
-    check(if HERMITIAN { "hetrf buffer size" } else { "sytrf buffer size" }, status)?;
-    let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
-    // SAFETY: the caller guarantees live operands and the workspace pair
-    let status = unsafe {
-        (entry.factorize)(
-            handle.cu(),
-            params.cu(),
-            flags::uplo(uplo),
-            i64::try_from(n)?,
-            T::CUDA_DATA_TYPE,
-            a.cast::<c_void>(),
-            i64::try_from(lda)?,
-            ipiv,
-            T::CUDA_COMPUTE_TYPE,
-            workspace.device_ptr_mut(),
-            workspace.device_bytes(),
-            workspace.host_ptr_mut(),
-            workspace.host_bytes(),
-            info.device_ptr(),
-        )
-    };
-    check(routine, status)
+    run_cusolver_with_rules::<T>(device, routine, |raw_handle| {
+        let params = Params::new_f()?;
+        let (mut device_bytes, mut host_bytes) = (0usize, 0usize);
+        // SAFETY: the caller guarantees live operands; the sizes are host outputs
+        let status = unsafe {
+            (entry.buffer_size)(
+                raw_handle,
+                params.cu(),
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_COMPUTE_TYPE,
+                &mut device_bytes,
+                &mut host_bytes,
+            )
+        };
+        if let Some(status) =
+            check_or_decline(if HERMITIAN { "hetrf buffer size" } else { "sytrf buffer size" }, status)?
+        {
+            return Ok(CusolverCallOutcome::Declined(status));
+        }
+        let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+        // SAFETY: the caller guarantees live operands and the workspace pair
+        let status = unsafe {
+            (entry.factorize)(
+                raw_handle,
+                params.cu(),
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_COMPUTE_TYPE,
+                workspace.device_ptr_mut(),
+                workspace.device_bytes(),
+                workspace.host_ptr_mut(),
+                workspace.host_bytes(),
+                info.device_ptr(),
+            )
+        };
+        Ok(match check_or_decline(routine, status)? {
+            None => CusolverCallOutcome::Ran,
+            Some(status) => CusolverCallOutcome::Declined(status),
+        })
+    })
 }
 
 #[cfg(test)]

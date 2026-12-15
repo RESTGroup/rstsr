@@ -46,10 +46,10 @@ pub struct CudaStreamObj {
     /// use); the fused poison kernel marks it, `poisoned()` reads and
     /// clears it.
     linalg_poison_slot: OnceLock<Option<Arc<PoisonSlot>>>,
-    /// The cuTENSOR workspace of this stream (lazy, sized by
-    /// `CudaRuntimeFlags::cutensor_workspace_bytes`).
+    /// The cuTENSOR workspace of this stream: scratch memory of the execute calls, grow-only and
+    /// resettable (same discipline as the GEMM slot).
     #[cfg(cutensor_bindings)]
-    cutensor_workspace_slot: OnceLock<Option<Arc<CudaBuffer<u8>>>>,
+    cutensor_workspace_slot: Mutex<Option<Arc<CudaBuffer<u8>>>>,
 }
 
 impl CudaStreamObj {
@@ -70,7 +70,7 @@ impl CudaStreamObj {
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
-            cutensor_workspace_slot: OnceLock::new(),
+            cutensor_workspace_slot: Mutex::new(None),
         })
     }
 
@@ -91,7 +91,7 @@ impl CudaStreamObj {
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
-            cutensor_workspace_slot: OnceLock::new(),
+            cutensor_workspace_slot: Mutex::new(None),
         }
     }
 
@@ -125,8 +125,9 @@ impl CudaStreamObj {
     ///
     /// Same probe discipline as the cuBLAS slot (`Self::cublas`): cudarc's dynamic loader
     /// panics on a missing library, so the creation is wrapped in `catch_unwind` and a `None`
-    /// is cached. The handle is documented thread-safe, so — unlike cuBLAS — no lock
-    /// accompanies it.
+    /// is cached. `CusolverHandle` carries a mutex to serialize per-handle math mode, emulation
+    /// strategy, and mantissa controls across buffer-size queries, workspace allocation, compute,
+    /// and restore (see `cusolver_wrap::math`).
     pub(crate) fn cusolver(&self) -> Option<&Arc<CusolverHandle>> {
         self.cusolver_slot
             .get_or_init(|| {
@@ -236,20 +237,84 @@ impl CudaStreamObj {
         Ok(MantissaReadbackGuard { exec: self, slot })
     }
 
-    /// The cuTENSOR workspace of this stream, or `None` when `bytes` is `0` or the allocation
-    /// failed (both cached). `bytes` is the caller's resolved `cutensor_workspace_bytes`; the
-    /// slot reads it once per stream, so a stream initialized by one device value keeps that size
-    /// for every device value sharing the stream.
+    /// Acquire the cuTENSOR workspace of this stream for `required` bytes, growing the cached
+    /// buffer when needed and never above `ceiling`.
+    ///
+    /// Same lazy grow-only discipline as [`CudaStreamObj::acquire_gemm_workspace`] — `required ==
+    /// 0` returns `None` without touching the slot; with `grow_with_headroom`, a replacement
+    /// buffer is 1.5x the cached size (capped at `ceiling`); an allocation failure falls back to
+    /// the exact `required` size, and a second failure drops the cached buffer (cuTENSOR does not
+    /// hold the pointer on the handle, so no handle reset is needed) and retries once. A replaced
+    /// buffer drops only after the launches that read it were enqueued, so its release is ordered
+    /// against in-flight work.
     #[cfg(cutensor_bindings)]
-    pub fn cutensor_workspace(self: &Arc<Self>, bytes: usize) -> Option<&Arc<CudaBuffer<u8>>> {
-        self.cutensor_workspace_slot
-            .get_or_init(|| {
-                if bytes == 0 {
-                    return None;
-                }
-                CudaBuffer::new_f(self, bytes).ok().map(Arc::new)
-            })
-            .as_ref()
+    pub(crate) fn acquire_cutensor_workspace(
+        self: &Arc<Self>,
+        required: usize,
+        ceiling: usize,
+        grow_with_headroom: bool,
+    ) -> Result<Option<Arc<CudaBuffer<u8>>>> {
+        if required == 0 {
+            return Ok(None);
+        }
+        debug_assert!(required <= ceiling, "the workspace requirement exceeds its ceiling");
+        let mut slot = self.cutensor_workspace_slot.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(buffer) = slot.as_ref() {
+            if buffer.len() >= required {
+                return Ok(Some(buffer.clone()));
+            }
+        }
+        let current = slot.as_ref().map_or(0, |buffer| buffer.len());
+        let alloc_size = if grow_with_headroom && current > 0 {
+            required.max(current.saturating_mul(3) / 2).min(ceiling)
+        } else {
+            required.min(ceiling)
+        };
+        let last = match CudaBuffer::new_f(self, alloc_size) {
+            Ok(buffer) => {
+                *slot = Some(Arc::new(buffer));
+                return Ok(slot.clone());
+            },
+            Err(err) if alloc_size > required && is_oom(&err) => match CudaBuffer::new_f(self, required) {
+                Ok(buffer) => {
+                    *slot = Some(Arc::new(buffer));
+                    return Ok(slot.clone());
+                },
+                Err(err) => err,
+            },
+            Err(err) => return Err(err),
+        };
+        if current == 0 || !is_oom(&last) {
+            return Err(last);
+        }
+        // the cached buffer still holds the memory; cuTENSOR does not hold a pointer on the
+        // handle, so dropping the buffer is safe without a handle reset
+        drop(slot.take());
+        let buffer = CudaBuffer::new_f(self, required)?;
+        *slot = Some(Arc::new(buffer));
+        Ok(slot.clone())
+    }
+
+    /// The byte length of the currently cached cuTENSOR workspace (`0` if none).
+    #[cfg(cutensor_bindings)]
+    pub fn cutensor_workspace_bytes(&self) -> usize {
+        self.cutensor_workspace_slot.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |buffer| buffer.len())
+    }
+
+    /// Release the cached cuTENSOR workspace of this stream.
+    ///
+    /// The buffer is dropped, which returns its memory to this stream's pool in stream order
+    /// (cuTENSOR does not hold the workspace pointer on the handle between calls).
+    #[cfg(cutensor_bindings)]
+    pub fn release_cutensor_workspace(&self) {
+        self.release_cutensor_workspace_f().rstsr_unwrap()
+    }
+
+    /// Fallible form of [`CudaStreamObj::release_cutensor_workspace`].
+    #[cfg(cutensor_bindings)]
+    pub fn release_cutensor_workspace_f(&self) -> Result<()> {
+        self.cutensor_workspace_slot.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok(())
     }
 
     /// The ordinal of this stream's context.

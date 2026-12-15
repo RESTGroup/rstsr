@@ -22,6 +22,8 @@ pub trait CusolverScalar: CudaDType {
     /// real and complex semantics differ (a symmetric factorization against a
     /// Hermitian one) branch on it.
     const IS_COMPLEX: bool;
+    /// The compute-policy output tag of this scalar.
+    const OUTPUT_TYPE: crate::compute_mode::OutputType;
 }
 
 impl CusolverScalar for f32 {
@@ -30,6 +32,7 @@ impl CusolverScalar for f32 {
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
     const IS_COMPLEX: bool = false;
+    const OUTPUT_TYPE: crate::compute_mode::OutputType = crate::compute_mode::OutputType::F32;
 }
 
 impl CusolverScalar for f64 {
@@ -38,6 +41,7 @@ impl CusolverScalar for f64 {
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
     const IS_COMPLEX: bool = false;
+    const OUTPUT_TYPE: crate::compute_mode::OutputType = crate::compute_mode::OutputType::F64;
 }
 
 impl CusolverScalar for Complex<f32> {
@@ -46,6 +50,7 @@ impl CusolverScalar for Complex<f32> {
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_32F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_C_32F;
     const IS_COMPLEX: bool = true;
+    const OUTPUT_TYPE: crate::compute_mode::OutputType = crate::compute_mode::OutputType::C32;
 }
 
 impl CusolverScalar for Complex<f64> {
@@ -54,6 +59,7 @@ impl CusolverScalar for Complex<f64> {
     const CUDA_W_TYPE: cudaDataType = cudaDataType::CUDA_R_64F;
     const CUDA_COMPUTE_TYPE: cudaDataType = cudaDataType::CUDA_C_64F;
     const IS_COMPLEX: bool = true;
+    const OUTPUT_TYPE: crate::compute_mode::OutputType = crate::compute_mode::OutputType::C64;
 }
 
 #[cfg(test)]
@@ -70,5 +76,14 @@ mod tests {
         assert_eq!(sizes::<f64>(), (8, 8));
         assert_eq!(sizes::<Complex<f32>>(), (8, 8));
         assert_eq!(sizes::<Complex<f64>>(), (16, 16));
+    }
+
+    /// Every scalar names its own output tag.
+    #[test]
+    fn output_types_match_the_scalars() {
+        assert_eq!(<f32 as super::CusolverScalar>::OUTPUT_TYPE, crate::compute_mode::OutputType::F32);
+        assert_eq!(<f64 as super::CusolverScalar>::OUTPUT_TYPE, crate::compute_mode::OutputType::F64);
+        assert_eq!(<Complex<f32> as super::CusolverScalar>::OUTPUT_TYPE, crate::compute_mode::OutputType::C32);
+        assert_eq!(<Complex<f64> as super::CusolverScalar>::OUTPUT_TYPE, crate::compute_mode::OutputType::C64);
     }
 }

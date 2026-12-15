@@ -1,7 +1,7 @@
 //! The CUDA `gesvd` translation: the twin of `driver_impl/lapack/svd/gesvd.rs`
 //! (ADR-0009), tier for tier — the generic 64-bit entry (`dataTypeA` and the
 //! compute type select the scalar, where the CPU file calls one typed FFI entry
-//! per dtype), the `_work` tier with the layout branch ([`gesvd_work`]) and the
+//! per dtype), the `_work` tier with the layout branch (`gesvd_work`) and the
 //! driver tier with query, workspace and the compute call as two statements
 //! (the [`CusolverGesvdDriverAPI`] impl for [`DeviceCuda`]).
 //!
@@ -13,16 +13,17 @@
 //! - The operands pass as tensor views rather than pointers.
 //! - `superb` has no cuSOLVER counterpart and is not an operand here (the CPU backs it up from
 //!   `work`/`rwork`); the builder returns it zero-filled.
-//! - The row-major arm's `u_t`/`vt_t` scratch is [`output_scratch`], the CPU thunk's
+//! - The row-major arm's `u_t`/`vt_t` scratch is `output_scratch`, the CPU thunk's
 //!   `uninitialized_vec` pair: the routine writes it, then it is relayed into the caller's operand
 //!   (the CPU's `orderchange_out_c2r`).
 //! - cuSOLVER's `Xgesvd` refuses a wide operand (`m < n`), where the CPU entry takes any shape:
-//!   [`gesvd_wide`] factors the conjugate transpose and relays the factors back (a declared
+//!   `gesvd_wide` factors the conjugate transpose and relays the factors back (a declared
 //!   deviation, not a translation row).
 //! - `Xgesvd`'s host workspace is used during the host phase before the call returns; it does not
 //!   make the call wait for the device work (measured: the call returns with `cudaStreamQuery`
 //!   still `cudaErrorNotReady`), and a nonzero queried host size is no host wait.
 
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::{check, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
@@ -55,7 +56,7 @@ unsafe fn gesvd_ffi<T: CusolverScalar + CudaBlasFloat<Real: CudaDType>>(
     ldvt: usize,
     workspace: &mut XWorkspace,
     info: &InfoSlot,
-) -> Result<()> {
+) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
     // SAFETY: the caller guarantees the pointers and the workspace
     let status = unsafe {
         cusolverDnXgesvd(
@@ -84,7 +85,7 @@ unsafe fn gesvd_ffi<T: CusolverScalar + CudaBlasFloat<Real: CudaDType>>(
             info.device_ptr(),
         )
     };
-    check("gesvd", status)
+    Ok(status)
 }
 
 /// The LAPACKE `_work` tier of `gesvd`: the layout branch of the CPU thunk.
@@ -99,6 +100,153 @@ unsafe fn gesvd_ffi<T: CusolverScalar + CudaBlasFloat<Real: CudaDType>>(
 /// # Safety
 /// `a` a live `m x n` operand, `s` `min(m, n)` reals, `u`/`vt` live at the
 /// shapes the flags ask for; `workspace` the pair the driver tier queried.
+#[allow(clippy::too_many_arguments)]
+unsafe fn gesvd_work_on_handle<T>(
+    device: &DeviceCuda,
+    raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+    order: FlagOrder,
+    jobu: char,
+    jobvt: char,
+    m: usize,
+    n: usize,
+    a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    lda: usize,
+    s: &mut Tensor<T::Real, DeviceCuda, Ix1>,
+    mut u: Option<&mut Tensor<T, DeviceCuda, Ix2>>,
+    ldu: usize,
+    mut vt: Option<&mut Tensor<T, DeviceCuda, Ix2>>,
+    ldvt: usize,
+    params: &Params,
+    workspace: &mut XWorkspace,
+    info: &InfoSlot,
+) -> Result<CusolverCallOutcome>
+where
+    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
+{
+    // the CPU thunk's leading-dimension checks, Fortran argument numbering
+    let nrows_u = match jobu {
+        'A' | 'S' => m,
+        _ => 0,
+    };
+    let ncols_u = match jobu {
+        'A' => m,
+        'S' => m.min(n),
+        _ => 0,
+    };
+    let nrows_vt = match jobvt {
+        'A' => n,
+        'S' => m.min(n),
+        _ => 0,
+    };
+    let ncols_vt = match jobvt {
+        'A' | 'S' => n,
+        _ => 0,
+    };
+    match order {
+        ColMajor => {
+            // SAFETY: live operands; the workspace is the queried pair
+            let status = unsafe {
+                gesvd_ffi::<T>(
+                    raw_handle,
+                    params,
+                    jobu,
+                    jobvt,
+                    m,
+                    n,
+                    a.view_mut().as_mut_ptr().cast(),
+                    lda,
+                    s.as_mut_ptr(),
+                    u.as_ref().map_or(std::ptr::null_mut(), |u| u.as_ptr().cast_mut().cast()),
+                    ldu,
+                    vt.as_ref().map_or(std::ptr::null_mut(), |v| v.as_ptr().cast_mut().cast()),
+                    ldvt,
+                    workspace,
+                    info,
+                )?
+            };
+            Ok(match check_or_decline("gesvd", status)? {
+                None => CusolverCallOutcome::Ran,
+                Some(status) => CusolverCallOutcome::Declined(status),
+            })
+        },
+        RowMajor => {
+            rstsr_assert!(
+                lda >= n,
+                InvalidLayout,
+                "Lapack GESVD: illegal leading dimension of A (Fortran argument 6)"
+            )?;
+            rstsr_assert!(
+                !(jobu == 'A' || jobu == 'S') || ldu >= ncols_u,
+                InvalidLayout,
+                "Lapack GESVD: illegal leading dimension of U (Fortran argument 9)"
+            )?;
+            rstsr_assert!(
+                !(jobvt == 'A' || jobvt == 'S') || ldvt >= ncols_vt,
+                InvalidLayout,
+                "Lapack GESVD: illegal leading dimension of VT (Fortran argument 11)"
+            )?;
+            // tight column-major scratch for A and for the two outputs
+            let mut packed_a = pack_r2c(device, order, a.view_mut(), "A")?;
+            let mut u_scratch: Option<Packed<T>> = match u.as_ref() {
+                Some(_) => Some(output_scratch(device, nrows_u, ncols_u)?),
+                None => None,
+            };
+            let mut vt_scratch: Option<Packed<T>> = match vt.as_ref() {
+                Some(_) => Some(output_scratch(device, nrows_vt, ncols_vt)?),
+                None => None,
+            };
+            let ldu_t = nrows_u.max(1);
+            let ldvt_t = nrows_vt.max(1);
+            // SAFETY: the scratch lives as long as the call; the workspace is
+            // the queried pair
+            // a declined call returns before the write-backs, which only run
+            // on a computed result (the CPU thunk: on `info == 0` only)
+            let status = unsafe {
+                gesvd_ffi::<T>(
+                    raw_handle,
+                    params,
+                    jobu,
+                    jobvt,
+                    m,
+                    n,
+                    packed_a.ptr().cast(),
+                    packed_a.ld(),
+                    s.as_mut_ptr(),
+                    u_scratch.as_mut().map_or(std::ptr::null_mut(), |p| p.ptr().cast()),
+                    ldu_t,
+                    vt_scratch.as_mut().map_or(std::ptr::null_mut(), |p| p.ptr().cast()),
+                    ldvt_t,
+                    workspace,
+                    info,
+                )?
+            };
+            let outcome = match check_or_decline("gesvd", status)? {
+                None => CusolverCallOutcome::Ran,
+                Some(status) => CusolverCallOutcome::Declined(status),
+            };
+            if matches!(outcome, CusolverCallOutcome::Declined(_)) {
+                return Ok(outcome);
+            }
+            unsafe {
+                unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)?;
+                if let (Some(p), Some(u)) = (&u_scratch, u.as_mut()) {
+                    unpack_c2r(device, order, p, u.view_mut(), "U", info)?;
+                }
+                if let (Some(p), Some(vt)) = (&vt_scratch, vt.as_mut()) {
+                    unpack_c2r(device, order, p, vt.view_mut(), "VT", info)?;
+                }
+            }
+            Ok(outcome)
+        },
+    }
+}
+
+/// The LAPACKE `_work` tier of `gesvd` on the device's own handle.
+/// See [`gesvd_work_on_handle`].
+///
+/// # Safety
+/// See [`gesvd_work_on_handle`].
+#[allow(dead_code)] // the tier twin of the CPU `_work`; the drivers run the rules
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn gesvd_work<T>(
     device: &DeviceCuda,
@@ -125,107 +273,30 @@ where
         .stream()
         .cusolver()
         .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    // the CPU thunk's leading-dimension checks, Fortran argument numbering
-    let nrows_u = match jobu {
-        'A' | 'S' => m,
-        _ => 0,
-    };
-    let ncols_u = match jobu {
-        'A' => m,
-        'S' => m.min(n),
-        _ => 0,
-    };
-    let nrows_vt = match jobvt {
-        'A' => n,
-        'S' => m.min(n),
-        _ => 0,
-    };
-    let ncols_vt = match jobvt {
-        'A' | 'S' => n,
-        _ => 0,
-    };
-    match order {
-        ColMajor => {
-            // SAFETY: live operands; the workspace is the queried pair
-            unsafe {
-                gesvd_ffi::<T>(
-                    handle.cu(),
-                    params,
-                    jobu,
-                    jobvt,
-                    m,
-                    n,
-                    a.view_mut().as_mut_ptr().cast(),
-                    lda,
-                    s.as_mut_ptr(),
-                    u.as_ref().map_or(std::ptr::null_mut(), |u| u.as_ptr().cast_mut().cast()),
-                    ldu,
-                    vt.as_ref().map_or(std::ptr::null_mut(), |v| v.as_ptr().cast_mut().cast()),
-                    ldvt,
-                    workspace,
-                    info,
-                )
-            }
-        },
-        RowMajor => {
-            rstsr_assert!(
-                lda >= n,
-                InvalidLayout,
-                "Lapack GESVD: illegal leading dimension of A (Fortran argument 6)"
-            )?;
-            rstsr_assert!(
-                !(jobu == 'A' || jobu == 'S') || ldu >= ncols_u,
-                InvalidLayout,
-                "Lapack GESVD: illegal leading dimension of U (Fortran argument 9)"
-            )?;
-            rstsr_assert!(
-                !(jobvt == 'A' || jobvt == 'S') || ldvt >= ncols_vt,
-                InvalidLayout,
-                "Lapack GESVD: illegal leading dimension of VT (Fortran argument 11)"
-            )?;
-            // tight column-major scratch for A and for the two outputs
-            let mut packed_a = pack_r2c(device, order, a.view_mut(), "A")?;
-            let mut u_scratch: Option<Packed<T>> = match u {
-                Some(_) => Some(output_scratch(device, nrows_u, ncols_u)?),
-                None => None,
-            };
-            let mut vt_scratch: Option<Packed<T>> = match vt {
-                Some(_) => Some(output_scratch(device, nrows_vt, ncols_vt)?),
-                None => None,
-            };
-            let ldu_t = nrows_u.max(1);
-            let ldvt_t = nrows_vt.max(1);
-            // SAFETY: the scratch lives as long as the call; the workspace is
-            // the queried pair
-            unsafe {
-                gesvd_ffi::<T>(
-                    handle.cu(),
-                    params,
-                    jobu,
-                    jobvt,
-                    m,
-                    n,
-                    packed_a.ptr().cast(),
-                    packed_a.ld(),
-                    s.as_mut_ptr(),
-                    u_scratch.as_mut().map_or(std::ptr::null_mut(), |p| p.ptr().cast()),
-                    ldu_t,
-                    vt_scratch.as_mut().map_or(std::ptr::null_mut(), |p| p.ptr().cast()),
-                    ldvt_t,
-                    workspace,
-                    info,
-                )?;
-                // the CPU thunk's write-back, on `info == 0` only
-                unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)?;
-                if let (Some(p), Some(u)) = (&u_scratch, u) {
-                    unpack_c2r(device, order, p, u.view_mut(), "U", info)?;
-                }
-                if let (Some(p), Some(vt)) = (&vt_scratch, vt) {
-                    unpack_c2r(device, order, p, vt.view_mut(), "VT", info)?;
-                }
-            }
-            Ok(())
-        },
+    // SAFETY: live operands; the workspace is the queried pair
+    match unsafe {
+        gesvd_work_on_handle(
+            device,
+            handle.cu(),
+            order,
+            jobu,
+            jobvt,
+            m,
+            n,
+            a,
+            lda,
+            s,
+            u,
+            ldu,
+            vt,
+            ldvt,
+            params,
+            workspace,
+            info,
+        )
+    }? {
+        CusolverCallOutcome::Ran => Ok(()),
+        CusolverCallOutcome::Declined(status) => check("gesvd", status),
     }
 }
 
@@ -325,20 +396,16 @@ where
         a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
         lda: usize,
         s: &mut Tensor<T::Real, DeviceCuda, Ix1>,
-        u: Option<&mut Tensor<T, DeviceCuda, Ix2>>,
+        mut u: Option<&mut Tensor<T, DeviceCuda, Ix2>>,
         ldu: usize,
-        vt: Option<&mut Tensor<T, DeviceCuda, Ix2>>,
+        mut vt: Option<&mut Tensor<T, DeviceCuda, Ix2>>,
         ldvt: usize,
         info: &InfoSlot,
     ) -> Result<()> {
-        let handle = device
-            .stream()
-            .cusolver()
-            .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-        // cuSOLVER refuses a wide operand: factor its conjugate transpose.
-        // This arm works on the packed factor, so it skips `_work`'s
-        // row-major leading-dimension check, which applies to the caller's
-        // `a` before packing.
+        // cuSOLVER refuses a wide operand: factor its conjugate transpose, before the rule list
+        // takes the handle lock (the recursion enters it again). This arm works on the packed
+        // factor, so it skips `_work`'s row-major leading-dimension check, which applies to the
+        // caller's `a` before packing.
         if m < n {
             return unsafe { gesvd_wide(device, jobu, jobvt, m, n, a, s, u, vt, info) };
         }
@@ -362,37 +429,65 @@ where
         let (lda_query, ldu_query, ldvt_query) =
             if row_major { (m.max(1), nrows_u.max(1), nrows_vt.max(1)) } else { (lda, ldu, ldvt) };
         let params = Params::new_f()?;
-        let mut device_bytes = 0;
-        let mut host_bytes = 0;
-        // SAFETY: the sizes are host outputs; the pointers are null or live operands
-        let status = unsafe {
-            cusolverDnXgesvd_bufferSize(
-                handle.cu(),
-                params.cu(),
-                jobu as core::ffi::c_schar,
-                jobvt as core::ffi::c_schar,
-                i64::try_from(m)?,
-                i64::try_from(n)?,
-                T::CUDA_DATA_TYPE,
-                a_query.cast::<core::ffi::c_void>(),
-                i64::try_from(lda_query)?,
-                T::CUDA_W_TYPE,
-                s.as_ptr().cast::<core::ffi::c_void>(),
-                T::CUDA_DATA_TYPE,
-                u_query.cast::<core::ffi::c_void>(),
-                i64::try_from(ldu_query)?,
-                T::CUDA_DATA_TYPE,
-                vt_query.cast::<core::ffi::c_void>(),
-                i64::try_from(ldvt_query)?,
-                T::CUDA_COMPUTE_TYPE,
-                &mut device_bytes,
-                &mut host_bytes,
-            )
-        };
-        check("gesvd buffer size", status)?;
-        // allocate the pair (a failed allocation is the CPU's `-1010`)
-        let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
-        // call the routine
-        gesvd_work(device, order, jobu, jobvt, m, n, a, lda, s, u, ldu, vt, ldvt, &params, &mut workspace, info)
+        run_cusolver_with_rules::<T>(device, "gesvd", |raw_handle| {
+            let mut device_bytes = 0;
+            let mut host_bytes = 0;
+            // SAFETY: the sizes are host outputs; the pointers are null or live operands
+            let status = unsafe {
+                cusolverDnXgesvd_bufferSize(
+                    raw_handle,
+                    params.cu(),
+                    jobu as core::ffi::c_schar,
+                    jobvt as core::ffi::c_schar,
+                    i64::try_from(m)?,
+                    i64::try_from(n)?,
+                    T::CUDA_DATA_TYPE,
+                    a_query.cast::<core::ffi::c_void>(),
+                    i64::try_from(lda_query)?,
+                    T::CUDA_W_TYPE,
+                    s.as_ptr().cast::<core::ffi::c_void>(),
+                    T::CUDA_DATA_TYPE,
+                    u_query.cast::<core::ffi::c_void>(),
+                    i64::try_from(ldu_query)?,
+                    T::CUDA_DATA_TYPE,
+                    vt_query.cast::<core::ffi::c_void>(),
+                    i64::try_from(ldvt_query)?,
+                    T::CUDA_COMPUTE_TYPE,
+                    &mut device_bytes,
+                    &mut host_bytes,
+                )
+            };
+            if let Some(status) = check_or_decline("gesvd buffer size", status)? {
+                return Ok(CusolverCallOutcome::Declined(status));
+            }
+            // allocate the pair (a failed allocation is the CPU's `-1010`)
+            let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+            // reborrow the optional outputs: the closure may run per rule
+            let u_ref = u.as_deref_mut();
+            let vt_ref = vt.as_deref_mut();
+            // call the routine
+            // SAFETY: live operands; the workspace is the queried pair
+            unsafe {
+                gesvd_work_on_handle(
+                    device,
+                    raw_handle,
+                    order,
+                    jobu,
+                    jobvt,
+                    m,
+                    n,
+                    a,
+                    lda,
+                    s,
+                    u_ref,
+                    ldu,
+                    vt_ref,
+                    ldvt,
+                    &params,
+                    &mut workspace,
+                    info,
+                )
+            }
+        })
     }
 }

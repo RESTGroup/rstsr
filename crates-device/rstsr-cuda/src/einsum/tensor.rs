@@ -14,7 +14,6 @@
 
 use crate::cutensor_wrap::CutensorDType;
 use crate::einsum::engine::{alloc_contig, run_plan};
-use crate::einsum::flags::CutensorComputeMode;
 use crate::einsum::parse::{self, ZeroCase};
 use crate::einsum::path;
 use crate::einsum::tensordot::zeros_tensor;
@@ -32,7 +31,7 @@ pub(crate) fn einsum_with_option_output<T>(
     output: Option<TensorViewMut<'_, T, DeviceCuda, IxD>>,
 ) -> Result<Option<Tensor<T, DeviceCuda, IxD>>>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     let views = operands.view_list();
@@ -106,7 +105,7 @@ fn einsum_into<T>(
     out: TensorViewMut<'_, T, DeviceCuda, IxD>,
 ) -> Result<()>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     if dev.ordinal_obj().cutensor().is_none() {
@@ -151,7 +150,7 @@ pub fn einsum<T>(
     memory_limit: impl Into<SizeLimitType>,
 ) -> Tensor<T, DeviceCuda, IxD>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     einsum_f(subscripts, operands, optimize, memory_limit).rstsr_unwrap()
@@ -165,7 +164,7 @@ pub fn einsum_f<T>(
     memory_limit: impl Into<SizeLimitType>,
 ) -> Result<Tensor<T, DeviceCuda, IxD>>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     Ok(einsum_with_option_output(subscripts, operands, optimize, memory_limit, None)?
@@ -182,7 +181,7 @@ pub fn einsum_with_output<T, D>(
     memory_limit: impl Into<SizeLimitType>,
     output: impl TensorViewMutAPI<Type = T, Backend = DeviceCuda, Dim = D>,
 ) where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
     D: DimAPI,
 {
@@ -198,7 +197,7 @@ pub fn einsum_with_output_f<T, D>(
     mut output: impl TensorViewMutAPI<Type = T, Backend = DeviceCuda, Dim = D>,
 ) -> Result<()>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
     D: DimAPI,
 {
@@ -211,7 +210,7 @@ where
 /// among the operands.
 pub trait TensorCudaEinsumFromAPI<T>
 where
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     /// Perform an einsum contraction in place. See [`einsum`].
@@ -236,7 +235,7 @@ where
 impl<R, T> TensorCudaEinsumFromAPI<T> for TensorAny<R, T, DeviceCuda, IxD>
 where
     R: DataMutAPI<Data = CudaBuffer<T>>,
-    T: CutensorDType + CutensorComputeMode,
+    T: CutensorDType,
     T::Scalar: num::One,
 {
     fn einsum_from(

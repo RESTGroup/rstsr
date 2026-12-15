@@ -1,6 +1,6 @@
 //! The CUDA `sytrf` translation: the twin of `driver_impl/lapack/solve/sytrf.rs`
 //! (ADR-0009). The typed FFI entry ([`CusolverSytrfScalar`]) and the
-//! factored-operand tier ([`sytrf_factor`]: the workspace query, the
+//! factored-operand tier (`sytrf_factor`: the workspace query, the
 //! workspace and the call, which is what the CPU's high tier does) carry the
 //! library call; the seam impl ([`CusolverSytrfDriverAPI`] for [`DeviceCuda`])
 //! adds the layout branch of the CPU `_work` thunk around it — the two tiers
@@ -25,6 +25,7 @@
 //! wrong. Real dtypes are unaffected: a real symmetric matrix is Hermitian.
 
 use crate::buffer::CudaBuffer;
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::{flags, CusolverHandle, CusolverScalar};
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::solve::xhetrf::{xhetrf_available, xhetrf_factor};
@@ -76,6 +77,33 @@ pub trait CusolverSytrfScalar: CudaBlasFloat + CusolverScalar {
         lwork: usize,
         info: *mut i32,
     ) -> Result<()>;
+
+    /// The workspace query on a raw `cusolverDnHandle_t`, returning the
+    /// library status for the compute-policy gate.
+    #[doc(hidden)]
+    unsafe fn sytrf_buffer_size_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        n: usize,
+        a: *const Self,
+        lda: usize,
+        lwork: &mut usize,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t>;
+
+    /// The call on a raw `cusolverDnHandle_t`, returning the library status
+    /// for the compute-policy gate.
+    #[doc(hidden)]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn sytrf_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        uplo: FlagUpLo,
+        n: usize,
+        a: *mut Self,
+        lda: usize,
+        ipiv: *mut i32,
+        workspace: *mut Self::Atom,
+        lwork: usize,
+        info: *mut i32,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t>;
 }
 
 #[duplicate_item(
@@ -93,11 +121,24 @@ impl CusolverSytrfScalar for T {
         lda: usize,
         lwork: &mut usize,
     ) -> Result<()> {
+        // SAFETY: the caller guarantees a live `a`
+        let status = unsafe { Self::sytrf_buffer_size_on_handle(handle.cu(), n, a, lda, lwork)? };
+        crate::cusolver_wrap::check("sytrf buffer size", status)?;
+        Ok(())
+    }
+
+    unsafe fn sytrf_buffer_size_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        n: usize,
+        a: *const Self,
+        lda: usize,
+        lwork: &mut usize,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
         let mut lwork_i32 = 0i32;
         // SAFETY: the caller guarantees a live `a`
         let status = unsafe {
             buffer_size_func(
-                handle.cu(),
+                raw_handle,
                 i32::try_from(n)?,
                 // the library declares `a` mutable; it is used for alignment only
                 a.cast::<Self::Atom>().cast_mut(),
@@ -105,9 +146,10 @@ impl CusolverSytrfScalar for T {
                 &mut lwork_i32,
             )
         };
-        crate::cusolver_wrap::check("sytrf buffer size", status)?;
-        *lwork = usize::try_from(lwork_i32)?;
-        Ok(())
+        if status == cudarc::cusolver::sys::cusolverStatus_t::CUSOLVER_STATUS_SUCCESS {
+            *lwork = usize::try_from(lwork_i32)?;
+        }
+        Ok(status)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -123,9 +165,27 @@ impl CusolverSytrfScalar for T {
         info: *mut i32,
     ) -> Result<()> {
         // SAFETY: the caller guarantees live `a`, `ipiv`, `workspace`, `info`
+        let status = unsafe { Self::sytrf_on_handle(handle.cu(), uplo, n, a, lda, ipiv, workspace, lwork, info)? };
+        crate::cusolver_wrap::check("sytrf", status)?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn sytrf_on_handle(
+        raw_handle: cudarc::cusolver::sys::cusolverDnHandle_t,
+        uplo: FlagUpLo,
+        n: usize,
+        a: *mut Self,
+        lda: usize,
+        ipiv: *mut i32,
+        workspace: *mut Self::Atom,
+        lwork: usize,
+        info: *mut i32,
+    ) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
+        // SAFETY: the caller guarantees live `a`, `ipiv`, `workspace`, `info`
         let status = unsafe {
             sytrf_func(
-                handle.cu(),
+                raw_handle,
                 flags::uplo(uplo),
                 i32::try_from(n)?,
                 a.cast::<Self::Atom>(),
@@ -136,7 +196,7 @@ impl CusolverSytrfScalar for T {
                 info,
             )
         };
-        crate::cusolver_wrap::check("sytrf", status)
+        Ok(status)
     }
 }
 
@@ -157,24 +217,32 @@ pub(crate) unsafe fn sytrf_factor<T: CudaBlasFloat + CusolverSytrfScalar>(
     ipiv: *mut i32,
     info: &InfoSlot,
 ) -> Result<()> {
-    let handle = device
-        .stream()
-        .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    // Query optimal working array(s) size
-    let mut lwork = 0;
-    T::sytrf_buffer_size(handle, n, a, lda, &mut lwork)?;
-    // the queried size, floored at one element (the CPU's `MAX(1, ·)` clamp)
-    let lwork = lwork.max(1);
-    // allocate memory for work arrays
-    // (a failed allocation is the CPU's `-1010`, raised as a `MemoryError`)
-    let mut workspace = CudaBuffer::<T::Atom>::new_f(device.stream(), lwork)?;
-    // call the routine
-    // SAFETY: the caller guarantees live operands
-    unsafe { T::sytrf(handle, uplo, n, a, lda, ipiv, workspace.device_ptr_mut(), lwork, info.device_ptr()) }
+    run_cusolver_with_rules::<T>(device, "sytrf", |raw_handle| {
+        // Query optimal working array(s) size
+        let mut lwork = 0;
+        // SAFETY: the caller guarantees a live `a`
+        let status = unsafe { T::sytrf_buffer_size_on_handle(raw_handle, n, a, lda, &mut lwork)? };
+        if let Some(status) = check_or_decline("sytrf buffer size", status)? {
+            return Ok(CusolverCallOutcome::Declined(status));
+        }
+        // the queried size, floored at one element (the CPU's `MAX(1, ·)` clamp)
+        let lwork = lwork.max(1);
+        // allocate memory for work arrays
+        // (a failed allocation is the CPU's `-1010`, raised as a `MemoryError`)
+        let mut workspace = CudaBuffer::<T::Atom>::new_f(device.stream(), lwork)?;
+        // call the routine
+        // SAFETY: the caller guarantees live operands
+        let status = unsafe {
+            T::sytrf_on_handle(raw_handle, uplo, n, a, lda, ipiv, workspace.device_ptr_mut(), lwork, info.device_ptr())?
+        };
+        Ok(match check_or_decline("sytrf", status)? {
+            None => CusolverCallOutcome::Ran,
+            Some(status) => CusolverCallOutcome::Declined(status),
+        })
+    })
 }
 
-/// The layout branch of the CPU `_work` thunk around [`sytrf_factor`]:
+/// The layout branch of the CPU `_work` thunk around `sytrf_factor`:
 /// column-major passes the caller's buffer through `lda`; row-major raises
 /// the `-5` of Fortran argument numbering on an illegal leading dimension (a
 /// host check here), relays the operand out into a tight column-major

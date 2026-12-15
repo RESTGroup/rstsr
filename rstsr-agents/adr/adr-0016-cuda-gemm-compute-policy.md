@@ -11,6 +11,9 @@ rstsr_meta:
 
 *Accepted 2026-12-13.*
 
+*Amended 2026-12-14 by ADR-0017: `Reduced(Tf32)` now fits a `c32` output as well as `f32` on the
+GEMM routes (cuBLAS serves the complex TF32 compute type), matching the BLAS-3 gate.*
+
 ## Context
 
 `rstsr-cuda` exposed compute modes as type-level selections: a caller named a mode through a type

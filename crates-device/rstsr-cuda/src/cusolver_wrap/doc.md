@@ -8,15 +8,19 @@ public routine traits.
 
 | item | what it is |
 |---|---|
-| `handle::CusolverHandle` | cudarc's `cusolver::safe::DnHandle`, one per `CudaStreamObj`, created lazily on first use (`stream.rs`'s `cusolver_slot`, the creation wrapped in `catch_unwind` because cudarc's dynamic loader panics on a missing library); `cusolverDnSetStream` at creation, destroyed on drop |
-| `handle::CusolverHandle::cu()` | the raw handle for one library call; no lock — the library documents the handle as thread-safe (unlike cuBLAS) |
+| `handle::CusolverHandle` | cudarc's `cusolver::safe::DnHandle` plus a mutex, one per `CudaStreamObj`, created lazily on first use (`stream.rs`'s `cusolver_slot`, the creation wrapped in `catch_unwind` because cudarc's dynamic loader panics on a missing library); `cusolverDnSetStream` at creation, destroyed on drop |
+| `handle::CusolverHandle::cu()` | the raw handle for one library call; no lock for an ordinary call — the library documents the handle as thread-safe (unlike cuBLAS) |
+| `handle::CusolverHandle::lock()` | the mutex over the handle's arithmetic controls (math mode, emulation strategy, mantissa): held across the buffer-size query, the workspace allocation, the compute call and the restore, since two threads setting a mode on one handle would race |
+| `math` | `with_compute_scope`: one call's compute scope (`CusolverHandleScope`: math mode, emulation strategy, fixed-point mantissa), applied under the lock and restored before it is released; a missing symbol or a rejected control returns before the call runs |
+| `gate` | `cusolver_controls`, the capability gate of one `(output, policy)` pair on the loaded library and the device, and `run_cusolver_with_rules`, the walk over `compute_fallback` every driver call goes through (see the [linalg compute policy](crate::linalg#compute-policy)) |
 | `error::{status_error, check}` | `cusolverStatus_t → Error` (the table in `error.rs`); a failed launch-time validation enqueued nothing |
 | `flags::uplo` | `FlagUpLo` → `cublasFillMode_t`, a free function (both types are foreign to the crate) |
 | `flags::jobz` | `'N'`/`'V'` → `cusolverEigMode_t` (any other char is `InvalidValue`) |
 | `flags::itype` | `1`/`2`/`3` → `cusolverEigType_t` (any other integer is `InvalidValue`) |
 | `scalar::CusolverScalar` | `type Atom`: the FFI atom of the four scalars, cudarc's complex pair being declared once per library (another type than cuBLAS's). A supertrait of every cuSOLVER routine trait, so a routine file names no cudarc complex type |
-| `x_symbol::*_available` | the run-time probe of the generic 64-bit (`X`) entries: a `OnceLock<bool>` per routine. In the default mode it asks the loaded library whether the symbol resolves — the build's CUDA feature chooses only which bindings cudarc compiles, so it is neither a ceiling nor a floor; under `dynamic-linking` the symbols are direct-linked and the build feature decides |
-| `route::gate` | `RSTSR_CUDA_GATE=x|generic|legacy` pins an arm for tests; unset or `auto` asks the loaded library, an unrecognized value warns and means `auto` |
+| `x_symbol` | `*_available`: the run-time probe of the generic 64-bit (`X`) entries, a `OnceLock<bool>` per routine. In the default mode it asks the loaded library whether the symbol resolves — the build's CUDA feature chooses only which bindings cudarc compiles, so it is neither a ceiling nor a floor; under `dynamic-linking` the symbols are direct-linked and the build feature decides |
+| `x_symbol::sygvd_available` | the probe of `cusolverDnXsygvd` (CUDA 13.2): the `Gate` of `route::gate` applies, and the legacy typed `?sygvd` is the fallback arm |
+| `route::gate` | `RSTSR_CUDA_GATE=x`, `generic` or `legacy` pins an arm for tests; unset or `auto` asks the loaded library, an unrecognized value warns and means `auto` |
 
 Re-exported at the module root: `check` and `CusolverHandle`
 (crate-visible) and `CusolverScalar` (public).
@@ -33,9 +37,23 @@ Re-exported at the module root: `check` and `CusolverHandle`
   is queried on every call and the buffer allocated from the stream pool (48
   f64 elements for the legacy `potrf` at n = 4096). No cache: a cached key
   once omitted the triangle, and the query takes `uplo` itself.
-- The handle stays at `CUSOLVER_DEFAULT_MATH`; no code of the crate sets a
-  cuSOLVER math mode. (The emulated modes of CUDA 13 need the `X` API with an
-  emulation strategy, which this tier does not use.)
+- Every driver call resolves the device's `compute_fallback` rules (the
+  vocabulary and the ordering are the matmul's; the per-family behaviour is
+  in the [linalg compute policy](crate::linalg#compute-policy)) and runs the
+  call under `with_compute_scope`: the math mode
+  (`CUSOLVER_DEFAULT_MATH`, `CUSOLVER_FP32_EMULATED_BF16X9_MATH`,
+  `CUSOLVER_FP64_EMULATED_FIXEDPOINT_MATH`) and the emulation strategy are
+  set under the handle lock and restored after the call. `Effective` touches
+  neither. The math-mode entries exist from CUDA 13.1 on and the fixed-point
+  mantissa control from 13.2 on; the `cusolver_emulation_math` and
+  `cusolver_fixedpoint_mantissa` cfgs the build script sets from the toolkit
+  version gate their declarations, and the symbol probes turn a missing entry
+  into "this rule does not fit", never into a native call.
+- cuSOLVER exposes no mantissa readback, so `Emulated` is declined under
+  `verify_compute`; the gate's capability checks are the vendor-documented
+  ones (BF16x9: compute capability 10.0/10.3 and libcusolver 12.0.7; fixed
+  point: compute capability 8.0 and libcusolver 12.2), and a fitted rule
+  promises the control was set, not that every routine computed with it.
 - A failed factorization may leave the buffer **unchanged** (the
   exactly-singular case) — the linalg layer's poison kernel is the
   guarantee that a failed slice is NaN (see `linalg::info`).

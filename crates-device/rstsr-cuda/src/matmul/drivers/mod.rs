@@ -203,12 +203,7 @@ pub(crate) fn scale<S: Copy + 'static, TC: Copy + 'static>(x: TC) -> Option<S> {
     Some(unsafe { *(&f as *const f32 as *const S) })
 }
 
-/// A scale handed to cuBLAS by pointer, in storage aligned to 16 bytes.
-///
-/// cuBLASLt reads the 16-byte `Complex<f64>` scales with aligned SIMD loads, while the type's own
-/// alignment is 8: a plain local is 16-aligned only by chance (it was not in a debug build).
-#[repr(C, align(16))]
-pub(crate) struct AlignedScale<T>(pub T);
+pub(crate) use crate::dtype::AlignedScale;
 
 fn same<T: 'static, U: 'static>() -> bool {
     TypeId::of::<T>() == TypeId::of::<U>()
@@ -429,7 +424,8 @@ fn triple_kind<TA: 'static, TB: 'static, TC: 'static>() -> TripleKind {
 ///
 /// Applicability (a mismatch is "does not fit", never a silent downgrade):
 /// - `Effective` and `Pedantic` serve every triple.
-/// - `Reduced(Tf32 | Fp16 | Bf16)` serves `f32 x f32 -> f32` only.
+/// - `Reduced(Tf32)` serves `f32 x f32 -> f32` and `Complex<f32>` throughout.
+/// - `Reduced(Fp16 | Bf16)` serves `f32 x f32 -> f32` only.
 /// - `Reduced(Acc16F)` serves `f16 x f16 -> f16` only (`bf16` has no 16-bit accumulation).
 /// - `Emulated` serves `f32 x f32 -> f32`, `f64 x f64 -> f64` and `Complex<f64>` throughout.
 /// - `Performant` serves every floating-point and complex output: a non-emulation algorithm is
@@ -442,9 +438,8 @@ pub(crate) fn plan<TA: 'static, TB: 'static, TC: 'static>(
     let floating_output = OutputType::of_type::<TC>().is_some();
     let fits = match mode.policy {
         ComputePolicy::Effective | ComputePolicy::Pedantic => true,
-        ComputePolicy::Reduced(Reduction::Tf32 | Reduction::Fp16 | Reduction::Bf16) => {
-            matches!(kind, TripleKind::F32)
-        },
+        ComputePolicy::Reduced(Reduction::Tf32) => matches!(kind, TripleKind::F32 | TripleKind::C32),
+        ComputePolicy::Reduced(Reduction::Fp16 | Reduction::Bf16) => matches!(kind, TripleKind::F32),
         ComputePolicy::Reduced(Reduction::Acc16F) => matches!(kind, TripleKind::F16),
         ComputePolicy::Emulated => matches!(kind, TripleKind::F32 | TripleKind::F64 | TripleKind::C64),
         ComputePolicy::Performant => floating_output,
@@ -539,6 +534,98 @@ pub(crate) fn candidates(plan: CublasPlan) -> Chain {
             Chain::new(&[GemmDriver::CublasLt, GemmDriver::CublasEx, GemmDriver::Naive])
         },
     }
+}
+
+/// The serving note of one driver, for the capability report.
+fn driver_note(driver: GemmDriver) -> &'static str {
+    match driver {
+        GemmDriver::CublasLt => "served by the cublasLt driver with the plan's compute descriptor",
+        GemmDriver::CublasEx => "served by the cublasGemmEx driver with the plan's compute type",
+        GemmDriver::Cublas => "served by the classic typed gemm entry with the handle math mode",
+        GemmDriver::Tiled => "served by the in-house tiled kernel",
+        GemmDriver::Naive => "served by the in-house naive kernel",
+    }
+}
+
+/// Whether one GEMM `(output, policy)` triple passes the shared capability gates, without
+/// launching anything, querying heuristics or allocating workspace.
+///
+/// Pure host evaluation of the same gates the drivers run: [`plan`] on the same-dtype
+/// `(output, output -> output)` triple, [`candidates`], and the per-driver controls
+/// ([`cublas_lt::controls`], [`cublas_ex::controls`],
+/// [`crate::cublas_wrap::gate::classic_gemm_controls`]). Returns whether at least one
+/// enabled candidate serves the policy, and the first refusal reason otherwise.
+pub(crate) fn gemm_capability(
+    output: OutputType,
+    policy: ComputePolicy,
+    flags: &CudaRuntimeFlags,
+    cc: (i32, i32),
+    cublas_version: Option<i32>,
+    cublaslt_version: Option<usize>,
+) -> (bool, &'static str) {
+    use self::cublas_ex::ExAsk;
+    use crate::cublas_wrap::gate::{classic_gemm_controls, ClassicAsk, CublasRuntime};
+    use num::Complex;
+
+    let mode = ComputeMode::new(policy);
+    let plan = match output {
+        OutputType::F32 => plan::<f32, f32, f32>(mode),
+        OutputType::F64 => plan::<f64, f64, f64>(mode),
+        OutputType::C32 => plan::<Complex<f32>, Complex<f32>, Complex<f32>>(mode),
+        OutputType::C64 => plan::<Complex<f64>, Complex<f64>, Complex<f64>>(mode),
+        OutputType::F16 => plan::<half::f16, half::f16, half::f16>(mode),
+        OutputType::BF16 => plan::<half::bf16, half::bf16, half::bf16>(mode),
+    };
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(why) => return (false, why),
+    };
+    let cublas_rt = CublasRuntime { cc, version: cublas_version };
+    // the cuBLASLt route carries no gate of its own for the emulation workspace: it lives in the
+    // build step, so mirror it here for `Emulated`. The mantissa readback needs no mirror: the
+    // route wires it through the emulation descriptor, which `cublas_lt::controls` already
+    // requires
+    let lt_emulation_ready = policy != ComputePolicy::Emulated || flags.workspace_policy.cap_bytes() > 0;
+    let mut first_refusal: Option<&'static str> = None;
+    for driver in candidates(plan).iter() {
+        if !flags.matmul_drivers.contains(driver.flag()) {
+            continue;
+        }
+        let served = match driver {
+            GemmDriver::CublasLt => {
+                lt_emulation_ready && cublaslt_version.is_some() && cublas_lt::controls(plan, cc).is_ok()
+            },
+            GemmDriver::CublasEx => {
+                cublas_version.is_some() && matches!(cublas_ex::controls(plan, flags, cublas_rt), ExAsk::Run(_))
+            },
+            GemmDriver::Cublas => {
+                cublas_version.is_some()
+                    && matches!(classic_gemm_controls(output, mode, flags, cublas_rt), ClassicAsk::Run(_))
+            },
+            GemmDriver::Tiled | GemmDriver::Naive => true,
+        };
+        if served {
+            return (true, driver_note(driver));
+        }
+        if first_refusal.is_none() {
+            first_refusal = Some(match driver {
+                GemmDriver::CublasLt => match cublas_lt::controls(plan, cc) {
+                    Err(Refusal::Cannot(why)) => why,
+                    _ => "the cublasLt driver declined this policy",
+                },
+                GemmDriver::CublasEx => match cublas_ex::controls(plan, flags, cublas_rt) {
+                    ExAsk::No(why) => why,
+                    _ => "the cublasGemmEx driver declined this policy",
+                },
+                GemmDriver::Cublas => match classic_gemm_controls(output, mode, flags, cublas_rt) {
+                    ClassicAsk::No(why) => why,
+                    _ => "the classic gemm entries declined this policy",
+                },
+                GemmDriver::Tiled | GemmDriver::Naive => "the in-house kernels declined this policy",
+            });
+        }
+    }
+    (false, first_refusal.unwrap_or("every matmul driver is disabled by the `matmul_drivers` flag"))
 }
 
 /// Whether the symmetric form is tried before the chain: the layout condition of the BLAS devices
@@ -874,40 +961,9 @@ where
 
 /// Check a verified emulated product's retained mantissa bit count against the rule.
 ///
-/// `Emulated` requires the emulation to have run (a positive readback, not the sentinel) and, when
-/// a fixed count was requested, exactly that count. `Performant` accepts a non-emulation product:
-/// its readback is recorded when one ran and dropped otherwise.
+/// Delegates to the shared gate; the operation name in the errors is `"matmul"`.
 pub(crate) fn verify_readback(mode: ComputeMode, readback: i32) -> Result<Option<u32>> {
-    match mode.policy {
-        ComputePolicy::Emulated => {
-            if readback == crate::stream::MANTISSA_SENTINEL || readback <= 0 {
-                rstsr_raise!(
-                    RuntimeError,
-                    "cuda matmul: fixed-point emulation did not run (the mantissa readback is {readback}; the \
-                     emulation was asked for eagerly, but the launched product left the slot untouched)"
-                )?;
-            }
-            if let Some(expected) = mode.precision {
-                if readback as u32 != expected.bits() {
-                    rstsr_raise!(
-                        RuntimeError,
-                        "cuda matmul: fixed-point emulation retained {readback} mantissa bits, but {} were \
-                         requested",
-                        expected.bits()
-                    )?;
-                }
-            }
-            Ok(Some(readback as u32))
-        },
-        ComputePolicy::Performant => {
-            if readback != crate::stream::MANTISSA_SENTINEL && readback > 0 {
-                Ok(Some(readback as u32))
-            } else {
-                Ok(None)
-            }
-        },
-        _ => Ok(None),
-    }
+    crate::cublas_wrap::gate::verify_readback_for("matmul", mode, readback)
 }
 
 /// The resolution of a fitting route.
@@ -1036,21 +1092,31 @@ mod tests {
         }
     }
 
-    /// The input down-conversions serve `f32 x f32 -> f32` only.
+    /// Input down-conversions fit by output storage: TF32 serves `f32` and `c32`, FP16 and BF16
+    /// serve `f32` only.
     #[test]
-    fn input_reductions_fit_f32_only() {
-        for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16] {
+    fn input_reductions_fit_by_output_storage() {
+        let tf32 = ComputePolicy::Reduced(Reduction::Tf32);
+        assert!(plan_effectively_fits::<f32, f32, f32>(tf32));
+        assert!(plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(tf32));
+        assert!(!plan_effectively_fits::<f64, f64, f64>(tf32));
+        assert!(!plan_effectively_fits::<half::f16, half::f16, f32>(tf32));
+        assert!(!plan_effectively_fits::<half::bf16, half::bf16, f32>(tf32));
+        assert!(!plan_effectively_fits::<i32, i32, i32>(tf32));
+        let compute = CublasPlan::C32(ComputeMode::reduced(Reduction::Tf32)).compute();
+        assert_eq!(compute, Ok(crate::cublas_wrap::symbols::CUBLAS_COMPUTE_32F_FAST_TF32));
+        for reduction in [Reduction::Fp16, Reduction::Bf16] {
             let policy = ComputePolicy::Reduced(reduction);
             assert!(plan_effectively_fits::<f32, f32, f32>(policy));
-            assert!(!plan_effectively_fits::<f64, f64, f64>(policy));
             assert!(!plan_effectively_fits::<Complex<f32>, Complex<f32>, Complex<f32>>(policy));
+            assert!(!plan_effectively_fits::<f64, f64, f64>(policy));
             assert!(!plan_effectively_fits::<half::f16, half::f16, f32>(policy));
             assert!(!plan_effectively_fits::<half::bf16, half::bf16, f32>(policy));
             assert!(!plan_effectively_fits::<i32, i32, i32>(policy));
         }
         let err = plan::<f64, f64, f64>(ComputeMode::reduced(Reduction::Tf32)).unwrap_err();
         assert!(err.contains("reduced-precision"), "{err}");
-        let err = plan::<half::f16, half::f16, f32>(ComputeMode::reduced(Reduction::Bf16)).unwrap_err();
+        let err = plan::<Complex<f32>, Complex<f32>, Complex<f32>>(ComputeMode::reduced(Reduction::Bf16)).unwrap_err();
         assert!(err.contains("reduced-precision"), "{err}");
     }
 

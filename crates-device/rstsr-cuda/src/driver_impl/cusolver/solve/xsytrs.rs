@@ -20,6 +20,7 @@
 //! The file name carries the route: `xsytrs` calls the generic entry, and a
 //! legacy fallback would be `sytrs.rs`.
 
+use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::{flags, CusolverScalar, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::CudaBlasFloat;
@@ -49,55 +50,57 @@ pub(crate) unsafe fn sytrs_solve<T: CudaBlasFloat + CusolverScalar>(
     ldb: usize,
     info: &InfoSlot,
 ) -> Result<()> {
-    let handle = device
-        .stream()
-        .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
-    let mut device_bytes = 0;
-    let mut host_bytes = 0;
-    // SAFETY: live operands; the sizes are host outputs (the pointers are
-    // read for alignment only)
-    let status = unsafe {
-        cusolverDnXsytrs_bufferSize(
-            handle.cu(),
-            flags::uplo(uplo),
-            i64::try_from(n)?,
-            i64::try_from(nrhs)?,
-            T::CUDA_DATA_TYPE,
-            a.cast::<core::ffi::c_void>(),
-            i64::try_from(lda)?,
-            ipiv,
-            T::CUDA_DATA_TYPE,
-            b.cast::<core::ffi::c_void>(),
-            i64::try_from(ldb)?,
-            &mut device_bytes,
-            &mut host_bytes,
-        )
-    };
-    crate::cusolver_wrap::check("sytrs buffer size", status)?;
-    // allocate the pair (a failed allocation is the CPU's `-1010`)
-    let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
-    // call the routine
-    // SAFETY: the caller guarantees live operands and the workspace pair
-    let status = unsafe {
-        cusolverDnXsytrs(
-            handle.cu(),
-            flags::uplo(uplo),
-            i64::try_from(n)?,
-            i64::try_from(nrhs)?,
-            T::CUDA_DATA_TYPE,
-            a.cast::<core::ffi::c_void>(),
-            i64::try_from(lda)?,
-            ipiv,
-            T::CUDA_DATA_TYPE,
-            b.cast::<core::ffi::c_void>(),
-            i64::try_from(ldb)?,
-            workspace.device_ptr_mut(),
-            workspace.device_bytes(),
-            workspace.host_ptr_mut(),
-            workspace.host_bytes(),
-            info.device_ptr(),
-        )
-    };
-    crate::cusolver_wrap::check("sytrs", status)
+    run_cusolver_with_rules::<T>(device, "sytrs", |raw_handle| {
+        let mut device_bytes = 0;
+        let mut host_bytes = 0;
+        // SAFETY: live operands; the sizes are host outputs (the pointers are
+        // read for alignment only)
+        let status = unsafe {
+            cusolverDnXsytrs_bufferSize(
+                raw_handle,
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                i64::try_from(nrhs)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<core::ffi::c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_DATA_TYPE,
+                b.cast::<core::ffi::c_void>(),
+                i64::try_from(ldb)?,
+                &mut device_bytes,
+                &mut host_bytes,
+            )
+        };
+        if let Some(status) = check_or_decline("sytrs buffer size", status)? {
+            return Ok(CusolverCallOutcome::Declined(status));
+        }
+        // allocate the pair (a failed allocation is the CPU's `-1010`)
+        let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+        // SAFETY: the caller guarantees live operands and the workspace pair
+        let status = unsafe {
+            cusolverDnXsytrs(
+                raw_handle,
+                flags::uplo(uplo),
+                i64::try_from(n)?,
+                i64::try_from(nrhs)?,
+                T::CUDA_DATA_TYPE,
+                a.cast::<core::ffi::c_void>(),
+                i64::try_from(lda)?,
+                ipiv,
+                T::CUDA_DATA_TYPE,
+                b.cast::<core::ffi::c_void>(),
+                i64::try_from(ldb)?,
+                workspace.device_ptr_mut(),
+                workspace.device_bytes(),
+                workspace.host_ptr_mut(),
+                workspace.host_bytes(),
+                info.device_ptr(),
+            )
+        };
+        Ok(match check_or_decline("sytrs", status)? {
+            None => CusolverCallOutcome::Ran,
+            Some(status) => CusolverCallOutcome::Declined(status),
+        })
+    })
 }
