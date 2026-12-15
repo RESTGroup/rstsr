@@ -1,5 +1,5 @@
-//! Expected HIP refusals for the real f64 SYSV solve and complex Hermitian LDL/solve entries,
-//! plus the real-symmetric controls.
+//! Expected HIP refusals for the real and complex SYSV solve with a right-hand side and the
+//! complex Hermitian LDL/solve entries, plus the real-symmetric controls.
 
 use num::Complex;
 use rstsr::prelude::*;
@@ -21,7 +21,7 @@ fn c64(re: f64, im: f64) -> Complex<f64> {
 
 #[test]
 fn f64_solve_symmetric_refused_before_input_change() {
-    require_hip!();
+    require_device!();
     let device = device();
     let a_data = vec![4.0f64, 1.0, 1.0, 3.0];
     let b_data = vec![1.0f64, 2.0];
@@ -42,7 +42,7 @@ fn f64_solve_symmetric_refused_before_input_change() {
 
 #[test]
 fn c64_hermitian_solve_symmetric_refused() {
-    require_hip!();
+    require_device!();
     let device = device();
     let a_data = vec![c64(2.0, 0.0), c64(1.0, -1.0), c64(1.0, 1.0), c64(2.0, 0.0)];
     let b_data = vec![c64(1.0, 0.0), c64(0.0, 0.0)];
@@ -57,7 +57,7 @@ fn c64_hermitian_solve_symmetric_refused() {
 
 #[test]
 fn c64_hermitian_ldl_refused() {
-    require_hip!();
+    require_device!();
     let device = device();
     let a_data = vec![c64(2.0, 0.0), c64(1.0, -1.0), c64(1.0, 1.0), c64(2.0, 0.0)];
     let a = rt::asarray((a_data.clone(), [2, 2].c(), &device)).into_dim::<Ix2>();
@@ -71,7 +71,7 @@ fn c64_hermitian_ldl_refused() {
 
 #[test]
 fn c64_symmetric_ldl_remains_supported() {
-    require_hip!();
+    require_device!();
     let device = device();
     let a_data = vec![c64(2.0, 0.0), c64(1.0, 1.0), c64(1.0, 1.0), c64(3.0, 0.0)];
     let a = rt::asarray((a_data, [2, 2].c(), &device)).into_dim::<Ix2>();
@@ -79,17 +79,19 @@ fn c64_symmetric_ldl_remains_supported() {
 }
 
 #[test]
-fn c64_symmetric_solve_remains_supported() {
-    require_hip!();
+fn c64_symmetric_solve_refused_before_input_change() {
+    require_device!();
     let device = device();
     let a_data = vec![c64(2.0, 0.0), c64(1.0, 1.0), c64(1.0, 1.0), c64(3.0, 0.0)];
     let b_data = vec![c64(1.0, 0.0), c64(0.0, 0.0)];
-    let a = rt::asarray((a_data, [2, 2].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_data.clone(), [2, 2].c(), &device)).into_dim::<Ix2>();
     let b = rt::asarray((b_data, [2, 1].c(), &device)).into_dim::<Ix2>();
-    let x = rt::linalg::solve_symmetric_f((a.view(), b.view(), false)).rstsr_unwrap();
-    let x = host_nd(&x);
-    let expected = [c64(0.45, 0.15), c64(-0.10, -0.20)];
-    assert_eq!(x.len(), 2);
-    assert!((x[0] - expected[0]).norm() < 1e-6, "{x:?}");
-    assert!((x[1] - expected[1]).norm() < 1e-6, "{x:?}");
+
+    // HIP's complex-symmetric SYSV solve returns silent NaN results (no failure
+    // record) for larger right-hand sides, so every c64 solve with a right-hand
+    // side is refused before the inputs change; factor-only and LDL stay enabled
+    let err = rt::linalg::solve_symmetric_f((a.view(), b.view(), false)).err().expect("c64 symmetric solve refused");
+    assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+    assert_eq!(host_nd(&a), a_data, "symmetric refusal modified A");
+    assert!(host_nd(&b).iter().all(|v| !v.re.is_nan() && !v.im.is_nan()), "refusal NaNed B");
 }

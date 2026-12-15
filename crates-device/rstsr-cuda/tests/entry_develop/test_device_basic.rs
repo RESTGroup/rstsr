@@ -5,8 +5,8 @@
 //! Runs on any CUDA-capable machine; tests skip gracefully when no device
 //! is visible (CI machines without GPU).
 
+use crate::backend::prelude_dev::*;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
 use std::sync::Arc;
 
 /// D2H into a host Vec of the tensor's VISIBLE elements (1-D, owning):
@@ -29,10 +29,10 @@ where
 }
 
 fn has_cuda() -> bool {
-    cuda::is_available()
+    crate::rt_backend::is_available()
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !has_cuda() {
             eprintln!("skipping: no CUDA device visible");
@@ -43,20 +43,20 @@ macro_rules! require_cuda {
 
 #[test]
 fn registry_identity() {
-    require_cuda!();
+    require_device!();
     let d1 = DeviceCuda::new(0);
     let d2 = DeviceCuda::new(0);
     assert!(Arc::ptr_eq(d1.ordinal_obj(), d2.ordinal_obj()));
     // same-ordinal devices on their default stream are the same device
     assert!(d1.same_device(&d2));
-    // Display is ordinal-only (`cuda:0`); Debug is the detailed form
-    assert_eq!(format!("{d1}"), "cuda:0");
+    // Display is ordinal-only (`<label>:0`); Debug is the detailed form
+    assert_eq!(format!("{d1}"), format!("{}:0", crate::DEVICE_LABEL));
     assert!(format!("{d1:?}").contains("DeviceCuda"));
 }
 
 #[test]
 fn same_device_matrix() {
-    require_cuda!();
+    require_device!();
     let d1 = DeviceCuda::new(0);
     // order participates
     let mut d_order = d1.clone();
@@ -80,10 +80,10 @@ fn same_device_matrix() {
 
 #[test]
 fn flags_resolution() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     // None tracks the global
-    let before = cuda::default_flags();
+    let before = crate::rt_backend::default_flags();
     let mut d2 = d.clone();
     let mut pinned = CudaRuntimeFlags::default();
     pinned.compute_fallback = ComputeRule::for_types([OutputType::F32], ComputePolicy::Reduced(Reduction::Tf32));
@@ -110,7 +110,7 @@ fn flags_resolution() {
 
 #[test]
 fn buffer_basics() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     // alloc + free of a nonzero buffer
     let mut buf = CudaBuffer::<f64>::new_f(d.stream(), 1024).unwrap();
@@ -130,7 +130,7 @@ fn buffer_basics() {
 
 #[test]
 fn creation_roundtrips() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     // asarray H2D -> to_vec D2H
     let host: Vec<f64> = (0..24).map(|i| i as f64).collect();
@@ -154,7 +154,7 @@ fn creation_roundtrips() {
 
 #[test]
 fn scalar_access() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     let a = rt::asarray((vec![1.0f64, 2.0, 3.0, 4.0], &device));
     // to_scalar_f reads at the layout offset (0-D only); i(..) slices to a 0-d view
@@ -168,7 +168,7 @@ fn scalar_access() {
 
 #[test]
 fn transfers_cuda_cpu() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     let host: Vec<f64> = (0..12).map(|i| i as f64).collect();
     // CPU -> CUDA -> CPU content equality
@@ -190,7 +190,7 @@ fn transfers_cuda_cpu() {
 
 #[test]
 fn format_matches_cpu() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     // small tensor prints identically to the CPU device
     let host: Vec<f64> = (0..6).map(|i| i as f64).collect();
@@ -210,7 +210,7 @@ fn format_matches_cpu() {
 
 #[test]
 fn allocator_valves() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     let (free0, total) = device.memory_info();
     assert!(total > 0);
@@ -225,7 +225,7 @@ fn allocator_valves() {
 
 #[test]
 fn oom_is_typed_error() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     // absurd allocation fails before reserving; must be MemoryError
     let err = <DeviceCuda as DeviceCreationNumAPI<f64>>::zeros_impl(&device, usize::MAX / 8);
@@ -240,7 +240,7 @@ fn oom_is_typed_error() {
 
 #[test]
 fn slice_and_ops_smoke() {
-    require_cuda!();
+    require_device!();
     // With no op kernels yet, verify the layout machinery works on-device:
     // slicing/broadcasting/reshape are layout-only and must not move data.
     let device = DeviceCuda::new(0);
@@ -258,7 +258,7 @@ fn slice_and_ops_smoke() {
 
 #[test]
 fn format_truncates_every_axis() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     let cpu = DeviceCpuSerial::default();
     // every axis beyond MAX_PRINT (8): prefix axes truncate to head/tail 3
@@ -274,7 +274,7 @@ fn format_truncates_every_axis() {
 
 #[test]
 fn format_strided_views_match_cpu() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0);
     let cpu = DeviceCpuSerial::default();
     let host: Vec<f64> = (0..10 * 12 * 15).map(|i| i as f64).collect();
@@ -324,10 +324,10 @@ fn format_strided_views_match_cpu() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn alloc_trace_counts_a_cloned_buffer() {
-    require_cuda!();
-    let live = rstsr_cuda::buffer::alloc_trace_delta;
+    require_device!();
+    let live = crate::backend::buffer::alloc_trace_delta;
     let dev = DeviceCuda::default();
-    let buf = rstsr_cuda::buffer::CudaBuffer::<f64>::new(dev.stream(), 4);
+    let buf = crate::backend::buffer::CudaBuffer::<f64>::new(dev.stream(), 4);
     let before = live();
     let copy = buf.clone_f().unwrap();
     assert_eq!(live() - before, 1, "a deep copy is one more live buffer");

@@ -1,0 +1,1 @@
+../../../rstsr-cuda/tests/entry_develop/test_ops_wave.rs

@@ -5,12 +5,12 @@
 //! `unimplemented!` here exactly as on the CPU devices, and no tensor-tier
 //! surface reaches it.
 
+use crate::backend::prelude_dev::*;
+use crate::backend::registry::is_available;
 use num::Complex;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !is_available() {
             eprintln!("skipping: no CUDA device visible");
@@ -38,7 +38,7 @@ fn plus(data: &[f64], delta: f64) -> Vec<f64> {
 
 #[test]
 fn tolerance_semantics_and_asymmetry() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
 
     // |diff| == atol boundary: exactly atol is close
@@ -73,7 +73,7 @@ fn tolerance_semantics_and_asymmetry() {
 
 #[test]
 fn broadcast_shapes() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let c = DeviceCpu::default();
 
@@ -105,7 +105,7 @@ fn broadcast_shapes() {
 
 #[test]
 fn strided_and_flipped_views() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let c = DeviceCpu::default();
 
@@ -147,7 +147,7 @@ fn strided_and_flipped_views() {
 
 #[test]
 fn rank_generic_fallback() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
 
     // 6 unsquashable axes (fully reversed strides) exceeds the 4-axis
@@ -181,7 +181,7 @@ fn rank_generic_fallback() {
 
 #[test]
 fn beyond_grid_cap_and_early_miss() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
 
     // 131072 elements -> 4096 warps, capped at MAX_BLOCKS = 1024 blocks:
@@ -208,7 +208,7 @@ fn beyond_grid_cap_and_early_miss() {
 
 #[test]
 fn mixed_dtypes() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
 
     let da: Vec<f32> = data(8, 19).iter().map(|&v| v as f32).collect();
@@ -241,7 +241,7 @@ fn mixed_dtypes() {
 
 #[test]
 fn integer_operands_use_magnitude() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let c = DeviceCpu::default();
 
@@ -267,7 +267,7 @@ fn integer_operands_use_magnitude() {
 
 #[test]
 fn zero_size_refused() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let a: Tensor<f64, _, _> = rt::zeros(([0], &d));
     let b: Tensor<f64, _, _> = rt::zeros(([0], &d));

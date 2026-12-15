@@ -14,7 +14,7 @@ use crate::host_nd;
 
 #[test]
 fn c64_upper_cho_factor_residual_after_fingerprint() {
-    require_hip!();
+    require_device!();
     let mut device = DeviceHip::default();
     device.set_default_order(RowMajor);
     let n = 1024usize;
@@ -49,7 +49,7 @@ fn c64_upper_cho_factor_residual_after_fingerprint() {
 
 #[test]
 fn c64_gemm_resolution_reports_no_user_workspace() {
-    require_hip!();
+    require_device!();
     let device = DeviceHip::default();
     let bytes =
         device.gemm_workspace_requirement_f::<Complex<f64>, Complex<f64>, Complex<f64>>(64, 64, 64, 1).rstsr_unwrap();
@@ -58,7 +58,7 @@ fn c64_gemm_resolution_reports_no_user_workspace() {
 
 #[test]
 fn classic_typed_gemm_resolution_reports_no_user_workspace() {
-    require_hip!();
+    require_device!();
     let mut flags = CudaRuntimeFlags::default();
     flags.matmul_drivers = MatMulDrivers::CUBLAS;
     let device = DeviceHip::default().with_flags(flags);

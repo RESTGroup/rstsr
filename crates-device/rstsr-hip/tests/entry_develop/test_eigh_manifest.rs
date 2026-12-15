@@ -41,7 +41,7 @@ fn vabs_fp(v: &[Complex<f32>]) -> f64 {
 
 #[test]
 fn c32_standard_manifest_eigh_and_eigvalsh() {
-    require_hip!();
+    require_device!();
     let device = device();
     for order in [RowMajor, ColMajor] {
         let a = rt::asarray((get_vec::<Complex<f32>>('a'), [1024, 1024].c(), &device));
@@ -68,7 +68,7 @@ fn c32_standard_manifest_eigh_and_eigvalsh() {
 
 #[test]
 fn c32_generalized_manifest_eigh_and_eigvalsh() {
-    require_hip!();
+    require_device!();
     let device = device();
     let a_vec = leading_block(&get_vec::<Complex<f32>>('a'), 128, 1024);
     let b_vec = leading_block(&get_vec::<Complex<f32>>('b'), 128, 1024);

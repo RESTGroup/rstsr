@@ -36,6 +36,8 @@ use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::linalg::lapack_solve::sysv::CusolverSysvDriverAPI;
 use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+use num::Complex;
 
 /// The factorization half of the composition: the generic entries where the
 /// library exports them (`Xhetrf` for the Hermitian complex form, `Xsytrf` for
@@ -112,10 +114,14 @@ where
         info: &InfoSlot,
     ) -> Result<()> {
         #[cfg(rstsr_hip)]
-        if nrhs > 0 && core::any::TypeId::of::<T>() == core::any::TypeId::of::<f64>() {
+        if nrhs > 0
+            && (core::any::TypeId::of::<T>() == core::any::TypeId::of::<f64>()
+                || core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f64>>()
+                || core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f32>>())
+        {
             return Err(rstsr_error!(
                 UnImplemented,
-                "HIP SYSV: hipSOLVER's f64 sytrs solve returns NaN; refusing f64 solve_symmetric with a right-hand side (nrhs == 0 factor-only remains supported)"
+                "HIP SYSV: hipSOLVER's sytrs solve returns silent NaN results for complex dtypes (any nrhs >= 3 with the lower triangle); refusing c64/c32 and f64 solve_symmetric with a right-hand side (f32 passes; nrhs == 0 factor-only remains supported)"
             ));
         }
         // the CPU thunk checks A's leading dimension before anything runs; B's

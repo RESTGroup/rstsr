@@ -5,11 +5,24 @@
 use rstsr::prelude::*;
 use rstsr_cuda::prelude_dev::*;
 
-/// Skip the current test when no CUDA device is visible.
-macro_rules! require_cuda {
+/// Crate-neutral alias of this crate's backend, so development-test modules can be
+/// shared with sibling device crates by symlink (`crate::backend::...`).
+pub(crate) use rstsr_cuda as backend;
+
+/// The facade's `rt` module of this backend (`rt::cuda` on CUDA, `rt::hip` on HIP).
+pub(crate) use rstsr::prelude::cuda as rt_backend;
+
+/// The device label this backend prints in `Display` (`cuda:<ordinal>`).
+pub(crate) const DEVICE_LABEL: &str = "cuda";
+
+/// Whether `solve_symmetric` (f64 SYSV) accepts a right-hand side on this backend.
+pub(crate) const F64_SYSV_SOLVE_SUPPORTED: bool = true;
+
+/// Skip the current test when no device of this backend is visible.
+macro_rules! require_device {
     () => {
-        if !::rstsr_cuda::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+        if !crate::backend::registry::is_available() {
+            eprintln!("skipping: no device visible");
             return;
         }
     };
@@ -35,7 +48,7 @@ where
 /// The live-buffer count of the `alloc_trace` witness.
 #[cfg(feature = "alloc_trace")]
 pub(crate) fn witness_live() -> isize {
-    rstsr_cuda::buffer::alloc_trace_delta()
+    crate::backend::buffer::alloc_trace_delta()
 }
 
 /// One cell of the ownership witness: the live-buffer count changes by

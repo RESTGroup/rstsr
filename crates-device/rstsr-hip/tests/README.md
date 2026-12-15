@@ -7,7 +7,7 @@ issue-regression entry:
 |---|---|---|
 | `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs` |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
-| `entry_develop` | `entry_develop/` (HIP-owned) | HIP-specific expected refusals, the c32 manifest complex-eigh regression, GEMM workspace selection, the hipTensor baseline-plan probe, and the two-GPU ordinal/copy tests |
+| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the c32 manifest complex-eigh regression, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
 The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
@@ -28,6 +28,35 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test tests_issues -- --t
 LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop -- --test-threads=1
 ```
 
+### Shared development modules
+
+Thirteen backend-neutral development tests are symlinked one file at a time
+from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclose`,
+`test_device_basic`, `test_host_read`, `test_kernels`, `test_linalg_builders`,
+`test_linalg_entries`, `test_matmul_forms`, `test_matmul_naive`,
+`test_matmul_tiled`, `test_ops_wave`, `test_pinned`, `test_reduce_complex` and
+`test_tri`. They reference their own crate only through the seams each entry's
+`main.rs` provides (`crate::backend`, `crate::rt_backend`, `require_device!`,
+`crate::DEVICE_LABEL`, `crate::witness_live`, and `crate::F64_SYSV_SOLVE_SUPPORTED`,
+see the refusals section). The three `test_kernels` tensordot cells skip behind the
+real hipTensor baseline probe (`cutensor_wrap::handle::is_available()`); on
+`gfx1201` the probe fails, those cells skip, and they are not counted as executed.
+
+CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap`
+(cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),
+`test_einsum` (entirely behind the failing baseline probe on this device: every
+cell would skip, adding no executed coverage), `test_kernel_public_api` (raw
+driver launch API), `test_linalg_policy`, `test_matmul_policy`,
+`test_matmul_capabilities` (their expected compute-policy gates, capability text
+and emulation machinery are CUDA-specific: HIP refuses Reduced/Emulated and
+Pedantic on hipSOLVER), `test_matmul_workspace` (route-specific workspace sizing;
+this crate has `test_gemm_workspace`), and `test_path_parity` /
+`test_statement_parity` (CUDA-only CPU path/statement parity).
+
+HIP-owned development files: `test_eigh_manifest`, `test_gemm_workspace`,
+`test_hiptensor`, `test_multi_device`, `test_linalg_refusals`,
+`test_linalg_symmetric_coverage` and `test_symmetric_solve_f32_c32`.
+
 ## Runtime skips
 
 `entry_row_hip` skips `reduction::custom_argmax_nan::test_nan_skipped` and
@@ -44,10 +73,26 @@ supported by the generated kernel (same reason as the CUDA entry).
   routed through the symmetric `?sytrf` entry.
 - `c64` `ldl`/`solve_symmetric` are omitted from the shared `func_c64` body because the Hermitian
   path needs `Xhetrf`; the complex-symmetric control remains in `entry_develop`.
-- `f64` `solve_symmetric` with a right-hand side is refused with `UnImplemented`: hipSOLVER
-  `Xsytrs` returns NaN, while the factor-only (`nrhs == 0`) path and factors themselves are
-  correct. The shared `func_f64` body omits `solve_symmetric`; `entry_develop` covers the
-  refusal, input preservation, and the factor-only control.
+- The whole-file exclusions hide valid arms alongside the refused ones. Equivalent
+  `entry_develop` coverage: `c64` `ldl` zero-size and ndim-error cells, and robust
+  complex-symmetric (`hermitian = false`) `ldl` coverage with full reconstruction
+  (`lu[perm, :]` unit triangular, symmetric block-diagonal `d` with 2x2 blocks counted,
+  `A = lu @ d @ luᵀ` at 1e-12) over both triangles, sizes 1/2/3/5/6, batch and
+  f-contig/padded/strided layouts — in `test_linalg_symmetric_coverage`. The `c64`
+  `solve_symmetric` arms are refused (above), so no valid-arm equivalent exists. The
+  `f64` `solve_symmetric_nd_col_major` equivalent runs on the same column-major fixtures
+  through the factor-only arm plus per-slot and stacked (`(n, n, 2)` f-order) `ldl`
+  reconstruction in the same file.
+- `solve_symmetric` with a right-hand side is refused with `UnImplemented` for `f64`,
+  `c64` and `c32`: hipSOLVER's `sytrs` solve returns NaN for `f64`, and for the complex
+  dtypes it returns *silent* NaN results (info == 0, no failure record) once `nrhs >= 3`
+  runs through the lower triangle. The driver refuses all three before the operands are
+  touched (`driver_impl/cusolver/solve/sysv.rs`, HIP-only gate). `f32` solves correctly
+  and is covered with residual + `solve_general`-oracle regression coverage
+  (`entry_develop::test_symmetric_solve_f32_c32`, worst residual 7.2e-6 across `nrhs`
+  1..=4, both triangles and both device orders). The shared `func_f64`/`func_c64` bodies
+  omit `solve_symmetric`; `entry_develop` covers the refusals with input preservation and
+  the `f64` factor-only (`nrhs == 0`) control.
 - hipTensor is optional (off by default). The ordinal slot performs one cached baseline probe:
   real descriptors for a minimal f32 1x1 contraction, a plan preference and a workspace-free plan,
   with no device buffer or launch. A descriptor, preference or plan failure (`ARCH_MISMATCH`,
@@ -115,3 +160,13 @@ cross-ordinal event `record_f`/`wait_f` fail early with `DeviceMismatch`.
 Known device/library limitations are reported as declines, not hidden with retries or host
 fallbacks. The generated-kernel entry test uses `RSTSR_HIP_ARCH` and `RSTSR_HIP_CACHE_DIR`; the
 cache is separate from CUDA (`rstsr/hip`).
+
+**rocSOLVER `sytrf` NaN hazard under investigation**: a NaN even in the
+unreferenced triangle of a factor-only (empty-RHS) f64 SYSV call faulted the GPU
+(`hipErrorIllegalAddress` inside `rocsolver::sytrf_kernel_upper<double>`) and
+wedged the context until the process was killed. The unreferenced-triangle
+control in `test_linalg_symmetric_coverage` therefore uses finite garbage; the
+NaN canary is not run. This factor-only hazard is not covered by the right-hand
+side solve refusal above. The observed RSTSR entry-level trigger was f64,
+column-major, default `Upper`, with a NaN in the unreferenced lower triangle.
+The separate silent c64/c32 solve failures are covered by that refusal.

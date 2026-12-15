@@ -22,7 +22,7 @@ fn data(n: usize, seed: u64) -> Vec<f64> {
         .collect()
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !std::panic::catch_unwind(is_available).unwrap_or(false) {
             eprintln!("skipping: no CUDA device visible");
@@ -90,7 +90,7 @@ fn matmul_err(d: &DeviceCuda) -> String {
 /// tier, while the classic entries get the modest 32 MiB buffer.
 #[test]
 fn auto_cap_is_a_ceiling_not_an_allocation() {
-    require_cuda!();
+    require_device!();
     let lt = device(MatMulDrivers::CUBLAS_LT, |_| {});
     check_product(&lt, 1e-13);
     assert_eq!(lt.workspace_policy(), WorkspacePolicy::Auto { cap: 512 << 20 });
@@ -109,7 +109,7 @@ fn auto_cap_is_a_ceiling_not_an_allocation() {
 /// (and re-allocated by the next call) on request.
 #[test]
 fn workspace_grows_monotonically_and_releases() {
-    require_cuda!();
+    require_device!();
     let mut d = device(MatMulDrivers::CUBLAS_EX, |_| {}).with_workspace_policy(WorkspacePolicy::Fixed(16 << 20));
     assert_eq!(d.workspace_policy(), WorkspacePolicy::Fixed(16 << 20));
     check_product(&d, 1e-13);
@@ -139,7 +139,7 @@ fn workspace_grows_monotonically_and_releases() {
 /// `WorkspacePolicy::None` runs every route without allocating a buffer.
 #[test]
 fn workspace_none_provides_no_buffer() {
-    require_cuda!();
+    require_device!();
     for forced in [MatMulDrivers::CUBLAS_LT, MatMulDrivers::CUBLAS_EX, MatMulDrivers::CUBLAS] {
         let d = device(forced, |f| f.workspace_policy = WorkspacePolicy::None);
         check_product(&d, 1e-13);
@@ -151,7 +151,7 @@ fn workspace_none_provides_no_buffer() {
 /// measured to run native arithmetic, so the route declines and the rule list is exhausted.
 #[test]
 fn emulated_policy_requires_a_non_zero_workspace() {
-    require_cuda!();
+    require_device!();
     if !fixedpoint_served() {
         eprintln!("skipping: the loaded libraries cannot serve fixed-point emulation here");
         return;
@@ -174,7 +174,7 @@ fn emulated_policy_requires_a_non_zero_workspace() {
 /// An emulated policy on the classic entries gets the whole cap, not the default 512 MiB.
 #[test]
 fn emulated_classic_respects_the_cap() {
-    require_cuda!();
+    require_device!();
     if !fixedpoint_served() {
         eprintln!("skipping: the loaded libraries cannot serve fixed-point emulation here");
         return;
@@ -254,7 +254,7 @@ fn check_trsm(d: &DeviceCuda) {
 /// scratch. The sizes run up to 2048 so the library actually needs that scratch.
 #[test]
 fn a_scoped_gemm_leaves_the_library_default_workspace_for_trsm() {
-    require_cuda!();
+    require_device!();
     let mut flags = CudaRuntimeFlags::default();
     // the classic entries own the modest 32 MiB workspace under `Effective`
     flags.matmul_drivers = MatMulDrivers::CUBLAS;

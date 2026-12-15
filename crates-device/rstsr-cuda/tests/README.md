@@ -13,7 +13,7 @@ conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
 | `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-three shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
-| `entry_develop` | `entry_develop/` (real files) | CUDA-only development/hardware tests; add new CUDA development tests here |
+| `entry_develop` | `entry_develop/` (real files; a backend-neutral subset is symlinked into `rstsr-hip/tests/entry_develop/`) | development/hardware tests; add new CUDA development tests here |
 | `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
 `tests/entry_develop/main.rs` is the development entry, and its modules live
@@ -24,10 +24,40 @@ the `witness!` cell of the ownership tests.
 
 ## Development tests
 
-CUDA-only tests belong under `tests/entry_develop/` and are declared in
+Tests belong under `tests/entry_develop/` and are declared in
 `tests/entry_develop/main.rs`. This covers device plumbing, kernel and
 elementwise families, matmul/einsum drivers, pinned memory, and similar
 development checks.
+
+### Shared with the HIP entry
+
+The shared-source device crates expose the same module tree, so the
+backend-neutral development tests are symlinked into
+`rstsr-hip/tests/entry_develop/` one file at a time (ADR-0012's per-file rule).
+A shared file references its own crate only through the seams each entry's
+`main.rs` provides: `crate::backend` (the device crate alias), `crate::rt_backend`
+(the facade's `rt::<backend>` module), `require_device!` (the visibility skip),
+`crate::DEVICE_LABEL` (the `Display` device prefix) and `crate::witness_live`.
+Shared files: `test_allclose`, `test_device_basic`, `test_host_read`,
+`test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
+`test_matmul_forms`, `test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`,
+`test_pinned`, `test_reduce_complex`, `test_tri`. The three `test_kernels`
+tensordot cells skip behind the real `cutensor_wrap::handle::is_available()`
+baseline probe, so a device whose tensor-contraction library declines (HIP on
+`gfx1201`) skips instead of failing.
+
+CUDA-only files, with the reason:
+
+| File | Reason |
+|---|---|
+| `test_cutensor_wrap` | cuTENSOR descriptor/plan API surface; HIP covers its wrapper through its own `test_hiptensor` |
+| `test_einsum` | entirely behind the tensor-library baseline probe: on a declining device every cell skips, so sharing would add no executed coverage |
+| `test_kernel_public_api` | raw `cudarc::driver` launch API and NVRTC-adjacent cells |
+| `test_linalg_policy` | expected compute-policy gates (Reduced/Pedantic accepted on cuBLAS/cuSOLVER) are CUDA-specific |
+| `test_matmul_policy` | every Reduced/Emulated success/resolution cell is CUDA-specific (HIP refuses those policies) |
+| `test_matmul_capabilities` | emulation machinery, `sm_X.Y` capability text and driver-resolution gates |
+| `test_matmul_workspace` | exact GemmEx two-tier workspace sizing is route-specific (HIP has its own `test_gemm_workspace`) |
+| `test_path_parity`, `test_statement_parity` | CUDA-only CPU path/statement parity |
 
 Do **not** add CUDA-only tests to `core_func`. That directory is the shared
 `rstsr-core` conformance body, symlinked here and compiled only through the
@@ -169,8 +199,9 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
 
   Set `CUDARC_CUDA_VERSION` to the installed toolkit's pin when it differs;
   CI compiles the targets with its pinned CUDA versions but has no GPU runner.
-  The `test_kernels` tensordot cases need a loadable `libcutensor`; without it
-  they fail rather than skip. cuTENSOR is a separate download, not part of the
+  The `test_kernels` tensordot cases need a loadable `libcutensor`: they skip
+  behind the `cutensor_wrap::handle::is_available()` baseline probe when the
+  library is absent. cuTENSOR is a separate download, not part of the
   CUDA toolkit: point `LD_LIBRARY_PATH` at a directory with the unversioned
   `libcutensor.so` (cudarc probes that name and CUDA-major variants, not the
   library's own `.so.2` soname).

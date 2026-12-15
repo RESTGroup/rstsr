@@ -22,7 +22,7 @@ fn small_f32() -> (Vec<f32>, Vec<f32>) {
 
 #[test]
 fn hiptensor_baseline_probe_and_entries() {
-    require_hip!();
+    require_device!();
     let mut device = DeviceHip::new(0);
     device.set_default_order(RowMajor);
     let arch = gfx_of(0);

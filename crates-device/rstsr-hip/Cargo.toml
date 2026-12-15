@@ -40,7 +40,7 @@ hiprc = { version = "=0.2.0", default-features = false, features = [
 # the facade with our own feature: circular dev-dependency (rstsr optionally
 # depends back on this crate), so tests and doctests exercise the user surface
 # (`use rstsr::prelude::*` + `hip::...`) the way downstream writes it
-rstsr = { path = "../../rstsr", default-features = false, features = ["hip", "linalg"] }
+rstsr = { path = "../../rstsr", default-features = false, features = ["hip", "hiptensor", "linalg"] }
 # golden data of the shared linalg conformance body
 rstsr-test-manifest = { workspace = true }
 

@@ -5,11 +5,11 @@
 //! silence of the solve entries on a singular factor, and what the results own
 //! (allocation witness).
 
+use crate::backend::linalg::ref_impl_blas::{ref_impl_eigh_generalized_f, ref_impl_eigh_simple_f};
+use crate::backend::prelude_dev::*;
 use num::Complex;
 use rstsr::prelude::linalg::{LuFactorResult, LuResult, QrMode};
 use rstsr::prelude::*;
-use rstsr_cuda::linalg::ref_impl_blas::{ref_impl_eigh_generalized_f, ref_impl_eigh_simple_f};
-use rstsr_cuda::prelude_dev::*;
 
 use crate::host_nd;
 
@@ -68,7 +68,7 @@ fn slot(t: &Tensor<f64, DeviceCuda, IxD>, k: usize, order: FlagOrder) -> Tensor<
 /// The first failed slice of a stack is the one recorded, under both device orders.
 #[test]
 fn entries_record_the_first_failed_slice() {
-    require_cuda!();
+    require_device!();
     let (n, batch) = (4usize, 4usize);
     for order in [RowMajor, ColMajor] {
         let mut dev = DeviceCuda::default().new_stream();
@@ -81,9 +81,12 @@ fn entries_record_the_first_failed_slice() {
             RowMajor => Lower,
             ColMajor => Upper,
         });
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
         assert_eq!((poison.routine, poison.slice, poison.info), ("Lapack POTRF", 1, 2), "{order:?}");
-        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the query clears the record, {order:?}");
+        assert!(
+            crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(),
+            "the query clears the record, {order:?}"
+        );
 
         // the failed slices are NaN in the factored triangle only; the others are factored
         for k in 0..batch {
@@ -109,10 +112,10 @@ fn entries_record_the_first_failed_slice() {
         // a clean call leaves no record, and the mutable form poisons its caller's buffer
         let good = stack(&dev, &(0..batch).map(|k| matrix(true, k, n)).collect::<Vec<_>>(), n);
         rt::linalg::cho_factor_f(good.view()).unwrap();
-        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "a clean stack, {order:?}");
+        assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(), "a clean stack, {order:?}");
         let mut bad = stack(&dev, &slots, n);
         rt::linalg::cholesky(bad.view_mut());
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("recorded through cholesky");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("recorded through cholesky");
         assert_eq!(poison.slice, 1, "{order:?}");
         let c = host_nd(&slot(&bad, 1, order));
         assert!(c[0].is_nan() && c[n + 1].is_nan(), "the diagonal of the failed slice, {order:?}");
@@ -123,7 +126,7 @@ fn entries_record_the_first_failed_slice() {
 /// leaves the stream's record clean.
 #[test]
 fn check_info_flag_raises_through_the_entries() {
-    require_cuda!();
+    require_device!();
     let (n, batch) = (4usize, 3usize);
     let mut dev = DeviceCuda::default().new_stream();
     dev.set_default_order(RowMajor);
@@ -139,23 +142,23 @@ fn check_info_flag_raises_through_the_entries() {
     assert!(msg.contains("slice 2") && msg.contains("info = 2"), "{msg}");
     let err = rt::linalg::cholesky_f(a.view()).expect_err("raised through cholesky");
     assert!(format!("{err}").contains("info = 2"), "{err}");
-    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
+    assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
 
     // the flag is the device's: the same stream under the default policy poisons
     let a = stack(&dev, &slots, n);
     rt::linalg::cho_factor_f(a.view()).expect("no error under the default policy");
-    assert_eq!(rt::cuda::linalg::poisoned_f(&dev).unwrap().unwrap().slice, 2);
+    assert_eq!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().unwrap().slice, 2);
 
     // a good stack raises nothing under the flag
     let good = stack(&dev_ci, &(0..batch).map(|k| matrix(true, k, n)).collect::<Vec<_>>(), n);
     rt::linalg::cho_factor_f(good.view()).unwrap();
-    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none());
+    assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none());
 }
 
 /// `f32` and `c32` go through the same entries (the shared body is f64/c64).
 #[test]
 fn entries_serve_f32_and_c32() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 4usize;
     // `matrix` is read by its lower triangle; the residual needs it symmetric
@@ -193,7 +196,7 @@ fn entries_serve_f32_and_c32() {
 /// after the fill, so the factored one is inspected.
 #[test]
 fn failed_f32_and_c32_slices_are_nan_in_both_components() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 4usize;
     // the identity with one negative pivot: `potrf` stops there (info = 3)
@@ -226,7 +229,7 @@ fn failed_f32_and_c32_slices_are_nan_in_both_components() {
         got.iter().all(|v| v.re.is_nan() && v.im.is_nan()),
         "c32: a failed factor is NaN in both components, got {got:?}"
     );
-    let record = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failures are recorded");
+    let record = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("the failures are recorded");
     assert_eq!((record.slice, record.info), (0, 3));
 }
 
@@ -235,7 +238,7 @@ fn failed_f32_and_c32_slices_are_nan_in_both_components() {
 /// failure is recorded with its info, and the flag raises the CPU's error.
 #[test]
 fn non_pd_c64_default_policy_and_flag() {
-    require_cuda!();
+    require_device!();
     let n = 2usize;
     let not_pd =
         || vec![Complex::new(1.0, 0.0), Complex::new(2.0, 0.0), Complex::new(2.0, 0.0), Complex::new(1.0, 0.0)];
@@ -245,9 +248,9 @@ fn non_pd_c64_default_policy_and_flag() {
     let zero = Complex::new(0.0, 0.0);
     // (1, 0) lies in the factored triangle, (0, 1) in the cleaned one
     assert!(c[n].is_nan() && c[1] == zero, "non-PD is NaN-filled in the factored triangle: {c:?}");
-    let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("non-PD is recorded");
+    let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("non-PD is recorded");
     assert_eq!((poison.routine, poison.slice, poison.info), ("Lapack POTRF", 0, 2));
-    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the query clears the record");
+    assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(), "the query clears the record");
 
     let mut flags = CudaRuntimeFlags::default();
     flags.linalg_check_info = true;
@@ -262,14 +265,14 @@ fn non_pd_c64_default_policy_and_flag() {
 /// no failure.
 #[test]
 fn solve_entries_are_silent_on_a_singular_factor() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default().new_stream();
     let n = 3usize;
     let a = rt::asarray((vec![2.0f64, 0.0, 0.0, 0.5, 0.0, 0.0, 0.25, 0.5, 1.5], [n, n].c(), &dev)).into_dim::<Ix2>();
     let b = rt::asarray((vec![1.0f64; n], [n].c(), &dev)).into_dim::<Ix1>();
     let x = rt::linalg::solve_triangular_f((a.view(), b.view(), Lower));
     assert!(x.is_ok(), "{x:?}");
-    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "no record from the solve entries");
+    assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(), "no record from the solve entries");
 }
 
 /// `vector_norm` through the entry: the orders, the axes, the argument forms
@@ -278,7 +281,7 @@ fn solve_entries_are_silent_on_a_singular_factor() {
 /// this test is the vector half's coverage until then.
 #[test]
 fn vector_norm_entry_serves_the_orders_and_axes() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default().new_stream();
     let near = |got: f64, want: f64| (got - want).abs() < 1e-12;
     let val = |t: &Tensor<f64, DeviceCuda, IxD>| host_nd(t)[0];
@@ -333,7 +336,7 @@ fn vector_norm_entry_serves_the_orders_and_axes() {
 /// `A = Q R` with an orthonormal `Q`, in both modes.
 #[test]
 fn qr_entry_serves_both_device_orders() {
-    require_cuda!();
+    require_device!();
     let mut dev = DeviceCuda::default().new_stream();
     let (m, n, batch) = (4usize, 2usize, 3usize);
     let data: Vec<f64> = (0..m * n * batch).map(|j| ((j * 7 + 3) % 11) as f64 - 5.0).collect();
@@ -380,7 +383,7 @@ fn qr_entry_serves_both_device_orders() {
 /// for the pseudo-inverse, the value count for the rank).
 #[test]
 fn svd_family_entries_serve_both_device_orders() {
-    require_cuda!();
+    require_device!();
     let mut dev = DeviceCuda::default().new_stream();
     // a wide stack: the arm the device's `Xgesvd` reaches through the
     // conjugate transpose
@@ -451,7 +454,7 @@ fn svd_family_entries_serve_both_device_orders() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn entries_own_what_the_cpu_result_owns() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 6usize;
     let a_data = matrix(true, 0, n);
@@ -540,7 +543,7 @@ fn eigh_residual(a: &[Vec<f64>], w: &[f64], v: &[f64], n: usize, batch: usize, o
 /// spectrum, and the in-place form writes `V` into the caller's buffer.
 #[test]
 fn eigh_entries_stack_both_orders() {
-    require_cuda!();
+    require_device!();
     let (n, batch) = (5usize, 3usize);
     for order in [RowMajor, ColMajor] {
         let mut dev = DeviceCuda::default().new_stream();
@@ -582,9 +585,26 @@ fn eigh_entries_stack_both_orders() {
         let res = rt::linalg::eigh_f((a_in.view_mut(), Lower)).expect("in-place eigh");
         drop(res);
         let v_in: Vec<f64> = host_nd(&a_in);
-        let err = v_in.iter().zip(&v).map(|(x, y)| (x - y).abs()).fold(0.0f64, f64::max);
+        // eigenvector signs are not unique: the in-place form may negate a column
+        // against the allocating form, so compare per column up to a sign
+        let idx = |k: usize, i: usize, j: usize| match order {
+            RowMajor => k * n * n + i * n + j,
+            ColMajor => i * n * batch + j * batch + k,
+        };
+        let mut err = 0.0f64;
+        for k in 0..batch {
+            for j in 0..n {
+                for i in 0..n {
+                    let (x, y) = (v[idx(k, i, j)], v_in[idx(k, i, j)]);
+                    err = err.max((x - y).abs().min((x + y).abs()));
+                }
+            }
+        }
         assert!(err < 1e-12, "the mutable form must write V into its buffer ({err}), {order:?}");
-        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "a clean stack records nothing, {order:?}");
+        assert!(
+            crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(),
+            "a clean stack records nothing, {order:?}"
+        );
     }
 }
 
@@ -593,7 +613,7 @@ fn eigh_entries_stack_both_orders() {
 /// ascending order.
 #[test]
 fn eigh_entries_serve_f32_and_c32() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 4usize;
 
@@ -643,7 +663,7 @@ fn eigh_entries_serve_f32_and_c32() {
 /// checked per itype.
 #[test]
 fn generalized_eigh_entries_broadcast_b() {
-    require_cuda!();
+    require_device!();
     let (n, batch) = (5usize, 3usize);
     let mut dev = DeviceCuda::default().new_stream();
     dev.set_default_order(RowMajor);
@@ -703,7 +723,7 @@ fn generalized_eigh_entries_broadcast_b() {
 /// raises naming the slice.
 #[test]
 fn generalized_eigh_info_contract_through_the_entries() {
-    require_cuda!();
+    require_device!();
     let (n, batch) = (4usize, 4usize);
     for order in [RowMajor, ColMajor] {
         let mut dev = DeviceCuda::default().new_stream();
@@ -715,10 +735,13 @@ fn generalized_eigh_info_contract_through_the_entries() {
         let res = rt::linalg::eigh_f((a.view(), b.view(), Lower, 1)).expect("the default policy returns");
         let w: Vec<f64> = host_nd(&res.eigenvalues);
         let v: Vec<f64> = host_nd(&res.eigenvectors);
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
         assert_eq!((poison.routine, poison.slice), ("Lapack SYGVD", 1), "{order:?}");
         assert!(poison.info > 0, "{order:?}");
-        assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the query clears the record, {order:?}");
+        assert!(
+            crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(),
+            "the query clears the record, {order:?}"
+        );
         for k in 0..batch {
             // the eigenvalues are a 1-D slot (batch axis first under RowMajor,
             // last under ColMajor), the eigenvectors a 2-D one
@@ -748,7 +771,10 @@ fn generalized_eigh_info_contract_through_the_entries() {
         assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
         let msg = format!("{err}");
         assert!(msg.contains("Lapack SYGVD") && msg.contains("slice 1"), "{msg}");
-        assert!(rt::cuda::linalg::poisoned_f(&dev_ci).unwrap().is_none(), "the check path records nothing, {order:?}");
+        assert!(
+            crate::rt_backend::linalg::poisoned_f(&dev_ci).unwrap().is_none(),
+            "the check path records nothing, {order:?}"
+        );
         // eigvalsh through the same failing pencil
         let err = rt::linalg::eigvalsh_f((a.view(), b.view(), Lower, 1)).expect_err("raised through eigvalsh");
         assert!(format!("{err}").contains("slice 1"), "{err}");
@@ -759,7 +785,7 @@ fn generalized_eigh_info_contract_through_the_entries() {
 /// in the real eigenvalues; the failure is recorded with its info.
 #[test]
 fn failed_c32_pencil_is_nan_in_both_components() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default().new_stream();
     let n = 4usize;
     let a_data = herm_c32(true, 0, n);
@@ -788,7 +814,7 @@ fn failed_c32_pencil_is_nan_in_both_components() {
         "c32: a failed pencil is NaN in both components, got {:?}",
         &v[..4]
     );
-    let record = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
+    let record = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("the failure is recorded");
     assert_eq!((record.routine, record.slice), ("Lapack SYGVD", 0));
     assert!(record.info > 0);
 }
@@ -798,7 +824,7 @@ fn failed_c32_pencil_is_nan_in_both_components() {
 /// each form is `InvalidValue`.
 #[test]
 fn eigh_argument_forms_refuse_what_the_cpu_refuses() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 4usize;
     let a_data = sym(true, 0, n);
@@ -892,7 +918,7 @@ fn eigh_argument_forms_refuse_what_the_cpu_refuses() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn eigh_entries_own_what_the_cpu_result_owns() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 5usize;
     let a_data = sym(true, 0, n);
@@ -958,7 +984,7 @@ fn assert_close(got: &[f64], want: &[f64], at: &str) {
 /// below the diagonal of `U`.
 #[test]
 fn lu_family_returns_the_lapack_factors() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let a = lu_matrix(&dev);
     let (p, l, u): (CuPiv, CuMat, CuMat) = rt::linalg::lu(a.view()).into();
@@ -992,7 +1018,7 @@ fn lu_family_returns_the_lapack_factors() {
 /// permutation is turned back into a swap sequence on the device.
 #[test]
 fn lu_solve_serves_both_factor_forms() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let a = lu_matrix(&dev);
     let b = rt::asarray((vec![1.0, 0.0, 0.0, 1.0, 1.0, 1.0], [3, 2].c(), &dev)).into_dim::<Ix2>();
@@ -1016,7 +1042,7 @@ fn lu_solve_serves_both_factor_forms() {
 /// and `lu_solve` broadcasts a shared `b` over the factors' batch.
 #[test]
 fn lu_family_stack_matches_the_slices() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let order = dev.default_order();
     let a0 = vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0];
@@ -1063,7 +1089,7 @@ const INV_C64: [(f64, f64); 4] = [(-0.4, -0.8), (0.2, 0.4), (0.3, 0.6), (0.1, -0
 /// `A A^-1 = I`, and the complex sign.
 #[test]
 fn det_slogdet_and_inv_match_the_reference() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let a = lu_matrix(&dev);
 
@@ -1108,7 +1134,7 @@ fn det_slogdet_and_inv_match_the_reference() {
     let sdev = DeviceCuda::default().new_stream();
     let sing = rt::asarray((vec![1.0, 2.0, 2.0, 4.0], [2, 2].c(), &sdev)).into_dim::<Ix2>();
     let _ = rt::linalg::det_f(sing.view());
-    let record = rt::cuda::linalg::poisoned_f(&sdev).unwrap();
+    let record = crate::rt_backend::linalg::poisoned_f(&sdev).unwrap();
     assert!(record.is_some(), "the singular factor is recorded");
     let msg = format!("{record:?}");
     assert!(msg.contains("Lapack GETRF") && msg.contains("info: 2"), "{msg}");
@@ -1123,7 +1149,7 @@ fn det_slogdet_and_inv_match_the_reference() {
 /// untouched.
 #[test]
 fn inv_consumes_an_owned_input_and_spares_a_view() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let a = lu_matrix(&dev);
     let before: Vec<f64> = host_nd(&a);
@@ -1141,7 +1167,7 @@ fn inv_consumes_an_owned_input_and_spares_a_view() {
 /// and the batch output keeps the batch shape.
 #[test]
 fn det_family_stack_matches_the_slices() {
-    require_cuda!();
+    require_device!();
     let slots =
         vec![vec![2.0, 1.0, 1.0, 4.0, 3.0, 3.0, 8.0, 7.0, 9.0], vec![0.0, 1.0, 0.0, 2.0, 3.0, 0.0, 0.0, 0.0, 4.0]];
     for order in [RowMajor, ColMajor] {
@@ -1174,7 +1200,7 @@ fn det_family_stack_matches_the_slices() {
 /// slice 0, and the three entries fill only the failed slot.
 #[test]
 fn stacked_singular_getrf_reports_its_slot() {
-    require_cuda!();
+    require_device!();
     let n = 4usize;
     let singular_row = 3usize;
     let slots: Vec<Vec<f64>> = (0..4)
@@ -1199,7 +1225,7 @@ fn stacked_singular_getrf_reports_its_slot() {
 
         let det = rt::linalg::det_f(a.view()).expect("det");
         let d = host_nd(&det);
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("det record");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("det record");
         assert_eq!(poison.routine, "Lapack GETRF", "{order:?}");
         assert_eq!(poison.slice, 2, "det records the failed slot, {order:?}");
         assert!(poison.info > 0);
@@ -1208,12 +1234,12 @@ fn stacked_singular_getrf_reports_its_slot() {
 
         let res = rt::linalg::slogdet_f(a.view()).expect("slogdet");
         let (sign, logabs): (Vec<f64>, Vec<f64>) = (host_nd(&res.sign), host_nd(&res.logabsdet));
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("slogdet record");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("slogdet record");
         assert_eq!((poison.routine, poison.slice), ("Lapack GETRF", 2), "{order:?}");
         assert!(sign[2].is_nan() && logabs[2].is_nan(), "slogdet of the failed slot, {order:?}");
 
         let inv = rt::linalg::inv_f(a.view()).expect("inv");
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("inv record");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("inv record");
         assert_eq!((poison.routine, poison.slice), ("Lapack GETRF", 2), "{order:?}");
         let failed = host_nd(&slot(&inv, 2, order));
         assert!(failed.iter().all(|v| v.is_nan()), "inv of the failed slot, {order:?}");
@@ -1228,7 +1254,7 @@ fn stacked_singular_getrf_reports_its_slot() {
 /// failing slot.
 #[test]
 fn stacked_singular_getrf_check_info_names_its_slot() {
-    require_cuda!();
+    require_device!();
     let n = 4usize;
     let slots: Vec<Vec<f64>> = (0..3)
         .map(|k| {
@@ -1256,7 +1282,7 @@ fn stacked_singular_getrf_check_info_names_its_slot() {
     assert!(msg.contains("slice 2") && msg.contains("info = 4"), "{msg}");
     let err = rt::linalg::inv_f(a.view()).expect_err("inv raises");
     assert!(format!("{err}").contains("slice 2"), "{err}");
-    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
+    assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(), "the check path records nothing");
 }
 
 /// A stacked RHS helper: batch axis first under `RowMajor`, last under
@@ -1286,7 +1312,7 @@ fn rhs_stack(dev: &DeviceCuda, slots: &[Vec<f64>], n: usize, nrhs: usize) -> Ten
 /// RowMajor path used to return the RHS).
 #[test]
 fn stacked_singular_gesv_reports_its_slot() {
-    require_cuda!();
+    require_device!();
     let (n, nrhs) = (4usize, 1usize);
     let a_slots: Vec<Vec<f64>> = (0..3)
         .map(|k| {
@@ -1309,7 +1335,7 @@ fn stacked_singular_gesv_reports_its_slot() {
         let a = stack(&dev, &a_slots, n);
         let b = rhs_stack(&dev, &b_slots, n, nrhs);
         let x = rt::linalg::solve_general_f((a.view(), b.view())).expect("solve");
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("gesv record");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("gesv record");
         assert_eq!((poison.routine, poison.slice), ("Lapack GESV", 1), "{order:?}");
         let failed = host_nd(&slot(&x, 1, order));
         assert!(failed.iter().all(|v| v.is_nan()), "the failed solution, {order:?}");
@@ -1326,7 +1352,7 @@ fn stacked_singular_gesv_reports_its_slot() {
 /// A singular `?sysv` names its slot; `sysv` already reports both outputs.
 #[test]
 fn stacked_singular_sysv_reports_its_slot() {
-    require_cuda!();
+    require_device!();
     let n = 4usize;
     let a_slots: Vec<Vec<f64>> = (0..3)
         .map(|k| {
@@ -1352,8 +1378,16 @@ fn stacked_singular_sysv_reports_its_slot() {
         dev.set_default_order(order);
         let a = stack(&dev, &a_slots, n);
         let b = rhs_stack(&dev, &b_slots, n, 1);
+        if !crate::F64_SYSV_SOLVE_SUPPORTED {
+            // this backend refuses the f64 SYSV solve with a right-hand side before any
+            // slice runs (the documented `Xsytrs` NaN refusal); the factor-only control
+            // and the input-preservation check live in the crate's refusal tests
+            let err = rt::linalg::solve_symmetric_f((a.view(), b.view())).err().expect("f64 sysv solve refused");
+            assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}, {order:?}");
+            continue;
+        }
         let x = rt::linalg::solve_symmetric((a.view(), b.view()));
-        let poison = rt::cuda::linalg::poisoned_f(&dev).unwrap().expect("sysv record");
+        let poison = crate::rt_backend::linalg::poisoned_f(&dev).unwrap().expect("sysv record");
         assert_eq!((poison.routine, poison.slice), ("Lapack SYSV", 1), "{order:?}");
         let failed = host_nd(&slot(&x, 1, order));
         assert!(failed.iter().all(|v| v.is_nan()), "the failed solution, {order:?}");
@@ -1380,7 +1414,7 @@ fn zeros_stack(dev: &DeviceCuda, batch: &[usize], inner: &[usize]) -> Tensor<f64
 /// returns an empty solution, and no failure record is left behind.
 #[test]
 fn empty_systems_take_the_early_returns() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default().new_stream();
 
     let a: Tensor<f64, DeviceCuda, Ix2> = rt::zeros_f(([0usize, 0], &dev)).unwrap().into_dim::<Ix2>();
@@ -1533,7 +1567,7 @@ fn empty_systems_take_the_early_returns() {
             assert_eq!(x.shape(), b.shape(), "solve shape, empty RHS, {order:?}");
         }
 
-        let record = rt::cuda::linalg::poisoned_f(&dev).unwrap();
+        let record = crate::rt_backend::linalg::poisoned_f(&dev).unwrap();
         assert!(record.is_none(), "no failure record, {order:?}: {record:?}");
     }
 
@@ -1558,7 +1592,7 @@ fn empty_systems_take_the_early_returns() {
         assert_eq!(norm.to_scalar(), 0.0, "matrix_norm {m}x{n}");
     }
 
-    assert!(rt::cuda::linalg::poisoned_f(&dev).unwrap().is_none(), "empty systems leave no failure record");
+    assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(), "empty systems leave no failure record");
 }
 
 /* #endregion */
