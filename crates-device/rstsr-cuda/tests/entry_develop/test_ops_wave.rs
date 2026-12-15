@@ -598,11 +598,205 @@ fn regression_clip_paths() {
     let xc = rt::asarray((vec![5i32, 1, 10, -2], &dc));
     assert_eq!(host(&rt::clip(&xg, (&lo, None))), host(&rt::clip(&xc, (&loc, None))), "int tensor clip");
 
-    // f32 with unsuffixed float literals picks up the tensor dtype (the CPU
-    // device would promote the literal to f64 and return f64)
+    // Unsuffixed bounds are f64 on every backend: both sides promote f32 to f64.
     let fg: Tensor<f32, _, _> = rt::asarray((vec![1.0f32, 2.0, 3.0], &dg));
     let fc: Tensor<f32, _, _> = rt::asarray((vec![1.0f32, 2.0, 3.0], &dc));
-    assert_eq!(host(&rt::clip(&fg, (0.0, 1.0))), host(&rt::clip(&fc, (0.0f32, 1.0f32))), "f32 clip");
+    let hg: Vec<f64> = host(&rt::clip(&fg, (0.0, 1.0)));
+    let hc: Vec<f64> = host(&rt::clip(&fc, (0.0, 1.0)));
+    assert_eq!(hg, hc, "f32 clip");
+}
+
+/// Mixed where casts both selected arms, including scalar/inverted and generic paths.
+#[test]
+fn regression_where_promotion_paths() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let cond = rt::asarray((vec![true, false, true], &dg));
+    let x = rt::asarray((vec![1.0f32, 2.0, 3.0], &dg));
+    let y = rt::asarray((vec![10.0f64, 20.0, 30.0], &dg));
+    let expected = vec![1.0f64, 20.0, 3.0];
+    assert_eq!(host(&rt::r#where(&cond, &x, &y)), expected);
+    assert_eq!(host(&rt::r#where(&cond, &x, 16_777_217.0f64)), vec![1.0, 16_777_217.0, 3.0]);
+    assert_eq!(host(&rt::r#where(&cond, 16_777_217.0f64, &x)), vec![16_777_217.0, 2.0, 16_777_217.0]);
+    let c0 = rt::from_scalar(true, &dg);
+    let x0 = rt::from_scalar(16_777_217.0f32, &dg);
+    let y0 = rt::from_scalar(1.0f64, &dg);
+    let mixed0: Vec<f64> = host(&rt::r#where(&c0, &x0, &y0).into_shape([1]));
+    assert_eq!(mixed0, vec![16_777_216.0]);
+
+    // Rank five forces the generic tensor/scalar/inverted kernels.
+    let c5 = cond.clone().into_shape([1, 1, 1, 1, 3]);
+    let x5 = x.into_shape([1, 1, 1, 1, 3]);
+    let y5 = y.into_shape([1, 1, 1, 1, 3]);
+    assert_eq!(host(&rt::r#where(&c5, &x5, &y5).into_shape([3])), expected);
+    assert_eq!(host(&rt::r#where(&c5, &x5, 16_777_217.0f64).into_shape([3])), vec![1.0, 16_777_217.0, 3.0]);
+    assert_eq!(host(&rt::r#where(&c5, 16_777_217.0f64, &x5).into_shape([3])), vec![16_777_217.0, 2.0, 16_777_217.0]);
+
+    use num::Complex;
+    let z = rt::asarray((vec![Complex::new(1.0f32, 2.0), Complex::new(3.0, 4.0)], &dg));
+    let w = rt::asarray((vec![Complex::new(5.0f64, 6.0), Complex::new(7.0, 8.0)], &dg));
+    let c2 = rt::asarray((vec![true, false], &dg));
+    let expected = vec![Complex::new(1.0, 2.0), Complex::new(7.0, 8.0)];
+    assert_eq!(host(&rt::r#where(&c2, &z, &w)), expected);
+    assert_eq!(host(&rt::r#where(&c2, &z, Complex::new(7.0, 8.0))), expected);
+    assert_eq!(host(&rt::r#where(&c2, Complex::new(5.0, 6.0), &z)), vec![
+        Complex::new(5.0, 6.0),
+        Complex::new(3.0, 4.0)
+    ]);
+
+    let b = rt::asarray((vec![true, false, true], &dg));
+    let n = rt::asarray((vec![2i32, 3, 4], &dg));
+    assert_eq!(host(&rt::r#where(&cond, &b, &n)), vec![1i32, 3, 1]);
+    assert_eq!(host(&rt::r#where(&cond, &n, &b)), vec![2i32, 0, 4]);
+
+    use half::f16;
+    let h = rt::asarray((vec![f16::from_f32(1.5), f16::from_f32(-2.0), f16::from_f32(3.0)], &dg));
+    let hcond = rt::asarray((vec![true, false, true], &dg));
+    let hbool = rt::asarray((vec![true, true, false], &dg));
+    assert_eq!(host(&rt::r#where(&hcond, &h, &hbool)), vec![
+        f16::from_f32(1.5),
+        f16::from_f32(1.0),
+        f16::from_f32(3.0)
+    ]);
+    let hcond2 = rt::asarray((vec![true, false, true], &dg));
+    assert_eq!(host(&rt::r#where(&hcond2, &h, &h)), host(&h));
+}
+
+/// Every clip method carries distinct TA/TB/TC and exact-width scalar arguments.
+#[test]
+fn regression_clip_promotion_methods() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let x = rt::asarray((vec![-2i8, 1, 7], &dg));
+    let lo = rt::asarray((vec![0u16, 2, 4], &dg));
+    let hi = rt::asarray((vec![3.0f32, 2.5, 6.0], &dg));
+    assert_eq!(host(&rt::clip(&x, (&lo, &hi))), vec![0.0f64, 2.0, 6.0]);
+    assert_eq!(host(&rt::clip(&x, (&lo, 5.0f32))), vec![0.0f64, 2.0, 5.0]);
+    assert_eq!(host(&rt::clip(&x, (1u16, &hi))), vec![1.0f64, 1.0, 6.0]);
+    assert_eq!(host(&rt::clip(&x, (1u16, 5.0f32))), vec![1.0f64, 1.0, 5.0]);
+    assert_eq!(host(&rt::clip(&x, (&lo, None))), vec![0i32, 2, 7]);
+    assert_eq!(host(&rt::clip(&x, (None, &hi))), vec![-2.0f32, 1.0, 6.0]);
+    assert_eq!(host(&rt::clip(&x, (1u16, None))), vec![1i32, 1, 7]);
+    assert_eq!(host(&rt::clip(&x, (None, 5.0f32))), vec![-2.0f32, 1.0, 5.0]);
+    let x0 = rt::from_scalar(-2i8, &dg);
+    let lo0 = rt::from_scalar(0u16, &dg);
+    let hi0 = rt::from_scalar(3.0f32, &dg);
+    let clip0: Vec<f64> = host(&rt::clip(&x0, (&lo0, &hi0)).into_shape([1]));
+    assert_eq!(clip0, vec![0.0]);
+
+    // Generic clip exercises the same four method shapes at rank five.
+    let x5 = x.into_shape([1, 1, 1, 1, 3]);
+    let lo5 = lo.into_shape([1, 1, 1, 1, 3]);
+    let hi5 = hi.into_shape([1, 1, 1, 1, 3]);
+    assert_eq!(host(&rt::clip(&x5, (&lo5, &hi5)).into_shape([3])), vec![0.0f64, 2.0, 6.0]);
+    assert_eq!(host(&rt::clip(&x5, (&lo5, 5.0f32)).into_shape([3])), vec![0.0f64, 2.0, 5.0]);
+    assert_eq!(host(&rt::clip(&x5, (1u16, &hi5)).into_shape([3])), vec![1.0f64, 1.0, 6.0]);
+    assert_eq!(host(&rt::clip(&x5, (1u16, 5.0f32)).into_shape([3])), vec![1.0f64, 1.0, 5.0]);
+    assert_eq!(host(&rt::clip(&x5, (&lo5, None)).into_shape([3])), vec![0i32, 2, 7]);
+    assert_eq!(host(&rt::clip(&x5, (None, &hi5)).into_shape([3])), vec![-2.0f32, 1.0, 6.0]);
+    assert_eq!(host(&rt::clip(&x5, (1u16, None)).into_shape([3])), vec![1i32, 1, 7]);
+    assert_eq!(host(&rt::clip(&x5, (None, 5.0f32)).into_shape([3])), vec![-2.0f32, 1.0, 5.0]);
+    assert_eq!(host(&rt::clip(&x5, (None::<i8>, None::<i8>)).into_shape([3])), vec![-2i8, 1, 7]);
+
+    // Bool bounds are one byte in both tensor and scalar parameter slots.
+    let f = rt::asarray((vec![0.0f32, 0.5, 2.0], &dg));
+    let bt = rt::asarray((vec![false, true, true], &dg));
+    let bf = rt::asarray((vec![true, false, true], &dg));
+    assert_eq!(host(&rt::clip(&f, (&bt, &bf))), vec![0.0f32, 0.0, 1.0]);
+    assert_eq!(host(&rt::clip(&f, (false, 1.0f32))), vec![0.0f32, 0.5, 1.0]);
+    assert_eq!(host(&rt::clip(&f, (true, None))), vec![1.0f32, 1.0, 2.0]);
+    assert_eq!(host(&rt::clip(&f, (None, false))), vec![0.0f32; 3]);
+    let f5 = f.into_shape([1, 1, 1, 1, 3]);
+    assert_eq!(host(&rt::clip(&f5, (false, 1.0f32)).into_shape([3])), vec![0.0f32, 0.5, 1.0]);
+}
+
+/// Left-associated promotion, cache role/type separation, and layout edge cases.
+#[test]
+fn regression_clip_promotion_sequential() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let x = rt::asarray((vec![1i8, -2, 7], &dg));
+    let u = rt::asarray((vec![2u16, 3, 4], &dg));
+    let f = rt::asarray((vec![2.5f32, 2.0, 6.0], &dg));
+    // (i8, u16, f32) is f64, while (i8, f32, u16) is f32.
+    let left = clip_i8_u16_f32(&x, &u, &f);
+    let reversed = clip_i8_f32_u16(&x, &f, &u);
+    assert_eq!(left, vec![2.0, 2.0, 6.0]);
+    assert_eq!(reversed, vec![2.0, 2.0, 4.0]);
+
+    // Same TD/TB/TC, different TA: the second call must not reuse f32's kernel.
+    let small = rt::asarray((vec![16_777_217.0f32], &dg));
+    let large = rt::asarray((vec![16_777_217.0f64], &dg));
+    let l = rt::asarray((vec![0i8], &dg));
+    let h = rt::asarray((vec![20_000_000.0f64], &dg));
+    let a: Vec<f64> = host(&rt::clip(&small, (&l, &h)));
+    let b: Vec<f64> = host(&rt::clip(&large, (&l, &h)));
+    assert_eq!(a, vec![16_777_216.0]);
+    assert_eq!(b, vec![16_777_217.0]);
+
+    let zero = rt::asarray((vec![1.0f32], &dg));
+    let values = rt::asarray((vec![0.0f64, 2.0], &dg));
+    let r = rt::clip(&values, (&zero, 3.0f32));
+    assert_eq!(host(&r), vec![1.0, 2.0]);
+    let rev = rt::asarray((vec![3.0f64, 2.0, 1.0], &dg));
+    let neg = rev.i((slice!(None, None, -1),));
+    assert_eq!(host(&rt::clip(&neg, (0u16, 4.0f32))), vec![1.0, 2.0, 3.0]);
+    let empty = rt::asarray((Vec::<f32>::new(), &dg));
+    assert!(host(&rt::clip(&empty, (false, 1.0f64))).is_empty());
+}
+
+fn clip_i8_u16_f32(
+    x: &Tensor<i8, DeviceCuda, IxD>,
+    u: &Tensor<u16, DeviceCuda, IxD>,
+    f: &Tensor<f32, DeviceCuda, IxD>,
+) -> Vec<f64> {
+    host(&rt::clip(x, (u, f)))
+}
+
+fn clip_i8_f32_u16(
+    x: &Tensor<i8, DeviceCuda, IxD>,
+    f: &Tensor<f32, DeviceCuda, IxD>,
+    u: &Tensor<u16, DeviceCuda, IxD>,
+) -> Vec<f32> {
+    host(&rt::clip(x, (f, u)))
+}
+
+/// Clip preserves NaN payloads and second-operand signed-zero ties in every operand.
+#[test]
+fn regression_clip_promotion_nan_zero_bits() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+    let nan = f32::from_bits(0x7fc12345);
+    let x = rt::asarray((vec![nan], &dg));
+    let xc = rt::asarray((vec![nan], &dc));
+    let one = rt::asarray((vec![1.0f64], &dg));
+    let onec = rt::asarray((vec![1.0f64], &dc));
+    let lo_nan = rt::asarray((vec![nan], &dg));
+    let lo_nan_c = rt::asarray((vec![nan], &dc));
+    assert_eq!(host(&rt::clip(&x, (0.0f32, 1.0f32)))[0].to_bits(), host(&rt::clip(&xc, (0.0f32, 1.0f32)))[0].to_bits());
+    assert_eq!(
+        host(&rt::clip(&one, (&lo_nan, 2.0f32)))[0].to_bits(),
+        host(&rt::clip(&onec, (&lo_nan_c, 2.0f32)))[0].to_bits()
+    );
+    assert_eq!(host(&rt::clip(&one, (0.0f32, nan)))[0].to_bits(), host(&rt::clip(&onec, (0.0f32, nan)))[0].to_bits());
+
+    for (a, b) in [(0.0f64, -0.0f64), (-0.0f64, 0.0f64)] {
+        let v = rt::asarray((vec![a], &dg));
+        let vc = rt::asarray((vec![a], &dc));
+        let r = host(&rt::clip(&v, (b, 1.0f32)))[0].to_bits();
+        let rc = host(&rt::clip(&vc, (b, 1.0f32)))[0].to_bits();
+        assert_eq!(r, rc);
+        assert_eq!(r, b.to_bits(), "max must choose the second operand on a zero tie");
+    }
+    for (a, b) in [(0.0f64, -0.0f64), (-0.0f64, 0.0f64)] {
+        let v = rt::asarray((vec![a], &dg));
+        let vc = rt::asarray((vec![a], &dc));
+        assert_eq!(host(&rt::clip(&v, (-1.0f32, b)))[0].to_bits(), b.to_bits());
+        assert_eq!(host(&rt::clip(&vc, (-1.0f32, b)))[0].to_bits(), b.to_bits());
+    }
+    // Sequential min(max(x, lo), hi): lo > hi produces hi, not lo.
+    assert_eq!(host(&rt::clip(&rt::asarray((vec![0.0f64], &dg)), (5u16, 2.0f32))), vec![2.0f64]);
 }
 
 /// f32/c32 query unaries and f32 `sign`/`abs` (the f-suffixed NVRTC names do

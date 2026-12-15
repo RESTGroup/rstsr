@@ -1269,7 +1269,7 @@ extern "C" __global__ void rstsr_where_sc_p(
     rstsr_usz id = rstsr_plan_offset(lin, dp, 0);
     rstsr_usz ia = rstsr_plan_offset(lin, ap, 0);
     rstsr_usz ib = rstsr_plan_offset(lin, bp, 0);
-    d[id] = (a[ia] ^ inv) ? b[ib] : v;
+    d[id] = (a[ia] ^ inv) ? (@CASTB@) : (@CASTC@);
 }
 
 extern "C" __global__ void rstsr_where_sc_pn(
@@ -1285,7 +1285,7 @@ extern "C" __global__ void rstsr_where_sc_pn(
             rstsr_isz id = rstsr_plan_offset_n(lin, dp);
             rstsr_isz ia = rstsr_plan_offset_n(lin, ap);
             rstsr_isz ib = rstsr_plan_offset_n(lin, bp);
-            d[id] = (a[ia] ^ inv) ? b[ib] : v;
+            d[id] = (a[ia] ^ inv) ? (@CASTB@) : (@CASTC@);
         }
         lin += w;
     }
@@ -1296,7 +1296,7 @@ extern "C" __global__ void rstsr_where_sc_f(
 {
     rstsr_usz g = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
     rstsr_usz w = (rstsr_usz)gridDim.x * (rstsr_usz)blockDim.x;
-    #define RSTSR_STEP(I) { rstsr_usz id = g + (I) * w; if (id < n) { d[id] = (a[id] ^ inv) ? b[id] : v; } }
+    #define RSTSR_STEP(I) { rstsr_usz id = g + (I) * w; if (id < n) { d[id] = (a[id] ^ inv) ? (@CASTBF@) : (@CASTCF@); } }
     RSTSR_STEP(0) RSTSR_STEP(1) RSTSR_STEP(2) RSTSR_STEP(3)
     #undef RSTSR_STEP
 }
@@ -1341,7 +1341,19 @@ where
         PlanVariant::Wide => "rstsr_where_sc_p",
     };
     let includes = [TB::INCLUDES, TC::INCLUDES, TD::INCLUDES].concat();
-    let subs = [("@TD@", TD::CNAME), ("@TB@", TB::CNAME), ("@TC@", TC::CNAME)];
+    let cast_b = kernels_ops::cast_expr_c(TB::CNAME, TD::CNAME, "b[ib]")?;
+    let cast_c = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "v")?;
+    let cast_bf = kernels_ops::cast_expr_c(TB::CNAME, TD::CNAME, "b[id]")?;
+    let cast_cf = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "v")?;
+    let subs = [
+        ("@TD@", TD::CNAME),
+        ("@TB@", TB::CNAME),
+        ("@TC@", TC::CNAME),
+        ("@CASTB@", &cast_b),
+        ("@CASTC@", &cast_c),
+        ("@CASTBF@", &cast_bf),
+        ("@CASTCF@", &cast_cf),
+    ];
     let f = planned_function(device, entry, &includes, &subs_disc(&subs), || render(WHERE_SC_ENTRIES, &subs))?;
     // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
     let d_typed: &mut CudaBuffer<TD> = unsafe { &mut *(d as *mut CudaBuffer<MaybeUninit<TD>> as *mut CudaBuffer<TD>) };
@@ -1639,7 +1651,7 @@ extern "C" __global__ void rstsr_where_p(
     rstsr_usz ia = rstsr_plan_offset(lin, ap, 0);
     rstsr_usz ib = rstsr_plan_offset(lin, bp, 0);
     rstsr_usz ic = rstsr_plan_offset(lin, cp, 0);
-    d[id] = a[ia] ? b[ib] : c[ic];
+    d[id] = a[ia] ? (@CASTB@) : (@CASTC@);
 }
 
 extern "C" __global__ void rstsr_where_f(
@@ -1647,7 +1659,7 @@ extern "C" __global__ void rstsr_where_f(
 {
     rstsr_usz g = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
     rstsr_usz w = (rstsr_usz)gridDim.x * (rstsr_usz)blockDim.x;
-    #define RSTSR_STEP(I) { rstsr_usz id = g + (I) * w; if (id < n) { d[id] = a[id] ? b[id] : c[id]; } }
+    #define RSTSR_STEP(I) { rstsr_usz id = g + (I) * w; if (id < n) { d[id] = a[id] ? (@CASTBF@) : (@CASTCF@); } }
     RSTSR_STEP(0) RSTSR_STEP(1) RSTSR_STEP(2) RSTSR_STEP(3)
     #undef RSTSR_STEP
 }
@@ -1667,7 +1679,7 @@ extern "C" __global__ void rstsr_where_pn(
             rstsr_isz ia = rstsr_plan_offset_n(lin, ap);
             rstsr_isz ib = rstsr_plan_offset_n(lin, bp);
             rstsr_isz ic = rstsr_plan_offset_n(lin, cp);
-            d[id] = a[ia] ? b[ib] : c[ic];
+            d[id] = a[ia] ? (@CASTB@) : (@CASTC@);
         }
         lin += w;
     }
@@ -1718,7 +1730,19 @@ where
         PlanVariant::Wide => "rstsr_where_p",
     };
     let includes = [TB::INCLUDES, TC::INCLUDES, TD::INCLUDES].concat();
-    let subs = [("@TD@", TD::CNAME), ("@TB@", TB::CNAME), ("@TC@", TC::CNAME)];
+    let cast_b = kernels_ops::cast_expr_c(TB::CNAME, TD::CNAME, "b[ib]")?;
+    let cast_c = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "c[ic]")?;
+    let cast_bf = kernels_ops::cast_expr_c(TB::CNAME, TD::CNAME, "b[id]")?;
+    let cast_cf = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "c[id]")?;
+    let subs = [
+        ("@TD@", TD::CNAME),
+        ("@TB@", TB::CNAME),
+        ("@TC@", TC::CNAME),
+        ("@CASTB@", &cast_b),
+        ("@CASTC@", &cast_c),
+        ("@CASTBF@", &cast_bf),
+        ("@CASTCF@", &cast_cf),
+    ];
     let f = planned_function(device, entry, &includes, &subs_disc(&subs), || render(WHERE_ENTRIES, &subs))?;
     // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
     let d_typed: &mut CudaBuffer<TD> = unsafe { &mut *(d as *mut CudaBuffer<MaybeUninit<TD>> as *mut CudaBuffer<TD>) };
@@ -1773,17 +1797,17 @@ where
 /// (the generic combinations stay on `rstsr_clip_p/pn`).
 const CLIP_SS_ENTRIES: &str = r#"
 extern "C" __global__ void rstsr_clip_ss_f(
-    @TD@* out, const @TD@* a, @TD@ lo, @TD@ hi, rstsr_usz n)
+    @TD@* out, const @TA@* a, @TB@ lo, @TC@ hi, rstsr_usz n)
 {
     rstsr_usz g = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
     rstsr_usz w = (rstsr_usz)gridDim.x * (rstsr_usz)blockDim.x;
-    #define RSTSR_STEP(I) { rstsr_usz io = g + (I) * w; if (io < n) { @TD@ val = a[io]; val = @MAXEXPR@; out[io] = @MINEXPR@; } }
+    #define RSTSR_STEP(I) { rstsr_usz io = g + (I) * w; if (io < n) { @TA@ a_raw = a[io]; @TD@ val = @ACAST@; @TB@ b_raw = lo; @TC@ hi_raw = hi; @TD@ lo = @LOCAST@; @TD@ hi = @HICAST@; val = @MAXEXPR@; out[io] = @MINEXPR@; } }
     RSTSR_STEP(0) RSTSR_STEP(1) RSTSR_STEP(2) RSTSR_STEP(3)
     #undef RSTSR_STEP
 }
 
 extern "C" __global__ void rstsr_clip_ss_pn(
-    @TD@* out, rstsr_plan_n op, const @TD@* a, rstsr_plan_n ap, @TD@ lo, @TD@ hi, int n)
+    @TD@* out, rstsr_plan_n op, const @TA@* a, rstsr_plan_n ap, @TB@ lo, @TC@ hi, int n)
 {
     int lin = (int)blockIdx.x * (int)blockDim.x + (int)threadIdx.x;
     int w = gridDim.x * blockDim.x;
@@ -1791,7 +1815,12 @@ extern "C" __global__ void rstsr_clip_ss_pn(
         if (lin < n) {
             rstsr_isz io = rstsr_plan_offset_n(lin, op);
             rstsr_isz ia = rstsr_plan_offset_n(lin, ap);
-            @TD@ val = a[ia];
+            @TA@ a_raw = a[ia];
+            @TD@ val = @ACAST@;
+            @TB@ b_raw = lo;
+            @TC@ hi_raw = hi;
+            @TD@ lo = @LOCAST@;
+            @TD@ hi = @HICAST@;
             val = @MAXEXPR@;
             out[io] = @MINEXPR@;
         }
@@ -1810,7 +1839,7 @@ pub(crate) enum ClipBound<'a, T, D: DimAPI> {
 const CLIP_ENTRIES: &str = r#"
 extern "C" __global__ void rstsr_clip_p(
     @TD@* d, rstsr_plan dp,
-    const @TD@* a, rstsr_plan ap,
+    const @TA@* a, rstsr_plan ap,
     const @TB@* b, rstsr_plan bp, int b_kind,
     const @TC@* c, rstsr_plan cp, int c_kind,
     @TB@ v_lo, @TC@ v_hi, rstsr_usz n)
@@ -1819,13 +1848,16 @@ extern "C" __global__ void rstsr_clip_p(
     if (lin >= n) return;
     rstsr_usz id = rstsr_plan_offset(lin, dp, 0);
     rstsr_usz x = rstsr_plan_offset(lin, ap, 0);
-    @TD@ val = a[x];
+    @TA@ a_raw = a[x];
+    @TD@ val = @ACAST@;
     if (b_kind != 0) {
-        @TD@ lo = (b_kind == 1) ? b[rstsr_plan_offset(lin, bp, 0)] : v_lo;
+        @TB@ b_raw = (b_kind == 1) ? b[rstsr_plan_offset(lin, bp, 0)] : v_lo;
+        @TD@ lo = @LOCAST@;
         val = @MAXEXPR@;
     }
     if (c_kind != 0) {
-        @TD@ hi = (c_kind == 1) ? c[rstsr_plan_offset(lin, cp, 0)] : v_hi;
+        @TC@ hi_raw = (c_kind == 1) ? c[rstsr_plan_offset(lin, cp, 0)] : v_hi;
+        @TD@ hi = @HICAST@;
         val = @MINEXPR@;
     }
     d[id] = val;
@@ -1833,7 +1865,7 @@ extern "C" __global__ void rstsr_clip_p(
 
 extern "C" __global__ void rstsr_clip_pn(
     @TD@* d, rstsr_plan_n dp,
-    const @TD@* a, rstsr_plan_n ap,
+    const @TA@* a, rstsr_plan_n ap,
     const @TB@* b, rstsr_plan_n bp, int b_kind,
     const @TC@* c, rstsr_plan_n cp, int c_kind,
     @TB@ v_lo, @TC@ v_hi, int n)
@@ -1844,15 +1876,18 @@ extern "C" __global__ void rstsr_clip_pn(
         if (lin < n) {
             rstsr_isz id = rstsr_plan_offset_n(lin, dp);
             rstsr_isz x = rstsr_plan_offset_n(lin, ap);
-            @TD@ val = a[x];
+            @TA@ a_raw = a[x];
+            @TD@ val = @ACAST@;
             if (b_kind != 0) {
                 rstsr_isz ib = rstsr_plan_offset_n(lin, bp);
-                @TD@ lo = (b_kind == 1) ? b[ib] : v_lo;
+                @TB@ b_raw = (b_kind == 1) ? b[ib] : v_lo;
+                @TD@ lo = @LOCAST@;
                 val = @MAXEXPR@;
             }
             if (c_kind != 0) {
                 rstsr_isz ic = rstsr_plan_offset_n(lin, cp);
-                @TD@ hi = (c_kind == 1) ? c[ic] : v_hi;
+                @TC@ hi_raw = (c_kind == 1) ? c[ic] : v_hi;
+                @TD@ hi = @HICAST@;
                 val = @MINEXPR@;
             }
             d[id] = val;
@@ -1864,18 +1899,21 @@ extern "C" __global__ void rstsr_clip_pn(
 
 /// Single-pass clip launch over any bound combination. `MAXEXPR`/`MINEXPR`
 /// are the NaN-propagating expressions on `(val, lo)` / `(val, hi)`.
-pub(crate) fn clip_launch<TD, TB, TC, LD, LA, LB, LC>(
+pub(crate) fn clip_launch<TA, TD, TB, TC, LD, LA, LB, LC>(
     device: &DeviceCuda,
     d: &mut CudaBuffer<MaybeUninit<TD>>,
     ld: &Layout<LD>,
-    a: &CudaBuffer<TD>,
+    a: &CudaBuffer<TA>,
     la: &Layout<LA>,
     lo: ClipBound<TB, LB>,
     hi: ClipBound<TC, LC>,
+    ab: &str,
+    ab_includes: &'static [&'static str],
     max_expr: &str,
     min_expr: &str,
 ) -> Result<()>
 where
+    TA: CudaDType,
     TD: CudaDType,
     TB: CudaDType,
     TC: CudaDType,
@@ -1888,10 +1926,6 @@ where
     if n == 0 {
         return Ok(());
     }
-    // the device op admits same-dtype bounds only (CPU-side promotion is
-    // not mirrored on this backend)
-    debug_assert_eq!(core::mem::size_of::<TB>(), core::mem::size_of::<TD>());
-    debug_assert_eq!(core::mem::size_of::<TC>(), core::mem::size_of::<TD>());
     let order = device.default_order();
     let (pd, pa) = (plan_operand(ld, order, n), plan_operand(la, order, n));
     let (pb, pc) = match (&lo, &hi) {
@@ -1903,24 +1937,36 @@ where
         _ => (OperandPlan::Flat, OperandPlan::Flat),
     };
     if pd.is_generic() || pa.is_generic() || pb.is_generic() || pc.is_generic() {
-        return kernels_ops::clip_generic(device, d, ld, a, la, lo, hi, max_expr, min_expr);
+        return kernels_ops::clip_generic(device, d, ld, a, la, lo, hi, max_expr, min_expr, ab, ab_includes);
     }
     // lean both-scalar path (no bound plans, no kinds; ILP4 on the flat arm).
-    // Bounds are TD-sized (the device op admits same-dtype bounds only).
     // Wide plans take the general `_p` entry below, which carries the width
     // that `rstsr_clip_ss_pn` cannot.
     let lean_ok = matches!(plan_variant(&[&pd, &pa]), PlanVariant::Flat | PlanVariant::Narrow);
     if lean_ok {
         if let (ClipBound::Scalar(lo_v), ClipBound::Scalar(hi_v)) = (&lo, &hi) {
-            let nb = core::mem::size_of::<TD>();
-            let mut lob = vec![0u8; nb];
-            let mut hib = vec![0u8; nb];
-            // SAFETY: the device op admits same-dtype bounds (TB = TC = TD)
+            let nlb = core::mem::size_of::<TB>();
+            let nhc = core::mem::size_of::<TC>();
+            let mut lob = vec![0u8; nlb];
+            let mut hib = vec![0u8; nhc];
+            // SAFETY: each scalar uses its own source representation.
             unsafe {
-                core::ptr::copy_nonoverlapping(*lo_v as *const TB as *const u8, lob.as_mut_ptr(), nb);
-                core::ptr::copy_nonoverlapping(*hi_v as *const TC as *const u8, hib.as_mut_ptr(), nb);
+                core::ptr::copy_nonoverlapping(*lo_v as *const TB as *const u8, lob.as_mut_ptr(), nlb);
+                core::ptr::copy_nonoverlapping(*hi_v as *const TC as *const u8, hib.as_mut_ptr(), nhc);
             }
-            return clip2s_out_launch::<TD, LD, LA>(device, d, ld, a, la, lob, hib, max_expr, min_expr);
+            return clip2s_out_launch::<TA, TD, TB, TC, LD, LA>(
+                device,
+                d,
+                ld,
+                a,
+                la,
+                lob,
+                hib,
+                max_expr,
+                min_expr,
+                ab,
+                ab_includes,
+            );
         }
     }
     let exec = device.stream();
@@ -1956,34 +2002,41 @@ where
         },
         PlanVariant::Wide => "rstsr_clip_p",
     };
-    let includes = [TD::INCLUDES, TB::INCLUDES, TC::INCLUDES].concat();
+    let a_cast = kernels_ops::cast_expr_c(TA::CNAME, ab, "a_raw")?;
+    let lo_cast = kernels_ops::cast_expr_c(TB::CNAME, ab, "b_raw")?;
+    let hi_cast = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "hi_raw")?;
+    let includes = [TA::INCLUDES, TB::INCLUDES, TC::INCLUDES, TD::INCLUDES, ab_includes].concat();
     let subs = [
+        ("@TA@", TA::CNAME),
         ("@TD@", TD::CNAME),
         ("@TB@", TB::CNAME),
         ("@TC@", TC::CNAME),
         ("@MAXEXPR@", max_expr),
         ("@MINEXPR@", min_expr),
+        ("@ACAST@", &format!("({}){a_cast}", TD::CNAME)),
+        ("@LOCAST@", &format!("({}){lo_cast}", TD::CNAME)),
+        ("@HICAST@", &format!("({}){hi_cast}", TD::CNAME)),
     ];
     let f = planned_function(device, entry, &includes, &subs_disc(&subs), || render(CLIP_ENTRIES, &subs))?;
     // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
     let d_typed: &mut CudaBuffer<TD> = unsafe { &mut *(d as *mut CudaBuffer<MaybeUninit<TD>> as *mut CudaBuffer<TD>) };
-    let nb = core::mem::size_of::<TD>();
-    let mut blob = vec![0u8; nb];
-    let mut hib = vec![0u8; nb];
-    // SAFETY: scalar bytes (TD-sized for both bounds; same-type promotion
-    // at the tensor tier)
+    let nlb = core::mem::size_of::<TB>();
+    let nhc = core::mem::size_of::<TC>();
+    let mut blob = vec![0u8; nlb];
+    let mut hib = vec![0u8; nhc];
+    // SAFETY: absent bounds are zeroed in their own parameter width.
     unsafe {
         match &lo {
             ClipBound::Scalar(v) => {
-                core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, blob.as_mut_ptr(), nb)
+                core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, blob.as_mut_ptr(), nlb)
             },
-            _ => core::ptr::write_bytes(blob.as_mut_ptr(), 0, nb),
+            _ => core::ptr::write_bytes(blob.as_mut_ptr(), 0, nlb),
         }
         match &hi {
             ClipBound::Scalar(v) => {
-                core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, hib.as_mut_ptr(), nb)
+                core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, hib.as_mut_ptr(), nhc)
             },
-            _ => core::ptr::write_bytes(hib.as_mut_ptr(), 0, nb),
+            _ => core::ptr::write_bytes(hib.as_mut_ptr(), 0, nhc),
         }
     }
     // the entry selection above already resolved the all-flat case to `_p`
@@ -2031,20 +2084,26 @@ where
 }
 
 /// Out-of-place both-scalar clip (lean `rstsr_clip_ss_f/pn` entries);
-/// `lo`/`hi` arrive as TD-sized on-device bytes.
-fn clip2s_out_launch<TD, LD: DimAPI, LA: DimAPI>(
+/// `lo`/`hi` arrive as TB/TC-sized on-device bytes.
+#[allow(clippy::too_many_arguments)]
+fn clip2s_out_launch<TA, TD, TB, TC, LD: DimAPI, LA: DimAPI>(
     device: &DeviceCuda,
     d: &mut CudaBuffer<MaybeUninit<TD>>,
     ld: &Layout<LD>,
-    a: &CudaBuffer<TD>,
+    a: &CudaBuffer<TA>,
     la: &Layout<LA>,
     lo: Vec<u8>,
     hi: Vec<u8>,
     max_expr: &str,
     min_expr: &str,
+    ab: &str,
+    ab_includes: &'static [&'static str],
 ) -> Result<()>
 where
+    TA: CudaDType,
     TD: CudaDType,
+    TB: CudaDType,
+    TC: CudaDType,
 {
     let n = ld.size();
     let order = device.default_order();
@@ -2069,8 +2128,22 @@ where
     // NaN/zero-tie semantics.
     let max_stage = max_expr;
     let min_stage = min_expr;
-    let subs = [("@TD@", TD::CNAME), ("@MAXEXPR@", max_stage), ("@MINEXPR@", min_stage)];
-    let f = planned_function(device, entry, TD::INCLUDES, &subs_disc(&subs), || render(CLIP_SS_ENTRIES, &subs))?;
+    let a_cast = kernels_ops::cast_expr_c(TA::CNAME, ab, "a_raw")?;
+    let lo_cast = kernels_ops::cast_expr_c(TB::CNAME, ab, "b_raw")?;
+    let hi_cast = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "hi_raw")?;
+    let subs = [
+        ("@TA@", TA::CNAME),
+        ("@TB@", TB::CNAME),
+        ("@TC@", TC::CNAME),
+        ("@TD@", TD::CNAME),
+        ("@MAXEXPR@", max_stage),
+        ("@MINEXPR@", min_stage),
+        ("@ACAST@", &format!("({}){a_cast}", TD::CNAME)),
+        ("@LOCAST@", &format!("({}){lo_cast}", TD::CNAME)),
+        ("@HICAST@", &format!("({}){hi_cast}", TD::CNAME)),
+    ];
+    let includes = [TA::INCLUDES, TB::INCLUDES, TC::INCLUDES, TD::INCLUDES, ab_includes].concat();
+    let f = planned_function(device, entry, &includes, &subs_disc(&subs), || render(CLIP_SS_ENTRIES, &subs))?;
     // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
     let d_typed: &mut CudaBuffer<TD> = unsafe { &mut *(d as *mut CudaBuffer<MaybeUninit<TD>> as *mut CudaBuffer<TD>) };
     let mut launch = FlatLaunch::new(exec, &f, n);
