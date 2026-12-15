@@ -62,7 +62,10 @@ fn c64_hermitian_ldl_refused() {
     let a_data = vec![c64(2.0, 0.0), c64(1.0, -1.0), c64(1.0, 1.0), c64(2.0, 0.0)];
     let a = rt::asarray((a_data.clone(), [2, 2].c(), &device)).into_dim::<Ix2>();
 
-    let err = rt::linalg::ldl_f(a.view()).expect_err("c64 Hermitian ldl refused");
+    let err = match rt::linalg::ldl_f(a.view()) {
+        Ok(_) => panic!("c64 Hermitian ldl unexpectedly succeeded"),
+        Err(err) => err,
+    };
     let msg = format!("{err:?}");
     assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{msg}");
     assert!(msg.contains("Xhetrf"), "{msg}");

@@ -1382,7 +1382,7 @@ fn stacked_singular_sysv_reports_its_slot() {
             // this backend refuses the f64 SYSV solve with a right-hand side before any
             // slice runs (the documented `Xsytrs` NaN refusal); the factor-only control
             // and the input-preservation check live in the crate's refusal tests
-            let err = rt::linalg::solve_symmetric_f((a.view(), b.view())).err().expect("f64 sysv solve refused");
+            let err = rt::linalg::solve_symmetric_f((a.view(), b.view())).expect_err("f64 sysv solve refused");
             assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}, {order:?}");
             continue;
         }
