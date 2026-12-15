@@ -48,7 +48,7 @@ where
             rstsr_raise!(InvalidValue, "zero-size array is not supported for min")?;
         }
 
-        let f_init = T::ext_max_value;
+        let f_init = T::ext_min_identity;
         let f = |acc: T, x: T| acc.ext_min(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_min(acc2);
         let f_out = |acc| acc;
@@ -65,7 +65,7 @@ where
             rstsr_raise!(InvalidValue, "zero-size array is not supported for min")?;
         }
 
-        let f_init = T::ext_max_value;
+        let f_init = T::ext_min_identity;
         let f = |acc: T, x: T| acc.ext_min(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_min(acc2);
         let f_out = |acc| acc;
@@ -87,7 +87,7 @@ where
             rstsr_raise!(InvalidValue, "zero-size array is not supported for max")?;
         }
 
-        let f_init = T::ext_min_value;
+        let f_init = T::ext_max_identity;
         let f = |acc: T, x: T| acc.ext_max(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_max(acc2);
         let f_out = |acc| acc;
@@ -105,7 +105,7 @@ where
             rstsr_raise!(InvalidValue, "zero-size array is not supported for max")?;
         }
 
-        let f_init = T::ext_min_value;
+        let f_init = T::ext_max_identity;
         let f = |acc: T, x: T| acc.ext_max(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_max(acc2);
         let f_out = |acc| acc;
