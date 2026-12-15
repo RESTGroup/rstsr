@@ -44,6 +44,11 @@ only the generic form and call it outright; `sygvd` has both (the generic
 `Xsygvd` from CUDA 13.2 on, the legacy typed call below it) and routes by
 the same gate as `sytrf`.
 
+`geev` has only the generic `Xgeev` route (CUDA >= 12.6). It resolves both
+library symbols at run time; a toolkit without them declines the entry by
+name. The real-A/complex-W/real-paired-VR representation is a declared
+device-specific exception, not a generic fallback route.
+
 `sytrf` and `sysv` carry both: the generic `Xsytrf` (CUDA 13.4) and the
 legacy typed `?sytrf` as its fallback, with the solve `Xsytrs`, whose pivots
 are the generic API's `i64` (the legacy arm widens them with `astype`). The
@@ -325,6 +330,11 @@ under column-major).
   branch does the same, then presents `aᵀ` (`a.t()`), reverses `b`, and
   flips `side` and `uplo` for the presentation (the result is reversed
   back).
+- `geev`: explicit column-major and row-major arms. A is packed only for
+  row-major. Complex row-major VR uses output-only scratch and is written
+  back through the bridge; complex column-major VR uses the caller pointer
+  and its actual leading dimension. Real VR always uses real output scratch,
+  then the info-guarded pair-expansion kernel writes the complex destination.
 - `syevd`/`sygvd`/`potrf` (the `_work` tiers): the pack bridge (`layout`,
   `kernels/transpose.rs`). A row-major operand is relaid out into a tight
   column-major scratch (`ld = n.max(1)`), the routine is called with the
@@ -344,7 +354,7 @@ under column-major).
 
 As on the CPU: nothing extra for a mutable input already in the branch
 order (either storage order) — except the eigensolvers, whose full-matrix
-output packs a row-major operand (the last four rows below); one
+output packs a row-major operand (the symmetric eigensolver rows below); one
 contiguous copy when the input is immutable or its layout disagrees with
 the branch order, written back by `clone_to_mut`. The builders are per
 matrix as on the CPU; the stack loop belongs to the entry. The `alloc_trace` feature counts the live buffers
@@ -375,6 +385,13 @@ elements in the matrix dtype, `sygvd` with a 2²¹-element floor at small n.
 `eigvalsh` asks the same builders for eigenvalues only (`jobz = 'N'`), so
 its rows are the same: the pack and the write-back do not depend on
 `jobz`.
+
+`geev` allocates complex W, optional complex VR, the queried workspace and
+the info slot. Real right vectors add one real `n x n` output scratch and one
+pair-expansion launch; values-only omits VR and expansion. Row-major A adds
+one pack and one info-guarded write-back. Complex row-major VR adds
+output-only scratch and one info-guarded write-back; complex column-major
+VR is written through the caller pointer at its actual leading dimension.
 
 The LU builders hand the pivots back 0-based and in the CPU's `i32`: the
 driver tier narrows the generic entry's `i64` (`astype`, one kernel) and the
@@ -446,9 +463,9 @@ stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
-The twenty-three entries `cholesky`, `cho_factor`, `cho_solve`,
+The twenty-five entries `cholesky`, `cho_factor`, `cho_solve`,
 `solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`,
-`solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
+`eig`, `eigvals`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
 `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
 `matrix_norm` are line-for-line twins of
 `rstsr_linalg_traits::blas_impl` (the API traits are in
@@ -460,7 +477,7 @@ plus `R: DataAPI<Data = Vec<T>>` → `R: DataAPI<Data = CudaBuffer<T>>`, and no
 `LapackDriverAPI` bound (the `potrf` scalar bound is on the reference impl).
 The stack loop is the shared one (`rstsr_linalg_traits::stack`), and each
 slice's call runs inside `with_slice_index(i, ..)` in every entry that can
-report a failure (`cholesky`, `cho_factor`, `eigh`, `eigvalsh`, the LU/det/
+report a failure (`cholesky`, `cho_factor`, `eigh`, `eigvalsh`, `eig`, `eigvals`, the LU/det/
 slogdet/inv/qr/svd/pinv family and the two solves): a
 thread-local the poison kernel and the check read as the base slice index,
 so a failure in a stack is reported by its position in the stack. It is a thread-local because the shared stack
@@ -483,6 +500,11 @@ CPU's bound order (`T` scalar, then the `D` bounds; the `LapackDriverAPI`
 bound has no counterpart). A failed generalized slice is NaN in both
 outputs: the report runs on the eigenvector buffer and on the fresh `w`
 stack alike.
+
+The standard `eig`/`eigvals` entries keep the shared
+`ref_impl_eig_nd_f` walker and thin CPU entry twins. Their per-slice
+reference impls call the `geev` builder; final homogeneous output reporting
+uses the same info slot as the compute call.
 
 The entries carry the deviations their routines force:
 
@@ -543,28 +565,31 @@ a generalized one without it: `InvalidValue`), the subset request
 form ignores `eig_type`, as the CPU does. `eigvalsh` takes no driver name:
 it asks the same two builders for eigenvalues only.
 
+## Standard nonsymmetric eigenproblem
+
+`eig` and `eigvals` use `cusolverDnXgeev` for f32/f64/c32/c64 and require
+CUDA >= 12.6 at run time. Only the standard problem is implemented: left
+and both-sided requests, and every generalized `(a, b)` form, return
+`UnImplemented` before conversion (including empty inputs). Eigenvalues
+remain unsorted in library order. Standard `Homogeneous` returns `(alpha,
+beta)` with `beta = 1` in the CPU shape and order.
+
+**Declared device-specific exception to the closed translation table:** real
+A remains real through query and compute. The vendor writes complex W
+directly and real pair-packed VR into fresh real output scratch; the
+postprocess kernel only expands VR into RSTSR's complex columns. Complex
+inputs keep native complex A/W/VR, with output-only scratch for row-major
+VR. Query and compute use the actual packed leading dimensions. Workspace
+query, FFI and postprocessing share one compute-rule scope keyed by the
+input/compute scalar T. The host workspace keeps the established `XWorkspace`
+lifetime; no stronger asynchronous-lifetime guarantee is made. Row-major
+write-back and pair expansion read `info` on the device, and input/output
+event guards order W, VR, info and the destination with their allocation
+streams.
+
 [`OutputType`]: crate::compute_mode::OutputType
 [`ComputePolicy`]: crate::compute_mode::ComputePolicy
 [`ComputeMode`]: crate::compute_mode::ComputeMode
 [`ComputeRule`]: crate::compute_mode::ComputeRule
 [`ComputeOpFamily`]: crate::compute_mode::ComputeOpFamily
 [`DeviceCuda::compute_capabilities`]: crate::device::DeviceCuda::compute_capabilities
-
-## Standard nonsymmetric eigenproblem
-
-`eig` and `eigvals` use `cusolverDnXgeev` for f32/f64/c32/c64. Only the
-standard problem is implemented: left and both-sided requests, and every
-generalized `(a, b)` form, return `UnImplemented` before conversion (including
-empty inputs). Eigenvalues remain unsorted in library order. Standard
-`Homogeneous` returns `(alpha, beta)` with `beta = 1` in the CPU shape and order.
-
-**Declared device-specific exception to the closed translation table:** real
-A remains real through the query and compute calls, W is complex, and VR is
-NVIDIA/LAPACK's real pair-packed matrix. A device kernel expands positive- and
-negative-imaginary pairs into RSTSR complex columns; complex inputs keep native
-complex A/W/VR. No real A is complex-copied. The workspace query runs on every
-call with the actual packed leading dimensions, and query, workspace, FFI and
-postprocessing share one compute-rule scope keyed by the input/compute scalar
-T. The host workspace keeps the established `XWorkspace` lifetime; no stronger
-asynchronous-lifetime guarantee is made. Row-major writeback and pair expansion
-read `info` on the device and never write it from the host.

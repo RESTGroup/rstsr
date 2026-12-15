@@ -56,6 +56,12 @@
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, compute policies from the `compute_fallback` rules, and the `trace_einsum` flag; no fallback engine, so both entries decline by name without `libcutensor` |
 //!
+//! Standard `eig`/`eigvals` require CUDA >= 12.6: the generic `Xgeev` route is
+//! resolved from the loaded library at run time and declines by name when its
+//! symbol is absent. Their declared mixed-representation exception keeps real A
+//! real, accepts the vendor's complex W and real pair-packed VR, and expands VR
+//! into complex columns on the device with info-guarded write-back.
+//!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
 //! - `take_along_axis`/`put_along_axis`, `mask_select`: the first two take a *device* index buffer,

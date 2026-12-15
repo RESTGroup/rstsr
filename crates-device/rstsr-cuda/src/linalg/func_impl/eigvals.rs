@@ -9,7 +9,7 @@ use num::Complex;
 use rstsr_linalg_traits::traits_def::{EigSide, EigvalsAPI, Homogeneous};
 
 /// Device-facing entry of the n-dim `eigvals`:
-/// [`ref_impl_eig_nd_f`](crate::linalg::ref_impl_blas::ref_impl_eig_nd_f) with
+/// [`ref_impl_eig_nd_f`] with
 /// [`EigSide::None`] (no eigenvector block is computed or allocated).
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_eigvals_f<T>(

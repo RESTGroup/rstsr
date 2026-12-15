@@ -10,7 +10,7 @@ use num::Complex;
 use rstsr_linalg_traits::traits_def::{EigAPI, EigResult, EigSide, Homogeneous};
 
 /// Device-facing entry of the n-dim `eig`; see
-/// [`ref_impl_eig_nd_f`](crate::linalg::ref_impl_blas::ref_impl_eig_nd_f) for
+/// [`ref_impl_eig_nd_f`] for
 /// the semantics of the stack walk and the output rules.
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_eig_f<T>(

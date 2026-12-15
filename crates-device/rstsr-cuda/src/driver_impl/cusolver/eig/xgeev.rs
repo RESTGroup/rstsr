@@ -138,24 +138,42 @@ where
         "Lapack GEEV: illegal leading dimension of A (Fortran argument 5)"
     )?;
     // Allocate memory for temporary array(s) and transpose input matrices.
-    let mut packed_a = pack_r2c(device, order, a.view_mut(), "A")?;
-    let mut real_vr =
-        if jobvr == 'V' && T::GEEV_IS_REAL { Some(output_scratch::<T::Real>(device, n, n)?) } else { None };
-    let mut packed_vr = if jobvr == 'V' && !T::GEEV_IS_REAL {
-        let vr = vr.as_deref_mut().expect("requested VR");
-        Some(pack_r2c(device, order, vr.view_mut(), "VR")?)
-    } else {
-        None
+    let mut packed_a = match order {
+        ColMajor => {
+            // SAFETY: live column-major block; ld is checked by the pack.
+            unsafe { pack_r2c(device, order, a.view_mut(), "A") }?
+        },
+        RowMajor => {
+            // SAFETY: live row-major block; the leading dimension was checked above.
+            unsafe { pack_r2c(device, order, a.view_mut(), "A") }?
+        },
     };
-    let (vr_ptr, ldvr) = if jobvr == 'V' {
-        if let Some(real) = &mut real_vr {
-            (real.ptr().cast::<Complex<T::Real>>(), real.ld())
-        } else {
-            (packed_vr.as_mut().expect("requested VR").ptr().cast::<Complex<T::Real>>(), n)
-        }
-    } else {
-        (core::ptr::null_mut::<Complex<T::Real>>(), 1)
+    let mut real_vr = None;
+    let mut packed_vr = None;
+    let (vr_ptr, ldvr) = match order {
+        ColMajor if jobvr == 'V' && T::GEEV_IS_REAL => {
+            real_vr = Some(output_scratch::<T::Real>(device, n, n)?);
+            let packed = real_vr.as_mut().expect("real VR scratch");
+            (packed.ptr().cast::<Complex<T::Real>>(), packed.ld())
+        },
+        ColMajor if jobvr == 'V' => {
+            let vr = vr.as_deref_mut().expect("requested VR");
+            (vr.view_mut().as_mut_ptr().cast::<Complex<T::Real>>(), vr.view().testify_ld(ColMajor, "VR")?)
+        },
+        RowMajor if jobvr == 'V' && T::GEEV_IS_REAL => {
+            real_vr = Some(output_scratch::<T::Real>(device, n, n)?);
+            let packed = real_vr.as_mut().expect("real VR scratch");
+            (packed.ptr().cast::<Complex<T::Real>>(), packed.ld())
+        },
+        RowMajor if jobvr == 'V' => {
+            // SAFETY: the vendor owns this output-only scratch until unpack.
+            packed_vr = Some(output_scratch(device, n, n)?);
+            let packed = packed_vr.as_mut().expect("complex VR scratch");
+            (packed.ptr(), packed.ld())
+        },
+        _ => (core::ptr::null_mut::<Complex<T::Real>>(), 1),
     };
+    let _w_input = crate::kernel::order_input(w.view().raw(), device.stream())?;
     // Call LAPACK function and adjust info.
     let status = unsafe {
         geev_ffi::<T>(
@@ -179,6 +197,7 @@ where
     if matches!(outcome, CusolverCallOutcome::Declined(_)) {
         return Ok(outcome);
     }
+    let _w_output = crate::kernel::order_output(w.view().raw(), device.stream())?;
     // Transpose the destroyed input back only on info == 0.
     unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)?;
     if T::GEEV_IS_REAL {
@@ -187,7 +206,7 @@ where
             device,
             info,
             w.view().raw(),
-            real_vr.as_ref().map(|p| p.scratch.as_ref().expect("real VR scratch")),
+            real_vr.as_ref().map(|p| p.scratch().expect("real VR scratch")),
             vr.as_deref_mut().map(|v| v.view_mut()),
             n,
             ldvr,
@@ -259,7 +278,16 @@ where
                 ColMajor => (a.view().as_ptr(), a.view().testify_ld(ColMajor, "A")?),
                 RowMajor => (core::ptr::null(), n.max(1)),
             };
-            let ldvr_query = if jobvr == 'V' { n.max(1) } else { 1 };
+            let ldvr_query = if jobvr == 'V' {
+                match order {
+                    ColMajor if !T::GEEV_IS_REAL => {
+                        vr.as_ref().expect("requested VR").view().testify_ld(ColMajor, "VR")?
+                    },
+                    _ => n.max(1),
+                }
+            } else {
+                1
+            };
             let mut device_bytes = 0;
             let mut host_bytes = 0;
             // SAFETY: query pointers are null or live, sizes are host outputs.

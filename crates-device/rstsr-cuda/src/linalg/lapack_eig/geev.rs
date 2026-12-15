@@ -1,9 +1,9 @@
 //! The CUDA `GEEV_` builder, a twin of `rstsr_blas_traits::lapack_eig::geev`.
 //!
 //! Device-specific exception to the closed translation table: real A stays
-//! real in cuSOLVER, W is promoted complex, and VR is LAPACK's pair-packed real
-//! matrix. A device kernel assembles the complex eigenvalues and expands each
-//! conjugate pair into RSTSR's complex columns, guarded by `info`.
+//! real in cuSOLVER, the vendor writes complex W directly, and VR is LAPACK's
+//! pair-packed real matrix. A device kernel expands each conjugate pair into
+//! RSTSR's complex columns, guarded by `info`.
 
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::eig::xgeev::CudaGeevFloat;
