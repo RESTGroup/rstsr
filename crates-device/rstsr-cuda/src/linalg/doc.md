@@ -171,17 +171,9 @@ per `(family, output, policy)` on this device and these libraries, before
 anything runs:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !backend::is_available() { return; }
+# use rstsr_cuda::prelude_dev::*;
+# if !rstsr_cuda::registry::is_available() { return; }
 let caps = DeviceCuda::new(0).compute_capabilities();
 // admitted on this device and these libraries; not a promise of engagement
 let ok = caps.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Emulated);
@@ -227,17 +219,9 @@ needs, where `Performant` never fits and `[Performant, Effective]` is the
 rescued spelling:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !backend::is_available() { return; }
+# use rstsr_cuda::prelude_dev::*;
+# if !rstsr_cuda::registry::is_available() { return; }
 let mut f = CudaRuntimeFlags::default();
 // the fastest policy that fits, then the library default
 f.compute_fallback = [ComputePolicy::Performant, ComputePolicy::Effective]
@@ -363,7 +347,7 @@ output packs a row-major operand (the last four rows below); one
 contiguous copy when the input is immutable or its layout disagrees with
 the branch order, written back by `clone_to_mut`. The builders are per
 matrix as on the CPU; the stack loop belongs to the entry. The `alloc_trace` feature counts the live buffers
-(the backend crate's `buffer::alloc_trace_delta`); the tests assert the input-copy
+(`rstsr_cuda::buffer::alloc_trace_delta`); the tests assert the input-copy
 column.
 
 What one builder call enqueues under the default policy, besides the

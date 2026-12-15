@@ -1,4 +1,5 @@
-#![doc = include_str!("doc.md")]
+#![cfg_attr(not(rstsr_hip), doc = include_str!("doc.md"))]
+#![cfg_attr(rstsr_hip, doc = include_str!("hip-doc.md"))]
 
 pub mod blas3;
 pub mod cross;

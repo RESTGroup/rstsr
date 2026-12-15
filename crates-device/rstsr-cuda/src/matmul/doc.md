@@ -28,19 +28,11 @@ panics; `is_available` already catches the loader panic of a missing `libcuda`
 ## A plain product
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 use rstsr::prelude::*;
+use rstsr::cuda::prelude::*;
 
 // skip without a CUDA device (`is_available` panics when `libcuda` is missing, hence the catch)
-if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) {
+if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) {
     return;
 }
 let device = DeviceCuda::new(0);
@@ -69,17 +61,9 @@ never read (the BLAS convention, so `NaN`s in `c` do not leak), which is also wh
 element is written twice:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
 # let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 # let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
@@ -115,18 +99,10 @@ A policy is keyed by the **output** type, and the per-call entries name that out
 mixed-storage product such as `f16 @ f16 -> f32` reads the `f32` rules:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 use rstsr::prelude::*;
+use rstsr::cuda::prelude::*; // `ComputePolicy`, `Reduction` and `TensorCudaMatMulAPI` are here
 
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 # let device = DeviceCuda::new(0);
 // this `f32` product on TF32 tensor cores, whatever the device flags say
 let a: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 2.0], [3.0, 4.0]], &device);
@@ -161,17 +137,9 @@ uploads without waiting, and a second stream lets the upload of the next chunk r
 product of the last one:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 let base = DeviceCuda::new(0);
 let dev_h = base.new_stream(); // uploads
 let dev_c = base.new_stream(); // products
@@ -354,17 +322,9 @@ constants with `|` and `-` (`all()`, `none()`, `minus`), and a set with one memb
 driver: a product the driver cannot serve is then the error above, never a different driver.
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 // this device value: the tiled kernel and the naive kernel, nothing from cuBLAS
 let mut flags = CudaRuntimeFlags::default();
 flags.matmul_drivers = MatMulDrivers::TILED | MatMulDrivers::NAIVE;
@@ -448,17 +408,9 @@ exhausting it is an error, not a downgrade.
 when the same arithmetic is wanted everywhere:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 let mut flags = CudaRuntimeFlags::default();
 // every `f32` product of this device on TF32 tensor cores; the other outputs keep the built-in
 flags.compute_fallback = ComputeRule::for_types([OutputType::F32], ComputePolicy::Reduced(Reduction::Tf32));
@@ -679,19 +631,9 @@ binary64".
 As a device-wide rule, with the verification flag turned on so the count is proven:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
-// skip (probe, nothing launched) when the backend serves no `f64` emulation at all
-# if !DeviceCuda::new(0).compute_capabilities().supports(ComputeOpFamily::Gemm, OutputType::F64, ComputePolicy::Emulated) { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 let mut flags = CudaRuntimeFlags::default();
 // every `f64` product of this device emulated with 55 retained mantissa bits
 flags.compute_fallback = vec![ComputeRule::new(OutputType::F64, ComputeMode::emulated_fixed(55))];
@@ -705,19 +647,9 @@ let _ = rt::matmul(&a, &b);
 For one call only (the device rules stay as they are), and with the default dynamic count:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
-// skip (probe, nothing launched) when the backend serves no `f64` emulation at all
-# if !DeviceCuda::new(0).compute_capabilities().supports(ComputeOpFamily::Gemm, OutputType::F64, ComputePolicy::Emulated) { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
 let device = DeviceCuda::new(0);
 let a = rt::asarray((vec![1.0f64; 16], &device)).into_shape([4, 4]);
 let b = rt::asarray((vec![0.5f64; 16], &device)).into_shape([4, 4]);
@@ -741,17 +673,9 @@ and the [cuTENSOR contractions](crate::einsum#compute-modes).
 admits on this device and its loaded libraries:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !backend::is_available() { return; }
+# use rstsr_cuda::prelude_dev::*;
+# if !rstsr_cuda::registry::is_available() { return; }
 let caps = DeviceCuda::new(0).compute_capabilities();
 let tf32_c32 = caps.supports(ComputeOpFamily::Gemm, OutputType::C32, ComputePolicy::Reduced(Reduction::Tf32));
 // `Performant` is a cuBLAS strategy: it fits here, and never on cuTENSOR
@@ -895,7 +819,7 @@ removes in turn to measure what it buys:
    the run above). Keep the uploads in a `Vec` until after `dev_c.synchronize()`.
 
 The products are read back after the synchronize (`to_device` to a CPU device, or a non-blocking
-copy into a pinned buffer with `pinned::transfer::d2h_pinned_async` (a method of the backend crate), which is how a
+copy into a pinned buffer with `rstsr_cuda::pinned::transfer::d2h_pinned_async`, which is how a
 third stream hides the downloads as well; see `bench_streaming`). For 4 chunks of `[4096, 4096]`
 `f32` on an RTX 5070 Laptop: uploads 37.5 ms, products 37.2 ms, the pageable flow 142 ms, the
 pinned flow on one stream 75 ms, on two streams 47 ms (the bound is the larger phase, 37.5 ms,

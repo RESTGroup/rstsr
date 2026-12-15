@@ -1,0 +1,26 @@
+Linear algebra on [`DeviceHip`](crate::DeviceHip), with hipBLAS/hipBLASLt BLAS-3
+operations and the hipSOLVER builders under `lapack_solve`, `lapack_eigh`,
+`lapack_qr`, and `lapack_svd`.
+
+The builders retain the shared device-info and poison protocol. Set the device
+`linalg_check_info` flag when a call should synchronously return an error;
+otherwise inspect [`poisoned_f`]. hipSOLVER accepts `Effective` only. Complex
+Hermitian eigensolvers canonicalize the diagonal's ignored imaginary part
+before the vendor call.
+
+The [crate support statement](crate) is authoritative for unsupported routines:
+HIP refuses f64/c32/c64 symmetric solves with right-hand sides, complex
+Hermitian LDL, and non-finite factorization operands before unsafe vendor calls.
+These are explicit capability or safety refusals, not silent CPU fallbacks.
+
+```rust
+use rstsr::prelude::*;
+use rstsr::hip::prelude::*;
+
+if !std::panic::catch_unwind(hip::is_available).unwrap_or(false) { return; }
+let device = DeviceHip::new(0);
+let a = rt::asarray((vec![4.0, 0.0, 0.0, 9.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+let l = rt::linalg::cho_factor_f(a.view()).unwrap();
+# assert_eq!(format!("{}", l.c), "[[ 2 0]\n [ 0 3]]");
+assert!(hip::linalg::poisoned_f(&device).unwrap().is_none());
+```

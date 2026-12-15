@@ -29,27 +29,19 @@ the infallible entries.
 ## A contraction
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 use rstsr::prelude::*;
+use rstsr::cuda::prelude::*;
 
-if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) {
+if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) {
     return;
 }
-if !backend::cutensor_wrap::handle::is_available() {
+if !cuda::cutensor_wrap::handle::is_available() {
     return;
 }
 let device = DeviceCuda::new(0);
 let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
-let c = backend::einsum("ij,jk->ik", [&a, &b], true, None);
+let c = rt::cuda::einsum("ij,jk->ik", [&a, &b], true, None);
 println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
@@ -67,22 +59,14 @@ views (a tuple, an array or a slice of them); the list is same-dtype, see
 [`rt::tensordot`] runs on this device:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
-# if !backend::cutensor_wrap::handle::is_available() { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 let a = rt::arange((12., &device)).into_shape([3, 4]);
 let b = rt::arange((20., &device)).into_shape([4, 5]);
-let c = backend::tensordot(&a, &b, 1); // axis 1 of `a` with axis 0 of `b`: "ij,jk->ik"
+let c = rt::cuda::tensordot(&a, &b, 1); // axis 1 of `a` with axis 0 of `b`: "ij,jk->ik"
 let d = rt::tensordot(&a, &b, 1); // the rstsr-core entry, the same engine
 # assert_eq!(c.shape(), &[3, 5]);
 ```
@@ -94,23 +78,15 @@ accumulated into, and the previous contents are never read (`NaN`s do not leak).
 may be a strided view, as long as it is not a broadcast view and its shape is the contraction's:
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
-# if !backend::cutensor_wrap::handle::is_available() { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 # let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 # let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
 let mut big: Tensor<f64, DeviceCuda> = rt::zeros(([4, 4], &device));
-backend::einsum_with_output("ij,jk->ik", [&a, &b], true, None, big.i_mut(s![1..3, 1..3]));
+rt::cuda::einsum_with_output("ij,jk->ik", [&a, &b], true, None, big.i_mut(s![1..3, 1..3]));
 println!("{big}");
 // [[ 0 0 0 0]
 //  [ 0 3 2 0]
@@ -135,23 +111,15 @@ step writes the output directly, at any strides. (`optimize = false` instead run
 one cuTENSOR trinary contraction, see [the contraction path](#the-contraction-path).)
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
-# if !backend::cutensor_wrap::handle::is_available() { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
 let b = rt::tensor_from_nested!([[1.0, 0.0], [1.0, 1.0]], &device);
 let d = rt::tensor_from_nested!([[2.0, 0.0], [1.0, 1.0]], &device);
-let e = backend::einsum("ij,jk,kl->il", [&a, &b, &d], true, None);
+let e = rt::cuda::einsum("ij,jk,kl->il", [&a, &b, &d], true, None);
 println!("{e}");
 // [[ 8 2]
 //  [ 18 4]]
@@ -272,18 +240,10 @@ reads the process-global default at the call, which [`set_default_flags`] replac
 and linalg routes: a rule for `f32` puts those matmuls on TF32 tensor cores too.
 
 ```rust
-# #[cfg(rstsr_hip)]
-# use rstsr::hip as device;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::cuda as device;
-# #[cfg(rstsr_hip)]
-# use rstsr::prelude::hip as backend;
-# #[cfg(not(rstsr_hip))]
-# use rstsr::prelude::cuda as backend;
-# use device::prelude::*;
 # use rstsr::prelude::*;
-# if !std::panic::catch_unwind(backend::is_available).unwrap_or(false) { return; }
-# if !backend::cutensor_wrap::handle::is_available() { return; }
+# use rstsr::cuda::prelude::*;
+# if !std::panic::catch_unwind(cuda::is_available).unwrap_or(false) { return; }
+# if !cuda::cutensor_wrap::handle::is_available() { return; }
 # let device = DeviceCuda::new(0);
 // this device value: every `f32` / `c32` contraction (and matmul) on TF32 tensor cores
 let mut flags = CudaRuntimeFlags::default();
@@ -294,18 +254,18 @@ flags.compute_fallback = ComputeRule::for_types(
 let dev = DeviceCuda::new(0).with_flags(flags);
 let a: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 2.0], [3.0, 4.0]], &dev);
 let b: Tensor<f32, DeviceCuda> = rt::tensor_from_nested!([[1.0f32, 0.0], [1.0, 1.0]], &dev);
-let c = backend::einsum("ij,jk->ik", [&a, &b], true, None);
+let c = rt::cuda::einsum("ij,jk->ik", [&a, &b], true, None);
 println!("{c}");
 // [[ 3 2]
 //  [ 7 4]]
 # assert_eq!(format!("{c}"), "[[ 3 2]\n [ 7 4]]");
 
 // or the process default, for every device value without an override
-// (`set_default_flags` and `default_flags` are in `backend`)
-let mut flags = backend::default_flags();
+// (`set_default_flags` and `default_flags` are in `rt::cuda`)
+let mut flags = rt::cuda::default_flags();
 flags.compute_fallback = ComputeRule::for_all(ComputePolicy::Reduced(Reduction::Tf32));
-backend::set_default_flags(flags);
-backend::set_default_flags(CudaRuntimeFlags::default()); // (restored here; a program sets it once)
+rt::cuda::set_default_flags(flags);
+rt::cuda::set_default_flags(CudaRuntimeFlags::default()); // (restored here; a program sets it once)
 ```
 
 Flags are part of the device's identity for `same_device`, compared as stored: a tensor made on
@@ -410,7 +370,7 @@ conjugated operand is prepared by the caller with [`cutensor_wrap`](crate::cuten
 operator per operand. The trace of the conjugate transpose as one step by hand:
 
 ```text
-use backend::cutensor_wrap::{self, compute_desc};
+use rstsr_cuda::cutensor_wrap::{self, compute_desc};
 let desc = compute_desc::desc_64f()?; // or the device's mode, through the flags
 cutensor_wrap::contract(&dev, a.view(), &[0, 1], CUTENSOR_OP_CONJ, a.view(), &[1, 0],
     CUTENSOR_OP_IDENTITY, None, d.view_mut(), &[], 1.0, 0.0, desc, None)?;

@@ -1,9 +1,10 @@
 //! RSTSR HIP (ROCm) device backend — the `rstsr-cuda` twin on `hiprc`.
 //!
-//! Every module here is a **symlink** into `../rstsr-cuda/src/` (one physical
-//! source tree compiled twice, once against cudarc, once against
-//! `hiprc::import_as_cuda`); the shared files select their HIP arms on the
-//! crate-private `cfg(rstsr_hip)` the build script sets unconditionally.
+//! Most modules are shared through **symlinks** into `../rstsr-cuda/src/`
+//! (one physical source tree compiled against cudarc or
+//! `hiprc::import_as_cuda`). Crate identity and HIP-specific numerical
+//! exceptions remain real files; shared files select HIP arms on the
+//! crate-private `cfg(rstsr_hip)` set by the build script.
 //!
 //! - [`DeviceHip`]: the canonical HIP device type (a zero-cost alias of the shared `DeviceCuda`
 //!   struct the shared tree spells; both spellings are the same nominal type).
@@ -24,6 +25,7 @@
 //! authoritative support statement — versions, features, policies, supported
 //! surface and current refusals — is `support.md` in the crate root.
 
+#![doc = include_str!("../support.md")]
 #![allow(clippy::needless_return)]
 
 pub mod adv_index_ops;
