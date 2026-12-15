@@ -154,12 +154,15 @@ mod tests {
         );
         match result {
             Ok(()) => {},
-            // hipTensor on some devices (gfx1201 included) rejects the f64 descriptor with
-            // `ARCH_MISMATCH`; that is a decline, and it must still leave the slot empty.
+            // hipTensor on some devices (gfx1201 included) fails the baseline probe or rejects
+            // the f64 descriptor with `ARCH_MISMATCH`; both are declines and leave the slot empty.
             #[cfg(rstsr_hip)]
             Err(err) => {
                 let text = err.to_string();
-                assert!(text.contains("ARCH_MISMATCH"), "unexpected failure: {text}");
+                assert!(
+                    text.contains("ARCH_MISMATCH") || text.contains("baseline f32 contraction plan probe failed"),
+                    "unexpected failure: {text}"
+                );
             },
             #[cfg(not(rstsr_hip))]
             Err(err) => panic!("contraction without workspace failed: {err}"),

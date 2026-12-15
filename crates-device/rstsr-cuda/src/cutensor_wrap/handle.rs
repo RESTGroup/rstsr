@@ -37,7 +37,9 @@ pub(crate) fn cutensor_raw_version() -> Option<usize> {
 }
 
 /// Whether the wrapper can run on this machine: a CUDA device is visible and its cuTENSOR handle
-/// could be created. Probing (`skip unless`) for tests and evaluation entry points.
+/// could be created. On HIP the ordinal slot additionally requires the baseline f32 contraction
+/// plan probe to pass, so handle creation alone does not report availability. Probing
+/// (`skip unless`) for tests and evaluation entry points.
 pub fn is_available() -> bool {
     if !crate::registry::is_available() {
         return false;
@@ -90,6 +92,50 @@ impl CutensorHandle {
         // SAFETY: the call wrote the handle on success.
         let ptr = unsafe { handle.assume_init() };
         Ok(Self { ptr, ctx, plan_lock: Mutex::new(()), version: Self::query_version() })
+    }
+
+    /// [HIP] Probe that this ordinal can plan a minimal f32 1x1 contraction.
+    ///
+    /// The 1x1 problem uses real tensor/operation descriptors, a plan preference and a plan; no
+    /// device buffer is allocated and nothing is launched. A descriptor, preference or plan
+    /// failure (`ARCH_MISMATCH`, `NOT_SUPPORTED`, ...) makes baseline contraction support
+    /// unavailable on this ordinal. The probe does not prove every dtype or operation: the
+    /// per-call paths keep reporting their own library errors.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn probe_baseline_contraction(self: &Arc<Self>) -> Result<()> {
+        use crate::cutensor_wrap::compute_desc;
+        use crate::cutensor_wrap::descriptor::TensorDescriptor;
+        use crate::cutensor_wrap::operation::OperationDescriptor;
+        use crate::cutensor_wrap::plan::{Plan, PlanPreference};
+        let compute = compute_desc::desc_32f()?;
+        let extent = [1usize, 1usize];
+        let stride = [1isize, 1isize];
+        // 1x1 matrices: A(i,j) x B(j,k) -> D(i,k).
+        let desc_a = TensorDescriptor::probe::<f32>(self, &extent, &stride)?;
+        let desc_b = TensorDescriptor::probe::<f32>(self, &extent, &stride)?;
+        let desc_d = TensorDescriptor::probe::<f32>(self, &extent, &stride)?;
+        let op = OperationDescriptor::new_contraction::<f32>(
+            self,
+            &desc_a,
+            &[0, 1],
+            sys::cutensorOperator_t::CUTENSOR_OP_IDENTITY,
+            &desc_b,
+            &[1, 2],
+            sys::cutensorOperator_t::CUTENSOR_OP_IDENTITY,
+            &desc_d,
+            &[0, 2],
+            &desc_d,
+            &[0, 2],
+            compute,
+        )?;
+        let pref = PlanPreference::new(
+            self,
+            sys::cutensorAlgo_t::CUTENSOR_ALGO_DEFAULT,
+            sys::cutensorJitMode_t::CUTENSOR_JIT_MODE_NONE,
+        )?;
+        // Planning is bounded by the default workspace cap; it allocates no buffer.
+        let _plan = Plan::new(self, op, &pref, crate::compute_mode::DEFAULT_GEMM_WORKSPACE_CAP_BYTES as u64)?;
+        Ok(())
     }
 
     /// The cuTENSOR runtime version as `(major, minor, patch)` of the loaded library. Diagnostic

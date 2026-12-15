@@ -127,6 +127,26 @@ impl TensorDescriptor {
                 computed as u32
             },
         };
+        Self::create(handle, extent, stride, T::DATA_TYPE, alignment)
+    }
+
+    /// Describe a layout without a device buffer, for support probes: the descriptor holds no
+    /// pointer, so only the extent/stride/dtype facts are supplied. The declared alignment is the
+    /// `cudaMalloc` alignment the wrapper's buffer class guarantees.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn probe<T: CutensorDType>(handle: &CutensorHandle, extent: &[usize], stride: &[isize]) -> Result<Self> {
+        handle.bind()?;
+        let (extent, stride) = validate_layout(extent, stride)?;
+        Self::create(handle, extent, stride, T::DATA_TYPE, MAX_ALIGNMENT as u32)
+    }
+
+    fn create(
+        handle: &CutensorHandle,
+        extent: Vec<i64>,
+        stride: Vec<i64>,
+        dtype: sys::cudaDataType_t,
+        alignment: u32,
+    ) -> Result<Self> {
         let mut ptr = core::mem::MaybeUninit::<sys::cutensorTensorDescriptor_t>::uninit();
         // SAFETY: `ptr` is a valid output slot; the arrays have `extent.len()` entries, and rank
         // 0 passes null (cuTENSOR accepts null and dummy arrays alike at `numModes` 0).
@@ -137,14 +157,14 @@ impl TensorDescriptor {
                 extent.len() as u32,
                 if extent.is_empty() { core::ptr::null() } else { extent.as_ptr() },
                 if stride.is_empty() { core::ptr::null() } else { stride.as_ptr() },
-                T::DATA_TYPE,
+                dtype,
                 alignment,
             )
         };
         error::check(Stage::TensorDescriptor, status, "")?;
         // SAFETY: the descriptor was written on success.
         let ptr = unsafe { ptr.assume_init() };
-        Ok(Self { ptr, extent, stride, dtype: T::DATA_TYPE, alignment })
+        Ok(Self { ptr, extent, stride, dtype, alignment })
     }
 
     /// The planned facts of one operand.

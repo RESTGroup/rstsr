@@ -23,7 +23,8 @@ mod names {
     pub(crate) const TENSOR_LOWER: &str = "hiptensor";
     pub(crate) const BLAS_UNAVAILABLE: &str = "hipblas: hipBLAS is not available on this device";
     pub(crate) const SOLVER_UNAVAILABLE: &str = "hipsolver: hipSOLVER is not available on this device";
-    pub(crate) const TENSOR_NOT_LOADABLE: &str = "libhiptensor is not loadable on this machine (no fallback engine)";
+    pub(crate) const TENSOR_NOT_LOADABLE: &str =
+        "libhiptensor is not loadable on this machine or the baseline f32 contraction plan probe failed (no fallback engine)";
     pub(crate) const NO_BLAS_DEVICE: &str = "libhipblas is not available on this device";
     pub(crate) const NO_SOLVER_DEVICE: &str = "libhipsolver is not available on this device";
     pub(crate) const NO_TENSOR_LIB: &str = "libhiptensor is not loadable on this machine";

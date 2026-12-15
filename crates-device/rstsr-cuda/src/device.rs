@@ -510,8 +510,11 @@ impl DeviceCuda {
     /// can resolve, across every operation family, output type and policy. Panics through the
     /// error mapping; use [`DeviceCuda::compute_capabilities_f`] for the fallible form.
     ///
-    /// Pure host calls only: no GPU launch, no workspace allocation, no heuristic query. The
-    /// verdicts come from the same shared gates the drivers run.
+    /// On CUDA this is a pure host query: no GPU launch, no workspace allocation, no heuristic
+    /// query. On HIP, checking hipTensor's baseline support may create the cached ordinal handle
+    /// and run its baseline contraction plan probe (still no device buffer, launch or workspace
+    /// allocation); `cutensor_version` then reports baseline-supported availability. The verdicts
+    /// come from the same shared gates the drivers run.
     pub fn compute_capabilities(&self) -> ComputeCapabilities {
         self.compute_capabilities_f().rstsr_unwrap()
     }
@@ -526,7 +529,10 @@ impl DeviceCuda {
         let cublaslt_version = crate::cublas_wrap::symbols::cublaslt_version();
         let cusolver_version = crate::cusolver_wrap::symbols::cusolver_version();
         let cusolver_available = crate::cusolver_wrap::symbols::cusolver_available();
-        #[cfg(cutensor_bindings)]
+        #[cfg(all(cutensor_bindings, rstsr_hip))]
+        let cutensor_version =
+            self.ordinal_obj().cutensor().is_some().then(crate::cutensor_wrap::handle::cutensor_raw_version).flatten();
+        #[cfg(all(cutensor_bindings, not(rstsr_hip)))]
         let cutensor_version = crate::cutensor_wrap::handle::cutensor_raw_version();
         #[cfg(not(cutensor_bindings))]
         let cutensor_version = None;

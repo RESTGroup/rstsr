@@ -1124,6 +1124,13 @@ pub(crate) fn order_input_raw<T>(buf: &CudaBuffer<T>, exec: &Arc<CudaStream>) ->
     if alloc_stream.cu_stream() == exec.cu_stream() {
         return Ok(None);
     }
+    #[cfg(rstsr_hip)]
+    if alloc_stream.context().ordinal() != exec.context().ordinal() {
+        return Err(rstsr_error!(
+            DeviceMismatch,
+            "hip: cross-ordinal event ordering is not supported (streams belong to different HIP contexts)"
+        ));
+    }
     let event = Event::create()?;
     // SAFETY: both streams belong to this ordinal's context (buffers and
     // device values of one ordinal never mix contexts).
@@ -1145,6 +1152,13 @@ pub(crate) fn order_output_raw<T>(buf: &CudaBuffer<T>, exec: &Arc<CudaStream>) -
     let alloc_stream = buf.as_bytes().stream();
     if alloc_stream.cu_stream() == exec.cu_stream() {
         return Ok(None);
+    }
+    #[cfg(rstsr_hip)]
+    if alloc_stream.context().ordinal() != exec.context().ordinal() {
+        return Err(rstsr_error!(
+            DeviceMismatch,
+            "hip: cross-ordinal event ordering is not supported (streams belong to different HIP contexts)"
+        ));
     }
     let event = Event::create()?;
     // SAFETY: both streams belong to this ordinal's context.

@@ -31,4 +31,7 @@ where
 
 mod test_eigh_manifest;
 mod test_gemm_workspace;
+#[cfg(feature = "hiptensor")]
+mod test_hiptensor;
 mod test_linalg_refusals;
+mod test_multi_device;

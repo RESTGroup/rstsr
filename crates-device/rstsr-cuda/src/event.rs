@@ -54,6 +54,13 @@ impl CudaEvent {
 
     /// Fallible form of [`CudaEvent::record`].
     pub fn record_f(&self, stream: &CudaStreamObj) -> Result<()> {
+        #[cfg(rstsr_hip)]
+        if self.inner.context().ordinal() != stream.inner().context().ordinal() {
+            return Err(rstsr_error!(
+                DeviceMismatch,
+                "hip event: record on a stream of another ordinal/context is not supported"
+            ));
+        }
         map_driver_result(self.inner.record(stream.inner()))
     }
 
@@ -65,6 +72,13 @@ impl CudaEvent {
 
     /// Fallible form of [`CudaEvent::wait`].
     pub fn wait_f(&self, stream: &CudaStreamObj) -> Result<()> {
+        #[cfg(rstsr_hip)]
+        if self.inner.context().ordinal() != stream.inner().context().ordinal() {
+            return Err(rstsr_error!(
+                DeviceMismatch,
+                "hip event: wait on a stream of another ordinal/context is not supported"
+            ));
+        }
         map_driver_result(stream.inner().wait(&self.inner))
     }
 

@@ -248,7 +248,9 @@ pub struct ComputeCapabilities {
     pub cusolver_version: Option<i32>,
     /// Whether cuSOLVER/hipSOLVER is loadable, independent of its version query.
     pub cusolver_available: bool,
-    /// Loaded cuTENSOR/hipTensor version, if loadable and compiled with its bindings.
+    /// Loaded cuTENSOR/hipTensor version, if loadable and compiled with its bindings. On HIP
+    /// this is set only when the ordinal's cached baseline contraction-plan probe passes, so it
+    /// reports baseline-supported availability rather than mere loadability.
     pub cutensor_version: Option<usize>,
     /// Every `(op, output, policy)` entry in canonical order
     /// (`ComputeOpFamily::ALL` × `OutputType::ALL` × `ComputePolicy::ALL`).

@@ -139,6 +139,12 @@ pub(crate) fn dtod_full<T>(src: &CudaBuffer<T>, dst: &mut CudaBuffer<T>) -> Resu
     let sptr = base_ptr(src);
     let dptr = base_ptr_mut(dst);
     let stream = dst.slice.stream();
+    // HIP contexts are per ordinal, so an event recorded on the source stream cannot be waited
+    // on by the destination stream: synchronize the source side instead.
+    #[cfg(rstsr_hip)]
+    if src.slice.stream().context().ordinal() != stream.context().ordinal() {
+        return hip_dtod_cross_ordinal(src.slice.stream(), stream, sptr, dptr, byte_len);
+    }
     // the copy runs on the destination's stream; order the source's pending
     // work into it
     let _guard = crate::kernel::order_input_raw(src, stream)?;
@@ -147,6 +153,58 @@ pub(crate) fn dtod_full<T>(src: &CudaBuffer<T>, dst: &mut CudaBuffer<T>) -> Resu
         map_driver_result(stream.synchronize())?;
     }
     Ok(())
+}
+
+/// [HIP] Cross-ordinal device-to-device copy through the peer path.
+///
+/// The raw D2D copy is tried first; peer access is queried and enabled only if the driver
+/// reports it as not enabled. A failed or unsupported peer copy is a named error (the caller's
+/// fresh destination is dropped, so no partial output escapes); there is no host staging.
+#[cfg(rstsr_hip)]
+fn hip_dtod_cross_ordinal(
+    src_stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    dst_stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    sptr: CUdeviceptr,
+    dptr: CUdeviceptr,
+    byte_len: usize,
+) -> Result<()> {
+    let src_ordinal = src_stream.context().ordinal();
+    let dst_ordinal = dst_stream.context().ordinal();
+    map_driver_result(src_stream.synchronize())?;
+    map_driver_result(dst_stream.context().bind_to_thread())?;
+    let copy = || unsafe { result::memcpy_dtod_async(dptr, sptr, byte_len, dst_stream.cu_stream()) };
+    if let Err(err) = copy() {
+        if err.0 != hiprc::hip::sys::hipError_t::hipErrorPeerAccessNotEnabled {
+            return Err(hip_cross_copy_error(err, src_ordinal, dst_ordinal));
+        }
+        let mut can_access = 0i32;
+        let status =
+            unsafe { hiprc::hip::sys::hipDeviceCanAccessPeer(&mut can_access, dst_ordinal as i32, src_ordinal as i32) };
+        status.result().map_err(|err| hip_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+        if can_access == 0 {
+            return Err(rstsr_error!(
+                DeviceError,
+                "hip: cross-ordinal copy from ordinal {src_ordinal} to ordinal {dst_ordinal}: \
+                 peer access is unavailable"
+            ));
+        }
+        match unsafe { hiprc::hip::sys::hipDeviceEnablePeerAccess(src_ordinal as i32, 0) }.result() {
+            Ok(()) => {},
+            Err(err) if err.0 == hiprc::hip::sys::hipError_t::hipErrorPeerAccessAlreadyEnabled => {},
+            Err(err) => return Err(hip_cross_copy_error(err, src_ordinal, dst_ordinal)),
+        }
+        copy().map_err(|err| hip_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+    }
+    map_driver_result(dst_stream.synchronize())?;
+    Ok(())
+}
+
+#[cfg(rstsr_hip)]
+fn hip_cross_copy_error(err: cudarc::driver::DriverError, src_ordinal: usize, dst_ordinal: usize) -> Error {
+    rstsr_error!(
+        DeviceError,
+        "hip: cross-ordinal copy from ordinal {src_ordinal} to ordinal {dst_ordinal} failed: {err}"
+    )
 }
 
 /// Zero-fill the whole buffer on its allocation stream (`zeros` fast path;

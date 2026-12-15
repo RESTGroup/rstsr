@@ -78,7 +78,7 @@ pub fn unavailable() -> Error {
         return rstsr_error!(
             UnImplemented,
             "hiptensor: load library: hipTensor is not available on this device (libhiptensor did not \
-             load, or hiptensorCreate failed on it)"
+             load, hiptensorCreate failed, or the baseline f32 contraction plan probe failed)"
         );
     }
     #[cfg(not(rstsr_hip))]
