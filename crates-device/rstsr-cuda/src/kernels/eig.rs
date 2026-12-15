@@ -147,7 +147,8 @@ mod tests {
         }
         let _delay = delay;
         let exec_delay = rt::arange((0.0f64, (1 << 20) as f64, 1.0, &exec_dev));
-        let _exec_delay = rt::sin(&rt::sin(&exec_delay));
+        let exec_delay = rt::sin(&exec_delay);
+        let _exec_delay = rt::sin(&exec_delay);
         let w = rt::add(&w_src, &zero_c);
         let vr = rt::add(&vr_src, &zero_r);
         postprocess(&exec_dev, &info, w.raw(), Some(vr.raw()), Some(v.view_mut()), n, n).rstsr_unwrap();

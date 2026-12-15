@@ -1,57 +1,74 @@
 //! Standard GEEV hardware contracts: paired signs, residuals, homogeneous
 //! spectra, storage orders, empty inputs and named refusals.
 
-use num::Complex;
+use num::{Complex, Float, One, Zero};
 use rstsr::prelude::linalg::{EigSide, Homogeneous};
 use rstsr::prelude::*;
 use rstsr_cuda::prelude_dev::*;
 
 use crate::host_nd;
 
+/// Tolerance for the rotation matrix's eigenpairs, typed: a multiple of the
+/// real type's machine epsilon (`f32` ≈ 3e-5, `f64` ≈ 5e-14).
+fn tol<R: num::Float>() -> R {
+    R::epsilon() * R::from(256).unwrap()
+}
+
 fn check_dtype<T>()
 where
     T: rstsr_cuda::dtype::CudaDType
         + rstsr_cuda::driver_impl::cusolver::eig::xgeev::CudaGeevFloat
-        + num::complex::ComplexFloat,
+        + num::complex::ComplexFloat
+        + Zero
+        + One
+        + core::ops::Neg<Output = T>,
     Complex<T::Real>: rstsr_cuda::dtype::CudaDType,
+    T::Real: core::iter::Sum<T::Real>,
 {
     let dev = DeviceCuda::default();
-    let a = rt::asarray((vec![0.0, -1.0, 1.0, 0.0], [2, 2].c(), &dev)).into_dim::<Ix2>();
+    eprintln!("  [eig dtype {}]", core::any::type_name::<T>());
     for order in [RowMajor, ColMajor] {
         let mut dev = dev.clone();
         let mut flags = rstsr_cuda::prelude_dev::CudaRuntimeFlags::default();
         flags.linalg_check_info = true;
         dev = dev.with_flags(flags);
         dev.set_default_order(order);
-        let a = rt::asarray((vec![0.0, -1.0, 1.0, 0.0], [2, 2].c(), &dev)).into_dim::<Ix2>().into_contig(order);
+        // A = [[0, -1], [1, 0]] in the storage type itself: the rotation whose
+        // spectrum is exactly ±i (typed zeros and ones, so every instantiation
+        // runs its own dtype)
+        let (zero, one) = (T::zero(), T::one());
+        let a = rt::asarray((vec![zero, -one, one, zero], [2, 2].c(), &dev)).into_dim::<Ix2>().into_contig(order);
         let r = rt::linalg::eig(a.view());
         let w = host_nd(&r.eigenvalues);
         let v = host_nd(r.right.as_ref().unwrap());
+        let (r0, i0) = (T::Real::zero(), T::Real::one());
+        let tol = tol::<T::Real>();
         assert_eq!(w.len(), 2);
-        assert!(w.iter().any(|z| (z - Complex::new(0.0, 1.0)).norm() < 1e-5), "{order:?}: {w:?}");
-        assert!(w.iter().any(|z| (z - Complex::new(0.0, -1.0)).norm() < 1e-5));
+        assert!(w.iter().any(|z| (z - Complex::new(r0, i0)).norm() < tol), "{order:?}: {w:?}");
+        assert!(w.iter().any(|z| (z - Complex::new(r0, -i0)).norm() < tol));
         for j in 0..2 {
-            let norm = (0..2).map(|i| v[i * 2 + j].norm_sqr()).sum::<f64>().sqrt();
-            assert!((norm - 1.0).abs() < 1e-5);
+            let norm = (0..2).map(|i| v[i * 2 + j].norm_sqr()).sum::<T::Real>().sqrt();
+            assert!((norm - i0).abs() < tol);
             for i in 0..2 {
                 let av = if i == 0 { -v[2 + j] } else { v[j] };
-                assert!((av - w[j] * v[i * 2 + j]).norm() < 1e-5);
+                assert!((av - w[j] * v[i * 2 + j]).norm() < tol);
             }
         }
         let h = rt::linalg::eigvals((a.view(), Homogeneous));
         assert_eq!(h.shape(), &[2, 2]);
         let h = host_nd(&h);
-        assert!(h[2..].iter().all(|&z| z == Complex::new(1.0, 0.0)));
+        assert!(h[2..].iter().all(|&z| z == Complex::new(i0, r0)));
         let e = rt::linalg::eigvals(a.view());
         assert_eq!(host_nd(&e), w);
         let empty: Tensor<T, DeviceCuda, IxD> = rt::zeros(([0usize, 0].c(), &dev));
         assert_eq!(rt::linalg::eigvals(empty.view()).shape(), &[0]);
-        assert!(rt::linalg::eig_f((empty.view(), EigSide::Left)).is_err());
-        assert!(rt::linalg::eigvals_f((empty.view(), empty.view())).is_err());
-        let r = rt::linalg::eig_f((a.view(), EigSide::Left)).err().unwrap();
-        assert!(r.to_string().contains("UnImplemented"), "{r}");
+        let err = rt::linalg::eig_f((empty.view(), EigSide::Left)).err().unwrap();
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+        let err = rt::linalg::eigvals_f((empty.view(), empty.view())).err().unwrap();
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+        let err = rt::linalg::eig_f((a.view(), EigSide::Left)).err().unwrap();
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
     }
-    let _ = a;
 }
 
 #[test]
@@ -78,7 +95,7 @@ fn standard_eig_preserves_mutable_ownership_and_refuses_unsupported_forms() {
         rt::linalg::eig_f((a.view(), EigSide::Both)).err().unwrap(),
         rt::linalg::eigvals_f((a.view(), b.view(), Homogeneous)).err().unwrap(),
     ] {
-        assert!(err.to_string().contains("UnImplemented"), "{err}");
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
     }
 }
 

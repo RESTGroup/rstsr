@@ -37,20 +37,7 @@ struct Pair {
 /// every CPU statement-diff row has its device twin. The name-only
 /// reference-impl pair has its own function-set ratchet instead (the device
 /// implements a subset of that file's routines; see [`NAME_ONLY`]).
-const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[
-    (
-        "src/linalg/func_impl/eig.rs",
-        "blas_impl_eig_f",
-        "device-specific exception: the standard-only stack walker refuses generalized and left/both forms; \
-         the CPU walker dispatches all GEEV/GGEV forms",
-    ),
-    (
-        "src/linalg/func_impl/eigvals.rs",
-        "blas_impl_eigvals_f",
-        "device-specific exception: the standard-only stack walker refuses generalized forms; the CPU \
-         walker dispatches GEEV and GGEV",
-    ),
-];
+const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[];
 
 /// Pairs checked by public-function coverage only, not by a statement diff:
 /// the reference impls call different device primitives per routine (the LU
@@ -59,8 +46,8 @@ const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[
 /// functions must be exactly [`REF_IMPL_FNS`], and each must have a namesake in
 /// the paired CPU file unless it is a declared device-only row. (The CPU file
 /// also carries the routines the device declares absent — the matrix
-/// functions, `eig`, `schur`, `lstsq` — so the device set is the implemented
-/// intersection, not an equality with the CPU surface.)
+/// functions, the generalized `eig` arms, `schur`, `lstsq` — so the device set
+/// is the implemented intersection, not an equality with the CPU surface.)
 const NAME_ONLY: &[&str] = &["src/linalg/ref_impl_blas.rs"];
 
 /// The public functions of the name-only device file: the ratchet catches a
@@ -73,6 +60,7 @@ const REF_IMPL_FNS: &[&str] = &[
     "ref_impl_eigh_f",
     "ref_impl_eigh_generalized_f",
     "ref_impl_eigh_simple_f",
+    "ref_impl_eig_nd_f",
     "ref_impl_eig_simple_f",
     "ref_impl_inv_f",
     "ref_impl_ldl_into_f",

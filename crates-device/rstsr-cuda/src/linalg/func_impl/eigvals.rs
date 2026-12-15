@@ -3,14 +3,15 @@
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::eig::xgeev::CudaGeevFloat;
 use crate::dtype::CudaDType;
-use crate::linalg::poison::with_slice_index;
-use crate::linalg::ref_impl_blas::ref_impl_eig_simple_f;
+use crate::linalg::ref_impl_blas::ref_impl_eig_nd_f;
 use crate::prelude_dev::*;
 use num::Complex;
-use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
-use rstsr_linalg_traits::traits_def::{EigvalsAPI, Homogeneous};
+use rstsr_linalg_traits::traits_def::{EigSide, EigvalsAPI, Homogeneous};
 
-/// Standard-form eigenvalues of every square stack slice, in library order.
+/// Device-facing entry of the n-dim `eigvals`:
+/// [`ref_impl_eig_nd_f`](crate::linalg::ref_impl_blas::ref_impl_eig_nd_f) with
+/// [`EigSide::None`] (no eigenvector block is computed or allocated).
+#[allow(clippy::type_complexity)]
 pub fn blas_impl_eigvals_f<T>(
     a: TensorReference<'_, T, DeviceCuda, IxD>,
     b: Option<TensorReference<'_, T, DeviceCuda, IxD>>,
@@ -20,44 +21,9 @@ where
     T: CudaGeevFloat,
     Complex<T::Real>: CudaDType,
 {
-    if b.is_some() {
-        return rstsr_raise!(UnImplemented, "eigvals: generalized eigenvalue problems are not implemented on CUDA");
-    }
-    let device = a.device().clone();
-    let order = device.default_order();
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let stack = StackLayout::new(converted.view().layout(), 2, order)?;
-    let inner = stack.inner_shape();
-    rstsr_assert_eq!(
-        inner[0],
-        inner[1],
-        InvalidLayout,
-        "eigvals: matrix a must be square, got {}x{}",
-        inner[0],
-        inner[1]
-    )?;
-    let n = inner[0];
-    let w_inner = if homogeneous { vec![2, n] } else { vec![n] };
-    let mut w: Tensor<Complex<T::Real>, DeviceCuda, IxD> =
-        zeros_f((stack_shape(stack.batch_shape(), &w_inner, order), &device))?;
-    if n == 0 || stack.is_empty() {
-        return Ok(w);
-    }
-    let w_stack = StackLayout::new(w.layout(), if homogeneous { 2 } else { 1 }, order)?;
-    for i in 0..stack.len() {
-        let a_slice = stack_slice_at_mut(converted.view_mut(), &stack, i)?.into_dim::<Ix2>();
-        let (w_i, _, _) = with_slice_index(i, || ref_impl_eig_simple_f(a_slice.into(), false, false))?;
-        let dst = stack_slice_at_mut(w.view_mut(), &w_stack, i)?;
-        if homogeneous {
-            let beta: Tensor<Complex<T::Real>, DeviceCuda, Ix1> = ones_f(([n], &device))?.into_dim::<Ix1>();
-            let mut dst = dst.into_dim::<Ix2>();
-            dst.i_mut((0, ..)).assign_f(w_i)?;
-            dst.i_mut((1, ..)).assign_f(beta)?;
-        } else {
-            dst.into_dim::<Ix1>().assign_f(w_i)?;
-        }
-    }
-    Ok(w)
+    let (eigenvalues, left, right) = ref_impl_eig_nd_f(a, b, EigSide::None, homogeneous, "eigvals")?;
+    debug_assert!(left.is_none() && right.is_none());
+    Ok(eigenvalues)
 }
 
 /* #region full-args */

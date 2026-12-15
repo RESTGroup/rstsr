@@ -1,4 +1,10 @@
-//! The CUDA `geev` translation, tier for tier beside the CPU GEEV driver.
+//! The CUDA `geev` translation, tier for tier beside the CPU GEEV driver: the
+//! raw `cusolverDnXgeev` call (`geev_ffi`, the generic entry where the CPU
+//! file calls one typed FFI entry per dtype), the `_work` tier with the pack
+//! bridge (`geev_work_on_handle` on a caller-supplied handle, `geev_work` on
+//! the device's own) and the driver tier with the workspace query, the
+//! workspace and the compute call as two statements (the
+//! [`CusolverGeevDriverAPI`] impl for [`DeviceCuda`]).
 //!
 //! Device-specific exception to the closed substitution table: the probe and
 //! vendor interface support a real A with complex W and real packed VR. This
@@ -7,7 +13,7 @@
 
 use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
 use crate::cusolver_wrap::x_symbol::{geev_available, geev_entry};
-use crate::cusolver_wrap::{flags, CusolverScalar, Params, XWorkspace};
+use crate::cusolver_wrap::{check, flags, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
 use crate::kernels::eig::postprocess;
@@ -16,7 +22,7 @@ use crate::linalg::lapack_eig::geev::CusolverGeevDriverAPI;
 use crate::linalg::layout::{output_scratch, pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
 use core::ffi::c_void;
-use cudarc::cusolver::sys::{cudaDataType, cusolverDnHandle_t, cusolverEigMode_t};
+use cudarc::cusolver::sys::{cudaDataType, cusolverDnHandle_t, cusolverEigMode_t, cusolverStatus_t};
 use duplicate::duplicate_item;
 use num::Complex;
 
@@ -49,6 +55,61 @@ impl CusolverGeevScalar for T {
     const GEEV_IS_REAL: bool = is_real;
     const GEEV_W_TYPE: cudaDataType = w_type;
     const GEEV_VR_TYPE: cudaDataType = vr_type;
+}
+
+/// The raw `cusolverDnXgeev` call: `a` is destroyed, `w` gets the `n`
+/// eigenvalues, `vr` the packed right eigenvectors where `jobvr` asks for
+/// them; `info` is written to device memory.
+///
+/// # Safety
+/// All pointers live on the handle's stream; the workspace is the one the
+/// driver tier queried for this shape.
+#[allow(clippy::too_many_arguments)]
+unsafe fn geev_ffi<T: CudaGeevFloat>(
+    raw_handle: cusolverDnHandle_t,
+    params: &Params,
+    jobvr: char,
+    n: usize,
+    a: *mut T,
+    lda: usize,
+    w: *mut Complex<T::Real>,
+    vr: *mut Complex<T::Real>,
+    ldvr: usize,
+    workspace: &mut XWorkspace,
+    info: &InfoSlot,
+) -> Result<cusolverStatus_t>
+where
+    Complex<T::Real>: CudaDType,
+{
+    let entry = geev_entry()?;
+    // SAFETY: the caller guarantees the pointers and the workspace
+    let status = unsafe {
+        (entry.geev)(
+            raw_handle,
+            params.cu(),
+            cusolverEigMode_t::CUSOLVER_EIG_MODE_NOVECTOR,
+            flags::jobz(jobvr)?,
+            i64::try_from(n)?,
+            T::CUDA_DATA_TYPE,
+            a.cast::<c_void>(),
+            i64::try_from(lda)?,
+            T::GEEV_W_TYPE,
+            w.cast::<c_void>(),
+            T::GEEV_VR_TYPE,
+            core::ptr::null_mut(),
+            1,
+            T::GEEV_VR_TYPE,
+            vr.cast::<c_void>(),
+            i64::try_from(ldvr)?,
+            T::CUDA_COMPUTE_TYPE,
+            workspace.device_ptr_mut(),
+            workspace.device_bytes(),
+            workspace.host_ptr_mut(),
+            workspace.host_bytes(),
+            info.device_ptr(),
+        )
+    };
+    Ok(status)
 }
 
 /// The LAPACKE `_work` tier on the locked handle. The CPU row-major bridge is
@@ -88,39 +149,28 @@ where
     };
     let (vr_ptr, ldvr) = if jobvr == 'V' {
         if let Some(real) = &mut real_vr {
-            (real.ptr().cast::<c_void>(), real.ld())
+            (real.ptr().cast::<Complex<T::Real>>(), real.ld())
         } else {
-            (packed_vr.as_mut().expect("requested VR").ptr().cast::<c_void>(), n)
+            (packed_vr.as_mut().expect("requested VR").ptr().cast::<Complex<T::Real>>(), n)
         }
     } else {
-        (core::ptr::null_mut(), 1)
+        (core::ptr::null_mut::<Complex<T::Real>>(), 1)
     };
     // Call LAPACK function and adjust info.
     let status = unsafe {
-        (geev_entry()?.geev)(
+        geev_ffi::<T>(
             raw_handle,
-            params.cu(),
-            cusolverEigMode_t::CUSOLVER_EIG_MODE_NOVECTOR,
-            flags::jobz(jobvr)?,
-            i64::try_from(n)?,
-            T::CUDA_DATA_TYPE,
-            packed_a.ptr().cast::<c_void>(),
-            i64::try_from(packed_a.ld())?,
-            T::GEEV_W_TYPE,
-            w.view_mut().as_mut_ptr().cast::<c_void>(),
-            T::GEEV_VR_TYPE,
-            core::ptr::null_mut(),
-            1,
-            T::GEEV_VR_TYPE,
+            params,
+            jobvr,
+            n,
+            packed_a.ptr(),
+            packed_a.ld(),
+            w.view_mut().as_mut_ptr(),
             vr_ptr,
-            i64::try_from(ldvr)?,
-            T::CUDA_COMPUTE_TYPE,
-            workspace.device_ptr_mut(),
-            workspace.device_bytes(),
-            workspace.host_ptr_mut(),
-            workspace.host_bytes(),
-            info.device_ptr(),
-        )
+            ldvr,
+            workspace,
+            info,
+        )?
     };
     let outcome = match check_or_decline("geev", status)? {
         None => CusolverCallOutcome::Ran,
@@ -147,6 +197,40 @@ where
         unpack_c2r(device, order, packed, vr.expect("VR").view_mut(), "VR", info)?;
     }
     Ok(outcome)
+}
+
+/// The LAPACKE `_work` tier of `geev` on the device's own handle.
+/// See [`geev_work_on_handle`].
+///
+/// # Safety
+/// See [`geev_work_on_handle`].
+#[cfg_attr(not(test), allow(dead_code))] // the tier twin of the CPU `_work`; the drivers run the rules
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn geev_work<T>(
+    device: &DeviceCuda,
+    order: FlagOrder,
+    jobvr: char,
+    n: usize,
+    a: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
+    w: &mut TensorMutable<'_, Complex<T::Real>, DeviceCuda, Ix1>,
+    vr: Option<&mut TensorMutable<'_, Complex<T::Real>, DeviceCuda, Ix2>>,
+    params: &Params,
+    workspace: &mut XWorkspace,
+    info: &InfoSlot,
+) -> Result<()>
+where
+    T: CudaGeevFloat,
+    Complex<T::Real>: CudaDType,
+{
+    let handle = device
+        .stream()
+        .cusolver()
+        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+    // SAFETY: live operands; the workspace is the queried pair
+    match unsafe { geev_work_on_handle(device, handle.cu(), order, jobvr, n, a, w, vr, params, workspace, info)? } {
+        CusolverCallOutcome::Ran => Ok(()),
+        CusolverCallOutcome::Declined(status) => check("geev", status),
+    }
 }
 
 impl<T> CusolverGeevDriverAPI<T> for DeviceCuda
@@ -229,12 +313,20 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cusolver_wrap::route::{forced_gate, Gate};
     use crate::linalg::info::InfoRule;
     use rstsr::prelude::*;
 
+    /// The hardware gates: a visible device whose loaded library exports the
+    /// generic `Xgeev` route (a pre-12.6 runtime declines every call, so its
+    /// contracts are the forced-gate refusal below instead).
+    fn hardware_ready() -> bool {
+        crate::registry::is_available() && geev_available()
+    }
+
     #[test]
     fn builder_writes_real_input_complex_output() {
-        if !crate::registry::is_available() {
+        if !hardware_ready() {
             return;
         }
         let device = DeviceCuda::default();
@@ -249,7 +341,7 @@ mod tests {
 
     #[test]
     fn resolved_geev_writes_real_input_complex_output() {
-        if !crate::registry::is_available() {
+        if !hardware_ready() {
             return;
         }
         let device = DeviceCuda::default();
@@ -319,5 +411,57 @@ mod tests {
         let info = crate::transfer::d2h_full(info.buf()).unwrap();
         assert_eq!(info, vec![0]);
         assert!(w.iter().any(|&z| z.norm() > 0.5), "{w:?} {vr:?}");
+    }
+
+    /// The `_work` tier's leading-dimension check, the CPU thunk's `-5`: a
+    /// row-major operand with no legal leading dimension is refused on the
+    /// host before anything is enqueued.
+    #[test]
+    fn work_tier_refuses_a_short_leading_dimension() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        // strides [1, 1] for a [2, 2] block: a row-major leading dimension of
+        // 1, below n (the layout is built raw: the tensor API refuses overlap)
+        let raw = crate::transfer::h2d_full(&device, vec![1.0f64, 2.0, 3.0, 4.0]).rstsr_unwrap();
+        let storage = Storage::new(DataOwned::from(raw), device.clone());
+        // SAFETY: a [2, 2] block through [1, 1] lies inside the 4-element buffer
+        let layout = unsafe { Layout::new_unchecked([2usize, 2], [1isize, 1], 0) };
+        let buf: Tensor<f64, DeviceCuda, Ix2> = unsafe { TensorBase::new_unchecked(storage, layout) };
+        let mut a = TensorMutable::Owned(buf);
+        let mut w =
+            TensorMutable::Owned(rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>());
+        let params = Params::new_f().rstsr_unwrap();
+        let mut workspace = XWorkspace::new_f(&device, 1, 0).rstsr_unwrap();
+        let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero).rstsr_unwrap();
+        // SAFETY: live buffers; the call must refuse before enqueuing
+        let err = unsafe { geev_work(&device, RowMajor, 'V', 2, &mut a, &mut w, None, &params, &mut workspace, &info) }
+            .expect_err("refused");
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+    }
+
+    /// The driver refuses by name when the generic route is unavailable: the
+    /// forced gate pins the pre-12.6 arm, and `driver_geev` raises
+    /// `UnImplemented` before any call — the refusal a runtime without the
+    /// symbol gets without the pin.
+    #[test]
+    fn driver_refuses_when_the_generic_route_is_unavailable() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((vec![0.0f64, -1.0, 1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let mut w =
+            TensorMutable::Owned(rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>());
+        let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero).rstsr_unwrap();
+        let err = {
+            let _pin = forced_gate(Gate::Legacy);
+            // SAFETY: live operands; the driver refuses before any call
+            unsafe { DeviceCuda::driver_geev(&device, RowMajor, 'V', 2, &mut a, &mut w, None, &info) }
+        }
+        .expect_err("the pinned legacy arm has no generic geev");
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
     }
 }

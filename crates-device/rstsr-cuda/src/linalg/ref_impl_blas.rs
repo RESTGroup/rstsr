@@ -39,8 +39,8 @@ use crate::linalg::poison::with_slice_index;
 use crate::prelude_dev::*;
 use num::{Complex, Float, FromPrimitive, Zero};
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
-use rstsr_linalg_traits::stack::{stack_slice_at, stack_slice_at_mut, StackLayout};
-use rstsr_linalg_traits::traits_def::{PinvResult, QrMode, SVDArgs_};
+use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::traits_def::{EigSide, PinvResult, QrMode, SVDArgs_};
 
 /* #region cholesky */
 
@@ -150,6 +150,85 @@ where
     Complex<T::Real>: CudaDType,
 {
     let (w, vr) = GEEV::default().a(a).left(left).right(right).build()?.run()?;
+    Ok((w, None, vr))
+}
+
+/// n-dim `eig`/`eigvals` of the standard problem over every square stack
+/// slice (the standard branch of the CPU
+/// [`ref_impl_eig_nd_f`](rstsr_linalg_traits::ref_impl_blas::ref_impl_eig_nd_f)):
+/// the two matrix axes are the last two shape axes under a row-major device,
+/// the first two under a column-major one; the rest is the batch.
+/// `left`/`right` select the eigenvector blocks; `homogeneous` gives the
+/// `(alpha, beta)` spectrum stacked on the second-to-last axis `(..., 2, n)`
+/// (`beta` identically one) instead of the eigenvalues `(..., n)`.
+///
+/// A `b`, a left or both-sided request, and so every generalized form return
+/// `UnImplemented` before any conversion, empty inputs included — the
+/// declared device exception to the CPU walker, which dispatches the
+/// `GGEV` arms too. `entry` names the calling entry (`"eig"` or
+/// `"eigvals"`) in the error messages.
+#[allow(clippy::type_complexity)]
+pub fn ref_impl_eig_nd_f<T>(
+    a: TensorReference<'_, T, DeviceCuda, IxD>,
+    b: Option<TensorReference<'_, T, DeviceCuda, IxD>>,
+    side: EigSide,
+    homogeneous: bool,
+    entry: &str,
+) -> Result<(
+    Tensor<Complex<T::Real>, DeviceCuda, IxD>,
+    Option<Tensor<Complex<T::Real>, DeviceCuda, IxD>>,
+    Option<Tensor<Complex<T::Real>, DeviceCuda, IxD>>,
+)>
+where
+    T: CudaGeevFloat,
+    Complex<T::Real>: CudaDType,
+{
+    rstsr_assert!(
+        b.is_none() && !matches!(side, EigSide::Left | EigSide::Both),
+        UnImplemented,
+        "{entry}: generalized and left/both-sided problems are not implemented on CUDA"
+    )?;
+    let right = side.wants_right();
+    let device = a.device().clone();
+    let order = device.default_order();
+    let mut converted = overwritable_convert_with_order(a, order)?;
+    let stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    let inner = stack.inner_shape();
+    rstsr_assert_eq!(
+        inner[0],
+        inner[1],
+        InvalidLayout,
+        "{entry}: matrix a must be square, got {}x{}",
+        inner[0],
+        inner[1]
+    )?;
+    let n = inner[0];
+    let w_inner = if homogeneous { vec![2, n] } else { vec![n] };
+    let mut w: Tensor<Complex<T::Real>, DeviceCuda, IxD> =
+        zeros_f((stack_shape(stack.batch_shape(), &w_inner, order), &device))?;
+    let mut vr: Option<Tensor<Complex<T::Real>, DeviceCuda, IxD>> =
+        if right { Some(zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?) } else { None };
+    if n == 0 || stack.is_empty() {
+        return Ok((w, None, vr));
+    }
+    let w_stack = StackLayout::new(w.layout(), if homogeneous { 2 } else { 1 }, order)?;
+    let vr_stack = vr.as_ref().map(|v| StackLayout::new(v.layout(), 2, order)).transpose()?;
+    for i in 0..stack.len() {
+        let a_slice = stack_slice_at_mut(converted.view_mut(), &stack, i)?.into_dim::<Ix2>();
+        let (w_i, _, vr_i) = with_slice_index(i, || ref_impl_eig_simple_f(a_slice.into(), false, right))?;
+        let dst = stack_slice_at_mut(w.view_mut(), &w_stack, i)?;
+        if homogeneous {
+            let beta: Tensor<Complex<T::Real>, DeviceCuda, Ix1> = ones_f(([n], &device))?.into_dim::<Ix1>();
+            let mut dst = dst.into_dim::<Ix2>();
+            dst.i_mut((0, ..)).assign_f(w_i)?;
+            dst.i_mut((1, ..)).assign_f(beta)?;
+        } else {
+            dst.into_dim::<Ix1>().assign_f(w_i)?;
+        }
+        if let (Some(dst), Some(v_i)) = (vr.as_mut(), vr_i) {
+            stack_slice_at_mut(dst.view_mut(), vr_stack.as_ref().unwrap(), i)?.into_dim::<Ix2>().assign_f(v_i)?;
+        }
+    }
     Ok((w, None, vr))
 }
 
