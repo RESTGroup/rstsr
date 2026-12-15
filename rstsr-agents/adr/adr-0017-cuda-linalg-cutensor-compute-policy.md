@@ -129,6 +129,11 @@ scientific-compute cards such as H100) would be overfit to hardware that will no
 - **Mapping cuTENSOR's `9X16BF`/`4X16F` and `16F`/`16BF` for complex inputs.** Rejected on the
   vendor's table and on measurement: the former silently run TF32 on Blackwell, the latter have no
   complex row. `Reduced(Fp16 | Bf16)` is an `f32`-output policy on cuTENSOR.
+- **Fitting `Performant` on the handle-mode families without the emulation capability** (answer
+  with native arithmetic, as the GEMM routes do, so one rule serves every family). Rejected by the
+  maintainer: the fallback belongs in the caller's rule vector — `[Performant]` alone then fails
+  the driver call that cannot serve it, and the caller names `Effective` or `Pedantic` after it.
+  The two strengths of `Performant` are documented in `linalg/doc.md` instead of unified.
 
 ## Consequences
 

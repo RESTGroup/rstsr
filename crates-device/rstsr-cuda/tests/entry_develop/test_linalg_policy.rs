@@ -639,6 +639,12 @@ fn cusolver_performant_is_a_procedure() {
     if !plain {
         eprintln!("  [cusolver performant] declined by the capability gate on this runtime");
     }
+
+    // the rescued spelling the documentation recommends: where `Performant` alone does not fit,
+    // the next rule the caller wrote serves the same call
+    let d = dev(|f| f.compute_fallback = rules::<f32>(ComputePolicy::Performant, ComputePolicy::Effective));
+    let a = mat(spd_real(n, 1).into_iter().map(|x| x as f32).collect(), &d, n);
+    rt::linalg::cholesky_f(a.view()).rstsr_unwrap();
 }
 
 /// `trace_linalg` is exercised (the flag prints one line per driver attempt; asserted only

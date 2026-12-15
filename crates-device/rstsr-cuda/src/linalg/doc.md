@@ -208,6 +208,60 @@ in the shape of `trace_matmul`:
 [rstsr-cuda linalg] op=syevd family=cusolver output=f64 rule=rule#0 policy=Emulated verdict=declined (cuSOLVER provides no readback; ...)
 ```
 
+### The rule vector names the fallback
+
+`compute_fallback` is an ordered list per output type and nothing is appended to
+a non-empty one: a rule that does not fit advances to the next rule the caller
+wrote, and an exhausted list raises. A policy one family serves and another does
+not is therefore the caller's to spell out — the same shape cuTENSOR already
+needs, where `Performant` never fits and `[Performant, Effective]` is the
+rescued spelling:
+
+```rust
+# use rstsr::prelude::*;
+# use rstsr_cuda::prelude_dev::*;
+# if !rstsr_cuda::registry::is_available() { return; }
+let mut f = CudaRuntimeFlags::default();
+// the fastest policy that fits, then the library default
+f.compute_fallback = [ComputePolicy::Performant, ComputePolicy::Effective]
+    .into_iter()
+    .flat_map(|policy| ComputeRule::for_types([OutputType::F32], policy))
+    .collect();
+let d = DeviceCuda::new(0).with_flags(f);
+# let _ = d;
+```
+
+`[Performant, Pedantic]` is the same shape with the default math mode pinned
+instead of left to the environment; on cuSOLVER `Pedantic` needs
+`cusolverDnSetMathMode` and declines without it, and on BLAS-3 it runs the same
+controls as `Effective`. The list is resolved per driver call, so an entry that
+mixes families takes the first fitting rule at each call and fails at the one
+that cannot serve it. [`DeviceCuda::compute_capabilities`] answers which
+`(family, output, policy)` triples fit before anything runs.
+
+### Common issues
+
+**"`[Performant]` runs my matmul but `cholesky` raises `UnImplemented`."**
+Expected, and the error says why: it names the routine, the output type and
+every rule with its reason — for an `f32` `potrf` on a compute-capability 12.0
+card, `rule#0: BF16x9 emulation requires compute capability 10.0 or 10.3`. The
+policy is one value on every family; what differs is what the vendor can do
+with it on this device. On the GEMM routes `Performant` asks the vendor's
+`PERFORMANT` strategy and accepts a native answer, so it always fits; on BLAS-3
+and cuSOLVER it sets an emulated math mode with that strategy, so it fits only
+where that emulation does (BF16x9: compute capability 10.0 or 10.3;
+fixed-point: 8.0 or newer with cuSOLVER 12.2+ — on the 12.0 card above an `f64`
+factorization fits and an `f32` one does not). Append the fallback you accept —
+`Effective`, or `Pedantic` for a pinned default math mode — to the rule vector;
+nothing is appended for you, by decision.
+
+**"Should `Performant` then mean the same thing on every family?"** Fitting it
+on the handle-mode families too, answering with native arithmetic where the
+emulation is incapable, was considered and rejected: the caller names the
+arithmetic it accepts, and a policy that answers native on its own is the silent
+downgrade the vocabulary exists to prevent (ADR-0017, "Considered"). The two
+strengths are documented here rather than unified.
+
 ### Two facts of the `trsm` entry
 
 - `cublasZtrsm_v2` dispatches into cuBLASLt, which loads the `Complex<f64>`
