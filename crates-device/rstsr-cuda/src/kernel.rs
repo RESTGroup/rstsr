@@ -1334,13 +1334,13 @@ mod tests {
         let includes = vec!["/opt/rocm/include".to_string()];
         let fast = compile_options_with(&[], &includes, false);
         let strict = compile_options_with(&[], &includes, true);
-        assert!(fast.contains(&"-ffp-contract=fast".to_string()), "{fast:?}");
-        assert!(strict.contains(&"-ffp-contract=off".to_string()), "{strict:?}");
-        assert!(!fast.contains(&"-ffp-contract=off".to_string()), "{fast:?}");
-        assert!(!strict.contains(&"-ffp-contract=fast".to_string()), "{strict:?}");
+        assert!(fast.iter().any(|opt| opt == "-ffp-contract=fast"), "{fast:?}");
+        assert!(strict.iter().any(|opt| opt == "-ffp-contract=off"), "{strict:?}");
+        assert!(!fast.iter().any(|opt| opt == "-ffp-contract=off"), "{fast:?}");
+        assert!(!strict.iter().any(|opt| opt == "-ffp-contract=fast"), "{strict:?}");
         assert_ne!(fast, strict);
         for opts in [&fast, &strict] {
-            assert!(opts.contains(&"-I/opt/rocm/include".to_string()), "{opts:?}");
+            assert!(opts.iter().any(|opt| opt == "-I/opt/rocm/include"), "{opts:?}");
         }
         let other_include = compile_options_with(&[], &["/other/include".to_string()], false);
         assert_ne!(fast, other_include);
