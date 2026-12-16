@@ -130,6 +130,14 @@ where
             {
                 let label =
                     if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f64>>() { "c64" } else { "c32" };
+                if HERMI {
+                    return Err(rstsr_error!(
+                        UnImplemented,
+                        "HIP HESV: refusing the {label} complex Hermitian solve before factorization: \
+                         hipSOLVER lacks Xhetrf/Xhetrs; factor-only is also unavailable because Xhetrf \
+                         is absent"
+                    ));
+                }
                 return Err(rstsr_error!(
                     UnImplemented,
                     "HIP SYSV: refusing the {label} solve with a right-hand side before factorization: \
@@ -266,6 +274,10 @@ mod tests {
             assert!(msg.contains("c64") && msg.contains("manifest-family") && msg.contains("nrhs >= 3"), "{msg}");
             let err = solve(false, None).expect_err("HIP refuses the Hermitian solve before any ?sytrf fallback");
             assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+            let msg = format!("{err:?}");
+            assert!(msg.contains("Xhetrf") && msg.contains("Xhetrs"), "{msg}");
+            assert!(msg.contains("factor-only is also unavailable"), "{msg}");
+            assert!(!msg.contains("factor-only remains supported"), "{msg}");
         }
     }
 

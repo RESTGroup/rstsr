@@ -678,7 +678,7 @@ where
 
 /// Single-slice GESVD behind the entries (the twin of the CPU
 /// `ref_impl_svd_simple_f`): the CPU thread-pool pin has no counterpart, and
-/// `gesdd` has no cuSOLVER counterpart — asking for it is the declared
+/// `gesdd` has no device-solver counterpart — asking for it is the declared
 /// absence, not a silent fallback to `gesvd`.
 #[allow(clippy::type_complexity)]
 pub fn ref_impl_svd_simple_f<'a, T>(
@@ -702,7 +702,11 @@ where
                 GESVD::default().a(a.view()).full_matrices(full_matrices).compute_uv(compute_uv).build()?.run()?;
             Ok((u, s, vt))
         },
-        "gesdd" => rstsr_raise!(UnImplemented, "cuSOLVER has no divide-and-conquer `gesdd`; ask for `gesvd`")?,
+        "gesdd" => rstsr_raise!(
+            UnImplemented,
+            "{} has no divide-and-conquer `gesdd`; ask for `gesvd`",
+            crate::backend::SOLVER
+        )?,
         _ => rstsr_invalid!(driver)?,
     }
 }

@@ -469,9 +469,10 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
     // resolves one symbol; the cast is the signature of the same routine
     let resolved = unsafe {
         if !cudarc::cusolver::sys::is_culib_present() {
+            let display_name = display_symbol_name(name);
             return Err(rstsr_error!(
                 UnImplemented,
-                "{}: {} is not loadable, so `{name}` is unavailable",
+                "{}: {} is not loadable, so `{display_name}` is unavailable",
                 crate::backend::SOLVER_LOWER,
                 crate::backend::LIBSOLVER
             ));
@@ -490,6 +491,7 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
 
 /// A symbol the library does not export is the answer, not a crash.
 fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str, required: &'static str) -> Result<T> {
+    let name = display_symbol_name(name);
     resolved.map_err(|_| {
         rstsr_error!(
             UnImplemented,
@@ -498,6 +500,14 @@ fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str, required: 
             crate::backend::SOLVER
         )
     })
+}
+
+fn display_symbol_name(name: &str) -> String {
+    #[cfg(rstsr_hip)]
+    if let Some(suffix) = name.strip_prefix("cusolver") {
+        return format!("hipsolver{suffix}");
+    }
+    name.to_string()
 }
 
 #[cfg(test)]
@@ -509,9 +519,12 @@ mod tests {
     fn missing_symbol_requirements_name_the_backend() {
         let err = or_missing::<(), _>(Err(()), "cusolverDnXsytrf", INDEFINITE_REQUIREMENT).unwrap_err().to_string();
         #[cfg(rstsr_hip)]
-        assert!(err.contains("hipSOLVER") && err.contains("generic Xsytrf") && !err.contains("CUDA 13.4"));
+        {
+            assert!(err.contains("hipSOLVER") && err.contains("generic Xsytrf") && !err.contains("CUDA 13.4"));
+            assert!(err.contains("hipsolverDnXsytrf") && !err.contains("cusolverDnXsytrf"), "{err}");
+        }
         #[cfg(not(rstsr_hip))]
-        assert!(err.contains("cuSOLVER") && err.contains("CUDA 13.4"));
+        assert!(err.contains("cuSOLVER") && err.contains("CUDA 13.4") && err.contains("cusolverDnXsytrf"));
     }
 
     /// A pinned arm answers without probing: `Generic` asks for the generic entry on every route

@@ -13,6 +13,10 @@ use hiprc::import_as_cuda as cudarc;
 
 /// cuTENSOR's per-operand mode limit.
 const MAX_MODES: usize = 64;
+#[cfg(not(rstsr_hip))]
+const TRINARY_REQUIRED_VERSION: &str = "2.1.1";
+#[cfg(rstsr_hip)]
+const TRINARY_REQUIRED_VERSION: &str = "2.3.0";
 
 /// The planned facts of one operand of an operation: what the descriptors said when the
 /// operation (and its plan) was created. Execute-time re-validation compares the views against
@@ -466,7 +470,7 @@ impl OperationDescriptor {
         if !handle.has_symbol(b"cutensorCreateContractionTrinary\0") {
             return Err(rstsr_error!(
                 UnImplemented,
-                "{tensor_backend}: trinary contraction requires {LIBTENSOR} >= 2.1.1"
+                "{tensor_backend}: trinary contraction requires {LIBTENSOR} >= {TRINARY_REQUIRED_VERSION}"
             ));
         }
         check_contraction_trinary_operands(
@@ -806,6 +810,14 @@ impl core::fmt::Debug for OperationDescriptor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trinary_requirement_matches_the_backend() {
+        #[cfg(not(rstsr_hip))]
+        assert_eq!(TRINARY_REQUIRED_VERSION, "2.1.1");
+        #[cfg(rstsr_hip)]
+        assert_eq!(TRINARY_REQUIRED_VERSION, "2.3.0");
+    }
 
     /// A GEMM-shaped operand set passes.
     #[test]

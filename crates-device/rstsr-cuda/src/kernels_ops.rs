@@ -1043,7 +1043,7 @@ where
     try_fill!(num::Complex<f64>);
     try_fill!(half::f16);
     try_fill!(half::bf16);
-    rstsr_raise!(InvalidValue, "fill dtype not supported by the CUDA fill kernel")?
+    rstsr_raise!(InvalidValue, "fill dtype not supported by the {} fill kernel", crate::backend::BACKEND)?
 }
 
 /// Generic strided copy with a caller-provided element expression (the

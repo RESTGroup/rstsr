@@ -308,19 +308,19 @@ unsafe fn run_with_rules<T: CublasTrsmScalar>(
                         | cudarc::cublas::sys::cublasStatus_t::CUBLAS_STATUS_ARCH_MISMATCH
                 ) =>
             {
-                trace(&format!("declined (cuBLAS status {status:?})"));
-                reasons.push(format!("{label}cuBLAS status {status:?}"));
+                trace(&format!("declined ({} status {status:?})", crate::backend::BLAS));
+                reasons.push(format!("{label}{} status {status:?}", crate::backend::BLAS));
                 continue;
             },
             ScopeOutcome::Called(status) => crate::cublas_wrap::check("trsm", status)?,
             ScopeOutcome::CublasStatus(status) => {
-                trace(&format!("declined (cuBLAS status {status:?})"));
-                reasons.push(format!("{label}cuBLAS status {status:?}"));
+                trace(&format!("declined ({} status {status:?})", crate::backend::BLAS));
+                reasons.push(format!("{label}{} status {status:?}", crate::backend::BLAS));
                 continue;
             },
             ScopeOutcome::MissingSymbol(sym) => {
-                trace(&format!("declined (the loaded libcublas does not export {sym})"));
-                reasons.push(format!("{label}the loaded libcublas does not export {sym}"));
+                trace(&format!("declined (the loaded {} does not export {sym})", crate::backend::LIBBLAS));
+                reasons.push(format!("{label}the loaded {} does not export {sym}", crate::backend::LIBBLAS));
                 continue;
             },
         }
