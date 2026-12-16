@@ -1,10 +1,11 @@
 # RSTSR HIP device
 
 `rstsr-hip` is the HIP/ROCm backend of [RSTSR](https://github.com/RESTGroup/rstsr): device tensors,
-hipBLAS/hipBLASLt matmul, hipRTC elementwise kernels and reductions, HIP streams/events, pinned
-host memory, the hipSOLVER linalg entries (including standard `eig`/`eigvals`), and optional
-hipTensor einsum/tensordot entries. It shares one physical implementation with `rstsr-cuda`
-(see [ADR-0018][adr-0018]), with HIP-specific routes and the documented capability refusals.
+hipBLAS/hipBLASLt matmul, hipRTC elementwise, reduction and cumulative-scan kernels, HIP
+streams/events, pinned host memory, the hipSOLVER linalg entries (including standard
+`eig`/`eigvals`), and optional hipTensor einsum/tensordot entries. It shares one physical
+implementation with `rstsr-cuda` (see [ADR-0018][adr-0018]), with HIP-specific routes and the
+documented capability refusals.
 
 ## Requirements
 

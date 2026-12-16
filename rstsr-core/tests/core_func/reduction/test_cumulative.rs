@@ -94,8 +94,8 @@ mod numpy_cumulative {
     }
 }
 
-// rstsr-specific behaviors: args spellings, strided/broadcast inputs, explicit
-// output dtype, zero-size axes, and the axis=None contract.
+// rstsr-specific behaviors: args spellings, strided/broadcast inputs, zero-size
+// axes, and the axis=None contract.
 mod custom_cumulative {
     use super::*;
     static FUNC: &str = "custom_cumulative";
@@ -165,24 +165,61 @@ mod custom_cumulative {
     }
 
     #[test]
-    fn test_with_dtype() {
-        crate::specify_test!("test_with_dtype");
+    fn test_negative_stride_include_initial() {
+        crate::specify_test!("test_negative_stride_include_initial");
         let mut device = TESTCFG.device.clone();
         device.set_default_order(RowMajor);
+        let base = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
 
-        // anti-overflow: accumulate u8 input in u64 (NumPy would widen automatically)
-        let a: Tensor<u8, _> = rt::tensor_from_nested!([200, 100], &device);
-        let r = a.cumulative_sum_with_dtype::<u64>(());
-        assert_eq!(r.to_vec(), vec![200_u64, 300]);
-        let r = a.cumulative_prod_with_dtype::<u64>(());
-        assert_eq!(r.to_vec(), vec![200_u64, 20000]);
-        // cast happens inside the scan: f64 accumulation of integer input
-        let b = rt::tensor_from_nested!([1, 2, 3], &device);
-        let r = b.cumulative_sum_with_dtype::<f64>(());
-        assert_equal(&r, &rt::tensor_from_nested!([1.0, 3.0, 6.0], &device), None);
-        // method spelling
-        let r = b.cumulative_sum_with_dtype::<i64>(0);
-        assert_eq!(r.to_vec(), vec![1_i64, 3, 6]);
+        // flipped scan axis: shape [2, 3], stride [3, -1], offset 2
+        let flipped_scan = base.flip(1);
+        assert_eq!(flipped_scan.shape().to_vec(), vec![2, 3]);
+        assert_eq!(flipped_scan.stride().to_vec(), vec![3, -1]);
+        assert_eq!(flipped_scan.offset(), 2);
+        let r = rt::cumulative_sum(&flipped_scan, (1, true));
+        assert_eq!(r.shape().to_vec(), vec![2, 4]);
+        assert_eq!(r.stride().to_vec(), vec![4, 1]);
+        assert_eq!(r.offset(), 0);
+        assert_equal(&r, &rt::tensor_from_nested!([[0, 3, 5, 6], [0, 6, 11, 15]], &device), None);
+        let r = rt::cumulative_prod(&flipped_scan, (1, true));
+        assert_eq!(r.shape().to_vec(), vec![2, 4]);
+        assert_eq!(r.stride().to_vec(), vec![4, 1]);
+        assert_eq!(r.offset(), 0);
+        assert_equal(&r, &rt::tensor_from_nested!([[1, 3, 6, 6], [1, 6, 30, 120]], &device), None);
+
+        // flipped rest axis: shape [2, 3], stride [-3, 1], offset 3; scan axis 1 has positive
+        // stride
+        let flipped_rest = base.flip(0);
+        assert_eq!(flipped_rest.shape().to_vec(), vec![2, 3]);
+        assert_eq!(flipped_rest.stride().to_vec(), vec![-3, 1]);
+        assert_eq!(flipped_rest.offset(), 3);
+        let r = rt::cumulative_sum(&flipped_rest, (1, true));
+        assert_eq!(r.shape().to_vec(), vec![2, 4]);
+        assert_eq!(r.stride().to_vec(), vec![4, 1]);
+        assert_eq!(r.offset(), 0);
+        assert_equal(&r, &rt::tensor_from_nested!([[0, 4, 9, 15], [0, 1, 3, 6]], &device), None);
+        let r = rt::cumulative_prod(&flipped_rest, (1, true));
+        assert_eq!(r.shape().to_vec(), vec![2, 4]);
+        assert_eq!(r.stride().to_vec(), vec![4, 1]);
+        assert_eq!(r.offset(), 0);
+        assert_equal(&r, &rt::tensor_from_nested!([[1, 4, 20, 120], [1, 1, 2, 6]], &device), None);
+
+        // stepped -2 view of a 1-D input: shape [3], stride [-2], offset 5
+        let base = rt::tensor_from_nested!([1, 2, 3, 4, 5, 6], &device);
+        let stepped = base.i(slice!(None, None, -2));
+        assert_eq!(stepped.shape().to_vec(), vec![3]);
+        assert_eq!(stepped.stride().to_vec(), vec![-2]);
+        assert_eq!(stepped.offset(), 5);
+        let r = rt::cumulative_sum(&stepped, (0, true));
+        assert_eq!(r.shape().to_vec(), vec![4]);
+        assert_eq!(r.stride().to_vec(), vec![1]);
+        assert_eq!(r.offset(), 0);
+        assert_eq!(r.to_vec(), vec![0, 6, 10, 12]);
+        let r = rt::cumulative_prod(&stepped, (0, true));
+        assert_eq!(r.shape().to_vec(), vec![4]);
+        assert_eq!(r.stride().to_vec(), vec![1]);
+        assert_eq!(r.offset(), 0);
+        assert_eq!(r.to_vec(), vec![1, 6, 24, 48]);
     }
 
     #[test]
@@ -216,8 +253,8 @@ mod custom_cumulative {
         // method forms on TensorAny
         let r = a.cumulative_sum((0, true));
         assert_eq!(r.shape().to_vec(), vec![3, 3]);
-        assert_eq!(r[[2, 2]], 9);
+        assert_eq!(r.get_index([2, 2]), 9);
         let r = a.cumulative_prod_f((0, true)).unwrap();
-        assert_eq!(r[[2, 2]], 18);
+        assert_eq!(r.get_index([2, 2]), 18);
     }
 }

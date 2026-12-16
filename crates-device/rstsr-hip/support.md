@@ -98,10 +98,16 @@ crates share one physical implementation; see ADR-0018):
   reference devices instead panic on overflow in debug builds and wrap only in
   release builds.
   `count_nonzero` accepts real, integer, half and complex operands; complex
-  `sum`/`prod`/`mean`/`l2_norm`/`var`/`std`, floating-output `*_with_dtype`,
-  `all`/`any`, arg/nanarg, and same-dtype `cumsum`/`cumprod` follow the shared
-  device surface. An empty reduced axis raises `InvalidValue` for `min`/`max`;
-  an empty output with nonempty reduced axes returns an empty tensor.
+  `sum`/`prod`/`mean`/`l2_norm`/`var`/`std`, `all`/`any`, arg/nanarg,
+  floating-output `*_with_dtype`, and same-dtype `cumsum`/`cumprod` for
+  integer, `f32`/`f64` and `c32`/`c64` operands (including `include_initial`
+  and reversed/stepped/broadcast layouts) follow the shared device surface.
+  Complex scan parity is claimed only for finite, in-range inputs with
+  component tolerances; overflowed products, IEEE specials/payloads, signed
+  zero and integer overflow are not exact CPU/GPU parity claims. `*_with_dtype`
+  scan accumulators are not implemented. An empty reduced axis raises
+  `InvalidValue` for `min`/`max`; an empty output with nonempty reduced axes
+  returns an empty tensor.
 - **Matmul**: all current routes (naive/tiled kernels, typed hipBLAS,
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report
@@ -241,13 +247,13 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 ## Test surface
 
-Real entries: `entry_row_hip` (shared core conformance), `entry_linalg_hip`
-(shared linalg conformance, including standard `eig`/`eigvals`),
-`entry_develop` (HIP contracts: expected
-  refusals including the non-finite factorization-operand guard,
-  complex-eigh manifest regression, standard-eig and integer-reduction hardware
-  contracts, GEMM workspace selection, hipTensor capability probing, and
-  mandatory two-GPU coverage),
+Real entries: `entry_row_hip` (shared core conformance, including plain
+cumulative scans), `entry_linalg_hip` (shared linalg conformance, including
+standard `eig`/`eigvals`), `entry_develop` (HIP contracts: expected refusals
+including the non-finite factorization-operand guard, complex-eigh manifest
+regression, standard-eig, integer-reduction and complex-scan hardware
+contracts, GEMM workspace selection, hipTensor capability probing, and
+mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected
 refusals are listed in [`tests/README.md`](tests/README.md). CI
 (`tier3-hip.yml`) compiles and host-tests only; the hardware runs happen on an

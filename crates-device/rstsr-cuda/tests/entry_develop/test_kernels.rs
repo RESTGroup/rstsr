@@ -2039,6 +2039,333 @@ fn cumulative_sum_prod_vs_cpu() {
     }
 }
 
+use crate::backend::dtype::{CudaArith, CudaDType};
+
+fn complex_scan_pair<T>(
+    a: &TensorView<'_, T, DeviceCpuSerial, IxD>,
+    d: &DeviceCuda,
+    prod: bool,
+    axis: isize,
+    initial: bool,
+) -> (Tensor<T, DeviceCpuSerial, IxD>, Tensor<T, DeviceCuda, IxD>)
+where
+    T: CudaDType + CudaArith + num::Zero + num::One + Clone,
+    DeviceCpuSerial: DeviceRawAPI<T, Raw = Vec<T>>
+        + DeviceCreationAnyAPI<T>
+        + OpCumSumAPI<T, IxD, TOut = T>
+        + OpCumProdAPI<T, IxD, TOut = T>,
+    DeviceCuda: DeviceRawAPI<T, Raw = CudaBuffer<T>>
+        + DeviceCreationAnyAPI<T>
+        + OpCumSumAPI<T, IxD, TOut = T>
+        + OpCumProdAPI<T, IxD, TOut = T>,
+{
+    let cpu = if prod { rt::cumulative_prod(a, (axis, initial)) } else { rt::cumulative_sum(a, (axis, initial)) };
+    let gpu = a.to_device(d);
+    let gpu = if prod { rt::cumulative_prod(&gpu, (axis, initial)) } else { rt::cumulative_sum(&gpu, (axis, initial)) };
+    (cpu, gpu)
+}
+
+fn complex_scan_values(v: &[Complex<f64>]) -> Vec<Complex<f64>> {
+    v.to_vec()
+}
+
+fn assert_complex_scan_close(
+    expected: &[Complex<f64>],
+    actual: &[Complex<f64>],
+    atol: f64,
+    rtol: f64,
+    label: &str,
+) -> (f64, f64) {
+    assert_eq!(actual.len(), expected.len(), "{label}: length");
+    let mut worst_abs = 0.0_f64;
+    let mut worst_ratio = 0.0_f64;
+    for (i, (&e, &a)) in expected.iter().zip(actual).enumerate() {
+        for (ec, ac) in [(e.re, a.re), (e.im, a.im)] {
+            let error = (ec - ac).abs();
+            let scale = 1.0_f64.max(ec.abs()).max(ac.abs());
+            let bound = atol + rtol * scale;
+            assert!(
+                error <= bound && ec.is_finite() && ac.is_finite(),
+                "{label}[{i}]: expected {ec:?}, got {ac:?}, error {error:?} > {bound:?}"
+            );
+            worst_abs = worst_abs.max(error);
+            worst_ratio = worst_ratio.max(error / bound);
+        }
+    }
+    (worst_abs, worst_ratio)
+}
+
+macro_rules! complex_scan_suite {
+    ($suite:ident, $scalar:ty, $real:ty, $atol:expr, $rtol:expr, $theta:expr) => {
+        mod $suite {
+            use super::*;
+            use num::Complex;
+
+            fn z(re: $real, im: $real) -> Complex<$real> {
+                Complex::new(re, im)
+            }
+
+            fn tensor(values: &[Complex<$real>]) -> Tensor<Complex<$real>, DeviceCpuSerial, IxD> {
+                let mut device = DeviceCpuSerial::default();
+                device.set_default_order(RowMajor);
+                rt::asarray((values.to_vec(), &device)).into_dyn()
+            }
+
+            fn gaussian(n: usize, seed: usize) -> Vec<Complex<$real>> {
+                (0..n)
+                    .map(|i| {
+                        z(
+                            ((i * 17 + seed) % 7) as $real - 3.0,
+                            ((i * 13 + seed) % 5) as $real - 2.0,
+                        )
+                    })
+                    .collect()
+            }
+
+            fn units(n: usize, phase: usize) -> Vec<Complex<$real>> {
+                const UNITS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+                (0..n)
+                    .map(|i| {
+                        let (re, im) = UNITS[(i + phase) % 4];
+                        z(re as $real, im as $real)
+                    })
+                    .collect()
+            }
+
+            fn check(
+                a: &TensorView<'_, Complex<$real>, DeviceCpuSerial, IxD>,
+                d: &DeviceCuda,
+                prod: bool,
+                axis: isize,
+                initial: bool,
+                exact: bool,
+            ) {
+                let (cpu, gpu) = complex_scan_pair(a, d, prod, axis, initial);
+                assert_eq!(gpu.shape(), cpu.shape(), "output shape");
+                assert_eq!(gpu.stride(), cpu.stride(), "output strides");
+                assert_eq!(gpu.offset(), cpu.offset(), "output offset");
+                let expected = complex_scan_values(&host_nd(&cpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>());
+                let actual = complex_scan_values(&host_nd(&gpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>());
+                let label = format!("{} prod={prod} axis={axis} initial={initial}", stringify!($suite));
+                if exact {
+                    assert_eq!(actual, expected, "{label}: exact Gaussian/unit parity");
+                } else {
+                    assert_complex_scan_close(&expected, &actual, $atol, $rtol, &label);
+                }
+            }
+
+            #[test]
+            fn lengths_axes_and_identities() {
+                require_device!();
+                let d = DeviceCuda::new(0);
+                for prod in [false, true] {
+                    for n in [0usize, 1, 2, 31, 32, 33, 255, 256, 257, 600] {
+                        let values = if prod { units(n * 6, 1) } else { gaussian(n * 6, 3) };
+                        let a = if n == 0 {
+                            rt::zeros(([2, 0, 3], &DeviceCpuSerial::default())).into_dyn()
+                        } else {
+                            tensor(&values).into_shape([2, n, 3])
+                        };
+                        for initial in [false, true] {
+                            check(&a.view(), &d, prod, 1, initial, true);
+                            if n == 0 {
+                                assert_eq!(host_nd(&rt::cumulative_sum(&a.to_device(&d), (1, initial))).len(), if initial { 6 } else { 0 });
+                            }
+                        }
+                    }
+                    let empty: Tensor<Complex<$real>, DeviceCpuSerial, _> =
+                        rt::zeros(([2, 0, 3], &DeviceCpuSerial::default()));
+                    check(&empty.view(), &d, prod, 1, false, true);
+                    check(&empty.view(), &d, prod, 1, true, true);
+                    let rank0_rest = tensor(&[]);
+                    check(&rank0_rest.view(), &d, prod, 0, false, true);
+                    check(&rank0_rest.view(), &d, prod, 0, true, true);
+                    let no_lines: Tensor<Complex<$real>, DeviceCpuSerial, _> =
+                        rt::zeros(([0, 4], &DeviceCpuSerial::default()));
+                    check(&no_lines.view(), &d, prod, 1, false, true);
+                    check(&no_lines.view(), &d, prod, 1, true, true);
+
+                    let a = tensor(&if prod { units(24, 2) } else { gaussian(24, 5) }).into_shape([2, 3, 4]);
+                    for axis in [0isize, 1, 2, -1, -2, -3] {
+                        for initial in [false, true] {
+                            check(&a.view(), &d, prod, axis, initial, true);
+                        }
+                    }
+                }
+            }
+
+            #[test]
+            fn layouts_and_validation() {
+                require_device!();
+                let d = DeviceCuda::new(0);
+                for prod in [false, true] {
+                    let values = if prod { units(60, 0) } else { gaussian(60, 7) };
+                    let layout = Layout::<IxD>::new(vec![2, 3], vec![12, 2], 7).unwrap();
+                    let a = tensor(&values);
+                    // SAFETY: the largest addressed element is 7 + 12 + 2*2 = 23, within 60.
+                    let a = unsafe { Tensor::new_unchecked(a.into_data(), layout.clone()) };
+                    let a_gpu = a.to_device(&d);
+                    assert_eq!(host_nd(&a_gpu), host_nd(&a.view()), "strided input transfer");
+                    assert_eq!(a.shape(), &[2, 3]);
+                    assert_eq!(a.stride(), &[12, 2]);
+                    assert_eq!(a.offset(), 7);
+                    for axis in [0isize, 1, -1] {
+                        for initial in [false, true] {
+                            check(&a.view(), &d, prod, axis, initial, true);
+                        }
+                    }
+
+                    let t = a.swapaxes(0, 1);
+                    check(&t, &d, prod, 0, true, true);
+                    check(&t, &d, prod, 1, false, true);
+                    if !prod {
+                        let t_gpu = t.to_device(&d);
+                        let out_cpu = rt::cumulative_sum(&t, (0, true));
+                        let out_gpu = rt::cumulative_sum(&t_gpu, (0, true));
+                        assert!(out_cpu.f_contig() && out_gpu.f_contig(), "transposed scan must produce F-order output");
+                    }
+
+                    let rev = tensor(&values[..24]).into_shape([2, 3, 4]).into_flip(&[0]);
+                    assert_eq!(rev.shape(), &[2, 3, 4]);
+                    assert_eq!(rev.stride(), &[-12, 4, 1]);
+                    assert_eq!(rev.offset(), 12);
+                    for axis in [0isize, 1] {
+                        for initial in [false, true] {
+                            check(&rev.view(), &d, prod, axis, initial, true);
+                        }
+                    }
+                    let rev_out = if prod { rt::cumulative_prod(&rev, (1, true)) } else { rt::cumulative_sum(&rev, (1, true)) };
+                    assert_eq!(rev_out.shape(), &[2, 4, 4]);
+                    assert_eq!(rev_out.stride(), &[16, 4, 1]);
+                    assert_eq!(rev_out.offset(), 0);
+
+                    let base = tensor(&values[..6]).into_shape([6]);
+                    let stepped = base.i((slice!(None, None, -2),));
+                    assert_eq!(stepped.shape(), &[3]);
+                    assert_eq!(stepped.stride(), &[-2]);
+                    assert_eq!(stepped.offset(), 5);
+                    for initial in [false, true] {
+                        check(&stepped, &d, prod, 0, initial, true);
+                    }
+                    let reversed = base.i((slice!(2, None, -1),));
+                    assert_eq!(reversed.shape(), &[3]);
+                    assert_eq!(reversed.stride(), &[-1]);
+                    assert_eq!(reversed.offset(), 2);
+                    for initial in [false, true] {
+                        check(&reversed, &d, prod, 0, initial, true);
+                    }
+
+                    let av = tensor(&values[..3]).into_shape([1, 3]);
+                    let broadcast_rest = rt::broadcast_to(&av, vec![2, 3]);
+                    assert_eq!(broadcast_rest.stride()[0], 0);
+                    check(&broadcast_rest, &d, prod, 0, true, true);
+                    let av = tensor(&values[..3]).into_shape([3, 1]);
+                    let broadcast_scan = rt::broadcast_to(&av, vec![3, 4]);
+                    assert_eq!(broadcast_scan.stride()[1], 0);
+                    check(&broadcast_scan, &d, prod, 1, true, true);
+
+                    for axis in [3isize, -4] {
+                        let a_gpu = a.to_device(&d);
+                        let cpu_err = if prod { rt::cumulative_prod_f(&a, axis).is_err() } else { rt::cumulative_sum_f(&a, axis).is_err() };
+                        let gpu_err = if prod { rt::cumulative_prod_f(&a_gpu, axis).is_err() } else { rt::cumulative_sum_f(&a_gpu, axis).is_err() };
+                        assert!(cpu_err && gpu_err, "invalid axis {axis} must fail on both devices");
+                    }
+                }
+            }
+
+            #[test]
+            fn nonexact_finite_parity() {
+                require_device!();
+                let d = DeviceCuda::new(0);
+                for prod in [false, true] {
+                    let mut values = Vec::new();
+                    for i in 0..1800usize {
+                        if prod {
+                            let angle = $theta * ((i % 17) as $real + 1.0);
+                            values.push(z(angle.cos(), angle.sin()));
+                        } else {
+                            values.push(z(
+                                (((i * 37) % 101) as $real - 50.0) / 63.0,
+                                (((i * 29) % 89) as $real - 44.0) / 37.0,
+                            ));
+                        }
+                    }
+                    let a = tensor(&values).into_shape([3, 600]);
+                    let (cpu, gpu) = complex_scan_pair(&a.view(), &d, prod, 1, true);
+                    assert_eq!(gpu.shape(), cpu.shape());
+                    assert_eq!(gpu.stride(), cpu.stride());
+                    assert_eq!(host_nd(&gpu).len(), 3 * 601);
+                    let expected = host_nd(&cpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>();
+                    let actual = host_nd(&gpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>();
+                    let (worst_abs, worst_ratio) =
+                        assert_complex_scan_close(&expected, &actual, $atol, $rtol, stringify!($suite));
+                    println!(
+                        "{} prod={prod} length600: worst component abs error={worst_abs:.6e}, worst error/bound={worst_ratio:.6e}",
+                        stringify!($suite)
+                    );
+                    let reversed = a.flip(1);
+                    let (cpu, gpu) = complex_scan_pair(&reversed.view(), &d, prod, 1, false);
+                    assert_eq!(gpu.shape(), cpu.shape());
+                    assert_eq!(gpu.stride(), cpu.stride());
+                    let expected = host_nd(&cpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>();
+                    let actual = host_nd(&gpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>();
+                    assert_complex_scan_close(&expected, &actual, $atol, $rtol, "length600 negative-step scan");
+                }
+            }
+        }
+    };
+}
+
+complex_scan_suite!(scan_c32, Complex<f32>, f32, 2e-5, 2e-4, 0.017);
+complex_scan_suite!(scan_c64, Complex<f64>, f64, 2e-12, 2e-11, 0.013);
+
+#[test]
+fn cumulative_real_and_complex_same_process() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+    let real_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(66, 145), &dcpu)).into_shape([2, 33]);
+    let real = real_cpu.to_device(&d);
+    let c32_cpu: Tensor<Complex<f32>, DeviceCpuSerial, _> = rt::asarray((
+        (0..66).map(|i| Complex::new(((i % 5) as f32) - 2.0, ((i % 3) as f32) - 1.0)).collect::<Vec<_>>(),
+        &dcpu,
+    ))
+    .into_shape([2, 33]);
+    let c32 = c32_cpu.to_device(&d);
+    let c64_cpu: Tensor<Complex<f64>, DeviceCpuSerial, _> = rt::asarray((
+        (0..66).map(|i| Complex::new(((i % 5) as f64) - 2.0, ((i % 3) as f64) - 1.0)).collect::<Vec<_>>(),
+        &dcpu,
+    ))
+    .into_shape([2, 33]);
+    let c64 = c64_cpu.to_device(&d);
+    for initial in [false, true] {
+        assert_eq!(
+            host_nd(&rt::cumulative_sum(&real, (1, initial))),
+            host_nd(&rt::cumulative_sum(&real_cpu, (1, initial)))
+        );
+        assert_eq!(
+            host_nd(&rt::cumulative_prod(&real, (1, initial))),
+            host_nd(&rt::cumulative_prod(&real_cpu, (1, initial)))
+        );
+        assert_eq!(
+            host_nd(&rt::cumulative_sum(&c32, (1, initial))),
+            host_nd(&rt::cumulative_sum(&c32_cpu, (1, initial)))
+        );
+        assert_eq!(
+            host_nd(&rt::cumulative_prod(&c32, (1, initial))),
+            host_nd(&rt::cumulative_prod(&c32_cpu, (1, initial)))
+        );
+        assert_eq!(
+            host_nd(&rt::cumulative_sum(&c64, (1, initial))),
+            host_nd(&rt::cumulative_sum(&c64_cpu, (1, initial)))
+        );
+        assert_eq!(
+            host_nd(&rt::cumulative_prod(&c64, (1, initial))),
+            host_nd(&rt::cumulative_prod(&c64_cpu, (1, initial)))
+        );
+    }
+}
+
 /* #endregion */
 
 /* #region owned binary operands (consume traits) */

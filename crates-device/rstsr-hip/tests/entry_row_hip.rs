@@ -198,6 +198,9 @@ pub mod core_func {
         #[path = "test_count_nonzero.rs"]
         pub mod test_count_nonzero;
 
+        #[path = "test_cumulative.rs"]
+        pub mod test_cumulative;
+
         #[path = "test_max.rs"]
         pub mod test_max;
 
