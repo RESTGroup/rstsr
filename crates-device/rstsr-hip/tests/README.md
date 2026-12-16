@@ -74,12 +74,12 @@ sequential type/role cache separation, both device orders, strided/broadcast/
 empty layouts, and a non-singleton rank-five Generic layout with a planner
 unit-test assertion. It also pins ordinary division sentinels across every
 public signed width and route, unsigned zero/`MAX` controls, converted-width
- scalars, `ext_div` integer and mixed-to-float IEEE cases, direct mixed
- computation-width cases, and the existing integer remainder zero/`MIN % -1`
- guard. Signed narrowing outputs are measured CUDA and HIP values, not portable
- C++17 sentinels; unsigned destinations use modulo and float destinations use floating conversion
- rules. Half, complex, and bool-only outputs remain excluded
- where the promoted families exclude them; float/complex division is unchanged.
+scalars, `ext_div` integer and mixed-to-float IEEE cases, direct mixed
+computation-width cases, and the existing integer remainder zero/`MIN % -1`
+guard. Signed narrowing outputs are measured CUDA and HIP values, not portable
+C++17 sentinels; unsigned destinations use modulo and float destinations use
+floating conversion rules. Half, complex, and bool-only outputs remain excluded
+where the promoted families exclude them; float/complex division is unchanged.
 
 CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap`
 (cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),

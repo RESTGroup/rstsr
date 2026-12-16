@@ -61,7 +61,7 @@
 //!   to `f64`), integer zero yields `0`, and signed `MIN/-1` at the promoted output width returns
 //!   the dividend before any signed division or remainder. Arithmetic negation (`-a`, `ext_neg`) is
 //!   likewise defined at the signed-integer minimum (wrap).
-//! - Consuming and in-place floating-point remainder (`rt::rem(a, b)` owned forms, `x % owned`,
+//! - Consuming and in-place floating-point remainder (`rt::rem(a, b)` owned forms and
 //!   `rem_assign`/`%=`) takes the sign of the divisor (NumPy, through the shared remainder kernel),
 //!   while the CPU routes keep Rust `%` and take the dividend's sign. Integer consuming and
 //!   in-place remainders agree only for ordinary finite values; zero and `MIN % -1` use the device

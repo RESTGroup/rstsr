@@ -256,7 +256,7 @@ parity test asserts both `rt::rem` (remainder) and `a % b` (matmul) accordingly.
 - **status:** open
 
 Borrowed `rt::rem` uses NumPy's sign-of-divisor floating remainder on every device. On the CPU
-reference devices, consuming (`rt::rem` owned forms, `x % owned`) and in-place
+reference devices, consuming (`rt::rem` owned forms) and in-place
 (`rt::rem_assign`, `%=`) floating-point routes keep Rust `%` (fmod, dividend sign): for example,
 `-5.5 % 2.0` is `-1.5` on CPU where NumPy gives `0.5`. CUDA/HIP use the shared divisor-sign route
 for borrowed, consuming, and in-place forms. Integer consuming and in-place remainders agree with
