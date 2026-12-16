@@ -52,6 +52,12 @@ jobs:
         python rstsr-blas-traits/src/blas_tests_impl/linalg_func/func_validation_f64.py
     - name: test
       # --test-threads=1: parallel test threads oversubscribe the CPU, since each test calls multi-threaded BLAS
+      # Ubuntu noble's OpenBLAS 0.3.26 (even with its Neoverse V2 patch) does not
+      # dispatch Neoverse V3 and newer cores; its generic SVE fallback can return
+      # wrong complex results (same class as Ubuntu LP #2131041). This job tests
+      # the driver contract, not kernel dispatch, so pin the plain NEON kernels.
+      env:
+        OPENBLAS_CORETYPE: ARMV8
       run: RSTSR_DEV=1 cargo test -p rstsr-openblas --release --features="openmp linalg" -- --test-threads=1
 
   unittests-macos-openmp:

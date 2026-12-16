@@ -13,7 +13,9 @@
 //! `layout_for_array_copy` derives the axis *arrangement* from a layout's shape and strides, and a
 //! grown scan axis makes the two inconsistent, which `Layout::new` rejects. The CPU's
 //! `cumulative_cpu_serial` builds it with `Layout::new_unchecked` for exactly that reason; this
-//! mirrors it, with the same argument: the probe is never iterated or dereferenced.
+//! mirrors it, with the same argument: the probe is never iterated or dereferenced. It keeps the
+//! stride magnitudes (K order ignores signs), so a negative input stride does not send the grown
+//! shape through the checked negative-stride narrowing path.
 //!
 //! # Bounds
 //!
@@ -51,11 +53,13 @@ where
 
     let mut shape_o = la.shape().clone();
     shape_o[axis] = if include_initial { size_m + 1 } else { size_m };
-    // SAFETY: the probe layout is never iterated or dereferenced — it only feeds
-    // `layout_for_array_copy`, which reads its shape and strides to derive the axis arrangement.
-    // A grown scan axis makes shape and strides inconsistent, which is precisely why the checked
-    // constructor cannot be used here.
-    let probe = unsafe { Layout::new_unchecked(shape_o, la.stride().clone(), la.offset()) };
+    let mut stride_probe: Vec<isize> = la.stride().clone();
+    stride_probe.iter_mut().for_each(|s| *s = s.abs());
+    // SAFETY: the probe layout is never iterated or dereferenced; it only feeds
+    // `layout_for_array_copy` (K order), which reads its shape and stride
+    // magnitudes to derive the axis arrangement. Nonnegative strides also avoid
+    // the negative-stride narrowing path that would re-validate the grown shape.
+    let probe = unsafe { Layout::new_unchecked(shape_o, stride_probe, la.offset()) };
     let lo = layout_for_array_copy(&probe, TensorIterOrder::K)?;
     let lo_rest = lo.dim_chop(axis as isize)?;
     let step_out = lo.stride()[axis];

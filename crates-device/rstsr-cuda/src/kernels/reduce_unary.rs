@@ -52,12 +52,13 @@
 //!
 //! # min/max are NaN-*propagating*
 //!
-//! The CPU folds with `ExtReal::ext_min`, which is IEEE 754-2019 `minimum`: if either operand is
+//! The CPU folds with `ExtReal::ext_min`/`ext_max`, which propagate NaN: if either operand is
 //! NaN the result is NaN. CUDA's `fmin`/`fmax` are the opposite convention — they return the
-//! non-NaN operand — so the macros below add the guard, and `fmin` is kept for its signed-zero
-//! handling (`minimum(-0.0, +0.0) == -0.0`, which a bare `<` test gets wrong). The *payload* of a
-//! NaN can differ from the CPU's, because which operand is returned depends on the tree shape; that
-//! is not observable in `x != x` terms, and summation order was never promised.
+//! non-NaN operand — so the macros below add the guard. `fmin`/`fmax` are kept for
+//! order-independent signed-zero handling (`minimum(-0.0, +0.0) == -0.0` in either order; the CPU
+//! `ExtReal` instead resolves an exact tie by returning the second operand). The *payload* of a NaN
+//! can differ from the CPU's, because which operand is returned depends on the tree shape; that is
+//! not observable in `x != x` terms, and summation order was never promised.
 //!
 //! # The tree
 //!

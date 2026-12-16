@@ -243,7 +243,7 @@ info.report(&device, a.view())?;
   picks the rule when it allocates the slot (`getrf`'s `run_with_rule` /
   `run_with_info`, `sytrf`'s slot, which `ldl` needs as data); the poison
   kernel and the bridged write-back read it from the slot.
-- **Default: no host read, no sync.** Right after the library call one
+- **Default failure reporting: no host read of `info` and no failure-reporting synchronization.** Right after the library call one
   fused kernel NaN-fills the failed slice and records the first failure —
   `{poisoned, routine, slice, info}`, 4 × `i32` in the stream's
   `PoisonSlot`. A failed `potrf` may leave its buffer *unchanged* (probe
@@ -252,13 +252,19 @@ info.report(&device, a.view())?;
   no slot: a stream whose poison slot could not be allocated gets neither
   fill nor record.
 - `rt::cuda::linalg::poisoned_f(&device) -> Result<Option<LinalgPoison>>`
-  is the only synchronization of the policy: one kernel reads the slot into
+  is the failure-query synchronization of the policy: one kernel reads the slot into
   a scratch buffer and clears it, then one D2H copy reads that buffer —
   `Ok(None)` means no failure since the previous query, and no marker can
   slip between the read and the clear. `rt::cuda::linalg::poisoned(&device)`
   is the infallible form (a read error raises, never reads as "clean"). The
   slot is per stream and shared by the process's host threads; a failure
   goes to the first query that observes it.
+- **Vendor-ordering exception:** a `sysv`/`hesv` solve with `nrhs > 0` drains
+  its execution stream before `Xsytrs`/`Xhetrs`, then drains the legacy stream
+  on success and error. The first drain orders the pivot producer; the second
+  is the path's explicit sanitizer-ordering barrier. Neither reads `info`;
+  factor-only calls and other routines do not inherit the barriers without
+  evidence.
 - The opt-in flag `linalg_check_info` (`CudaRuntimeFlags`, default off)
   reads the info back once per output (two D2H copies for `eigh`) and
   raises what the CPU raises: `InvalidValue`, naming the slice.
@@ -441,14 +447,27 @@ info.report(&device, a.view())?;
   reference impl, twinned); the `TRSM` builder itself materializes
   `conj(Aᵀ)` for a direct `ConjTrans`, as the CPU builder does. Moving the
   rewrite into the builder would break the twin.
-- `eig`, `schur`, `lstsq` and the matrix functions other than
+- `schur`, `lstsq` and the matrix functions other than
   `matrix_power` (`sqrtm`/`logm`/`funm`/`fractional_matrix_power`) are absent
   on CUDA (declared gaps in the crate doc); nothing hops to the host. The
-  remaining entries are translated: `eigh`/`eigvalsh`, the LU family
+  remaining entries are translated: `eigh`/`eigvalsh`, `eig`/`eigvals`, the LU family
   (`lu`/`lu_factor`/`lu_solve`/`solve_general`), `cholesky`, `cho_factor`,
   `cho_solve`, `ldl`, `solve_symmetric`, `matrix_power`, `det`/`slogdet`/
   `inv`, `qr`, `svd`/`svdvals`/`pinv`/`matrix_rank`, and
   `vector_norm`/`matrix_norm`.
+- **Standard `eig`/`eigvals` are a declared mixed-representation exception.**
+  They require CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer at run time and the
+  runtime-resolved generic `Xgeev` symbols; the linked `dynamic-linking`
+  declarations use the conservative CUDA 12.8+ pin. Real A stays real; the
+  vendor writes complex W directly and real pair-packed VR into output
+  scratch. An info-guarded device kernel expands VR into complex output
+  columns. Complex A uses native complex W/VR, with output-only scratch for
+  row-major VR. Nonfinite inputs pass through with `info = 0` in the measured cases and no host
+  finite check; the default call adds no host `info` read-back or
+  synchronization (CuPy-style), so the poison/raise contract is not an
+  end-to-end nonfinite guarantee. This is the exact `geev` exception, not a
+  general substitution for other real-output/complex-output routines; left,
+  both-sided and generalized forms remain `UnImplemented`.
 - The LU family keeps the pivots on the device: `lu_factor`'s public pivots
   are the CPU's `usize` (one `astype` from the seam's `i32`), `lu` writes
   them through `to_perm`, the factor form of `lu_solve` inverts them back to

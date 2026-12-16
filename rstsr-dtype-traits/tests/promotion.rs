@@ -64,6 +64,40 @@ fn promotion_results() {
     promotes_to::<bool, i8, i8>();
 }
 
+/// isize/usize cells: alias-width integer pairs, float promotions, and bool.
+#[test]
+fn isize_usize_cells() {
+    promotes_to::<isize, i64, isize>();
+    promotes_to::<i64, isize, isize>();
+    promotes_to::<isize, u64, f64>();
+    promotes_to::<u64, isize, f64>();
+    promotes_to::<isize, f32, f64>();
+    promotes_to::<f32, isize, f64>();
+    promotes_to::<isize, f64, f64>();
+    promotes_to::<f64, isize, f64>();
+    promotes_to::<bool, isize, isize>();
+    promotes_to::<isize, bool, isize>();
+    promotes_to::<usize, u64, usize>();
+    promotes_to::<u64, usize, usize>();
+    promotes_to::<usize, i64, f64>();
+    promotes_to::<i64, usize, f64>();
+    promotes_to::<usize, u32, usize>();
+    promotes_to::<u32, usize, usize>();
+    promotes_to::<usize, f32, f64>();
+    promotes_to::<f32, usize, f64>();
+    promotes_to::<usize, f64, f64>();
+    promotes_to::<f64, usize, f64>();
+    promotes_to::<bool, usize, usize>();
+    promotes_to::<usize, bool, usize>();
+
+    assert_eq!(<i64 as DTypePromoteAPI<isize>>::promote_other(7isize), 7isize);
+    assert_eq!(<isize as DTypePromoteAPI<i64>>::promote_self(-5isize), -5isize);
+    assert_eq!(<u64 as DTypePromoteAPI<usize>>::promote_other(9usize), 9usize);
+    assert_eq!(<usize as DTypePromoteAPI<u64>>::promote_self(11usize), 11usize);
+    assert_eq!(<isize as DTypePromoteAPI<u64>>::promote_self(3isize), 3.0f64);
+    assert_eq!(<usize as DTypePromoteAPI<i64>>::promote_self(4usize), 4.0f64);
+}
+
 /// Values of the restored `i8 x i16` row (mirror of `i16 x i8`).
 #[test]
 fn promote_and_cast_i8_i16() {

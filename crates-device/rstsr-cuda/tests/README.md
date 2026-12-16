@@ -5,14 +5,14 @@ This crate has two conformance entries, `entry_row_cuda` and
 issue-regression entry, `tests_issues`. `entry_row_cuda`
 runs the device-agnostic `core_func/` body shared with `rstsr-core`, plus
 selected shared issue regressions; `entry_linalg_cuda` runs the shared linalg
-body for the twenty-three entries that have one (see
+body for the twenty-five entries that have one (see
 [Linalg conformance body](#linalg-conformance-body)). The BLAS driver
 conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 
 | Target | Body | Notes |
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
-| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-three shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
+| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-five shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files) | CUDA-only development/hardware tests; add new CUDA development tests here |
 | `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
@@ -58,9 +58,9 @@ compiled subset explicit in one entry file.
 
 ## Linalg conformance body
 
-`entry_linalg_cuda` runs the shared `rt::linalg` body (206 tests, real and
-complex) for the twenty-three entries: `cholesky`, `cho_factor`, `cho_solve`,
-`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`,
+`entry_linalg_cuda` runs the shared `rt::linalg` body (real and complex) for
+the twenty-five entries: `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`,
 `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
 `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
 `matrix_norm`. Every test file of `linalg_func/` is a symlink to the
@@ -71,16 +71,31 @@ device's default order; `host_row_major` when the values meet row-major
 fixture data), reads a buffer whole with `raw_vec` (one D2H), and
 checks a triangle with
 `rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
-directly. The eigensolver files carry no device hook: their
-cells are the BLAS devices' fingerprint values (1024 x 1024; the c64
-generalized cells at 128) and the residual/orthogonality checks on 5 x 5
-stacks.
+directly. The symmetric eigensolver files carry no device hook: their cells
+are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized
+cells at 128) and the residual/orthogonality checks on 5 x 5 stacks. The
+non-symmetric `eig`/`eigvals` files use explicit capability hooks:
+`eig_left_supported` and `eig_generalized_supported` default to full CPU
+behavior and are false in the CUDA roots, and `eig_standard_supported`
+defaults to full CPU behavior and answers in the CUDA roots with the GEEV
+driver's runtime query (`cusolver_wrap::geev_available`), so a runtime older
+than CUDA 12.6 Update 2 (cuSOLVER 11.7) skips the standard bodies instead of
+failing them. The shared bodies are not forked;
+`entry_develop::test_linalg_eig` covers all four dtypes, paired signs,
+residuals, homogeneous output, empty inputs, refusals and ownership. GEEV
+nonfinite inputs pass through with `info` often 0 and no host finite check;
+its poison/raise contract is covered at the kernel/report level only, not
+end-to-end through a failing Xgeev call. The driver seam's invalid
+`jobvr`/VR pairings and negative real VR strides are bounded unit tests in
+`driver_impl::cusolver::eig::xgeev`.
 
 - `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
   (the dedicated-file exception of ADR-0012): they list the shared-body
   modules — the entry set in `func_f64`, and in `func_c64` the same set plus
   the shared `generalized_eigh` — and carry the device hooks of the shared
-  tests — `raising_device` (a failed factorization raises only under the
+   tests — `eig_left_supported`/`eig_generalized_supported` (false on CUDA),
+   `eig_standard_supported` (the runtime query `cusolver_wrap::geev_available`),
+   `raising_device` (a failed factorization raises only under the
   `linalg_check_info` flag), `DESTRUCTIVE_FAIL_IS_NAN` (the memory device's
   NaN fill) and the solve oracles (`Some`: the device implements
   `solve_general` and `solve_symmetric`).
@@ -90,17 +105,17 @@ stacks.
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (258 tests)
+## Enabled subset (301 tests)
 
 | Category | Shared files |
 |---|---|
-| `creation` | `test_arange`, `test_eye`, `test_full`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
+| `creation` | `test_arange`, `test_eye`, `test_full`, `test_from_scalar`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
-| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer` |
+| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
-| `operators` | `test_comparison` |
+| `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_where` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_mean`, `test_nanargmax`, `test_nanargmin`, `test_std`, `test_var` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
@@ -120,15 +135,12 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 
 | Category | Shared files | Reason |
 |---|---|---|
-| `creation` | `test_from_scalar` | mixed-dtype `where` promotion is not implemented |
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
-| `linalg` | `test_trace`, `test_vecdot` | only `f32`/`f64` reductions are implemented |
-| `operators` | `test_arithmetic` | integer/unsigned power and negation bounds are incomplete |
-| `operators` | `test_clip` | integer/unsigned elementwise bounds are incomplete |
+| `linalg` | `test_trace` | only `f32`/`f64` reductions are implemented |
+| `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
-| `operators` | `test_where` | mixed-dtype and borrowed-input `where` forms are not implemented |
 | `reduction` | `test_associated_methods` | custom integer reduction is not implemented |
 | `reduction` | `test_max`, `test_min`, `test_prod`, `test_sum` | integer reductions are not implemented (`ReduceAcc` covers `f32`/`f64`) |
 | `reduction` | `test_cumulative_dtype`, `test_reduce_args`, `test_reduce_custom`, `test_reduce_dtype`, `test_reduce_stride0` | integer/custom reductions, explicit-dtype scans, and stride-0 reductions are not covered by the current CUDA kernels |
@@ -156,6 +168,18 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   tolerances as kernel arguments), so the shared test assertions — including broadcast/NaN
   behavior — run natively on the device. `allclose_axes` stays `unimplemented!` like on the CPU.
   Hardware coverage: `entry_develop::test_allclose`.
+- Mixed promotion is implemented only for `where`, `clip`, and `pow`; other
+  promoting binary families remain same-dtype, and half `clip`/`pow` outputs
+  are deferred. `pow` casts both operands to
+  the promoted output, preserves exact complex width, and always wraps integer
+  results (CPU debug builds panic on overflow) while truncating exponents to
+  u32. `clip` and `pow` do not admit half outputs or bool-only operands
+  (bool-only is CPU parity). A signed tensor exponent with an integer output
+  costs O(broadcast-exponent-numel), using one gathered D2H scan and one
+  synchronization; empty outputs return before validation or launch.
+- Elementwise `maximum`/`minimum`/`clip` return the second operand on equal
+  values (including `+0.0`/`-0.0`), matching the CPU `ExtReal` house rule;
+  `minimum`/`maximum` reductions stay order-independent on the device.
 - `TensorAny::as_ptr` on CUDA returns a device address. Tests compare it with
   other pointers from the same storage; they do not dereference it.
 - Plain `cumulative_sum`/`cumulative_prod` support integer, `f32`/`f64`, and

@@ -404,12 +404,13 @@ where
 
     let mut shape_o = la.shape().clone();
     shape_o[axis] = if include_initial { size_m + 1 } else { size_m };
+    let mut stride_probe: Vec<isize> = la.stride().clone();
+    stride_probe.iter_mut().for_each(|s| *s = s.abs());
     // SAFETY: the probe layout is never iterated or dereferenced; it only feeds
-    // `layout_for_array_copy` (K order), which reads its shape/strides to derive
-    // the axis arrangement. A grown scan axis makes the probe's shape/stride
-    // relation inconsistent (which `Layout::new` rejects); `layout_for_array_copy`
-    // still returns a fresh, non-overlapping output layout.
-    let layout_probe = unsafe { Layout::new_unchecked(shape_o, la.stride().clone(), la.offset()) };
+    // `layout_for_array_copy` (K order), which reads its shape and stride
+    // magnitudes to derive the axis arrangement. Nonnegative strides also avoid
+    // the negative-stride narrowing path that would re-validate the grown shape.
+    let layout_probe = unsafe { Layout::new_unchecked(shape_o, stride_probe, la.offset()) };
     let lo = layout_for_array_copy(&layout_probe, TensorIterOrder::K)?;
     let stride_out = lo.stride()[axis];
     let lo_rest = lo.dim_chop(axis as isize)?;
