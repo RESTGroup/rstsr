@@ -2,7 +2,10 @@
 //! strided and reversed operands (the line forms), the generic floor through a
 //! doubly-strided `view_mut`, `k ∈ {-2, 0, 3}`, f64 and c64, and a stacked
 //! (batched) operand — the building block of `cholesky`'s other-triangle
-//! zeroing.
+//! zeroing. The same file hosts the `pack_tri`/`unpack_tri` hardware tests:
+//! the dtype/uplo/symm matrix, order-and-layout cases, strided and reversed
+//! operands, sentinel `_with_output` destinations, empty shapes, and foreign
+//! streams, all against the CPU oracle.
 
 use crate::backend::prelude_dev::*;
 use num::Complex;
@@ -260,10 +263,56 @@ fn tri_pack_unpack_all_dtypes() {
     tri_pack_unpack_dtype_vs_cpu!(&dev, &cpu, |re: f64, im: f64| Complex::new(re, im), "c64");
 }
 
+/// Pack-only matrix over the remaining `CudaDType` set (bool, the ten
+/// integers through 64 bits, and the half floats): the CPU pack bound is
+/// plain `Clone`, so the oracle covers them directly. `unpack_tri` is not
+/// routed — its CPU `ComplexFloat` bound excludes these types.
+#[test]
+fn tri_pack_remaining_dtypes() {
+    require_device!();
+    use half::{bf16, f16};
+    let dev = DeviceCuda::default();
+    let cpu = DeviceCpuSerial::default();
+    macro_rules! tri_pack_dtype_case {
+        ($t:ty, $mk:expr, $tag:expr) => {{
+            let batch = 2usize;
+            let mk = $mk;
+            for uplo in [FlagUpLo::L, FlagUpLo::U] {
+                for n in [0usize, 2, 3] {
+                    let data: Vec<$t> = (0..batch * n * n).map(mk).collect();
+                    let a_cpu = rt::asarray((data.clone(), [batch, n, n].c(), &cpu)).into_dim::<Ix3>();
+                    let a_dev = rt::asarray((data, [batch, n, n].c(), &dev)).into_dim::<Ix3>();
+                    let packed_cpu = a_cpu.pack_tri(uplo);
+                    let packed_dev = a_dev.pack_tri(uplo);
+                    assert_eq!(
+                        host_nd(&packed_dev),
+                        packed_cpu.to_contig(RowMajor).raw().to_vec(),
+                        "{}: pack {uplo:?} n={n}",
+                        $tag
+                    );
+                }
+            }
+        }};
+    }
+    tri_pack_dtype_case!(bool, |idx: usize| idx % 3 == 0, "bool");
+    tri_pack_dtype_case!(i8, |idx: usize| ((idx as i64) * 7 - 9) as i8, "i8");
+    tri_pack_dtype_case!(i16, |idx: usize| ((idx as i64) * 7 - 9) as i16, "i16");
+    tri_pack_dtype_case!(i32, |idx: usize| ((idx as i64) * 7 - 9) as i32, "i32");
+    tri_pack_dtype_case!(i64, |idx: usize| (idx as i64) * 7 - 9, "i64");
+    tri_pack_dtype_case!(isize, |idx: usize| ((idx as i64) * 7 - 9) as isize, "isize");
+    tri_pack_dtype_case!(u8, |idx: usize| ((idx as u64) * 7 + 3) as u8, "u8");
+    tri_pack_dtype_case!(u16, |idx: usize| ((idx as u64) * 7 + 3) as u16, "u16");
+    tri_pack_dtype_case!(u32, |idx: usize| ((idx as u64) * 7 + 3) as u32, "u32");
+    tri_pack_dtype_case!(u64, |idx: usize| (idx as u64) * 7 + 3, "u64");
+    tri_pack_dtype_case!(usize, |idx: usize| idx * 7 + 3, "usize");
+    tri_pack_dtype_case!(f16, |idx: usize| f16::from_f64(idx as f64 * 0.5 - 3.0), "f16");
+    tri_pack_dtype_case!(bf16, |idx: usize| bf16::from_f64(idx as f64 * 0.5 - 3.0), "bf16");
+}
+
 /// The rank-2/rank-3 order-and-layout matrix over one dtype: the square block
 /// trailing under a row-major device, leading under a column-major one, with
 /// input layouts that agree with and contradict the device default order,
-/// `n = 0..=2`, plus the `n = 0` and zero-batch ColMajor counterparts. The CPU
+/// `n ∈ {0, 2, 3}`, plus the `n = 0` and zero-batch ColMajor counterparts. The CPU
 /// oracle carries the same default order: pack/unpack semantics are
 /// order-dependent.
 macro_rules! tri_pack_unpack_orders_case {
@@ -433,6 +482,30 @@ macro_rules! tri_pack_unpack_strided_views_case {
                     $tag
                 );
             }
+
+            // reversed (negative-stride) packed axis: a contiguous packed
+            // buffer read back through a reversed view, on both devices
+            let sq = match device_order {
+                RowMajor => [batch, plen],
+                ColMajor => [plen, batch],
+            };
+            let packed_vals = packed_cpu.raw().to_vec();
+            let sq_cpu = rt::asarray((packed_vals.clone(), sq.to_vec().c(), &cpu)).into_dim::<IxD>();
+            let sq_dev = rt::asarray((packed_vals, sq.to_vec().c(), &dev)).into_dim::<IxD>();
+            let (vr_cpu, vr_dev) = match device_order {
+                RowMajor => (sq_cpu.i((.., slice!(None, None, -1))), sq_dev.i((.., slice!(None, None, -1)))),
+                ColMajor => (sq_cpu.i((slice!(None, None, -1), ..)), sq_dev.i((slice!(None, None, -1), ..))),
+            };
+            for symm in [FlagSymm::He, FlagSymm::N] {
+                let ur_cpu = vr_cpu.unpack_tri(FlagUpLo::L, symm);
+                let ur_dev = vr_dev.unpack_tri(FlagUpLo::L, symm);
+                assert_eq!(
+                    host_nd(&ur_dev),
+                    ur_cpu.to_contig(RowMajor).raw().to_vec(),
+                    "{device_order:?} {}: reversed packed input {symm:?}",
+                    $tag
+                );
+            }
         }
     }};
 }
@@ -561,6 +634,37 @@ macro_rules! tri_pack_unpack_sentinel_case {
             };
             // the odd slots (outside the stepped window) keep the sentinel
             assert!(odd.iter().all(|x| *x == $sent), "{device_order:?} {}: odd slots must keep the sentinel", $tag);
+
+            // pack into a reversed (negative-stride) destination: a sentinel
+            // buffer of exactly the packed shape whose single axis is walked
+            // backwards, so every slot must be rewritten
+            let rev_shape = match device_order {
+                RowMajor => vec![batch, n_tp],
+                ColMajor => vec![n_tp, batch],
+            };
+            let fill_r: Vec<_> = vec![$sent; rev_shape.iter().product::<usize>()];
+            let mut dr_cpu = rt::asarray((fill_r.clone(), rev_shape.c(), &cpu)).into_dim::<IxD>();
+            let mut dr_dev = rt::asarray((fill_r, rev_shape.c(), &dev)).into_dim::<IxD>();
+            let (mut rwin_cpu, mut rwin_dev) = match device_order {
+                RowMajor => (dr_cpu.i_mut((.., slice!(None, None, -1))), dr_dev.i_mut((.., slice!(None, None, -1)))),
+                ColMajor => (dr_cpu.i_mut((slice!(None, None, -1), ..)), dr_dev.i_mut((slice!(None, None, -1), ..))),
+            };
+            a_cpu.pack_tri_with_output_f(FlagUpLo::L, &mut rwin_cpu).rstsr_unwrap();
+            a_dev.pack_tri_with_output_f(FlagUpLo::L, &mut rwin_dev).rstsr_unwrap();
+            let got_r = host_nd(&rwin_dev);
+            assert_eq!(
+                got_r,
+                rwin_cpu.to_contig(RowMajor).raw().to_vec(),
+                "{device_order:?} {}: reversed packed destination",
+                $tag
+            );
+            assert!(
+                !got_r.iter().any(|x| *x == $sent),
+                "{device_order:?} {}: sentinel survived the reversed pack destination",
+                $tag
+            );
+            drop(rwin_cpu);
+            drop(rwin_dev);
         }
     }};
 }
@@ -595,37 +699,52 @@ fn tri_pack_unpack_broadcast_output_refused() {
     );
 }
 
-/// Zero batch and empty `n = 0` blocks (row-major device counterparts) with
+/// Zero batch and empty `n = 0` blocks, under both device default orders
+/// (the square block trailing under row-major, leading under col-major), with
 /// and without a provided output: nothing runs, the shapes round-trip.
 #[test]
 fn tri_pack_unpack_zero_batch_and_empty() {
     require_device!();
-    let mut dev = DeviceCuda::default();
-    dev.set_default_order(RowMajor);
-    let mut cpu = DeviceCpuSerial::default();
-    cpu.set_default_order(RowMajor);
-    for (shape, out_shape) in [(&[0usize, 3, 3][..], &[0usize, 6][..]), (&[2usize, 0, 0][..], &[2usize, 0][..])] {
-        let a_cpu = rt::asarray((Vec::<f64>::new(), shape.to_vec().c(), &cpu)).into_dim::<IxD>();
-        let a_dev = rt::asarray((Vec::<f64>::new(), shape.to_vec().c(), &dev)).into_dim::<IxD>();
-        let packed_cpu = a_cpu.pack_tri(FlagUpLo::L);
-        let packed_dev = a_dev.pack_tri(FlagUpLo::L);
-        assert_eq!(packed_dev.shape(), out_shape, "{shape:?}: packed shape");
-        assert_eq!(packed_dev.shape(), packed_cpu.shape(), "{shape:?}: packed shape vs CPU");
-        let ur_cpu = packed_cpu.unpack_tri(FlagUpLo::L, FlagSymm::Sy);
-        let ur_dev = packed_dev.unpack_tri(FlagUpLo::L, FlagSymm::Sy);
-        assert_eq!(ur_dev.shape().as_slice(), shape, "{shape:?}: unpacked shape");
-        assert_eq!(host_nd(&ur_dev), host_nd(&ur_cpu), "{shape:?}: unpacked values");
-        // _with_output variants run the same empty path
-        let mut out_cpu = rt::zeros((out_shape.to_vec(), &cpu)).into_dim::<IxD>();
-        let mut out_dev = rt::zeros((out_shape.to_vec(), &dev)).into_dim::<IxD>();
-        a_cpu.pack_tri_with_output_f(FlagUpLo::L, &mut out_cpu.i_mut(..)).rstsr_unwrap();
-        a_dev.pack_tri_with_output_f(FlagUpLo::L, &mut out_dev.i_mut(..)).rstsr_unwrap();
-        assert_eq!(host_nd(&out_dev), host_nd(&out_cpu), "{shape:?}: pack_with_output empty values");
-        let mut back_cpu = rt::zeros((shape.to_vec(), &cpu)).into_dim::<IxD>();
-        let mut back_dev = rt::zeros((shape.to_vec(), &dev)).into_dim::<IxD>();
-        packed_cpu.unpack_tri_with_output_f(FlagUpLo::L, FlagSymm::N, &mut back_cpu.i_mut(..)).rstsr_unwrap();
-        packed_dev.unpack_tri_with_output_f(FlagUpLo::L, FlagSymm::N, &mut back_dev.i_mut(..)).rstsr_unwrap();
-        assert_eq!(host_nd(&back_dev), host_nd(&back_cpu), "{shape:?}: unpack_with_output empty values");
+    for device_order in [RowMajor, ColMajor] {
+        let mut dev = DeviceCuda::default();
+        dev.set_default_order(device_order);
+        let mut cpu = DeviceCpuSerial::default();
+        cpu.set_default_order(device_order);
+        let cases: Vec<(&[usize], &[usize])> = match device_order {
+            RowMajor => vec![(&[0usize, 3, 3], &[0usize, 6]), (&[2usize, 0, 0], &[2usize, 0])],
+            ColMajor => vec![(&[3usize, 3, 0], &[6usize, 0]), (&[0usize, 0, 2], &[0usize, 2])],
+        };
+        for (shape, out_shape) in cases {
+            let a_cpu = rt::asarray((Vec::<f64>::new(), shape.to_vec().c(), &cpu)).into_dim::<IxD>();
+            let a_dev = rt::asarray((Vec::<f64>::new(), shape.to_vec().c(), &dev)).into_dim::<IxD>();
+            let packed_cpu = a_cpu.pack_tri(FlagUpLo::L);
+            let packed_dev = a_dev.pack_tri(FlagUpLo::L);
+            assert_eq!(packed_dev.shape(), out_shape, "{device_order:?} {shape:?}: packed shape");
+            assert_eq!(packed_dev.shape(), packed_cpu.shape(), "{device_order:?} {shape:?}: packed shape vs CPU");
+            let ur_cpu = packed_cpu.unpack_tri(FlagUpLo::L, FlagSymm::Sy);
+            let ur_dev = packed_dev.unpack_tri(FlagUpLo::L, FlagSymm::Sy);
+            assert_eq!(ur_dev.shape().as_slice(), shape, "{device_order:?} {shape:?}: unpacked shape");
+            assert_eq!(host_nd(&ur_dev), host_nd(&ur_cpu), "{device_order:?} {shape:?}: unpacked values");
+            // _with_output variants run the same empty path
+            let mut out_cpu = rt::zeros((out_shape.to_vec(), &cpu)).into_dim::<IxD>();
+            let mut out_dev = rt::zeros((out_shape.to_vec(), &dev)).into_dim::<IxD>();
+            a_cpu.pack_tri_with_output_f(FlagUpLo::L, &mut out_cpu.i_mut(..)).rstsr_unwrap();
+            a_dev.pack_tri_with_output_f(FlagUpLo::L, &mut out_dev.i_mut(..)).rstsr_unwrap();
+            assert_eq!(
+                host_nd(&out_dev),
+                host_nd(&out_cpu),
+                "{device_order:?} {shape:?}: pack_with_output empty values"
+            );
+            let mut back_cpu = rt::zeros((shape.to_vec(), &cpu)).into_dim::<IxD>();
+            let mut back_dev = rt::zeros((shape.to_vec(), &dev)).into_dim::<IxD>();
+            packed_cpu.unpack_tri_with_output_f(FlagUpLo::L, FlagSymm::N, &mut back_cpu.i_mut(..)).rstsr_unwrap();
+            packed_dev.unpack_tri_with_output_f(FlagUpLo::L, FlagSymm::N, &mut back_dev.i_mut(..)).rstsr_unwrap();
+            assert_eq!(
+                host_nd(&back_dev),
+                host_nd(&back_cpu),
+                "{device_order:?} {shape:?}: unpack_with_output empty values"
+            );
+        }
     }
 }
 

@@ -1,13 +1,18 @@
-//! The `tril`/`triu` zeroing kernels: zero-only writes, no reads.
+//! The triangular kernels: the `tril`/`triu` zeroing forms, and the
+//! `pack_tri`/`unpack_tri` pair.
 //!
-//! With a unit stride along one matrix axis, the not-kept part of every line
-//! (row or column) of every slice is **one contiguous run**: one block per line
-//! of the whole stack zeroes the run coalesced, in a single launch over all
-//! slices (the per-slice offsets ride in a tiny scratch upload; a batch of 1000
-//! slices of a 1024² f64 factor is 8 MB of scratch-free zeroing at the write
-//! limit). A view with neither unit stride falls back to the rank-generic
-//! zero-only walk (one thread per element, the predicate decides) — the
-//! correctness floor of the line form.
+//! The zeroing kernels write only; with a unit stride along one matrix axis,
+//! the not-kept part of every line (row or column) of every slice is **one
+//! contiguous run**: one block per line of the whole stack zeroes the run
+//! coalesced, in a single launch over all slices (the per-slice offsets ride in
+//! a tiny scratch upload; a batch of 1000 slices of a 1024² f64 factor is 8 MB
+//! of scratch-free zeroing at the write limit). A view with neither unit stride
+//! falls back to the rank-generic zero-only walk (one thread per element, the
+//! predicate decides) — the correctness floor of the line form.
+//!
+//! The pack/unpack kernels read the matrix and packed operands and write every
+//! output element exactly once: one thread per matrix coordinate walks the
+//! canonical trailing matrix/packed axes, so no coordinate is visited twice.
 
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
