@@ -304,7 +304,7 @@ fn regression_floor_divide_promotion_semantics() {
     let dg = DeviceCuda::new(0);
 
     macro_rules! signed_min_guard {
-        ($t:ty) => {{
+        ($t:ty, $min_div_3:expr, $min_div_neg_3:expr) => {{
             let min = <$t>::MIN;
             let dividend = rt::asarray((vec![min, min, -7, 5], &dg));
             let minus_one = rt::asarray((vec![-1 as $t; 4], &dg));
@@ -325,13 +325,13 @@ fn regression_floor_divide_promotion_semantics() {
 
             let divisor = rt::asarray((vec![3 as $t, -3, 2, -2], &dg));
             let out: Tensor<$t, _, _> = rt::floor_divide(&dividend, &divisor);
-            assert_eq!(host(&out)[2..], [-4 as $t, -3]);
+            assert_eq!(host(&out), vec![$min_div_3, $min_div_neg_3, -4, -3]);
         }};
     }
-    signed_min_guard!(i8);
-    signed_min_guard!(i16);
-    signed_min_guard!(i32);
-    signed_min_guard!(i64);
+    signed_min_guard!(i8, -43, 42);
+    signed_min_guard!(i16, -10_923, 10_922);
+    signed_min_guard!(i32, -715_827_883, 715_827_882);
+    signed_min_guard!(i64, -3_074_457_345_618_258_603, 3_074_457_345_618_258_602);
 
     let min64 = rt::asarray((vec![i64::MIN, i64::MIN], &dg));
     let minus_one8 = rt::asarray((vec![-1i8, -1], &dg));
@@ -425,8 +425,10 @@ fn regression_extrema_promotion_layout_orders() {
 #[test]
 fn regression_extrema_promotion_generic_layout_and_cache() {
     require_device!();
-    let dg = DeviceCuda::new(0);
-    let dc = DeviceCpuSerial::default();
+    let mut dg = DeviceCuda::new(0);
+    let mut dc = DeviceCpuSerial::default();
+    dg.set_default_order(RowMajor);
+    dc.set_default_order(RowMajor);
     let av = (0..72).map(|i| i as i8 - 36).collect::<Vec<_>>();
     let bv = (0..72).map(|i| [1.0f32, 2.0, -2.0, 3.0, -3.0][i % 5]).collect::<Vec<_>>();
     // The planner unit test asserts Generic for these non-singleton reversed strides.

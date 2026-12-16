@@ -1064,12 +1064,10 @@ mod tests {
             ("long long", "(-9223372036854775807LL - 1)"),
         ] {
             let expr = floor_divide_expr(tc, "x", "y");
-            let guard = expr.find(&format!("((x) == {min} && (y) == -1)")).expect("MIN/-1 guard");
-            let selected = expr.find("? (x) :").expect("guard returns dividend");
-            let div = expr.find("((x) / (y))").expect("division");
-            let rem = expr.find("((x) % (y))").expect("remainder");
-            assert!(guard < selected && selected < div && selected < rem, "{tc}: {expr}");
-            assert!(expr.find("((y) == 0").expect("zero guard") < div, "{tc}: {expr}");
+            let expected = format!(
+                "((y) == 0 ? ({tc})0 : (((x) == {min} && (y) == -1) ? (x) : (({tc})((x) / (y))) - ({tc})(((((x) % (y)) != 0) && ((((x) < 0) != ((y) < 0)))) ? 1 : 0)))"
+            );
+            assert_eq!(expr, expected, "{tc}");
         }
     }
 
