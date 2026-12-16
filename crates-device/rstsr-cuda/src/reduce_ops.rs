@@ -7,8 +7,8 @@
 //! | `OpProdAPI` | `Prod` | `T` | `1` | integers wrap; complex accumulator for a complex `T` |
 //! | `OpMeanAPI` | `Mean` | `T` | NaN | empty input divides 0/0, like the CPU |
 //! | `OpL2NormAPI` | `L2Norm` | `T::Real` | `0` | the squared magnitude lands in the real part |
-//! | `OpMinAPI` | `Min` | `T` | float `+inf`, integer MAX | NaN-propagating floats; empty input raises |
-//! | `OpMaxAPI` | `Max` | `T` | float `-inf`, integer MIN | NaN-propagating floats; empty input raises |
+//! | `OpMinAPI` | `Min` | `T` | float `+inf`, integer MAX | NaN-propagating floats; empty reduced axes raise |
+//! | `OpMaxAPI` | `Max` | `T` | float `-inf`, integer MIN | NaN-propagating floats; empty reduced axes raise |
 //! | `OpSumDtypeAPI` | `Sum` | `TOut` | `0` | `f32 → f64`, `i32 → f64` accumulate |
 //! | `OpProdDtypeAPI` | `Prod` | `TOut` | `1` | |
 //! | `OpMeanDtypeAPI` | `Mean` | `TOut` | NaN | |
@@ -23,6 +23,11 @@
 //! |---|---|---|---|---|
 //! | `OpVarAPI` | `Var` | `(Σx, Σx²)` in `T` | `(0, 0)` | one-pass `Σx²/n − \|Σx/n\|²`, output `T::Real` |
 //! | `OpStdAPI` | `Std` | `(Σx, Σx²)` in `T` | `(0, 0)` | `sqrt` of the same expression |
+//!
+//! `min`/`max` are the only rows that reject an empty contraction: the whole-array forms raise
+//! when the tensor is empty, and the axes forms raise iff the **reduced** axes are empty. An axes
+//! form over an empty output with nonempty reduced axes (shape `[2, 0]` reduced over axis 0)
+//! returns an empty tensor, like the CPU devices.
 //!
 //! This is a sibling module to `operators.rs` rather than a block inside it: the nine impls, their
 //! two helpers and their generic bounds are ~350 lines of one subject, and they are the only thing
@@ -344,10 +349,12 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let la = la.to_dim::<IxD>()?;
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for min")?;
         }
-        reduce_axes_impl(self, UnaryOp::Min, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::zero())
+        reduce_axes_impl(self, UnaryOp::Min, T::SPEC, a, &la, axes, T::zero())
     }
 }
 
@@ -375,10 +382,12 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let la = la.to_dim::<IxD>()?;
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for max")?;
         }
-        reduce_axes_impl(self, UnaryOp::Max, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::zero())
+        reduce_axes_impl(self, UnaryOp::Max, T::SPEC, a, &la, axes, T::zero())
     }
 }
 

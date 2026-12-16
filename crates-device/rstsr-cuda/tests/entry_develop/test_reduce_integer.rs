@@ -85,11 +85,15 @@ macro_rules! integer_reduction_tests {
                 matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for min")),
                 "empty min_axes: {err}"
             );
-            let err = rt::max_axes_f(&empty, 1).unwrap_err();
+            let err = rt::max_axes_f(&empty, 0).unwrap_err();
             assert!(
                 matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for max")),
                 "empty max_axes: {err}"
             );
+            for out in [rt::min_axes_f(&empty, 1).unwrap(), rt::max_axes_f(&empty, 1).unwrap()] {
+                assert_eq!(out.shape(), &[0]);
+                assert!(out.to_vec().is_empty());
+            }
 
             let no_output: Tensor<$t, _, _> = rt::zeros(([2, 0], &dev));
             assert_eq!(no_output.sum_all(), 0 as $t);
@@ -98,6 +102,20 @@ macro_rules! integer_reduction_tests {
             assert_eq!(no_output.sum_axes(1).to_vec(), vec![0 as $t; 2]);
             assert!(no_output.prod_axes(0).to_vec().is_empty());
             assert_eq!(no_output.prod_axes(1).to_vec(), vec![1 as $t; 2], "no-output prod axis 1");
+            for out in [rt::min_axes_f(&no_output, 0).unwrap(), rt::max_axes_f(&no_output, 0).unwrap()] {
+                assert_eq!(out.shape(), &[0]);
+                assert!(out.to_vec().is_empty());
+            }
+            let err = rt::min_axes_f(&no_output, 1).unwrap_err();
+            assert!(
+                matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for min")),
+                "no-output min_axes: {err}"
+            );
+            let err = rt::max_axes_f(&no_output, 1).unwrap_err();
+            assert!(
+                matches!(err.inner, RSTSRError::InvalidValue(ref msg) if msg.contains("zero-size array is not supported for max")),
+                "no-output max_axes: {err}"
+            );
 
             let trace = rt::asarray((vec![1 as $t, 2, 3, 4, 5, 6, 7, 8, 9], [3, 3].c(), &dev));
             assert_eq!(rt::trace(&trace, ()).to_scalar(), 15 as $t);

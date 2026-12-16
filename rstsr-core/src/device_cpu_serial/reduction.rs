@@ -61,7 +61,8 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<Vec<T>>, T, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for min")?;
         }
 
@@ -101,7 +102,8 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<Vec<T>>, T, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for max")?;
         }
 

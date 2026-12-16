@@ -7,6 +7,15 @@ where
     DC: DimAPI,
     Self: DeviceAPI<TA> + DeviceAPI<TB> + DeviceAPI<MaybeUninit<TC>>,
 {
+    /// Computes the vector dot product into `c` under `lc`.
+    ///
+    /// The first operand `a` is conjugated; `b` is not. For real types the conjugation is the
+    /// identity.
+    ///
+    /// Implementations must initialize every logical element of `lc`, including writing zero to
+    /// every output when the contracted axes have size zero. An empty output requires no writes.
+    ///
+    /// See also [`vecdot`](crate::tensor::linalg::vecdot).
     fn vecdot(
         &self,
         c: &mut <Self as DeviceRawAPI<MaybeUninit<TC>>>::Raw,

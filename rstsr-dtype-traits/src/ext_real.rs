@@ -25,8 +25,11 @@ pub trait ExtReal: Clone {
     ///
     /// # Note
     ///
-    /// For floats, NaN propagates (IEEE 754-2019 `minimum`, as the array-API requires): if either
-    /// operand is NaN, the result is NaN.
+    /// For floats, NaN propagates (the array-API rule): if either operand is NaN, the result is
+    /// NaN. When equal float operands are compared — including `+0.0` and `-0.0` — the second
+    /// operand (`other`) is returned, so a signed-zero tie is deterministic and follows operand
+    /// order. That tie-break differs from IEEE 754-2019 `minimum`, which always yields `-0.0` for
+    /// a mixed-sign zero pair.
     fn ext_min(self, other: Self) -> Self;
 
     /// The minimum value that can be represented by this type.
@@ -45,8 +48,11 @@ pub trait ExtReal: Clone {
     ///
     /// # Note
     ///
-    /// For floats, NaN propagates (IEEE 754-2019 `maximum`, as the array-API requires): if either
-    /// operand is NaN, the result is NaN.
+    /// For floats, NaN propagates (the array-API rule): if either operand is NaN, the result is
+    /// NaN. When equal float operands are compared — including `+0.0` and `-0.0` — the second
+    /// operand (`other`) is returned, so a signed-zero tie is deterministic and follows operand
+    /// order. That tie-break differs from IEEE 754-2019 `maximum`, which always yields `+0.0` for
+    /// a mixed-sign zero pair.
     fn ext_max(self, other: Self) -> Self;
 
     /// The maximum value that can be represented by this type.
@@ -153,8 +159,10 @@ impl ExtReal for T {
             self
         } else if other.is_nan() {
             other
+        } else if self < other {
+            self
         } else {
-            T::min(self, other)
+            other
         }
     }
     fn ext_min_value() -> Self {
@@ -165,8 +173,10 @@ impl ExtReal for T {
             self
         } else if other.is_nan() {
             other
+        } else if self > other {
+            self
         } else {
-            T::max(self, other)
+            other
         }
     }
     fn ext_max_value() -> Self {
@@ -203,8 +213,10 @@ impl ExtReal for T {
             self
         } else if other.is_nan() {
             other
+        } else if self < other {
+            self
         } else {
-            T::min(self, other)
+            other
         }
     }
     fn ext_min_value() -> Self {
@@ -215,8 +227,10 @@ impl ExtReal for T {
             self
         } else if other.is_nan() {
             other
+        } else if self > other {
+            self
         } else {
-            T::max(self, other)
+            other
         }
     }
     fn ext_max_value() -> Self {

@@ -65,4 +65,44 @@ mod test {
         let b = rt::tensor_from_nested!([[5.0f64, 6.], [7., 8.]], &device);
         assert_eq!(format!("{}", rt::ext_vecdot(&a, &b, None)), format!("{}", rt::vecdot(&a, &b, None)));
     }
+
+    #[test]
+    fn test_ext_vecdot_broadcast_operands_keep_dense_result() {
+        for (order, stride) in [(RowMajor, [3isize, 1]), (ColMajor, [1isize, 2])] {
+            let mut device = DeviceCpuSerial::default();
+            device.set_default_order(order);
+            let base_a: Tensor<u8, _, _> = rt::asarray((vec![1u8, 2, 3, 4], &device)).into_shape([1, 1, 4]);
+            let base_b: Tensor<u16, _, _> = rt::asarray((vec![5u16, 6, 7, 8], &device)).into_shape([1, 1, 4]);
+            let a = rt::broadcast_to(&base_a, vec![2, 3, 4]);
+            let b = rt::broadcast_to(&base_b, vec![2, 3, 4]);
+            let result = rt::ext_vecdot(&a, &b, None);
+            assert_eq!(result.shape(), &[2, 3]);
+            assert_eq!(result.stride(), &stride[..]);
+            assert_eq!(result.raw().len(), 6);
+            for i in 0..2 {
+                for j in 0..3 {
+                    assert_eq!(result[[i, j]], 70);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_ext_vecdot_empty_broadcast_operands_keep_dense_result() {
+        for (order, stride) in [(RowMajor, [3isize, 1]), (ColMajor, [1isize, 2])] {
+            let mut device = DeviceCpuSerial::default();
+            device.set_default_order(order);
+            let a: Tensor<u8, _, _> = rt::zeros(([2, 1, 0], &device));
+            let b: Tensor<u16, _, _> = rt::zeros(([1, 3, 0], &device));
+            let result = rt::ext_vecdot(&a, &b, None);
+            assert_eq!(result.shape(), &[2, 3]);
+            assert_eq!(result.stride(), &stride[..]);
+            assert_eq!(result.raw().len(), 6);
+            for i in 0..2 {
+                for j in 0..3 {
+                    assert_eq!(result[[i, j]], 0);
+                }
+            }
+        }
+    }
 }

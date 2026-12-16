@@ -46,16 +46,20 @@
 //! Threads beyond `n_out` must not `return` — that would leave part of a warp out of the shuffles —
 //! and *within* a live group, lanes at or past `n_contract` do zero iterations. Both keep
 //! `acc == INIT` and take part in the tree, which is only correct because `INIT` is the operation's
-//! identity: a zero cannot change a sum, and the exact extrema cannot change an integer min/max.
-//! Any future op must satisfy the same property or the tail block silently gains elements.
+//! identity: a zero cannot change a sum, an infinity cannot change a float min/max, and the exact
+//! extrema cannot change an integer min/max. Any future op must satisfy the same property or the
+//! tail block silently gains elements.
 //!
 //! # min/max are NaN-*propagating*
 //!
-//! Float folds use IEEE 754-2019 `minimum`/`maximum`: NaN propagates and signed zero is
-//! order-independent. CUDA's `fmin`/`fmax` return the non-NaN operand, so the macros below add the
-//! guard and keep their signed-zero handling. Integer folds compare directly and emit no float
-//! preamble. The *payload* of a NaN can differ from the CPU's, because which operand is returned
-//! depends on the tree shape; that is not observable in `x != x` terms.
+//! The CPU folds with `ExtReal::ext_min`/`ext_max`, which propagate NaN: if either operand is
+//! NaN the result is NaN. CUDA's `fmin`/`fmax` are the opposite convention — they return the
+//! non-NaN operand — so the macros below add the guard. `fmin`/`fmax` are kept for
+//! order-independent signed-zero handling (`minimum(-0.0, +0.0) == -0.0` in either order; the CPU
+//! `ExtReal` instead resolves an exact tie by returning the second operand). Integer folds compare
+//! directly and emit no float preamble. The *payload* of a NaN can differ from the CPU's, because
+//! which operand is returned depends on the tree shape; that is not observable in `x != x` terms,
+//! and summation order was never promised.
 //!
 //! # The tree
 //!

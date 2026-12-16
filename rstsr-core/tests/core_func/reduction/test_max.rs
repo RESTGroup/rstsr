@@ -109,3 +109,55 @@ mod custom_max_identity {
         assert!(e.max_all().is_nan());
     }
 }
+
+#[cfg(test)]
+mod custom_empty_output {
+    use super::*;
+    static FUNC: &str = "custom_empty_output";
+
+    fn assert_empty_axis_error(err: rt::Error, needle: &str) {
+        match err.inner {
+            rstsr_core::prelude_dev::RSTSRError::InvalidValue(msg) => {
+                assert!(msg.contains(needle), "unexpected InvalidValue message: {msg}");
+            },
+            other => panic!("expected InvalidValue containing {needle:?}, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_empty_output() {
+        crate::specify_test!("test_empty_output");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // An empty output is legal; only an empty reduced axis raises.
+        let a: Tensor<f64, _> = rt::zeros(([0, 3], &device));
+        assert!(rt::max_f(&a).is_err(), "whole-array max still rejects an empty tensor");
+        let out = rt::max_axes_f(&a, 1).unwrap();
+        assert_eq!(out.shape(), &[0]);
+        assert!(out.to_vec().is_empty());
+        assert_empty_axis_error(rt::max_axes_f(&a, 0).unwrap_err(), "zero-size array is not supported for max");
+
+        let b: Tensor<f64, _> = rt::zeros(([2, 0], &device));
+        let out = rt::max_axes_f(&b, 0).unwrap();
+        assert_eq!(out.shape(), &[0]);
+        assert!(out.to_vec().is_empty());
+        assert_empty_axis_error(rt::max_axes_f(&b, 1).unwrap_err(), "zero-size array is not supported for max");
+
+        // Both dimensions zero: the reduced axis is empty whichever axis is reduced.
+        let c: Tensor<f64, _> = rt::zeros(([0, 0], &device));
+        assert_empty_axis_error(rt::max_axes_f(&c, 0).unwrap_err(), "zero-size array is not supported for max");
+        assert_empty_axis_error(rt::max_axes_f(&c, 1).unwrap_err(), "zero-size array is not supported for max");
+
+        // Integer operands follow the same contract.
+        let ai: Tensor<i64, _> = rt::zeros(([0, 3], &device));
+        assert_eq!(rt::max_axes_f(&ai, 1).unwrap().shape(), &[0]);
+        assert_empty_axis_error(rt::max_axes_f(&ai, 0).unwrap_err(), "zero-size array is not supported for max");
+        let bi: Tensor<i64, _> = rt::zeros(([2, 0], &device));
+        assert_eq!(rt::max_axes_f(&bi, 0).unwrap().shape(), &[0]);
+        assert_empty_axis_error(rt::max_axes_f(&bi, 1).unwrap_err(), "zero-size array is not supported for max");
+        let ci: Tensor<i64, _> = rt::zeros(([0, 0], &device));
+        assert_empty_axis_error(rt::max_axes_f(&ci, 0).unwrap_err(), "zero-size array is not supported for max");
+    }
+}
