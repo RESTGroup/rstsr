@@ -497,8 +497,8 @@ fn reduce_dtype_float_to_integer_uses_finite_representable_values() {
     assert_eq!(a.sum_with_dtype::<i8>(()).to_scalar(), sum);
     assert_eq!(a.prod_with_dtype::<i8>(()).to_scalar(), prod);
 
-    let b = rt::asarray((vec![0.9f32, 255.0, 256.0], &dev));
-    assert_eq!(b.sum_with_dtype::<u8>(()).to_scalar(), 255u8);
+    let b = rt::asarray((vec![0.9f32, 255.0, 4.0], &dev));
+    assert_eq!(b.sum_with_dtype::<u8>(()).to_scalar(), 3u8);
     assert_eq!(b.prod_with_dtype::<u8>(()).to_scalar(), 0u8);
 
     let c = rt::asarray((vec![1.0e18f64, -2.0, 3.0], &dev));

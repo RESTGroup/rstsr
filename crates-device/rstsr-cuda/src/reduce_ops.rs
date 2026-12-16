@@ -42,9 +42,10 @@
 //!   top of `kernels::reduce_arg`. The accumulator is a `(value, index)` pair that must move
 //!   together, the empty state is not an identity value, and the index has to be raveled in the
 //!   *logical* order, which is a precondition this module never has to state.
-//! - **`OpCumSumAPI`, `OpCumProdAPI`** — [`crate::scan_ops`] on top of `kernels::scan`. A scan is
-//!   not a reduction: every prefix is an output, so there is no reduction plan; the grouped
-//!   Hillis–Steele/warp/chunk arithmetic remains tolerance-based for floating outputs.
+//! - **`OpCumSumAPI`, `OpCumProdAPI`, `OpCumSumDtypeAPI`, `OpCumProdDtypeAPI`** —
+//!   [`crate::scan_ops`] on top of `kernels::scan`. A scan is not a reduction: every prefix is an
+//!   output, so there is no reduction plan; the grouped Hillis–Steele/warp/chunk arithmetic remains
+//!   tolerance-based for floating outputs.
 //! - **`OpVarDtypeAPI`, `OpStdDtypeAPI`** — the two rows at the end of this file. They are the same
 //!   pair fold with `T` and `TOut` bound separately, which the kernel already supported.
 //!
