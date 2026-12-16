@@ -189,6 +189,35 @@ mod custom_pow {
     }
 
     #[test]
+    fn test_mixed_promotion_and_scalar_forms() {
+        crate::specify_test!("test_mixed_promotion_and_scalar_forms");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([4i32, 9], &device);
+        let e = rt::tensor_from_nested!([0.5f32, 1.0], &device);
+        let out: Tensor<f64, _> = rt::pow(&a, &e);
+        assert_equal(out, rt::tensor_from_nested!([2.0f64, 9.0], &device), None);
+        let scalar_exp: Tensor<f64, _> = rt::pow_f(&a, 0.5f32).unwrap();
+        assert_equal(scalar_exp, rt::tensor_from_nested!([2.0f64, 3.0], &device), None);
+        let scalar_base: Tensor<f64, _> = rt::pow_f(4i32, &e).unwrap();
+        assert_equal(scalar_base, rt::tensor_from_nested!([2.0f64, 4.0], &device), None);
+
+        let f = rt::tensor_from_nested!([4.0f32, 9.0], &device);
+        let e64 = rt::tensor_from_nested!([0.5f64, 2.0], &device);
+        let mixed: Tensor<f64, _> = rt::pow(&f, &e64);
+        assert_equal(mixed, rt::tensor_from_nested!([2.0f64, 81.0], &device), None);
+
+        let bool_exp = rt::tensor_from_nested!([false, true], &device);
+        let ints: Tensor<i32, _> = rt::pow(&a, &bool_exp);
+        assert_equal(ints, rt::tensor_from_nested!([1i32, 9], &device), None);
+        let bool_base = rt::tensor_from_nested!([true, false], &device);
+        let from_bool: Tensor<f64, _> = rt::pow(&bool_base, 0.5f64);
+        assert_equal(from_bool, rt::tensor_from_nested!([1.0f64, 0.0], &device), None);
+    }
+
+    #[test]
     fn test_complex_base() {
         crate::specify_test!("test_complex_base");
 
