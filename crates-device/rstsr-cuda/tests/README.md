@@ -163,7 +163,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (322 tests)
+## Enabled subset (326 tests)
 
 | Category | Shared files |
 |---|---|
@@ -173,7 +173,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
 | `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
-| `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_where` |
+| `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_std`, `test_sum`, `test_var` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
@@ -197,7 +197,6 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
 | `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
-| `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
 | `reduction` | `test_reduce_args` | the unraveled-arg reduction (index-tuple output) is deferred by name; the file names no host closures |
 | `reduction` | `test_reduce_dtype` | integer output accumulators are refused by bound; floating-output `*_with_dtype` exists |

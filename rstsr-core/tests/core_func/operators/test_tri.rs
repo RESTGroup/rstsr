@@ -65,6 +65,180 @@ mod custom_tri {
         assert_eq!(format!("{}", strided.unpack_tri(FlagUpLo::L, FlagSymm::N)), "[[ 0 0 0]\n [ 2 4 0]\n [ 6 8 10]]");
     }
 
+    /// Regression: the selected diagonal of a `He`/`Ah` unpack is raw (or zero),
+    /// never conjugated, even with nonzero imaginary diagonal entries. Covers
+    /// the contiguous inner paths, both `uplo`s, on complex data.
+    #[test]
+    fn test_complex_diagonal() {
+        crate::specify_test!("test_complex_diagonal");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+        use num::complex::c64;
+
+        // hand-built packed vectors whose diagonal slots carry nonzero imaginary parts
+        let packed_l = rt::tensor_from_nested!(
+            [c64(1.0, 10.0), c64(4.0, -1.0), c64(5.0, 20.0), c64(7.0, 2.0), c64(8.0, -3.0), c64(9.0, 30.0)],
+            &device
+        );
+        let packed_u = rt::tensor_from_nested!(
+            [c64(1.0, 10.0), c64(2.0, -1.0), c64(3.0, 2.0), c64(5.0, 20.0), c64(6.0, -3.0), c64(9.0, 30.0)],
+            &device
+        );
+
+        // `He`: the diagonal survives exactly; the strict opposite is the conjugate mirror
+        let want_he_l = rt::tensor_from_nested!(
+            [[c64(1.0, 10.0), c64(4.0, 1.0), c64(7.0, -2.0)], [c64(4.0, -1.0), c64(5.0, 20.0), c64(8.0, 3.0)], [
+                c64(7.0, 2.0),
+                c64(8.0, -3.0),
+                c64(9.0, 30.0)
+            ],],
+            &device
+        );
+        let want_he_u = rt::tensor_from_nested!(
+            [[c64(1.0, 10.0), c64(2.0, -1.0), c64(3.0, 2.0)], [c64(2.0, 1.0), c64(5.0, 20.0), c64(6.0, -3.0)], [
+                c64(3.0, -2.0),
+                c64(6.0, 3.0),
+                c64(9.0, 30.0)
+            ],],
+            &device
+        );
+        assert_eq!(
+            format!("{}", packed_l.unpack_tri(FlagUpLo::L, FlagSymm::He)),
+            format!("{}", want_he_l),
+            "He lower diagonal must stay raw"
+        );
+        assert_eq!(
+            format!("{}", packed_u.unpack_tri(FlagUpLo::U, FlagSymm::He)),
+            format!("{}", want_he_u),
+            "He upper diagonal must stay raw"
+        );
+
+        // `Ah`: the diagonal is zero; the strict opposite is the negated conjugate
+        let want_ah_l = rt::tensor_from_nested!(
+            [[c64(0.0, 0.0), c64(-4.0, -1.0), c64(-7.0, 2.0)], [c64(4.0, -1.0), c64(0.0, 0.0), c64(-8.0, -3.0)], [
+                c64(7.0, 2.0),
+                c64(8.0, -3.0),
+                c64(0.0, 0.0)
+            ],],
+            &device
+        );
+        assert_eq!(
+            format!("{}", packed_l.unpack_tri(FlagUpLo::L, FlagSymm::Ah)),
+            format!("{}", want_ah_l),
+            "Ah lower diagonal must be zero"
+        );
+
+        // round trip: pack a matrix with imaginary diagonal entries, then restore with `He`
+        let a = rt::tensor_from_nested!(
+            [[c64(1.0, 10.0), c64(2.0, 1.0), c64(3.0, -2.0)], [c64(2.0, -1.0), c64(5.0, 20.0), c64(6.0, 3.0)], [
+                c64(3.0, 2.0),
+                c64(6.0, -3.0),
+                c64(9.0, 30.0)
+            ],],
+            &device
+        );
+        assert_eq!(format!("{}", a.pack_tril().unpack_tril(FlagSymm::He)), format!("{a}"));
+        assert_eq!(format!("{}", a.pack_triu().unpack_triu(FlagSymm::He)), format!("{a}"));
+    }
+
+    /// Same diagonal rule through the non-contiguous (general) inner paths: a
+    /// strided matrix input for pack, a strided packed input for unpack, both
+    /// `uplo`s, against the contiguous results.
+    #[test]
+    fn test_complex_diagonal_general() {
+        crate::specify_test!("test_complex_diagonal_general");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+        use num::complex::c64;
+
+        let a = rt::tensor_from_nested!(
+            [[c64(1.0, 10.0), c64(2.0, 0.0), c64(3.0, 0.0)], [c64(4.0, 0.0), c64(5.0, 20.0), c64(6.0, 0.0)], [
+                c64(7.0, 0.0),
+                c64(8.0, 0.0),
+                c64(9.0, 30.0)
+            ],],
+            &device
+        );
+
+        // strided matrix input: pack must match the contiguous pack
+        let base = rt::tensor_from_nested!(
+            [
+                [c64(0.0, 0.0), c64(0.0, 0.0), c64(0.0, 0.0), c64(0.0, 0.0)],
+                [c64(0.0, 0.0), c64(1.0, 10.0), c64(2.0, 0.0), c64(3.0, 0.0)],
+                [c64(0.0, 0.0), c64(4.0, 0.0), c64(5.0, 20.0), c64(6.0, 0.0)],
+                [c64(0.0, 0.0), c64(7.0, 0.0), c64(8.0, 0.0), c64(9.0, 30.0)],
+            ],
+            &device
+        );
+        let strided = base.i((slice!(1, None), slice!(1, None)));
+        assert_eq!(format!("{}", strided.pack_tril()), format!("{}", a.pack_tril()), "general lower pack");
+        assert_eq!(format!("{}", strided.pack_triu()), format!("{}", a.pack_triu()), "general upper pack");
+
+        // strided packed input: the hand-built vectors of the contiguous test
+        // ride every second slot, and the general path must reproduce the same
+        // explicit expectations
+        let packed_l = rt::tensor_from_nested!(
+            [c64(1.0, 10.0), c64(4.0, -1.0), c64(5.0, 20.0), c64(7.0, 2.0), c64(8.0, -3.0), c64(9.0, 30.0)],
+            &device
+        );
+        let packed_u = rt::tensor_from_nested!(
+            [c64(1.0, 10.0), c64(2.0, -1.0), c64(3.0, 2.0), c64(5.0, 20.0), c64(6.0, -3.0), c64(9.0, 30.0)],
+            &device
+        );
+        let want_he_l = rt::tensor_from_nested!(
+            [[c64(1.0, 10.0), c64(4.0, 1.0), c64(7.0, -2.0)], [c64(4.0, -1.0), c64(5.0, 20.0), c64(8.0, 3.0)], [
+                c64(7.0, 2.0),
+                c64(8.0, -3.0),
+                c64(9.0, 30.0)
+            ],],
+            &device
+        );
+        let want_he_u = rt::tensor_from_nested!(
+            [[c64(1.0, 10.0), c64(2.0, -1.0), c64(3.0, 2.0)], [c64(2.0, 1.0), c64(5.0, 20.0), c64(6.0, -3.0)], [
+                c64(3.0, -2.0),
+                c64(6.0, 3.0),
+                c64(9.0, 30.0)
+            ],],
+            &device
+        );
+        let mut base_l = rt::asarray(((0..12).map(|i| c64(i as f64, -(i as f64))).collect::<Vec<_>>(), &device));
+        let mut target_l = base_l.i_mut(slice!(0, 12, 2));
+        target_l.assign(&packed_l);
+        let strided_pl = base_l.i(slice!(0, 12, 2));
+        let mut base_u = rt::asarray(((0..12).map(|i| c64(i as f64, -(i as f64))).collect::<Vec<_>>(), &device));
+        let mut target_u = base_u.i_mut(slice!(1, 12, 2));
+        target_u.assign(&packed_u);
+        let strided_pu = base_u.i(slice!(1, 12, 2));
+        assert_eq!(
+            format!("{}", strided_pl.unpack_tril(FlagSymm::He)),
+            format!("{}", want_he_l),
+            "general lower unpack"
+        );
+        assert_eq!(
+            format!("{}", strided_pu.unpack_triu(FlagSymm::He)),
+            format!("{}", want_he_u),
+            "general upper unpack"
+        );
+
+        // an F-layout (batched) input takes the general path too, and matches
+        let batch =
+            rt::tensor_from_nested!([[[c64(1.0, 10.0), c64(2.0, 0.0)], [c64(4.0, 0.0), c64(5.0, 20.0)],]], &device);
+        let batch_f = batch.to_layout([1, 2, 2].f());
+        let packed_f = batch_f.pack_tril();
+        assert_eq!(packed_f.shape(), &[1, 3], "packed batch shape");
+        assert_eq!(
+            format!("{}", packed_f.i(0)),
+            format!("{}", a.slice((..2, ..2)).pack_tril()),
+            "F-layout general pack"
+        );
+        let restored_f = packed_f.unpack_tril(FlagSymm::He);
+        assert_eq!(
+            format!("{}", restored_f.i((0, .., ..))),
+            format!("{}", a.slice((..2, ..2)).pack_tril().unpack_tril(FlagSymm::He)),
+            "F-layout general unpack"
+        );
+    }
+
     #[test]
     fn test_with_output() {
         crate::specify_test!("test_with_output");
