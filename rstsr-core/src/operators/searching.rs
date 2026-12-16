@@ -180,8 +180,8 @@ where
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<usize>>::Raw>, usize, Self>, Layout<IxD>)>;
 }
 
-/// Nonzero: two-pass count + coordinate fill over the row-major visit order.
-/// The output buffers are allocated at the tensor level, one per dimension
+/// Nonzero: two-pass count + coordinate fill in the device default order. The
+/// output buffers are allocated at the tensor level, one per dimension
 /// (capacity = the count from [`Self::nonzero_count`]); the element test
 /// (`!= 0`) is carried by the device impl's own `T` bounds.
 pub trait OpNonzeroAPI<T, D>
@@ -189,12 +189,12 @@ where
     D: DimAPI,
     Self: DeviceAPI<T> + DeviceRawAPI<MaybeUninit<usize>>,
 {
-    /// Count the nonzero elements in row-major visit order.
+    /// Count the nonzero elements in device default order.
     fn nonzero_count(&self, a: &<Self as DeviceRawAPI<T>>::Raw, la: &Layout<D>) -> Result<usize>;
 
     /// Fill the coordinates of every nonzero element into `out` (one buffer
     /// per dimension, capacity = the count from [`Self::nonzero_count`]), in
-    /// row-major visit order.
+    /// device default order.
     fn nonzero_fill(
         &self,
         out: &mut [&mut <Self as DeviceRawAPI<MaybeUninit<usize>>>::Raw],

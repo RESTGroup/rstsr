@@ -7,24 +7,29 @@
 //! scatter  a[..., indices[k], ...] = v[..., k, ...]      (index_put)
 //! ```
 //!
-//! Both are "one axis is addressed indirectly, every other axis is copied verbatim". That is why
-//! they share a file: the loop is identical and only the direction of the final store changes.
+//! Both address one axis indirectly and copy every other axis verbatim. `index_select` launches
+//! one thread per output element. `index_put` resolves duplicate destinations on the host first
+//! (last occurrence in `indices` wins), then launches one paired scatter kernel over unique
+//! destinations; unique and duplicate inputs use the same race-free path.
 //!
-//! # Why the index vector is a host slice, and why that is the honest shape of this kernel
+//! # Why the index vector is a host slice, and why the winner plan is on the host
 //!
 //! The trait takes `indices: &[usize]` — the indices are already on the host when the call arrives.
-//! So they are uploaded once per call and the kernel indexes them from device memory. That costs
-//! `8 * n_indices` bytes of H2D, and it buys the two checks that a device-side index buffer cannot
-//! give cheaply:
+//! That makes two properties cheap to establish before a single thread runs:
 //!
 //! - **range**: `max(indices) < a.shape[axis]`. Without it, an out-of-range index is an
 //!   out-of-bounds read (gather) or write (scatter), and a GPU has no trap for that — it reads
 //!   whatever is next in the pool. The CPU raises `IndexError` here; so do we, before launching
 //!   anything.
-//! - **duplicates**: only for the scatter. The CPU applies `index_put` sequentially over `k`, so a
-//!   repeated index means *last write wins*. On a GPU those writes race, so the answer would depend
-//!   on scheduling. Rather than pretend, duplicate indices are refused by name. `index_select` has
-//!   no such problem — a repeated gather simply reads the same element twice.
+//! - **duplicates**: the CPU writes `index_put` slices sequentially over `k`, so a repeated index
+//!   means *last write wins*. The host builds a deterministic pair table `[dest, src_k, ...]` with
+//!   only the last `k` for each destination, sorted by destination. The paired kernel writes each
+//!   destination slot from exactly one thread, so stores do not race and no atomics or ordered
+//!   launch are needed. `index_select` is exempt from the plan: gathering the same element twice is
+//!   well defined.
+//!
+//! The winner plan costs one hash pass and a sort over distinct destinations, `O(n log n)` host
+//! work per put; `index_select` does not pay it.
 //!
 //! `take_along_axis` is *not* here, and the reason is the same checks: its index buffer lives on
 //! the device, so validating range would need a full read-back on every call. That belongs with a
@@ -32,8 +37,9 @@
 //!
 //! # Addressing
 //!
-//! One thread per output element. The linear index is decomposed against the output shape and the
-//! per-axis strides of *both* operands, with the indirect axis read from the index vector:
+//! Gather uses one thread per output element. The linear index is decomposed against the output
+//! shape and the per-axis strides of both operands, with the indirect axis read from the index
+//! vector:
 //!
 //! ```text
 //! for ax in (0..rank).rev():
@@ -42,6 +48,20 @@
 //!     if ax != axis: off_in += i * in_stride[ax]
 //!     else:          k = i
 //! off_in += indices[k] * axis_stride
+//! ```
+//!
+//! Scatter launches one thread per `(unique destination, rest position)`: `u = lin / n_rest` picks
+//! `sel = pairs[2 * u]`, `src_k = pairs[2 * u + 1]`, and `rest = lin % n_rest` is decomposed over
+//! every axis except `axis`. The axis coordinate is `sel` on the destination and `src_k` on the
+//! value, so the last occurrence's whole rest slice is written once:
+//!
+//! ```text
+//! oa = aoff; ov = voff
+//! for ax in (0..rank).rev():
+//!     if ax == axis: oa += sel * astride[ax]; ov += src_k * vstride[ax]
+//!     else:          i = rest % shape[ax]; rest /= shape[ax]
+//!                    oa += i * astride[ax]; ov += i * vstride[ax]
+//! a[oa] = cast(v[ov])
 //! ```
 //!
 //! That is `O(rank)` per element, against `O(1)` for a contiguous fast path. The elementwise
@@ -92,13 +112,13 @@ extern "C" __global__ void @NAME@(
 }
 "#;
 
-/// The scatter is the same loop with the store reversed and a cast on the value, because
-/// `DeviceIndexPutAPI<TC, TA>` allows the value to have a different dtype than the destination.
-const SCATTER_ENTRY: &str = r#"
+/// Winner-pair scatter: one thread per `(unique destination, rest position)`. Every destination
+/// slot has exactly one writer; duplicates were folded to their last `src_k` on the host.
+const SCATTER_PAIRS_ENTRY: &str = r#"
 extern "C" __global__ void @NAME@(
     @TC@* __restrict__ a,
     const @TV@* __restrict__ v,
-    const unsigned long long* __restrict__ idx,
+    rstsr_usz tbl,
     int rank,
     const rstsr_usz* shape,
     const rstsr_usz* vstrides,
@@ -106,25 +126,29 @@ extern "C" __global__ void @NAME@(
     const rstsr_usz* astrides,
     rstsr_usz aoff,
     int axis,
-    rstsr_isz axis_step,
+    rstsr_usz n_rest,
     rstsr_usz n)
 {
     const rstsr_usz lin = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
     if (lin >= n) { return; }
 
-    rstsr_usz rest = lin, ov = voff, oa = aoff;
-    rstsr_usz k = 0;
+    const rstsr_usz* pairs = reinterpret_cast<const rstsr_usz*>(tbl);
+    const rstsr_usz u = lin / n_rest;
+    rstsr_usz rest = lin % n_rest;
+    const rstsr_usz sel = pairs[2 * u];
+    const rstsr_usz src_k = pairs[2 * u + 1];
+    rstsr_usz oa = aoff, ov = voff;
     for (int ax = rank - 1; ax >= 0; --ax) {
-        const rstsr_usz i = rest % shape[ax];
-        rest /= shape[ax];
-        ov += i * (rstsr_usz)vstrides[ax];
         if (ax == axis) {
-            k = i;
+            oa += sel * (rstsr_usz)astrides[ax];
+            ov += src_k * (rstsr_usz)vstrides[ax];
         } else {
+            const rstsr_usz i = rest % shape[ax];
+            rest /= shape[ax];
             oa += i * (rstsr_usz)astrides[ax];
+            ov += i * (rstsr_usz)vstrides[ax];
         }
     }
-    oa += (rstsr_usz)idx[k] * (rstsr_usz)axis_step;
     a[oa] = @CAST@;
 }
 "#;
@@ -191,27 +215,33 @@ where
     Ok(())
 }
 
-/// Copy `n` elements of `v` into `a`, addressing `axis` through `indices`.
+/// Write the winning value slice for every unique destination in `pairs`.
+///
+/// `pairs` is the host winner table `[dest, src_k, ...]` sorted by destination; `n_rest` is the
+/// product of the non-axis extents and `n = (pairs.len() / 2) * n_rest`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn scatter_launch<TC, TV>(
     device: &DeviceCuda,
     a: &mut CudaBuffer<TC>,
     la: &Layout<IxD>,
     axis: usize,
-    indices: &CudaBuffer<usize>,
+    pairs: &[usize],
+    n_rest: usize,
     v: &CudaBuffer<TV>,
     lv: &Layout<IxD>,
     n: usize,
 ) -> Result<()>
 where
     TC: CudaDType,
-    TV: CudaDType,
+    TV: CudaDType + DTypeCastAPI<TC>,
 {
-    use crate::kernels_ops::{FlatLayout, LayoutPack};
+    use crate::kernels_ops::{FlatLayout, KernelScratch, LayoutPack};
 
     if n == 0 {
         return Ok(());
     }
+    // Guard before ordering, scratch allocation or launch.
+    crate::kernel::checked_grid(n)?;
     let exec = device.stream();
     // The destination is written in place, so it needs both markers: `order_input` before, in case
     // the buffer came from another stream, and `order_output` after, so a later read knows it was
@@ -220,7 +250,7 @@ where
     let _gv = crate::kernel::order_input(v, exec)?;
 
     let cast = crate::kernels_ops::cast_expr_c(TV::CNAME, TC::CNAME, "v[ov]")?;
-    let body = render(SCATTER_ENTRY, &[
+    let body = render(SCATTER_PAIRS_ENTRY, &[
         ("@NAME@", "rstsr_index_put"),
         ("@TC@", TC::CNAME),
         ("@TV@", TV::CNAME),
@@ -240,22 +270,31 @@ where
         &[],
     )?)?;
 
+    // Async pair-table upload on the execution stream; same-stream ordering makes it visible to the
+    // launch, and `_table` lives until the launch is enqueued.
+    let mut pair_bytes = Vec::with_capacity(pairs.len() * core::mem::size_of::<u64>());
+    for &pair in pairs {
+        pair_bytes.extend_from_slice(&(pair as u64).to_ne_bytes());
+    }
+    let _table = KernelScratch::new(exec, &pair_bytes)?;
+
     let lv_f = FlatLayout::of(lv);
     let la_f = FlatLayout::of(la);
-    let pack = LayoutPack::new(exec, &[(&lv_f, true), (&la_f, false)])?;
+    // `shape` comes from `la`; the kernel skips `axis`, so that extent is never read.
+    let pack = LayoutPack::new(exec, &[(&la_f, true), (&lv_f, false)])?;
 
     crate::kernel::FlatLaunch::new(exec, &f, n)
         .arg_buf(a)
         .arg_buf(v)
-        .arg_ptr(indices, 0)
-        .arg_i32(lv.ndim() as i32)
+        .arg_u64(_table.ptr_at(0))
+        .arg_i32(la.ndim() as i32)
         .arg_u64(pack.shapes[0])
-        .arg_u64(pack.strides[0])
-        .arg_usize(lv_f.offset)
         .arg_u64(pack.strides[1])
+        .arg_usize(lv_f.offset)
+        .arg_u64(pack.strides[0])
         .arg_usize(la_f.offset)
         .arg_i32(axis as i32)
-        .arg_bytes(&la.stride()[axis].to_ne_bytes())
+        .arg_usize(n_rest)
         .arg_usize(n)
         .launch()?;
     let _go = crate::kernel::order_output(a, exec)?;
@@ -270,8 +309,8 @@ mod tests {
         render(template, subs)
     }
 
-    /// Render both kernels and read them: no unsubstituted token, and the indirect axis must appear
-    /// in exactly the two places that matter (the `k` capture and the final offset add).
+    /// Render both kernels and read them: no unsubstituted token, and the indirect axis must be
+    /// handled where the addressing requires it.
     #[test]
     fn kernels_render_completely() {
         let g = rendered(GATHER_ENTRY, &[("@NAME@", "rstsr_index_select"), ("@TO@", "double")]);
@@ -282,7 +321,7 @@ mod tests {
         assert_eq!(g.matches("k = i;").count(), 1, "gather: axis capture");
         assert_eq!(g.matches("idx[k]").count(), 1, "gather: index read");
 
-        let s = rendered(SCATTER_ENTRY, &[
+        let s = rendered(SCATTER_PAIRS_ENTRY, &[
             ("@NAME@", "rstsr_index_put"),
             ("@TC@", "double"),
             ("@TV@", "float"),
@@ -290,7 +329,10 @@ mod tests {
         ]);
         assert!(!s.contains('@'), "scatter: unsubstituted token");
         assert!(s.contains("void rstsr_index_put("), "scatter: entry symbol missing");
-        assert_eq!(s.matches("k = i;").count(), 1, "scatter: axis capture");
+        assert_eq!(s.matches("pairs[2 * u]").count(), 1, "scatter: destination table read");
+        assert_eq!(s.matches("pairs[2 * u + 1]").count(), 1, "scatter: source table read");
+        assert_eq!(s.matches("ax == axis").count(), 1, "scatter: indirect-axis branch");
+        assert!(s.contains("lin % n_rest"), "scatter: rest extraction");
         assert!(s.contains("(double)(v[ov])"), "scatter: the value cast must be the emitted one");
     }
 

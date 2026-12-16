@@ -978,11 +978,27 @@ fn arch_static(arch: &str) -> &'static str {
     leaked
 }
 
-/// Flat launch geometry: one element per thread, 256-thread blocks (the
-/// kernel guards the tail). 256 divides every SM's thread capacity evenly
+/// Shared launch geometry: 256 threads per block (one element per thread for
+/// the flat launchers; compaction strides these threads over a chunk of
+/// `ceil(n / grid)` entries). 256 divides every SM's thread capacity evenly
 /// and is supported by all CUDA GPUs; per-arch tuning is deferred to the
 /// future vectorized/multi-element kernels.
-const BLOCK: u32 = 256;
+pub(crate) const BLOCK: u32 = 256;
+
+/// Grid width for a one-element-per-thread flat launch, with the `u32` guard
+/// [`FlatLaunch`] does not apply itself. Callers return before guards/scratch
+/// when `n == 0`; this helper is for the nonempty launches only.
+pub(crate) fn checked_grid(n: usize) -> Result<u32> {
+    let grid = n.div_ceil(BLOCK as usize);
+    if grid > u32::MAX as usize {
+        return rstsr_raise!(
+            UnImplemented,
+            "{}: flat launch grid {grid} exceeds u32::MAX",
+            crate::backend::BACKEND_LOWER
+        );
+    }
+    Ok(grid as u32)
+}
 
 /// Flat 1-D launcher: one element per thread, `ceil(n / BLOCK)`
 /// blocks, no shared memory; owns the param storage for one launch.
@@ -1314,6 +1330,16 @@ mod tests {
         }
         assert!(KernelArch::Ptx(86).number() > KernelArch::Ptx(80).number());
         assert!(KernelArch::Ptx(86).number() < KernelArch::Ptx(90).number());
+    }
+
+    #[test]
+    fn checked_grid_guards_u32_and_matches_flat_geometry() {
+        assert_eq!(checked_grid(0).unwrap(), 0);
+        assert_eq!(checked_grid(1).unwrap(), 1);
+        assert_eq!(checked_grid(BLOCK as usize).unwrap(), 1);
+        assert_eq!(checked_grid(BLOCK as usize + 1).unwrap(), 2);
+        let err = checked_grid(usize::MAX).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "got {err}");
     }
 
     #[test]

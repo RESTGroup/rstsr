@@ -48,7 +48,7 @@ A shared file references its own crate only through the seams each entry's
 (the `Display` device prefix), `crate::host_nd` (row-major host gather) and
 `crate::witness_live`.
 Shared files: `test_allclose`, `test_device_basic`, `test_host_read`,
-`test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
+`test_indexing`, `test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
 `test_linalg_eig`, `test_matmul_forms`, `test_matmul_naive`,
 `test_matmul_tiled`, `test_ops_wave`, `test_pinned`, `test_reduce_complex`,
 `test_reduce_integer`, `test_tri`. The three `test_kernels` tensordot cells run
@@ -70,7 +70,14 @@ real/bool/integer-to-complex, `c64`/`c32` width changes, empty identities,
 mixed-size split combines, layout parity and gapped-planner refusals.
 `test_kernels` adds explicit-dtype scan pair/layout/empty coverage, exact
 integer wrapping oracles, a condition-scaled floating cancellation fixture,
-and foreign-stream pending-producer controls for a mixed reduction and scan.
+foreign-stream pending-producer controls for a mixed reduction and scan, and
+`index_select`/`index_put` parity against CPU including duplicate-index
+last-wins and range/shape error no-write cells. `test_indexing` is the shared direct-call
+indexing suite: `nonzero` count/fill and coordinate order,
+`mask_select`/`mask_fill`, fancy gather/scatter, duplicate last-write-wins,
+in-range mixed casts and exact-bit same-dtype stores, foreign-stream ordering,
+alloc-trace witnesses, capacity canaries and error/no-write cases; the HIP
+entry links the same source.
 
 CUDA-only files, with the reason:
 
@@ -171,18 +178,20 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (348 tests)
+## Enabled subset (422 tests)
 
 | Category | Shared files |
 |---|---|
 | `creation` | `test_arange`, `test_eye`, `test_full`, `test_from_scalar`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
+| `indexing` | `test_array_index`, `test_array_index_assign`, `test_indexing`, `test_index_put_mask_assign`, `test_mask_select` |
 | `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_dtype`, `test_std`, `test_sum`, `test_var` |
+| `searching` | `test_nonzero` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
 
@@ -208,8 +217,8 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
 | `reduction` | `test_reduce_args` | the unraveled-arg reduction (index-tuple output) is deferred by name; the file names no host closures |
 | `reduction` | `test_reduce_stride0` | whole-array and mixed-axis contractions combining stride-1 and stride-0 axes are refused as not one contiguous block; the complete file is 2/4 on CUDA hardware |
-| `indexing` | all files | `array_index`, boolean-mask indexing, and `nonzero` are not implemented (scalar `get_index` is available) |
-| `searching` | all files | `nonzero` and `searchsorted` are not implemented |
+| `indexing` | `test_put_along_axis`, `test_take_along_axis` | device index buffers would need a range read-back on every call, and no core caller needs them; host/array indices and masks are enabled |
+| `searching` | `test_nonzero_custom`, `test_searchsorted` | custom `ExtZero` predicates and `i128`/`u128` are outside the CUDA dtype set; `searchsorted` is not implemented |
 | `set` | all files | `unique_*` and `isin` are not implemented |
 | `sorting` | all files | `sort`/`argsort` kernels are not implemented |
 | `test_issues` | `issue_7`, `issue_77` | not backend-parameterized: `issue_77` hardcodes `DeviceCpuSerial`, `issue_7` uses the device-less `asarray` overloads (`DeviceCpu`); neither exercises the entry device |
@@ -295,6 +304,38 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   `minimum`/`maximum` reductions stay order-independent on the device.
 - `TensorAny::as_ptr` on CUDA returns a device address. Tests compare it with
   other pointers from the same storage; they do not dereference it.
+- Indexing and searching use the shared `adv_index_ops` module:
+  `test_array_index`, `test_array_index_assign`, `test_indexing`,
+  `test_index_put_mask_assign`, `test_mask_select` and `test_nonzero` are
+  enabled. `test_put_along_axis`/`test_take_along_axis` remain excluded because
+  device index buffers would need a per-call range read-back; `test_nonzero_custom`
+  is excluded because custom `ExtZero` predicates (and `i128`/`u128`) are outside
+  the CUDA dtype set; `searchsorted`, sort/argsort and unique/isin remain
+  unimplemented. `nonzero` returns coordinates in the device default order;
+  `mask_select` follows that order and writes canonical device-order placement.
+- `index_put` allows repeated indices and keeps the last occurrence in the host
+  `indices` list, independent of the device default order; `array_index_assign`
+  and `mask_assign` keep the device-order last-write-wins rule. Array-valued
+  assignment and `index_put` require the post-broadcast value shape to equal the
+  selection shape; `mask_fill` rejects a broadcasted destination, and
+  array-valued `mask_assign` declines a 0-d mask. `test_index_put_mask_assign`
+  covers these tensor-level rules and no-write behavior; `test_indexing` covers
+  direct calls, capacity canaries, noncanonical indexers, foreign streams,
+  alloc-trace witnesses, exact-bit same-dtype stores and in-range mixed casts.
+- Accepted indexing costs are host staging, not throughput claims: device index
+  tensors are resolved element by element through device storage; boolean masks
+  run the `nonzero` count/fill path, and a borrowed array-valued mask is
+  materialized once. `nonzero` and `mask_select` pay a count read-back and
+  count/scan/emit launches (tensor-level `mask_select` repeats the count, and
+  `nonzero`'s fill reruns the count); `mask_select` emits each selected trailing
+  block's elements serially; `array_index_assign` runs base positions in parallel
+  but visits broadcast positions serially; `index_put` pays an `O(n log n)` host
+  winner plan and pair-table upload per nonempty call. No indexing kernel uses
+  atomics: compaction uses deterministic count/scan/emit launches, and duplicate scatter
+  writes are settled by the serial per-base visit order or the host winner plan.
+  Half/bfloat16 `nonzero` subnormal and mixed-cast behavior are measured by the
+  hardware suite rather than a portable FTZ or cast-parity guarantee;
+  complex-to-real casts remain absent.
 - Plain `cumulative_sum`/`cumulative_prod` support integer, `f32`/`f64`, and
   `c32`/`c64` inputs, including `include_initial`. Complex parity is claimed for
   ordinary finite, in-range values with explicit component tolerances for

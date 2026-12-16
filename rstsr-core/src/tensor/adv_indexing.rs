@@ -846,25 +846,31 @@ where
 /// number of true entries.
 ///
 /// The mask entries are visited in the device default order, and the selected
-/// elements (for a prefix mask, each trailing block) are emitted in that same
-/// order — row-major under [`RowMajor`], column-major under [`ColMajor`]. The
-/// result's memory arrangement likewise follows the device default order. This
-/// is intentionally *not* the Python array API rule, which prescribes
+/// elements (for a prefix mask, each trailing block) appear along the count
+/// axis in that same order — row-major under [`RowMajor`], column-major under
+/// [`ColMajor`]; block `j` (the `j`-th true mask entry) is the logical slice
+/// `out[j, ...]`. The result is allocated contiguously in the device default
+/// order, so under [`ColMajor`] the count axis is the fastest and a block's
+/// trailing elements are strided by `count` in memory rather than adjacent.
+/// This is intentionally *not* the Python array API rule, which prescribes
 /// row-major (C-style) iteration of a boolean index array regardless of
 /// device; RSTSR keeps its device-order convention for flattened visit
 /// orders, as in [`crate::tensor::nonzero::nonzero`].
+///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`impl TensorViewAPI<Type = T, Backend = B>`][TensorViewAPI]: the source tensor.
 /// - `mask`: [`impl TensorViewAPI<Type = bool, Backend = B>`][TensorViewAPI]: the mask; at most
 ///   `x.ndim()` axes, each matching the corresponding leading axis of `x` (a zero-size axis selects
-///   nothing).
+///   nothing; a 0-d mask selects all or nothing and always adds a count axis of length 0 or 1).
 ///
 /// # Returns
 ///
 /// - [`Tensor<T, B, IxD>`][`Tensor`]: the selected elements, owning its data, shaped `(count,) +
-///   x.shape[mask.ndim() ..]`, where `count` is the number of true entries.
+///   x.shape[mask.ndim() ..]`, where `count` is the number of true entries, in the contiguous
+///   device-order layout (block `j` at logical `out[j, ...]`).
 ///
 /// # Examples
 ///
@@ -877,6 +883,47 @@ where
 /// println!("{}", rt::mask_select(&a, &mask));
 /// // [ 0 2 7 10]
 /// # assert_eq!(rt::mask_select(&a, &mask).to_vec(), vec![0, 2, 7, 10]);
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The selection sequence and the result arrangement both follow the device default order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::arange((12, &device)).into_shape([3, 4]);
+/// let mask = rt::tensor_from_nested!(
+///     [[true, false, true, false], [false, false, false, true], [false, false, true, false]],
+///     &device
+/// );
+/// println!("{}", rt::mask_select(&a, &mask));
+/// // [ 0 2 7 10]
+/// # assert_eq!(format!("{}", rt::mask_select(&a, &mask)), "[ 0 2 7 10]");
+///
+/// device.set_default_order(ColMajor);
+/// let a = rt::tensor_from_nested!([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]], &device);
+/// let mask = rt::tensor_from_nested!(
+///     [[true, false, true, false], [false, false, false, true], [false, false, true, false]],
+///     &device
+/// );
+/// println!("{}", rt::mask_select(&a, &mask));
+/// // [ 0 2 10 7]
+/// # assert_eq!(format!("{}", rt::mask_select(&a, &mask)), "[ 0 2 10 7]");
+///
+/// // a prefix mask selects whole trailing blocks; `out` is F-contiguous
+/// let a = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &device);
+/// let mask = rt::tensor_from_nested!([true, false, true], &device);
+/// let out = rt::mask_select(&a, &mask);
+/// println!("{out}");
+/// // [[ 0 1]
+/// //  [ 4 5]]
+/// # assert_eq!(format!("{out}"), "[[ 0 1]\n [ 4 5]]");
+/// let mem = out.into_shape([-1]).to_vec();
+/// println!("{mem:?}");
+/// // [0, 4, 1, 5]
+/// # assert_eq!(mem, vec![0, 4, 1, 5]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -947,6 +994,7 @@ where
     let mask = mask.view();
     let device = tensor.device().clone();
     rstsr_assert!(device.same_device(mask.device()), DeviceMismatch)?;
+    rstsr_assert!(!tensor.layout().is_broadcasted(), InvalidLayout, "cannot assign to broadcasted tensor")?;
     check_mask_axes(tensor.layout(), mask.layout())?;
     let la = tensor.layout().clone();
     device.mask_fill(tensor.raw_mut(), &la, mask.raw(), mask.layout(), value)
@@ -958,12 +1006,15 @@ where
 /// See [`mask_select`] for the mask-shape contract. Only a scalar `value` is
 /// supported.
 ///
+/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`&mut TensorAny<R, T, B, DA>`][TensorAny]: the destination; must not be a
 ///   broadcasted view.
 /// - `mask`: [`impl TensorViewAPI<Type = bool, Backend = B>`][TensorViewAPI]: the mask; at most
-///   `x.ndim()` axes matching `x`'s leading axes (see [`mask_select`]).
+///   `x.ndim()` axes matching `x`'s leading axes (see [`mask_select`]); a 0-d mask fills all
+///   elements if true and none if false.
 /// - `value`: `T`: the scalar written into every selected element.
 ///
 /// # Examples
@@ -990,7 +1041,8 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if the mask has more axes than `x`, or an axis whose size is neither `x`'s nor zero.
+/// - Panics if `tensor` is a broadcasted view, the mask has more axes than `x`, or an axis whose
+///   size is neither `x`'s nor zero.
 ///
 /// For a fallible version, use [`mask_fill_f`].
 ///
@@ -1306,6 +1358,13 @@ where
     let sel_layout: Layout<IxD> = sel_shape.new_contig(None, order);
     let lvalue0 = value.layout().to_dim::<IxD>()?;
     let (_, lvalue) = broadcast_layout_to_first(&sel_layout, &lvalue0, order)?;
+    rstsr_assert!(
+        lvalue.shape() == sel_layout.shape(),
+        InvalidLayout,
+        "value cannot broadcast to the selection shape (broadcast value shape {:?}, selection shape {:?})",
+        lvalue.shape(),
+        sel_layout.shape()
+    )?;
     let la = tensor.layout().to_dim::<IxD>()?;
     device.index_put(tensor.raw_mut(), &la, axis, &indices, value.raw(), &lvalue)
 }
@@ -1313,8 +1372,28 @@ where
 /// Writes a broadcastable value along one axis at a host index list. The
 /// inverse of [`index_select`].
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders.
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// </div>
+///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
+/// For any value accepted under both orders (for example, any value whose shape
+/// equals the selection shape), the selected elements and the written values are
+/// order-independent. Broadcast acceptance is order-specific: when `value` has
+/// fewer axes than the selection shape or carries size-1 axes, dimensions align
+/// from the last axis under [`RowMajor`] and from the first axis under
+/// [`ColMajor`], so a value accepted by one order may be rejected by the other.
+///
+/// Repeated indices are allowed. The operation behaves as if each selected slice were written in
+/// `indices` order, so when an index occurs more than once, the last occurrence in `indices` wins.
+/// That winner is independent of the device default order; only the broadcast acceptance of
+/// `value` above is order-specific. `value` still has to match the full selection shape, including
+/// slices overwritten by a later duplicate.
 ///
 /// # Parameters
 ///
@@ -1322,7 +1401,10 @@ where
 /// - `axis`: the axis to write along (negative counts from the back).
 /// - `indices`: the indices to write at, anything that converts into
 ///   [`AxesIndex<isize>`][AxesIndex].
-/// - `value`: the values to write, broadcast to the selection shape and cast to `T`.
+/// - `value`: the values to write, broadcast to the selection shape and cast to `T`. After
+///   broadcasting, its shape must equal the selection shape (a broadcast that would enlarge the
+///   selection is rejected). Broadcast alignment follows the device default order (see the notice
+///   above).
 ///
 /// # Examples
 ///
@@ -1338,6 +1420,42 @@ where
 /// //  [ 0 0]
 /// //  [ 3 4]]
 /// # assert_eq!(a.reshape([-1]).to_vec(), vec![1, 2, 0, 0, 3, 4]);
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// Under [`RowMajor`], the length-3 value below broadcasts across the two selected rows; under
+/// [`ColMajor`] it would align against the leading axis and is rejected. A selection-shaped value
+/// works under either order and writes the same values:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let row = rt::tensor_from_nested!([10, 20, 30], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// rt::index_put(&mut a, 0, [0, 1], &row);
+/// println!("{a}");
+/// // [[ 10 20 30]
+/// //  [ 10 20 30]]
+/// # assert_eq!(format!("{a}"), "[[ 10 20 30]\n [ 10 20 30]]");
+///
+/// device.set_default_order(ColMajor);
+/// let rows = rt::tensor_from_nested!([[10, 20, 30], [40, 50, 60]], &device);
+/// let mut b: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// rt::index_put(&mut b, 0, [0, 1], &rows);
+/// println!("{b}");
+/// // [[ 10 20 30]
+/// //  [ 40 50 60]]
+/// # assert_eq!(format!("{b}"), "[[ 10 20 30]\n [ 40 50 60]]");
+///
+/// let row = rt::tensor_from_nested!([10, 20, 30], &device);
+/// let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// let rejected = rt::index_put_f(&mut c, 0, [0, 1], &row);
+/// println!("broadcast rejected under ColMajor: {}", rejected.is_err());
+/// // broadcast rejected under ColMajor: true
+/// # assert!(rejected.is_err());
+/// # assert_eq!(format!("{c}"), "[[ 0 0 0]\n [ 0 0 0]]");
 /// ```
 ///
 /// # Overload List
@@ -1376,8 +1494,9 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if `axis` is out of range, an index is out of range, the value cannot broadcast to the
-///   selection shape, the devices differ, or the destination is a broadcasted view.
+/// - Panics if `axis` is out of range, an index is out of range, the value cannot broadcast to (or,
+///   after broadcasting, does not match) the selection shape, the devices differ, or the
+///   destination is a broadcasted view.
 ///
 /// For a fallible version, use [`index_put_f`].
 ///
@@ -1451,7 +1570,28 @@ where
 /// array-valued form, which routes through [`array_index_assign`] (the mask's
 /// `nonzero` coordinates become index arrays). The mask is materialized into an
 /// owned tensor, as [`array_index`] does for boolean masks, so a borrowed mask
-/// is copied once.
+/// is copied once. The value follows [`array_index_assign`]'s shape rule: after
+/// broadcasting it must equal the selected shape, and a broadcast that would
+/// enlarge the selection is rejected. A zero-dimensional boolean mask is
+/// declined for this array-valued form (`UnImplemented`), unlike [`mask_fill`]
+/// and [`mask_select`], which accept a 0-d mask (it always adds a count axis of
+/// length 0 or 1).
+///
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// </div>
+///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
+/// The mask is lowered to its `nonzero` coordinates in the device default order; for a mask of
+/// rank two or more the count-axis mapping of `value` therefore follows that visit order, so the
+/// same value can be written to different selected elements under [`ColMajor`] than under
+/// [`RowMajor`] (see the example below). Repeated selected positions also follow
+/// [`array_index_assign`]'s duplicate-write rule.
 ///
 /// # Parameters
 ///
@@ -1460,7 +1600,8 @@ where
 /// - `mask`: [`impl TensorViewAPI<Type = bool, Backend = B>`][TensorViewAPI]: the mask; `dm <=
 ///   x.ndim` axes matching `x`'s leading axes (see [`mask_select`]).
 /// - `value`: [`impl TensorViewAPI<Type = U, Backend = B>`][TensorViewAPI]: the values to write,
-///   broadcast to the selected shape and cast from `U` to `T`.
+///   broadcast to the selected shape and cast from `U` to `T`. After broadcasting, its shape must
+///   equal the selected shape (a broadcast that would enlarge the selection is rejected).
 ///
 /// # Examples
 ///
@@ -1479,6 +1620,35 @@ where
 /// # assert_eq!(a.reshape([-1]).to_vec(), vec![1, 2, 0, 0, 3, 4]);
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The mask's `nonzero` visit order decides which element of `value` each selected position
+/// receives:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let mask = rt::tensor_from_nested!([[false, true], [true, false]], &device);
+/// let vals = rt::tensor_from_nested!([10, 20], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 2], &device));
+/// rt::mask_assign(&mut a, &mask, &vals);
+/// println!("{a}");
+/// // [[ 0 10]
+/// //  [ 20 0]]
+/// # assert_eq!(format!("{a}"), "[[ 0 10]\n [ 20 0]]");
+///
+/// device.set_default_order(ColMajor);
+/// let mask = rt::tensor_from_nested!([[false, true], [true, false]], &device);
+/// let vals = rt::tensor_from_nested!([10, 20], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 2], &device));
+/// rt::mask_assign(&mut a, &mask, &vals);
+/// println!("{a}");
+/// // [[ 0 20]
+/// //  [ 10 0]]
+/// # assert_eq!(format!("{a}"), "[[ 0 20]\n [ 10 0]]");
+/// ```
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `x[mask] = value`
@@ -1488,8 +1658,8 @@ where
 /// # Panics
 ///
 /// - Panics if the mask has more axes than `x`, an axis whose size is neither `x`'s nor zero, the
-///   value cannot broadcast to the selected shape, the devices differ, or the destination is a
-///   broadcasted view.
+///   value cannot broadcast to (or, after broadcasting, does not match) the selected shape, the
+///   devices differ, or the destination is a broadcasted view.
 ///
 /// For a fallible version, use [`mask_assign_f`].
 ///
@@ -1750,31 +1920,62 @@ mod test {
 
     #[test]
     fn test_mask_indexing_workable() {
-        #[cfg(not(feature = "col_major"))]
-        {
-            let device = DeviceCpu::default();
-            let a = arange((12, &device)).into_shape([3, 4]);
+        let mut device = DeviceCpu::default();
+        device.set_default_order(RowMajor);
+        let a = arange((12, &device)).into_shape([3, 4]);
 
-            // full mask: 1-D result in row-major visit order
-            let m = asarray((
-                vec![true, false, true, false, false, false, false, true, false, false, true, false],
-                &device,
-            ))
-            .into_shape([3, 4]);
-            let out = a.mask_select(&m);
-            assert_eq!(out.shape(), &vec![4]);
-            assert_eq!(out.to_vec(), vec![0, 2, 7, 10]);
+        // full mask: 1-D result in row-major visit order
+        let m =
+            asarray((vec![true, false, true, false, false, false, false, true, false, false, true, false], &device))
+                .into_shape([3, 4]);
+        let out = a.mask_select(&m);
+        assert_eq!(out.shape(), &vec![4]);
+        assert_eq!(out.to_vec(), vec![0, 2, 7, 10]);
 
-            // prefix mask: (count,) + the trailing shape
-            let pm = asarray((vec![true, false, true], &device));
-            let out = a.mask_select(&pm);
-            assert_eq!(out.shape(), &vec![2, 4]);
-            assert_eq!(out.into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 8, 9, 10, 11]);
+        // prefix mask: (count,) + the trailing shape
+        let pm = asarray((vec![true, false, true], &device));
+        let out = a.mask_select(&pm);
+        assert_eq!(out.shape(), &vec![2, 4]);
+        assert_eq!(out.into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 8, 9, 10, 11]);
 
-            // scatter a scalar into the true positions
-            let mut c = zeros(([3, 4], &device));
-            c.mask_fill(&m, 9);
-            assert_eq!(c.into_shape([-1]).to_vec(), vec![9, 0, 9, 0, 0, 0, 0, 9, 0, 0, 9, 0]);
+        // scatter a scalar into the true positions
+        let mut c = zeros(([3, 4], &device));
+        c.mask_fill(&m, 9);
+        assert_eq!(c.into_shape([-1]).to_vec(), vec![9, 0, 9, 0, 0, 0, 0, 9, 0, 0, 9, 0]);
+
+        // column-major device: block `j` sits at logical `out[j, ...]`
+        let mut device_col = DeviceCpu::default();
+        device_col.set_default_order(ColMajor);
+        let i = arange((3, &device_col)).into_shape([3, 1]);
+        let j = arange((4, &device_col)).into_shape([1, 4]);
+        let a_col = i * 4 + j;
+        let pm_col = asarray((vec![true, false, true], &device_col));
+        let out = a_col.mask_select(&pm_col);
+        assert_eq!(out.shape(), &vec![2, 4]);
+        assert_eq!(out.stride(), &vec![1, 2]);
+        for r in 0..2 {
+            for cc in 0..4 {
+                let expected = if r == 0 { cc } else { 8 + cc };
+                assert_eq!(out.i((r, cc)).to_scalar(), expected);
+            }
+        }
+        // F-contiguous storage: offset `j + 2 * t`
+        assert_eq!(out.into_shape([-1]).to_vec(), vec![0, 8, 1, 9, 2, 10, 3, 11]);
+
+        // full-rank mask visit order under column-major
+        let a2 = tensor_from_nested!([[0, 1], [2, 3]], &device_col);
+        let m2 = tensor_from_nested!([[false, true], [true, false]], &device_col);
+        assert_eq!(a2.mask_select(&m2).to_vec(), vec![2, 1]);
+
+        // scatter under column-major writes the same logical positions
+        let mut c = tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device_col);
+        let mf = tensor_from_nested!([[true, false, true], [false, true, false]], &device_col);
+        c.mask_fill(&mf, 9);
+        let expected = [[9, 1, 9], [3, 9, 5]];
+        for (r, expected_row) in expected.iter().enumerate() {
+            for (cc, &want) in expected_row.iter().enumerate() {
+                assert_eq!(c.i((r, cc)).to_scalar(), want);
+            }
         }
     }
 
@@ -1893,6 +2094,22 @@ mod test {
         let mut c: Tensor<f64, _> = zeros(([3, 2], &device));
         c.index_put(1, [0, 1], full(([3, 1], 5.0f64, &device)));
         assert_eq!(c.into_shape([-1]).to_vec(), vec![5., 5., 5., 5., 5., 5.]);
+
+        // a broadcast that would enlarge the selection is rejected before write
+        let mut d = arange((6, &device)).into_shape([3, 2]);
+        let oversized = tensor_from_nested!([[7, 8], [9, 10]], &device);
+        let err = d.index_put_f(0, [1], oversized).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert_eq!(d.into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 4, 5]);
+
+        // empty selection: broadcastable values accepted, incompatible rejected
+        let mut e = arange((6, &device)).into_shape([3, 2]);
+        let empty: Vec<isize> = Vec::new();
+        e.index_put(0, empty.clone(), full(([1, 2], 1i32, &device)));
+        assert_eq!(e.clone().into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 4, 5]);
+        let err = e.index_put_f(0, empty, full(([2, 2], 1i32, &device))).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert_eq!(e.into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 4, 5]);
     }
 
     #[test]
@@ -1904,5 +2121,24 @@ mod test {
         let mask = asarray((vec![true, false, true], &device));
         a.mask_assign(&mask, full(([2, 2], 1.5f64, &device)));
         assert_eq!(a.into_shape([-1]).to_vec(), vec![1.5, 1.5, 0.0, 0.0, 1.5, 1.5]);
+
+        // a broadcast that would enlarge the selection is rejected before write
+        let mut b: Tensor<i32, _> = zeros(([3, 2], &device));
+        let one_row = asarray((vec![true, false, false], &device));
+        let err = b.mask_assign_f(&one_row, tensor_from_nested!([[7, 8], [9, 10]], &device)).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert_eq!(b.clone().into_shape([-1]).to_vec(), vec![0, 0, 0, 0, 0, 0]);
+
+        // 0-d bool masks remain declined for array-valued mask_assign
+        let mask0 = full(([], true, &device));
+        let err = b.mask_assign_f(&mask0, full(([1, 2, 2], 0i32, &device))).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "got {err}");
+
+        // mask_fill rejects a broadcasted destination before writing
+        let mut bc = full(([3], 0i32, &device)).into_broadcast(vec![2, 3]);
+        let mask = tensor_from_nested!([true, false], &device);
+        let err = bc.mask_fill_f(&mask, 7).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert_eq!(bc.raw().to_vec(), vec![0, 0, 0]);
     }
 }

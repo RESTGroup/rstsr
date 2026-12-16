@@ -11,6 +11,31 @@ use rstsr::prelude::*;
 use super::CATEGORY;
 use crate::TESTCFG;
 
+/// Build a row-major logical tensor from C-order values, independent of the
+/// device's default order.
+fn logical_isize(device: &DeviceType, values: Vec<isize>, shape: Vec<usize>) -> Tensor<isize, DeviceType, IxD> {
+    rt::asarray((values, shape.c(), device))
+}
+
+/// Logical row-major values of a tensor, independent of its memory arrangement.
+fn logical_flat<T: Clone + Copy>(tensor: &TensorCow<'_, T, DeviceType, IxD>) -> Vec<T> {
+    let shape = tensor.shape().clone();
+    let n: usize = shape.iter().product();
+    let mut out = Vec::with_capacity(n);
+    let mut idx = vec![0_usize; shape.len()];
+    for _ in 0..n {
+        out.push(tensor.i(idx.clone()).to_scalar());
+        for d in (0..shape.len()).rev() {
+            idx[d] += 1;
+            if idx[d] < shape[d] {
+                break;
+            }
+            idx[d] = 0;
+        }
+    }
+    out
+}
+
 /// Parse the index spec of a generated case: tokens separated by `|`, each of
 /// `I<n>` (integer), `S<a>:<b>:<c>` (slice), `A<d0>x..:<v..>` (index array),
 /// `N` (new axis) or `E` (ellipsis).
@@ -42,7 +67,7 @@ fn parse_indexers(device: &DeviceType, spec: &str) -> ArrayIndexArgs<DeviceType>
                 let (shape_txt, values_txt) = token[1..].split_once(':').unwrap();
                 let shape = shape_txt.split('x').map(|s| s.parse::<usize>().unwrap()).collect::<Vec<_>>();
                 let values = values_txt.split(',').map(|s| s.parse::<isize>().unwrap()).collect::<Vec<_>>();
-                let index = rt::asarray((values, device)).into_shape(shape);
+                let index = logical_isize(device, values, shape);
                 indexers.push(ArrayIndexer::ArrayIndex(index));
             },
             "N" => indexers.push(ArrayIndexer::Basic(Indexer::Insert)),
@@ -593,6 +618,98 @@ mod custom_array_index {
         }
         assert!(NUMPY_CASES.len() >= 100, "expected a substantial case set, got {}", NUMPY_CASES.len());
     }
+
+    /// Whether a generated spec puts its advanced indexers apart (so the
+    /// placement rule moves them to the front/back), and the broadcast rank of
+    /// its index arrays.
+    fn advanced_layout_of_spec(spec: &str) -> (bool, usize) {
+        let tokens: Vec<&str> = spec.split('|').filter(|token| !token.is_empty()).collect();
+        let mut first_adv = None;
+        let mut last_adv = None;
+        let mut bulk_ndim = 0;
+        for (i, token) in tokens.iter().enumerate() {
+            let is_adv = token.starts_with('I') || token.starts_with('A');
+            if !is_adv {
+                continue;
+            }
+            first_adv.get_or_insert(i);
+            last_adv = Some(i);
+            if let Some(rest) = token.strip_prefix('A') {
+                let shape_txt = rest.split_once(':').map(|(shape, _)| shape).unwrap_or(rest);
+                bulk_ndim = bulk_ndim.max(if shape_txt.is_empty() { 0 } else { shape_txt.split('x').count() });
+            }
+        }
+        let displaced = match (first_adv, last_adv) {
+            (Some(first), Some(last)) => {
+                tokens[first..=last].iter().any(|token| !(token.starts_with('I') || token.starts_with('A')))
+            },
+            _ => false,
+        };
+        (displaced, bulk_ndim)
+    }
+
+    /// The registered col-major divergence (`col-major-transfer`): replay all
+    /// generated cases under `ColMajor`. Together runs are arrangement-invariant
+    /// (same logical shape and values as NumPy); a displaced run moves the
+    /// broadcast block from the front (`bulk + base`) to the back
+    /// (`base + bulk`), and the logical values are the corresponding transpose
+    /// of the row-major result. This pins the replay/logical parity of the
+    /// whole NumPy case set, including new axes and zero-width ellipses.
+    #[test]
+    fn test_numpy_generated_col_major_replay() {
+        crate::specify_test!("test_numpy_generated_col_major_replay");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(ColMajor);
+
+        for (shape, spec, out_shape, values) in NUMPY_CASES {
+            let shape =
+                shape.split(',').filter(|s| !s.is_empty()).map(|s| s.parse::<usize>().unwrap()).collect::<Vec<_>>();
+            let out_shape = if out_shape.is_empty() {
+                vec![]
+            } else {
+                out_shape.split(',').map(|s| s.parse::<usize>().unwrap()).collect::<Vec<_>>()
+            };
+            let values = if values.is_empty() {
+                vec![]
+            } else {
+                values.split(',').map(|s| s.parse::<isize>().unwrap()).collect::<Vec<_>>()
+            };
+            let case = format!("{shape:?};{spec}");
+            let size = shape.iter().product::<usize>();
+            let a = logical_isize(&device, (0..size as isize).collect(), shape);
+            let out = a.array_index(parse_indexers(&device, spec));
+            let got = logical_flat(&out);
+            let (displaced, bulk_ndim) = advanced_layout_of_spec(spec);
+            if !displaced || bulk_ndim == 0 {
+                assert_eq!(&out.shape()[..], out_shape.as_slice(), "shape mismatch for col-major case: {case}");
+                assert_eq!(got, values, "value mismatch for col-major case: {case}");
+                continue;
+            }
+            let base_ndim = out_shape.len() - bulk_ndim;
+            let col_shape: Vec<usize> =
+                out_shape[bulk_ndim..].iter().chain(out_shape[..bulk_ndim].iter()).copied().collect();
+            assert_eq!(&out.shape()[..], col_shape.as_slice(), "shape mismatch for col-major displaced case: {case}");
+            let mut row_multi = vec![0_usize; out_shape.len()];
+            let mut expected = vec![0_isize; values.len()];
+            for (row_flat, &value) in values.iter().enumerate() {
+                let mut rem = row_flat;
+                for d in (0..out_shape.len()).rev() {
+                    row_multi[d] = rem % out_shape[d];
+                    rem /= out_shape[d];
+                }
+                let mut col_flat = 0_usize;
+                for d in 0..base_ndim {
+                    col_flat = col_flat * col_shape[d] + row_multi[bulk_ndim + d];
+                }
+                for d in 0..bulk_ndim {
+                    col_flat = col_flat * col_shape[base_ndim + d] + row_multi[d];
+                }
+                expected[col_flat] = value;
+            }
+            assert_eq!(got, expected, "value mismatch for col-major displaced case: {case}");
+        }
+    }
 }
 
 /// Device-order behavior of `array_index` — rstsr's own convention, recorded
@@ -1018,11 +1135,20 @@ mod device_order {
         // an n-dimensional mask: the count axis follows the device's `nonzero`
         // visit order, so the column-major result is NOT the row-major one
         // re-arranged — the values at a multi-index differ
-        // built from a logical grid, so both devices hold the same mask
-        // whatever their layout (the flat-listing construction trap)
+        // built from a nested grid, so both devices hold the same logical mask
+        // (the flat-listing construction trap)
         let build_mask = |device: &DeviceType| {
-            let grid = rt::arange((5, device)).into_shape([5, 1]) * 5 + rt::arange((5, device)).into_shape([1, 5]);
-            grid.map(|v| *v == 3 || *v == 17) // trues at (0, 3) and (3, 2)
+            // trues at (0, 3) and (3, 2)
+            rt::tensor_from_nested!(
+                [
+                    [false, false, false, true, false],
+                    [false, false, false, false, false],
+                    [false, false, false, false, false],
+                    [false, false, true, false, false],
+                    [false, false, false, false, false],
+                ],
+                device
+            )
         };
         let mask_row = build_mask(&dev_row);
         let mask_col = build_mask(&dev_col);

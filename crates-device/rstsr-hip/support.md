@@ -155,6 +155,12 @@ crates share one physical implementation; see ADR-0018):
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report
   (`Display` of `ComputeCapabilities` names HIP libraries and `gfx` arch).
+- **Indexing and searching**: `index_select`, `index_put` (duplicate
+  destinations keep the last occurrence in the host `indices` list),
+  `array_index` (integer and boolean-mask indexers), `array_index_assign`
+  (with `mask_assign`), `mask_select`, `mask_fill` and `nonzero` over the
+  shared CUDA/HIP kernels; ordering, dtype, cost and exclusion details are in
+  *Indexing and searching* below.
 - **Linalg**: the 25 current linalg entries and their solver routes, with the
   HIP-specific policies and refusals below; `pack_tri`/`unpack_tri` over the
   shared kernels (every supported dtype; unpack is the CPU `ComplexFloat` set).
@@ -162,6 +168,73 @@ crates share one physical implementation; see ADR-0018):
   canonical HIP aliases (`DeviceHip`, `HipBuffer`, `HipStreamObj`, `HipEvent`,
   `Hip*` traits, ...) alongside the shared `Cuda*` spellings (compatibility).
 - **Optional hipTensor** (`hiptensor`): einsum/tensordot through hipTensor.
+
+## Indexing and searching
+
+These families use the shared CUDA/HIP implementation (`adv_index_ops`), so the
+semantics and costs below are identical on both backends; there is no separate
+HIP kernel route. Implemented operations are `index_select`, `index_put`,
+`array_index` (integer and boolean-mask indexers), `array_index_assign`
+(including array-valued `mask_assign`), `mask_select`, `mask_fill` and
+`nonzero`.
+
+**Ordering and shape rules.** `nonzero` returns one coordinate tensor per
+dimension in the device default order; `mask_select` visits the mask in that
+order and writes the canonical device-order layout (`out[j, ...]` for selected
+block `j`). `array_index` reads indexers and visits broadcast dimensions in the
+device default order; when its integer index arrays stay together, the values
+are order-independent and only the arrangement follows the default order.
+`array_index_assign` keeps the device-order last-write-wins rule for duplicate
+destinations (parallel over base positions, serial over broadcast positions per
+base), and `mask_assign` inherits the mask's `nonzero` visit order. `index_put`
+allows repeated indices and keeps the **last occurrence in the host `indices`
+list**, independent of the device default order. Array-valued assignment and
+`index_put` require the post-broadcast value shape to equal the selection shape;
+`mask_fill` rejects a broadcasted destination, and array-valued `mask_assign`
+declines a 0-d mask (`UnImplemented`).
+
+**Dtypes and copies.** `nonzero` covers `CudaDType + CudaEqCmp` (bool, integer,
+float, half/bfloat16 and complex); `index_select`, the mask family and fancy
+gather cover `CudaDType`, and `index_put`/`array_index_assign` additionally
+require `DTypeCastAPI<TC>` for the value. Same-dtype stores are raw and preserve
+exact bits (NaN payloads, signed zero, subnormals). Mixed-dtype stores use the C
+conversion path, which differs from Rust's saturating `as` for NaN and
+out-of-range inputs; the shared tests cover in-range finite casts only and claim
+no cast parity outside that set, and complex-to-real casts remain absent.
+Half/bfloat16 `nonzero` compares through float and includes subnormal probes in
+the hardware suites as measured evidence, not a portable FTZ guarantee; cast
+parity beyond the tested finite in-range set is not claimed.
+
+**Accepted costs (no performance claims).** Device index tensors are resolved
+element by element through device storage before the launch; host index lists
+skip that read-back. Boolean index masks run the `nonzero` count/fill path, and a
+borrowed mask passed to array-valued assignment is materialized once. `nonzero`
+pays one count read-back and count/scan/emit launches (its fill reruns the
+count); tensor-level `mask_select` repeats the count before its own
+count/scan/emit launch. `mask_fill` is one elementwise launch. `array_index` runs one thread per output
+element; `array_index_assign` runs one thread per base position and visits
+broadcast positions serially; `mask_select` emits each selected trailing block's
+elements serially (`dm < da`, `B > 1`). `index_put` pays an `O(n log n)` host
+winner plan and pair-table upload per nonempty call; `index_select` uploads its
+host index vector. These are correctness-first choices, not throughput claims.
+No indexing kernel uses atomics: compaction uses deterministic count/scan/emit launches,
+`array_index_assign` resolves duplicate destinations by serial per-base visit
+order, and `index_put` resolves them in the host winner table before launch.
+
+**Streams and allocation.** The shared execution guards order foreign-stream
+inputs before the launch, record output ownership, and keep scratch and pair
+tables alive through enqueue; empty-broadcast paths return before indexer tables,
+guards or launches. The shared `test_indexing` hardware suite exercises both
+foreign-stream directions on each ordinal, and its alloc-trace witnesses (with
+the `alloc_trace` feature) cover device-allocation ownership of the tensor-level
+entries.
+
+**Absences.** `take_along_axis`/`put_along_axis` are not compiled because their
+index buffer lives on the device and range validation would need a read-back on
+every call (no core caller needs them). `searchsorted`, the sort/argsort kernels
+and the unique/isin family are not implemented, and custom `ExtZero` `nonzero`
+predicates plus `i128`/`u128` are outside the HIP dtype set. Their shared tests
+are compile-time unselected rather than rejected at runtime.
 
 ## Compute policies on HIP
 
@@ -264,6 +337,11 @@ These are library limitations of the tested hipSOLVER/rocSOLVER versions, not
 permanent API decisions; they are re-examined when the vendor ships the
 missing or corrected routines.
 
+The indexing/searching compile-time absences listed under *Indexing and
+searching* (take/put-along-axis, `searchsorted`, sort/unique/isin, and custom
+`ExtZero`/`i128`/`u128` `nonzero`) have no HIP trait implementation, so no
+runtime refusal is reached; they are not vendor-library limitations.
+
 ## hipTensor availability
 
 `hiptensor` is optional and off by default. Availability is decided per
@@ -292,11 +370,13 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 ## Test surface
 
 Real entries: `entry_row_hip` (shared core conformance, including plain and
-explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
+explicit-dtype cumulative scans, dtype reductions and the shared
+indexing/searching files), `entry_linalg_hip` (shared linalg conformance, including
 standard `eig`/`eigvals`), `entry_develop` (HIP contracts: expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
-contracts, GEMM workspace selection, hipTensor capability probing, and
+contracts, direct indexing/searching hardware coverage, GEMM workspace selection,
+hipTensor capability probing, and
 mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected
 refusals are listed in [`tests/README.md`](tests/README.md). CI

@@ -83,6 +83,7 @@ mod test_cutensor_wrap;
 mod test_device_basic;
 mod test_einsum;
 mod test_host_read;
+mod test_indexing;
 mod test_kernel_public_api;
 mod test_kernels;
 mod test_linalg_builders;

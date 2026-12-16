@@ -184,6 +184,32 @@ mod doc_index_put {
         //  [ 2 3]
         //  [ 9 9]]
         assert_eq!(format!("{c}"), "[[ 0 1]\n [ 2 3]\n [ 9 9]]");
+
+        // broadcast acceptance is order-specific; a selection-shaped value works under both orders
+        let row = rt::tensor_from_nested!([10, 20, 30], &device);
+        let mut a: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        rt::index_put(&mut a, 0, [0, 1], &row);
+        println!("{a}");
+        // [[ 10 20 30]
+        //  [ 10 20 30]]
+        assert_eq!(format!("{a}"), "[[ 10 20 30]\n [ 10 20 30]]");
+
+        device.set_default_order(ColMajor);
+        let rows = rt::tensor_from_nested!([[10, 20, 30], [40, 50, 60]], &device);
+        let mut b: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        rt::index_put(&mut b, 0, [0, 1], &rows);
+        println!("{b}");
+        // [[ 10 20 30]
+        //  [ 40 50 60]]
+        assert_eq!(format!("{b}"), "[[ 10 20 30]\n [ 40 50 60]]");
+
+        let row = rt::tensor_from_nested!([10, 20, 30], &device);
+        let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        let rejected = rt::index_put_f(&mut c, 0, [0, 1], &row);
+        println!("broadcast rejected under ColMajor: {}", rejected.is_err());
+        // broadcast rejected under ColMajor: true
+        assert!(rejected.is_err());
+        assert_eq!(format!("{c}"), "[[ 0 0 0]\n [ 0 0 0]]");
     }
 }
 
@@ -217,5 +243,91 @@ mod doc_put_along_axis {
         let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
         rt::put_along_axis(&mut c, &idx, &vals, 1);
         assert_eq!(format!("{c}"), "[[ 10 0 30]\n [ 0 50 0]]");
+    }
+}
+
+mod doc_mask_select {
+    use super::*;
+    static FUNC: &str = "doc_mask_select";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::arange((12, &device)).into_shape([3, 4]);
+        let mask = rt::tensor_from_nested!(
+            [[true, false, true, false], [false, false, false, true], [false, false, true, false]],
+            &device
+        );
+        let out = rt::mask_select(&a, &mask);
+        println!("{out}");
+        // [ 0 2 7 10]
+        assert_eq!(format!("{out}"), "[ 0 2 7 10]");
+
+        device.set_default_order(ColMajor);
+        let a_col = rt::tensor_from_nested!([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]], &device);
+        let mask_col = rt::tensor_from_nested!(
+            [[true, false, true, false], [false, false, false, true], [false, false, true, false]],
+            &device
+        );
+        let out_col = rt::mask_select(&a_col, &mask_col);
+        println!("{out_col}");
+        // [ 0 2 10 7]
+        assert_eq!(format!("{out_col}"), "[ 0 2 10 7]");
+
+        let a_pref = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &device);
+        let mask_pref = rt::tensor_from_nested!([true, false, true], &device);
+        let out = rt::mask_select(&a_pref, &mask_pref);
+        println!("{out}");
+        // [[ 0 1]
+        //  [ 4 5]]
+        assert_eq!(format!("{out}"), "[[ 0 1]\n [ 4 5]]");
+        let mem = out.into_shape([-1]).to_vec();
+        println!("{mem:?}");
+        // [0, 4, 1, 5]
+        assert_eq!(mem, vec![0, 4, 1, 5]);
+    }
+}
+
+mod doc_mask_assign {
+    use super::*;
+    static FUNC: &str = "doc_mask_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let mut a: Tensor<i32, _> = rt::zeros(([3, 2], &device));
+        let mask = rt::asarray((vec![true, false, true], &device));
+        let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        rt::mask_assign(&mut a, &mask, &vals);
+        println!("{a}");
+        // [[ 1 2]
+        //  [ 0 0]
+        //  [ 3 4]]
+        assert_eq!(format!("{a}"), "[[ 1 2]\n [ 0 0]\n [ 3 4]]");
+
+        let mask2 = rt::tensor_from_nested!([[false, true], [true, false]], &device);
+        let vals2 = rt::tensor_from_nested!([10, 20], &device);
+        let mut b: Tensor<i32, _> = rt::zeros(([2, 2], &device));
+        rt::mask_assign(&mut b, &mask2, &vals2);
+        println!("{b}");
+        // [[ 0 10]
+        //  [ 20 0]]
+        assert_eq!(format!("{b}"), "[[ 0 10]\n [ 20 0]]");
+
+        device.set_default_order(ColMajor);
+        let mask2c = rt::tensor_from_nested!([[false, true], [true, false]], &device);
+        let vals2c = rt::tensor_from_nested!([10, 20], &device);
+        let mut c: Tensor<i32, _> = rt::zeros(([2, 2], &device));
+        rt::mask_assign(&mut c, &mask2c, &vals2c);
+        println!("{c}");
+        // [[ 0 20]
+        //  [ 10 0]]
+        assert_eq!(format!("{c}"), "[[ 0 20]\n [ 10 0]]");
     }
 }

@@ -81,8 +81,16 @@ where
 /// The inverse of [`DeviceIndexSelectAPI::index_select`]: the value read from
 /// `value` at the selection shape (the input shape with `axis` of length
 /// `indices.len()`) is written into `a` along `axis` at `indices`. Duplicate
-/// indices write the same destination more than once (last write wins), so this
-/// op is not parallelized. The value dtype `TA` is cast to `TC`.
+/// indices write the same destination slice more than once; the last occurrence
+/// in `indices` wins, independent of the device default order. Implementations
+/// may update the selected slices in parallel while preserving that winner. The
+/// value dtype `TA` is cast to `TC`.
+///
+/// Direct-call preconditions: `a` (the destination) must not share storage with
+/// `value`, because the CUDA/HIP scatter kernels read `value` while writing `a`
+/// and mark the two buffers restricted; implementations add no runtime alias
+/// check. The tensor-level entry detaches shared storage under its ownership and
+/// copy-on-write rules, so its safe API cannot form this alias.
 pub trait DeviceIndexPutAPI<TC, TA = TC>
 where
     Self: DeviceAPI<TC> + DeviceAPI<TA>,
@@ -114,8 +122,18 @@ where
 {
     /// Gather the blocks of `a` selected by `mask` into `c`.
     ///
-    /// `c` has capacity `count * B` (`count` = number of `true` entries in
-    /// `mask`), written front-to-back in the mask visit order.
+    /// `c` must have capacity at least `count * B` (`count` = number of `true`
+    /// entries in `mask`). The caller guarantees this capacity; implementations
+    /// do not validate it on the host, since `count` is only known on the
+    /// device. When `count == 0` nothing is written and any caller-provided
+    /// buffer is accepted, including an empty one or one shorter than `B`.
+    /// `c` is filled in the canonical contiguous device-order layout of
+    /// `(count,) + a.shape()[dm ..]` (C-contiguous under `RowMajor`,
+    /// F-contiguous under `ColMajor`): the block selected by the `j`-th true
+    /// mask entry occupies the logical slice `out[j, ...]`. Under `RowMajor`
+    /// its offset is `j * B + t`; under `ColMajor` the count axis is the
+    /// fastest, so its offset is `j + count * t` (`t` the trailing-block offset
+    /// in device order) and the blocks are not adjacent in memory.
     fn mask_select(
         &self,
         c: &mut <Self as DeviceRawAPI<MaybeUninit<TA>>>::Raw,
@@ -126,6 +144,14 @@ where
     ) -> Result<()>;
 
     /// Write `value` into every element of `a` selected by `mask`.
+    ///
+    /// `la` must not be a broadcasted layout; the tensor level rejects a
+    /// broadcasted destination, and a direct caller must not pass one.
+    ///
+    /// `mask` must not alias `a` (they must not share storage): the kernel
+    /// reads the mask while writing `a`. A direct caller passing a `bool`
+    /// destination and a mask over the same allocation is rejected with
+    /// `InvalidValue`; a no-op empty selection may still alias.
     fn mask_fill(
         &self,
         a: &mut <Self as DeviceRawAPI<TA>>::Raw,
@@ -203,7 +229,14 @@ where
 ///
 /// Duplicate index targets write the same destination position more than once;
 /// the visit order — the device default order — decides the winner (the last
-/// write wins), so this op is not parallelized.
+/// write wins). Implementations may parallelize over positions with disjoint
+/// destinations while preserving that order for duplicates.
+///
+/// Direct-call preconditions: `a` (the destination) must not share storage with
+/// `value` or any indexer buffer, since the scatter reads them while writing
+/// `a`. Race-free per-base parallelism requires `base_layout` to be the
+/// non-indexed subspace of `la`, with integer selections folded into its offset
+/// (a `NewAxis` stride-0 entry is allowed).
 pub trait DeviceArrayIndexAssignAPI<TC, TA = TC>
 where
     Self: DeviceAPI<TC> + DeviceAPI<TA> + DeviceRawAPI<usize>,
