@@ -23,6 +23,7 @@
 //! layout retry; the descriptor stays the rule's own). A rule list exhausted without a serving
 //! rule raises.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::compute_mode::{resolve_rules_for_output, rule_label, ComputePolicy, OutputType};
 use crate::cutensor_wrap::CutensorDType;
 use crate::einsum::cache;
@@ -32,6 +33,9 @@ use crate::einsum::path;
 use crate::einsum::tensordot::view_with_layout;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::collections::BTreeSet;
 
 /// One step's prepared operands: the view over the prepared layout, paired with its plan.
@@ -60,7 +64,7 @@ where
         Temp(Tensor<X, DeviceCuda, IxD>),
     }
 
-    rstsr_assert!(!steps.is_empty(), RuntimeError, "cuda einsum: a contraction path has no steps")?;
+    rstsr_assert!(!steps.is_empty(), RuntimeError, "{backend} einsum: a contraction path has no steps")?;
     let mut slots: Vec<Slot<'_, '_, T>> = operands.iter().map(Slot::User).collect();
     for (cnum, step) in steps.iter().enumerate() {
         let last = cnum + 1 == steps.len();
@@ -70,7 +74,7 @@ where
         // ascending order. The subscript terms are ascending as well.
         let mut taken: Vec<Slot<'_, '_, T>> = Vec::with_capacity(step.operand_indices.len());
         for &i in step.operand_indices.iter().rev() {
-            rstsr_assert!(i < slots.len(), RuntimeError, "cuda einsum: path operand index out of range")?;
+            rstsr_assert!(i < slots.len(), RuntimeError, "{backend} einsum: path operand index out of range")?;
             taken.push(slots.remove(i));
         }
         taken.reverse();
@@ -79,7 +83,7 @@ where
             n,
             step.inputs.len(),
             RuntimeError,
-            "cuda einsum: path step '{}' has {} terms but {} operands",
+            "{backend} einsum: path step '{}' has {} terms but {} operands",
             step.inputs.join(","),
             step.inputs.len(),
             n
@@ -89,7 +93,7 @@ where
         rstsr_assert!(
             n <= 3,
             RuntimeError,
-            "cuda einsum: a step with {n} operands is not servable (at most three: a pairwise step or one trinary contraction)"
+            "{backend} einsum: a step with {n} operands is not servable (at most three: a pairwise step or one trinary contraction)"
         )?;
 
         // Views over the taken slots (they live while the step runs).
@@ -129,7 +133,7 @@ where
         slots.push(Slot::Temp(temp));
     }
     // The last step returns; a path with only intermediate steps cannot exist.
-    unreachable!("cuda einsum: the path's last step writes the output")
+    unreachable!("{backend} einsum: the path's last step writes the output")
 }
 
 /// The family of one step: by its operand count, and for one operand by its label sets.
@@ -143,13 +147,13 @@ fn family_of(n: usize, input: &str, output: &str) -> Result<Family> {
             rstsr_assert!(
                 out_set.is_subset(&in_set),
                 InvalidValue,
-                "cuda einsum: step '{input}->{output}' has output labels absent from its operand"
+                "{backend} einsum: step '{input}->{output}' has output labels absent from its operand"
             )?;
             Ok(if in_set == out_set { Family::Permute } else { Family::Reduce })
         },
         _ => Err(rstsr_error!(
             RuntimeError,
-            "cuda einsum: a step with {n} operands is not servable (at most three: a pairwise step or one trinary contraction)"
+            "{backend} einsum: a step with {n} operands is not servable (at most three: a pairwise step or one trinary contraction)"
         )),
     }
 }
@@ -243,7 +247,7 @@ where
         let label = rule_label(rule.rule_index);
         let does_not_fit = |reasons: &mut Vec<String>, why: String| {
             if trace {
-                eprintln!("cuda einsum: rule {label} ({}) does not fit: {why}", rule.mode);
+                eprintln!("{backend} einsum: rule {label} ({}) does not fit: {why}", rule.mode);
             }
             reasons.push(format!("{label}: {why}"));
         };
@@ -268,7 +272,7 @@ where
             && ops.iter().any(|(_, p)| p.has_stride0)
         {
             if trace {
-                eprintln!("cuda einsum: step {subscripts} declined, materializing the broadcast operands");
+                eprintln!("{backend} einsum: step {subscripts} declined, materializing the broadcast operands");
             }
             let temps: Vec<Tensor<T, DeviceCuda, IxD>> =
                 ops.iter().map(|(v, _)| materialize::<T>(dev, v)).collect::<Result<_>>()?;
@@ -289,18 +293,21 @@ where
             // the emulation's proof is the plan: a zero-workspace plan is native 64F (nothing
             // enqueued)
             Ok(false) => {
-                does_not_fit(&mut reasons, "cuTENSOR fell back to native 64F at this workspace cap".to_string());
+                does_not_fit(
+                    &mut reasons,
+                    format!("{} fell back to native 64F at this workspace cap", crate::backend::TENSOR),
+                );
             },
             Ok(true) => return Ok(()),
             Err(err) if cutensor_wrap::is_decline(&err) => {
-                does_not_fit(&mut reasons, format!("cuTENSOR declined at plan: {err}"));
+                does_not_fit(&mut reasons, format!("{} declined at plan: {err}", crate::backend::TENSOR));
             },
             Err(err) => return Err(err),
         }
     }
     rstsr_raise!(
         UnImplemented,
-        "cuda einsum: step '{subscripts}' with a {} output has no serving compute rule (attempted: {}); append \
+        "{backend} einsum: step '{subscripts}' with a {} output has no serving compute rule (attempted: {}); append \
          ComputePolicy::Effective to the compute_fallback rules to run with library-default arithmetic",
         output.name(),
         reasons.join("; ")

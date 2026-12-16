@@ -1,4 +1,4 @@
-//! n-dim standard `eig` on CUDA; left/both and generalized forms return
+//! n-dim standard `eig` on the device; left/both and generalized forms return
 //! `UnImplemented`.
 
 use crate::device::DeviceCuda;

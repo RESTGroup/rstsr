@@ -1,0 +1,256 @@
+# rstsr-hip tests
+
+> **Run every test in this crate with `--test-threads=1`, on every host.**
+> Device tests in every crate (CPU BLAS included) are single-threaded: parallel
+> test threads oversubscribe/race a CPU BLAS thread pool and can deadlock
+> CUDA/HIP device initialization. Pass the flag to `--lib`, `--doc`, filtered
+> tests, release builds and CI commands alike; a GPU-less parallel run can
+> appear green and hide the race.
+
+The authoritative support statement (versions, policies, refusals) is
+[`../support.md`](../support.md).
+
+This crate has two shared conformance entries, one HIP development entry, and one
+issue-regression entry:
+
+| Target | Body | Notes |
+|---|---|---|
+| `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_cumulative` |
+| `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
+| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
+| `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
+
+The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
+only compiled through the explicit selection in the entry; a missing trait implementation is a
+compile error and runtime `TESTCFG` skips cannot hide it.
+
+**Run every entry with `--test-threads=1`** and the ROCm loader path:
+
+```bash
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_row_hip -- --test-threads=1
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_linalg_hip -- --test-threads=1
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test tests_issues -- --test-threads=1
+```
+
+`entry_develop` needs the same invocation:
+
+```bash
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop -- --test-threads=1
+```
+
+Host-side `--lib` and doctest runs need the same flag:
+
+```bash
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --lib -- --test-threads=1
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --doc -- --test-threads=1
+```
+
+### Shared development modules
+
+Fifteen backend-neutral development tests are symlinked one file at a time
+from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclose`,
+`test_device_basic`, `test_host_read`, `test_kernels`, `test_linalg_builders`,
+`test_linalg_entries`, `test_linalg_eig`, `test_matmul_forms`,
+`test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`, `test_pinned`,
+`test_reduce_complex`, `test_reduce_integer` and `test_tri`. They reference
+their own crate only through the seams each entry's `main.rs` provides
+(`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
+`crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
+`crate::F64_SYSV_SOLVE_SUPPORTED`, see the refusals section). The three
+`test_kernels` tensordot cells genuinely need hipTensor on
+this base (there is no view-GEMM or pack tier): under `rstsr_hip` they skip behind the real
+baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201` the probe fails, those
+cells skip, and they are not counted as executed.
+
+CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap`
+(cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),
+`test_einsum` (entirely behind the failing baseline probe on this device: every
+cell would skip, adding no executed coverage), `test_kernel_public_api` (raw
+driver launch API), `test_linalg_policy`, `test_matmul_policy`,
+`test_matmul_capabilities` (their expected compute-policy gates, capability text
+and emulation machinery are CUDA-specific: HIP refuses Reduced/Emulated and
+Pedantic on hipSOLVER), `test_matmul_workspace` (route-specific workspace sizing;
+this crate has `test_gemm_workspace`), and `test_path_parity` /
+`test_statement_parity` (CUDA-only CPU path/statement parity).
+
+HIP-owned development files: `test_eigh_manifest`, `test_gemm_workspace`,
+`test_hiptensor`, `test_multi_device`, `test_linalg_refusals`,
+`test_linalg_nonfinite`, `test_linalg_symmetric_coverage` and
+`test_symmetric_solve_f32_c32`.
+
+## Runtime skips
+
+The standard `eig`/`eigvals` shared conformance bodies and the shared
+`test_linalg_eig`/builder cells skip when the loaded hipSOLVER does not export
+`hipsolverDnXgeev` (`cusolver_wrap::geev_available` is false); this includes a
+`dynamic-linking` HIP build, though that configuration currently fails at final
+link for unrelated shared-symbol reasons (see `support.md`).
+
+`entry_row_hip` skips `reduction::custom_argmax_nan::test_nan_skipped` and
+`reduction::custom_argmin_nan::test_nan_skipped`: their strided arg-reduction layout is not
+supported by the generated kernel (same reason as the CUDA entry).
+
+## Expected HIP refusals
+
+- `Emulated` and `Reduced` compute policies are refused on the affected families: hipBLAS,
+  hipBLASLt and hipSOLVER expose no matching math-mode/emulation controls, and hipTensor has no
+  FP32/FP64 emulation path. For hipSOLVER, `Effective` is the only accepted policy; `Pedantic`
+  and `Performant` are refused as well.
+- Complex Hermitian factorizations needing `Xhetrf` are refused (`UnImplemented`); they are never
+  routed through the symmetric `?sytrf` entry.
+- A non-finite value anywhere in the factorization operand `A` (both triangles, so the
+  unreferenced one too) is refused with `InvalidValue` before packing or calling hipSOLVER:
+  the direct `SYTRF`/`HETRF` builders, `SYSV` factor-only and supported `f32` solve, and `ldl`
+  all reach the HIP-only guard at the `driver_sytrf`/`driver_sysv` seams. Inputs stay
+  unchanged, no NaN is sanitized into a different result, and the `isfinite`/`all` scalar
+  read-back synchronizes the device stream. `test_linalg_nonfinite` covers f64 and c64
+  (plus the f32 solve arm), NaN in both triangles, both orders and `uplo`s, finite-garbage
+  factorization/reconstruction, input preservation, and a small operation after each
+  refusal proving the context remains usable. The driver's `sytrf` unit test exercises the
+  guard helper directly with NaN/Inf for f64, c64 and c32. The shared f64 LDL
+  unreferenced-triangle conformance test accepts this refusal through the per-device
+  `NONFINITE_FACTORIZATION_REFUSED` hook instead of expecting the NaN to be ignored.
+- `c64` `ldl`/`solve_symmetric` are omitted from the shared `func_c64` body because the Hermitian
+  path needs `Xhetrf`; the complex-symmetric control remains in `entry_develop`.
+- The whole-file exclusions hide valid arms alongside the refused ones. Equivalent
+  `entry_develop` coverage: `c64` `ldl` zero-size and ndim-error cells, and robust
+  complex-symmetric (`hermitian = false`) `ldl` coverage with full reconstruction
+  (`lu[perm, :]` unit triangular, symmetric block-diagonal `d` with 2x2 blocks counted,
+  `A = lu @ d @ luᵀ` at 1e-12) over both triangles, sizes 1/2/3/5/6, batch and
+  f-contig/padded/strided layouts — in `test_linalg_symmetric_coverage`. The `c64`
+  `solve_symmetric` arms are refused (above), so no valid-arm equivalent exists. The
+  `f64` `solve_symmetric_nd_col_major` equivalent runs on the same column-major fixtures
+  through the factor-only arm plus per-slot and stacked (`(n, n, 2)` f-order) `ldl`
+  reconstruction in the same file.
+- `solve_symmetric` with a right-hand side is refused with `UnImplemented` for `f64`,
+  `c64` and `c32`: hipSOLVER's `sytrs` solve returns NaN for `f64`, and for the complex
+  dtypes it returns *silent* NaN results (info == 0, no failure record) once `nrhs >= 3`
+  runs through the lower triangle. The driver refuses all three before the operands are
+  touched (`driver_impl/cusolver/solve/sysv.rs`, HIP-only gate). `f32` solves correctly
+  and is covered with residual + `solve_general`-oracle regression coverage
+  (`entry_develop::test_symmetric_solve_f32_c32`, worst residual 7.2e-6 across `nrhs`
+  1..=4, both triangles and both device orders). The shared `func_f64`/`func_c64` bodies
+  omit `solve_symmetric`; `entry_develop` covers the refusals with input preservation and
+  the `f64` factor-only (`nrhs == 0`) control.
+- **left/both-sided and generalized `eig`/`eigvals`**: only standard right
+  eigenvectors and the standard spectrum are implemented; these requests are
+  refused with `UnImplemented` before any vendor call.
+- hipTensor is optional (off by default). The ordinal slot performs one cached baseline probe:
+  real descriptors for a minimal f32 1x1 contraction, a plan preference and a workspace-free plan,
+  with no device buffer or launch. A descriptor, preference or plan failure (`ARCH_MISMATCH`,
+  `NOT_SUPPORTED`, ...) makes `cutensor_wrap::handle::is_available()` false, so `einsum` and
+  `tensordot` decline with `UnImplemented` before any work, leave a supplied output untouched and
+  allocate no stream workspace. On `gfx1201` the probe fails at contraction-descriptor creation
+  (`ARCH_MISMATCH`). Per-call library errors remain for every dtype and operation after a passing
+  probe; no CPU fallback exists. `compute_capabilities()` uses the same cached ordinal probe: on
+  HIP `cutensor_version` is set only when the baseline plan probe passes, and every
+  `ComputeOpFamily::Cutensor` row is non-resolvable when it fails. `entry_develop::test_hiptensor`
+  asserts the actual probe result, the capability report, and, if the probe unexpectedly passes,
+  runs an exact small contraction instead of hiding it.
+
+## Complex eigh on HIP
+
+hipSOLVER's complex eigensolvers do not ignore the imaginary part of the diagonal of `A` the
+way LAPACK does. On the shared manifest fixtures, whose diagonal entries have nonzero imaginary
+parts, that produced wrong `c32`/`c64` eigenvalues even when the referenced triangle was
+Hermitian. HIP zeroes the imaginary part of the packed `A` diagonal on the device before
+standard `Xsyevd` and typed generalized `sygvd` calls. The canonicalization is HIP-only (CUDA is
+unchanged), does not touch `B`, and does not mirror the unreferenced triangle. It runs after the
+workspace/query and pack steps and just before the eigensolver call, so refusal and allocation
+errors do not alter the caller first.
+
+The shared `func_c64` `eigh`, `eigvalsh`, and `generalized_eigh` modules are enabled.
+`entry_develop` adds the same manifest fixtures for `c32` standard and generalized cells (the
+1024 standard matrix, the 128-leading-block generalized pencils, both triangles, all `itype`s,
+and both row- and column-major storage). No complex-eigh capability guard remains; `ldl` and
+`solve_symmetric` remain the c64 linalg exclusions above. The compute-policy gate above still
+applies; this section adds no eigh capability guard.
+
+## Standard eig on HIP
+
+`entry_linalg_hip` enables the shared `eig`/`eigvals` modules for `f64` and
+`c64`, and `entry_develop::test_linalg_eig` covers all four dtypes, both
+storage orders, residuals, homogeneous output, empty inputs, ownership and
+named refusals. hipSOLVER leaves an in-order mutable `A` intact where CPU and
+cuSOLVER overwrite it, so the HIP roots report
+`eig_mutable_input_destroyed() == false`; the shared bodies still treat the
+input as scratch and assert overwrite only on backends that provide it.
+hipSOLVER `Xgeev` availability is runtime-probed, so the eig bodies skip on a
+library without the symbol instead of failing.
+
+## Integer reductions
+
+`entry_row_hip` enables the shared `test_trace`, `test_max`, `test_min`,
+`test_prod`, `test_sum` and `test_count_nonzero` bodies, and
+`entry_develop::test_reduce_integer` covers the ten integer dtypes through
+64 bits: wrapping sum/product, both split-combine shapes, exact min/max
+identities, empty inputs/outputs, trace offsets and stacks, and the half
+`count_nonzero` predicate. Complex and tiny-component `count_nonzero` cases
+are in the same file and the shared body. Integer `sum`/`prod` (including
+`trace`) wrap modulo their width on HIP, where the CPU reference devices panic
+in debug builds. The other shared reduction files remain unselected as on
+CUDA: host-closure custom reductions, unraveled-arg tuples, integer-output
+dtype accumulators, stride-zero contraction planning, and
+`test_cumulative_dtype` (`*_with_dtype` scan accumulators).
+
+## Cumulative scans
+
+`entry_row_hip` enables the shared `test_cumulative` body (10 tests):
+NumPy `cumsum`/`cumprod`, `include_initial`, broadcast and strided inputs,
+zero-size axes, and the reversed/stepped `include_initial` layout cases fixed
+for both devices. `entry_develop::test_kernels` adds `c32`/`c64` complex scan
+suites: exact Gaussian/unit fixtures, identity and layout edges, long-line
+component tolerances, and a real+complex same-process smoke. The shared scan
+kernel moves complex components through the HIP 64-bit `RSTSR_WARP_MASK`.
+Complex parity is claimed for finite, in-range values with component
+tolerances, not for overflowed products, IEEE specials/payloads, signed zero
+or integer overflow.
+
+## GEMM workspace selection
+
+On HIP, the classic typed GEMM and `cublasGemmEx` routes request and use zero user workspace; the
+`hipBLASLt` route keeps its workspace. A user workspace supplied to hipBLAS can corrupt a later
+`GemmEx` result (the last K term is dropped after an earlier 1D call), so the driver resolution
+reports the zero workspace for classic/`GemmEx`. `entry_develop` checks the reported requirement
+and the original `cho_factor` / fingerprint / upper-residual sequence.
+
+## Two-GPU tests
+
+`entry_develop::test_multi_device` tests HIP's two visible logical ordinals (respecting
+`HIP_VISIBLE_DEVICES`, with no PCI-order assumption). With fewer than two visible devices it skips
+with a message; `RSTSR_HIP_REQUIRE_TWO_GPUS=1` makes that a hard failure. On success it prints both
+ordinals, device names and `gfx` architectures, runs every assertion, and prints
+`RSTSR_HIP_TWO_GPU_PASS` only after all assertions.
+
+The test covers distinct canonical contexts/default streams and allocation-stream ordinals,
+independent different matmul and generated-kernel work (distinct kernel functions/resources) with
+host checks, source/sentinel isolation, mixed-ordinal arithmetic `DeviceMismatch`, same-ordinal
+zero-copy `change_device`/`to_device` and cross-ordinal `change_device` refusal, exact `to_device`
+and `into_device` copies in both directions (borrowed sources unchanged), pending source work on a
+fresh stream, per-stream linalg poison isolation, same-ordinal events and cross-ordinal event
+record/wait refusal, and no `alloc_trace` leak.
+
+HIP contexts are per ordinal. Cross-ordinal `to_device`/`into_device` copy through the raw peer D2D
+path after synchronizing the source stream; the destination's stream is synchronized when the copy
+returns. Peer access is queried/enabled only if the driver reports it as not enabled, and an
+unavailable/failed peer copy is a named `DeviceError` (the fresh destination is dropped, no partial
+output escapes, and there is no host staging). Same-ordinal transfers keep event ordering. Public
+cross-ordinal event `record_f`/`wait_f` fail early with `DeviceMismatch`.
+
+## Hardware notes
+
+Known device/library limitations are reported as declines, not hidden with retries or host
+fallbacks. The generated-kernel entry test uses `RSTSR_HIP_ARCH` and `RSTSR_HIP_CACHE_DIR`; the
+cache is separate from CUDA (`rstsr/hip`).
+
+**rocSOLVER `sytrf` non-finite input (guarded)**: direct
+`hipsolverDnDsytrf` reproduces a GPU fault for a NaN in the referenced triangle
+(f64, column-major `Upper`, the 5x5 fixture, `hipErrorIllegalAddress` inside
+`rocsolver::sytrf_kernel_upper<double>`); a NaN only in the unreferenced triangle
+did not reproduce. The HIP guard nevertheless refuses any non-finite value in
+the full factorization operand, including the unreferenced triangle, before the
+layout pack or vendor call (see the refusal bullet above). `test_linalg_nonfinite`
+uses 2x2 operands so that removing the guard fails the assertions cleanly rather
+than wedging the suite; a bounded subprocess can still reproduce the 5x5 vendor
+fault. The separate silent c64/c32 solve failures and the f64/c32/c64
+solve-with-right-hand-side refusal above are unchanged.

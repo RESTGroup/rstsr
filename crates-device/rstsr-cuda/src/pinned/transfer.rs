@@ -6,6 +6,9 @@ use crate::pinned::PinnedBuffer;
 use crate::prelude_dev::*;
 use crate::transfer::base_ptr_mut;
 use cudarc::driver::{result, DevicePtr};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 /// H2D from a pinned buffer, **non-blocking**: enqueued on `device`'s
 /// execution stream; the buffer's event orders it against every other use.
 /// The returned device buffer is ready when the stream reaches the copy.

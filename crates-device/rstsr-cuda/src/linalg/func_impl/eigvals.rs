@@ -1,4 +1,5 @@
-//! n-dim standard `eigvals` on CUDA; generalized forms return `UnImplemented`.
+//! n-dim standard `eigvals` on the device; generalized forms return
+//! `UnImplemented`.
 
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::eig::xgeev::CudaGeevFloat;

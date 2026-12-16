@@ -21,6 +21,7 @@
 //!   (BLAS-3, cuSOLVER) the strategy applies to an emulated math mode, so `Performant` also needs
 //!   the emulation capability and does not fit without it.
 
+use crate::backend::BACKEND_LOWER as backend;
 use core::fmt;
 use std::any::TypeId;
 
@@ -99,7 +100,7 @@ impl OutputType {
         Self::of_type::<T>().ok_or_else(|| {
             rstsr_error!(
                 InvalidValue,
-                "cuda compute_mode: `output` type `{}` is an integer or non-floating type and does not accept compute rules",
+                "{backend} compute_mode: `output` type `{}` is an integer or non-floating type and does not accept compute rules",
                 dtype_name::<T>()
             )
         })
@@ -228,23 +229,28 @@ pub struct CapabilityEntry {
     pub note: &'static str,
 }
 
-/// Host-side snapshot of which compute policies this device and its loaded CUDA libraries can
+/// Host-side snapshot of which compute policies this device and its loaded vendor libraries can
 /// resolve, grouped by operation family and output type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ComputeCapabilities {
-    /// CUDA device name (e.g. `"NVIDIA GeForce RTX 5070 Laptop GPU"`).
+    /// Device name (e.g. `"NVIDIA GeForce RTX 5070 Laptop GPU"` or `"AMD Radeon RX 9070"`).
     pub device_name: String,
+    /// Native architecture spelling (`sm_XX.Y` on CUDA, `gfxNNNN` on HIP), when known.
+    pub device_arch: Option<String>,
     /// Compute capability `(major, minor)`.
     pub compute_capability: (i32, i32),
-    /// Loaded `libcublas` version (`cublasGetVersion_v2`), if loadable.
+    /// Loaded cuBLAS/hipBLAS version, if loadable.
     pub cublas_version: Option<i32>,
-    /// Loaded `libcublasLt` version (`cublasLtGetVersion`), if loadable.
+    /// Loaded cuBLASLt/hipBLASLt version, if loadable.
     pub cublaslt_version: Option<usize>,
-    /// Loaded `libcusolver` version (`cusolverGetVersion`), if loadable.
+    /// Loaded cuSOLVER/hipSOLVER version, if the library has a version query.
     pub cusolver_version: Option<i32>,
-    /// Loaded `libcutensor` version (`cutensorGetVersion`), if loadable and compiled with
-    /// cuTENSOR bindings.
+    /// Whether cuSOLVER/hipSOLVER is loadable, independent of its version query.
+    pub cusolver_available: bool,
+    /// Loaded cuTENSOR/hipTensor version, if loadable and compiled with its bindings. On HIP
+    /// this is set only when the ordinal's cached baseline contraction-plan probe passes, so it
+    /// reports baseline-supported availability rather than mere loadability.
     pub cutensor_version: Option<usize>,
     /// Every `(op, output, policy)` entry in canonical order
     /// (`ComputeOpFamily::ALL` × `OutputType::ALL` × `ComputePolicy::ALL`).
@@ -275,24 +281,57 @@ fn fmt_int_version(v: Option<i32>) -> String {
         .unwrap_or_else(|| "unavailable".into())
 }
 
-/// The dotted vendor version of `v`, or `unavailable` without one.
+/// The dotted cuBLASLt/cuTENSOR version (`major*10000 + minor*100 + patch`).
+#[cfg(not(rstsr_hip))]
 fn fmt_size_version(v: Option<usize>) -> String {
     v.map(|v| fmt_vendor_version((v / 10000) as i64, (v % 10000 / 100) as i64, (v % 100) as i64))
         .unwrap_or_else(|| "unavailable".into())
 }
 
+/// The dotted hipBLASLt version (`major*100000 + minor*100 + patch`).
+#[cfg(rstsr_hip)]
+fn fmt_lt_version(v: Option<usize>) -> String {
+    v.map(|v| fmt_vendor_version((v / 100_000) as i64, ((v / 100) % 1000) as i64, (v % 100) as i64))
+        .unwrap_or_else(|| "unavailable".into())
+}
+
+/// The dotted hipTensor version (`major*1_000_000 + minor*1_000 + patch`).
+#[cfg(rstsr_hip)]
+fn fmt_tensor_version(v: Option<usize>) -> String {
+    v.map(|v| fmt_vendor_version((v / 1_000_000) as i64, ((v / 1_000) % 1_000) as i64, (v % 1_000) as i64))
+        .unwrap_or_else(|| "unavailable".into())
+}
+
 impl fmt::Display for ComputeCapabilities {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        #[cfg(not(rstsr_hip))]
         let (maj, min) = self.compute_capability;
-        writeln!(f, "CUDA compute capabilities: device \"{}\", sm_{maj}.{min}", self.device_name)?;
-        writeln!(
-            f,
-            "  cuBLAS {} | cuBLASLt {} | cuSOLVER {} | cuTENSOR {}",
-            fmt_int_version(self.cublas_version),
-            fmt_size_version(self.cublaslt_version),
-            fmt_int_version(self.cusolver_version),
-            fmt_size_version(self.cutensor_version),
-        )?;
+        #[cfg(rstsr_hip)]
+        {
+            let arch = self.device_arch.as_deref().unwrap_or("unknown");
+            writeln!(f, "HIP device capabilities: device \"{}\", {arch}", self.device_name)?;
+            writeln!(
+                f,
+                "  hipBLAS {} | hipBLASLt {} | hipSOLVER {} | hipTensor {}",
+                fmt_int_version(self.cublas_version),
+                fmt_lt_version(self.cublaslt_version),
+                if self.cusolver_available { "available" } else { "unavailable" },
+                fmt_tensor_version(self.cutensor_version),
+            )?;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            let arch = self.device_arch.as_deref().map_or_else(|| format!("sm_{maj}.{min}"), str::to_string);
+            writeln!(f, "CUDA compute capabilities: device \"{}\", {arch}", self.device_name)?;
+            writeln!(
+                f,
+                "  cuBLAS {} | cuBLASLt {} | cuSOLVER {} | cuTENSOR {}",
+                fmt_int_version(self.cublas_version),
+                fmt_size_version(self.cublaslt_version),
+                fmt_int_version(self.cusolver_version),
+                fmt_size_version(self.cutensor_version),
+            )?;
+        }
         for family in ComputeOpFamily::ALL {
             writeln!(f, "{}:", family)?;
             writeln!(f, "  output  policy            resolvable  note")?;
@@ -436,13 +475,13 @@ impl ComputeMode {
             rstsr_assert!(
                 self.policy == ComputePolicy::Emulated,
                 InvalidValue,
-                "cuda compute_mode: `precision` ({bits}) is valid only with ComputePolicy::Emulated, got policy {}",
+                "{backend} compute_mode: `precision` ({bits}) is valid only with ComputePolicy::Emulated, got policy {}",
                 self.policy
             )?;
             rstsr_assert!(
                 bits.0 > 0 && bits.0 <= i32::MAX as u32,
                 InvalidValue,
-                "cuda compute_mode: `precision` must be in 1..={}, got {}; use `None` for vendor dynamic mantissa control",
+                "{backend} compute_mode: `precision` must be in 1..={}, got {}; use `None` for vendor dynamic mantissa control",
                 i32::MAX,
                 bits.0
             )?;
@@ -563,7 +602,8 @@ pub(crate) fn is_oom(err: &Error) -> bool {
 pub(crate) fn workspace_oom_error(required: usize, policy: WorkspacePolicy, oom: WorkspaceOom, cause: Error) -> Error {
     rstsr_error!(
         MemoryError,
-        "cuda matmul: cannot provide the GEMM workspace of {} ({required} bytes); workspace_policy {policy:?}, workspace_oom {oom:?}; cause: {cause}",
+        "{} matmul: cannot provide the GEMM workspace of {} ({required} bytes); workspace_policy {policy:?}, workspace_oom {oom:?}; cause: {cause}",
+        crate::backend::BACKEND_LOWER,
         format_ws(required)
     )
 }
@@ -589,7 +629,7 @@ pub(crate) fn format_ws(bytes: usize) -> String {
     const UNITS: [(usize, &str); 4] = [(1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB"), (1, "B")];
     for (unit, name) in UNITS {
         if bytes >= unit {
-            return if bytes % unit == 0 {
+            return if bytes & (unit - 1) == 0 {
                 format!("{} {name}", bytes / unit)
             } else {
                 format!("{:.2} {name}", bytes as f64 / unit as f64)
@@ -603,13 +643,14 @@ pub(crate) fn format_ws(bytes: usize) -> String {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum WorkspaceSizing {
-    /// Modest 32 MiB tier (non-emulated cuBLASLt tier-1 or non-emulated classic/`cublasGemmEx`).
+    /// Modest 32 MiB tier (non-emulated cuBLASLt tier-1, or CUDA classic/`cublasGemmEx`).
     Modest,
     /// Full policy ceiling (emulated tier-2 on cuBLASLt or emulated classic/`cublasGemmEx`).
     Cap,
     /// Explicit fixed budget from [`WorkspacePolicy::Fixed`].
     Fixed,
-    /// No workspace buffer provided (`WorkspacePolicy::None`, or 0 bytes required).
+    /// No workspace buffer provided (`WorkspacePolicy::None`, 0 bytes required, or HIP
+    /// classic/`cublasGemmEx`, which leave the workspace to the library).
     None,
 }
 
@@ -759,8 +800,15 @@ impl MatMulResolution {
             ResolutionVerdict::Declined(reason) => format!("declined ({reason})"),
         };
         format!(
-            "[rstsr-cuda matmul] {} {}x{}x{} batch {} {} {}{precision} {route}: {verdict}",
-            self.triple, m, k, n, batch, rule, self.policy
+            "[rstsr-{} matmul] {} {}x{}x{} batch {} {} {}{precision} {route}: {verdict}",
+            crate::backend::BACKEND_LOWER,
+            self.triple,
+            m,
+            k,
+            n,
+            batch,
+            rule,
+            self.policy
         )
     }
 }
@@ -784,7 +832,8 @@ pub(crate) fn trace_linalg_line(
     verdict: &str,
 ) {
     eprintln!(
-        "[rstsr-cuda linalg] op={routine} family={family} output={} rule={label} policy={mode} verdict={verdict}",
+        "[rstsr-{} linalg] op={routine} family={family} output={} rule={label} policy={mode} verdict={verdict}",
+        crate::backend::BACKEND_LOWER,
         output.name()
     );
 }
@@ -797,6 +846,7 @@ pub(crate) fn trace_linalg_line(
 /// architectures" (cuBLAS, floating-point emulation support). A threshold would admit consumer
 /// Blackwell (12.0), where the mode is accepted and the routine then runs native, so the list stays
 /// as documented: a capability the vendor adds later must be listed here.
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) fn cc_serves_bf16x9(cc: (i32, i32)) -> core::result::Result<(), &'static str> {
     if matches!(cc, (10, 0) | (10, 3)) {
         Ok(())
@@ -808,6 +858,7 @@ pub(crate) fn cc_serves_bf16x9(cc: (i32, i32)) -> core::result::Result<(), &'sta
 /// Whether the device meets the vendor's fixed-point FP64 emulation requirement (compute
 /// capability 8.0 or newer): the one threshold the cuBLAS, `cublasGemmEx` and cuSOLVER gates
 /// share.
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) fn cc_serves_fixedpoint(cc: (i32, i32)) -> core::result::Result<(), &'static str> {
     if cc.0 >= 8 {
         Ok(())
@@ -865,7 +916,7 @@ pub(crate) fn resolve_rules_for_output(
         if output.is_none() && rule.mode.policy != ComputePolicy::Effective {
             rstsr_raise!(
                 InvalidValue,
-                "cuda compute_mode: `output` type `{output_name}` is an integer or non-floating type and cannot use policy {}",
+                "{backend} compute_mode: `output` type `{output_name}` is an integer or non-floating type and cannot use policy {}",
                 rule.mode
             )?;
         }
@@ -944,6 +995,10 @@ mod tests {
 
     #[test]
     fn trace_line_formats_one_attempt() {
+        #[cfg(rstsr_hip)]
+        let prefix = "[rstsr-hip matmul]";
+        #[cfg(not(rstsr_hip))]
+        let prefix = "[rstsr-cuda matmul]";
         let emulated = MatMulResolution {
             triple: "f64 x f64 -> f64".to_string(),
             output: Some(OutputType::F64),
@@ -958,8 +1013,10 @@ mod tests {
         };
         assert_eq!(
             emulated.trace_line(2048, 2048, 2048, 1),
-            "[rstsr-cuda matmul] f64 x f64 -> f64 2048x2048x2048 batch 1 rule#0 Emulated prec=fixed(55) \
-             cublasLt: ran (ws 308 MiB, cap) verified=55"
+            format!(
+                "{prefix} f64 x f64 -> f64 2048x2048x2048 batch 1 rule#0 Emulated prec=fixed(55) \
+                 cublasLt: ran (ws 308 MiB, cap) verified=55"
+            )
         );
 
         // the built-in rule, no fixed count, nothing verified: no optional suffixes
@@ -977,7 +1034,7 @@ mod tests {
         };
         assert_eq!(
             built_in.trace_line(4, 5, 6, 2),
-            "[rstsr-cuda matmul] f32 x f32 -> f32 4x5x6 batch 2 built-in Effective syrk: ran (ws 0 B, none)"
+            format!("{prefix} f32 x f32 -> f32 4x5x6 batch 2 built-in Effective syrk: ran (ws 0 B, none)")
         );
 
         // a declined attempt keeps its reason
@@ -997,8 +1054,10 @@ mod tests {
         };
         assert_eq!(
             declined.trace_line(512, 512, 512, 1),
-            "[rstsr-cuda matmul] f64 x f64 -> f64 512x512x512 batch 1 rule#1 Emulated cublasLt: \
-             declined (no emulation-capable algorithm within 32 MiB workspace cap)"
+            format!(
+                "{prefix} f64 x f64 -> f64 512x512x512 batch 1 rule#1 Emulated cublasLt: \
+                 declined (no emulation-capable algorithm within 32 MiB workspace cap)"
+            )
         );
     }
 

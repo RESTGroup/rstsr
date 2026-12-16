@@ -68,6 +68,7 @@
 //! This module is **host-only**. No CUDA, no NVRTC, no device — so every decision here is testable
 //! on a machine with no GPU.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::prelude_dev::*;
 
 /// Threads per block for reduction kernels.
@@ -187,7 +188,7 @@ __device__ __forceinline__ rstsr_isz rstsr_keep_base(rstsr_usz j, rstsr_keep_map
     const unsigned t = (unsigned)threadIdx.x;
     rstsr_isz base = 0;
     if ((t & (grp - 1u)) == 0u) base = rstsr_keep_offset(j, keep);
-    return __shfl_sync(0xffffffffu, base, (int)((t & (ws - 1u)) & ~(grp - 1u)));
+    return __shfl_sync(RSTSR_WARP_MASK, base, (int)((t & (ws - 1u)) & ~(grp - 1u)));
 }
 "#;
 
@@ -229,13 +230,18 @@ impl ReducePlanK {
 /// so sorting by `|stride|` recovers the same axis order `layout_for_array_copy` used. Shape-1
 /// axes are dropped (they consume no output index).
 fn keep_map(lm: &Layout<IxD>, lo: &Layout<IxD>) -> Result<KeepMap> {
-    rstsr_assert_eq!(lo.shape(), lm.shape(), InvalidLayout, "cuda reduce: output shape does not match the keep part")?;
+    rstsr_assert_eq!(
+        lo.shape(),
+        lm.shape(),
+        InvalidLayout,
+        "{backend} reduce: output shape does not match the keep part"
+    )?;
 
     let mut order: Vec<usize> = (0..lo.ndim()).filter(|&k| lo.shape()[k] > 1).collect();
     if order.len() > MAX_KEEP_AXES {
         rstsr_raise!(
             UnImplemented,
-            "cuda reduce: {} keep axes exceed the by-value map limit ({MAX_KEEP_AXES})",
+            "{backend} reduce: {} keep axes exceed the by-value map limit ({MAX_KEEP_AXES})",
             order.len()
         )?;
     }
@@ -321,8 +327,8 @@ pub(crate) fn classify_reduce_k(
 ) -> Result<ReducePlanK> {
     let (las, lm) = la.dim_split_axes(axes)?;
     let lo = layout_for_array_copy(&lm, TensorIterOrder::K)?;
-    rstsr_assert_eq!(lo.shape(), lc.shape(), InvalidLayout, "cuda reduce: output shape is not K-order")?;
-    rstsr_assert_eq!(lo.stride(), lc.stride(), InvalidLayout, "cuda reduce: output strides are not K-order")?;
+    rstsr_assert_eq!(lo.shape(), lc.shape(), InvalidLayout, "{backend} reduce: output shape is not K-order")?;
+    rstsr_assert_eq!(lo.stride(), lc.stride(), InvalidLayout, "{backend} reduce: output strides are not K-order")?;
 
     let n_contract = las.size();
     let n_out = lo.size();
@@ -349,7 +355,7 @@ pub(crate) fn classify_reduce_k(
             Some((step, _)) => step,
             None => rstsr_raise!(
                 UnImplemented,
-                "cuda reduce: contracted part is not one contiguous block (shape {:?}, strides {:?})",
+                "{backend} reduce: contracted part is not one contiguous block (shape {:?}, strides {:?})",
                 las.shape(),
                 las.stride()
             )?,
@@ -492,7 +498,7 @@ pub(crate) fn classify_reduce(
     if !c_ok {
         rstsr_raise!(
             InvalidLayout,
-            "cuda reduce: output must be a contiguous run with unit step (rank {}, strides {:?})",
+            "{backend} reduce: output must be a contiguous run with unit step (rank {}, strides {:?})",
             lc.ndim(),
             lc.stride()
         )?;
@@ -525,7 +531,7 @@ pub(crate) fn classify_reduce(
         let Some(run) = block_run(&las) else {
             rstsr_raise!(
                 UnImplemented,
-                "cuda reduce: contracted part is not one contiguous block (shape {:?}, strides {:?})",
+                "{backend} reduce: contracted part is not one contiguous block (shape {:?}, strides {:?})",
                 las.shape(),
                 las.stride()
             )?
@@ -538,7 +544,7 @@ pub(crate) fn classify_reduce(
         let Some(run) = block_run(&lbs) else {
             rstsr_raise!(
                 UnImplemented,
-                "cuda reduce: contracted part of b is not one contiguous block (shape {:?}, strides {:?})",
+                "{backend} reduce: contracted part of b is not one contiguous block (shape {:?}, strides {:?})",
                 lbs.shape(),
                 lbs.stride()
             )?
@@ -556,7 +562,7 @@ pub(crate) fn classify_reduce(
     if live_a != live_b {
         rstsr_raise!(
             UnImplemented,
-            "cuda reduce: the two operands enumerate the contracted axes in different memory orders \
+            "{backend} reduce: the two operands enumerate the contracted axes in different memory orders \
              ({live_a:?} vs {live_b:?}); the kernel pairs elements by position, so their contracted \
              blocks must agree — bring one operand to the other's order (`to_contig`)"
         )?;
@@ -570,7 +576,7 @@ pub(crate) fn classify_reduce(
         let Some(a) = output_step(&lam) else {
             rstsr_raise!(
                 UnImplemented,
-                "cuda reduce: output part is not a row-major run in shape order (shape {:?}, strides {:?})",
+                "{backend} reduce: output part is not a row-major run in shape order (shape {:?}, strides {:?})",
                 lam.shape(),
                 lam.stride()
             )?
@@ -578,7 +584,7 @@ pub(crate) fn classify_reduce(
         let Some(b) = output_step(&lbm) else {
             rstsr_raise!(
                 UnImplemented,
-                "cuda reduce: output part of b is not a row-major run in shape order (shape {:?}, strides {:?})",
+                "{backend} reduce: output part of b is not a row-major run in shape order (shape {:?}, strides {:?})",
                 lbm.shape(),
                 lbm.stride()
             )?
@@ -596,7 +602,7 @@ pub(crate) fn classify_reduce(
     if !con_is_run && !out_is_run {
         rstsr_raise!(
             UnImplemented,
-            "cuda reduce: no unit-stride run on either the contracted or the output axis \
+            "{backend} reduce: no unit-stride run on either the contracted or the output axis \
              (steps {step_a}/{step_b} in, {out_step_a}/{out_step_b} out)"
         )?;
     }

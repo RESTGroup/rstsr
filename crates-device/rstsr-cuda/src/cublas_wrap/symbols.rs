@@ -11,60 +11,151 @@
 //! `dynamic-linking` links the symbols instead of probing them, so there the toolkit the crate was
 //! built for decides; entries newer than the pin are then unavailable.
 
+#![cfg_attr(rstsr_hip, allow(dead_code))]
+
 use core::ffi::{c_int, c_void};
 use cudarc::cublas::sys as cb;
 use cudarc::cublaslt::sys as lt;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::OnceLock;
 
-/// Compute types (`cublasComputeType_t`, ABI-stable values).
-pub(crate) const CUBLAS_COMPUTE_16F: u32 = 64;
-#[allow(dead_code)]
-pub(crate) const CUBLAS_COMPUTE_16F_PEDANTIC: u32 = 65;
-pub(crate) const CUBLAS_COMPUTE_32F: u32 = 68;
-pub(crate) const CUBLAS_COMPUTE_32F_PEDANTIC: u32 = 69;
-pub(crate) const CUBLAS_COMPUTE_64F: u32 = 70;
-pub(crate) const CUBLAS_COMPUTE_64F_PEDANTIC: u32 = 71;
-pub(crate) const CUBLAS_COMPUTE_32F_FAST_16F: u32 = 74;
-pub(crate) const CUBLAS_COMPUTE_32F_FAST_16BF: u32 = 75;
-pub(crate) const CUBLAS_COMPUTE_32F_FAST_TF32: u32 = 77;
-pub(crate) const CUBLAS_COMPUTE_32F_EMULATED_16BFX9: u32 = 78;
-pub(crate) const CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT: u32 = 79;
+/// Compute types (`cublasComputeType_t`).
+#[cfg(not(rstsr_hip))]
+mod compute_values {
+    pub(crate) const CUBLAS_COMPUTE_16F: u32 = 64;
+    #[allow(dead_code)]
+    pub(crate) const CUBLAS_COMPUTE_16F_PEDANTIC: u32 = 65;
+    pub(crate) const CUBLAS_COMPUTE_32F: u32 = 68;
+    pub(crate) const CUBLAS_COMPUTE_32F_PEDANTIC: u32 = 69;
+    pub(crate) const CUBLAS_COMPUTE_64F: u32 = 70;
+    pub(crate) const CUBLAS_COMPUTE_64F_PEDANTIC: u32 = 71;
+    pub(crate) const CUBLAS_COMPUTE_32F_FAST_16F: u32 = 74;
+    pub(crate) const CUBLAS_COMPUTE_32F_FAST_16BF: u32 = 75;
+    pub(crate) const CUBLAS_COMPUTE_32F_FAST_TF32: u32 = 77;
+    pub(crate) const CUBLAS_COMPUTE_32F_EMULATED_16BFX9: u32 = 78;
+    pub(crate) const CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT: u32 = 79;
+}
 
-/// Handle math modes (`cublasMath_t`).
-#[allow(dead_code)]
-pub(crate) const CUBLAS_DEFAULT_MATH: u32 = 0;
-pub(crate) const CUBLAS_TENSOR_OP_MATH: u32 = 1;
-pub(crate) const CUBLAS_PEDANTIC_MATH: u32 = 2;
-pub(crate) const CUBLAS_TF32_TENSOR_OP_MATH: u32 = 3;
-pub(crate) const CUBLAS_FP32_EMULATED_BF16X9_MATH: u32 = 4;
-pub(crate) const CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH: u32 = 8;
+#[cfg(rstsr_hip)]
+mod compute_values {
+    use super::cb;
+    pub(crate) const CUBLAS_COMPUTE_16F: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_16F as u32;
+    #[allow(dead_code)]
+    pub(crate) const CUBLAS_COMPUTE_16F_PEDANTIC: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_16F_PEDANTIC as u32;
+    pub(crate) const CUBLAS_COMPUTE_32F: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_32F as u32;
+    pub(crate) const CUBLAS_COMPUTE_32F_PEDANTIC: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_32F_PEDANTIC as u32;
+    pub(crate) const CUBLAS_COMPUTE_64F: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_64F as u32;
+    pub(crate) const CUBLAS_COMPUTE_64F_PEDANTIC: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_64F_PEDANTIC as u32;
+    pub(crate) const CUBLAS_COMPUTE_32F_FAST_16F: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_32F_FAST_16F as u32;
+    pub(crate) const CUBLAS_COMPUTE_32F_FAST_16BF: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_32F_FAST_16BF as u32;
+    pub(crate) const CUBLAS_COMPUTE_32F_FAST_TF32: u32 = cb::cublasComputeType_t::CUBLAS_COMPUTE_32F_FAST_TF32 as u32;
+    // hipBLAS has no emulation compute types; the HIP gates refuse before use.
+    pub(crate) const CUBLAS_COMPUTE_32F_EMULATED_16BFX9: u32 = u32::MAX;
+    pub(crate) const CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT: u32 = u32::MAX;
+}
+
+pub(crate) use compute_values::*;
+
+#[cfg(not(rstsr_hip))]
+mod math_values {
+    #[allow(dead_code)]
+    pub(crate) const CUBLAS_DEFAULT_MATH: u32 = 0;
+    pub(crate) const CUBLAS_TENSOR_OP_MATH: u32 = 1;
+    pub(crate) const CUBLAS_PEDANTIC_MATH: u32 = 2;
+    pub(crate) const CUBLAS_TF32_TENSOR_OP_MATH: u32 = 3;
+    pub(crate) const CUBLAS_FP32_EMULATED_BF16X9_MATH: u32 = 4;
+    pub(crate) const CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH: u32 = 8;
+}
+
+#[cfg(rstsr_hip)]
+mod math_values {
+    use super::cb;
+    #[allow(dead_code)]
+    pub(crate) const CUBLAS_DEFAULT_MATH: u32 = cb::cublasMath_t::CUBLAS_DEFAULT_MATH as u32;
+    pub(crate) const CUBLAS_TENSOR_OP_MATH: u32 = cb::cublasMath_t::CUBLAS_TENSOR_OP_MATH as u32;
+    pub(crate) const CUBLAS_PEDANTIC_MATH: u32 = cb::cublasMath_t::CUBLAS_PEDANTIC_MATH as u32;
+    pub(crate) const CUBLAS_TF32_TENSOR_OP_MATH: u32 = cb::cublasMath_t::CUBLAS_TF32_TENSOR_OP_MATH as u32;
+    // hipBLAS has no emulation math modes; the HIP gates refuse before use.
+    pub(crate) const CUBLAS_FP32_EMULATED_BF16X9_MATH: u32 = u32::MAX;
+    pub(crate) const CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH: u32 = u32::MAX;
+}
+
+pub(crate) use math_values::*;
 
 /// Emulation strategies (`cublasEmulationStrategy_t`, `cudaEmulationStrategy_t`).
+/// hipBLAS has no emulation strategy API; the HIP gates refuse before use.
+#[cfg(not(rstsr_hip))]
 #[allow(dead_code)]
 pub(crate) const STRATEGY_DEFAULT: u32 = 0;
+#[cfg(not(rstsr_hip))]
 pub(crate) const STRATEGY_PERFORMANT: u32 = 1;
+#[cfg(not(rstsr_hip))]
 pub(crate) const STRATEGY_EAGER: u32 = 2;
+#[cfg(rstsr_hip)]
+#[allow(dead_code)]
+pub(crate) const STRATEGY_DEFAULT: u32 = u32::MAX;
+#[cfg(rstsr_hip)]
+pub(crate) const STRATEGY_PERFORMANT: u32 = u32::MAX;
+#[cfg(rstsr_hip)]
+pub(crate) const STRATEGY_EAGER: u32 = u32::MAX;
 
 /// Fixed-point mantissa control (`cudaEmulationMantissaControl_t`).
+#[cfg(not(rstsr_hip))]
 pub(crate) const MANTISSA_CONTROL_DYNAMIC: u32 = 0;
+#[cfg(not(rstsr_hip))]
 pub(crate) const MANTISSA_CONTROL_FIXED: u32 = 1;
+#[cfg(rstsr_hip)]
+pub(crate) const MANTISSA_CONTROL_DYNAMIC: u32 = u32::MAX;
+#[cfg(rstsr_hip)]
+pub(crate) const MANTISSA_CONTROL_FIXED: u32 = u32::MAX;
 
 /// The classic GEMM algorithm choice (`cublasGemmAlgo_t`): the library picks.
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLAS_GEMM_DEFAULT: i32 = -1;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLAS_GEMM_DEFAULT: i32 = cb::cublasGemmAlgo_t::CUBLAS_GEMM_DEFAULT as i32;
 
 /// cuBLASLt matmul-descriptor attributes (`cublasLtMatmulDescAttributes_t`).
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_MATMUL_DESC_TRANSA: u32 = 3;
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_MATMUL_DESC_TRANSB: u32 = 4;
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR: u32 = 38;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_MATMUL_DESC_TRANSA: u32 =
+    lt::cublasLtMatmulDescAttributes_t::CUBLASLT_MATMUL_DESC_TRANSA as u32;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_MATMUL_DESC_TRANSB: u32 =
+    lt::cublasLtMatmulDescAttributes_t::CUBLASLT_MATMUL_DESC_TRANSB as u32;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR: u32 = u32::MAX;
 
 /// cuBLASLt emulation-descriptor attributes (`cublasLtEmulationDescAttributes_t`).
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_EMULATION_DESC_STRATEGY: u32 = 0;
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL: u32 = 2;
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT: u32 = 3;
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER: u32 = 5;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_EMULATION_DESC_STRATEGY: u32 = u32::MAX;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL: u32 = u32::MAX;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT: u32 = u32::MAX;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER: u32 = u32::MAX;
 
 /// cuBLASLt algorithm-capability attribute (`cublasLtMatmulAlgoCapAttributes_t`).
+#[cfg(not(rstsr_hip))]
 pub(crate) const CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT: u32 = 22;
+#[cfg(rstsr_hip)]
+pub(crate) const CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT: u32 = u32::MAX;
 
 /// First cuBLAS version whose BF16x9 emulation the loaded library provides.
 pub(crate) const CUBLAS_VERSION_BF16X9: i32 = 120_900;
@@ -137,7 +228,10 @@ pub(crate) type GemmStridedBatchedEx = unsafe extern "C" fn(
     i32,
 ) -> cb::cublasStatus_t;
 
+#[cfg(not(rstsr_hip))]
 pub(crate) type LtGetVersion = unsafe extern "C" fn() -> usize;
+#[cfg(rstsr_hip)]
+pub(crate) type LtGetVersion = unsafe extern "C" fn(lt::cublasLtHandle_t, *mut c_int) -> lt::cublasStatus_t;
 pub(crate) type LtMatmulDescCreate =
     unsafe extern "C" fn(*mut *mut c_void, u32, lt::cudaDataType_t) -> lt::cublasStatus_t;
 pub(crate) type LtMatmulDescSetAttribute =
@@ -159,30 +253,100 @@ enum Lib {
     CublasLt,
 }
 
+#[cfg(not(rstsr_hip))]
 const GET_VERSION: &[u8] = b"cublasGetVersion_v2\0";
+#[cfg(rstsr_hip)]
+const GET_VERSION: &[u8] = b"hipblasGetVersion\0";
+#[cfg(not(rstsr_hip))]
 const SET_WORKSPACE: &[u8] = b"cublasSetWorkspace_v2\0";
+#[cfg(rstsr_hip)]
+const SET_WORKSPACE: &[u8] = b"hipblasSetWorkspace\0";
+#[cfg(not(rstsr_hip))]
 const SET_STREAM: &[u8] = b"cublasSetStream_v2\0";
+#[cfg(rstsr_hip)]
+const SET_STREAM: &[u8] = b"hipblasSetStream\0";
+#[cfg(not(rstsr_hip))]
 const GET_MATH_MODE: &[u8] = b"cublasGetMathMode\0";
+#[cfg(rstsr_hip)]
+const GET_MATH_MODE: &[u8] = b"hipblasGetMathMode\0";
+#[cfg(not(rstsr_hip))]
 const SET_MATH_MODE: &[u8] = b"cublasSetMathMode\0";
+#[cfg(rstsr_hip)]
+const SET_MATH_MODE: &[u8] = b"hipblasSetMathMode\0";
+#[cfg(not(rstsr_hip))]
 const GET_EMULATION_STRATEGY: &[u8] = b"cublasGetEmulationStrategy\0";
+#[cfg(rstsr_hip)]
+const GET_EMULATION_STRATEGY: &[u8] = b"hipblasGetEmulationStrategy\0";
+#[cfg(not(rstsr_hip))]
 const SET_EMULATION_STRATEGY: &[u8] = b"cublasSetEmulationStrategy\0";
+#[cfg(rstsr_hip)]
+const SET_EMULATION_STRATEGY: &[u8] = b"hipblasSetEmulationStrategy\0";
+#[cfg(not(rstsr_hip))]
 const GET_MANTISSA_CONTROL: &[u8] = b"cublasGetFixedPointEmulationMantissaControl\0";
+#[cfg(rstsr_hip)]
+const GET_MANTISSA_CONTROL: &[u8] = b"hipblasGetFixedPointEmulationMantissaControl\0";
+#[cfg(not(rstsr_hip))]
 const SET_MANTISSA_CONTROL: &[u8] = b"cublasSetFixedPointEmulationMantissaControl\0";
+#[cfg(rstsr_hip)]
+const SET_MANTISSA_CONTROL: &[u8] = b"hipblasSetFixedPointEmulationMantissaControl\0";
+#[cfg(not(rstsr_hip))]
 const GET_MANTISSA_BITS: &[u8] = b"cublasGetFixedPointEmulationMaxMantissaBitCount\0";
+#[cfg(rstsr_hip)]
+const GET_MANTISSA_BITS: &[u8] = b"hipblasGetFixedPointEmulationMaxMantissaBitCount\0";
+#[cfg(not(rstsr_hip))]
 const SET_MANTISSA_BITS: &[u8] = b"cublasSetFixedPointEmulationMaxMantissaBitCount\0";
+#[cfg(rstsr_hip)]
+const SET_MANTISSA_BITS: &[u8] = b"hipblasSetFixedPointEmulationMaxMantissaBitCount\0";
+#[cfg(not(rstsr_hip))]
 const GET_MANTISSA_POINTER: &[u8] = b"cublasGetFixedPointEmulationMantissaBitCountPointer\0";
+#[cfg(rstsr_hip)]
+const GET_MANTISSA_POINTER: &[u8] = b"hipblasGetFixedPointEmulationMantissaBitCountPointer\0";
+#[cfg(not(rstsr_hip))]
 const SET_MANTISSA_POINTER: &[u8] = b"cublasSetFixedPointEmulationMantissaBitCountPointer\0";
+#[cfg(rstsr_hip)]
+const SET_MANTISSA_POINTER: &[u8] = b"hipblasSetFixedPointEmulationMantissaBitCountPointer\0";
+#[cfg(not(rstsr_hip))]
 const GEMM_EX: &[u8] = b"cublasGemmEx\0";
+#[cfg(rstsr_hip)]
+const GEMM_EX: &[u8] = b"hipblasGemmEx\0";
+#[cfg(not(rstsr_hip))]
 const GEMM_STRIDED_BATCHED_EX: &[u8] = b"cublasGemmStridedBatchedEx\0";
+#[cfg(rstsr_hip)]
+const GEMM_STRIDED_BATCHED_EX: &[u8] = b"hipblasGemmStridedBatchedEx\0";
+#[cfg(not(rstsr_hip))]
 const LT_GET_VERSION: &[u8] = b"cublasLtGetVersion\0";
+#[cfg(rstsr_hip)]
+const LT_GET_VERSION: &[u8] = b"hipblasLtGetVersion\0";
+#[cfg(not(rstsr_hip))]
 const LT_MATMUL_DESC_CREATE: &[u8] = b"cublasLtMatmulDescCreate\0";
+#[cfg(rstsr_hip)]
+const LT_MATMUL_DESC_CREATE: &[u8] = b"hipblasLtMatmulDescCreate\0";
+#[cfg(not(rstsr_hip))]
 const LT_MATMUL_DESC_SET_ATTRIBUTE: &[u8] = b"cublasLtMatmulDescSetAttribute\0";
+#[cfg(rstsr_hip)]
+const LT_MATMUL_DESC_SET_ATTRIBUTE: &[u8] = b"hipblasLtMatmulDescSetAttribute\0";
+#[cfg(not(rstsr_hip))]
 const LT_ALGO_CAP_GET_ATTRIBUTE: &[u8] = b"cublasLtMatmulAlgoCapGetAttribute\0";
+#[cfg(rstsr_hip)]
+const LT_ALGO_CAP_GET_ATTRIBUTE: &[u8] = b"hipblasLtMatmulAlgoCapGetAttribute\0";
+#[cfg(not(rstsr_hip))]
 const LT_EMULATION_DESC_CREATE: &[u8] = b"cublasLtEmulationDescCreate\0";
+#[cfg(rstsr_hip)]
+const LT_EMULATION_DESC_CREATE: &[u8] = b"hipblasLtEmulationDescCreate\0";
+#[cfg(not(rstsr_hip))]
 const LT_EMULATION_DESC_DESTROY: &[u8] = b"cublasLtEmulationDescDestroy\0";
+#[cfg(rstsr_hip)]
+const LT_EMULATION_DESC_DESTROY: &[u8] = b"hipblasLtEmulationDescDestroy\0";
+#[cfg(not(rstsr_hip))]
 const LT_EMULATION_DESC_SET_ATTRIBUTE: &[u8] = b"cublasLtEmulationDescSetAttribute\0";
+#[cfg(rstsr_hip)]
+const LT_EMULATION_DESC_SET_ATTRIBUTE: &[u8] = b"hipblasLtEmulationDescSetAttribute\0";
+#[cfg(not(rstsr_hip))]
 #[allow(dead_code)]
 const LT_EMULATION_DESC_GET_ATTRIBUTE: &[u8] = b"cublasLtEmulationDescGetAttribute\0";
+#[cfg(rstsr_hip)]
+#[allow(dead_code)]
+const LT_EMULATION_DESC_GET_ATTRIBUTE: &[u8] = b"hipblasLtEmulationDescGetAttribute\0";
 
 /// One cached probe per symbol: `None` means the loaded library does not export it.
 macro_rules! probed {
@@ -272,6 +436,7 @@ pub(crate) fn cublas_version(handle: cb::cublasHandle_t) -> Option<i32> {
 }
 
 /// `cublasLtGetVersion` of the loaded library, cached after its first success.
+#[cfg(not(rstsr_hip))]
 pub(crate) fn cublaslt_version() -> Option<usize> {
     static CACHE: OnceLock<usize> = OnceLock::new();
     if let Some(&version) = CACHE.get() {
@@ -285,6 +450,31 @@ pub(crate) fn cublaslt_version() -> Option<usize> {
     }
     let _ = CACHE.set(version);
     Some(version)
+}
+
+/// hipBLASLt's version query needs a handle; a temporary handle is created once and cached.
+#[cfg(rstsr_hip)]
+pub(crate) fn cublaslt_version() -> Option<usize> {
+    static CACHE: OnceLock<usize> = OnceLock::new();
+    if let Some(&version) = CACHE.get() {
+        return Some(version);
+    }
+    let get = lt_get_version()?;
+    let mut handle = core::ptr::null_mut();
+    // SAFETY: `handle` is a valid output slot; create/destroy are the library's own pair.
+    if unsafe { lt::cublasLtCreate(&mut handle) } != lt::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
+        return None;
+    }
+    let mut version = 0 as c_int;
+    // SAFETY: the handle is live and `version` is a valid output slot.
+    let status = unsafe { get(handle, &mut version) };
+    // SAFETY: the handle was created above and is not used after this destroy.
+    unsafe { lt::cublasLtDestroy(handle) };
+    if status != lt::cublasStatus_t::CUBLAS_STATUS_SUCCESS || version <= 0 {
+        return None;
+    }
+    let _ = CACHE.set(version as usize);
+    Some(version as usize)
 }
 
 /// Whether `version` reaches `threshold` (`None` never does).
@@ -506,40 +696,80 @@ mod tests {
     /// the values rather than cross-checking them against those enums.
     #[test]
     fn compute_type_values_match_the_headers() {
-        assert_eq!(CUBLAS_COMPUTE_16F, 64);
-        assert_eq!(CUBLAS_COMPUTE_16F_PEDANTIC, 65);
-        assert_eq!(CUBLAS_COMPUTE_32F, 68);
-        assert_eq!(CUBLAS_COMPUTE_32F_PEDANTIC, 69);
-        assert_eq!(CUBLAS_COMPUTE_64F, 70);
-        assert_eq!(CUBLAS_COMPUTE_64F_PEDANTIC, 71);
-        assert_eq!(CUBLAS_COMPUTE_32F_FAST_16F, 74);
-        assert_eq!(CUBLAS_COMPUTE_32F_FAST_16BF, 75);
-        assert_eq!(CUBLAS_COMPUTE_32F_FAST_TF32, 77);
-        assert_eq!(CUBLAS_COMPUTE_32F_EMULATED_16BFX9, 78);
-        assert_eq!(CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT, 79);
-        assert_eq!(CUBLAS_DEFAULT_MATH, 0);
-        assert_eq!(CUBLAS_TENSOR_OP_MATH, 1);
-        assert_eq!(CUBLAS_PEDANTIC_MATH, 2);
-        assert_eq!(CUBLAS_TF32_TENSOR_OP_MATH, 3);
-        assert_eq!(CUBLAS_FP32_EMULATED_BF16X9_MATH, 4);
-        assert_eq!(CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH, 8);
-        assert_eq!((STRATEGY_DEFAULT, STRATEGY_PERFORMANT, STRATEGY_EAGER), (0, 1, 2));
-        assert_eq!((MANTISSA_CONTROL_DYNAMIC, MANTISSA_CONTROL_FIXED), (0, 1));
-        assert_eq!(CUBLAS_GEMM_DEFAULT, -1);
+        #[cfg(not(rstsr_hip))]
+        {
+            assert_eq!(CUBLAS_COMPUTE_16F, 64);
+            assert_eq!(CUBLAS_COMPUTE_16F_PEDANTIC, 65);
+            assert_eq!(CUBLAS_COMPUTE_32F, 68);
+            assert_eq!(CUBLAS_COMPUTE_32F_PEDANTIC, 69);
+            assert_eq!(CUBLAS_COMPUTE_64F, 70);
+            assert_eq!(CUBLAS_COMPUTE_64F_PEDANTIC, 71);
+            assert_eq!(CUBLAS_COMPUTE_32F_FAST_16F, 74);
+            assert_eq!(CUBLAS_COMPUTE_32F_FAST_16BF, 75);
+            assert_eq!(CUBLAS_COMPUTE_32F_FAST_TF32, 77);
+            assert_eq!(CUBLAS_COMPUTE_32F_EMULATED_16BFX9, 78);
+            assert_eq!(CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT, 79);
+            assert_eq!(CUBLAS_DEFAULT_MATH, 0);
+            assert_eq!(CUBLAS_TENSOR_OP_MATH, 1);
+            assert_eq!(CUBLAS_PEDANTIC_MATH, 2);
+            assert_eq!(CUBLAS_TF32_TENSOR_OP_MATH, 3);
+            assert_eq!(CUBLAS_FP32_EMULATED_BF16X9_MATH, 4);
+            assert_eq!(CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH, 8);
+            assert_eq!((STRATEGY_DEFAULT, STRATEGY_PERFORMANT, STRATEGY_EAGER), (0, 1, 2));
+            assert_eq!((MANTISSA_CONTROL_DYNAMIC, MANTISSA_CONTROL_FIXED), (0, 1));
+            assert_eq!(CUBLAS_GEMM_DEFAULT, -1);
+        }
+        #[cfg(rstsr_hip)]
+        {
+            assert_eq!(CUBLAS_COMPUTE_16F, 0);
+            assert_eq!(CUBLAS_COMPUTE_16F_PEDANTIC, 1);
+            assert_eq!(CUBLAS_COMPUTE_32F, 2);
+            assert_eq!(CUBLAS_COMPUTE_32F_PEDANTIC, 3);
+            assert_eq!(CUBLAS_COMPUTE_64F, 7);
+            assert_eq!(CUBLAS_COMPUTE_64F_PEDANTIC, 8);
+            assert_eq!(CUBLAS_COMPUTE_32F_FAST_16F, 4);
+            assert_eq!(CUBLAS_COMPUTE_32F_FAST_16BF, 5);
+            assert_eq!(CUBLAS_COMPUTE_32F_FAST_TF32, 6);
+            assert_eq!(CUBLAS_COMPUTE_32F_EMULATED_16BFX9, u32::MAX);
+            assert_eq!(CUBLAS_COMPUTE_64F_EMULATED_FIXEDPOINT, u32::MAX);
+            assert_eq!(CUBLAS_DEFAULT_MATH, 0);
+            assert_eq!(CUBLAS_TENSOR_OP_MATH, 5);
+            assert_eq!(CUBLAS_PEDANTIC_MATH, 2);
+            assert_eq!(CUBLAS_TF32_TENSOR_OP_MATH, 3);
+            assert_eq!(CUBLAS_FP32_EMULATED_BF16X9_MATH, u32::MAX);
+            assert_eq!(CUBLAS_FP64_EMULATED_FIXEDPOINT_MATH, u32::MAX);
+            assert_eq!((STRATEGY_DEFAULT, STRATEGY_PERFORMANT, STRATEGY_EAGER), (u32::MAX, u32::MAX, u32::MAX));
+            assert_eq!((MANTISSA_CONTROL_DYNAMIC, MANTISSA_CONTROL_FIXED), (u32::MAX, u32::MAX));
+            assert_eq!(CUBLAS_GEMM_DEFAULT, 160);
+        }
     }
 
     /// The descriptor and capability attributes are pinned to their header numbers, for the same
     /// reason as the compute types.
     #[test]
     fn descriptor_attribute_values_match_the_headers() {
-        assert_eq!(CUBLASLT_MATMUL_DESC_TRANSA, 3);
-        assert_eq!(CUBLASLT_MATMUL_DESC_TRANSB, 4);
-        assert_eq!(CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR, 38);
-        assert_eq!(CUBLASLT_EMULATION_DESC_STRATEGY, 0);
-        assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL, 2);
-        assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT, 3);
-        assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER, 5);
-        assert_eq!(CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT, 22);
+        #[cfg(not(rstsr_hip))]
+        {
+            assert_eq!(CUBLASLT_MATMUL_DESC_TRANSA, 3);
+            assert_eq!(CUBLASLT_MATMUL_DESC_TRANSB, 4);
+            assert_eq!(CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR, 38);
+            assert_eq!(CUBLASLT_EMULATION_DESC_STRATEGY, 0);
+            assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL, 2);
+            assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT, 3);
+            assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER, 5);
+            assert_eq!(CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT, 22);
+        }
+        #[cfg(rstsr_hip)]
+        {
+            assert_eq!(CUBLASLT_MATMUL_DESC_TRANSA, 0);
+            assert_eq!(CUBLASLT_MATMUL_DESC_TRANSB, 1);
+            assert_eq!(CUBLASLT_MATMUL_DESC_EMULATION_DESCRIPTOR, u32::MAX);
+            assert_eq!(CUBLASLT_EMULATION_DESC_STRATEGY, u32::MAX);
+            assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_CONTROL, u32::MAX);
+            assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MAX_MANTISSA_BIT_COUNT, u32::MAX);
+            assert_eq!(CUBLASLT_EMULATION_DESC_FIXEDPOINT_MANTISSA_BIT_COUNT_POINTER, u32::MAX);
+            assert_eq!(CUBLASLT_ALGO_CAP_FLOATING_POINT_EMULATION_SUPPORT, u32::MAX);
+        }
     }
 
     /// The version thresholds are 12.9 (BF16x9) and 13.0 (fixed point), in the 3-digit

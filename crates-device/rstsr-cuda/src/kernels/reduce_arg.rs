@@ -64,6 +64,7 @@ use super::reduce_plan::{ReducePlanK, KEEP_MAP_STRUCT};
 use super::reduce_unary::{
     combine_geometry, reduce_unary_function, render as render_for, MAX_WARPS_PER_BLOCK as MAX_WARPS,
 };
+use crate::backend::BACKEND_LOWER as backend;
 use crate::dtype::CudaDType;
 use crate::prelude_dev::*;
 
@@ -278,8 +279,8 @@ extern "C" __global__ void @NAME@(
     }
     for (int off = 16; off > 0; off >>= 1) {
         rstsr_argacc o;
-        o.v = __shfl_down_sync(0xffffffffu, acc.v, off);
-        o.i = __shfl_down_sync(0xffffffffu, acc.i, off);
+        o.v = __shfl_down_sync(RSTSR_WARP_MASK, acc.v, off);
+        o.i = __shfl_down_sync(RSTSR_WARP_MASK, acc.i, off);
         acc = ((lane + off < 32) ? rstsr_arg_comb(acc, o) : acc);
     }
     if (lane == 0) c[j] = (@TOUT@)(acc.i == RSTSR_ARG_NONE ? n_contract : acc.i);
@@ -341,7 +342,7 @@ where
             Some(s) => s,
             None => rstsr_raise!(
                 UnImplemented,
-                "cuda {}: the contracted axes are not contiguous in C-order (shape {:?}, stride {:?}), \
+                "{backend} {}: the contracted axes are not contiguous in C-order (shape {:?}, stride {:?}), \
              so the element enumeration order is not the order the returned index is raveled in; \
              call `to_contig` on the operand first",
                 op.name(),
@@ -353,7 +354,7 @@ where
     if logical_step != con_step {
         rstsr_raise!(
             InvalidLayout,
-            "cuda {}: plan step {} disagrees with the layout's innermost stride {}; the index would \
+            "{backend} {}: plan step {} disagrees with the layout's innermost stride {}; the index would \
              be raveled over the wrong order",
             op.name(),
             con_step,
@@ -363,10 +364,10 @@ where
 
     let grid_blocks = plan.grid_blocks();
     if grid_blocks > u32::MAX as usize {
-        rstsr_raise!(UnImplemented, "cuda {}: grid exceeds u32", op.name())?;
+        rstsr_raise!(UnImplemented, "{backend} {}: grid exceeds u32", op.name())?;
     }
     if !lanes.is_power_of_two() || block % lanes != 0 {
-        rstsr_raise!(InvalidLayout, "cuda {}: plan has lanes={lanes}, block={block}", op.name())?;
+        rstsr_raise!(InvalidLayout, "{backend} {}: plan has lanes={lanes}, block={block}", op.name())?;
     }
 
     let exec = device.stream();

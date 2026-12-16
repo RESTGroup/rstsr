@@ -15,11 +15,15 @@
 //! argument-lean `_f` entry.
 
 use super::plan::{plan_operand, OperandPlan};
+use crate::backend::BACKEND_LOWER as backend;
 use crate::buffer::CudaBuffer;
 use crate::dtype::CudaDType;
 use crate::kernel::{make_key, order_input, FlatLaunch};
 use crate::kernels_ops;
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// Device-side plan accessors: `rank == 0` is the flat encoding (offset =
 /// linear id); division is the round-up magic (`__umul64hi` high word).
@@ -68,6 +72,7 @@ __device__ rstsr_isz rstsr_plan_offset_n(int lin, rstsr_plan_n p) {
 /// keeps one source shape per family).
 fn assemble_planned(includes: &[&str], entries: &str) -> String {
     let mut s = String::from(crate::kernel::CUDA_PRELUDE);
+    s.push_str(crate::kernel::WARP_MASK_DEF);
     s.push_str(&super::splice_includes(includes));
     let _ = write!(s, "\n{PLAN_HELPER}\n{PLAN_HELPER_N}\n{}\n{entries}", crate::kernel::MATH_HELPER);
     s
@@ -547,7 +552,7 @@ where
     if po.is_generic() || pa.is_generic() || pb.is_generic() {
         rstsr_raise!(
             UnImplemented,
-            "cuda cross: an operand needs the rank-generic plan walk, which this kernel does not have"
+            "{backend} cross: an operand needs the rank-generic plan walk, which this kernel does not have"
         )?;
     }
 
@@ -936,7 +941,7 @@ where
     let variant = plan_variant(&[&po]);
     // flat fill of a whole 16-B-aligned buffer takes the vector entry
     let is_flat_all = matches!(po, OperandPlan::Flat) && lc.offset() == 0;
-    let vec_fill = is_flat_all && n >= 1024 && n % 2 == 0;
+    let vec_fill = is_flat_all && n >= 1024 && n & 1 == 0;
     let entry = match variant {
         PlanVariant::Flat if vec_fill => "rstsr_fill_v",
         PlanVariant::Flat => "rstsr_fill_f",
@@ -953,7 +958,7 @@ where
         core::ptr::copy_nonoverlapping(core::ptr::addr_of!(*v) as *const u8, vbytes.as_mut_ptr(), nbytes);
     }
     #[cfg(feature = "launch_trace")]
-    eprintln!("[rstsr-cuda] fill entry={entry} n={n}");
+    eprintln!("[{backend}] fill entry={entry} n={n}");
     // the vector entry works in pairs; size the grid from the pair count
     let launch_n = if vec_fill { n / 2 } else { n };
     let mut launch = FlatLaunch::new(exec, &f, launch_n);
@@ -2110,7 +2115,7 @@ where
         _ => "rstsr_clip_ss_pn",
     };
     #[cfg(feature = "launch_trace")]
-    eprintln!("[rstsr-cuda] clip2s_out entry={entry} n={n}");
+    eprintln!("[{backend}] clip2s_out entry={entry} n={n}");
     #[cfg(feature = "launch_trace")]
     let _ = entry;
     // both stages read/write the local `val` (sequential in the template);

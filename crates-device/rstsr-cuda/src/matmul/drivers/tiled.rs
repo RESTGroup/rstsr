@@ -79,7 +79,7 @@ const A_SLAB: u32 = BM * BK / NTHREADS;
 const B_SLAB: u32 = BK * BN / NTHREADS;
 
 const _: () = assert!(TX * TY == 256, "the block must be 256 threads");
-const _: () = assert!(BM * BK % NTHREADS == 0 && BK * BN % NTHREADS == 0);
+const _: () = assert!(BM * BK == A_SLAB * NTHREADS && BK * BN == B_SLAB * NTHREADS);
 const _: () = assert!(TM * TY == BM && TN * TX == BN);
 
 /// Which axis of a 2-D operand the linear thread id enumerates.

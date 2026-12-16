@@ -8,7 +8,7 @@ use rstsr_cuda::kernel;
 
 #[test]
 fn public_kernel_api_loads_and_launches_naive_kernel() {
-    require_cuda!();
+    require_device!();
 
     let dev = DeviceCuda::new(0);
     let src = r#"

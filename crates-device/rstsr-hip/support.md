@@ -1,0 +1,266 @@
+# RSTSR HIP support (`rstsr-hip`)
+
+This file is the authoritative support statement for the HIP/ROCm backend. It
+states what is implemented, what is tested on real hardware, what is only
+theoretically supported, and what the backend explicitly refuses. It is
+maintained with the code; where this file and the code disagree, the code is
+right — please report the mismatch.
+
+> **Run every test in this crate with `--test-threads=1`, on every host.**
+> Device tests in every crate (CPU BLAS included) are single-threaded: parallel
+> test threads oversubscribe/race CPU BLAS pools and can deadlock HIP device
+> initialization. This applies to `--lib`, `--doc`, filtered tests, release
+> builds and the shared/hardware entries; CI and GPU hosts alike run it.
+
+## Versions and MSRV
+
+| Component | Requirement |
+|---|---|
+| Rust (this crate) | **1.88**. `hiprc 0.2.1` requires it; the rest of the RSTSR workspace stays at 1.82. Using the `rstsr` facade `hip` / `hiptensor` features therefore raises the effective MSRV of that build to 1.88. |
+| `hiprc` | **`=0.2.1`** exactly (exact pin; its `import_as_cuda` compatibility layer targets the cudarc **0.19.10** ABI, which is what the shared sources compile against). |
+| ROCm/HIP runtime | A ROCm release mapping onto an ABI node supported by hiprc `0.2.1` (ROCm 6.4 and newer, or its supported DTK nodes). The build never requires the toolkit to be present (see *ABI selection* below), but running needs the HIP runtime libraries on the loader path (typically `/opt/rocm/lib`). Only the tested configuration below is validated. |
+
+**Tested environment.** The validated hardware run for this backend used two
+AMD Radeon RX 9070 GPUs (`gfx1201`, HIP ordinals 0 and 1) on ROCm core 10.2 /
+HIP 7.17.26434. This is the *tested* configuration, not a capability boundary:
+other GPUs and ROCm releases are covered only by hiprc's ABI compatibility, and
+the **Datacenter Toolkit (DTK) variants are unvalidated**. No performance
+claims are made on any hardware.
+
+**Windows/other OS:** not validated; Linux is the tested platform.
+
+## ABI selection and builds without a toolkit
+
+`hiprc` resolves the HIP ABI from the environment (`HIPRC_ROCM_VERSION` /
+`HIP_VERSION` / `ROCM_VERSION`, `HIPRC_DTK_ROOT`, or `hipconfig`). The `docs`
+feature pins the ABI node deterministically:
+
+```toml
+[features]
+docs = ["hiprc/rocm-07140"]   # docs.rs builds; no HIP toolkit on the machine
+```
+
+Use `--features docs` for compilation-only work (CI, docs.rs, packaging
+checks) on machines without ROCm. All ABI version features are mutually
+exclusive — like `rstsr-cuda`'s CUDA version pins, they cannot be combined.
+
+## Cargo features of `rstsr-hip`
+
+| Feature | Default | Effect |
+|---|---|---|
+| (none) | — | fallback (dlopen) loading of the HIP libraries at runtime |
+| `docs` | off | pins the hiprc ABI node (`rocm-07140`); deterministic no-toolkit build |
+| `hiptensor` | **off** | optional hipTensor contraction entries (cuTENSOR-shaped API) |
+| `faer` | off | `DeviceFaer` ↔ `DeviceHip` transfers (`rstsr-core/faer`) |
+| `alloc_trace` | off | live-buffer witness (`AllocationTraceAPI`) |
+| `launch_trace` | off | eprintln the planned entry/plan choice per launch (debug only) |
+| `dynamic-linking` | off | link against the installed toolkit instead of dlopen |
+
+Facade (`rstsr`) features: `hip` (the device, `rt::hip`), `hiptensor`
+(forwards to `rstsr-hip/hiptensor`; implies `hip`), and `faer` (forwards
+DeviceFaer interop). The other device-local features remain on `rstsr-hip`.
+`hip` and `cuda` may be enabled **together**: the device types are distinct
+nominal types in distinct namespaces (`rt::hip::*` vs `rt::cuda::*`). Moving
+tensors between the two backends uses an explicit host intermediate.
+
+`dynamic-linking` is inherited from the shared sources: `cargo check
+--all-targets` succeeds, but final linking currently fails on HIP because the
+shared wrapper layers declare CUDA symbol names directly (cuBLAS/cuSOLVER/
+cuTENSOR). It is not part of the validated matrix; use the default
+runtime-loading build.
+
+## Environment and cache
+
+| Variable | Effect |
+|---|---|
+| `RSTSR_HIP_ARCH` | generated-kernel target `auto` or `gfxNNNN`; CUDA architecture spellings are rejected |
+| `RSTSR_HIP_INCLUDE=<path>` | additional hipRTC header search root |
+| `RSTSR_HIP_STRICT_FP=1` | disable floating-point contraction in generated kernels |
+| `RSTSR_HIP_LOG=1` | per-launch log lines to stderr |
+| `RSTSR_HIP_GATE` | pin a solver route (`auto`/`legacy`/`generic`); a forced generic never silently substitutes a legacy route |
+| `RSTSR_HIP_CACHE=off` | disable the compiled-kernel cache |
+| `RSTSR_HIP_CACHE_DIR=<path>` | override the cache directory |
+| `HIP_VISIBLE_DEVICES` | respected: the HIP-visible devices become logical ordinals 0..n |
+
+The compiled-kernel cache lives under `<XDG cache>/rstsr/hip/` (default
+`~/.cache/rstsr/hip/`), keyed by HIP target, kernel options and the hipRTC
+version, so entries cannot collide with a CUDA cache. `RSTSR_HIP_REQUIRE_TWO_GPUS=1`
+exists **for the hardware test suite only**: it makes fewer than two visible
+devices a hard failure. It is not a runtime knob.
+
+## Supported surface
+
+The HIP backend ports the current CUDA-supported surface one-to-one (the two
+crates share one physical implementation; see ADR-0018):
+
+- **Core**: device tensors on HIP buffers, creation/conversion/indexing,
+  asynchronous transfers, host↔device and pinned host memory, streams and
+  events; elementwise/accumulation/advanced-indexing kernels compiled at
+  runtime through hipRTC into `gfx<N>` `.hsaco` code objects (never PTX; CUDA
+  architecture spellings are rejected).
+- **Reductions**: `sum`/`prod`/`min`/`max`/`trace` for the ten integer dtypes
+  through 64 bits and `f32`/`f64`; integer `sum`/`prod` (including `trace`)
+  wrap modulo their width, and integer `min`/`max` use exact extrema. The CPU
+  reference devices instead panic on overflow in debug builds and wrap only in
+  release builds.
+  `count_nonzero` accepts real, integer, half and complex operands; complex
+  `sum`/`prod`/`mean`/`l2_norm`/`var`/`std`, `all`/`any`, arg/nanarg,
+  floating-output `*_with_dtype`, and same-dtype `cumsum`/`cumprod` for
+  integer, `f32`/`f64` and `c32`/`c64` operands (including `include_initial`
+  and reversed/stepped/broadcast layouts) follow the shared device surface.
+  Complex scan parity is claimed only for finite, in-range inputs with
+  component tolerances; overflowed products, IEEE specials/payloads, signed
+  zero and integer overflow are not exact CPU/GPU parity claims. `*_with_dtype`
+  scan accumulators are not implemented. An empty reduced axis raises
+  `InvalidValue` for `min`/`max`; an empty output with nonempty reduced axes
+  returns an empty tensor.
+- **Matmul**: all current routes (naive/tiled kernels, typed hipBLAS,
+  `GemmEx`, hipBLASLt, and the special SYRK form) with the
+  shared compute-policy vocabulary, route resolution and capability report
+  (`Display` of `ComputeCapabilities` names HIP libraries and `gfx` arch).
+- **Linalg**: the 25 current linalg entries and their solver routes, with the
+  HIP-specific policies and refusals below.
+- **Facade**: `rstsr` `hip` / `hiptensor` features, `rt::hip` prelude, and the
+  canonical HIP aliases (`DeviceHip`, `HipBuffer`, `HipStreamObj`, `HipEvent`,
+  `Hip*` traits, ...) alongside the shared `Cuda*` spellings (compatibility).
+- **Optional hipTensor** (`hiptensor`): einsum/tensordot through hipTensor.
+
+## Compute policies on HIP
+
+The default policy is **Effective** everywhere. What the policy vocabulary
+means on HIP, as implemented:
+
+- `Emulated` and `Reduced` are **refused** on the affected families: hipBLAS,
+  hipBLASLt and hipSOLVER expose no matching math-mode/emulation controls and
+  hipTensor has no FP32/FP64 emulation path. A refusal is a named
+  `UnImplemented` error; plain arithmetic is never silently run in place of
+  the requested policy, and `Effective` is never silently appended.
+- `Pedantic` and `Performant` are accepted only where explicit HIP semantics
+  support them; hipSOLVER currently accepts **`Effective` only** and refuses
+  the others.
+- The workspace/OOM vocabulary (`WorkspacePolicy`, `WorkspaceSizing`,
+  `WorkspaceOom`) is shared with CUDA unchanged, with one HIP-specific fact:
+  classic typed hipBLAS GEMM and `GemmEx` report and use **zero user
+  workspace** (a user workspace supplied to hipBLAS can corrupt a later
+  `GemmEx` result); the hipBLASLt route keeps its workspace.
+
+## Complex eigensolvers: Hermitian diagonal canonicalization
+
+hipSOLVER's complex eigensolvers do not ignore the imaginary part of the
+diagonal of `A` the way LAPACK does, which produced wrong eigenvalues on
+fixtures with complex diagonal entries. On HIP, the packed complex `A` (and
+for generalized pencils, `A` only — never `B`) has its diagonal's imaginary
+part zeroed **on the device** before standard and typed generalized
+eigensolver calls. With that fix, **c32 and c64 standard and generalized
+`eigh` / `eigvalsh` are supported and tested**; no complex-eigh capability
+guard remains. The canonicalization is HIP-only; CUDA is unchanged.
+
+## Standard non-symmetric eigensolvers (`eig`, `eigvals`)
+
+Standard `eig` and `eigvals` use hipSOLVER's `hipsolverDnXgeev` for `f32`,
+`f64`, `c32` and `c64`, in both storage orders, including padded, strided and
+batched inputs. The default build probes the loaded hipSOLVER for the symbol
+at run time (`cusolver_wrap::geev_available`), so a runtime without it declines
+with `UnImplemented`. A HIP `dynamic-linking` build would not link the generic
+`Xgeev` declarations (they are CUDA-gated), so standard `eig`/`eigvals` are
+refused in that configuration (see the feature note above for the current link
+limitation).
+
+The supported forms are standard right eigenvectors and eigenvalues, or the
+standard homogeneous spectrum (`beta = 1`). Left/both-sided and generalized
+requests are refused with `UnImplemented` before any vendor call, as on CUDA.
+Unlike CPU and cuSOLVER, hipSOLVER leaves an in-order mutable `A` intact; the
+input is still scratch and must be treated as destroyed, and no result is
+written back. The driver adds no host finite check, host `info` read-back or
+extra synchronization by default; `linalg_check_info` opts into the shared
+poison/raise protocol. The CUDA nonfinite measurements are not a HIP claim.
+
+## Current refusals
+
+The backend refuses unsupported operations with named `UnImplemented` errors,
+and non-finite factorization operands with `InvalidValue`, before touching the
+inputs (the refusal tests also assert input preservation):
+
+- **Non-finite `sytrf`/`hetrf` operands (all dtypes)**: every HIP route that
+  can reach the symmetric-indefinite factorization (`SYTRF`/`HETRF` builders,
+  `SYSV` factor-only and the supported `f32` solve, and `ldl`) runs an
+  HIP-only pre-call guard on the factorization operand `A` and refuses any NaN
+  or Inf with `InvalidValue` before packing or calling hipSOLVER. The check
+  covers both triangles, so a non-finite value even in the triangle the
+  factorization does not reference is refused. Inputs are left unchanged. The
+  guard evaluates `isfinite` over the full operand and reads the boolean
+  `all` result back to the host, which synchronizes the device stream; this
+  HIP-only safety cost is intentional and CUDA behavior is unchanged. No NaN
+  is sanitized into a different result. The directly reproduced vendor fault
+  was a NaN in the referenced triangle (f64 `Upper`, `sytrf_kernel_upper`),
+  so the guard is deliberately broader than that trigger. The check is seated
+  at the two shared driver seams (`driver_sytrf` and `driver_sysv`) before
+  route selection, so typed and generic routes and the direct builder,
+  `SYSV`/`solve_symmetric` and `LDL` entry families are all covered.
+- **f64 `solve_symmetric` with a right-hand side** (`nrhs > 0`): hipSOLVER's
+  `Xsytrs` solve returns NaNs with success status on the affected cases, so
+  the solve half is refused. The factorization half stays: f64 `ldl` and
+  `nrhs == 0` SYSV factor-only calls work.
+- **c64 `solve_symmetric` with a right-hand side**: the vendor solve can
+  return NaNs with success status for complex-symmetric inputs. Both symmetric
+  and Hermitian c64 solves are refused before input modification; c64
+  complex-symmetric factor-only/LDL remains supported. Direct `Zsytrf`/`Xsytrs`
+  reproduced the failure on the 6x6 lower-triangle manifest case at `nrhs = 3`
+  and 4; smaller RHS counts and synthetic controls passed, so the all-RHS
+  refusal is deliberately conservative.
+- **c32 `solve_symmetric` with a right-hand side**: the same silent vendor
+  solve failure affects c32: direct `Csytrf`/`Xsytrs` returned success/info 0
+  with 15/18 NaNs at `nrhs = 3` and 20/24 at `nrhs = 4` on that manifest case.
+  All c32 solves with a right-hand side are conservatively refused before input
+  modification; c32 complex-symmetric factor-only/LDL remains supported.
+- **complex Hermitian `ldl` (c64/c32)**: hipSOLVER lacks
+  `Xhetrf`/`Xhetrs`, and the legacy complex `?sytrf` is symmetric, not
+  Hermitian. Complex-symmetric LDL remains supported.
+- **left/both-sided and generalized `eig`/`eigvals`**: only standard right
+  eigenvectors and the standard spectrum are implemented; these requests are
+  refused before any vendor call. Under `dynamic-linking`, standard
+  `eig`/`eigvals` are also refused because the generic `Xgeev` symbol is not
+  linked (see the feature note above).
+
+These are library limitations of the tested hipSOLVER/rocSOLVER versions, not
+permanent API decisions; they are re-examined when the vendor ships the
+missing or corrected routines.
+
+## hipTensor availability
+
+`hiptensor` is optional and off by default. Availability is decided per
+ordinal by a **cached minimal contraction-plan probe** (the same mechanism the
+cuTENSOR wrapper uses): if the installed library or the device cannot serve a
+baseline contraction (for example the baseline f32 plan on `gfx1201`, which fails
+with `ARCH_MISMATCH`), the capability report shows the family unavailable and
+the entries return `UnImplemented` **before any real work or allocation** —
+there is no CPU fallback. The probe proves the baseline plan only; a
+per-operation or per-dtype failure beyond it still surfaces as a per-call
+error. Which hardware serves which contraction therefore depends on the
+installed library; this document makes no universal hardware claim, and the
+per-call paths retain their own errors.
+
+## Two-GPU behavior
+
+HIP-visible devices map to logical ordinals (`HIP_VISIBLE_DEVICES`
+respected). Work on distinct ordinals executes independently with isolated
+resources; cross-ordinal tensor moves (`to_device` / `into_device`) are
+supported and ordered, same-ordinal relabeling stays zero-copy, mixed-ordinal
+operations refuse, and a cross-ordinal `change_device` refuses. If a peer
+copy is unavailable, the operation returns a named error with no partial
+output. All of this is covered by the hardware test suite on the two-GPU host
+(`RSTSR_HIP_REQUIRE_TWO_GPUS=1`), not in CI.
+
+## Test surface
+
+Real entries: `entry_row_hip` (shared core conformance, including plain
+cumulative scans), `entry_linalg_hip` (shared linalg conformance, including
+standard `eig`/`eigvals`), `entry_develop` (HIP contracts: expected refusals
+including the non-finite factorization-operand guard, complex-eigh manifest
+regression, standard-eig, integer-reduction and complex-scan hardware
+contracts, GEMM workspace selection, hipTensor capability probing, and
+mandatory two-GPU coverage),
+`tests_issues` (backend regressions). Commands, exclusions and expected
+refusals are listed in [`tests/README.md`](tests/README.md). CI
+(`tier3-hip.yml`) compiles and host-tests only; the hardware runs happen on an
+AMD GPU host.

@@ -4,9 +4,9 @@
 //! (batched) operand — the building block of `cholesky`'s other-triangle
 //! zeroing.
 
+use crate::backend::prelude_dev::*;
 use num::Complex;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
 
 use crate::host_nd;
 
@@ -69,7 +69,7 @@ fn generic_floor_matches_cpu(
 
 #[test]
 fn tri_matches_cpu_f64() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let cpu = DeviceCpuSerial::default();
     let data: Vec<f64> = (0..30).map(|i| (i * 7 % 13) as f64).collect();
@@ -120,7 +120,7 @@ fn tri_matches_cpu_f64() {
 
 #[test]
 fn tri_matches_cpu_c64_and_stack() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let cpu = DeviceCpuSerial::default();
 
@@ -160,7 +160,7 @@ fn tri_matches_cpu_c64_and_stack() {
 /// on both device orders.
 #[test]
 fn tri_extreme_k_matches_cpu() {
-    require_cuda!();
+    require_device!();
     let cpu = DeviceCpuSerial::default();
     let data: Vec<f64> = (0..30).map(|i| (i * 7 % 13) as f64).collect();
     let strided: Vec<f64> = (0..36).map(|i| i as f64).collect();

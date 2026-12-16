@@ -1,0 +1,1 @@
+../../../../rstsr-cuda/tests/linalg_func/func_c64/matrix_rank.rs

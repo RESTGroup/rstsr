@@ -3,6 +3,9 @@
 
 use core::ffi::c_int;
 use cudarc::cublas::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 use super::handle::CublasHandle;
 use super::symbols;
@@ -10,6 +13,7 @@ use crate::prelude_dev::*;
 
 /// A compute mode as the classic entries take it: a math mode of the handle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) enum MathMode {
     /// `CUBLAS_PEDANTIC_MATH`: the effect of the matching `_PEDANTIC` compute type.
     Pedantic,
@@ -243,7 +247,13 @@ fn check_restore(stage: &'static str, status: sys::cublasStatus_t) -> Result<()>
     if status == sys::cublasStatus_t::CUBLAS_STATUS_SUCCESS {
         Ok(())
     } else {
-        rstsr_raise!(RuntimeError, "cuda cublas: cuBLAS status {status:?} while restoring {stage} after the call")?
+        rstsr_raise!(
+            RuntimeError,
+            "{} {}: {} status {status:?} while restoring {stage} after the call",
+            crate::backend::BACKEND_LOWER,
+            crate::backend::BLAS_LOWER,
+            crate::backend::BLAS
+        )?
     }
 }
 
@@ -294,7 +304,11 @@ fn reset_workspace_locked(blas: &CublasHandle) -> Result<()> {
     let Some(set_stream) = symbols::set_stream() else {
         rstsr_raise!(
             RuntimeError,
-            "cuda cublas: the loaded libcublas exports no cublasSetStream_v2, so the handle workspace cannot be returned to its default pool"
+            "{} {}: the loaded {} exports no {}SetStream_v2, so the handle workspace cannot be returned to its default pool",
+            crate::backend::BACKEND_LOWER,
+            crate::backend::BLAS_LOWER,
+            crate::backend::LIBBLAS,
+            crate::backend::BLAS
         )?
     };
     let stream = blas.stream().cu_stream() as sys::cudaStream_t;
@@ -304,7 +318,10 @@ fn reset_workspace_locked(blas: &CublasHandle) -> Result<()> {
     } else {
         rstsr_raise!(
             RuntimeError,
-            "cuda cublas: cuBLAS status {status:?} while resetting the handle workspace to its default pool"
+            "{} {}: {} status {status:?} while resetting the handle workspace to its default pool",
+            crate::backend::BACKEND_LOWER,
+            crate::backend::BLAS_LOWER,
+            crate::backend::BLAS
         )?
     }
 }
@@ -317,10 +334,21 @@ mod tests {
     #[test]
     fn math_modes_are_header_values() {
         assert_eq!(MathMode::Pedantic.raw(), 2);
-        assert_eq!(MathMode::TensorOp.raw(), 1);
-        assert_eq!(MathMode::Tf32TensorOp.raw(), 3);
-        assert_eq!(MathMode::Fp32EmulatedBf16x9.raw(), 4);
-        assert_eq!(MathMode::Fp64EmulatedFixedPoint.raw(), 8);
+        #[cfg(rstsr_hip)]
+        {
+            // hipBLAS's native enum values; the emulation modes have no hipBLAS counterpart.
+            assert_eq!(MathMode::TensorOp.raw(), 5);
+            assert_eq!(MathMode::Tf32TensorOp.raw(), 3);
+            assert_eq!(MathMode::Fp32EmulatedBf16x9.raw(), u32::MAX);
+            assert_eq!(MathMode::Fp64EmulatedFixedPoint.raw(), u32::MAX);
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            assert_eq!(MathMode::TensorOp.raw(), 1);
+            assert_eq!(MathMode::Tf32TensorOp.raw(), 3);
+            assert_eq!(MathMode::Fp32EmulatedBf16x9.raw(), 4);
+            assert_eq!(MathMode::Fp64EmulatedFixedPoint.raw(), 8);
+        }
     }
 
     /// An empty scope asks for nothing, the workspace included.

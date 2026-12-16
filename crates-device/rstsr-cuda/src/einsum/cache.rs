@@ -13,6 +13,7 @@
 //! is cleared (plans held elsewhere keep executing through their `Arc`).
 //! Planning costs 20-50 us per new problem and a hit is the ~2 us execute.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::compute_mode::{is_oom, shrink_ladder, workspace_oom_error, WorkspaceOom};
 use crate::cutensor_wrap::dtype::CutensorDType;
 use crate::cutensor_wrap::one_shot;
@@ -25,6 +26,9 @@ use crate::einsum::flags::descriptor_name;
 use crate::einsum::parse::OperandPlan;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -215,7 +219,8 @@ where
                     (family, n) => {
                         return Err(rstsr_error!(
                             RuntimeError,
-                            "cutensor: a {family:?} step with {n} operands is not servable"
+                            "{}: a {family:?} step with {n} operands is not servable",
+                            crate::backend::TENSOR_LOWER
                         ));
                     },
                 };
@@ -229,7 +234,7 @@ where
             if trace {
                 let inputs: Vec<&[usize]> = ops.iter().map(|(v, _)| v.shape().as_slice()).collect();
                 eprintln!(
-                    "cuda einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] ws 0 B, declined (native fallback)",
+                    "{backend} einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] ws 0 B, declined (native fallback)",
                     core::any::type_name::<T>(),
                     descriptor_name(compute),
                     inputs,
@@ -338,7 +343,7 @@ where
             Err(e) => format!("failed after {:?}: {e}", t0.elapsed()),
         };
         eprintln!(
-            "cuda einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] {planning}, ws {} B, {outcome}",
+            "{backend} einsum: step {subscripts} [{family:?} {} {} {:?} -> {:?}] {planning}, ws {} B, {outcome}",
             core::any::type_name::<T>(),
             descriptor_name(compute),
             inputs,

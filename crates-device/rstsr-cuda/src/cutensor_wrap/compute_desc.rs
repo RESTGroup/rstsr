@@ -11,13 +11,31 @@
 //!
 //! `desc_9x16bf` needs cuTENSOR 2.2+, `desc_8xint8` 2.4+, `desc_4x16f` 2.5+; on an older library
 //! the symbol lookup fails and the function returns the load error.
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 use crate::cutensor_wrap::error;
 use cudarc::cutensor::sys;
 use rstsr_core::prelude_dev::*;
 use std::sync::OnceLock;
 
-#[cfg(cutensor_dynamic_loading)]
+// [HIP] hipTensor spells the descriptors as enum constants (cuTENSOR: exported
+// `const` globals reached by dlsym); the descriptors cuTENSOR models but
+// hipTensor lacks (TF32/3XTF32/9X16BF/8XINT8/4X16F) decline as the load error.
+#[cfg(all(rstsr_hip, cutensor_dynamic_loading))]
+fn symbol(name: &[u8]) -> Result<sys::cutensorComputeDescriptor_t> {
+    use sys::cutensorComputeDescriptor_t as D;
+    Ok(match name {
+        b"CUTENSOR_COMPUTE_DESC_16F\0" => D::HIPTENSOR_COMPUTE_DESC_16F,
+        b"CUTENSOR_COMPUTE_DESC_16BF\0" => D::HIPTENSOR_COMPUTE_DESC_16BF,
+        b"CUTENSOR_COMPUTE_DESC_32F\0" => D::HIPTENSOR_COMPUTE_DESC_32F,
+        b"CUTENSOR_COMPUTE_DESC_64F\0" => D::HIPTENSOR_COMPUTE_DESC_64F,
+        _ => return Err(error::not_loadable()),
+    })
+}
+
+#[cfg(all(not(rstsr_hip), cutensor_dynamic_loading))]
 fn symbol(name: &[u8]) -> Result<sys::cutensorComputeDescriptor_t> {
     // SAFETY: `culib()` panics when nothing loads; `is_culib_present` is the loadability probe
     // that turns that into an error.
@@ -133,7 +151,7 @@ mod tests {
     #[test]
     fn descriptors_resolve_on_hardware() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return;
         }
         if !crate::cutensor_wrap::handle::libcutensor_available() {
@@ -142,8 +160,12 @@ mod tests {
         }
         let f32d = desc_32f().expect("desc_32f");
         let f64d = desc_64f().expect("desc_64f");
-        assert!(!f32d.is_null());
-        assert!(!f64d.is_null());
+        // cuTENSOR descriptors are pointers (non-null), hipTensor's enum values
+        #[cfg(not(rstsr_hip))]
+        {
+            assert!(!f32d.is_null());
+            assert!(!f64d.is_null());
+        }
         assert_ne!(f32d, f64d);
     }
 }

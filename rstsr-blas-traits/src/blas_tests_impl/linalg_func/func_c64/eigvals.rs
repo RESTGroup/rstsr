@@ -95,7 +95,9 @@ fn test_eigvals_overloads() {
     // a mutable input is consumed as scratch
     am.clone_from(&a);
     let w = rt::linalg::eigvals(am.view_mut());
-    assert!(!rt::allclose(am.view(), a.view(), None), "the input must be destroyed");
+    if eig_mutable_input_destroyed() {
+        assert!(!rt::allclose(am.view(), a.view(), None), "the input must be destroyed");
+    }
     super::eig::assert_same_spectrum_within(host(&w).raw(), host(&ws).raw(), 1e-12, "in place");
 }
 #[test]
@@ -150,11 +152,13 @@ fn test_eigvals_nd() {
             assert_eq!(w2g.shape(), &shape(&batch, &[2, n])[..]);
         }
 
-        // in place
+        // in place: the input is consumed as scratch
         let mut a = rt::asarray((data(&slots, &batch), super::eig::tag(order, &shape(&batch, &[n, n])), &device));
         let snapshot = a.clone();
         let w3 = rt::linalg::eigvals(a.view_mut());
-        assert!(!rt::allclose(a.view(), snapshot.view(), None));
+        if eig_mutable_input_destroyed() {
+            assert!(!rt::allclose(a.view(), snapshot.view(), None));
+        }
         assert!(rt::allclose(&w3, &w, None));
 
         // zero-size

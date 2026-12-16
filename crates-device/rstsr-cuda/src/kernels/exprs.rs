@@ -8,6 +8,7 @@
 //! CUDA-native functions are used where CPU and CUDA semantics
 //! coincide (`fmax/fmin` + explicit NaN guards, `rint`, `trunc`, ...).
 
+use crate::backend::BACKEND;
 use crate::dtype::{is_complex_cname, is_half_cname, is_int_cname, is_signed_int_cname, is_unsigned_cname};
 use crate::kernels_ops::cast_expr_c;
 
@@ -345,7 +346,7 @@ pub(crate) fn isclose_expr(
     atol: &str,
 ) -> Result<String> {
     if is_half_cname(te) {
-        return Err(rstsr_error!(UnImplemented, "half tolerance type is not supported for CUDA isclose"));
+        return Err(rstsr_error!(UnImplemented, "half tolerance type is not supported for {BACKEND} isclose"));
     }
     // operand load target: complex stays complex (the difference is taken
     // in the complex type, then `rstsr_cabs`); half loads into float

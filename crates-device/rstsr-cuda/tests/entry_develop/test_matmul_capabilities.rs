@@ -13,7 +13,7 @@ use rstsr_cuda::matmul::MatMulDrivers;
 use rstsr_cuda::prelude_dev::*;
 use rstsr_cuda::registry::is_available;
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !std::panic::catch_unwind(is_available).unwrap_or(false) {
             eprintln!("skipping: no CUDA device visible");
@@ -122,7 +122,7 @@ fn check_c64(d: &DeviceCuda, what: &str, m: usize, k: usize, n: usize, tol: f64)
 /// readback proves it: with `verify_compute` on, a native answer (or a missed fixed count) fails.
 #[test]
 fn f64_emulation_verifies_on_every_route() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (120usize, 90usize, 70usize);
     for (drivers, name) in [
         (MatMulDrivers::CUBLAS_LT, "cublasLt"),
@@ -152,7 +152,7 @@ fn f64_emulation_verifies_on_every_route() {
 /// entry is measured, and a route without the capability declines by name.
 #[test]
 fn c64_emulation_verifies_or_declines() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (90usize, 70usize, 60usize);
     for (drivers, name) in [
         (MatMulDrivers::CUBLAS_LT, "cublasLt"),
@@ -184,7 +184,7 @@ fn c64_emulation_verifies_or_declines() {
 /// rule declines and a following `Effective` rule serves the call.
 #[test]
 fn f32_emulation_follows_the_hardware() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (80usize, 60usize, 50usize);
     let probe = device(MatMulDrivers::all(), |_| {});
     let (major, minor) = probe.compute_capability();
@@ -235,7 +235,7 @@ fn f32_emulation_follows_the_hardware() {
 /// mixed triples, and the products run.
 #[test]
 fn performant_covers_every_output_type() {
-    require_cuda!();
+    require_device!();
     let d = device(MatMulDrivers::all(), |f| f.compute_fallback = ComputeRule::for_all(ComputePolicy::Performant));
     for probe in [
         d.resolve_matmul_shapes::<f32, f32, f32>(64, 64, 64, 1).is_ran(),
@@ -272,7 +272,7 @@ fn performant_covers_every_output_type() {
 /// declines instead of falling through to native arithmetic.
 #[test]
 fn resolution_reports_workspace_without_allocating() {
-    require_cuda!();
+    require_device!();
     let d = device(MatMulDrivers::all(), |f| f.compute_fallback = f64_rule(ComputeMode::emulated()));
     assert_eq!(d.gemm_workspace_bytes(), 0);
 
@@ -343,7 +343,7 @@ fn resolution_reports_workspace_without_allocating() {
 /// emulated rule is not bypassed to a native entry.
 #[test]
 fn emulated_cap_exhaustion_names_the_cap_and_policy() {
-    require_cuda!();
+    require_device!();
     let d = device(MatMulDrivers::all(), |f| {
         f.workspace_policy = WorkspacePolicy::Fixed(32 << 20);
         f.compute_fallback = f64_rule(ComputeMode::emulated());
@@ -369,7 +369,7 @@ fn emulated_cap_exhaustion_names_the_cap_and_policy() {
 /// With `verify_compute` on, neither outcome is an error.
 #[test]
 fn performant_verification_accepts_both_outcomes() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (90usize, 70usize, 60usize);
     // the strategy is set explicitly, so the library may emulate or stay native
     let d64 = device(MatMulDrivers::all(), |f| {
@@ -393,7 +393,7 @@ fn performant_verification_accepts_both_outcomes() {
 /// changes the arithmetic.
 #[test]
 fn resolution_picks_syrk_for_the_exact_policies() {
-    require_cuda!();
+    require_device!();
     let d = device(MatMulDrivers::all(), |_| {});
     let a: Tensor<f64, DeviceCuda, IxD> = rt::asarray((data(64 * 64, 7), &d)).into_shape([64, 64]);
     let effective = d.resolve_matmul::<f64, f64, f64, IxD, IxD>(&a, a.t());
@@ -417,7 +417,7 @@ fn resolution_picks_syrk_for_the_exact_policies() {
 /// `(op, output, policy)` triple is covered, and `Display` is readable.
 #[test]
 fn compute_capabilities_report_is_host_only() {
-    require_cuda!();
+    require_device!();
     let device = DeviceCuda::new(0).new_stream();
     assert_eq!(device.gemm_workspace_bytes(), 0, "no GEMM workspace on a fresh stream");
     assert_eq!(device.cutensor_workspace_bytes(), 0, "no cuTENSOR workspace on a fresh stream");
@@ -453,7 +453,7 @@ fn compute_capabilities_report_is_host_only() {
 /// `verify_compute` refuses every emulation without a readback; `Performant` is unaffected.
 #[test]
 fn compute_capabilities_respect_verify_compute() {
-    require_cuda!();
+    require_device!();
     let mut flags = CudaRuntimeFlags::default();
     flags.verify_compute = true;
     let verified = DeviceCuda::new(0).with_flags(flags).compute_capabilities();
@@ -477,7 +477,7 @@ fn compute_capabilities_respect_verify_compute() {
 /// workspace policy, so its verdict is unaffected.
 #[test]
 fn compute_capabilities_respect_workspace_none() {
-    require_cuda!();
+    require_device!();
     let mut flags = CudaRuntimeFlags::default();
     flags.workspace_policy = WorkspacePolicy::None;
     let no_ws = DeviceCuda::new(0).with_flags(flags).compute_capabilities();

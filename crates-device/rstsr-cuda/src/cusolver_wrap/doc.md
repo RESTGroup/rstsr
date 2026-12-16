@@ -20,7 +20,7 @@ public routine traits.
 | `scalar::CusolverScalar` | `type Atom`: the FFI atom of the four scalars, cudarc's complex pair being declared once per library (another type than cuBLAS's). A supertrait of every cuSOLVER routine trait, so a routine file names no cudarc complex type |
 | `x_symbol` | `*_available`: the run-time probe of the generic 64-bit (`X`) entries, a `OnceLock<bool>` per routine. In the default mode it asks the loaded library whether the symbol resolves — the build's CUDA feature chooses only which bindings cudarc compiles, so it is neither a ceiling nor a floor; under `dynamic-linking` the symbols are direct-linked and the build feature decides |
 | `x_symbol::sygvd_available` | the probe of `cusolverDnXsygvd` (CUDA 13.2): the `Gate` of `route::gate` applies, and the legacy typed `?sygvd` is the fallback arm |
-| `x_symbol::geev_available` | the probe of `cusolverDnXgeev` (CUDA 12.6 Update 2, cuSOLVER 11.7, or newer): the `Gate` applies and there is no legacy fallback |
+| `x_symbol::geev_available` | the probe of `cusolverDnXgeev` (CUDA 12.6 Update 2, cuSOLVER 11.7, or newer) or `hipsolverDnXgeev` (HIP): the `Gate` applies and there is no legacy fallback |
 | `route::gate` | `RSTSR_CUDA_GATE=x`, `generic` or `legacy` pins an arm for tests; unset or `auto` asks the loaded library, an unrecognized value warns and means `auto` |
 
 Re-exported at the module root: `check` and `CusolverHandle`
@@ -67,12 +67,15 @@ Re-exported at the module root: `check` and `CusolverHandle`
   workspace segfaults rather than returning an error.
 - The generic non-symmetric eigensolver `Xgeev` arrived in CUDA 12.6 Update 2
   (cuSOLVER 11.7), not in 12.6 GA. The default build probes the loaded library
-  for its symbol, so any runtime that exports it is accepted; a
+  for its symbol, so any runtime that exports it is accepted. On HIP the
+  probe asks for `hipsolverDnXgeev`; `dynamic-linking` does not link the
+  generic entry there (the `cusolver_xgeev` cfg is CUDA-only), so the route
+  is unavailable in that build. On CUDA, a
   `dynamic-linking` build supplies the direct-link declarations only from the
   `cusolver_xgeev` cfg, set for a CUDA 12.8+ pin (the first cudarc pin that
   guarantees it). `Xgeev` adds no host finite check, `info` read-back or extra
-  synchronization by default; measured NaN/Inf inputs returned with `info = 0`
-  and passed through (see [`crate::linalg`]).
+  synchronization by default; on CUDA 13.4 measured NaN/Inf inputs returned
+  with `info = 0` and passed through (see [`crate::linalg`]).
 - `syevj`/`sygvj` are bound by cudarc but unused: the entries follow the
   CPU's `evd`/`gvd` drivers. Their `params = NULL` segfaults as well (the
   query accepts it), so a later Jacobi arm needs an RAII `SyevjInfo` per

@@ -19,6 +19,9 @@
 //! given, and both operands are written back only on `info == 0` (the CPU
 //! bridge transposes both back; `b` is destroyed by the routine, so the
 //! builder reports `info` on `a` and `w` only).
+//!
+//! On HIP, the imaginary part of the packed A diagonal is zeroed before the
+//! compute call (LAPACK ignores it, hipSOLVER does not); B is not canonicalized.
 
 use crate::buffer::CudaBuffer;
 use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
@@ -35,6 +38,9 @@ use cudarc::cusolver::sys::{
     cusolverDnSsygvd_bufferSize, cusolverDnZhegvd, cusolverDnZhegvd_bufferSize,
 };
 use duplicate::duplicate_item;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 
 /// The scalars the `cusolverDn<t>(sygvd|hegvd)` pair covers: one routine per
@@ -296,6 +302,15 @@ unsafe fn sygvd_work_on_handle<T: CusolverSygvdScalar>(
     // Allocate memory for temporary array(s) and transpose input matrices
     let mut packed_a = pack_r2c(device, order, a.view_mut(), "A")?;
     let mut packed_b = pack_r2c(device, order, b.view_mut(), "B")?;
+    #[cfg(rstsr_hip)]
+    {
+        // hipSOLVER reads the diagonal imaginary part; LAPACK ignores it.
+        let (a_ptr, lda) = (packed_a.ptr(), packed_a.ld());
+        // SAFETY: the packed A is live and sized by the driver tier
+        unsafe {
+            crate::kernels::eigh::zero_diagonal_imag(device, a_ptr, n, lda)?;
+        }
+    }
     let status = unsafe {
         T::sygvd_on_handle(
             raw_handle,
@@ -350,7 +365,7 @@ pub unsafe fn sygvd_work<T: CusolverSygvdScalar>(
     let handle = device
         .stream()
         .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+        .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::SOLVER_UNAVAILABLE))?;
     // SAFETY: live operands; the workspace is the driver tier's allocation
     match unsafe {
         sygvd_work_on_handle(device, handle.cu(), order, itype, jobz, uplo, n, a, b, w, workspace, lwork, info)?

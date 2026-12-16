@@ -13,12 +13,12 @@
 //! comparison is `assert_eq!` (half excepted: `f16` storage rounds the inputs, so the `f16 -> f32`
 //! case compares against the CPU product of the *rounded* inputs, still exact).
 
+use crate::backend::dtype::CudaDType;
+use crate::backend::prelude_dev::*;
+use crate::backend::registry::is_available;
 use half::f16;
 use num::Complex;
 use rstsr::prelude::*;
-use rstsr_cuda::dtype::CudaDType;
-use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
 /// Integer-valued data in `[-4, 4]`, exactly representable in every dtype used here.
 fn exact_data(n: usize, seed: u64) -> Vec<f64> {
@@ -37,7 +37,7 @@ fn forced(drivers: MatMulDrivers) -> DeviceCuda {
     DeviceCuda::new(0).with_flags(flags)
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !std::panic::catch_unwind(is_available).unwrap_or(false) {
             eprintln!("skipping: no CUDA device visible");
@@ -104,7 +104,7 @@ where
 /// `[m, k] @ [k, n]`, including shapes that are not multiples of any tile.
 #[test]
 fn naive_gemm22_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = forced(MatMulDrivers::NAIVE);
     let dcpu = DeviceCpuSerial::default();
     for &(m, k, n) in
@@ -122,7 +122,7 @@ fn naive_gemm22_vs_cpu() {
 /// reversed operand into a stepped output, and a non-affine two-axis batch.
 #[test]
 fn declined_layouts_run_on_naive() {
-    require_cuda!();
+    require_device!();
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (20usize, 16usize, 12usize);
     let mk = |n: usize, seed: u64, shape: &[usize]| -> Tensor<f64, DeviceCpuSerial, IxD> {
@@ -154,7 +154,7 @@ fn declined_layouts_run_on_naive() {
 /// A forced driver that cannot serve the layout is an error naming it, never a wrong answer.
 #[test]
 fn forced_driver_that_cannot_serve_is_an_error() {
-    require_cuda!();
+    require_device!();
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (20usize, 16usize, 12usize);
     let mk = |n: usize, seed: u64, shape: &[usize]| -> Tensor<f64, DeviceCpuSerial, IxD> {
@@ -181,7 +181,7 @@ fn forced_driver_that_cannot_serve_is_an_error() {
 /// Integer and mixed triples, served by the naive driver only.
 #[test]
 fn integer_and_mixed_triples() {
-    require_cuda!();
+    require_device!();
     let d = forced(MatMulDrivers::NAIVE);
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (12usize, 16usize, 8usize);
@@ -219,7 +219,7 @@ fn integer_and_mixed_triples() {
 /// stepped operand. Integer- or half-integer-valued in exact binary fractions, so exact.
 #[test]
 fn complex_triples() {
-    require_cuda!();
+    require_device!();
     let d = forced(MatMulDrivers::NAIVE);
     let dcpu = DeviceCpuSerial::default();
     let (p, m, k, n) = (3usize, 12usize, 16usize, 8usize);
@@ -256,7 +256,7 @@ fn complex_triples() {
 /// storage on both devices, so the CPU product of the rounded inputs is the exact expectation.
 #[test]
 fn f16_inputs_into_f32_output() {
-    require_cuda!();
+    require_device!();
     let d = forced(MatMulDrivers::NAIVE);
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (12usize, 64usize, 8usize);
@@ -284,7 +284,7 @@ fn f16_inputs_into_f32_output() {
 /// product and the base buffer.
 #[test]
 fn naive_matmul_from_strided_output() {
-    require_cuda!();
+    require_device!();
     let d = forced(MatMulDrivers::NAIVE);
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (20usize, 16usize, 12usize);
@@ -340,7 +340,7 @@ fn naive_matmul_from_strided_output() {
 /// row-major.
 #[test]
 fn naive_both_orders() {
-    require_cuda!();
+    require_device!();
     let dcpu = DeviceCpuSerial::default();
     let (p, m, k, n) = (3usize, 12usize, 16usize, 8usize);
     let a: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(p * m * k, 10), &dcpu)).into_shape([p, m, k]);
@@ -368,7 +368,7 @@ fn naive_both_orders() {
 /// compile, which only a `bf16` triple forced onto naive shows.
 #[test]
 fn bf16_triples_on_naive() {
-    require_cuda!();
+    require_device!();
     let d = forced(MatMulDrivers::NAIVE);
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (8usize, 16usize, 6usize);

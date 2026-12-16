@@ -12,6 +12,9 @@ use crate::dtype::CudaDType;
 use crate::kernel::{order_input, order_output, FlatLaunch};
 use crate::linalg::info::InfoRule;
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// One 32 × 32 tile per block: read through the source strides into shared
 /// memory (the `+ 1` pad keeps the banks conflict-free), write each element
@@ -164,7 +167,7 @@ mod tests {
     #[test]
     fn relayout2d_pack_and_unpack() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return;
         }
         use rstsr::prelude::*;

@@ -63,8 +63,11 @@ own (skill `api-cheatsheet-conventions`, tier 1).
    the `rstsr-improve-trajectory` repo; the main repo receives results inside
    PRs only.
 7. **Device-crate tests are single-threaded**: pass `--test-threads=1` to
-   every `cargo test` of a `crates-device/*` crate, full suite or filtered.
-   Parallel test threads oversubscribe and race the backend's BLAS pool.
+   every `cargo test` of a `crates-device/*` crate, on every host - CPU BLAS
+   and CUDA/HIP alike; full suite or filtered, including `--lib`, `--doc` and
+   release/CI commands. Parallel test threads oversubscribe and race a CPU BLAS
+   thread pool, and CUDA/HIP device initialization can deadlock; a GPU-less
+   parallel run can appear green and hide the race.
 
 ## CI tiers
 
@@ -79,8 +82,13 @@ clippy/rustfmt run outside the tiers (always, on every PR).
   push to main; on PRs only when the `ci:full` label is added (or when a
   future device-path filter matches).
 - **T3 — pre-release**: `tier3-no-std` (push to main + manual),
-  `tier3-faer-py-wheel` (manual), and CUDA conformance (`tier3-cuda.yml`),
-  which moves to T2 if a GPU-capable CI vendor becomes available.
+  `tier3-faer-py-wheel` (manual), CUDA conformance (`tier3-cuda.yml`), which
+  moves to T2 if a GPU-capable CI vendor becomes available, and HIP
+  compile-only checks (`tier3-hip.yml`): host tests, doc build, all-target
+  compilation, pinned-ABI/cfg checks, facade wiring and packaging. It
+  deliberately does not run the hardware tests (they would skip without a
+  device and end green after executing nothing); real-HIP runs happen on an
+  AMD GPU host per `crates-device/rstsr-hip/tests/README.md`.
 - **T4 — manual / big-version-change**: benchmarks (when they exist), and
   MKL / BLIS / AOCL / KML for now (no CI; exercised locally via
   `RSTSR_DEV=1` + the dev `build.rs`, see each crate's `tests/README.md`).
@@ -100,12 +108,12 @@ Release process runs the T3/T4 checklists (skill `crate-publish`).
    rstsr-core. BLAS device crates additionally symlink `driver_impl/` +
    `linalg_func/` from `rstsr-blas-traits/src/blas_tests_impl/` and declare
    the `tests_driver_impl` / `tests_linalg_func` conformance entries. A
-   non-BLAS device (`rstsr-cuda`) instead keeps its own `src/driver_impl/`
+   non-BLAS device (`rstsr-cuda`, `rstsr-hip`) instead keeps its own `src/driver_impl/`
    tree and symlinks the `linalg_func` files it implements one by one under
    `tests/linalg_func/`, with a real `func_{f64,c64}/mod.rs` listing them
    and providing the hooks. Its entries are the auto-discovered
-   `tests/entry_row_cuda.rs` (the shared `core_func/` and `test_issues/`
-   bodies, selected per file), `tests/entry_linalg_cuda.rs` (the linalg
+   `tests/entry_row_<device>.rs` (the shared `core_func/` and `test_issues/`
+   bodies, selected per file), `tests/entry_linalg_<device>.rs` (the linalg
    conformance body), `tests/entry_develop/` (the device contracts) and
    `tests/tests_issues.rs` (backend regressions from `issues/`); it has no
    `[[test]]` section and no `tests_driver_impl` / `tests_linalg_func`
@@ -152,5 +160,12 @@ Every testing surface, with its routing line:
   check and the `alloc_trace` job; the hardware tests run on a rented GPU,
   not in CI. Entries `entry_row_cuda`, `entry_linalg_cuda`,
   `entry_develop` and `tests_issues`.
+- `rstsr-hip`: onboarded (`tier3-hip.yml`) with the same shape as CUDA —
+  host-side `--lib` tests (deterministic no-toolkit ABI via the `docs`
+  feature pin), doctests, all-target compilation, the pinned-ABI cfg check,
+  facade `hip` / `cuda+hip` wiring, `alloc_trace` and packaging; hardware
+  tests run only on the AMD GPU host. Entries `entry_row_hip`,
+  `entry_linalg_hip`, `entry_develop` and `tests_issues`; expected HIP
+  refusals are covered by `entry_develop`, not runtime skips.
 - rstsr-ffi: no tests of its own; verified through the device crates.
 - rstsr book (`book/`): documentation build and listing smoke tests only; not part of the core test matrix.

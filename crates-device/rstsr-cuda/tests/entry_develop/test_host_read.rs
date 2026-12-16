@@ -2,8 +2,8 @@
 //! the host as the same logical matrix, whichever order the CPU device keeps,
 //! and a padded or offset view must contribute only its visible elements.
 
+use crate::backend::prelude_dev::*;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
 
 /// The read the shared conformance body does: transfer keeping the operand
 /// layout, then gather into the host device's own order.
@@ -22,7 +22,7 @@ where
 
 #[test]
 fn test_col_major_operand_to_row_major_cpu() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skipping: no CUDA device visible");
         return;
     }
@@ -46,7 +46,7 @@ fn test_col_major_operand_to_row_major_cpu() {
 
 #[test]
 fn test_padded_operand_reads_visible_window() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skipping: no CUDA device visible");
         return;
     }
@@ -64,7 +64,7 @@ fn test_padded_operand_reads_visible_window() {
 
 #[test]
 fn test_col_major_device_reads_device_order() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skipping: no CUDA device visible");
         return;
     }

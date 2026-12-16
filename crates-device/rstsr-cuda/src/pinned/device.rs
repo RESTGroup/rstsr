@@ -5,6 +5,9 @@ use crate::prelude_dev::*;
 use crate::registry::{ordinal_obj, CudaOrdinalObj};
 use core::mem::MaybeUninit;
 use cudarc::driver::{CudaContext, ValidAsZeroBits};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 /// Device of page-locked host tensors (`Raw = PinnedBuffer<T>`).
@@ -230,9 +233,10 @@ impl<T: Copy> DeviceToCpuAPI<T> for DeviceCudaPinned {
 
 impl<T: Copy> DeviceAPI<T> for DeviceCudaPinned {}
 
-/// Display prints `cuda-pinned:<ordinal>`; `Debug` is the detailed form.
+/// Display prints `<backend>-pinned:<ordinal>` (`cuda-pinned` / `hip-pinned`);
+/// `Debug` is the detailed form.
 impl core::fmt::Display for DeviceCudaPinned {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        write!(f, "cuda-pinned:{}", self.ordinal.ordinal())
+        write!(f, "{}:{}", crate::backend::PINNED_PREFIX, self.ordinal.ordinal())
     }
 }

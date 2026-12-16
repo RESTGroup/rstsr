@@ -31,7 +31,113 @@ use crate::linalg::info::InfoSlot;
 use crate::linalg::lapack_svd::gesvd::CusolverGesvdDriverAPI;
 use crate::linalg::layout::{output_scratch, pack_r2c, unpack_c2r, Packed};
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+use cudarc::cusolver::sys::{self, cusolverDnHandle_t, cusolverStatus_t};
+#[cfg(not(rstsr_hip))]
 use cudarc::cusolver::sys::{cusolverDnXgesvd, cusolverDnXgesvd_bufferSize};
+#[cfg(rstsr_hip)]
+use duplicate::duplicate_item;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
+#[cfg(rstsr_hip)]
+use num::Complex;
+
+/// The gesvd scalar bound: the generic-X facts on CUDA; on HIP also the
+/// typed legacy entry ([`GesvdAtom`]).
+#[cfg(not(rstsr_hip))]
+use CusolverScalar as GesvdBound;
+#[cfg(rstsr_hip)]
+use GesvdAtom as GesvdBound;
+
+/// HIP: the typed legacy `?gesvd` pair (call + workspace query) per scalar.
+///
+/// ROCm's hipSOLVER has no `Xgesvd`; the legacy typed entries are the device
+/// routine. The workspace query answers one device `lwork` (elements of the
+/// scalar); the real workspace `rwork` is `min(m, n)` reals.
+#[cfg(rstsr_hip)]
+pub(crate) trait GesvdAtom: CudaBlasFloat<Real: CudaDType> + CusolverScalar {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn call(
+        handle: cusolverDnHandle_t,
+        jobu: char,
+        jobvt: char,
+        m: usize,
+        n: usize,
+        a: *mut Self,
+        lda: usize,
+        s: *mut Self::Real,
+        u: *mut Self,
+        ldu: usize,
+        vt: *mut Self,
+        ldvt: usize,
+        work: *mut Self::Atom,
+        lwork: usize,
+        rwork: *mut Self::Real,
+        info: *mut i32,
+    ) -> Result<cusolverStatus_t>;
+    /// The device workspace, in elements of the scalar.
+    unsafe fn query(handle: cusolverDnHandle_t, m: usize, n: usize) -> Result<usize>;
+}
+
+#[cfg(rstsr_hip)]
+#[duplicate_item(
+    T                  call_entry                     query_entry;
+    [f32]              [sys::cusolverDnSgesvd]        [sys::cusolverDnSgesvd_bufferSize];
+    [f64]              [sys::cusolverDnDgesvd]        [sys::cusolverDnDgesvd_bufferSize];
+    [Complex<f32>]     [sys::cusolverDnCgesvd]        [sys::cusolverDnCgesvd_bufferSize];
+    [Complex<f64>]     [sys::cusolverDnZgesvd]        [sys::cusolverDnZgesvd_bufferSize];
+)]
+impl GesvdAtom for T {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn call(
+        handle: cusolverDnHandle_t,
+        jobu: char,
+        jobvt: char,
+        m: usize,
+        n: usize,
+        a: *mut Self,
+        lda: usize,
+        s: *mut Self::Real,
+        u: *mut Self,
+        ldu: usize,
+        vt: *mut Self,
+        ldvt: usize,
+        work: *mut Self::Atom,
+        lwork: usize,
+        rwork: *mut Self::Real,
+        info: *mut i32,
+    ) -> Result<cusolverStatus_t> {
+        let status = unsafe {
+            call_entry(
+                handle,
+                jobu as core::ffi::c_schar,
+                jobvt as core::ffi::c_schar,
+                i32::try_from(m)?,
+                i32::try_from(n)?,
+                a.cast::<Self::Atom>(),
+                i32::try_from(lda)?,
+                s,
+                u.cast::<Self::Atom>(),
+                i32::try_from(ldu)?,
+                vt.cast::<Self::Atom>(),
+                i32::try_from(ldvt)?,
+                work,
+                i32::try_from(lwork)?,
+                rwork,
+                info,
+            )
+        };
+        Ok(status)
+    }
+
+    unsafe fn query(handle: cusolverDnHandle_t, m: usize, n: usize) -> Result<usize> {
+        let mut lwork: core::ffi::c_int = 0;
+        let status = unsafe { query_entry(handle, i32::try_from(m)?, i32::try_from(n)?, &mut lwork) };
+        check("gesvd buffer size", status)?;
+        Ok(usize::try_from(lwork)?)
+    }
+}
 
 /// The generic `?gesvd` call: `a` is destroyed, `s` gets the `min(m, n)`
 /// singular values, `u`/`vt` are written where the flags ask for them.
@@ -39,6 +145,7 @@ use cudarc::cusolver::sys::{cusolverDnXgesvd, cusolverDnXgesvd_bufferSize};
 /// # Safety
 /// All pointers live on the device's stream; the workspace is the one
 /// [`CusolverGesvdDriverAPI`] queried for this shape.
+#[cfg(not(rstsr_hip))]
 #[allow(clippy::too_many_arguments)]
 unsafe fn gesvd_ffi<T: CusolverScalar + CudaBlasFloat<Real: CudaDType>>(
     handle: cudarc::cusolver::sys::cusolverDnHandle_t,
@@ -54,9 +161,11 @@ unsafe fn gesvd_ffi<T: CusolverScalar + CudaBlasFloat<Real: CudaDType>>(
     ldu: usize,
     vt: *mut T::Atom,
     ldvt: usize,
+    lwork: usize,
     workspace: &mut XWorkspace,
     info: &InfoSlot,
 ) -> Result<cudarc::cusolver::sys::cusolverStatus_t> {
+    let _ = lwork;
     // SAFETY: the caller guarantees the pointers and the workspace
     let status = unsafe {
         cusolverDnXgesvd(
@@ -85,6 +194,52 @@ unsafe fn gesvd_ffi<T: CusolverScalar + CudaBlasFloat<Real: CudaDType>>(
             info.device_ptr(),
         )
     };
+    Ok(status)
+}
+
+#[cfg(rstsr_hip)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn gesvd_ffi<T: GesvdBound>(
+    handle: cusolverDnHandle_t,
+    _params: &Params,
+    jobu: char,
+    jobvt: char,
+    m: usize,
+    n: usize,
+    a: *mut T,
+    lda: usize,
+    s: *mut T::Real,
+    u: *mut T,
+    ldu: usize,
+    vt: *mut T,
+    ldvt: usize,
+    lwork: usize,
+    workspace: &mut XWorkspace,
+    info: &InfoSlot,
+) -> Result<cusolverStatus_t> {
+    let work = workspace.device_ptr_mut().cast::<T::Atom>();
+    let rwork = workspace.device_ptr_mut().byte_add(lwork * core::mem::size_of::<T::Atom>()).cast::<T::Real>();
+    // SAFETY: the caller guarantees the pointers and the workspace
+    let status = unsafe {
+        T::call(
+            handle,
+            jobu,
+            jobvt,
+            m,
+            n,
+            a,
+            lda,
+            s,
+            u,
+            ldu,
+            vt,
+            ldvt,
+            work,
+            lwork,
+            rwork,
+            info.device_ptr().cast::<i32>(),
+        )
+    }?;
     Ok(status)
 }
 
@@ -117,11 +272,12 @@ unsafe fn gesvd_work_on_handle<T>(
     mut vt: Option<&mut Tensor<T, DeviceCuda, Ix2>>,
     ldvt: usize,
     params: &Params,
+    lwork: usize,
     workspace: &mut XWorkspace,
     info: &InfoSlot,
 ) -> Result<CusolverCallOutcome>
 where
-    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
+    T: CudaBlasFloat<Real: CudaDType> + GesvdBound,
 {
     // the CPU thunk's leading-dimension checks, Fortran argument numbering
     let nrows_u = match jobu {
@@ -155,11 +311,12 @@ where
                     n,
                     a.view_mut().as_mut_ptr().cast(),
                     lda,
-                    s.as_mut_ptr(),
+                    s.as_mut_ptr().cast(),
                     u.as_ref().map_or(std::ptr::null_mut(), |u| u.as_ptr().cast_mut().cast()),
                     ldu,
                     vt.as_ref().map_or(std::ptr::null_mut(), |v| v.as_ptr().cast_mut().cast()),
                     ldvt,
+                    lwork,
                     workspace,
                     info,
                 )?
@@ -211,11 +368,12 @@ where
                     n,
                     packed_a.ptr().cast(),
                     packed_a.ld(),
-                    s.as_mut_ptr(),
+                    s.as_mut_ptr().cast(),
                     u_scratch.as_mut().map_or(std::ptr::null_mut(), |p| p.ptr().cast()),
                     ldu_t,
                     vt_scratch.as_mut().map_or(std::ptr::null_mut(), |p| p.ptr().cast()),
                     ldvt_t,
+                    lwork,
                     workspace,
                     info,
                 )?
@@ -267,12 +425,16 @@ pub(crate) unsafe fn gesvd_work<T>(
     info: &InfoSlot,
 ) -> Result<()>
 where
-    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
+    T: CudaBlasFloat<Real: CudaDType> + GesvdBound,
 {
     let handle = device
         .stream()
         .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+        .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::SOLVER_UNAVAILABLE))?;
+    #[cfg(rstsr_hip)]
+    let lwork = unsafe { T::query(handle.cu(), m, n)? };
+    #[cfg(not(rstsr_hip))]
+    let lwork = 0usize;
     // SAFETY: live operands; the workspace is the queried pair
     match unsafe {
         gesvd_work_on_handle(
@@ -291,6 +453,7 @@ where
             vt,
             ldvt,
             params,
+            lwork,
             workspace,
             info,
         )
@@ -324,7 +487,7 @@ unsafe fn gesvd_wide<T>(
     info: &InfoSlot,
 ) -> Result<()>
 where
-    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
+    T: CudaBlasFloat<Real: CudaDType> + GesvdBound,
 {
     // the transposed operand, tight and column-major
     let mut a_h: Tensor<T, DeviceCuda, Ix2> = zeros_f(([n, m].f(), device))?.into_dim::<Ix2>();
@@ -383,7 +546,7 @@ where
 /// under a row-major one.
 impl<T> CusolverGesvdDriverAPI<T> for DeviceCuda
 where
-    T: CudaBlasFloat<Real: CudaDType> + CusolverScalar,
+    T: CudaBlasFloat<Real: CudaDType> + GesvdBound,
 {
     #[allow(clippy::too_many_arguments)]
     unsafe fn driver_gesvd(
@@ -410,58 +573,80 @@ where
             return unsafe { gesvd_wide(device, jobu, jobvt, m, n, a, s, u, vt, info) };
         }
         // the query's leading dimensions follow the arm the call takes
-        let nrows_u = match jobu {
-            'A' | 'S' => m,
-            _ => 0,
+        #[cfg(not(rstsr_hip))]
+        let query_shape = {
+            let nrows_u = match jobu {
+                'A' | 'S' => m,
+                _ => 0,
+            };
+            let nrows_vt = match jobvt {
+                'A' => n,
+                'S' => m.min(n),
+                _ => 0,
+            };
+            // The row-major arm factors and writes tight scratch, not the caller's
+            // buffers; the query's size is address-independent, so that arm passes
+            // null for all three operands.
+            let row_major = order == RowMajor;
+            let a_query = if row_major { std::ptr::null() } else { a.view().as_ptr() };
+            let u_query =
+                if row_major { std::ptr::null() } else { u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr()) };
+            let vt_query =
+                if row_major { std::ptr::null() } else { vt.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()) };
+            let (lda_query, ldu_query, ldvt_query) =
+                if row_major { (m.max(1), nrows_u.max(1), nrows_vt.max(1)) } else { (lda, ldu, ldvt) };
+            (row_major, a_query, u_query, vt_query, lda_query, ldu_query, ldvt_query)
         };
-        let nrows_vt = match jobvt {
-            'A' => n,
-            'S' => m.min(n),
-            _ => 0,
-        };
-        // The row-major arm factors and writes tight scratch, not the caller's
-        // buffers; the query's size is address-independent, so that arm passes
-        // null for all three operands.
-        let row_major = order == RowMajor;
-        let a_query = if row_major { std::ptr::null() } else { a.view().as_ptr() };
-        let u_query = if row_major { std::ptr::null() } else { u.as_ref().map_or(std::ptr::null(), |u| u.as_ptr()) };
-        let vt_query = if row_major { std::ptr::null() } else { vt.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()) };
-        let (lda_query, ldu_query, ldvt_query) =
-            if row_major { (m.max(1), nrows_u.max(1), nrows_vt.max(1)) } else { (lda, ldu, ldvt) };
+        #[cfg(rstsr_hip)]
+        let _ = order;
         let params = Params::new_f()?;
         run_cusolver_with_rules::<T>(device, "gesvd", |raw_handle| {
-            let mut device_bytes = 0;
-            let mut host_bytes = 0;
-            // SAFETY: the sizes are host outputs; the pointers are null or live operands
-            let status = unsafe {
-                cusolverDnXgesvd_bufferSize(
-                    raw_handle,
-                    params.cu(),
-                    jobu as core::ffi::c_schar,
-                    jobvt as core::ffi::c_schar,
-                    i64::try_from(m)?,
-                    i64::try_from(n)?,
-                    T::CUDA_DATA_TYPE,
-                    a_query.cast::<core::ffi::c_void>(),
-                    i64::try_from(lda_query)?,
-                    T::CUDA_W_TYPE,
-                    s.as_ptr().cast::<core::ffi::c_void>(),
-                    T::CUDA_DATA_TYPE,
-                    u_query.cast::<core::ffi::c_void>(),
-                    i64::try_from(ldu_query)?,
-                    T::CUDA_DATA_TYPE,
-                    vt_query.cast::<core::ffi::c_void>(),
-                    i64::try_from(ldvt_query)?,
-                    T::CUDA_COMPUTE_TYPE,
-                    &mut device_bytes,
-                    &mut host_bytes,
-                )
+            #[cfg(not(rstsr_hip))]
+            let (mut workspace, lwork) = {
+                let (row_major, a_query, u_query, vt_query, lda_query, ldu_query, ldvt_query) = query_shape;
+                let mut device_bytes = 0;
+                let mut host_bytes = 0;
+                // SAFETY: the sizes are host outputs; the pointers are null or live operands
+                let status = unsafe {
+                    cusolverDnXgesvd_bufferSize(
+                        raw_handle,
+                        params.cu(),
+                        jobu as core::ffi::c_schar,
+                        jobvt as core::ffi::c_schar,
+                        i64::try_from(m)?,
+                        i64::try_from(n)?,
+                        T::CUDA_DATA_TYPE,
+                        a_query.cast::<core::ffi::c_void>(),
+                        i64::try_from(lda_query)?,
+                        T::CUDA_W_TYPE,
+                        s.as_ptr().cast::<core::ffi::c_void>(),
+                        T::CUDA_DATA_TYPE,
+                        u_query.cast::<core::ffi::c_void>(),
+                        i64::try_from(ldu_query)?,
+                        T::CUDA_DATA_TYPE,
+                        vt_query.cast::<core::ffi::c_void>(),
+                        i64::try_from(ldvt_query)?,
+                        T::CUDA_COMPUTE_TYPE,
+                        &mut device_bytes,
+                        &mut host_bytes,
+                    )
+                };
+                if let Some(status) = check_or_decline("gesvd buffer size", status)? {
+                    return Ok(CusolverCallOutcome::Declined(status));
+                }
+                // allocate the pair (a failed allocation is the CPU's `-1010`)
+                let workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+                let _ = row_major;
+                (workspace, 0usize)
             };
-            if let Some(status) = check_or_decline("gesvd buffer size", status)? {
-                return Ok(CusolverCallOutcome::Declined(status));
-            }
-            // allocate the pair (a failed allocation is the CPU's `-1010`)
-            let mut workspace = XWorkspace::new_f(device, device_bytes, host_bytes)?;
+            #[cfg(rstsr_hip)]
+            let (mut workspace, lwork) = {
+                let lwork = unsafe { T::query(raw_handle, m, n)? };
+                let rwork_elems = m.min(n).max(1);
+                let work_bytes =
+                    lwork * core::mem::size_of::<T::Atom>() + rwork_elems * core::mem::size_of::<T::Real>();
+                (XWorkspace::new_f(device, work_bytes, 0)?, lwork)
+            };
             // reborrow the optional outputs: the closure may run per rule
             let u_ref = u.as_deref_mut();
             let vt_ref = vt.as_deref_mut();
@@ -484,6 +669,7 @@ where
                     vt_ref,
                     ldvt,
                     &params,
+                    lwork,
                     &mut workspace,
                     info,
                 )

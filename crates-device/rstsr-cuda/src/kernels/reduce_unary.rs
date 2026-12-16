@@ -68,7 +68,11 @@
 //! two files differ in the body and in the argument list; if a third kernel appears, factor the
 //! tree into an included source fragment before it becomes four copies.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
@@ -504,7 +508,7 @@ extern "C" __global__ void @NAME@(
         acc = RSTSR_COMB(acc, (@TACC@)partial[cta * n_out + j]);
     }
     for (int off = 16; off > 0; off >>= 1) {
-        @TACC@ o = RSTSR_SHFL(0xffffffffu, acc, off);
+        @TACC@ o = RSTSR_SHFL(RSTSR_WARP_MASK, acc, off);
         acc = ((lane + off < 32) ? RSTSR_COMB(acc, o) : acc);
     }
     if (lane == 0) c[j] = (@TOUT@)RSTSR_POST(acc);
@@ -599,6 +603,7 @@ fn render_combine(op: UnaryOp, acc: &AccSpec, name: &str, tout: &str, warp: bool
 
 fn assemble(includes: &[&str], body: &str) -> String {
     let mut s = String::from(crate::kernel::CUDA_PRELUDE);
+    s.push_str(crate::kernel::WARP_MASK_DEF);
     s.push_str(&super::splice_includes(includes));
     let _ = write!(s, "\n{body}");
     s
@@ -634,7 +639,7 @@ pub(super) fn combine_geometry(op: &str, n_out: usize, split: u32) -> Result<(us
         return Ok((n_out, 32, true));
     }
     let blocks = n_out.div_ceil(BLOCK);
-    rstsr_assert!(blocks <= u32::MAX as usize, UnImplemented, "cuda {op}: combine grid exceeds u32")?;
+    rstsr_assert!(blocks <= u32::MAX as usize, UnImplemented, "{backend} {op}: combine grid exceeds u32")?;
     Ok((blocks, BLOCK as u32, false))
 }
 
@@ -669,10 +674,10 @@ where
 
     let grid_blocks = plan.grid_blocks();
     if grid_blocks > u32::MAX as usize {
-        rstsr_raise!(UnImplemented, "cuda {}: grid exceeds u32", op.name())?;
+        rstsr_raise!(UnImplemented, "{backend} {}: grid exceeds u32", op.name())?;
     }
     if !lanes.is_power_of_two() || block % lanes != 0 {
-        rstsr_raise!(InvalidLayout, "cuda {}: plan has lanes={lanes}, block={block}", op.name())?;
+        rstsr_raise!(InvalidLayout, "{backend} {}: plan has lanes={lanes}, block={block}", op.name())?;
     }
 
     let exec = device.stream();

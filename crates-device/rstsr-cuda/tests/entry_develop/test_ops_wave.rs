@@ -5,9 +5,9 @@
 //! The `regression_*` cases are pre-merge fixes of this branch's own bugs
 //! (no issue numbers yet); move them to `tests/issues/<n>` once filed.
 
+use crate::backend::prelude_dev::*;
+use crate::backend::registry::is_available;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
 /// Layout-ordered host values of a tensor (D2H through the trusted CPU
 /// device, so strided views gather correctly).
@@ -43,10 +43,10 @@ macro_rules! host_flat {
     };
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no device visible");
             return;
         }
     };
@@ -54,7 +54,7 @@ macro_rules! require_cuda {
 
 #[test]
 fn new_ops_rem_bitwise_assign() {
-    require_cuda!();
+    require_device!();
     let dc = DeviceCpuSerial::default();
     let dg = DeviceCuda::new(0);
     let n = 1000usize;
@@ -115,7 +115,7 @@ fn new_ops_rem_bitwise_assign() {
 
 #[test]
 fn new_ops_promoting_binaries() {
-    require_cuda!();
+    require_device!();
     let dc = DeviceCpuSerial::default();
     let dg = DeviceCuda::new(0);
     let n = 1000usize;
@@ -175,7 +175,7 @@ fn new_ops_promoting_binaries() {
 
 #[test]
 fn new_ops_unary_semantics() {
-    require_cuda!();
+    require_device!();
     let dc = DeviceCpuSerial::default();
     let dg = DeviceCuda::new(0);
 
@@ -259,7 +259,7 @@ fn new_ops_unary_semantics() {
 
 #[test]
 fn new_ops_complex_transcendentals() {
-    require_cuda!();
+    require_device!();
     let dc = DeviceCpuSerial::default();
     let dg = DeviceCuda::new(0);
     use num::Complex;
@@ -303,7 +303,7 @@ fn new_ops_complex_transcendentals() {
 
 #[test]
 fn new_ops_layout_matrix() {
-    require_cuda!();
+    require_device!();
     let dc = DeviceCpuSerial::default();
     let dg = DeviceCuda::new(0);
 
@@ -389,7 +389,7 @@ fn new_ops_transpose_copy_tiled() {
     // 4096-element threshold, incl. non-multiple-of-32 margins. The read
     // direction reaches the tile when the swapped shape has cols >= rows;
     // the write direction reaches it for every shape.
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     for (m, n) in [(64usize, 64usize), (65, 63), (63, 67), (128, 100), (2048, 3500)] {
@@ -453,7 +453,7 @@ fn assert_c64(name: &str, got: &[num::Complex<f64>], want: &[num::Complex<f64>],
 /// exercise the ILP-4 looping entries (n spans several grid-stride groups).
 #[test]
 fn regression_launcher_geometry() {
-    require_cuda!();
+    require_device!();
     let dc = DeviceCpuSerial::default();
     let dg = DeviceCuda::new(0);
     let n = 4097usize;
@@ -510,7 +510,7 @@ fn regression_launcher_geometry() {
 /// recursing through the planned path.
 #[test]
 fn regression_fill_generic_rank5() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let mut g = rt::arange((0.0f64, 32.0, 1.0, &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
@@ -527,7 +527,7 @@ fn regression_fill_generic_rank5() {
 /// the inversion is in-kernel, so no offset-less scratch is written.
 #[test]
 fn regression_where_strided_condition() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let base_g = rt::arange((0i32, 4096i32, 1, &dg)).into_shape([64, 64]);
@@ -578,7 +578,7 @@ fn regression_where_strided_condition() {
 /// literal inference.
 #[test]
 fn regression_clip_paths() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -615,7 +615,7 @@ fn regression_clip_paths() {
 /// Mixed where casts both selected arms, including scalar/inverted and generic paths.
 #[test]
 fn regression_where_promotion_paths() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let cond = rt::asarray((vec![true, false, true], &dg));
@@ -724,7 +724,7 @@ fn regression_where_promotion_paths() {
 /// Every clip method carries distinct TA/TB/TC and exact-width scalar arguments.
 #[test]
 fn regression_clip_promotion_methods() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let x = rt::asarray((vec![-2i8, 1, 7], &dg));
@@ -789,7 +789,7 @@ fn regression_clip_promotion_methods() {
 /// Left-associated promotion, cache role/type separation, and layout edge cases.
 #[test]
 fn regression_clip_promotion_sequential() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let x = rt::asarray((vec![1i8, -2, 7], &dg));
     let u = rt::asarray((vec![2u16, 3, 4], &dg));
@@ -841,7 +841,7 @@ fn clip_i8_f32_u16(
 /// operand; a NaN widened from f32 to f64 is only required to stay NaN.
 #[test]
 fn regression_clip_promotion_nan_zero_bits() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let nan = f32::from_bits(0x7fc12345);
@@ -879,7 +879,7 @@ fn regression_clip_promotion_nan_zero_bits() {
 /// `long long`/`unsigned long long` kernel signatures across where, clip, and pow.
 #[test]
 fn regression_isize_usize_promotion() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let cond = rt::asarray((vec![true, false, true], &dg));
@@ -999,7 +999,7 @@ fn regression_isize_usize_promotion() {
 /// not exist).
 #[test]
 fn regression_query_and_unary_f32() {
-    require_cuda!();
+    require_device!();
     use num::Complex;
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -1028,7 +1028,7 @@ fn regression_query_and_unary_f32() {
 /// `expm1`/`log1p` at small arguments (real and complex) must not cancel.
 #[test]
 fn regression_expm1_log1p_small_args() {
-    require_cuda!();
+    require_device!();
     use num::Complex;
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -1059,7 +1059,7 @@ fn regression_expm1_log1p_small_args() {
 /// C99 hyperbolic/trig branches, and `pow` special values.
 #[test]
 fn regression_complex_arithmetic_and_edges() {
-    require_cuda!();
+    require_device!();
     use num::Complex;
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -1128,7 +1128,7 @@ fn regression_complex_arithmetic_and_edges() {
 /// In-place `not` (owned path) compiles and matches the CPU.
 #[test]
 fn regression_inplace_not() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let bg = rt::asarray((vec![true, false, true, false], &dg));
@@ -1143,18 +1143,18 @@ fn regression_inplace_not() {
 /// both devices.
 #[test]
 fn regression_integer_pow_negative_exponent() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let g = rt::asarray((vec![2i64, 3], &dg));
     let c = rt::asarray((vec![2i64, 3], &dc));
-    assert!(rt::pow_f(&g, -1i64).is_err(), "cuda must reject a negative scalar exponent");
+    assert!(rt::pow_f(&g, -1i64).is_err(), "this backend must reject a negative scalar exponent");
     assert!(rt::pow_f(&c, -1i64).is_err(), "cpu rejects a negative scalar exponent");
 
     // tensor exponent: negative elements are rejected too
     let eg = rt::asarray((vec![1i64, -2], &dg));
     let ec = rt::asarray((vec![1i64, -2], &dc));
-    assert!(rt::pow_f(&g, &eg).is_err(), "cuda must reject a negative tensor exponent");
+    assert!(rt::pow_f(&g, &eg).is_err(), "this backend must reject a negative tensor exponent");
     assert!(rt::pow_f(&c, &ec).is_err(), "cpu rejects a negative tensor exponent");
 
     // scalar base, tensor exponent (the base may be negative)
@@ -1174,7 +1174,7 @@ fn regression_integer_pow_negative_exponent() {
 /// wrapping/truncation, and carries each scalar operand by its own type.
 #[test]
 fn regression_mixed_pow_promotion_methods() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let base = rt::asarray((vec![4i32, 9], &dg));
     let exp = rt::asarray((vec![0.5f32, 1.0], &dg));
@@ -1223,7 +1223,7 @@ fn regression_mixed_pow_promotion_methods() {
 /// exponents, including every scalar-by-value ABI form.
 #[test]
 fn regression_mixed_complex_pow_widths() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     use num::Complex;
     let c32 = rt::asarray((vec![Complex::new(1.0f32, 1.0), Complex::new(2.0, -1.0)], &dg));
@@ -1275,7 +1275,7 @@ fn regression_mixed_complex_pow_widths() {
 /// both complex widths, against the CPU promotion result.
 #[test]
 fn regression_mixed_real_base_complex_exponent() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     use num::Complex;
@@ -1335,7 +1335,7 @@ fn regression_mixed_real_base_complex_exponent() {
 /// roles; an empty output returns before any scalar/exponent validation.
 #[test]
 fn regression_mixed_pow_exponent_scans() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let one = rt::asarray((vec![1i64, 2, 3, 4], &dg));
@@ -1393,7 +1393,7 @@ fn regression_mixed_pow_exponent_scans() {
 /// the exponent-scan and integer-pow tests.
 #[test]
 fn regression_generic_pow_promotion_launches() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -1462,7 +1462,7 @@ fn regression_generic_pow_promotion_launches() {
 /// with the CPU.
 #[test]
 fn regression_col_major_transpose() {
-    require_cuda!();
+    require_device!();
     let mut dg = DeviceCuda::new(0);
     dg.set_default_order(ColMajor);
     let mut dc = DeviceCpuSerial::default();
@@ -1494,7 +1494,7 @@ fn regression_col_major_transpose() {
 /// the identity, unsigned signbit is always false).
 #[test]
 fn regression_integer_round_signbit() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let vals = vec![-3i64, -1, 0, 2, 5];
@@ -1522,7 +1522,7 @@ fn regression_integer_round_signbit() {
 /// device panics on Rust's `/` and `%`, a documented divergence).
 #[test]
 fn regression_int_div_zero_contract() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let g = rt::asarray((vec![7i32, -8, i32::MIN], &dg));
     let z = rt::asarray((vec![0i32, 0, -1], &dg));
@@ -1539,7 +1539,7 @@ fn regression_int_div_zero_contract() {
 /// break for signed zero; `rem` returns the canonical NaN.
 #[test]
 fn regression_nan_payload_and_zero_ties() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -1587,7 +1587,7 @@ fn regression_nan_payload_and_zero_ties() {
 /// Bool bitwise ops and their compound assigns match the CPU.
 #[test]
 fn regression_bool_bitwise() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let av = vec![true, true, false, false];
@@ -1611,7 +1611,7 @@ fn regression_bool_bitwise() {
 /// Complex -> bool assign (nonzero test) and complex `==`/`!=`.
 #[test]
 fn regression_complex_bool_cast_and_equality() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let vals = vec![num::Complex::new(0.0f64, 0.0), num::Complex::new(1.0, 0.0), num::Complex::new(0.0, -2.0)];
@@ -1634,7 +1634,7 @@ fn regression_complex_bool_cast_and_equality() {
 /// for integer/float and real/complex pairs.
 #[test]
 fn regression_mixed_ext_arithmetic() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let ig = rt::asarray((vec![1i32, 2, 3], &dg));
@@ -1666,7 +1666,7 @@ fn regression_mixed_ext_arithmetic() {
 /// half comparisons compile.
 #[test]
 fn regression_fill_complex_half_and_half_compare() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let cg: Tensor<num::Complex<f64>, _, _> = rt::full(([3], num::Complex::new(1.5, -2.0), &dg));
@@ -1691,7 +1691,7 @@ fn regression_fill_complex_half_and_half_compare() {
 /// widths and large integer ranges.
 #[test]
 fn regression_arange_parity() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let cases: Vec<(f64, f64, f64)> = vec![(0.5, 0.51, 0.01), (0.0, 1.0, 0.1), (1.0, 0.0, -0.1), (0.0, 0.3, 0.1)];
@@ -1750,7 +1750,7 @@ fn regression_arange_parity() {
 /// Empty-tensor host reads take the zero-length safe path.
 #[test]
 fn regression_zero_length_host_read() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let e: Tensor<f64, _, _> = rt::zeros(([0], &dg));
     assert!(host(&e).is_empty(), "zero-length D2H");
@@ -1761,7 +1761,7 @@ fn regression_zero_length_host_read() {
 /// equality across devices is not a guarantee.
 #[test]
 fn regression_linspace_close() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let assert_close_f64 = |g: &[f64], c: &[f64], s: f64, e: f64, n: usize| {
@@ -1770,7 +1770,7 @@ fn regression_linspace_close() {
             let tol = 4.0 * f64::EPSILON * x.abs().max(y.abs()).max(1.0);
             assert!(
                 x.to_bits() == y.to_bits() || (x - y).abs() <= tol,
-                "linspace f64 ({s}, {e}, {n}) element {i}: cuda {x:?} vs cpu {y:?} (|d| = {:e}, tol = {tol:e})",
+                "linspace f64 ({s}, {e}, {n}) element {i}: device {x:?} vs cpu {y:?} (|d| = {:e}, tol = {tol:e})",
                 (x - y).abs()
             );
         }
@@ -1788,7 +1788,7 @@ fn regression_linspace_close() {
             let tol = 4.0 * f32::EPSILON * x.abs().max(y.abs()).max(1.0);
             assert!(
                 x.to_bits() == y.to_bits() || (x - y).abs() <= tol,
-                "linspace f32 ({s}, {e}, {n}) element {i}: cuda {x:?} vs cpu {y:?} (|d| = {:e}, tol = {tol:e})",
+                "linspace f32 ({s}, {e}, {n}) element {i}: device {x:?} vs cpu {y:?} (|d| = {:e}, tol = {tol:e})",
                 (x - y).abs()
             );
         }
@@ -1808,7 +1808,7 @@ fn regression_linspace_close() {
 /// The signed minimum is a defined value (wrap), not C unary-minus UB.
 #[test]
 fn core_neg_api_forms() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -1863,7 +1863,7 @@ fn core_neg_api_forms() {
 /// tensor-scalar and scalar-tensor forms.
 #[test]
 fn core_ext_bitwise_promoted() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -1923,7 +1923,7 @@ fn core_ext_bitwise_promoted() {
 /// promote like the CPU.
 #[test]
 fn core_ext_shift_cpu_rules() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -1984,7 +1984,7 @@ fn core_ext_shift_cpu_rules() {
 /// routes (`5 % owned`), with zero divisors and `MIN % -1` defined as 0.
 #[test]
 fn core_consume_rem_forms() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -2062,7 +2062,7 @@ fn core_consume_rem_forms() {
 /// range, full-width counts mask to zero).
 #[test]
 fn core_rconsume_shift_masked() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
@@ -2110,7 +2110,7 @@ fn core_rconsume_shift_masked() {
 /// type), so the device traits are driven directly.
 #[test]
 fn core_rconsume_shift_mixed_width() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
 
     // tensor method (`op_muta_refb`): count 32 would be UB for an `int`
@@ -2135,9 +2135,9 @@ fn core_rconsume_shift_mixed_width() {
 /// admit every supported dtype (compile-time surface, static dimension).
 #[test]
 fn device_markers_cover_supported_dtypes() {
-    require_cuda!();
+    require_device!();
     let dg = DeviceCuda::new(0);
-    use rstsr_cuda::dtype::CudaDType;
+    use crate::backend::dtype::CudaDType;
     fn assert_num<T>(d: &DeviceCuda)
     where
         T: num::Num + CudaDType,
@@ -2176,7 +2176,7 @@ fn device_markers_cover_supported_dtypes() {
     // the marker is usable as a generic bound on real code paths
     fn fill_generic<T>(device: &DeviceCuda, v: T) -> Tensor<T, DeviceCuda>
     where
-        T: Clone + num::Num + Send + Sync + 'static + rstsr_cuda::dtype::CudaDType,
+        T: Clone + num::Num + Send + Sync + 'static + CudaDType,
         DeviceCuda: DeviceNumAPI<T>,
     {
         rt::full(([2, 3], v, device))

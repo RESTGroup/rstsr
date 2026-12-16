@@ -1,11 +1,25 @@
-//! CUBIN emission through the low-level NVRTC API.
+//! The CUDA-side RTC machinery: CUBIN emission through the low-level NVRTC
+//! API and the supported-arch query.
 //!
 //! cudarc's safe `compile_ptx*` always returns PTX; CUBIN needs
 //! `nvrtcGetCUBIN`, so this module owns every raw NVRTC call: the program,
 //! the version and supported-arch queries, and the unsafe calls behind safe
 //! helpers.
+//!
+//! HIP: hipRTC has no CUBIN/PTX split (one `hiprtcGetCode*` returning an ELF
+//! code object) and no supported-arch query, and its compile needs the
+//! structured `CompileOptions` (Clang spellings), so everything here is
+//! CUDA-only; the HIP crate compiles through `compile_ptx_with_opts` in
+//! `kernel.rs` and keeps only [`nvrtc_version`].
 
+#[cfg(rstsr_hip)]
+use cudarc::nvrtc::sys;
+#[cfg(not(rstsr_hip))]
 use cudarc::nvrtc::{result, sys};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
+#[cfg(not(rstsr_hip))]
 use std::ffi::CString;
 use std::sync::OnceLock;
 
@@ -22,7 +36,8 @@ pub(crate) fn nvrtc_version() -> &'static str {
 }
 
 /// NVRTC's supported arches (`10 * major + minor`), cached; `None` when the
-/// query fails.
+/// query fails. [HIP] no hipRTC counterpart: always `None`.
+#[cfg(not(rstsr_hip))]
 pub(crate) fn supported_archs() -> Option<&'static [u32]> {
     static ARCHS: OnceLock<Option<Vec<u32>>> = OnceLock::new();
     ARCHS
@@ -40,8 +55,10 @@ pub(crate) fn supported_archs() -> Option<&'static [u32]> {
 }
 
 /// Owns an `nvrtcProgram`; destroyed even when compilation fails.
+#[cfg(not(rstsr_hip))]
 struct Program(sys::nvrtcProgram);
 
+#[cfg(not(rstsr_hip))]
 impl Drop for Program {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -53,6 +70,7 @@ impl Drop for Program {
 }
 
 /// Compile `source` for the real `sm_` target `arch` and return the CUBIN bytes.
+#[cfg(not(rstsr_hip))]
 pub(crate) fn compile_cubin(source: &str, arch: &str, options: &[String]) -> Result<Vec<u8>, String> {
     let source = CString::new(source).map_err(|_| "kernel source contains a NUL byte".to_string())?;
     let program = result::create_program(&source, None).map_err(|e| format!("nvrtcCreateProgram failed: {e:?}"))?;
@@ -78,6 +96,7 @@ pub(crate) fn compile_cubin(source: &str, arch: &str, options: &[String]) -> Res
     Ok(bytes)
 }
 
+#[cfg(not(rstsr_hip))]
 fn program_log(prog: sys::nvrtcProgram) -> String {
     let log = match unsafe { result::get_program_log(prog) } {
         Ok(log) => log,

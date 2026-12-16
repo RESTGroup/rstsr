@@ -36,6 +36,7 @@
 //! Complex operands shuffle their real and imaginary components independently, then reconstruct
 //! the pair before the lane guard. Every lane participates in every full-mask shuffle.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::dtype::{is_complex_cname, CudaDType};
 use crate::prelude_dev::*;
 
@@ -135,7 +136,7 @@ extern "C" __global__ void @NAME@(
         // Inclusive scan within the warp (`__shfl_up_sync` gives lane-off's value; lanes below
         // `off` must not take it).
         for (int off = 1; off < 32; off <<= 1) {
-            const @TO@ y = RSTSR_SHFL_UP(0xffffffffu, x, off);
+            const @TO@ y = RSTSR_SHFL_UP(RSTSR_WARP_MASK, x, off);
             if (lane >= off) { x = RSTSR_SCAN_OP(x, y); }
         }
 
@@ -235,7 +236,7 @@ where
     let block = super::reduce_plan::BLOCK;
     let grid = n_lines;
     if grid > u32::MAX as usize {
-        rstsr_raise!(UnImplemented, "cuda {}: grid exceeds u32", op.name())?;
+        rstsr_raise!(UnImplemented, "{backend} {}: grid exceeds u32", op.name())?;
     }
 
     crate::kernel::FlatLaunch::new(exec, &f, grid)
@@ -285,7 +286,7 @@ mod tests {
                 assert_eq!(src.matches("RSTSR_SCAN_OP(").count(), 4, "{}: scan op sites", op.name());
                 assert!(!src.contains("if (idx >= size_m) return"), "{}: early return", op.name());
                 assert_eq!(src.matches("__syncthreads()").count(), 4, "{}: barriers", op.name());
-                assert!(src.contains("RSTSR_SHFL_UP(0xffffffffu, x, off)"));
+                assert!(src.contains("RSTSR_SHFL_UP(RSTSR_WARP_MASK, x, off)"));
                 assert!(!src.contains("__shfl_down_sync"));
                 if is_complex_cname(cname) {
                     assert!(src.contains("#define RSTSR_SHFL_UP(M, V, O) (RSTSR_SHFL_UP_COMPLEX(M, V, O))"));

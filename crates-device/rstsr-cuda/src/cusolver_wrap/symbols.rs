@@ -11,8 +11,13 @@
 //! `dynamic-linking` links the symbols instead of probing them, so there the toolkit the crate was
 //! built for decides; entries newer than the pin are then unavailable.
 
+#![cfg_attr(rstsr_hip, allow(dead_code))]
+
 use core::ffi::c_int;
 use cudarc::cusolver::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::OnceLock;
 
 /// Math modes (`cusolverMathMode_t`).
@@ -113,6 +118,19 @@ pub(crate) fn cusolver_version() -> Option<i32> {
     }
     let _ = CACHE.set(version);
     Some(version)
+}
+
+/// Whether `libcusolver`/`libhipsolver` is loadable, independent of whether a version query exists.
+pub(crate) fn cusolver_available() -> bool {
+    #[cfg(feature = "dynamic-linking")]
+    {
+        true
+    }
+    #[cfg(not(feature = "dynamic-linking"))]
+    // SAFETY: `is_culib_present` only opens the library.
+    unsafe {
+        sys::is_culib_present()
+    }
 }
 
 /// Whether `version` reaches `threshold` (`None` never does).

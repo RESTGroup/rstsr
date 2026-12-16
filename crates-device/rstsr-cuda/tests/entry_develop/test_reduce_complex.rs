@@ -2,8 +2,8 @@
 //! in the operand's real part. Every case is checked against the CPU device on the same fixture,
 //! with a tolerance, because the tree reorders the folds.
 
+use crate::backend::prelude_dev::*;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
 
 #[allow(non_camel_case_types)]
 type c64 = num::Complex<f64>;
@@ -11,7 +11,7 @@ type c64 = num::Complex<f64>;
 /// Host values of a device reduction result, the same single D2H copy the linalg corpus uses.
 fn host_vec<T, R, D>(t: &TensorAny<R, T, DeviceCuda, D>) -> Vec<T>
 where
-    T: rstsr_cuda::dtype::CudaDType,
+    T: crate::backend::dtype::CudaDType,
     R: DataAPI<Data = <DeviceCuda as DeviceRawAPI<T>>::Raw>,
     D: DimAPI,
     DeviceCuda: DeviceToCpuAPI<T>,
@@ -48,7 +48,7 @@ fn close_f64(name: &str, got: f64, want: f64) {
 
 #[test]
 fn reduce_complex_matches_cpu() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skip: no CUDA device");
         return;
     }
@@ -109,7 +109,7 @@ fn reduce_complex_matches_cpu() {
 
 #[test]
 fn reduce_var_std_complex_matches_cpu() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skip: no CUDA device");
         return;
     }
@@ -159,7 +159,7 @@ fn reduce_var_std_complex_matches_cpu() {
 
 #[test]
 fn reduce_complex_f32_matches_cpu() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skip: no CUDA device");
         return;
     }
@@ -185,7 +185,7 @@ fn reduce_complex_f32_matches_cpu() {
 /// the test below; the 12-element fixture above compiles none of them.
 #[test]
 fn reduce_complex_large_shapes_cover_the_templates() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skip: no CUDA device");
         return;
     }
@@ -252,7 +252,7 @@ fn reduce_complex_large_shapes_cover_the_templates() {
 /// pair accumulator, and c32 repeats them with the f32 complex accumulator.
 #[test]
 fn reduce_complex_split_covers_both_combine_templates() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skip: no CUDA device");
         return;
     }
@@ -346,7 +346,7 @@ fn reduce_complex_split_covers_both_combine_templates() {
 fn reduce_dtype_accumulator_mixing_is_diagnosed() {
     use rstsr_core::prelude_dev::RSTSRError;
 
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         eprintln!("skip: no CUDA device");
         return;
     }

@@ -13,6 +13,9 @@ use crate::cutensor_wrap::plan::{Plan, PlanPreference};
 use crate::cutensor_wrap::workspace::CutensorWorkspace;
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 /// The handle from the device's ordinal slot, or the library-unavailable error.

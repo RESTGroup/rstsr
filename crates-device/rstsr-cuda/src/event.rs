@@ -4,6 +4,9 @@ use crate::error::{map_driver_error, map_driver_result};
 use crate::prelude_dev::*;
 use crate::stream::CudaStreamObj;
 use cudarc::driver::{sys, CudaContext, CudaEvent as DriverEvent};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
 /// A CUDA event: a point in a stream that other streams can wait for.
@@ -28,7 +31,8 @@ impl CudaEvent {
         device
             .ordinal_obj()
             .context()
-            .new_event(Some(sys::CUevent_flags::CU_EVENT_DISABLE_TIMING))
+            // HIP's `new_event` takes the raw flag bits
+            .new_event(Some(new_event_flags(sys::CUevent_flags::CU_EVENT_DISABLE_TIMING)))
             .map(|inner| Self { inner })
             .map_err(map_driver_error)
     }
@@ -50,6 +54,13 @@ impl CudaEvent {
 
     /// Fallible form of [`CudaEvent::record`].
     pub fn record_f(&self, stream: &CudaStreamObj) -> Result<()> {
+        #[cfg(rstsr_hip)]
+        if self.inner.context().ordinal() != stream.inner().context().ordinal() {
+            return Err(rstsr_error!(
+                DeviceMismatch,
+                "hip event: record on a stream of another ordinal/context is not supported"
+            ));
+        }
         map_driver_result(self.inner.record(stream.inner()))
     }
 
@@ -61,6 +72,13 @@ impl CudaEvent {
 
     /// Fallible form of [`CudaEvent::wait`].
     pub fn wait_f(&self, stream: &CudaStreamObj) -> Result<()> {
+        #[cfg(rstsr_hip)]
+        if self.inner.context().ordinal() != stream.inner().context().ordinal() {
+            return Err(rstsr_error!(
+                DeviceMismatch,
+                "hip event: wait on a stream of another ordinal/context is not supported"
+            ));
+        }
         map_driver_result(stream.inner().wait(&self.inner))
     }
 
@@ -92,4 +110,15 @@ impl core::fmt::Debug for CudaEvent {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("CudaEvent").finish_non_exhaustive()
     }
+}
+
+/// The event flags `new_event` takes: the enum on cudarc, the raw bits on HIP.
+#[cfg(not(rstsr_hip))]
+pub(crate) fn new_event_flags(f: sys::CUevent_flags) -> sys::CUevent_flags {
+    f
+}
+
+#[cfg(rstsr_hip)]
+pub(crate) fn new_event_flags(f: sys::CUevent_flags) -> u32 {
+    f as u32
 }

@@ -1,0 +1,63 @@
+[package]
+name = "rstsr-hip"
+version.workspace = true
+edition.workspace = true
+# hiprc 0.2.1 requires Rust 1.88; the rest of the workspace stays at 1.82.
+rust-version = "1.88"
+description = "HIP (ROCm) backend for RSTSR"
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+license.workspace = true
+readme = "readme.md"
+
+[dependencies]
+rstsr-core = { workspace = true, features = ["std"] }
+rstsr-common = { workspace = true, features = ["std"] }
+rstsr-dtype-traits = { workspace = true, features = ["half"] }
+# the linalg API traits the entries implement (`rt::linalg` on HIP tensors)
+rstsr-linalg-traits = { workspace = true }
+# the scalar marker the linalg argument types are bound on (`BlasFloat`)
+rstsr-blas-traits = { workspace = true }
+derive_builder = { workspace = true }
+duplicate = { workspace = true }
+num = { workspace = true }
+half = { workspace = true }
+opt-einsum-path = { workspace = true }
+# The HIP twin of cudarc. The `import-as-cuda` feature serves the shared
+# sources their `use cudarc::…` spellings through a per-module alias.
+hiprc = { version = "=0.2.1", default-features = false, features = [
+    "hip",
+    "hiprtc",
+    "hipblas",
+    "hipblaslt",
+    "hipsolver",
+    "import-as-cuda",
+    "fallback-dynamic-loading",
+] }
+
+[dev-dependencies]
+# the facade with our own feature: circular dev-dependency (rstsr optionally
+# depends back on this crate), so tests and doctests exercise the user surface
+# (`use rstsr::prelude::*` + `hip::...`) the way downstream writes it
+rstsr = { path = "../../rstsr", default-features = false, features = ["hip", "hiptensor", "linalg"] }
+# golden data of the shared linalg conformance body
+rstsr-test-manifest = { workspace = true }
+
+[features]
+default = []
+alloc_trace = []
+# docs.rs has no HIP/ROCm toolkit; pin the hiprc ABI node so its build script
+# does not call the toolkit detection.
+docs = ["hiprc/rocm-07140"]
+# hipTensor is optional and off by default; the cuTENSOR-shaped wrapper serves it.
+hiptensor = ["hiprc/hiptensor"]
+# eprintln the planned entry/plan choice per launch (hot-path debug only)
+launch_trace = []
+# CPU reference device interop (DeviceFaer <-> DeviceHip conversions).
+faer = ["rstsr-core/faer"]
+# Link against the installed toolkit (requires LD_LIBRARY_PATH or rpath).
+dynamic-linking = ["hiprc/dynamic-linking"]
+
+[package.metadata.docs.rs]
+features = ["docs", "hiptensor"]

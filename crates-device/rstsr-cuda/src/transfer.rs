@@ -11,6 +11,9 @@ use crate::prelude_dev::*;
 use cudarc::driver::result;
 use cudarc::driver::sys::CUdeviceptr;
 use cudarc::driver::{DevicePtr, DevicePtrMut};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// Base device address of `raw` as a raw `CUdeviceptr` (byte view).
 pub(crate) fn base_ptr<T>(raw: &CudaBuffer<T>) -> CUdeviceptr {
@@ -136,6 +139,16 @@ pub(crate) fn dtod_full<T>(src: &CudaBuffer<T>, dst: &mut CudaBuffer<T>) -> Resu
     let sptr = base_ptr(src);
     let dptr = base_ptr_mut(dst);
     let stream = dst.slice.stream();
+    #[cfg(not(rstsr_hip))]
+    if src.slice.stream().context().ordinal() != stream.context().ordinal() {
+        return cuda_dtod_cross_ordinal(src.slice.stream(), stream, sptr, dptr, byte_len);
+    }
+    // HIP contexts are per ordinal, so an event recorded on the source stream cannot be waited
+    // on by the destination stream: synchronize the source side instead.
+    #[cfg(rstsr_hip)]
+    if src.slice.stream().context().ordinal() != stream.context().ordinal() {
+        return hip_dtod_cross_ordinal(src.slice.stream(), stream, sptr, dptr, byte_len);
+    }
     // the copy runs on the destination's stream; order the source's pending
     // work into it
     let _guard = crate::kernel::order_input_raw(src, stream)?;
@@ -144,6 +157,154 @@ pub(crate) fn dtod_full<T>(src: &CudaBuffer<T>, dst: &mut CudaBuffer<T>) -> Resu
         map_driver_result(stream.synchronize())?;
     }
     Ok(())
+}
+
+/// HIP: cross-ordinal device-to-device copy through the peer path.
+///
+/// The peer copy is tried first; peer access is queried and enabled only if the driver reports
+/// it as not enabled. A failed or unsupported peer copy is a named error (the caller's
+/// fresh destination is dropped, so no partial output escapes); there is no host staging.
+#[cfg(rstsr_hip)]
+fn hip_dtod_cross_ordinal(
+    src_stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    dst_stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    sptr: CUdeviceptr,
+    dptr: CUdeviceptr,
+    byte_len: usize,
+) -> Result<()> {
+    let src_ordinal = src_stream.context().ordinal();
+    let dst_ordinal = dst_stream.context().ordinal();
+    map_driver_result(src_stream.synchronize())?;
+    map_driver_result(dst_stream.context().bind_to_thread())?;
+    let copy = || unsafe {
+        hiprc::hip::result::memcpy_peer_async(
+            core::ptr::with_exposed_provenance_mut(dptr as usize),
+            dst_ordinal as i32,
+            core::ptr::with_exposed_provenance(sptr as usize),
+            src_ordinal as i32,
+            byte_len,
+            dst_stream.cu_stream(),
+        )
+    };
+    if let Err(err) = copy() {
+        if err.0 != hiprc::hip::sys::hipError_t::hipErrorPeerAccessNotEnabled {
+            return Err(hip_cross_copy_error(err, src_ordinal, dst_ordinal));
+        }
+        let can_access = hiprc::hip::result::device::can_access_peer(dst_ordinal as i32, src_ordinal as i32)
+            .map_err(|err| hip_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+        if !can_access {
+            return Err(rstsr_error!(
+                DeviceError,
+                "hip: cross-ordinal copy from ordinal {src_ordinal} to ordinal {dst_ordinal}: \
+                 peer access is unavailable"
+            ));
+        }
+        match hiprc::hip::result::device::enable_peer_access(src_ordinal as i32, 0) {
+            Ok(()) => {},
+            Err(err) if err.code() == hiprc::hip::sys::hipError_t::hipErrorPeerAccessAlreadyEnabled => {},
+            Err(err) => return Err(hip_cross_copy_error(err, src_ordinal, dst_ordinal)),
+        }
+        copy().map_err(|err| hip_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+    }
+    map_driver_result(dst_stream.synchronize())?;
+    Ok(())
+}
+
+#[cfg(rstsr_hip)]
+fn hip_cross_copy_error(err: cudarc::driver::DriverError, src_ordinal: usize, dst_ordinal: usize) -> Error {
+    rstsr_error!(
+        DeviceError,
+        "hip: cross-ordinal copy from ordinal {src_ordinal} to ordinal {dst_ordinal} failed: {err}"
+    )
+}
+
+/// CUDA: cross-ordinal device-to-device copy with explicit contexts and peer recovery.
+///
+/// A source-context event orders pending source work before the destination stream. The peer copy
+/// is tried first; only `CUDA_ERROR_PEER_ACCESS_NOT_ENABLED` triggers query/enable and one retry.
+#[cfg(not(rstsr_hip))]
+fn cuda_dtod_cross_ordinal(
+    src_stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    dst_stream: &std::sync::Arc<cudarc::driver::CudaStream>,
+    sptr: CUdeviceptr,
+    dptr: CUdeviceptr,
+    byte_len: usize,
+) -> Result<()> {
+    let _context_guard = CudaDestinationContextGuard(dst_stream.context());
+    let src_ordinal = src_stream.context().ordinal();
+    let dst_ordinal = dst_stream.context().ordinal();
+    let source_event =
+        map_driver_result(src_stream.record_event(Some(cudarc::driver::sys::CUevent_flags::CU_EVENT_DISABLE_TIMING)))?;
+    map_driver_result(dst_stream.wait(&source_event))?;
+
+    let src_context = src_stream.context().cu_ctx();
+    let dst_context = dst_stream.context().cu_ctx();
+    let copy =
+        || unsafe { result::memcpy_peer_async(dst_context, dptr, src_context, sptr, byte_len, dst_stream.cu_stream()) };
+    if let Err(err) = copy() {
+        if !cuda_copy_needs_peer_enable(&err) {
+            return Err(cuda_cross_copy_error(err, src_ordinal, dst_ordinal));
+        }
+        let mut can_access = 0i32;
+        unsafe {
+            cudarc::driver::sys::cuDeviceCanAccessPeer(
+                &mut can_access,
+                dst_stream.context().cu_device(),
+                src_stream.context().cu_device(),
+            )
+        }
+        .result()
+        .map_err(|err| cuda_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+        if can_access == 0 {
+            return Err(rstsr_error!(
+                DeviceError,
+                "cuda: cross-ordinal copy from ordinal {src_ordinal} to ordinal {dst_ordinal}: \
+                 peer access is unavailable"
+            ));
+        }
+        map_driver_result(dst_stream.context().bind_to_thread())?;
+        cuda_peer_enable_result(unsafe { cudarc::driver::sys::cuCtxEnablePeerAccess(src_context, 0) })
+            .map_err(|err| cuda_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+        copy().map_err(|err| cuda_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+    }
+    map_driver_result(dst_stream.synchronize())?;
+    drop(source_event);
+    map_driver_result(dst_stream.context().bind_to_thread())?;
+    Ok(())
+}
+
+#[cfg(not(rstsr_hip))]
+struct CudaDestinationContextGuard<'a>(&'a std::sync::Arc<cudarc::driver::CudaContext>);
+
+#[cfg(not(rstsr_hip))]
+impl Drop for CudaDestinationContextGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self.0.bind_to_thread();
+    }
+}
+
+#[cfg(not(rstsr_hip))]
+fn cuda_copy_needs_peer_enable(err: &cudarc::driver::DriverError) -> bool {
+    err.0 == cudarc::driver::sys::CUresult::CUDA_ERROR_PEER_ACCESS_NOT_ENABLED
+}
+
+#[cfg(not(rstsr_hip))]
+fn cuda_peer_enable_result(
+    status: cudarc::driver::sys::CUresult,
+) -> core::result::Result<(), cudarc::driver::DriverError> {
+    use cudarc::driver::sys::CUresult;
+    match status {
+        CUresult::CUDA_SUCCESS | CUresult::CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED => Ok(()),
+        _ => Err(cudarc::driver::DriverError(status)),
+    }
+}
+
+#[cfg(not(rstsr_hip))]
+fn cuda_cross_copy_error(err: cudarc::driver::DriverError, src_ordinal: usize, dst_ordinal: usize) -> Error {
+    rstsr_error!(
+        DeviceError,
+        "cuda: cross-ordinal copy from ordinal {src_ordinal} to ordinal {dst_ordinal} failed: {err}"
+    )
 }
 
 /// Zero-fill the whole buffer on its allocation stream (`zeros` fast path;
@@ -189,4 +350,21 @@ pub(crate) fn fill_naive<T: Copy>(raw: &mut CudaBuffer<T>, fill: &T) -> Result<(
         done += count;
     }
     map_driver_result(stream.synchronize())
+}
+
+#[cfg(all(test, not(rstsr_hip)))]
+mod cuda_peer_tests {
+    use super::*;
+    use cudarc::driver::sys::CUresult;
+
+    #[test]
+    fn peer_status_decisions_are_explicit() {
+        let not_enabled = cudarc::driver::DriverError(CUresult::CUDA_ERROR_PEER_ACCESS_NOT_ENABLED);
+        let unsupported = cudarc::driver::DriverError(CUresult::CUDA_ERROR_PEER_ACCESS_UNSUPPORTED);
+        assert!(cuda_copy_needs_peer_enable(&not_enabled));
+        assert!(!cuda_copy_needs_peer_enable(&unsupported));
+        assert!(cuda_peer_enable_result(CUresult::CUDA_SUCCESS).is_ok());
+        assert!(cuda_peer_enable_result(CUresult::CUDA_ERROR_PEER_ACCESS_ALREADY_ENABLED).is_ok());
+        assert_eq!(cuda_peer_enable_result(CUresult::CUDA_ERROR_PEER_ACCESS_UNSUPPORTED), Err(unsupported));
+    }
 }

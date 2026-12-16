@@ -27,6 +27,9 @@ use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::{cusolverDnXsytrs, cusolverDnXsytrs_bufferSize};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// Solve `A X = B` for the `?sytrf` factors of `A`: the workspace query, the
 /// pair of byte workspaces, then the call — enqueued on the device's stream;

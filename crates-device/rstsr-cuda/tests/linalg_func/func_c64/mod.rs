@@ -97,3 +97,7 @@ pub(crate) fn eig_generalized_supported() -> bool {
 pub(crate) fn eig_standard_supported() -> bool {
     rstsr_cuda::cusolver_wrap::geev_available()
 }
+/// cuSOLVER destroys an in-order mutable A.
+pub(crate) fn eig_mutable_input_destroyed() -> bool {
+    true
+}

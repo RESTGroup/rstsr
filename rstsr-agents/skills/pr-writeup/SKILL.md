@@ -16,7 +16,8 @@ description: Write RSTSR pull-request titles and bodies in the house style - a c
    fix mistakes with a follow-up commit instead.
 2. Read the branch as a whole — `git log --oneline <base>..HEAD` and
    `git diff --stat <base>...HEAD` — and write from the diff, not from memory.
-3. Draft the title and the two body parts below.
+3. Draft the title and the two body parts below. Do not edit `CHANGELOG.md`: it
+   is assembled only at release time, from this body.
 4. Create or edit the PR against the upstream repository, naming the fork as
    the head when it differs from the base repo:
    `gh pr create --repo <upstream-owner>/<repo> --head <fork-owner>:<branch>
@@ -47,11 +48,12 @@ Two parts, in this order.
 ### Part 1 — Changes (changelog-ready)
 
 The release note for this PR: written so the section can be pasted into
-`CHANGELOG.md` as-is (the *paste test*). The release manager appends the
-repository PR reference when assembling a release, so never write
-`(RESTGroup/rstsr#NN)` yourself; keep internal references out of the body
-entirely — tracking codes and local filesystem locations (absolute or `~`
-paths, workspace directories) alike — and state the capability, not the ticket.
+`CHANGELOG.md` as-is at release time (the *paste test*); do not edit the file in
+the PR. The release manager appends the repository PR reference when assembling
+a release, so never write `(RESTGroup/rstsr#NN)` yourself; keep internal
+references out of the body entirely — tracking codes and local filesystem
+locations (absolute or `~` paths, workspace directories) alike — and state the
+capability, not the ticket.
 
 Use the CHANGELOG category headings, in this order, dropping empty ones:
 

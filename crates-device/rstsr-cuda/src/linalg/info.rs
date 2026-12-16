@@ -1,6 +1,7 @@
 //! The info contract: the per-call device `info` slot of a builder call and
 //! what happens to it after the library call.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
 use crate::dtype::CudaDType;
@@ -84,7 +85,7 @@ impl InfoSlot {
             if self.rule.failed(v) {
                 rstsr_raise!(
                     InvalidValue,
-                    "cuda linalg: {} failed at slice {} (info = {v})",
+                    "{backend} linalg: {} failed at slice {} (info = {v})",
                     self.routine,
                     slice_index()
                 )?;

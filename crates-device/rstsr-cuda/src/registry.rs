@@ -5,6 +5,9 @@ use crate::flags;
 use crate::matmul::drivers::cublas_lt::CublasLtHandle;
 use crate::prelude_dev::*;
 use cudarc::driver::CudaContext;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
@@ -98,16 +101,20 @@ impl CudaOrdinalObj {
 
     /// The cuTENSOR handle of this ordinal (see
     /// [`crate::cutensor_wrap::handle::CutensorHandle`]), or `None` when `libcutensor` is not
-    /// loadable (cached: the probe either works once or never).
+    /// loadable or, on HIP, the baseline contraction plan probe fails (cached: the probe either
+    /// works once or never; every handle/plan object it creates drops on both paths).
     #[cfg(cutensor_bindings)]
     pub fn cutensor(&self) -> Option<&Arc<crate::cutensor_wrap::handle::CutensorHandle>> {
         self.cutensor_slot
             .get_or_init(|| {
                 // cudarc resolves the symbols lazily and panics when one is missing.
                 let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    crate::cutensor_wrap::handle::CutensorHandle::new(&self.default_stream)
+                    let handle = Arc::new(crate::cutensor_wrap::handle::CutensorHandle::new(&self.default_stream)?);
+                    #[cfg(rstsr_hip)]
+                    handle.probe_baseline_contraction()?;
+                    Ok::<_, Error>(handle)
                 }));
-                made.ok().and_then(|r| r.ok()).map(Arc::new)
+                made.ok().and_then(|r| r.ok())
             })
             .as_ref()
     }

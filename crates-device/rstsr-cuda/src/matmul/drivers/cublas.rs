@@ -18,6 +18,9 @@
 //! one handle at the same time is undefined.
 
 use cudarc::cublas::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 use super::{scale, verify_readback, AlignedScale, Buffers, CublasPlan, Problem, Refusal, RunInfo, Verdict};
 use crate::compute_mode::{ComputeMode, WorkspaceSizing};
@@ -558,7 +561,12 @@ where
         } else {
             None
         };
-        let ws = match classic_workspace(exec, plan, flags)? {
+        // HIP: classic typed gemm leaves the workspace to hipBLAS (a user workspace can corrupt a
+        // later GemmEx call).
+        #[cfg(rstsr_hip)]
+        let ws: ClassicWorkspace = ClassicWorkspace { buffer: None, bytes: 0, sizing: WorkspaceSizing::None };
+        #[cfg(not(rstsr_hip))]
+        let ws: ClassicWorkspace = match classic_workspace(exec, plan, flags)? {
             Ok(ws) => ws,
             Err(r) => return Ok(Verdict::Declined(r)),
         };
@@ -609,7 +617,11 @@ pub(super) fn resolve(
     if let ClassicAsk::No(why) = controls(plan, flags, rt) {
         return Ok(Err(Refusal::Cannot(why)));
     }
+    #[cfg(not(rstsr_hip))]
     let emulated_policy = matches!(mode.policy, ComputePolicy::Emulated | ComputePolicy::Performant);
+    #[cfg(rstsr_hip)]
+    let (bytes, sizing) = (0, WorkspaceSizing::None);
+    #[cfg(not(rstsr_hip))]
     let (bytes, sizing) = classic_workspace_plan(flags.workspace_policy, emulated_policy);
     if mode.policy == ComputePolicy::Emulated && bytes == 0 {
         return Ok(Err(Refusal::Cannot(
@@ -622,6 +634,7 @@ pub(super) fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(rstsr_hip))]
     use crate::cublas_wrap::MathMode;
 
     fn rt(cc: (i32, i32), version: Option<i32>) -> Runtime {
@@ -634,11 +647,22 @@ mod tests {
     fn emulated_32f_needs_blackwell() {
         let flags = CudaRuntimeFlags::default();
         let plan = CublasPlan::F32(ComputeMode::emulated());
-        assert!(matches!(
-            controls(plan, &flags, rt((12, 0), Some(130_800))),
-            ClassicAsk::No(why) if why.contains("10.0")
-        ));
-        assert!(matches!(controls(plan, &flags, rt((10, 0), Some(120_800))), ClassicAsk::No(_)));
+        #[cfg(rstsr_hip)]
+        {
+            assert!(matches!(
+                controls(plan, &flags, rt((12, 0), Some(130_800))),
+                ClassicAsk::No(why) if why.contains("emulation controls")
+            ));
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            assert!(matches!(
+                controls(plan, &flags, rt((12, 0), Some(130_800))),
+                ClassicAsk::No(why) if why.contains("10.0")
+            ));
+            assert!(matches!(controls(plan, &flags, rt((10, 0), Some(120_800))), ClassicAsk::No(_)));
+        }
     }
 
     /// `Emulated` on a 64-bit output needs compute capability 8.x or newer and a 13.0-or-newer
@@ -685,6 +709,12 @@ mod tests {
         }
         let tf32 = CublasPlan::F32(ComputeMode::new(ComputePolicy::Reduced(Reduction::Tf32)));
         let ask = controls(tf32, &flags, rt((12, 0), Some(130_800)));
+        #[cfg(rstsr_hip)]
+        {
+            let ClassicAsk::No(why) = ask else { panic!("hipBLAS Reduced must be refused") };
+            assert!(why.contains("reduced-precision"), "{why}");
+        }
+        #[cfg(not(rstsr_hip))]
         match ask {
             ClassicAsk::Run(controls) => assert_eq!(controls.math, Some(MathMode::Tf32TensorOp.raw())),
             ClassicAsk::No(why) => assert!(!symbols::has_math_mode(), "{why}"),
@@ -698,13 +728,22 @@ mod tests {
         let flags = CudaRuntimeFlags::default();
         let plan = CublasPlan::C32(ComputeMode::reduced(Reduction::Tf32));
         let ask = controls(plan, &flags, rt((12, 0), Some(130_800)));
-        match ask {
-            ClassicAsk::Run(c) => {
-                assert!(symbols::has_math_mode());
-                assert_eq!(c.math, Some(MathMode::Tf32TensorOp.raw()));
-                assert_eq!(c.emulation_strategy, None);
-            },
-            ClassicAsk::No(why) => assert!(!symbols::has_math_mode(), "{why}"),
+        #[cfg(rstsr_hip)]
+        {
+            let ClassicAsk::No(why) = ask else { panic!("hipBLAS Reduced must be refused") };
+            assert!(why.contains("reduced-precision"), "{why}");
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            match ask {
+                ClassicAsk::Run(c) => {
+                    assert!(symbols::has_math_mode());
+                    assert_eq!(c.math, Some(MathMode::Tf32TensorOp.raw()));
+                    assert_eq!(c.emulation_strategy, None);
+                },
+                ClassicAsk::No(why) => assert!(!symbols::has_math_mode(), "{why}"),
+            }
         }
     }
 

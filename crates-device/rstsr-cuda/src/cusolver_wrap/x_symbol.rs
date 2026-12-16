@@ -23,6 +23,9 @@ use cudarc::cusolver::sys::{
     cublasFillMode_t, cudaDataType, cusolverDnHandle_t, cusolverDnParams_t, cusolverEigMode_t, cusolverEigType_t,
     cusolverStatus_t,
 };
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::OnceLock;
 
 /// `cusolverDnXsytrf_bufferSize` and `cusolverDnXhetrf_bufferSize`.
@@ -237,6 +240,23 @@ const XSYGVD_BUFFER_SIZE: &[u8] = b"cusolverDnXsygvd_bufferSize\0";
 const XGEEV: &[u8] = b"cusolverDnXgeev\0";
 const XGEEV_BUFFER_SIZE: &[u8] = b"cusolverDnXgeev_bufferSize\0";
 
+#[cfg(not(rstsr_hip))]
+const INDEFINITE_REQUIREMENT: &str = "CUDA 13.4 or newer";
+#[cfg(rstsr_hip)]
+const INDEFINITE_REQUIREMENT: &str = "hipSOLVER generic Xsytrf/Xhetrf support";
+#[cfg(not(rstsr_hip))]
+const HERMITIAN_SOLVE_REQUIREMENT: &str = "CUDA 13.4 or newer";
+#[cfg(rstsr_hip)]
+const HERMITIAN_SOLVE_REQUIREMENT: &str = "hipSOLVER generic Xhetrs support";
+#[cfg(not(rstsr_hip))]
+const SYGVD_REQUIREMENT: &str = "CUDA 13.2 or newer";
+#[cfg(rstsr_hip)]
+const SYGVD_REQUIREMENT: &str = "hipSOLVER generic Xsygvd support";
+#[cfg(not(rstsr_hip))]
+pub(crate) const GEEV_REQUIREMENT: &str = "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer";
+#[cfg(rstsr_hip)]
+pub(crate) const GEEV_REQUIREMENT: &str = "hipSOLVER generic Xgeev support";
+
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
 /// or Hermitian form is reachable: the pin first, then the loaded library. A
 /// pinned arm answers without probing, so `Generic` asks for the generic entry
@@ -250,7 +270,7 @@ pub(crate) fn indefinite_available(hermitian: bool) -> bool {
     static SYMMETRIC: OnceLock<bool> = OnceLock::new();
     static HERMITIAN: OnceLock<bool> = OnceLock::new();
     let (symbol, cache) = if hermitian { (XHETRF_BUFFER_SIZE, &HERMITIAN) } else { (XSYTRF_BUFFER_SIZE, &SYMMETRIC) };
-    *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol, "CUDA 13.4 or newer").is_ok())
+    *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol, INDEFINITE_REQUIREMENT).is_ok())
 }
 
 /// Whether the generic Hermitian solve is reachable: the pin first, then the
@@ -262,7 +282,7 @@ pub(crate) fn hermitian_solve_available() -> bool {
         Gate::Auto => {},
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
-    *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE, "CUDA 13.4 or newer").is_ok())
+    *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE, HERMITIAN_SOLVE_REQUIREMENT).is_ok())
 }
 
 /// Whether the generic generalized eigensolver is reachable: the pin first,
@@ -274,13 +294,14 @@ pub(crate) fn sygvd_available() -> bool {
         Gate::Auto => {},
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
-    *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer").is_ok())
+    *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, SYGVD_REQUIREMENT).is_ok())
 }
 
 /// Whether the generic non-symmetric eigensolver is reachable: the pin first,
 /// then the loaded library. The default mode asks the loaded library for the
 /// symbol, so a runtime with `Xgeev` (CUDA 12.6 Update 2, cuSOLVER 11.7, or
-/// newer) is accepted whatever cudarc pin the build used.
+/// newer) is accepted whatever cudarc pin the build used. On HIP the same probe
+/// asks for `hipsolverDnXgeev`.
 pub(crate) fn geev_available() -> bool {
     match gate() {
         Gate::Legacy => return false,
@@ -288,9 +309,7 @@ pub(crate) fn geev_available() -> bool {
         Gate::Auto => {},
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
-    *CACHE.get_or_init(|| {
-        resolve::<GeevBufferSize>(XGEEV_BUFFER_SIZE, "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer").is_ok()
-    })
+    *CACHE.get_or_init(|| resolve::<GeevBufferSize>(XGEEV_BUFFER_SIZE, GEEV_REQUIREMENT).is_ok())
 }
 
 /// The factorization entry of the symmetric or the Hermitian form, resolved
@@ -303,9 +322,9 @@ pub(crate) fn indefinite_entry(hermitian: bool) -> Result<IndefiniteEntry> {
         return Ok(*entry);
     }
     let (factorize, buffer_size) = if hermitian {
-        (resolve(XHETRF, "CUDA 13.4 or newer")?, resolve(XHETRF_BUFFER_SIZE, "CUDA 13.4 or newer")?)
+        (resolve(XHETRF, INDEFINITE_REQUIREMENT)?, resolve(XHETRF_BUFFER_SIZE, INDEFINITE_REQUIREMENT)?)
     } else {
-        (resolve(XSYTRF, "CUDA 13.4 or newer")?, resolve(XSYTRF_BUFFER_SIZE, "CUDA 13.4 or newer")?)
+        (resolve(XSYTRF, INDEFINITE_REQUIREMENT)?, resolve(XSYTRF_BUFFER_SIZE, INDEFINITE_REQUIREMENT)?)
     };
     let entry = IndefiniteEntry { buffer_size, factorize };
     let _ = cache.set(entry);
@@ -319,8 +338,8 @@ pub(crate) fn hermitian_solve_entry() -> Result<HermitianSolveEntry> {
         return Ok(*entry);
     }
     let entry = HermitianSolveEntry {
-        buffer_size: resolve(XHETRS_BUFFER_SIZE, "CUDA 13.4 or newer")?,
-        solve: resolve(XHETRS, "CUDA 13.4 or newer")?,
+        buffer_size: resolve(XHETRS_BUFFER_SIZE, HERMITIAN_SOLVE_REQUIREMENT)?,
+        solve: resolve(XHETRS, HERMITIAN_SOLVE_REQUIREMENT)?,
     };
     let _ = SOLVE.set(entry);
     Ok(entry)
@@ -333,8 +352,8 @@ pub(crate) fn sygvd_entry() -> Result<SygvdEntry> {
         return Ok(*entry);
     }
     let entry = SygvdEntry {
-        buffer_size: resolve(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer")?,
-        sygvd: resolve(XSYGVD, "CUDA 13.2 or newer")?,
+        buffer_size: resolve(XSYGVD_BUFFER_SIZE, SYGVD_REQUIREMENT)?,
+        sygvd: resolve(XSYGVD, SYGVD_REQUIREMENT)?,
     };
     let _ = SYGVD.set(entry);
     Ok(entry)
@@ -347,8 +366,8 @@ pub(crate) fn geev_entry() -> Result<GeevEntry> {
         return Ok(*entry);
     }
     let entry = GeevEntry {
-        buffer_size: resolve(XGEEV_BUFFER_SIZE, "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer")?,
-        geev: resolve(XGEEV, "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer")?,
+        buffer_size: resolve(XGEEV_BUFFER_SIZE, GEEV_REQUIREMENT)?,
+        geev: resolve(XGEEV, GEEV_REQUIREMENT)?,
     };
     let _ = GEEV.set(entry);
     Ok(entry)
@@ -590,7 +609,10 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
     if gate() == Gate::Legacy {
         return Err(rstsr_error!(
             UnImplemented,
-            "cusolver: `RSTSR_CUDA_GATE=legacy` selects the legacy route, so the generic entry is not used"
+            "{}: `{}={}` selects the legacy route, so the generic entry is not used",
+            crate::backend::SOLVER,
+            crate::backend::env_name("GATE"),
+            "legacy"
         ));
     }
     let name = core::str::from_utf8(&symbol[..symbol.len() - 1]).unwrap_or("the generic entry");
@@ -599,12 +621,16 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
     // resolves one symbol; the cast is the signature of the same routine
     let resolved = unsafe {
         if !cudarc::cusolver::sys::is_culib_present() {
+            let display_name = display_symbol_name(name);
             return Err(rstsr_error!(
                 UnImplemented,
-                "cusolver: libcusolver is not loadable, so `{name}` is unavailable"
+                "{}: {} is not loadable, so `{display_name}` is unavailable",
+                crate::backend::SOLVER_LOWER,
+                crate::backend::LIBSOLVER
             ));
         }
-        cudarc::cusolver::sys::culib().get::<T>(symbol).map(|symbol| *symbol)
+        let lookup = display_symbol_name(name);
+        cudarc::cusolver::sys::culib().get::<T>(lookup.as_bytes()).map(|symbol| *symbol)
     };
     #[cfg(feature = "dynamic-linking")]
     let resolved = linked::address(symbol).ok_or(()).map(|address| {
@@ -618,15 +644,41 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
 
 /// A symbol the library does not export is the answer, not a crash.
 fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str, required: &'static str) -> Result<T> {
+    let name = display_symbol_name(name);
     resolved.map_err(|_| {
-        rstsr_error!(UnImplemented, "cusolver: this cuSOLVER library does not export `{name}` ({required} is required)")
+        rstsr_error!(
+            UnImplemented,
+            "{}: this {} library does not export `{name}` ({required} is required)",
+            crate::backend::SOLVER_LOWER,
+            crate::backend::SOLVER
+        )
     })
+}
+
+fn display_symbol_name(name: &str) -> String {
+    #[cfg(rstsr_hip)]
+    if let Some(suffix) = name.strip_prefix("cusolver") {
+        return format!("hipsolver{suffix}");
+    }
+    name.to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::cusolver_wrap::route::forced_gate;
+
+    #[test]
+    fn missing_symbol_requirements_name_the_backend() {
+        let err = or_missing::<(), _>(Err(()), "cusolverDnXsytrf", INDEFINITE_REQUIREMENT).unwrap_err().to_string();
+        #[cfg(rstsr_hip)]
+        {
+            assert!(err.contains("hipSOLVER") && err.contains("generic Xsytrf") && !err.contains("CUDA 13.4"));
+            assert!(err.contains("hipsolverDnXsytrf") && !err.contains("cusolverDnXsytrf"), "{err}");
+        }
+        #[cfg(not(rstsr_hip))]
+        assert!(err.contains("cuSOLVER") && err.contains("CUDA 13.4") && err.contains("cusolverDnXsytrf"));
+    }
 
     /// A pinned arm answers without probing: `Generic` asks for the generic entry on every route
     /// (the resolve then fails by name where the library does not export it) and `Legacy` refuses.

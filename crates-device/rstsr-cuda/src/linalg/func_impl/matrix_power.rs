@@ -14,7 +14,8 @@
 //! `clone_to_mut` at the call site otherwise; pass `a.view()` to keep the
 //! input. A singular base with `n < 0` follows the tier's failure policy: by
 //! default the failed slice is NaN-filled and the first failure is recorded in
-//! the stream's poison slot (`rt::cuda::linalg::poisoned_f`), with no error;
+//! the stream's poison slot (through the facade, `rt::cuda::linalg::poisoned_f` under the `cuda`
+//! feature, `rt::hip::linalg::poisoned_f` under `hip`), with no error;
 //! the opt-in `linalg_check_info` flag reads the `GETRF` factorization's `info`
 //! back behind `inv` and raises `InvalidValue`, naming the slice. The faer
 //! device returns `inf`/`NaN` entries there instead, and NumPy raises. The

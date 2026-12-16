@@ -176,10 +176,12 @@
 //!
 //! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls
 //! block the host themselves (their workspace query does not; see `cusolver_wrap/doc.md`), and
-//! the driver adds no host `info` read-back or extra synchronization by default. A
-//! `sysv`/`hesv` solve with a right-hand side also drains its execution stream before
+//! the driver adds no host `info` read-back or extra synchronization by default.
+//!
+//! On CUDA, a `sysv`/`hesv` solve with a right-hand side also drains its execution stream before
 //! `Xsytrs`/`Xhetrs` and the legacy stream afterward on either outcome. The first orders the pivot
-//! producer; the second is an explicit sanitizer-ordering barrier. Neither reads `info`.
+//! producer; the second is an explicit sanitizer-ordering barrier. Neither CUDA drain reads
+//! `info`.
 //! A matrix that fails (a Cholesky factorization of a matrix that is not
 //! positive definite) is NaN-filled by a kernel that runs right after the library call, and the
 //! first failure since the previous query is recorded in that stream's poison slot. Numerical
@@ -287,6 +289,7 @@
 pub mod adv_index_ops;
 pub mod arg_ops;
 pub mod assignment;
+pub(crate) mod backend;
 pub mod buffer;
 pub mod compute_mode;
 pub mod conversion;

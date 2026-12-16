@@ -2,10 +2,12 @@
 //! handle controls, the workspace acquisition and the mantissa-readback verification of the
 //! handle-controlled entry families (classic GEMM and the typed BLAS-3 entries).
 
+use crate::backend::BACKEND_LOWER as backend;
 use std::sync::Arc;
 
 use super::symbols;
 use super::MathMode;
+#[cfg_attr(rstsr_hip, allow(unused_imports))]
 use crate::compute_mode::{
     is_oom, shrink_ladder, workspace_oom_error, ComputeMode, ComputePolicy, OutputType, Reduction, WorkspaceOom,
     WorkspacePolicy, WorkspaceSizing, MODEST_GEMM_WORKSPACE_BYTES,
@@ -15,6 +17,7 @@ use crate::prelude_dev::*;
 
 /// The device and loaded-library facts a runtime capability check needs.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) struct CublasRuntime {
     /// Compute capability, `(major, minor)`.
     pub cc: (i32, i32),
@@ -48,42 +51,62 @@ pub(crate) enum ClassicAsk {
 ///
 /// Measured on this toolkit: it does. Keeping the answer here (rather than assuming it) is what
 /// makes the complex route a decision with a reason.
+#[cfg(not(rstsr_hip))]
 pub(crate) const C64_EMULATES_FIXEDPOINT: bool = true;
 
 /// Whether the loaded library can run BF16x9 `f32` emulation: Blackwell hardware with a
 /// 12.9-or-newer libcublas exporting the emulation and math-mode entries.
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) fn check_bf16x9_capability(rt: CublasRuntime) -> core::result::Result<(), &'static str> {
-    crate::compute_mode::cc_serves_bf16x9(rt.cc)?;
-    if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9) {
-        return Err("the loaded libcublas has no BF16x9 emulation (12.9 or newer needed)");
+    #[cfg(rstsr_hip)]
+    {
+        let _ = rt;
+        Err("hipBLAS has no BF16x9 emulation controls")
     }
-    if !symbols::has_emulation_strategy() {
-        return Err("the loaded libcublas does not export cublasSetEmulationStrategy");
+    #[cfg(not(rstsr_hip))]
+    {
+        crate::compute_mode::cc_serves_bf16x9(rt.cc)?;
+        if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_BF16X9) {
+            return Err("the loaded libcublas has no BF16x9 emulation (12.9 or newer needed)");
+        }
+        if !symbols::has_emulation_strategy() {
+            return Err("the loaded libcublas does not export cublasSetEmulationStrategy");
+        }
+        if !symbols::has_math_mode() {
+            return Err("the loaded libcublas does not export cublasSetMathMode");
+        }
+        Ok(())
     }
-    if !symbols::has_math_mode() {
-        return Err("the loaded libcublas does not export cublasSetMathMode");
-    }
-    Ok(())
 }
 
 /// Whether the loaded library can run fixed-point `f64` emulation: compute capability 8.0 or
 /// newer with a 13.0-or-newer libcublas exporting the emulation and math-mode entries.
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) fn check_fixedpoint_capability(rt: CublasRuntime) -> core::result::Result<(), &'static str> {
-    crate::compute_mode::cc_serves_fixedpoint(rt.cc)?;
-    if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT) {
-        return Err("the loaded libcublas has no fixed-point FP64 emulation (13.0 or newer needed)");
+    #[cfg(rstsr_hip)]
+    {
+        let _ = rt;
+        Err("hipBLAS has no fixed-point FP64 emulation controls")
     }
-    if !symbols::has_emulation_strategy() {
-        return Err("the loaded libcublas does not export cublasSetEmulationStrategy");
+    #[cfg(not(rstsr_hip))]
+    {
+        crate::compute_mode::cc_serves_fixedpoint(rt.cc)?;
+        if !symbols::at_least(rt.version, symbols::CUBLAS_VERSION_FIXEDPOINT) {
+            return Err("the loaded libcublas has no fixed-point FP64 emulation (13.0 or newer needed)");
+        }
+        if !symbols::has_emulation_strategy() {
+            return Err("the loaded libcublas does not export cublasSetEmulationStrategy");
+        }
+        if !symbols::has_math_mode() {
+            return Err("the loaded libcublas does not export cublasSetMathMode");
+        }
+        Ok(())
     }
-    if !symbols::has_math_mode() {
-        return Err("the loaded libcublas does not export cublasSetMathMode");
-    }
-    Ok(())
 }
 
 /// `FIXED(bits)` when a fixed count was asked for, else `DYNAMIC`, when the library has the
 /// control.
+#[cfg(not(rstsr_hip))]
 pub(crate) fn fixedpoint_control(mode: ComputeMode) -> Option<Option<u32>> {
     match mode.precision {
         Some(bits) => Some(Some(bits.bits())),
@@ -93,7 +116,7 @@ pub(crate) fn fixedpoint_control(mode: ComputeMode) -> Option<Option<u32>> {
 
 fn math_only(mode: MathMode) -> ClassicAsk {
     if !symbols::has_math_mode() {
-        return ClassicAsk::No("the loaded libcublas does not export cublasSetMathMode");
+        return ClassicAsk::No(crate::backend::NO_BLAS_SET_MATH_MODE);
     }
     ClassicAsk::Run(ClassicControls { math: Some(mode.raw()), ..Default::default() })
 }
@@ -109,16 +132,38 @@ pub(crate) fn classic_gemm_controls(
     flags: &CudaRuntimeFlags,
     rt: CublasRuntime,
 ) -> ClassicAsk {
-    let no_workspace = classic_workspace_plan(flags.workspace_policy, true).0 == 0;
-    match output {
-        OutputType::F32 => gemm_controls_32f(mode, true, rt, no_workspace),
-        OutputType::C32 => gemm_controls_32f(mode, false, rt, no_workspace),
-        OutputType::F64 => gemm_controls_64f(mode, flags, rt, false, no_workspace),
-        OutputType::C64 => gemm_controls_64f(mode, flags, rt, true, no_workspace),
-        OutputType::F16 | OutputType::BF16 => ClassicAsk::No("the typed gemm entries cover f32, f64 and complex only"),
+    #[cfg(rstsr_hip)]
+    {
+        let _ = (flags, rt);
+        if matches!(output, OutputType::F16 | OutputType::BF16) {
+            return ClassicAsk::No("the typed gemm entries cover f32, f64 and complex only");
+        }
+        return match mode.policy {
+            ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
+            ComputePolicy::Pedantic => math_only(MathMode::Pedantic),
+            ComputePolicy::Performant => ClassicAsk::Run(ClassicControls::default()),
+            ComputePolicy::Reduced(_) => {
+                ClassicAsk::No("hipBLAS initial support declines reduced-precision compute policies")
+            },
+            ComputePolicy::Emulated => ClassicAsk::No("hipBLAS has no floating-point emulation controls"),
+        };
+    }
+    #[cfg(not(rstsr_hip))]
+    {
+        let no_workspace = classic_workspace_plan(flags.workspace_policy, true).0 == 0;
+        match output {
+            OutputType::F32 => gemm_controls_32f(mode, true, rt, no_workspace),
+            OutputType::C32 => gemm_controls_32f(mode, false, rt, no_workspace),
+            OutputType::F64 => gemm_controls_64f(mode, flags, rt, false, no_workspace),
+            OutputType::C64 => gemm_controls_64f(mode, flags, rt, true, no_workspace),
+            OutputType::F16 | OutputType::BF16 => {
+                ClassicAsk::No("the typed gemm entries cover f32, f64 and complex only")
+            },
+        }
     }
 }
 
+#[cfg(not(rstsr_hip))]
 fn gemm_controls_32f(mode: ComputeMode, bf16x9: bool, rt: CublasRuntime, no_workspace: bool) -> ClassicAsk {
     match mode.policy {
         ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
@@ -174,6 +219,7 @@ fn gemm_controls_32f(mode: ComputeMode, bf16x9: bool, rt: CublasRuntime, no_work
     }
 }
 
+#[cfg(not(rstsr_hip))]
 fn gemm_controls_64f(
     mode: ComputeMode,
     flags: &CudaRuntimeFlags,
@@ -241,98 +287,120 @@ pub(crate) fn blas3_controls(
     flags: &CudaRuntimeFlags,
     rt: CublasRuntime,
 ) -> ClassicAsk {
-    // the typed BLAS-3 entries cover the full-precision and complex outputs only
-    if matches!(output, OutputType::F16 | OutputType::BF16) {
-        return ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only");
+    #[cfg(rstsr_hip)]
+    {
+        let _ = (flags, rt);
+        if matches!(output, OutputType::F16 | OutputType::BF16) {
+            return ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only");
+        }
+        return match mode.policy {
+            ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
+            ComputePolicy::Pedantic => math_only(MathMode::Pedantic),
+            ComputePolicy::Performant => ClassicAsk::No(
+                "hipBLAS has no emulation strategy; Performant does not fit the handle-mode BLAS-3 family",
+            ),
+            ComputePolicy::Reduced(_) => {
+                ClassicAsk::No("hipBLAS initial support declines reduced-precision compute policies")
+            },
+            ComputePolicy::Emulated => ClassicAsk::No("hipBLAS has no floating-point emulation controls"),
+        };
     }
-    match mode.policy {
-        // `Effective` leaves vendor defaults alone; `Pedantic` takes the typed-call pedantic mode
-        ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
-        ComputePolicy::Pedantic => math_only(MathMode::Pedantic),
-        ComputePolicy::Reduced(Reduction::Tf32) => match output {
-            OutputType::F32 | OutputType::C32 => math_only(MathMode::Tf32TensorOp),
-            OutputType::F64 | OutputType::C64 => {
-                ClassicAsk::No("TF32 reduced precision applies to f32 and c32 outputs only")
+    #[cfg(not(rstsr_hip))]
+    {
+        // the typed BLAS-3 entries cover the full-precision and complex outputs only
+        if matches!(output, OutputType::F16 | OutputType::BF16) {
+            return ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only");
+        }
+        match mode.policy {
+            // `Effective` leaves vendor defaults alone; `Pedantic` takes the typed-call pedantic
+            // mode
+            ComputePolicy::Effective => ClassicAsk::Run(ClassicControls::default()),
+            ComputePolicy::Pedantic => math_only(MathMode::Pedantic),
+            ComputePolicy::Reduced(Reduction::Tf32) => match output {
+                OutputType::F32 | OutputType::C32 => math_only(MathMode::Tf32TensorOp),
+                OutputType::F64 | OutputType::C64 => {
+                    ClassicAsk::No("TF32 reduced precision applies to f32 and c32 outputs only")
+                },
+                // unreachable through the output guard above, but the match stays exhaustive
+                OutputType::F16 | OutputType::BF16 => {
+                    ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only")
+                },
             },
-            // unreachable through the output guard above, but the match stays exhaustive
-            OutputType::F16 | OutputType::BF16 => {
-                ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only")
+            ComputePolicy::Reduced(Reduction::Fp16 | Reduction::Bf16 | Reduction::Acc16F) => {
+                ClassicAsk::No("no handle math mode of the typed BLAS-3 entries serves this reduction")
             },
-        },
-        ComputePolicy::Reduced(Reduction::Fp16 | Reduction::Bf16 | Reduction::Acc16F) => {
-            ClassicAsk::No("no handle math mode of the typed BLAS-3 entries serves this reduction")
-        },
-        ComputePolicy::Emulated => match output {
-            OutputType::F32 => {
-                if mode.precision.is_some() {
-                    return ClassicAsk::No("the BF16x9 emulation has no fixed mantissa control");
-                }
-                if let Err(why) = check_bf16x9_capability(rt) {
-                    return ClassicAsk::No(why);
-                }
-                if classic_workspace_plan(flags.workspace_policy, true).0 == 0 {
-                    return ClassicAsk::No(
-                        "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
-                    );
-                }
-                ClassicAsk::Run(ClassicControls {
-                    math: Some(MathMode::Fp32EmulatedBf16x9.raw()),
-                    emulation_strategy: Some(symbols::STRATEGY_EAGER),
-                    ..Default::default()
-                })
+            ComputePolicy::Emulated => match output {
+                OutputType::F32 => {
+                    if mode.precision.is_some() {
+                        return ClassicAsk::No("the BF16x9 emulation has no fixed mantissa control");
+                    }
+                    if let Err(why) = check_bf16x9_capability(rt) {
+                        return ClassicAsk::No(why);
+                    }
+                    if classic_workspace_plan(flags.workspace_policy, true).0 == 0 {
+                        return ClassicAsk::No(
+                            "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+                        );
+                    }
+                    ClassicAsk::Run(ClassicControls {
+                        math: Some(MathMode::Fp32EmulatedBf16x9.raw()),
+                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                        ..Default::default()
+                    })
+                },
+                OutputType::C32 => ClassicAsk::No("BF16x9 emulation applies to an f32 output only"),
+                OutputType::F64 | OutputType::C64 => {
+                    if let Err(why) = check_fixedpoint_capability(rt) {
+                        return ClassicAsk::No(why);
+                    }
+                    if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
+                        return ClassicAsk::No(
+                            "the loaded libcublas has no fixed-point mantissa control (13.0 or newer needed)",
+                        );
+                    }
+                    if flags.verify_compute && !symbols::has_fixedpoint_mantissa_pointer() {
+                        return ClassicAsk::No("the loaded libcublas cannot read the retained mantissa bit count back");
+                    }
+                    if classic_workspace_plan(flags.workspace_policy, true).0 == 0 {
+                        return ClassicAsk::No(
+                            "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
+                        );
+                    }
+                    ClassicAsk::Run(ClassicControls {
+                        math: Some(MathMode::Fp64EmulatedFixedPoint.raw()),
+                        emulation_strategy: Some(symbols::STRATEGY_EAGER),
+                        fixedpoint_mantissa: fixedpoint_control(mode),
+                        fixedpoint_emulated: true,
+                    })
+                },
+                OutputType::F16 | OutputType::BF16 => {
+                    ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only")
+                },
             },
-            OutputType::C32 => ClassicAsk::No("BF16x9 emulation applies to an f32 output only"),
-            OutputType::F64 | OutputType::C64 => {
-                if let Err(why) = check_fixedpoint_capability(rt) {
-                    return ClassicAsk::No(why);
-                }
-                if mode.precision.is_some() && !symbols::has_fixedpoint_mantissa_control() {
-                    return ClassicAsk::No(
-                        "the loaded libcublas has no fixed-point mantissa control (13.0 or newer needed)",
-                    );
-                }
-                if flags.verify_compute && !symbols::has_fixedpoint_mantissa_pointer() {
-                    return ClassicAsk::No("the loaded libcublas cannot read the retained mantissa bit count back");
-                }
-                if classic_workspace_plan(flags.workspace_policy, true).0 == 0 {
-                    return ClassicAsk::No(
-                        "emulated policy requires a non-zero workspace; workspace_policy permits 0 bytes",
-                    );
-                }
-                ClassicAsk::Run(ClassicControls {
-                    math: Some(MathMode::Fp64EmulatedFixedPoint.raw()),
-                    emulation_strategy: Some(symbols::STRATEGY_EAGER),
-                    fixedpoint_mantissa: fixedpoint_control(mode),
-                    fixedpoint_emulated: true,
-                })
+            ComputePolicy::Performant => match output {
+                OutputType::F32 => match check_bf16x9_capability(rt) {
+                    Ok(()) => ClassicAsk::Run(ClassicControls {
+                        math: Some(MathMode::Fp32EmulatedBf16x9.raw()),
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                        ..Default::default()
+                    }),
+                    Err(why) => ClassicAsk::No(why),
+                },
+                OutputType::C32 => ClassicAsk::No("BF16x9 emulation applies to an f32 output only"),
+                OutputType::F64 | OutputType::C64 => match check_fixedpoint_capability(rt) {
+                    Ok(()) => ClassicAsk::Run(ClassicControls {
+                        math: Some(MathMode::Fp64EmulatedFixedPoint.raw()),
+                        emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
+                        fixedpoint_mantissa: if symbols::has_fixedpoint_mantissa_control() { Some(None) } else { None },
+                        fixedpoint_emulated: false,
+                    }),
+                    Err(why) => ClassicAsk::No(why),
+                },
+                OutputType::F16 | OutputType::BF16 => {
+                    ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only")
+                },
             },
-            OutputType::F16 | OutputType::BF16 => {
-                ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only")
-            },
-        },
-        ComputePolicy::Performant => match output {
-            OutputType::F32 => match check_bf16x9_capability(rt) {
-                Ok(()) => ClassicAsk::Run(ClassicControls {
-                    math: Some(MathMode::Fp32EmulatedBf16x9.raw()),
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    ..Default::default()
-                }),
-                Err(why) => ClassicAsk::No(why),
-            },
-            OutputType::C32 => ClassicAsk::No("BF16x9 emulation applies to an f32 output only"),
-            OutputType::F64 | OutputType::C64 => match check_fixedpoint_capability(rt) {
-                Ok(()) => ClassicAsk::Run(ClassicControls {
-                    math: Some(MathMode::Fp64EmulatedFixedPoint.raw()),
-                    emulation_strategy: Some(symbols::STRATEGY_PERFORMANT),
-                    fixedpoint_mantissa: if symbols::has_fixedpoint_mantissa_control() { Some(None) } else { None },
-                    fixedpoint_emulated: false,
-                }),
-                Err(why) => ClassicAsk::No(why),
-            },
-            OutputType::F16 | OutputType::BF16 => {
-                ClassicAsk::No("typed BLAS-3 entries cover f32, f64, c32, and c64 only")
-            },
-        },
+        }
     }
 }
 
@@ -422,7 +490,7 @@ pub(crate) fn verify_readback_for(op: &str, mode: ComputeMode, readback: i32) ->
             if readback == crate::stream::MANTISSA_SENTINEL || readback <= 0 {
                 rstsr_raise!(
                     RuntimeError,
-                    "cuda {op}: fixed-point emulation did not run (the mantissa readback is {readback}; the \
+                    "{backend} {op}: fixed-point emulation did not run (the mantissa readback is {readback}; the \
                      emulation was asked for eagerly, but the launched product left the slot untouched)"
                 )?;
             }
@@ -430,7 +498,7 @@ pub(crate) fn verify_readback_for(op: &str, mode: ComputeMode, readback: i32) ->
                 if readback as u32 != expected.bits() {
                     rstsr_raise!(
                         RuntimeError,
-                        "cuda {op}: fixed-point emulation retained {readback} mantissa bits, but {} were \
+                        "{backend} {op}: fixed-point emulation retained {readback} mantissa bits, but {} were \
                          requested",
                         expected.bits()
                     )?;
@@ -469,6 +537,7 @@ mod tests {
         CudaRuntimeFlags { workspace_policy: WorkspacePolicy::None, ..Default::default() }
     }
 
+    #[cfg(not(rstsr_hip))]
     fn math_of(ask: &ClassicAsk) -> Option<u32> {
         match ask {
             ClassicAsk::Run(c) => c.math,
@@ -513,7 +582,7 @@ mod tests {
                 assert_eq!(c.math, Some(MathMode::Pedantic.raw()), "pedantic on {output:?}");
             } else {
                 let ClassicAsk::No(why) = ask else { panic!("pedantic without the math mode must be refused") };
-                assert!(why.contains("cublasSetMathMode"), "{why}");
+                assert_eq!(why, crate::backend::NO_BLAS_SET_MATH_MODE, "pedantic on {output:?}");
             }
         }
     }
@@ -523,21 +592,33 @@ mod tests {
     #[test]
     fn blas3_reduced_tf32() {
         let f = flags();
-        for output in [OutputType::F32, OutputType::C32] {
-            let ask = blas3_controls(output, ComputeMode::reduced(Reduction::Tf32), &f, rt((9, 0), None));
-            match ask {
-                ClassicAsk::Run(c) => {
-                    assert!(symbols::has_math_mode());
-                    assert_eq!(c.math, Some(MathMode::Tf32TensorOp.raw()));
-                    assert_eq!(c.emulation_strategy, None);
-                },
-                ClassicAsk::No(why) => assert!(!symbols::has_math_mode(), "{why}"),
+        #[cfg(rstsr_hip)]
+        {
+            for output in [OutputType::F32, OutputType::C32, OutputType::F64, OutputType::C64] {
+                let ask = blas3_controls(output, ComputeMode::reduced(Reduction::Tf32), &f, rt((9, 0), None));
+                let ClassicAsk::No(why) = ask else { panic!("{output:?} must be refused") };
+                assert!(why.contains("reduced-precision"), "{why}");
             }
+            return;
         }
-        for output in [OutputType::F64, OutputType::C64] {
-            let ask = blas3_controls(output, ComputeMode::reduced(Reduction::Tf32), &f, rt((9, 0), None));
-            let ClassicAsk::No(why) = ask else { panic!("{output:?} must be refused") };
-            assert!(why.contains("f32 and c32"), "{why}");
+        #[cfg(not(rstsr_hip))]
+        {
+            for output in [OutputType::F32, OutputType::C32] {
+                let ask = blas3_controls(output, ComputeMode::reduced(Reduction::Tf32), &f, rt((9, 0), None));
+                match ask {
+                    ClassicAsk::Run(c) => {
+                        assert!(symbols::has_math_mode());
+                        assert_eq!(c.math, Some(MathMode::Tf32TensorOp.raw()));
+                        assert_eq!(c.emulation_strategy, None);
+                    },
+                    ClassicAsk::No(why) => assert!(!symbols::has_math_mode(), "{why}"),
+                }
+            }
+            for output in [OutputType::F64, OutputType::C64] {
+                let ask = blas3_controls(output, ComputeMode::reduced(Reduction::Tf32), &f, rt((9, 0), None));
+                let ClassicAsk::No(why) = ask else { panic!("{output:?} must be refused") };
+                assert!(why.contains("f32 and c32"), "{why}");
+            }
         }
     }
 
@@ -549,6 +630,9 @@ mod tests {
             for output in [OutputType::F32, OutputType::F64, OutputType::C32, OutputType::C64] {
                 let ask = blas3_controls(output, ComputeMode::reduced(reduction), &f, rt((10, 0), Some(130_800)));
                 let ClassicAsk::No(why) = ask else { panic!("{reduction:?} on {output:?} must be refused") };
+                #[cfg(rstsr_hip)]
+                assert!(why.contains("reduced-precision"), "{why}");
+                #[cfg(not(rstsr_hip))]
                 assert!(why.contains("reduction"), "{why}");
             }
         }
@@ -560,34 +644,48 @@ mod tests {
     fn blas3_emulated_f32() {
         let f = flags();
         let mode = ComputeMode::emulated();
-        // wrong hardware
-        let ask = blas3_controls(OutputType::F32, mode, &f, rt((9, 0), Some(130_800)));
-        let ClassicAsk::No(why) = ask else { panic!("sm90 must be refused") };
-        assert!(why.contains("10.0"), "{why}");
-        // old library
-        let ask = blas3_controls(OutputType::F32, mode, &f, rt((10, 0), Some(120_800)));
-        assert!(matches!(ask, ClassicAsk::No(_)));
-        // a fixed mantissa count is refused before anything else is checked
-        let ask =
-            blas3_controls(OutputType::F32, mode.with_precision(FixedMantissaBits(40)), &f, rt((10, 0), Some(130_800)));
-        let ClassicAsk::No(why) = ask else { panic!("fixed mantissa must be refused") };
-        assert!(why.contains("fixed mantissa"), "{why}");
-        // a zero-workspace policy is a refusal, never a native product
-        let ask = blas3_controls(OutputType::F32, mode, &flags_no_ws(), rt((10, 0), Some(130_800)));
-        if check_bf16x9_capability(rt((10, 0), Some(130_800))).is_ok() {
-            let ClassicAsk::No(why) = ask else { panic!("zero workspace must be refused") };
-            assert!(why.contains("workspace"), "{why}");
-        } else {
-            assert!(matches!(ask, ClassicAsk::No(_)));
+        #[cfg(rstsr_hip)]
+        {
+            let ask = blas3_controls(OutputType::F32, mode, &f, rt((9, 0), Some(130_800)));
+            let ClassicAsk::No(why) = ask else { panic!("hipBLAS emulation must be refused") };
+            assert!(why.contains("emulation"), "{why}");
+            return;
         }
-        // capable runtime: eager BF16x9
-        if check_bf16x9_capability(rt((10, 0), Some(130_800))).is_ok() {
-            let ask = blas3_controls(OutputType::F32, mode, &f, rt((10, 0), Some(130_800)));
-            let ClassicAsk::Run(c) = ask else { panic!("capable runtime must run") };
-            assert_eq!(c.math, Some(MathMode::Fp32EmulatedBf16x9.raw()));
-            assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_EAGER));
-            assert_eq!(c.fixedpoint_mantissa, None);
-            assert!(!c.fixedpoint_emulated);
+        #[cfg(not(rstsr_hip))]
+        {
+            // wrong hardware
+            let ask = blas3_controls(OutputType::F32, mode, &f, rt((9, 0), Some(130_800)));
+            let ClassicAsk::No(why) = ask else { panic!("sm90 must be refused") };
+            assert!(why.contains("10.0"), "{why}");
+            // old library
+            let ask = blas3_controls(OutputType::F32, mode, &f, rt((10, 0), Some(120_800)));
+            assert!(matches!(ask, ClassicAsk::No(_)));
+            // a fixed mantissa count is refused before anything else is checked
+            let ask = blas3_controls(
+                OutputType::F32,
+                mode.with_precision(FixedMantissaBits(40)),
+                &f,
+                rt((10, 0), Some(130_800)),
+            );
+            let ClassicAsk::No(why) = ask else { panic!("fixed mantissa must be refused") };
+            assert!(why.contains("fixed mantissa"), "{why}");
+            // a zero-workspace policy is a refusal, never a native product
+            let ask = blas3_controls(OutputType::F32, mode, &flags_no_ws(), rt((10, 0), Some(130_800)));
+            if check_bf16x9_capability(rt((10, 0), Some(130_800))).is_ok() {
+                let ClassicAsk::No(why) = ask else { panic!("zero workspace must be refused") };
+                assert!(why.contains("workspace"), "{why}");
+            } else {
+                assert!(matches!(ask, ClassicAsk::No(_)));
+            }
+            // capable runtime: eager BF16x9
+            if check_bf16x9_capability(rt((10, 0), Some(130_800))).is_ok() {
+                let ask = blas3_controls(OutputType::F32, mode, &f, rt((10, 0), Some(130_800)));
+                let ClassicAsk::Run(c) = ask else { panic!("capable runtime must run") };
+                assert_eq!(c.math, Some(MathMode::Fp32EmulatedBf16x9.raw()));
+                assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_EAGER));
+                assert_eq!(c.fixedpoint_mantissa, None);
+                assert!(!c.fixedpoint_emulated);
+            }
         }
     }
 
@@ -597,6 +695,9 @@ mod tests {
         let f = flags();
         let ask = blas3_controls(OutputType::C32, ComputeMode::emulated(), &f, rt((10, 0), Some(130_800)));
         let ClassicAsk::No(why) = ask else { panic!("c32 emulation must be refused") };
+        #[cfg(rstsr_hip)]
+        assert!(why.contains("emulation"), "{why}");
+        #[cfg(not(rstsr_hip))]
         assert!(why.contains("f32 output"), "{why}");
     }
 
@@ -653,45 +754,57 @@ mod tests {
     #[test]
     fn blas3_performant() {
         let f = flags();
-        let bf16x9 = check_bf16x9_capability(rt((10, 0), Some(130_800))).is_ok();
-        let fixedpoint = check_fixedpoint_capability(rt((9, 0), Some(130_800))).is_ok();
-        let mantissa = symbols::has_fixedpoint_mantissa_control();
-
-        // f32: PERFORMANT emulation when capable, refusal otherwise (never a silent native run)
-        let ask = blas3_controls(OutputType::F32, ComputeMode::performant(), &f, rt((10, 0), Some(130_800)));
-        if bf16x9 {
-            let ClassicAsk::Run(c) = ask else { panic!("capable runtime must run") };
-            assert_eq!(c.math, Some(MathMode::Fp32EmulatedBf16x9.raw()));
-            assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_PERFORMANT));
-        } else {
-            assert!(matches!(ask, ClassicAsk::No(_)));
+        #[cfg(rstsr_hip)]
+        {
+            for output in [OutputType::F32, OutputType::C32, OutputType::F64, OutputType::C64] {
+                let ask = blas3_controls(output, ComputeMode::performant(), &f, rt((10, 0), Some(130_800)));
+                let ClassicAsk::No(why) = ask else { panic!("{output:?} Performant must be refused") };
+                assert!(why.contains("Performant"), "{why}");
+            }
+            return;
         }
+        #[cfg(not(rstsr_hip))]
+        {
+            let bf16x9 = check_bf16x9_capability(rt((10, 0), Some(130_800))).is_ok();
+            let fixedpoint = check_fixedpoint_capability(rt((9, 0), Some(130_800))).is_ok();
+            let mantissa = symbols::has_fixedpoint_mantissa_control();
 
-        // c32 is refused
-        let ask = blas3_controls(OutputType::C32, ComputeMode::performant(), &f, rt((10, 0), Some(130_800)));
-        let ClassicAsk::No(why) = ask else { panic!("c32 performant must be refused") };
-        assert!(why.contains("f32 output"), "{why}");
+            // f32: PERFORMANT emulation when capable, refusal otherwise (never a silent native run)
+            let ask = blas3_controls(OutputType::F32, ComputeMode::performant(), &f, rt((10, 0), Some(130_800)));
+            if bf16x9 {
+                let ClassicAsk::Run(c) = ask else { panic!("capable runtime must run") };
+                assert_eq!(c.math, Some(MathMode::Fp32EmulatedBf16x9.raw()));
+                assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_PERFORMANT));
+            } else {
+                assert!(matches!(ask, ClassicAsk::No(_)));
+            }
 
-        // 64-bit outputs: PERFORMANT strategy when capable, `fixedpoint_emulated` false, and no
-        // refusal for `verify_compute` or `WorkspacePolicy::None`
-        let vf = flags_verify();
-        for flags_set in [&f, &vf, &flags_no_ws()] {
-            for output in [OutputType::F64, OutputType::C64] {
-                let ask = blas3_controls(output, ComputeMode::performant(), flags_set, rt((9, 0), Some(130_800)));
-                if fixedpoint {
-                    let ClassicAsk::Run(c) = ask else { panic!("{output:?} capable runtime must run") };
-                    assert_eq!(c.math, Some(MathMode::Fp64EmulatedFixedPoint.raw()));
-                    assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_PERFORMANT));
-                    assert!(!c.fixedpoint_emulated);
-                    assert_eq!(c.fixedpoint_mantissa, if mantissa { Some(None) } else { None });
-                } else {
-                    assert!(matches!(ask, ClassicAsk::No(_)));
+            // c32 is refused
+            let ask = blas3_controls(OutputType::C32, ComputeMode::performant(), &f, rt((10, 0), Some(130_800)));
+            let ClassicAsk::No(why) = ask else { panic!("c32 performant must be refused") };
+            assert!(why.contains("f32 output"), "{why}");
+
+            // 64-bit outputs: PERFORMANT strategy when capable, `fixedpoint_emulated` false, and no
+            // refusal for `verify_compute` or `WorkspacePolicy::None`
+            let vf = flags_verify();
+            for flags_set in [&f, &vf, &flags_no_ws()] {
+                for output in [OutputType::F64, OutputType::C64] {
+                    let ask = blas3_controls(output, ComputeMode::performant(), flags_set, rt((9, 0), Some(130_800)));
+                    if fixedpoint {
+                        let ClassicAsk::Run(c) = ask else { panic!("{output:?} capable runtime must run") };
+                        assert_eq!(c.math, Some(MathMode::Fp64EmulatedFixedPoint.raw()));
+                        assert_eq!(c.emulation_strategy, Some(symbols::STRATEGY_PERFORMANT));
+                        assert!(!c.fixedpoint_emulated);
+                        assert_eq!(c.fixedpoint_mantissa, if mantissa { Some(None) } else { None });
+                    } else {
+                        assert!(matches!(ask, ClassicAsk::No(_)));
+                    }
                 }
             }
+            // not capable: refusal with the capability reason
+            let ask = blas3_controls(OutputType::F64, ComputeMode::performant(), &f, rt((7, 5), None));
+            assert!(matches!(ask, ClassicAsk::No(_)));
         }
-        // not capable: refusal with the capability reason
-        let ask = blas3_controls(OutputType::F64, ComputeMode::performant(), &f, rt((7, 5), None));
-        assert!(matches!(ask, ClassicAsk::No(_)));
     }
 
     /// Every math-mode ask of the gate carries the vendor's `PERFORMANT`/`EAGER` distinction
@@ -718,6 +831,12 @@ mod tests {
         ));
         // math-mode reductions on the classic GEMM: TF32 runs, BF16/Acc16F are refused
         let ask = classic_gemm_controls(OutputType::F32, ComputeMode::reduced(Reduction::Tf32), &f, runtime);
+        #[cfg(rstsr_hip)]
+        {
+            let ClassicAsk::No(why) = ask else { panic!("HIP Reduced(Tf32) must be refused") };
+            assert!(why.contains("reduced-precision"), "{why}");
+        }
+        #[cfg(not(rstsr_hip))]
         if symbols::has_math_mode() {
             assert_eq!(math_of(&ask), Some(MathMode::Tf32TensorOp.raw()));
         } else {
@@ -786,12 +905,12 @@ mod tests {
             None
         );
         let err = verify_readback_for("trsm", emulated, 0).unwrap_err();
-        assert!(format!("{err:?}").contains("cuda trsm:"), "{err:?}");
+        assert!(format!("{err:?}").contains(&format!("{backend} trsm:")), "{err:?}");
         let err = verify_readback_for("matmul", emulated, 0).unwrap_err();
-        assert!(format!("{err:?}").contains("cuda matmul:"), "{err:?}");
+        assert!(format!("{err:?}").contains(&format!("{backend} matmul:")), "{err:?}");
         // a fixed count must match exactly
         let err = verify_readback_for("trsm", emulated.with_precision(FixedMantissaBits(50)), 55).unwrap_err();
-        assert!(format!("{err:?}").contains("cuda trsm:"), "{err:?}");
+        assert!(format!("{err:?}").contains(&format!("{backend} trsm:")), "{err:?}");
         assert_eq!(verify_readback_for("trsm", emulated.with_precision(FixedMantissaBits(55)), 55).unwrap(), Some(55));
     }
 }

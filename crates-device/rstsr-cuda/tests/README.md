@@ -1,5 +1,12 @@
 # rstsr-cuda tests
 
+> **Run every test in this crate with `--test-threads=1`, on every host.**
+> Device tests in every crate (CPU BLAS included) are single-threaded: parallel
+> test threads oversubscribe/race a CPU BLAS thread pool and can deadlock
+> CUDA/HIP device initialization. Pass the flag to `--lib`, `--doc`, filtered
+> tests, release builds and CI commands alike; a GPU-less parallel run can
+> appear green and hide the race.
+
 This crate has two conformance entries, `entry_row_cuda` and
 `entry_linalg_cuda`, one development entry, `entry_develop`, and one
 issue-regression entry, `tests_issues`. `entry_row_cuda`
@@ -13,29 +20,68 @@ conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
 | `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-five shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
-| `entry_develop` | `entry_develop/` (real files) | CUDA-only development/hardware tests; add new CUDA development tests here |
+| `entry_develop` | `entry_develop/` (real files; a backend-neutral subset is symlinked into `rstsr-hip/tests/entry_develop/`) | development/hardware tests; add new CUDA development tests here |
 | `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
 `tests/entry_develop/main.rs` is the development entry, and its modules live
 beside it. A positional filter selects one module, for example
 `--test entry_develop test_kernels`. The entry also carries what its modules
-share: the `require_cuda!` skip, the row-major host gather `host_nd`, and
+share: the `require_device!` skip, the row-major host gather `host_nd`, and
 the `witness!` cell of the ownership tests.
 
 ## Development tests
 
-CUDA-only tests belong under `tests/entry_develop/` and are declared in
+Tests belong under `tests/entry_develop/` and are declared in
 `tests/entry_develop/main.rs`. This covers device plumbing, kernel and
 elementwise families, matmul/einsum drivers, pinned memory, and similar
 development checks.
 
+### Shared with the HIP entry
+
+The shared-source device crates expose the same module tree, so the
+backend-neutral development tests are symlinked into
+`rstsr-hip/tests/entry_develop/` one file at a time (ADR-0012's per-file rule).
+A shared file references its own crate only through the seams each entry's
+`main.rs` provides: `crate::backend` (the device crate alias), `crate::rt_backend`
+(the facade's `rt::<backend>` module), `require_device!` (the visibility skip),
+`require_geev!` (the standard-eig availability skip), `crate::DEVICE_LABEL`
+(the `Display` device prefix), `crate::host_nd` (row-major host gather) and
+`crate::witness_live`.
+Shared files: `test_allclose`, `test_device_basic`, `test_host_read`,
+`test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
+`test_linalg_eig`, `test_matmul_forms`, `test_matmul_naive`,
+`test_matmul_tiled`, `test_ops_wave`, `test_pinned`, `test_reduce_complex`,
+`test_reduce_integer`, `test_tri`. The three `test_kernels` tensordot cells run
+on the tensor-contraction engine, so on CUDA they fail hard when `libcutensor`
+is absent; only the HIP build (`rstsr_hip`) compiles in the baseline-probe skip
+for devices whose hipTensor probe declines.
+
 `test_reduce_integer` covers all ten integer dtypes through 64 bits, wrapping
 sum/product (including both split-combine shapes), exact min/max identities,
-empty inputs/outputs, trace offsets and stacks, and the CUDA-only half
-`count_nonzero` predicate. Half count cases stay here because the other device
-crates do not depend on the half types; complex count cases stay in the shared
-body, whose predicate counts an element when either component is nonzero —
-the dev file keeps only a tiny-component hardware smoke of that predicate.
+empty inputs/outputs, trace offsets and stacks, half `count_nonzero`, and a
+tiny-component complex predicate smoke. It is shared with the HIP entry, which
+also depends on the `half` types; the complex count cases primarily stay in the
+shared body, whose predicate counts an element when either component is
+nonzero.
+
+CUDA-only files, with the reason:
+
+| File | Reason |
+|---|---|
+| `test_cutensor_wrap` | cuTENSOR descriptor/plan API surface; HIP covers its wrapper through its own `test_hiptensor` |
+| `test_einsum` | entirely behind the tensor-library baseline probe: on a declining device every cell skips, so sharing would add no executed coverage |
+| `test_kernel_public_api` | raw `cudarc::driver` launch API and NVRTC-adjacent cells |
+| `test_linalg_policy` | expected compute-policy gates (Reduced/Pedantic accepted on cuBLAS/cuSOLVER) are CUDA-specific |
+| `test_matmul_policy` | every Reduced/Emulated success/resolution cell is CUDA-specific (HIP refuses those policies) |
+| `test_matmul_capabilities` | emulation machinery, `sm_X.Y` capability text and driver-resolution gates |
+| `test_matmul_workspace` | exact GemmEx two-tier workspace sizing is route-specific (HIP has its own `test_gemm_workspace`) |
+| `test_multi_device` | explicit CUDA contexts, peer-copy recovery, and cross-context source-event ordering |
+| `test_path_parity`, `test_statement_parity` | CUDA-only CPU path/statement parity |
+
+`test_multi_device` checks exact bidirectional `to_device`/`into_device` copies
+and pending-source ordering on CUDA ordinals 0 and 1. It skips when fewer than
+two devices are visible; `RSTSR_CUDA_REQUIRE_TWO_GPUS=1` turns that condition
+into a hard failure. A completed hardware run prints `RSTSR_CUDA_TWO_GPU_PASS`.
 
 Do **not** add CUDA-only tests to `core_func`. That directory is the shared
 `rstsr-core` conformance body, symlinked here and compiled only through the
@@ -88,7 +134,10 @@ behavior and are false in the CUDA roots, and `eig_standard_supported`
 defaults to full CPU behavior and answers in the CUDA roots with the GEEV
 driver's runtime query (`cusolver_wrap::geev_available`), so a runtime older
 than CUDA 12.6 Update 2 (cuSOLVER 11.7) skips the standard bodies instead of
-failing them. The shared bodies are not forked;
+failing them. `eig_mutable_input_destroyed` records whether the driver
+overwrites an in-order mutable `A` (true on CUDA and the CPU backends; false
+on HIP, where hipSOLVER leaves it intact), and the destruction assertions run
+only when it is true. The shared bodies are not forked;
 `entry_develop::test_linalg_eig` covers all four dtypes, paired signs,
 residuals, homogeneous output, empty inputs, refusals and ownership. GEEV
 nonfinite inputs pass through with `info` often 0 and no host finite check;
@@ -101,9 +150,10 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   (the dedicated-file exception of ADR-0012): they list the shared-body
   modules — the entry set in `func_f64`, and in `func_c64` the same set plus
   the shared `generalized_eigh` — and carry the device hooks of the shared
-   tests — `eig_left_supported`/`eig_generalized_supported` (false on CUDA),
-   `eig_standard_supported` (the runtime query `cusolver_wrap::geev_available`),
-   `raising_device` (a failed factorization raises only under the
+  tests — `eig_left_supported`/`eig_generalized_supported` (false on CUDA),
+  `eig_standard_supported` (the runtime query `cusolver_wrap::geev_available`),
+  `eig_mutable_input_destroyed` (true on CUDA: in-order mutable `A` is
+  overwritten), `raising_device` (a failed factorization raises only under the
   `linalg_check_info` flag), `DESTRUCTIVE_FAIL_IS_NAN` (the memory device's
   NaN fill) and the solve oracles (`Some`: the device implements
   `solve_general` and `solve_symmetric`).
@@ -208,8 +258,9 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
 
   Set `CUDARC_CUDA_VERSION` to the installed toolkit's pin when it differs;
   CI compiles the targets with its pinned CUDA versions but has no GPU runner.
-  The `test_kernels` tensordot cases need a loadable `libcutensor`; without it
-  they fail rather than skip. cuTENSOR is a separate download, not part of the
+  The `test_kernels` tensordot cases run on the tensor-contraction engine and
+  fail hard when `libcutensor` cannot load (the baseline-probe skip is HIP-only).
+  cuTENSOR is a separate download, not part of the
   CUDA toolkit: point `LD_LIBRARY_PATH` at a directory with the unversioned
   `libcutensor.so` (cudarc probes that name and CUDA-major variants, not the
   library's own `.so.2` soname).

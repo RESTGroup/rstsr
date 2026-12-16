@@ -23,6 +23,7 @@ num = { workspace = true }
 rstsr-openblas = { workspace = true, optional = true }
 rstsr-mkl = { workspace = true, optional = true }
 rstsr-cuda = { workspace = true, optional = true }
+rstsr-hip = { workspace = true, optional = true }
 rstsr-blis = { workspace = true, optional = true }
 rstsr-aocl = { workspace = true, optional = true }
 rstsr-kml = { workspace = true, optional = true }
@@ -41,7 +42,7 @@ default = ["std", "backtrace", "rstsr-core/default", "faer", "faer_as_default", 
 std = ["rstsr-core/std"]
 backtrace = ["rstsr-core/backtrace"]
 rayon = ["rstsr-core/rayon"]
-faer = ["rstsr-core/faer", "rstsr-linalg-traits?/faer", "rstsr-sci-traits?/faer", "rstsr-openblas?/faer", "rstsr-mkl?/faer", "rstsr-blis?/faer", "rstsr-aocl?/faer", "rstsr-kml?/faer", "rstsr-accelerate?/faer", "rstsr-cuda?/faer"]
+faer = ["rstsr-core/faer", "rstsr-linalg-traits?/faer", "rstsr-sci-traits?/faer", "rstsr-openblas?/faer", "rstsr-mkl?/faer", "rstsr-blis?/faer", "rstsr-aocl?/faer", "rstsr-kml?/faer", "rstsr-accelerate?/faer", "rstsr-cuda?/faer", "rstsr-hip?/faer"]
 faer_as_default = ["rstsr-core/faer_as_default", "faer"]
 row_major = ["rstsr-core/row_major"]
 col_major = ["rstsr-core/col_major"]
@@ -61,6 +62,10 @@ accelerate = ["dep:rstsr-accelerate", "use_blas_traits"]
 # only when this device is on; an explicit `cuda-XXXXX` still wins, and
 # `--no-default-features` leaves the choice entirely to the user.
 cuda = ["dep:rstsr-cuda"]
+# the HIP device backend (`rstsr-hip`)
+hip = ["dep:rstsr-hip"]
+# the optional hipTensor wrapper (off by default; cuTENSOR-shaped API)
+hiptensor = ["hip", "rstsr-hip/hiptensor"]
 # the cuTENSOR wrapper (requires a CUDA >= 12.0 toolchain; CUDA 11.4-11.8 pins
 # compile cudarc's cutensor module out)
 cutensor = ["cuda", "rstsr-cuda/cutensor"]

@@ -3,6 +3,9 @@
 use super::error::status_error;
 use cudarc::cusolver::safe::DnHandle;
 use cudarc::driver::CudaStream;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use rstsr_core::prelude_dev::*;
 use std::sync::{Arc, Mutex, MutexGuard};
 

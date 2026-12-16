@@ -62,6 +62,10 @@ where
         let len = buf.len();
         let stream = buf.alloc_stream().inner().clone();
         let ptr = buf.leak_ptr();
+        // the wrapper's `upgrade_device_ptr` is pointer-typed on HIP; the
+        // integer address re-enters provenance there
+        #[cfg(rstsr_hip)]
+        let ptr = core::ptr::with_exposed_provenance_mut(ptr as usize);
         let slice = stream.upgrade_device_ptr::<u8>(ptr, len * core::mem::size_of::<T>());
         let raw = CudaBuffer::<T> { slice, len, _m: core::marker::PhantomData };
         Ok(Storage::new(DataOwned::from(raw), device))

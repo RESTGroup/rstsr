@@ -10,6 +10,7 @@
 //! 64 modes per operand (cuTENSOR's limit), and the zero-extent
 //! classification that lets a call finish without running a step.
 
+use crate::backend::BACKEND_LOWER as backend;
 // The executor (`engine.rs`) consumes these next batch; the units test them now.
 
 use crate::prelude_dev::*;
@@ -72,7 +73,7 @@ impl Problem {
 /// mode ids.
 pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> {
     let (input_subscripts, output_subscript, _) = opt_einsum_path::parser::parse_einsum_input(subscripts, shapes)
-        .map_err(|e| rstsr_error!(InvalidValue, "cuda einsum: {e}"))?;
+        .map_err(|e| rstsr_error!(InvalidValue, "{backend} einsum: {e}"))?;
     let terms: Vec<&str> = input_subscripts.split(',').collect();
 
     // Global extents with the broadcasting rule, and the per-term checks
@@ -83,7 +84,7 @@ pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> 
         if labels.len() != shape.len() {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cuda einsum: term {t} ('{term}') has {} labels but the operand has {} dimensions",
+                "{backend} einsum: term {t} ('{term}') has {} labels but the operand has {} dimensions",
                 labels.len(),
                 shape.len()
             ));
@@ -100,7 +101,7 @@ pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> 
                 Some(&existing) => {
                     return Err(rstsr_error!(
                         InvalidValue,
-                        "cuda einsum: label '{c}' has extent {e} in operand {t} but {existing} elsewhere"
+                        "{backend} einsum: label '{c}' has extent {e} in operand {t} but {existing} elsewhere"
                     ));
                 },
             }
@@ -118,7 +119,7 @@ pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> 
                 if shape[p] != shape[q] {
                     return Err(rstsr_error!(
                         InvalidValue,
-                        "cuda einsum: diagonal label '{c}' in operand {t} has extents {} and {} \
+                        "{backend} einsum: diagonal label '{c}' in operand {t} has extents {} and {} \
                          (a diagonal requires equal extents)",
                         shape[q],
                         shape[p]
@@ -129,7 +130,8 @@ pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> 
         if labels.iter().collect::<std::collections::BTreeSet<_>>().len() > MAX_MODES {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cuda einsum: operand {t} has more than {MAX_MODES} distinct labels (cuTENSOR's limit)"
+                "{backend} einsum: operand {t} has more than {MAX_MODES} distinct labels ({}'s limit)",
+                crate::backend::TENSOR
             ));
         }
     }
@@ -138,7 +140,8 @@ pub(crate) fn parse(subscripts: &str, shapes: &[Vec<usize>]) -> Result<Problem> 
     if output_labels.iter().collect::<std::collections::BTreeSet<_>>().len() > MAX_MODES {
         return Err(rstsr_error!(
             InvalidValue,
-            "cuda einsum: the output has more than {MAX_MODES} distinct labels (cuTENSOR's limit)"
+            "{backend} einsum: the output has more than {MAX_MODES} distinct labels ({}'s limit)",
+            crate::backend::TENSOR
         ));
     }
 
@@ -189,7 +192,7 @@ pub(crate) fn plan_operand(term: &str, lay: &Layout<IxD>, problem: &Problem) -> 
     if labels.len() != shape.len() {
         return Err(rstsr_error!(
             InvalidValue,
-            "cuda einsum: operand term '{term}' has {} labels but the operand has {} dimensions",
+            "{backend} einsum: operand term '{term}' has {} labels but the operand has {} dimensions",
             labels.len(),
             shape.len()
         ));
@@ -226,7 +229,7 @@ pub(crate) fn plan_operand(term: &str, lay: &Layout<IxD>, problem: &Problem) -> 
         } else if extent != global {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cuda einsum: label '{c}' has extent {extent} in an operand but {global} in the problem"
+                "{backend} einsum: label '{c}' has extent {extent} in an operand but {global} in the problem"
             ));
         }
         if stride == 0 && extent > 1 {

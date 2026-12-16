@@ -32,6 +32,8 @@
 use crate::cusolver_wrap::x_symbol::hermitian_solve_available;
 use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
+#[cfg(rstsr_hip)]
+use crate::driver_impl::cusolver::solve::sytrf::reject_nonfinite_sytrf_input;
 use crate::driver_impl::cusolver::solve::sytrf::{sytrf_factor, CusolverSytrfScalar};
 use crate::driver_impl::cusolver::solve::xhetrf::{xhetrf_available, xhetrf_factor};
 use crate::driver_impl::cusolver::solve::xhetrs::hetrs_solve;
@@ -42,8 +44,11 @@ use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::linalg::lapack_solve::sysv::CusolverSysvDriverAPI;
 use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+use num::Complex;
 
 /// Drain the legacy stream used by `Xsytrs`/`Xhetrs` for their pivot copy.
+#[cfg(not(rstsr_hip))]
 fn synchronize_legacy_stream(device: &DeviceCuda) -> Result<()> {
     device.stream().inner().context().bind_to_thread().map_err(crate::error::map_driver_error)?;
     // SAFETY: null is the legacy-stream sentinel in the context bound above.
@@ -79,9 +84,8 @@ where
         rstsr_assert!(
             xhetrf_available() && hermitian_solve_available(),
             UnImplemented,
-            "cusolver: the Hermitian (complex) factorization needs `cusolverDnXhetrf` (CUDA 13.4), \
-             which this cuSOLVER library does not export; the legacy `?sytrf` factors the symmetric \
-             matrix, not the Hermitian one"
+            "{}",
+            crate::backend::SOLVER_XHETRF_MISSING
         )?;
         true
     } else {
@@ -127,10 +131,45 @@ where
         b: &mut TensorMutable<'_, T, DeviceCuda, Ix2>,
         info: &InfoSlot,
     ) -> Result<()> {
+        #[cfg(rstsr_hip)]
+        if nrhs > 0 {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f64>() {
+                return Err(rstsr_error!(
+                    UnImplemented,
+                    "HIP SYSV: refusing the f64 solve with a right-hand side before factorization: \
+                     hipSOLVER's Xsytrs solve returns NaN with success status on the established f64 \
+                     factorization systems; f64 nrhs == 0 factor-only remains supported"
+                ));
+            }
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f64>>()
+                || core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f32>>()
+            {
+                let label =
+                    if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f64>>() { "c64" } else { "c32" };
+                if HERMI {
+                    return Err(rstsr_error!(
+                        UnImplemented,
+                        "HIP HESV: refusing the {label} complex Hermitian solve before factorization: \
+                         hipSOLVER lacks Xhetrf/Xhetrs; factor-only is also unavailable because Xhetrf \
+                         is absent"
+                    ));
+                }
+                return Err(rstsr_error!(
+                    UnImplemented,
+                    "HIP SYSV: refusing the {label} solve with a right-hand side before factorization: \
+                     hipSOLVER's Xsytrs solve returns NaN with success status for complex-symmetric \
+                     systems at the manifest-family fixture through the lower triangle once nrhs >= 3 \
+                     (nrhs 1..=2 pass; finite synthetic controls pass for all nrhs); {label} nrhs == 0 \
+                     factor-only remains supported"
+                ));
+            }
+        }
         // the CPU thunk checks A's leading dimension before anything runs; B's
         // was validated by the builder's `testify_ld` before the factorization
         // (the seam does not carry it)
         rstsr_assert!(lda >= n, InvalidLayout, "Lapack SYSV: illegal leading dimension of A (Fortran argument 5)")?;
+        #[cfg(rstsr_hip)]
+        reject_nonfinite_sytrf_input(a.view())?;
         // Allocate memory for temporary array(s) and transpose input matrices
         // SAFETY: `a` is a live operand block
         let mut packed_a = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
@@ -145,6 +184,7 @@ where
             let solve_info = InfoSlot::new_f(device.stream(), "Lapack SYSV", InfoRule::AnyNonzero)?;
             // The vendor entry reads pivots through the legacy stream, which is not ordered with
             // this non-blocking execution stream.
+            #[cfg(not(rstsr_hip))]
             crate::sync::synchronize_f(device)?;
             // SAFETY: both packed operands are the factors and the right-hand side
             let solve_result = unsafe {
@@ -178,8 +218,10 @@ where
             };
             // Drain the legacy stream on both outcomes as the pivot copy's sanitizer-ordering
             // barrier.
+            #[cfg(not(rstsr_hip))]
             let legacy_sync = synchronize_legacy_stream(device);
             solve_result?;
+            #[cfg(not(rstsr_hip))]
             legacy_sync?;
             // Transpose the outputs in the CPU thunk's order: `A`, then `B`
             // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
@@ -238,14 +280,58 @@ mod tests {
         if !crate::registry::is_available() {
             return;
         }
-        // A = [[2, 1+i], [1+i, 3]], b = (1, 0): det = 6 - 2i
-        let x = solve(true, None).rstsr_unwrap();
-        assert!((x[0] - Complex::new(0.45, 0.15)).norm() < 1e-12, "{x:?}");
-        assert!((x[1] - Complex::new(-0.1, -0.2)).norm() < 1e-12, "{x:?}");
-        // A = [[2, 1+i], [1-i, 3]], b = (1, 0): det = 4
-        let x = solve(false, None).rstsr_unwrap();
-        assert!((x[0] - Complex::new(0.75, 0.0)).norm() < 1e-12, "{x:?}");
-        assert!((x[1] - Complex::new(-0.25, 0.25)).norm() < 1e-12, "{x:?}");
+        #[cfg(not(rstsr_hip))]
+        {
+            // A = [[2, 1+i], [1+i, 3]], b = (1, 0): det = 6 - 2i
+            let x = solve(true, None).rstsr_unwrap();
+            assert!((x[0] - Complex::new(0.45, 0.15)).norm() < 1e-12, "{x:?}");
+            assert!((x[1] - Complex::new(-0.1, -0.2)).norm() < 1e-12, "{x:?}");
+            // A = [[2, 1+i], [1-i, 3]], b = (1, 0): det = 4
+            let x = solve(false, None).rstsr_unwrap();
+            assert!((x[0] - Complex::new(0.75, 0.0)).norm() < 1e-12, "{x:?}");
+            assert!((x[1] - Complex::new(-0.25, 0.25)).norm() < 1e-12, "{x:?}");
+        }
+        #[cfg(rstsr_hip)]
+        {
+            // HIP refuses every complex SYSV solve with a right-hand side (the vendor
+            // silent-NaN case), and the Hermitian form never falls back to ?sytrf.
+            let err = solve(true, None).expect_err("HIP refuses c64 symmetric solve with a right-hand side");
+            assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+            let msg = format!("{err:?}");
+            assert!(msg.contains("c64") && msg.contains("manifest-family") && msg.contains("nrhs >= 3"), "{msg}");
+            let err = solve(false, None).expect_err("HIP refuses the Hermitian solve before any ?sytrf fallback");
+            assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+            let msg = format!("{err:?}");
+            assert!(msg.contains("Xhetrf") && msg.contains("Xhetrs"), "{msg}");
+            assert!(msg.contains("factor-only is also unavailable"), "{msg}");
+            assert!(!msg.contains("factor-only remains supported"), "{msg}");
+        }
+    }
+
+    /// The f64 refusal is the established direct-FFI vendor failure, not the
+    /// complex manifest-family threshold; its message must say so.
+    #[test]
+    #[cfg(rstsr_hip)]
+    fn f64_sysv_refusal_names_its_established_failure() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((vec![4.0f64, 2.0, 2.0, 3.0], [2usize, 2].c(), &device)).into_dim::<Ix2>();
+        let b = rt::asarray((vec![1.0f64, 0.0], [2usize, 1].c(), &device)).into_dim::<Ix2>();
+        let err = DSYSV::default()
+            .a(a.view())
+            .b(b.view())
+            .uplo(Lower)
+            .build()
+            .rstsr_unwrap()
+            .run()
+            .err()
+            .unwrap_or_else(|| panic!("HIP must refuse the f64 solve with a right-hand side"));
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+        let msg = format!("{err:?}");
+        assert!(msg.contains("f64") && msg.contains("established"), "{msg}");
+        assert!(!msg.contains("nrhs >= 3"), "the f64 message must not claim the complex threshold: {msg}");
     }
 
     /// Both arms answer the same system: the generic pair and the legacy

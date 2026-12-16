@@ -3,12 +3,12 @@
 //! the conjugate transpose, another buffer, a batch, a stepped operand) run the gemm chain; both
 //! give the full symmetric matrix, so every test compares the whole output against a reference.
 
+use crate::backend::dtype::CudaDType;
+use crate::backend::matmul::{MatMulDrivers, MatMulUseSyrk};
+use crate::backend::prelude_dev::*;
+use crate::backend::registry::is_available;
 use num::Complex;
 use rstsr::prelude::*;
-use rstsr_cuda::dtype::CudaDType;
-use rstsr_cuda::matmul::{MatMulDrivers, MatMulUseSyrk};
-use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
 /// Uniform data in `[-1, 1]` with an imaginary part in `[0, 1]`.
 fn data(n: usize, seed: u64) -> Vec<f64> {
@@ -26,7 +26,7 @@ fn data_c(n: usize, seed: u64) -> Vec<Complex<f64>> {
     re.iter().zip(&im).map(|(&x, &y)| Complex::new(x, (y + 1.0) / 2.0)).collect()
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !std::panic::catch_unwind(is_available).unwrap_or(false) {
             eprintln!("skipping: no CUDA device visible");
@@ -58,7 +58,7 @@ fn syrk_views<S: CudaDType + Copy + Clone + Send + Sync + 'static + num::Zero + 
     close: fn(S, S) -> bool,
     mk: fn(Vec<Complex<f64>>) -> Vec<S>,
 ) {
-    require_cuda!();
+    require_device!();
     let (n, k) = (37usize, 19usize);
     let v = data_c((n + 2) * (k + 3), 7);
     let (zero, one, fill) = (
@@ -174,7 +174,7 @@ fn syrk_c64() {
 /// operand.
 #[test]
 fn syrk_look_alikes_take_the_chain() {
-    require_cuda!();
+    require_device!();
     let (n, k, p) = (600usize, 20usize, 3usize);
     let v = data_c(n * k, 11);
     // the references are row-major on the CPU; the device operands take the order's own layout
@@ -267,7 +267,7 @@ fn syrk_look_alikes_take_the_chain() {
 /// `Disallow`. Every setting gives the gemm's answer (a thin operand and a square one).
 #[test]
 fn syrk_follows_the_flag() {
-    require_cuda!();
+    require_device!();
     let cells: [(usize, usize); 2] = [(2048, 64), (512, 512)];
     for use_syrk in [MatMulUseSyrk::Allow, MatMulUseSyrk::Scientific, MatMulUseSyrk::Disallow] {
         // the reference never takes the form: the classic driver off switches it off
@@ -303,7 +303,7 @@ fn syrk_follows_the_flag() {
 /// `[1, 1]` shapes of the same product.
 #[test]
 fn dot_mixed_large_and_shapes() {
-    require_cuda!();
+    require_device!();
     // mixed dtypes: only the naive driver serves `f16 -> f32` with a rank-0 output
     {
         let k = 1000usize;

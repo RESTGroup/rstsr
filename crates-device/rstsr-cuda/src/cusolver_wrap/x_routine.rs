@@ -12,6 +12,9 @@ use crate::pinned::{DeviceCudaPinned, PinnedBuffer};
 use crate::prelude_dev::*;
 use core::ffi::c_void;
 use cudarc::cusolver::sys::{cusolverDnCreateParams, cusolverDnDestroyParams, cusolverDnParams_t};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// The generic-API options (`cusolverDnCreateParams`), dropped on scope exit.
 /// A fresh structure selects the library's default algorithm: the
@@ -164,6 +167,8 @@ where
 mod tests {
     use super::*;
     use cudarc::cusolver::sys::*;
+    #[cfg(rstsr_hip)]
+    use hiprc::import_as_cuda as cudarc;
     use rstsr::prelude::*;
 
     /// The X host workspace is word-aligned pinned memory: cuSOLVER may store
@@ -308,6 +313,7 @@ mod tests {
         (d, h)
     }
 
+    #[cfg(not(rstsr_hip))]
     #[allow(clippy::too_many_arguments)]
     unsafe fn sizes_gesvd(
         handle: cusolverDnHandle_t,
@@ -352,6 +358,9 @@ mod tests {
         (d, h)
     }
 
+    // [HIP] hipSOLVER has no `Xgesvd`; the address-independence probe of its
+    // workspace query stays CUDA-only (the legacy query sees only `m` and `n`).
+
     /// The `*_bufferSize` result does not depend on the operand address: the
     /// caller's pointer, an odd-offset pointer and null all size the same
     /// workspace. The driver tiers may therefore query with the address the
@@ -369,15 +378,12 @@ mod tests {
         let a = rt::asarray((vec![0.0f64; 24], [6usize, 4].c(), &device)).into_dim::<Ix2>();
         let tau = rt::asarray((vec![0.0f64; 3], [3usize].c(), &device)).into_dim::<Ix1>();
         let w = rt::asarray((vec![0.0f64; 4], [4usize].c(), &device)).into_dim::<Ix1>();
-        // 6x4 query fixture: k = min(6, 4) singular values, 3 Householder reflectors
-        let s = rt::asarray((vec![0.0f64; 4], [4usize].c(), &device)).into_dim::<Ix1>();
         let base = a.view().as_ptr();
         // SAFETY: one element past the base stays inside the 24-element buffer
         let odd = unsafe { base.add(1) };
         let null = core::ptr::null::<f64>();
         let tau_ptr = (tau.view().as_ptr() as *mut f64).cast::<core::ffi::c_void>();
         let w_ptr = (w.view().as_ptr() as *mut f64).cast::<core::ffi::c_void>();
-        let s_ptr = s.view().as_ptr().cast::<core::ffi::c_void>();
         // SAFETY: every pointer names test-owned device storage (or null)
         unsafe {
             let getrf = (sizes_getrf(handle, params, base.cast(), 6), sizes_getrf(handle, params, null.cast(), 6));
@@ -404,40 +410,49 @@ mod tests {
                 sizes_syevd(handle, params, null.cast(), 4, w_ptr),
                 "syevd odd"
             );
-            let (n7, n7v) = ('N' as core::ffi::c_schar, 'N' as core::ffi::c_schar);
-            let null_mut = core::ptr::null_mut::<core::ffi::c_void>();
-            assert_eq!(
-                sizes_gesvd(handle, params, n7, n7v, base.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
-                sizes_gesvd(handle, params, n7, n7v, null.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
-                "gesvd"
-            );
-            assert_eq!(
-                sizes_gesvd(handle, params, n7, n7v, odd.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
-                sizes_gesvd(handle, params, n7, n7v, null.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
-                "gesvd odd"
-            );
-            // U/VT-bearing jobs: the row-major arm queries with null on the
-            // packed-scratch operands, so the null and live pointers must size
-            // the same workspace for 'S' and 'A' as well.
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            // 6x4 query fixture: k = min(6, 4) singular values
+            let s = rt::asarray((vec![0.0f64; 4], [4usize].c(), &device)).into_dim::<Ix1>();
             // full-size U covers both jobs (the query reads only the address and ldu)
             let u = rt::asarray((vec![0.0f64; 36], [6usize, 6].c(), &device)).into_dim::<Ix2>();
             let vt = rt::asarray((vec![0.0f64; 16], [4usize, 4].c(), &device)).into_dim::<Ix2>();
+            let s_ptr = s.view().as_ptr().cast::<core::ffi::c_void>();
             let u_ptr = u.view().as_ptr() as *mut core::ffi::c_void;
             let vt_ptr = vt.view().as_ptr() as *mut core::ffi::c_void;
-            for (jobu, jobvt, ldu, ldvt) in [
-                ('S' as core::ffi::c_schar, 'S' as core::ffi::c_schar, 6i64, 4i64),
-                ('A' as core::ffi::c_schar, 'A' as core::ffi::c_schar, 6i64, 4i64),
-            ] {
+            let (n7, n7v) = ('N' as core::ffi::c_schar, 'N' as core::ffi::c_schar);
+            let null_mut = core::ptr::null_mut::<core::ffi::c_void>();
+            // SAFETY: every pointer names test-owned device storage (or null)
+            unsafe {
                 assert_eq!(
-                    sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, u_ptr, ldu, vt_ptr, ldvt),
-                    sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, null_mut, ldu, null_mut, ldvt),
-                    "gesvd U/VT-bearing job"
+                    sizes_gesvd(handle, params, n7, n7v, base.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    sizes_gesvd(handle, params, n7, n7v, null.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    "gesvd"
                 );
-                assert_ne!(
-                    sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, u_ptr, ldu, vt_ptr, ldvt).0,
-                    0,
-                    "gesvd U/VT-bearing job allocates a device workspace"
+                assert_eq!(
+                    sizes_gesvd(handle, params, n7, n7v, odd.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    sizes_gesvd(handle, params, n7, n7v, null.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    "gesvd odd"
                 );
+                // U/VT-bearing jobs: the row-major arm queries with null on the
+                // packed-scratch operands, so the null and live pointers must size
+                // the same workspace for 'S' and 'A' as well.
+                for (jobu, jobvt, ldu, ldvt) in [
+                    ('S' as core::ffi::c_schar, 'S' as core::ffi::c_schar, 6i64, 4i64),
+                    ('A' as core::ffi::c_schar, 'A' as core::ffi::c_schar, 6i64, 4i64),
+                ] {
+                    assert_eq!(
+                        sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, u_ptr, ldu, vt_ptr, ldvt),
+                        sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, null_mut, ldu, null_mut, ldvt),
+                        "gesvd U/VT-bearing job"
+                    );
+                    assert_ne!(
+                        sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, u_ptr, ldu, vt_ptr, ldvt).0,
+                        0,
+                        "gesvd U/VT-bearing job allocates a device workspace"
+                    );
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 //! Plan preference and plan: the planner (algorithm choice) and the reusable execution object.
 
+use crate::backend::TENSOR_LOWER as tensor_backend;
 use crate::cutensor_wrap::descriptor::ptr_alignment;
 use crate::cutensor_wrap::dtype::{AlignedScale, CutensorDType, CutensorScalar};
 use crate::cutensor_wrap::error::{self, Stage};
@@ -9,6 +10,9 @@ use crate::cutensor_wrap::workspace::CutensorWorkspace;
 use crate::kernel::{order_input, order_output};
 use crate::prelude_dev::*;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Zero;
 use std::sync::Arc;
 
@@ -163,17 +167,33 @@ impl Plan {
         self.check_workspace(workspace)?;
         let (a, b, d_view) = (a.view(), b.view(), d.view_mut());
         let c = c.as_ref().map(|v| v.view());
-        rstsr_assert!(device.same_device(a.device()), DeviceMismatch, "cutensor: operand A is on another device")?;
-        rstsr_assert!(device.same_device(b.device()), DeviceMismatch, "cutensor: operand B is on another device")?;
-        rstsr_assert!(device.same_device(d_view.device()), DeviceMismatch, "cutensor: operand D is on another device")?;
+        rstsr_assert!(
+            device.same_device(a.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand A is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(b.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand B is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(d_view.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand D is on another device"
+        )?;
         if let Some(cv) = c.as_ref() {
-            rstsr_assert!(device.same_device(cv.device()), DeviceMismatch, "cutensor: operand C is on another device")?;
+            rstsr_assert!(
+                device.same_device(cv.device()),
+                DeviceMismatch,
+                "{tensor_backend}: operand C is on another device"
+            )?;
         }
         // Re-validation: the plan only serves the problem it was planned for. `C`'s facts equal
         // `D`'s (enforced at creation), so a `None` C needs no check of its own.
         let operands = self.op.operands();
         if operands.len() != 4 {
-            return Err(rstsr_error!(RuntimeError, "cutensor: execute: the plan is not a contraction"));
+            return Err(rstsr_error!(RuntimeError, "{tensor_backend}: execute: the plan is not a contraction"));
         }
         let (plan_a, plan_b, plan_c, plan_d) = (&operands[0], &operands[1], &operands[2], &operands[3]);
         let facts_a = view_facts::<TA>(a.raw(), a.layout());
@@ -250,7 +270,7 @@ impl Plan {
         if self.op.kind() != want {
             return Err(rstsr_error!(
                 RuntimeError,
-                "cutensor: execute: the plan is a {:?}, not a {:?}",
+                "{tensor_backend}: execute: the plan is a {:?}, not a {:?}",
                 self.op.kind(),
                 want
             ));
@@ -263,7 +283,7 @@ impl Plan {
         if T::Scalar::DATA_TYPE != self.op.scalar_type() {
             return Err(rstsr_error!(
                 InvalidValue,
-                "cutensor: execute: output scalar type {:?} does not match the planned {:?}",
+                "{tensor_backend}: execute: output scalar type {:?} does not match the planned {:?}",
                 T::Scalar::DATA_TYPE,
                 self.op.scalar_type()
             ));
@@ -277,7 +297,7 @@ impl Plan {
             if (ws.len() as u64) < self.required_workspace {
                 return Err(rstsr_error!(
                     InvalidValue,
-                    "cutensor: execute: workspace of {} bytes is below the plan's required {}",
+                    "{tensor_backend}: execute: workspace of {} bytes is below the plan's required {}",
                     ws.len(),
                     self.required_workspace
                 ));
@@ -309,16 +329,36 @@ impl Plan {
         self.check_workspace(workspace)?;
         let (a, b, c, e_view) = (a.view(), b.view(), c.view(), e.view_mut());
         let d = d.as_ref().map(|v| v.view());
-        rstsr_assert!(device.same_device(a.device()), DeviceMismatch, "cutensor: operand A is on another device")?;
-        rstsr_assert!(device.same_device(b.device()), DeviceMismatch, "cutensor: operand B is on another device")?;
-        rstsr_assert!(device.same_device(c.device()), DeviceMismatch, "cutensor: operand C is on another device")?;
-        rstsr_assert!(device.same_device(e_view.device()), DeviceMismatch, "cutensor: operand E is on another device")?;
+        rstsr_assert!(
+            device.same_device(a.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand A is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(b.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand B is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(c.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand C is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(e_view.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand E is on another device"
+        )?;
         if let Some(dv) = d.as_ref() {
-            rstsr_assert!(device.same_device(dv.device()), DeviceMismatch, "cutensor: operand D is on another device")?;
+            rstsr_assert!(
+                device.same_device(dv.device()),
+                DeviceMismatch,
+                "{tensor_backend}: operand D is on another device"
+            )?;
         }
         let operands = self.op.operands();
         if operands.len() != 5 {
-            return Err(rstsr_error!(RuntimeError, "cutensor: execute: the plan is not a trinary contraction"));
+            return Err(rstsr_error!(RuntimeError, "{tensor_backend}: execute: the plan is not a trinary contraction"));
         }
         let facts_a = view_facts::<T>(a.raw(), a.layout());
         validate_operand(&operands[0], &facts_a, "A")?;
@@ -406,14 +446,26 @@ impl Plan {
         self.check_workspace(workspace)?;
         let (a, d_view) = (a.view(), d.view_mut());
         let c = c.as_ref().map(|v| v.view());
-        rstsr_assert!(device.same_device(a.device()), DeviceMismatch, "cutensor: operand A is on another device")?;
-        rstsr_assert!(device.same_device(d_view.device()), DeviceMismatch, "cutensor: operand D is on another device")?;
+        rstsr_assert!(
+            device.same_device(a.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand A is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(d_view.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand D is on another device"
+        )?;
         if let Some(cv) = c.as_ref() {
-            rstsr_assert!(device.same_device(cv.device()), DeviceMismatch, "cutensor: operand C is on another device")?;
+            rstsr_assert!(
+                device.same_device(cv.device()),
+                DeviceMismatch,
+                "{tensor_backend}: operand C is on another device"
+            )?;
         }
         let operands = self.op.operands();
         if operands.len() != 3 {
-            return Err(rstsr_error!(RuntimeError, "cutensor: execute: the plan is not a reduction"));
+            return Err(rstsr_error!(RuntimeError, "{tensor_backend}: execute: the plan is not a reduction"));
         }
         let (plan_a, plan_c, plan_d) = (&operands[0], &operands[1], &operands[2]);
         let facts_a = view_facts::<T>(a.raw(), a.layout());
@@ -490,11 +542,19 @@ impl Plan {
         self.check_scalar_type::<T>()?;
         self.check_workspace(workspace)?;
         let (a, b_view) = (a.view(), b.view_mut());
-        rstsr_assert!(device.same_device(a.device()), DeviceMismatch, "cutensor: operand A is on another device")?;
-        rstsr_assert!(device.same_device(b_view.device()), DeviceMismatch, "cutensor: operand B is on another device")?;
+        rstsr_assert!(
+            device.same_device(a.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand A is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(b_view.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand B is on another device"
+        )?;
         let operands = self.op.operands();
         if operands.len() != 2 {
-            return Err(rstsr_error!(RuntimeError, "cutensor: execute: the plan is not a permutation"));
+            return Err(rstsr_error!(RuntimeError, "{tensor_backend}: execute: the plan is not a permutation"));
         }
         let (plan_a, plan_b) = (&operands[0], &operands[1]);
         let facts_a = view_facts::<T>(a.raw(), a.layout());
@@ -546,14 +606,26 @@ impl Plan {
         self.check_workspace(workspace)?;
         let (a, d_view) = (a.view(), d.view_mut());
         let c = c.as_ref().map(|v| v.view());
-        rstsr_assert!(device.same_device(a.device()), DeviceMismatch, "cutensor: operand A is on another device")?;
-        rstsr_assert!(device.same_device(d_view.device()), DeviceMismatch, "cutensor: operand D is on another device")?;
+        rstsr_assert!(
+            device.same_device(a.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand A is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(d_view.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand D is on another device"
+        )?;
         if let Some(cv) = c.as_ref() {
-            rstsr_assert!(device.same_device(cv.device()), DeviceMismatch, "cutensor: operand C is on another device")?;
+            rstsr_assert!(
+                device.same_device(cv.device()),
+                DeviceMismatch,
+                "{tensor_backend}: operand C is on another device"
+            )?;
         }
         let operands = self.op.operands();
         if operands.len() != 3 {
-            return Err(rstsr_error!(RuntimeError, "cutensor: execute: the plan is not an elementwise binary"));
+            return Err(rstsr_error!(RuntimeError, "{tensor_backend}: execute: the plan is not an elementwise binary"));
         }
         let (plan_a, plan_c, plan_d) = (&operands[0], &operands[1], &operands[2]);
         let facts_a = view_facts::<T>(a.raw(), a.layout());
@@ -622,15 +694,34 @@ impl Plan {
         self.check_workspace(workspace)?;
         let (a, b, d_view) = (a.view(), b.view(), d.view_mut());
         let c = c.as_ref().map(|v| v.view());
-        rstsr_assert!(device.same_device(a.device()), DeviceMismatch, "cutensor: operand A is on another device")?;
-        rstsr_assert!(device.same_device(b.device()), DeviceMismatch, "cutensor: operand B is on another device")?;
-        rstsr_assert!(device.same_device(d_view.device()), DeviceMismatch, "cutensor: operand D is on another device")?;
+        rstsr_assert!(
+            device.same_device(a.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand A is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(b.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand B is on another device"
+        )?;
+        rstsr_assert!(
+            device.same_device(d_view.device()),
+            DeviceMismatch,
+            "{tensor_backend}: operand D is on another device"
+        )?;
         if let Some(cv) = c.as_ref() {
-            rstsr_assert!(device.same_device(cv.device()), DeviceMismatch, "cutensor: operand C is on another device")?;
+            rstsr_assert!(
+                device.same_device(cv.device()),
+                DeviceMismatch,
+                "{tensor_backend}: operand C is on another device"
+            )?;
         }
         let operands = self.op.operands();
         if operands.len() != 4 {
-            return Err(rstsr_error!(RuntimeError, "cutensor: execute: the plan is not an elementwise trinary"));
+            return Err(rstsr_error!(
+                RuntimeError,
+                "{tensor_backend}: execute: the plan is not an elementwise trinary"
+            ));
         }
         let (plan_a, plan_b, plan_c, plan_d) = (&operands[0], &operands[1], &operands[2], &operands[3]);
         let facts_a = view_facts::<T>(a.raw(), a.layout());

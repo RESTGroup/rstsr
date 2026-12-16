@@ -12,7 +12,9 @@
 //! destroyed by the per-slice LU factorization. A singular slice follows the
 //! tier's failure policy: by default the failed slice is NaN-filled and the
 //! first failure is recorded in the stream's poison slot
-//! (`rt::cuda::linalg::poisoned_f`); the opt-in `linalg_check_info` flag
+//! (through the facade, `rt::cuda::linalg::poisoned_f` under the `cuda`
+//! feature, `rt::hip::linalg::poisoned_f` under `hip`); the opt-in
+//! `linalg_check_info` flag
 //! raises instead, naming the slice.
 //!
 //! The per-slice value stays on the device: `?getrf` then the one-thread

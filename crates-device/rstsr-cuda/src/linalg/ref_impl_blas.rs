@@ -7,7 +7,7 @@
 //! device's `conj` kernel instead of a host function over the raw buffer.
 //!
 //! The eigh branch is the one split: the CPU's `ref_impl_eigh_simple_f` carries
-//! both driver arms, while the CUDA drivers are bound per routine, so
+//! both driver arms, while the device drivers are bound per routine, so
 //! `ref_impl_eigh_simple_f` (the `syevd` scalar) and
 //! `ref_impl_eigh_generalized_f` (the `sygvd` scalar) are the two halves and
 //! `ref_impl_eigh_f` dispatches on `b`.
@@ -134,7 +134,7 @@ where
 /* #region eigh */
 
 /// Diagonalize one standard nonsymmetric matrix slice. Left vectors are
-/// refused by the builder; a failed slice follows the CUDA info contract.
+/// refused by the builder; a failed slice follows the device info contract.
 #[allow(clippy::type_complexity)]
 pub fn ref_impl_eig_simple_f<T>(
     a: TensorReference<'_, T, DeviceCuda, Ix2>,
@@ -208,7 +208,8 @@ where
     rstsr_assert!(
         b.is_none() && !matches!(side, EigSide::Left | EigSide::Both),
         UnImplemented,
-        "{entry}: generalized and left/both-sided problems are not implemented on CUDA"
+        "{entry}: generalized and left/both-sided problems are not implemented on {}",
+        crate::backend::BACKEND
     )?;
     let right = side.wants_right();
     let device = a.device().clone();
@@ -809,7 +810,7 @@ where
 
 /// Single-slice GESVD behind the entries (the twin of the CPU
 /// `ref_impl_svd_simple_f`): the CPU thread-pool pin has no counterpart, and
-/// `gesdd` has no cuSOLVER counterpart — asking for it is the declared
+/// `gesdd` has no device-solver counterpart — asking for it is the declared
 /// absence, not a silent fallback to `gesvd`.
 #[allow(clippy::type_complexity)]
 pub fn ref_impl_svd_simple_f<'a, T>(
@@ -833,7 +834,11 @@ where
                 GESVD::default().a(a.view()).full_matrices(full_matrices).compute_uv(compute_uv).build()?.run()?;
             Ok((u, s, vt))
         },
-        "gesdd" => rstsr_raise!(UnImplemented, "cuSOLVER has no divide-and-conquer `gesdd`; ask for `gesvd`")?,
+        "gesdd" => rstsr_raise!(
+            UnImplemented,
+            "{} has no divide-and-conquer `gesdd`; ask for `gesvd`",
+            crate::backend::SOLVER
+        )?,
         _ => rstsr_invalid!(driver)?,
     }
 }

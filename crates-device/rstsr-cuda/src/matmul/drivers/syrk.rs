@@ -19,6 +19,9 @@
 //! call, as the classic `gemm` does it), and it is a measured win over the pedantic `gemm`.
 
 use cudarc::cublas::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 use super::cublas::CublasGemmScalar;
 use super::cublas::{classic_workspace, classic_workspace_plan, op, Served};

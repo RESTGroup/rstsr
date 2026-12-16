@@ -40,12 +40,15 @@ use cudarc::cusolver::sys::{
     cusolverDnSsytrf_bufferSize, cusolverDnZsytrf, cusolverDnZsytrf_bufferSize,
 };
 use duplicate::duplicate_item;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 
 /// The scalars the `cusolverDn<t>sytrf` pair covers: one routine per dtype.
 /// The FFI atom is [`CusolverScalar::Atom`], a fact of the library, not of
 /// the routine.
-pub trait CusolverSytrfScalar: CudaBlasFloat + CusolverScalar {
+pub trait CusolverSytrfScalar: CudaBlasFloat + CusolverScalar + crate::dtype::CudaQuery {
     /// `cusolverDn<t>sytrf_bufferSize`: the workspace in elements.
     ///
     /// # Safety
@@ -200,6 +203,33 @@ impl CusolverSytrfScalar for T {
     }
 }
 
+/// HIP-only pre-call safety guard for the factorization operand.
+///
+/// rocSOLVER's typed `sytrf` can fault the GPU on a non-finite `A` (an f64
+/// column-major `Upper` operand with NaNs in the referenced triangle faulted
+/// `sytrf_kernel_upper<double>` with `hipErrorIllegalAddress`). Refuse any
+/// non-finite element of `A` — including the triangle the factorization does
+/// not reference — before the layout pack or the hipSOLVER call. The
+/// `isfinite` kernel and its `all` reduction run on this device's stream; the
+/// scalar read-back synchronizes there, which is the accepted HIP-only safety
+/// cost. CUDA has no such check, and no referenced NaN is sanitized into a
+/// different result.
+#[cfg(rstsr_hip)]
+pub(crate) fn reject_nonfinite_sytrf_input<T>(a: TensorView<'_, T, DeviceCuda, Ix2>) -> Result<()>
+where
+    T: crate::dtype::CudaQuery,
+    DeviceCuda: OpIsFiniteAPI<T, Ix2, TOut = bool> + OpAllAPI<bool, Ix2> + DeviceCreationAnyAPI<bool>,
+{
+    let finite = a.is_finite_f()?;
+    if !finite.all_f()? {
+        return Err(rstsr_error!(
+            InvalidValue,
+            "HIP SYTRF/HETRF: refusing non-finite values in the factorization operand A (including the unreferenced triangle) before any pack or hipSOLVER call; rocSOLVER's sytrf can fault the GPU on non-finite input"
+        ));
+    }
+    Ok(())
+}
+
 /// The factored-operand tier of `sytrf`, the CPU high tier's two statements
 /// (the workspace query, the workspace, then the call) on a column-major
 /// operand: what the seam impl calls once the layout branch has relaid the
@@ -273,6 +303,8 @@ where
                 "Lapack SYTRF: illegal leading dimension of A (Fortran argument 4)"
             )?;
         }
+        #[cfg(rstsr_hip)]
+        reject_nonfinite_sytrf_input(a.view())?;
         // Allocate memory for temporary array(s) and transpose input matrix
         // SAFETY: `a` is a live operand block
         let mut packed = unsafe { pack_r2c(device, order, a.view_mut(), "A")? };
@@ -280,13 +312,7 @@ where
         let hermitian = HERMI && T::IS_COMPLEX;
         if hermitian {
             // the Hermitian form has no legacy route
-            rstsr_assert!(
-                xhetrf_available(),
-                UnImplemented,
-                "cusolver: the Hermitian (complex) factorization needs `cusolverDnXhetrf` (CUDA 13.4), \
-                 which this cuSOLVER library does not export; the legacy `?sytrf` factors the \
-                 symmetric matrix, not the Hermitian one"
-            )?;
+            rstsr_assert!(xhetrf_available(), UnImplemented, "{}", crate::backend::SOLVER_XHETRF_MISSING)?;
         }
         if hermitian || xsytrf_available() {
             let mut pivots: Tensor<i64, DeviceCuda, Ix1> = zeros_f(([n], device))?.into_dim::<Ix1>();
@@ -372,21 +398,31 @@ mod tests {
         let mut ipiv = rt::asarray((vec![0i32; 2], [2].c(), &device)).into_dim::<Ix1>();
         let info = InfoSlot::new_f(device.stream(), "Lapack HETRF", InfoRule::NegativeOnly).rstsr_unwrap();
         // SAFETY: `a` is a live 2 x 2 operand, `ipiv` has n entries
-        unsafe {
+        let result = unsafe {
             <DeviceCuda as CusolverSytrfDriverAPI<Complex<f64>, true>>::driver_sytrf(
                 &device, RowMajor, Lower, 2, &mut a, 2, &mut ipiv, &info,
             )
+        };
+        #[cfg(rstsr_hip)]
+        {
+            let err = result.expect_err("hipSOLVER has no Hermitian complex factorization");
+            let text = err.to_string();
+            assert!(text.contains("Xhetrf"), "{text}");
+            return;
         }
-        .rstsr_unwrap();
-        info.report(&device, a.view()).rstsr_unwrap();
-        let view = a.view();
-        let contig = view.to_contig(RowMajor);
-        let host = DeviceToCpuAPI::<Complex<f64>>::to_cpu_vec(contig.storage()).rstsr_unwrap();
-        assert!((host[0] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
-        assert!((host[2] - Complex::new(0.5, -0.5)).norm() < 1e-14, "{host:?}");
-        assert!((host[3] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
-        let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
-        assert_eq!(pivots, [1, 2]);
+        #[cfg(not(rstsr_hip))]
+        {
+            result.rstsr_unwrap();
+            info.report(&device, a.view()).rstsr_unwrap();
+            let view = a.view();
+            let contig = view.to_contig(RowMajor);
+            let host = DeviceToCpuAPI::<Complex<f64>>::to_cpu_vec(contig.storage()).rstsr_unwrap();
+            assert!((host[0] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+            assert!((host[2] - Complex::new(0.5, -0.5)).norm() < 1e-14, "{host:?}");
+            assert!((host[3] - Complex::new(2.0, 0.0)).norm() < 1e-14, "{host:?}");
+            let pivots: Vec<i32> = crate::transfer::d2h_full(ipiv.view().raw()).rstsr_unwrap();
+            assert_eq!(pivots, [1, 2]);
+        }
     }
 
     /// The pinned legacy arm, as on a library without the generic entry: the
@@ -441,5 +477,48 @@ mod tests {
         }
         .expect_err("the legacy arm has no Hermitian route");
         assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+    }
+
+    /// The HIP-only guard itself refuses NaN and Inf anywhere in the operand
+    /// (both triangles, real and complex) and accepts the finite control. It
+    /// reads the tensor with an `isfinite`/`all` pair and no vendor call.
+    #[cfg(rstsr_hip)]
+    #[test]
+    fn nonfinite_operand_is_refused_by_the_precall_guard() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let f64_at = |vals: Vec<f64>| rt::asarray((vals, [2, 2].c(), &device)).into_dim::<Ix2>();
+        let finite = vec![4.0f64, 1.0, 1.0, 3.0];
+        assert!(reject_nonfinite_sytrf_input(f64_at(finite.clone()).view()).is_ok());
+        for vals in [vec![f64::NAN, 1.0, 1.0, 3.0], vec![4.0, f64::NAN, 1.0, 3.0], vec![4.0, 1.0, 1.0, f64::NAN], vec![
+            4.0,
+            f64::INFINITY,
+            1.0,
+            3.0,
+        ]] {
+            let err = reject_nonfinite_sytrf_input(f64_at(vals).view()).expect_err("non-finite f64 accepted");
+            assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+            assert!(format!("{err:?}").contains("non-finite"), "{err:?}");
+        }
+
+        let c64_at = |vals: Vec<Complex<f64>>| rt::asarray((vals, [2, 2].c(), &device)).into_dim::<Ix2>();
+        let finite =
+            vec![Complex::new(4.0, 0.0), Complex::new(1.0, 1.0), Complex::new(1.0, 1.0), Complex::new(3.0, 0.0)];
+        assert!(reject_nonfinite_sytrf_input(c64_at(finite.clone()).view()).is_ok());
+        let mut with_nan = finite;
+        with_nan[1] = Complex::new(1.0, f64::NAN);
+        let err = reject_nonfinite_sytrf_input(c64_at(with_nan).view()).expect_err("non-finite c64 accepted");
+        assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+
+        let c32_at = |vals: Vec<Complex<f32>>| rt::asarray((vals, [2, 2].c(), &device)).into_dim::<Ix2>();
+        let finite =
+            vec![Complex::new(4.0, 0.0), Complex::new(1.0, 1.0), Complex::new(1.0, 1.0), Complex::new(3.0, 0.0)];
+        assert!(reject_nonfinite_sytrf_input(c32_at(finite.clone()).view()).is_ok());
+        let mut with_inf = finite;
+        with_inf[2] = Complex::new(f32::INFINITY, 0.0);
+        let err = reject_nonfinite_sytrf_input(c32_at(with_inf).view()).expect_err("non-finite c32 accepted");
+        assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
     }
 }

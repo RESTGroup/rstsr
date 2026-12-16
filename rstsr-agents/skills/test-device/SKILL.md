@@ -67,10 +67,13 @@ edited there, every crate picks them up through the symlinks). A test case:
 
 See skill `cargo-inst` for the full command set; the device specifics:
 
-- `--test-threads=1`: always for device crates, every invocation (full suite,
-  filtered single test, with or without `--exact`/`--nocapture`) - parallel
-  test threads oversubscribe the CPU since each test already calls
-  multi-threaded BLAS.
+- `--test-threads=1`: always for device crates, every invocation, on every
+  host - CPU BLAS and CUDA/HIP alike; full suite, filtered single test, `--lib`,
+  `--doc`, filtered tests, release builds and CI commands, with or without
+  `--exact`/`--nocapture`. Parallel test threads oversubscribe and race a CPU
+  BLAS thread pool, and CUDA/HIP device initialization can deadlock outright.
+  A GPU-less parallel run can appear green and hide the race; never omit the
+  flag.
 - `RSTSR_DEV=1`: switches the crate's dev `build.rs` on, linking the backend
   at build time (search paths from `LD_LIBRARY_PATH`/`LIBRARY_PATH` plus
   `MKL_ROOT`-style variables; rpath baked in). Prefer this over the
@@ -85,6 +88,8 @@ See skill `cargo-inst` for the full command set; the device specifics:
 
 Follow `rules/testing.md` "Adding a new entry" - device entry checklist:
 entry file, symlink set, `tests/README.md`, CI tier + `tier<N>-<surface>.yml`,
-rule matrix update (maintainer). A device with a library of its own (CUDA)
-still runs the shared linalg body (`entry_linalg_cuda`, the per-file symlink
-set) and skips only the BLAS driver body; see its `tests/README.md`.
+rule matrix update (maintainer). A device with a library of its own (CUDA,
+HIP) still runs the shared linalg body (`entry_linalg_<device>`, the
+per-file symlink set) and skips only the BLAS driver body; see its
+`tests/README.md`. `rstsr-hip` additionally shares the CUDA implementation
+through symlinks (ADR-0018); its test entries are HIP-owned.

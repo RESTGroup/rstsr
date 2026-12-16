@@ -11,6 +11,7 @@
 //! [`DeviceExtTensordotAPI`] casts each operand to the promoted type first
 //! (no copy when it already is the promoted type) and runs the same step.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::cutensor_wrap::CutensorDType;
 use crate::dtype::CudaDType;
 use crate::einsum::engine::{alloc_contig, contig_layout, run_step, Family};
@@ -44,22 +45,19 @@ where
     T::Scalar: num::One,
 {
     if dev.ordinal_obj().cutensor().is_none() {
-        return Err(rstsr_error!(
-            UnImplemented,
-            "cuda tensordot: libcutensor is not loadable on this machine (no fallback engine)"
-        ));
+        return Err(rstsr_error!(UnImplemented, "{backend} tensordot: {}", crate::backend::TENSOR_NOT_LOADABLE));
     }
     if out.layout().is_broadcasted() {
         return Err(rstsr_error!(
             InvalidLayout,
-            "cuda tensordot: the output must not be a broadcast view (stride 0 with extent > 1)"
+            "{backend} tensordot: the output must not be a broadcast view (stride 0 with extent > 1)"
         ));
     }
     rstsr_assert_eq!(
         out.shape().as_slice(),
         problem.output_shape().as_slice(),
         InvalidLayout,
-        "cuda tensordot: the output's shape does not match the contraction"
+        "{backend} tensordot: the output's shape does not match the contraction"
     )?;
     match problem.zero_case() {
         ZeroCase::None => {},
@@ -70,7 +68,7 @@ where
     let modes_d: Vec<i32> = problem.output_subscript.chars().map(|c| problem.mode(c)).collect();
 
     let terms: Vec<&str> = problem.input_subscripts.split(',').collect();
-    rstsr_assert_eq!(terms.len(), 2, RuntimeError, "cuda tensordot: expected two subscript terms")?;
+    rstsr_assert_eq!(terms.len(), 2, RuntimeError, "{backend} tensordot: expected two subscript terms")?;
     let pa = parse::plan_operand(terms[0], a.layout(), problem)?;
     let pb = parse::plan_operand(terms[1], b.layout(), problem)?;
     let a_pre = view_with_layout(a, pa.layout.clone())?;
@@ -132,7 +130,7 @@ where
     let a = a.view().into_dim::<IxD>();
     let b = b.view().into_dim::<IxD>();
     let dev = a.device().clone();
-    rstsr_assert!(b.device().same_device(&dev), DeviceMismatch, "cuda tensordot: operands on different devices")?;
+    rstsr_assert!(b.device().same_device(&dev), DeviceMismatch, "{backend} tensordot: operands on different devices")?;
     let problem = tensordot_problem(&a, &b, axes)?;
     let out_shape = problem.output_shape();
     if let Some(out) = output {
@@ -160,16 +158,30 @@ where
 /// name when it is not loadable — CUDA has no fallback contraction engine.
 /// The served dtypes are the cuTENSOR ones: `f32`, `f64`, `Complex<f32>`,
 /// `Complex<f64>`, `f16`, `bf16`.
-///
-/// ```no_run
-/// # use rstsr::prelude::*;
-/// # let device = rstsr::prelude::cuda::DeviceCuda::new(0);
-/// let a = rt::arange((12., &device)).into_shape([3, 4]);
-/// let b = rt::arange((20., &device)).into_shape([4, 5]);
-/// let c = rt::cuda::tensordot(&a, &b, 1);
-/// println!("{:?}", c.shape());
-/// # assert_eq!(c.shape(), &[3, 5]);
-/// ```
+#[cfg_attr(
+    rstsr_hip,
+    doc = r#"```no_run
+# use rstsr::prelude::*;
+# let device = rstsr::prelude::hip::DeviceHip::new(0);
+let a = rt::arange((12., &device)).into_shape([3, 4]);
+let b = rt::arange((20., &device)).into_shape([4, 5]);
+let c = rt::hip::tensordot(&a, &b, 1);
+println!("{:?}", c.shape());
+# assert_eq!(c.shape(), &[3, 5]);
+```"#
+)]
+#[cfg_attr(
+    not(rstsr_hip),
+    doc = r#"```no_run
+# use rstsr::prelude::*;
+# let device = rstsr::prelude::cuda::DeviceCuda::new(0);
+let a = rt::arange((12., &device)).into_shape([3, 4]);
+let b = rt::arange((20., &device)).into_shape([4, 5]);
+let c = rt::cuda::tensordot(&a, &b, 1);
+println!("{:?}", c.shape());
+# assert_eq!(c.shape(), &[3, 5]);
+```"#
+)]
 pub fn tensordot<T, DA, DB>(
     a: impl TensorViewAPI<Type = T, Backend = DeviceCuda, Dim = DA>,
     b: impl TensorViewAPI<Type = T, Backend = DeviceCuda, Dim = DB>,

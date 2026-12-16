@@ -229,7 +229,16 @@ where
             return Ok(TensorAny::new_f(Storage::new(DataOwned::from(owned), device.clone()), layout).rstsr_unwrap());
         }
         let mut raw = CudaBuffer::<T>::new_f(device.stream(), owned.len())?;
-        transfer::dtod_full(&owned, &mut raw)?;
+        let transfer = transfer::dtod_full(&owned, &mut raw);
+        #[cfg(not(rstsr_hip))]
+        {
+            drop(owned);
+            let bind = crate::error::map_driver_result(device.stream().inner().context().bind_to_thread());
+            transfer?;
+            bind?;
+        }
+        #[cfg(rstsr_hip)]
+        transfer?;
         Ok(TensorAny::new_f(Storage::new(DataOwned::from(raw), device.clone()), layout).rstsr_unwrap())
     }
 

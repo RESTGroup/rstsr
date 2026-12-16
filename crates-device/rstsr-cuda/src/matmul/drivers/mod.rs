@@ -10,6 +10,9 @@
 //! The three cuBLAS drivers share the argument derivation ([`cublas::prepare`]): which layouts
 //! they can express is one rule, whatever entry is called.
 
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::any::TypeId;
 
 use super::flags::{MatMulDrivers, MatMulUseSyrk};
@@ -95,10 +98,10 @@ impl core::fmt::Display for Refusal {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Self::Cannot(what) => write!(f, "cannot serve: {what}"),
-            Self::CublasStatus(status) => write!(f, "cuBLAS status {status:?}"),
-            Self::CublasLtStatus(status) => write!(f, "cuBLASLt status {status:?}"),
-            Self::NoCublas => write!(f, "libcublas is not loadable"),
-            Self::NoCublasLt => write!(f, "libcublasLt is not loadable"),
+            Self::CublasStatus(status) => write!(f, "{} status {status:?}", crate::backend::BLAS),
+            Self::CublasLtStatus(status) => write!(f, "{} status {status:?}", crate::backend::BLASLT),
+            Self::NoCublas => write!(f, "{} is not loadable", crate::backend::LIBBLAS),
+            Self::NoCublasLt => write!(f, "{} is not loadable", crate::backend::LIBBLASLT),
             Self::NoEmulationAlgo { cap: 0 } => write!(f, "no emulation-capable algorithm (0 B workspace cap)"),
             Self::NoEmulationAlgo { cap } => {
                 write!(f, "no emulation-capable algorithm within {} workspace cap", format_ws(*cap))
@@ -291,7 +294,7 @@ impl CublasPlan {
             Self::F64(m) | Self::C64(m) => compute_64f(m.policy),
             Self::F16(m) => compute_16f(m.policy),
             Self::BF16(m) => compute_bf16(m.policy),
-            Self::None => Err("no cuBLAS problem for this type triple"),
+            Self::None => Err(crate::backend::NO_GEMM_PROBLEM),
         }
     }
 }
@@ -539,9 +542,9 @@ pub(crate) fn candidates(plan: CublasPlan) -> Chain {
 /// The serving note of one driver, for the capability report.
 fn driver_note(driver: GemmDriver) -> &'static str {
     match driver {
-        GemmDriver::CublasLt => "served by the cublasLt driver with the plan's compute descriptor",
-        GemmDriver::CublasEx => "served by the cublasGemmEx driver with the plan's compute type",
-        GemmDriver::Cublas => "served by the classic typed gemm entry with the handle math mode",
+        GemmDriver::CublasLt => crate::backend::DRIVER_NOTE_LT,
+        GemmDriver::CublasEx => crate::backend::DRIVER_NOTE_EX,
+        GemmDriver::Cublas => crate::backend::DRIVER_NOTE_CLASSIC,
         GemmDriver::Tiled => "served by the in-house tiled kernel",
         GemmDriver::Naive => "served by the in-house naive kernel",
     }
@@ -807,9 +810,10 @@ fn exhaustion_message(
         })
         .collect();
     format!(
-        "cuda matmul: no route can serve {triple} ({}x{} @ {}x{}, batch {}); output type {}; tried: {}; \
+        "{} matmul: no route can serve {triple} ({}x{} @ {}x{}, batch {}); output type {}; tried: {}; \
          matmul_drivers {:?}; workspace_policy {:?}; append a rule that accepts another arithmetic (such as \
          ComputePolicy::Effective) to `compute_fallback`, or pass one in the per-call policy list",
+        crate::backend::BACKEND_LOWER,
         g.m,
         g.k,
         g.k,
@@ -1418,6 +1422,9 @@ mod tests {
             msg.contains("rule#0 Emulated: cublasLt: no emulation-capable algorithm within 32 MiB workspace cap"),
             "{msg}"
         );
+        #[cfg(rstsr_hip)]
+        assert!(msg.contains("cublasEx: hipBLAS status HIPBLAS_STATUS_NOT_SUPPORTED"), "{msg}");
+        #[cfg(not(rstsr_hip))]
         assert!(msg.contains("cublasEx: cuBLAS status CUBLAS_STATUS_NOT_SUPPORTED"), "{msg}");
         assert!(msg.contains("matmul_drivers MatMulDrivers(cublasLt)"), "{msg}");
         assert!(msg.contains("workspace_policy Fixed("), "{msg}");

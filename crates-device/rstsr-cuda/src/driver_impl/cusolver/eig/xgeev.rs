@@ -1,18 +1,19 @@
-//! The CUDA `geev` translation, tier for tier beside the CPU GEEV driver: the
-//! raw `cusolverDnXgeev` call (`geev_ffi`, the generic entry where the CPU
+//! The device `geev` translation, tier for tier beside the CPU GEEV driver: the
+//! raw generic `Xgeev` call (`geev_ffi`, the generic entry where the CPU
 //! file calls one typed FFI entry per dtype), the `_work` tier with the pack
 //! bridge (`geev_work_on_handle` on a caller-supplied handle, `geev_work` on
 //! the device's own) and the driver tier with the workspace query, the
 //! workspace and the compute call as two statements (the
 //! [`CusolverGeevDriverAPI`] impl for [`DeviceCuda`]).
 //!
-//! `cusolverDnXgeev` arrived in CUDA 12.6 Update 2 (cuSOLVER 11.7): the
-//! default build resolves it from the loaded library, and a
-//! `dynamic-linking` build can only link it under a CUDA 12.8+ cudarc pin (the
-//! first pin that guarantees it). The driver adds no host finite check and no
-//! host `info` read-back or extra synchronization by default; measured nonfinite
-//! inputs pass through with `info = 0` in every case, so the poison/raise contract is
-//! not a nonfinite guarantee.
+//! On CUDA, `cusolverDnXgeev` arrived in 12.6 Update 2 (cuSOLVER 11.7): the
+//! default build resolves it from the loaded library, and a `dynamic-linking`
+//! build can only link it under a CUDA 12.8+ cudarc pin (the first pin that
+//! guarantees it). On HIP the same path calls `hipsolverDnXgeev` from the
+//! loaded hipSOLVER. The driver adds no host finite check and no host `info`
+//! read-back or extra synchronization by default; measured nonfinite inputs
+//! pass through with `info = 0` in every CUDA case, so the poison/raise
+//! contract is not a nonfinite guarantee.
 //!
 //! Device-specific exception to the closed substitution table: the probe and
 //! vendor interface support a real A with complex W and real packed VR. This
@@ -20,7 +21,7 @@
 //! output on the device; no real A is complex-copied.
 
 use crate::cusolver_wrap::gate::{check_or_decline, run_cusolver_with_rules, CusolverCallOutcome};
-use crate::cusolver_wrap::x_symbol::{geev_available, geev_entry};
+use crate::cusolver_wrap::x_symbol::{geev_available, geev_entry, GEEV_REQUIREMENT};
 use crate::cusolver_wrap::{check, flags, CusolverScalar, Params, XWorkspace};
 use crate::device::DeviceCuda;
 use crate::dtype::{CudaBlasFloat, CudaDType};
@@ -32,6 +33,9 @@ use crate::prelude_dev::*;
 use core::ffi::c_void;
 use cudarc::cusolver::sys::{cudaDataType, cusolverDnHandle_t, cusolverEigMode_t, cusolverStatus_t};
 use duplicate::duplicate_item;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 
 /// The library atoms of GEEV; the type tags preserve real VR for real A.
@@ -90,9 +94,10 @@ fn check_real_vr_strides<R: CudaDType>(vr: &TensorMutable<'_, Complex<R>, Device
     Ok(())
 }
 
-/// The raw `cusolverDnXgeev` call: `a` is destroyed, `w` gets the `n`
-/// eigenvalues, `vr` the packed right eigenvectors where `jobvr` asks for
-/// them; `info` is written to device memory.
+/// The raw generic `Xgeev` call: cuSOLVER destroys `a` while hipSOLVER leaves
+/// it intact, `w` gets the `n` eigenvalues, `vr` the packed right
+/// eigenvectors where `jobvr` asks for them; `info` is written to device
+/// memory.
 ///
 /// # Safety
 /// All pointers are live device addresses ordered by the caller; `jobvr` is
@@ -317,7 +322,7 @@ where
     let handle = device
         .stream()
         .cusolver()
-        .ok_or_else(|| rstsr_error!(UnImplemented, "cusolver: cuSOLVER is not available on this device"))?;
+        .ok_or_else(|| rstsr_error!(UnImplemented, "{}", crate::backend::SOLVER_UNAVAILABLE))?;
     // SAFETY: live operands; the workspace is the queried pair
     match unsafe { geev_work_on_handle(device, handle.cu(), order, jobvr, n, a, w, vr, params, workspace, info)? } {
         CusolverCallOutcome::Ran => Ok(()),
@@ -350,7 +355,9 @@ where
         if !geev_available() {
             return rstsr_raise!(
                 UnImplemented,
-                "cusolver: the generic Xgeev route requires CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer"
+                "{}: the generic Xgeev route requires {}",
+                crate::backend::SOLVER_LOWER,
+                GEEV_REQUIREMENT
             );
         }
         let params = Params::new_f()?;
@@ -433,9 +440,8 @@ mod tests {
     use rstsr::prelude::*;
 
     /// The hardware gates: a visible device whose loaded library exports the
-    /// generic `Xgeev` route (a runtime older than CUDA 12.6 Update 2, cuSOLVER
-    /// 11.7, declines every call, so its contracts are the forced-gate refusal
-    /// below instead).
+    /// generic `Xgeev` route. A runtime without it declines every call, so its
+    /// contracts are the forced-gate refusal below instead.
     fn hardware_ready() -> bool {
         crate::registry::is_available() && geev_available()
     }
@@ -698,8 +704,8 @@ mod tests {
     }
 
     /// The driver refuses by name when the generic route is unavailable: the
-    /// forced gate pins the non-generic arm (the one a runtime older than CUDA
-    /// 12.6 Update 2, cuSOLVER 11.7, takes), and `driver_geev` raises
+    /// forced gate pins the non-generic arm (the one a runtime without
+    /// `Xgeev` takes), and `driver_geev` raises
     /// `UnImplemented` before any call — the refusal a runtime without the
     /// symbol gets without the pin.
     #[test]
@@ -723,6 +729,6 @@ mod tests {
         }
         .expect_err("the pinned legacy arm has no generic geev");
         assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
-        assert!(format!("{err}").contains("CUDA 12.6 Update 2"), "{err}");
+        assert!(format!("{err}").contains(crate::cusolver_wrap::x_symbol::GEEV_REQUIREMENT), "{err}");
     }
 }

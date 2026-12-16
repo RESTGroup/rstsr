@@ -10,6 +10,8 @@
 
 pub(crate) mod adv_index;
 pub(crate) mod eig;
+#[cfg(rstsr_hip)]
+pub(crate) mod eigh;
 pub(crate) mod elementwise;
 pub(crate) mod exprs;
 pub(crate) mod isclose;

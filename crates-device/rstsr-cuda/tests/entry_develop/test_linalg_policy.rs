@@ -280,7 +280,7 @@ where
 /// served dtype.
 #[test]
 fn trsm_default_and_pedantic_solve_every_dtype() {
-    require_cuda!();
+    require_device!();
     let plain = dev(|_| ());
     let pedantic = dev(|f| f.compute_fallback = ComputeRule::for_all(ComputePolicy::Pedantic));
     for (d, name) in [(plain, "default"), (pedantic, "pedantic")] {
@@ -301,7 +301,7 @@ fn trsm_default_and_pedantic_solve_every_dtype() {
 /// down-conversions on `c32` are exhausted errors that suggest `ComputePolicy::Effective`.
 #[test]
 fn trsm_reduced_tf32_fits_f32_and_c32_only() {
-    require_cuda!();
+    require_device!();
     let d = dev(|f| f.compute_fallback = rule::<f32>(ComputePolicy::Reduced(Reduction::Tf32)));
     trsm_case::<f32>(&d, |x| x as f32, f64::from, 1e-2, "trsm f32 reduced tf32");
     let d = dev(|f| f.compute_fallback = rule::<Complex<f32>>(ComputePolicy::Reduced(Reduction::Tf32)));
@@ -325,7 +325,7 @@ fn trsm_reduced_tf32_fits_f32_and_c32_only() {
 /// `compute_capabilities()` rather than a hard-coded compute capability.
 #[test]
 fn trsm_emulated_follows_capability() {
-    require_cuda!();
+    require_device!();
     let caps = DeviceCuda::new(0).compute_capabilities();
     if caps.supports(ComputeOpFamily::Blas3, OutputType::F64, ComputePolicy::Emulated) {
         let d = dev(|f| f.compute_fallback = rule::<f64>(ComputePolicy::Emulated));
@@ -358,7 +358,7 @@ fn trsm_emulated_follows_capability() {
 /// a list with no fitting rule is an error naming the rule index and the `Effective` suggestion.
 #[test]
 fn trsm_exhaustion_names_every_rule() {
-    require_cuda!();
+    require_device!();
     let d =
         dev(|f| f.compute_fallback = rules::<f64>(ComputePolicy::Reduced(Reduction::Tf32), ComputePolicy::Pedantic));
     trsm_case::<f64>(&d, |x| x, |x| x, 1e-12, "trsm f64 tf32 -> pedantic");
@@ -371,7 +371,7 @@ fn trsm_exhaustion_names_every_rule() {
 /// Appending `ComputePolicy::Effective` rescues an `Emulated` head whatever the gate says.
 #[test]
 fn trsm_effective_appended_rescues_emulated() {
-    require_cuda!();
+    require_device!();
     let d = dev(|f| f.compute_fallback = rules::<f32>(ComputePolicy::Emulated, ComputePolicy::Effective));
     trsm_case::<f32>(&d, |x| x as f32, f64::from, 1e-5, "trsm f32 emulated -> effective");
 }
@@ -498,7 +498,7 @@ fn cusolver_case<T>(
 /// (plus an `f32` `cholesky`), within reconstruction tolerances.
 #[test]
 fn cusolver_default_and_pedantic_every_entry() {
-    require_cuda!();
+    require_device!();
     let default: fn(&mut CudaRuntimeFlags) = |_| ();
     cusolver_case::<f64>(spd_real, "f64 default", 1e-10, default);
     cusolver_case::<Complex<f64>>(spd_herm, "c64 default", 1e-10, default);
@@ -525,7 +525,7 @@ fn cusolver_default_and_pedantic_every_entry() {
 /// exhausted error naming the reason and suggesting `ComputePolicy::Effective`.
 #[test]
 fn cusolver_reduced_never_fits() {
-    require_cuda!();
+    require_device!();
     let d = dev(|f| f.compute_fallback = rule::<f32>(ComputePolicy::Reduced(Reduction::Tf32)));
     let n = 6usize;
     let a = mat(spd_real(n, 1).into_iter().map(|x| x as f32).collect(), &d, n);
@@ -538,7 +538,7 @@ fn cusolver_reduced_never_fits() {
 /// independent of the GEMM workspace policy).
 #[test]
 fn cusolver_emulated_follows_capability_and_verify() {
-    require_cuda!();
+    require_device!();
     let caps = DeviceCuda::new(0).compute_capabilities();
     let n = 6usize;
     let a64 = spd_real(n, 1);
@@ -577,7 +577,7 @@ fn cusolver_emulated_follows_capability_and_verify() {
 /// calls.
 #[test]
 fn composite_entries_resolve_per_driver_call() {
-    require_cuda!();
+    require_device!();
     let caps = DeviceCuda::new(0).compute_capabilities();
     if caps.supports(ComputeOpFamily::Cusolver, OutputType::F32, ComputePolicy::Emulated) {
         eprintln!("skipping: this runtime serves Cusolver f32 Emulated, the declined-dtype branch is untestable");
@@ -622,7 +622,7 @@ fn composite_entries_resolve_per_driver_call() {
 /// `verify_compute`, and `WorkspacePolicy::None` never refuses it on its own.
 #[test]
 fn cusolver_performant_is_a_procedure() {
-    require_cuda!();
+    require_device!();
     let n = 6usize;
     let run = |edit: fn(&mut CudaRuntimeFlags)| {
         let d = dev(|f| {
@@ -652,7 +652,7 @@ fn cusolver_performant_is_a_procedure() {
 /// indirectly: the traced call succeeds).
 #[test]
 fn trace_linalg_exercised() {
-    require_cuda!();
+    require_device!();
     let d = dev(|f| f.trace_linalg = true);
     let n = 6usize;
     let a = mat(spd_real(n, 1), &d, n);
@@ -720,7 +720,7 @@ where
 /// input dtypes.
 #[test]
 fn geev_default_and_pedantic_solve_every_dtype() {
-    require_cuda_geev!();
+    require_geev!();
     let plain = dev(|_| ());
     let pedantic = dev(|f| f.compute_fallback = ComputeRule::for_all(ComputePolicy::Pedantic));
     for (d, name) in [(&plain, "default"), (&pedantic, "pedantic")] {
@@ -739,7 +739,7 @@ fn geev_default_and_pedantic_solve_every_dtype() {
 /// `Effective` and still solves.
 #[test]
 fn geev_reduced_exhausts_by_input_type_and_pedantic_rescues() {
-    require_cuda_geev!();
+    require_geev!();
     let exhausts = |msg: String, what: &str| {
         assert!(msg.contains("rule#0") && msg.contains("ComputePolicy::Effective"), "{what}: {msg}");
     };
@@ -779,7 +779,7 @@ fn geev_reduced_exhausts_by_input_type_and_pedantic_rescues() {
 /// default agree, and a `Reduced` rule the family cannot serve is the usual exhausted error.
 #[test]
 fn generalized_eigh_policy_f64() {
-    require_cuda!();
+    require_device!();
     let n = 6usize;
     let a_host = spd_real(n, 1);
     let b_host = spd_real(n, 2);
@@ -845,7 +845,7 @@ mod cutensor_policy {
     /// One `f32` tensordot against the CPU `f64` oracle of the same (rounded) operands.
     #[test]
     fn cutensor_reduced_tf32_fits_f32_and_c32() {
-        require_cuda!();
+        require_device!();
         if !cutensor_available() {
             eprintln!("skipping: libcutensor is not loadable");
             return;
@@ -911,7 +911,7 @@ mod cutensor_policy {
     /// non-zero workspace.
     #[test]
     fn cutensor_emulated_f64_needs_capability() {
-        require_cuda!();
+        require_device!();
         if !cutensor_available() {
             eprintln!("skipping: libcutensor is not loadable");
             return;
@@ -964,7 +964,7 @@ mod cutensor_policy {
     /// second rule serves it.
     #[test]
     fn cutensor_performant_never_fits() {
-        require_cuda!();
+        require_device!();
         if !cutensor_available() {
             eprintln!("skipping: libcutensor is not loadable");
             return;
@@ -1001,7 +1001,7 @@ mod cutensor_policy {
     /// rule index, the output dtype and the `Effective` suggestion.
     #[test]
     fn cutensor_exhaustion_names_rule_per_step() {
-        require_cuda!();
+        require_device!();
         if !cutensor_available() {
             eprintln!("skipping: libcutensor is not loadable");
             return;

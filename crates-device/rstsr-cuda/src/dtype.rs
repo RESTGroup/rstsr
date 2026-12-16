@@ -44,10 +44,25 @@ impl CudaDType for T {
     const CNAME: &'static str = name;
 }
 
+// [HIP] the HIP headers spell the types the same (`__half`) or carry a
+// one-line alias (`__hip_bfloat16` -> `__nv_bfloat16`), so the CNAME strings
+// (and cache keys) stay identical across backends.
+#[cfg(not(rstsr_hip))]
 #[duplicate_item(
     T      name             inc;
     [f16]  ["__half"]       ["#include <cuda_fp16.h>"];
     [bf16] ["__nv_bfloat16"] ["#include <cuda_bf16.h>"];
+)]
+impl CudaDType for T {
+    const CNAME: &'static str = name;
+    const INCLUDES: &'static [&'static str] = &[inc];
+}
+
+#[cfg(rstsr_hip)]
+#[duplicate_item(
+    T      name             inc;
+    [f16]  ["__half"]       ["#include <hip/hip_fp16.h>"];
+    [bf16] ["__nv_bfloat16"] ["#include <hip/hip_bf16.h>\ntypedef __hip_bfloat16 __nv_bfloat16;"];
 )]
 impl CudaDType for T {
     const CNAME: &'static str = name;

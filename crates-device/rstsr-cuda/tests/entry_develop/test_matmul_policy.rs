@@ -34,7 +34,7 @@ fn data(n: usize, seed: u64) -> Vec<f64> {
         .collect()
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !std::panic::catch_unwind(is_available).unwrap_or(false) {
             eprintln!("skipping: no CUDA device visible");
@@ -341,7 +341,7 @@ fn drivers(classic_serves_pedantic: bool) -> impl Iterator<Item = MatMulDrivers>
 /// (served where a math mode exists for it), through the device flags.
 #[test]
 fn policies_32f() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (200usize, 300usize, 180usize);
     let cases: [(ComputePolicy, &str, f64); 5] = [
         (ComputePolicy::Effective, "effective", 1e-5),
@@ -374,7 +374,7 @@ fn policies_32f() {
 /// Every 64F policy on the three drivers, the fixed-point emulation included.
 #[test]
 fn policies_64f() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (200usize, 300usize, 180usize);
     for (policy, name, tol) in
         [(ComputePolicy::Effective, "effective", 1e-13), (ComputePolicy::Pedantic, "pedantic", 1e-13)]
@@ -421,7 +421,7 @@ fn policies_64f() {
 /// width, on every cuBLAS entry that serves the triple.
 #[test]
 fn fixed_mantissa_count_is_applied() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (200usize, 300usize, 180usize);
     if fixedpoint_served() {
         for forced in [MatMulDrivers::CUBLAS, MatMulDrivers::CUBLAS_EX, MatMulDrivers::CUBLAS_LT] {
@@ -452,7 +452,7 @@ fn fixed_mantissa_count_is_applied() {
 /// on the `gemm` instead (visible: `Reduced(Tf32)` accuracy, not `Effective`).
 #[test]
 fn syrk_honors_the_compute_policy() {
-    require_cuda!();
+    require_device!();
     let emu = device(MatMulDrivers::CUBLAS, |f| f.compute_fallback = f64_rule(ComputeMode::reduced(Reduction::Tf32)));
     let a = square(&emu, data(4, 1), 2);
     let err = match rt::matmul_f(&a, a.t()) {
@@ -507,7 +507,7 @@ fn syrk_honors_the_compute_policy() {
 /// both parts of the output are compared.
 #[test]
 fn policies_complex() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (64usize, 96usize, 48usize);
     let c32 = (
         (|z: Complex<f64>| Complex::new(z.re as f32, z.im as f32)) as fn(Complex<f64>) -> Complex<f32>,
@@ -572,7 +572,7 @@ fn policies_complex() {
 /// `Reduced` serves no half-input triple).
 #[test]
 fn policies_half() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (80usize, 256usize, 40usize);
     for (policy, name) in [
         (ComputePolicy::Effective, "effective"),
@@ -659,7 +659,7 @@ fn policies_half() {
 /// the device flags say. `rt::matmul` and `%` infer the `f16` output from `Mul`.
 #[test]
 fn tensor_level_policies() {
-    require_cuda!();
+    require_device!();
     let d = device(MatMulDrivers::all(), |f| f.compute_fallback = f32_rule(ComputePolicy::Effective));
     let (m, k, n) = (24usize, 64usize, 12usize);
     let a: Tensor<f16, DeviceCuda, IxD> =
@@ -850,7 +850,7 @@ where
 /// `Default` mode), the same numbers as `modes_half`.
 #[test]
 fn triple_layout_matrix() {
-    require_cuda!();
+    require_device!();
     matrix::<f32, f32>("f32 -> f32", true, |x| x as f32, f64::from, f64::from, 1e-5);
     matrix::<f64, f64>("f64 -> f64", true, |x| x, |x| x, |x| x, 1e-13);
     matrix::<f16, f16>("f16 -> f16", false, f16::from_f64, f64::from, f64::from, 1e-2);
@@ -925,7 +925,7 @@ where
 
 #[test]
 fn complex_layout_matrix() {
-    require_cuda!();
+    require_device!();
     complex_matrix::<Complex<f32>>(
         "c32 -> c32",
         1e-5,
@@ -1010,7 +1010,7 @@ where
 /// `complex_layout_matrix`, whose data carries imaginary parts).
 #[test]
 fn inner_dot() {
-    require_cuda!();
+    require_device!();
     dot_matrix::<f32>("f32", true, |x| x as f32, |a, b| (a - b).abs() <= 1e-5 * (1.0 + b.abs()));
     dot_matrix::<f64>("f64", true, |x| x, |a, b| (a - b).abs() <= 1e-13 * (1.0 + b.abs()));
 }
@@ -1020,7 +1020,7 @@ fn inner_dot() {
 /// `INVALID_VALUE` from `cublasGemmEx` and the classic entries) — and `[3] @ [3]` is exact.
 #[test]
 fn degenerate_dots() {
-    require_cuda!();
+    require_device!();
     let dcpu = DeviceCpuSerial::default();
     for drivers in [MatMulDrivers::all(), MatMulDrivers::CUBLAS_LT, MatMulDrivers::CUBLAS_EX, MatMulDrivers::CUBLAS] {
         let d = device(drivers, |_| {});
@@ -1040,7 +1040,7 @@ fn degenerate_dots() {
 /// is declined by the form and served by the chain as well.
 #[test]
 fn broadcast_along_matmul_axis() {
-    require_cuda!();
+    require_device!();
     let (m, k, n) = (5usize, 4usize, 3usize);
     // (base shape, broadcast shape, whether the left operand is the broadcast one)
     let cases: [(&str, [usize; 2], [usize; 2], bool); 4] = [
@@ -1122,7 +1122,7 @@ fn broadcast_along_matmul_axis() {
 /// before the read (`order_output` after the enqueue, not before it).
 #[test]
 fn inplace_cross_stream_is_ordered() {
-    require_cuda!();
+    require_device!();
     use rstsr_cuda::stream::CudaStreamObj;
     use std::sync::Arc;
     // the same-stream control: the accumulation is exact
@@ -1294,7 +1294,7 @@ fn matrix_cell(
 /// `f32` on BF16x9 hardware (compute capability 10.0 or 10.3).
 #[test]
 fn policy_output_type_matrix() {
-    require_cuda!();
+    require_device!();
     let probe = device(MatMulDrivers::all(), |_| {});
     let (major, minor) = probe.compute_capability();
     let bf16x9 = (major, minor) == (10, 0) || (major, minor) == (10, 3);
@@ -1346,7 +1346,7 @@ fn policy_output_type_matrix() {
 /// the vendor-dynamic emulation is held at its verified width.
 #[test]
 fn f64_policy_accuracy_band() {
-    require_cuda!();
+    require_device!();
     if !fixedpoint_served() {
         eprintln!("skipping: the loaded libraries cannot serve fixed-point emulation here");
         return;
@@ -1389,7 +1389,7 @@ fn f64_policy_accuracy_band() {
 /// printed line is the unit-tested `trace_line` output) and the product still runs.
 #[test]
 fn trace_flag_prints_every_attempt() {
-    require_cuda!();
+    require_device!();
     let d = device(MatMulDrivers::all(), |f| f.trace_matmul = true);
     let a = square(&d, data(16, 1), 4);
     let b = square(&d, data(16, 2), 4);

@@ -1,10 +1,19 @@
-//! User-facing prelude of rstsr-cuda.
+//! User-facing prelude of the GPU backend crate (`rstsr-cuda` /
+//! `rstsr-hip`).
 //!
 //! Glob the whole prelude for the device types and traits:
-//!
-//! ```
-//! use rstsr_cuda::prelude::*;
-//! ```
+#![cfg_attr(
+    rstsr_hip,
+    doc = r#"```rust
+use rstsr_hip::prelude::*;
+```"#
+)]
+#![cfg_attr(
+    not(rstsr_hip),
+    doc = r#"```rust
+use rstsr_cuda::prelude::*;
+```"#
+)]
 //!
 //! - [`rstsr_traits`]: the API traits ([`CudaSyncAPI`], [`TensorCudaMatMulAPI`],
 //!   [`TensorPinnedHostViewAPI`], ...).
@@ -12,11 +21,11 @@
 //!   [`CudaStreamObj`], [`CudaEvent`], [`ComputeMode`], [`ComputePolicy`], [`ComputeRule`], ...).
 //! - [`rstsr_funcs`]: free functions (`device`, `device_count`, `is_available`, `synchronize`,
 //!   ...), not globbed into the root (the `rstsr-core`/`rstsr` convention); through the `rstsr`
-//!   facade they are reachable as `rt::cuda::*`.
+//!   facade they are reachable under the backend's namespace (`rt::cuda::*` / `rt::hip::*`).
 //! - [`linalg`]: the linalg-side free functions (`poisoned`, `poisoned_f`), reachable through the
-//!   `rstsr` facade as `rt::cuda::linalg::*`.
+//!   `rstsr` facade under the backend's namespace, as `rt::cuda::linalg::*` / `rt::hip::linalg::*`.
 //!
-//! The `rstsr` facade crate forwards these namespaces under its `cuda` feature.
+//! The `rstsr` facade crate forwards these namespaces under its `cuda` / `hip` feature.
 
 pub mod rstsr_traits {
     #[cfg(cutensor_bindings)]
@@ -24,6 +33,19 @@ pub mod rstsr_traits {
     pub use crate::matmul::TensorCudaMatMulAPI;
     pub use crate::pinned::{TensorPinnedHostViewAPI, TensorPinnedHostViewMutAPI};
     pub use crate::sync::CudaSyncAPI;
+    // Canonical HIP spellings of the shared type/trait names.
+    #[cfg(rstsr_hip)]
+    pub use crate::dtype::{
+        CudaArith as HipArith, CudaBitwise as HipBitwise, CudaBlasFloat as HipBlasFloat, CudaCmp as HipCmp,
+        CudaComplexFrom as HipComplexFrom, CudaDType as HipDType, CudaEqCmp as HipEqCmp, CudaFloat as HipFloat,
+        CudaInt as HipInt, CudaQuery as HipQuery, CudaReal as HipReal, CudaTranscend as HipTranscend,
+    };
+    #[cfg(all(rstsr_hip, cutensor_bindings))]
+    pub use crate::einsum::TensorCudaEinsumFromAPI as TensorHipEinsumFromAPI;
+    #[cfg(rstsr_hip)]
+    pub use crate::matmul::TensorCudaMatMulAPI as TensorHipMatMulAPI;
+    #[cfg(rstsr_hip)]
+    pub use crate::sync::CudaSyncAPI as HipSyncAPI;
 }
 
 pub mod rstsr_structs {
@@ -41,6 +63,21 @@ pub mod rstsr_structs {
     pub use crate::pinned::{pinned_flags, DeviceCudaPinned, PinnedBuffer};
     pub use crate::registry::CudaOrdinalObj;
     pub use crate::stream::CudaStreamObj;
+    // Canonical HIP spellings of the shared type names.
+    #[cfg(rstsr_hip)]
+    pub use crate::buffer::CudaBuffer as HipBuffer;
+    #[cfg(rstsr_hip)]
+    pub use crate::device::DeviceCuda as DeviceHip;
+    #[cfg(rstsr_hip)]
+    pub use crate::event::CudaEvent as HipEvent;
+    #[cfg(rstsr_hip)]
+    pub use crate::flags::CudaRuntimeFlags as HipRuntimeFlags;
+    #[cfg(rstsr_hip)]
+    pub use crate::pinned::DeviceCudaPinned as DeviceHipPinned;
+    #[cfg(rstsr_hip)]
+    pub use crate::registry::CudaOrdinalObj as HipOrdinalObj;
+    #[cfg(rstsr_hip)]
+    pub use crate::stream::CudaStreamObj as HipStreamObj;
 }
 
 pub mod rstsr_funcs {

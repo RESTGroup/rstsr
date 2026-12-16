@@ -3,6 +3,7 @@
 //! and read-and-cleared by [`poisoned_f`] — the only synchronization point of
 //! the no-read-back policy.
 
+use crate::backend::BACKEND_LOWER as backend;
 use crate::buffer::CudaBuffer;
 use crate::device::DeviceCuda;
 use crate::kernels::poison::read_and_clear;
@@ -29,7 +30,7 @@ fn routine_name(id: i32) -> Result<&'static str> {
     let names = routine_names().lock().unwrap_or_else(|e| e.into_inner());
     match usize::try_from(id).ok().and_then(|i| i.checked_sub(1)).and_then(|i| names.get(i)).copied() {
         Some(name) => Ok(name),
-        None => rstsr_raise!(RuntimeError, "cuda linalg: unknown routine id {id} in the poison slot"),
+        None => rstsr_raise!(RuntimeError, "{backend} linalg: unknown routine id {id} in the poison slot"),
     }
 }
 
@@ -107,7 +108,7 @@ pub fn poisoned_f(device: &DeviceCuda) -> Result<Option<LinalgPoison>> {
     let slot = device
         .stream()
         .linalg_poison()
-        .ok_or_else(|| rstsr_error!(DeviceError, "cuda linalg: the poison slot could not be allocated"))?;
+        .ok_or_else(|| rstsr_error!(DeviceError, "{backend} linalg: the poison slot could not be allocated"))?;
     // the host cannot read the slot in place: the kernel copies it to this
     // buffer and clears it in the same launch
     let out = CudaBuffer::<i32>::new_f(device.stream(), 4)?;

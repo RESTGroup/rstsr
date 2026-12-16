@@ -2,6 +2,9 @@
 //! lock and restored before it is released.
 
 use cudarc::cusolver::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 use super::handle::CusolverHandle;
 use super::symbols;
@@ -214,7 +217,13 @@ fn check_restore(stage: &'static str, status: sys::cusolverStatus_t) -> Result<(
     if status == sys::cusolverStatus_t::CUSOLVER_STATUS_SUCCESS {
         Ok(())
     } else {
-        rstsr_raise!(RuntimeError, "cuda cusolver: cuSOLVER status {status:?} while restoring {stage} after the call")?
+        rstsr_raise!(
+            RuntimeError,
+            "{} {}: {} status {status:?} while restoring {stage} after the call",
+            crate::backend::BACKEND_LOWER,
+            crate::backend::SOLVER_LOWER,
+            crate::backend::SOLVER
+        )?
     }
 }
 
@@ -244,11 +253,17 @@ mod tests {
     #[test]
     fn compute_scope_applies_and_restores() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return;
         }
         let dev = crate::device::DeviceCuda::default();
-        let solver = dev.stream().cusolver().expect("libcusolver should load on a CUDA machine").clone();
+        let solver = dev
+            .stream()
+            .cusolver()
+            .unwrap_or_else(|| {
+                panic!("{} should load on a {} machine", crate::backend::LIBSOLVER, crate::backend::BACKEND)
+            })
+            .clone();
         if !symbols::has_math_mode() {
             eprintln!("skipping: the loaded libcusolver has no math mode entries");
             return;

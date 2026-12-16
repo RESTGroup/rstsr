@@ -6,17 +6,17 @@
 //! Runs on any CUDA-capable machine; tests skip gracefully when no device is
 //! visible (CI machines without GPU).
 
+use crate::backend::pinned::pinned_flags;
+use crate::backend::pinned::transfer;
+use crate::backend::prelude_dev::*;
 use rstsr::prelude::*;
-use rstsr_cuda::pinned::pinned_flags;
-use rstsr_cuda::pinned::transfer;
-use rstsr_cuda::prelude_dev::*;
 use std::sync::Arc;
 
 fn has_cuda() -> bool {
-    rstsr_cuda::registry::is_available()
+    crate::backend::registry::is_available()
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         if !has_cuda() {
             eprintln!("skipping: no CUDA device visible");
@@ -31,7 +31,7 @@ fn arange_vec(n: usize) -> Vec<f64> {
 
 #[test]
 fn pinned_buffer_roundtrip() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCudaPinned::new(0);
     let vec = arange_vec(1000);
     let buf = dev.from_vec_f(vec.clone()).unwrap();
@@ -55,7 +55,7 @@ fn pinned_buffer_roundtrip() {
 
 #[test]
 fn pinned_host_views_read_write_and_cpu_ops() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCudaPinned::new(0);
     let vec = arange_vec(12);
     let mut t = dev.tensor_f(dev.from_vec_f(vec.clone()).unwrap(), [3, 4]).unwrap();
@@ -94,7 +94,7 @@ fn pinned_host_views_read_write_and_cpu_ops() {
 
 #[test]
 fn pinned_cuda_roundtrip_default_and_side_stream() {
-    require_cuda!();
+    require_device!();
     let dev_c = DeviceCuda::new(0);
     let dev_s = dev_c.new_stream();
     let pinned = DeviceCudaPinned::new(0);
@@ -128,7 +128,7 @@ fn pinned_cuda_roundtrip_default_and_side_stream() {
 #[cfg(feature = "faer")]
 #[test]
 fn pinned_faer_host_view_on() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCudaPinned::new(0);
     let faer = DeviceFaer::default();
     let t = dev.tensor_f(dev.from_vec_f(arange_vec(6)).unwrap(), [2, 3]).unwrap();
@@ -140,7 +140,7 @@ fn pinned_faer_host_view_on() {
 
 #[test]
 fn foreign_stream_temporary_source_ordered() {
-    require_cuda!();
+    require_device!();
     // A tensor produced on stream S2, re-tagged onto S0 (buffer allocation stream
     // S2 != exec stream S0), then copied into pinned memory from S0: the DMA reads
     // a buffer whose free is ordered on S2. Reproduced the known read-lifetime hole
@@ -172,7 +172,7 @@ fn dev_c_new_stream(dev: &DeviceCuda) -> DeviceCuda {
 
 #[test]
 fn noncontiguous_pinned_layout_transfers_byte_equal() {
-    require_cuda!();
+    require_device!();
     let pinned = DeviceCudaPinned::new(0);
     let dev = DeviceCuda::new(0);
     let vec = arange_vec(20);
@@ -187,7 +187,7 @@ fn noncontiguous_pinned_layout_transfers_byte_equal() {
 
 #[test]
 fn empty_pinned_buffer() {
-    require_cuda!();
+    require_device!();
     let pinned = DeviceCudaPinned::new(0);
     let dev = DeviceCuda::new(0);
     let buf = pinned.zeros_f::<f64>(0).unwrap();
@@ -201,7 +201,7 @@ fn empty_pinned_buffer() {
 
 #[test]
 fn drop_with_in_flight_d2h_is_safe() {
-    require_cuda!();
+    require_device!();
     // Drop the destination right after enqueueing a large D2H; the drop must
     // wait for the DMA before freeing the pages (no corruption, no driver error).
     let pinned = DeviceCudaPinned::new(0);
@@ -219,7 +219,7 @@ fn drop_with_in_flight_d2h_is_safe() {
 
 #[test]
 fn stream_api_without_set_stream() {
-    require_cuda!();
+    require_device!();
     let base = DeviceCuda::new(0);
     let dev_a = base.new_stream();
     let dev_b = DeviceCuda::new_stream_with_ordinal(0);
@@ -243,7 +243,7 @@ fn stream_api_without_set_stream() {
 
 #[test]
 fn event_orders_copy_behind_foreign_kernel() {
-    require_cuda!();
+    require_device!();
     // Without any tensor-level machinery: record an event after a kernel on
     // stream B and make the copy stream A wait for it before its D2H.
     let dev_a = DeviceCuda::new(0);
@@ -264,7 +264,7 @@ fn event_orders_copy_behind_foreign_kernel() {
 
 #[test]
 fn synchronize_readiness() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::new(0);
     let pinned = DeviceCudaPinned::new(0);
     let n = 1 << 22;
@@ -281,7 +281,7 @@ fn synchronize_readiness() {
 
 #[test]
 fn pipeline_three_streams_bitwise_equals_serial() {
-    require_cuda!();
+    require_device!();
     // 3 streams (h2d / compute / d2h), pinned host, non-blocking edges; the
     // result must equal the serial (pageable, blocking) flow bit for bit.
     let base = DeviceCuda::new(0);

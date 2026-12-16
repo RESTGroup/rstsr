@@ -167,3 +167,10 @@ pub(crate) fn eig_generalized_supported() -> bool {
 pub(crate) fn eig_standard_supported() -> bool {
     true
 }
+
+/// Whether an in-order mutable input is overwritten by the driver call.
+/// Callers must treat the buffer as scratch either way.
+#[allow(dead_code)]
+pub(crate) fn eig_mutable_input_destroyed() -> bool {
+    true
+}

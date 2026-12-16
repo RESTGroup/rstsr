@@ -1,12 +1,13 @@
-//! The CUDA `GEEV_` builder, a twin of `rstsr_blas_traits::lapack_eig::geev`.
+//! The device `GEEV_` builder, a twin of `rstsr_blas_traits::lapack_eig::geev`.
 //!
 //! Device-specific exception to the closed translation table: real A stays
-//! real in cuSOLVER, the vendor writes complex W directly, and VR is LAPACK's
+//! real in the vendor solver, it writes complex W directly, and VR is LAPACK's
 //! pair-packed real matrix. A device kernel expands each conjugate pair into
 //! RSTSR's complex columns, guarded by `info`.
 //!
-//! The generic `Xgeev` entry requires CUDA 12.6 Update 2 (cuSOLVER 11.7) or
-//! newer at run time; the runtime query declines older libraries by name.
+//! The generic `Xgeev` entry is resolved at run time: on CUDA it requires
+//! 12.6 Update 2 (cuSOLVER 11.7) or newer, while HIP probes the loaded
+//! hipSOLVER. The runtime query declines a library without the symbol by name.
 
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::eig::xgeev::CudaGeevFloat;
@@ -47,7 +48,7 @@ type GeevOutput<'a, T> = (
     Option<Tensor<Complex<<T as num::complex::ComplexFloat>::Real>, DeviceCuda, Ix2>>,
 );
 
-/// The CUDA twin of `GEEV_` (see the module doc).
+/// The device twin of `GEEV_` (see the module doc).
 #[derive(Builder)]
 #[builder(pattern = "owned", no_std, build_fn(error = "Error"))]
 #[allow(non_camel_case_types)]
@@ -57,7 +58,7 @@ where
 {
     #[builder(setter(into))]
     pub a: TensorReference<'a, T, DeviceCuda, Ix2>,
-    /// Left eigenvectors are not implemented on CUDA.
+    /// Left eigenvectors are not implemented on this backend.
     #[builder(setter(into), default = "false")]
     pub left: bool,
     #[builder(setter(into), default = "true")]
@@ -73,7 +74,12 @@ where
     /// Run standard GEEV, returning `(w, vr)` and its unreported info slot.
     pub(in crate::linalg) fn internal_run_with_info(self) -> Result<(GeevOutput<'a, T>, InfoSlot)> {
         let Self { a, left, right } = self;
-        rstsr_assert!(!left, UnImplemented, "eig: left and both-sided eigenvectors are not implemented on CUDA")?;
+        rstsr_assert!(
+            !left,
+            UnImplemented,
+            "eig: left and both-sided eigenvectors are not implemented on {}",
+            crate::backend::BACKEND
+        )?;
         let device = a.device().clone();
         let order = get_output_order(&[], &[(a.c_prefer(), a.f_prefer())], device.default_order());
         let mut a = overwritable_convert_with_order(a, order)?;

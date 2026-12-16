@@ -1,9 +1,13 @@
 //! Raw device buffer.
 
+use crate::backend::BACKEND;
 use crate::error::{map_driver_error, map_driver_result_alloc};
 use crate::prelude_dev::*;
 use core::marker::PhantomData;
 use cudarc::driver::{CudaSlice, DevicePtr, DevicePtrMut, SyncOnDrop};
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::any::TypeId;
 use std::sync::Arc;
 
@@ -52,7 +56,7 @@ impl<T> CudaBuffer<T> {
     pub fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
-            .ok_or_else(|| rstsr_error!(MemoryError, "CUDA buffer length overflow: {len} elements"))?;
+            .ok_or_else(|| rstsr_error!(MemoryError, "{BACKEND} buffer length overflow: {len} elements"))?;
         let slice = if byte_len == 0 {
             stream.inner().null().map_err(map_driver_error)?
         } else {
@@ -163,8 +167,17 @@ impl<T> CudaBuffer<T> {
         // forget via ManuallyDrop so the witness counts the leak as a live
         // allocation (it is never freed) — `leak()` itself needs the move
         let this = core::mem::ManuallyDrop::new(self);
-        // SAFETY: `this` is forgotten right after; the field is read out once
-        unsafe { core::ptr::read(&this.slice).leak() }
+        // SAFETY: `this` is forgotten right after; the field is read out once.
+        // The wrapper's `leak()` is pointer-typed on HIP (only `CUdeviceptr`
+        // itself is translated to an integer), so the address crosses as such.
+        #[cfg(rstsr_hip)]
+        unsafe {
+            core::ptr::read(&this.slice).leak().expose_provenance() as cudarc::driver::sys::CUdeviceptr
+        }
+        #[cfg(not(rstsr_hip))]
+        unsafe {
+            core::ptr::read(&this.slice).leak()
+        }
     }
 
     /// Borrow as a raw byte slice (for memcpy sources).

@@ -1,0 +1,1 @@
+../../../rstsr-cuda/tests/entry_develop/test_host_read.rs

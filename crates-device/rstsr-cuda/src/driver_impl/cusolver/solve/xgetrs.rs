@@ -19,6 +19,9 @@ use crate::dtype::CudaBlasFloat;
 use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
 use cudarc::cusolver::sys::cusolverDnXgetrs;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 
 /// Solve `A X = B` (or its transpose) for the factors of `A`, enqueued on the
 /// device's stream; `info` is written to device memory.

@@ -8,6 +8,9 @@ use crate::dtype::CudaDType;
 use crate::kernel::{assemble_source, make_key, order_input, order_output, FlatLaunch};
 use crate::linalg::info::InfoSlot;
 use crate::prelude_dev::*;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 
 const POST_BODY: &str = r#"

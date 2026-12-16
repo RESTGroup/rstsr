@@ -8,9 +8,9 @@
 //! `tests/entry_develop/test_kernels.rs` covers the same shapes through whatever the default is, so
 //! between the two files both paths have hardware evidence.
 
+use crate::backend::prelude_dev::*;
+use crate::backend::registry::is_available;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 
 /// A device on which the tiled driver is the only enabled matmul driver.
 fn forced(drivers: MatMulDrivers) -> DeviceCuda {

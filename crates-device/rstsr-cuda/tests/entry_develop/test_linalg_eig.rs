@@ -6,16 +6,17 @@
 //! one NaN, +Inf, -Inf, `MIN_POSITIVE`, or `MAX` in every position (145 cases),
 //! and complex c64 matrices of sizes 2-4 with one NaN or +Inf in every
 //! position (58 cases), all returned normally from Xgeev with `info = 0`.
+//! These are CUDA observations; the contracts below do not depend on them.
 //! There is no host finite check and no host `info` read-back by default:
 //! nonfinite inputs pass through (CuPy-style), and no reliable vendor
 //! `info > 0` case was found. The poison/raise contract of GEEV is therefore
 //! covered at the kernel/report level (the pair-expansion `info` guard and
 //! `InfoSlot::report`), not end-to-end through a failing Xgeev call.
 
+use crate::backend::prelude_dev::*;
 use num::{Complex, Float, One, Zero};
 use rstsr::prelude::linalg::{EigSide, Homogeneous};
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
 
 use crate::host_nd;
 
@@ -27,20 +28,20 @@ fn tol<R: num::Float>() -> R {
 
 fn check_dtype<T>()
 where
-    T: rstsr_cuda::dtype::CudaDType
-        + rstsr_cuda::driver_impl::cusolver::eig::xgeev::CudaGeevFloat
+    T: crate::backend::dtype::CudaDType
+        + crate::backend::driver_impl::cusolver::eig::xgeev::CudaGeevFloat
         + num::complex::ComplexFloat
         + Zero
         + One
         + core::ops::Neg<Output = T>,
-    Complex<T::Real>: rstsr_cuda::dtype::CudaDType,
+    Complex<T::Real>: crate::backend::dtype::CudaDType,
     T::Real: core::iter::Sum<T::Real>,
 {
     let dev = DeviceCuda::default();
     eprintln!("  [eig dtype {}]", core::any::type_name::<T>());
     for order in [RowMajor, ColMajor] {
         let mut dev = dev.clone();
-        let mut flags = rstsr_cuda::prelude_dev::CudaRuntimeFlags::default();
+        let mut flags = crate::backend::prelude_dev::CudaRuntimeFlags::default();
         flags.linalg_check_info = true;
         dev = dev.with_flags(flags);
         dev.set_default_order(order);
@@ -84,7 +85,7 @@ where
 
 #[test]
 fn standard_eig_all_dtypes_both_orders() {
-    require_cuda_geev!();
+    require_geev!();
     check_dtype::<f32>();
     check_dtype::<f64>();
     check_dtype::<Complex<f32>>();
@@ -93,7 +94,7 @@ fn standard_eig_all_dtypes_both_orders() {
 
 #[test]
 fn standard_eig_preserves_mutable_ownership_and_refuses_unsupported_forms() {
-    require_cuda_geev!();
+    require_geev!();
     let dev = DeviceCuda::default();
     let mut a = rt::asarray((vec![0.0, -1.0, 1.0, 0.0], [2, 2].c(), &dev)).into_dim::<Ix2>();
     let ptr = a.raw().device_ptr() as usize;
@@ -113,7 +114,7 @@ fn standard_eig_preserves_mutable_ownership_and_refuses_unsupported_forms() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn standard_eig_allocation_witness() {
-    require_cuda_geev!();
+    require_geev!();
     let dev = DeviceCuda::default();
     let a = rt::asarray((vec![0.0, -1.0, 1.0, 0.0], [2, 2].c(), &dev)).into_dim::<Ix2>();
     drop(rt::linalg::eig(a.view()));

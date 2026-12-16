@@ -3,14 +3,18 @@ pub use crate::DeviceBLAS;
 /// The failed slice of a memory device is NaN-filled; a CPU device leaves the
 /// factorization's factors in place.
 pub(crate) const DESTRUCTIVE_FAIL_IS_NAN: bool = false;
+/// A device with a pre-call safety guard may refuse a non-finite factorization
+/// operand even in the triangle the routine does not reference.
+pub(crate) const NONFINITE_FACTORIZATION_REFUSED: bool = false;
 pub use rstsr::prelude::*;
 pub use rstsr_core::prelude_dev::fingerprint;
 pub use rstsr_test_manifest::get_vec;
 
 // test helpers: host copies, leading blocks, stacking
 pub(crate) use super::{
-    called_triangle, eig_generalized_supported, eig_left_supported, eig_standard_supported, host, host_row_major,
-    leading_block, other_triangle, perm_vec, perm_vec_f64, raw_vec, stack_tensor, stacked,
+    called_triangle, eig_generalized_supported, eig_left_supported, eig_mutable_input_destroyed,
+    eig_standard_supported, host, host_row_major, leading_block, other_triangle, perm_vec, perm_vec_f64, raw_vec,
+    stack_tensor, stacked,
 };
 
 mod cho_factor;

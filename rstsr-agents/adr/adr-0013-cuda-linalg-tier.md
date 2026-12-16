@@ -13,6 +13,12 @@ rstsr_meta:
 compute policy (the handle math mode and emulation controls), and the cuSOLVER handle carries a
 lock over those controls. The memory contract of §6 is unchanged.*
 
+*Amended 2026-12-15 by ADR-0018: §§1-2 continue to govern the CPU-to-CUDA
+translation. CUDA-to-HIP uses relative symlinks to the CUDA implementation,
+with lowest-seam cfg exceptions, rather than fresh translation file pairs.
+ADR-0018 supersedes only OP-5's HIP-fresh-files decision; the tensor-operand
+seam, memory discipline and CPU-to-CUDA parity rules are unchanged.*
+
 *Amended 2026-12-16: nonempty `sysv`/`hesv` solves take a narrow
 `Xsytrs`/`Xhetrs` pivot-ordering exception. The default `info` reporting
 contract is unchanged; see the dated amendment.*

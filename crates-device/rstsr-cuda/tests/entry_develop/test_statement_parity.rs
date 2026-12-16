@@ -132,7 +132,12 @@ const ALIASES: &[Alias] = &[Alias {
         Exception {
             cpu: &[],
             dev: &[
-                "rstsr_assert!(!left, UnImplemented, \"eig: left and both-sided eigenvectors are not implemented on CUDA\")?;",
+                "rstsr_assert!(",
+                "!left,",
+                "UnImplemented,",
+                "\"eig: left and both-sided eigenvectors are not implemented on {}\",",
+                "crate::backend::BACKEND",
+                ")?;",
             ],
             reason: "capability: the device computes right eigenvectors only, and the alias refuses the \
                 unsupported sides by name before any call",

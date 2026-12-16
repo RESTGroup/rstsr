@@ -29,7 +29,7 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 - Simple syntex (looks like NumPy, and some core concepts from rust crate [ndarray](https://github.com/rust-ndarray/ndarray/)).
 - % (remainder) as matrix multiplication (you can `&a % &b` to perform `a.matmul(&b)`).
 - Allow different devices in framework.
-    - We will try to support CUDA and HIP in near future.
+    - CUDA (`rstsr/cuda`) and HIP/ROCm (`rstsr/hip`) GPU backends are available; see [GPU backends](#gpu-backends).
 - Full support of n-dimensional, broadcasting, basic slicing, reshape, fancy indexing.
 - Fast on multi-threading CPU.
     - Matmul and linalg operations are provided by backends (such as [faer](https://github.com/sarah-quinones/faer-rs/) or [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS/)).
@@ -48,11 +48,40 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 | AOCL | `DeviceAOCL` | rstsr-aocl | `rstsr/aocl` |
 | KML | `DeviceKML` | rstsr-kml | `rstsr/kml` |
 | CUDA GPU | `DeviceCuda` | rstsr-cuda | `rstsr/cuda` |
+| HIP/ROCm GPU | `DeviceHip` | rstsr-hip | `rstsr/hip` |
 
 > The CUDA toolkit version follows `nvcc` when the default features are on; pin
 > it with `rstsr/cuda-XXXXX` (for example `rstsr/cuda-12060`) or
 > `CUDARC_CUDA_VERSION`. With `default-features = false`, choose one of
 > `cuda-XXXXX` or `cuda-version-from-build-system` explicitly.
+
+## GPU backends
+
+CUDA and HIP/ROCm are available as optional GPU backends:
+
+- **CUDA** (`rstsr/cuda`, optional `rstsr/cutensor`): `rstsr-cuda` provides
+  `DeviceCuda` and the `rt::cuda` API — cuBLAS/cuBLASLt matmul, NVRTC
+  elementwise kernels, CUDA streams/events, pinned host memory, cuSOLVER
+  linalg and optional cuTENSOR contractions. It needs a CUDA driver/toolkit
+  supported by `cudarc` (CUDA 12.x or 13.x) and `nvcc`, or
+  `CUDARC_CUDA_VERSION` set to the target ABI. See
+  [`crates-device/rstsr-cuda`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-cuda).
+- **HIP/ROCm** (`rstsr/hip`, optional `rstsr/hiptensor`): `rstsr-hip` provides
+  `DeviceHip` and the `rt::hip` API — hipBLAS/hipBLASLt matmul, hipRTC
+  elementwise, reduction and cumulative-scan kernels, HIP streams/events,
+  pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
+  shares the `rstsr-cuda` implementation through `hiprc 0.2.1` and requires
+  Rust 1.88 (the rest of the workspace stays at 1.82); running needs the HIP
+  runtime libraries on the loader path. The tested configuration is two AMD
+  Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP 7.17. See
+  [`crates-device/rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)
+  and its
+  [support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).
+
+The `cuda` and `hip` features can be enabled together; their device types live
+in separate namespaces (`rt::cuda::*` and `rt::hip::*`). Unsupported HIP compute
+policies and routines refuse with named errors rather than falling back to the
+host; the support statement lists them.
 
 ## Illustrative Example
 
@@ -116,7 +145,6 @@ This crate gets inspire from [NumPy](https://github.com/data-apis/array-api/), [
 > **What is supposed to be supported in near future?**
 
 - Plugins: FFT, HDF5
-- GPU devices: CUDA and HIP device support
 - `rstsr-sci-traits`: Optimization, ODE, special functions
 - `rstsr-linalg-traits`: More linear algebra functions
 
@@ -154,6 +182,7 @@ Additionally, RSTSR is also funded by
 ## Miscellaneous
 
 Current MSRV (minimal supported rust version) is
+- 1.88.0: with HIP/ROCm backend (`rstsr/hip`, `rstsr/hiptensor`);
 - 1.84.1: with crate faer built;
 - 1.82.0: other cases (due to crate `half` and rust language usage of `unsafe extern "C"`).
 

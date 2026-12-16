@@ -5,17 +5,17 @@
 //! storage orders, both triangles/sides, every `itype`, and the info contract
 //! (NaN poison by default, an error under `linalg_check_info`).
 
+use crate::backend::dtype::CudaDType;
+use crate::backend::linalg::blas3::trsm::{TRSM, ZTRSM};
+use crate::backend::linalg::lapack_eig::geev::GEEV;
+use crate::backend::linalg::lapack_qr::geqrf::{DGEQRF, ZGEQRF};
+use crate::backend::linalg::lapack_qr::orgqr::{DORGQR, ZORGQR};
+use crate::backend::linalg::lapack_solve::potrf::POTRF;
+use crate::backend::linalg::lapack_svd::gesvd::{DGESVD, ZGESVD};
+use crate::backend::linalg::{poisoned_f, LinalgPoison};
+use crate::backend::prelude_dev::*;
 use num::{Complex, One, Zero};
 use rstsr::prelude::*;
-use rstsr_cuda::dtype::CudaDType;
-use rstsr_cuda::linalg::blas3::trsm::{TRSM, ZTRSM};
-use rstsr_cuda::linalg::lapack_eig::geev::GEEV;
-use rstsr_cuda::linalg::lapack_qr::geqrf::{DGEQRF, ZGEQRF};
-use rstsr_cuda::linalg::lapack_qr::orgqr::{DORGQR, ZORGQR};
-use rstsr_cuda::linalg::lapack_solve::potrf::POTRF;
-use rstsr_cuda::linalg::lapack_svd::gesvd::{DGESVD, ZGESVD};
-use rstsr_cuda::linalg::{poisoned_f, LinalgPoison};
-use rstsr_cuda::prelude_dev::*;
 
 use crate::host_nd;
 
@@ -88,7 +88,7 @@ fn lower_system(n: usize, k: usize) -> (Vec<Vec<f64>>, Vec<Vec<f64>>) {
 
 #[test]
 fn potrf_reconstructs_both_orders_and_triangles() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 12;
     for order in [RowMajor, ColMajor] {
@@ -117,7 +117,7 @@ fn potrf_reconstructs_both_orders_and_triangles() {
 
 #[test]
 fn trsm_solves_both_orders_and_sides() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 10;
     let k = 4;
@@ -173,7 +173,7 @@ fn trsm_solves_both_orders_and_sides() {
 
 #[test]
 fn trsm_conj_trans_complex_both_orders() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 8;
     let k = 3;
@@ -219,7 +219,7 @@ fn trsm_conj_trans_complex_both_orders() {
 
 #[test]
 fn potrf_info_contract_poison_then_check() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 6;
     assert!(poisoned_f(&dev).unwrap().is_none(), "a clean stream reports no failure");
@@ -246,7 +246,7 @@ fn potrf_info_contract_poison_then_check() {
 
 #[test]
 fn potrf_f32_and_complex() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 8;
     // f32
@@ -287,7 +287,7 @@ fn potrf_f32_and_complex() {
 /// back, as on the CPU).
 #[test]
 fn builders_write_back_mutable_inputs() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 10;
     let k = 4;
@@ -328,7 +328,7 @@ fn builders_write_back_mutable_inputs() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn builders_own_what_the_cpu_result_owns() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 10;
     let k = 4;
@@ -369,12 +369,12 @@ fn builders_own_what_the_cpu_result_owns() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn failed_allocation_leaves_the_witness_unchanged() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
-    let before = rstsr_cuda::buffer::alloc_trace_delta();
-    let refused = rstsr_cuda::buffer::CudaBuffer::<f64>::new_f(dev.stream(), usize::MAX);
+    let before = crate::backend::buffer::alloc_trace_delta();
+    let refused = crate::backend::buffer::CudaBuffer::<f64>::new_f(dev.stream(), usize::MAX);
     assert!(refused.is_err(), "a length past the address space is refused");
-    assert_eq!(rstsr_cuda::buffer::alloc_trace_delta(), before, "a refused allocation leaves no live buffer");
+    assert_eq!(crate::backend::buffer::alloc_trace_delta(), before, "a refused allocation leaves no live buffer");
 }
 
 /* #region the svd builder (gesvd) */
@@ -385,7 +385,7 @@ fn failed_allocation_leaves_the_witness_unchanged() {
 /// its own (it refuses `m < n`), so the driver factors its conjugate transpose.
 #[test]
 fn gesvd_reconstructs_every_shape_and_order() {
-    require_cuda!();
+    require_device!();
     let mut dev = DeviceCuda::new(0);
     for order in [RowMajor, ColMajor] {
         dev.set_default_order(order);
@@ -430,7 +430,7 @@ fn gesvd_reconstructs_every_shape_and_order() {
 /// (the one a wide operand's factors are relayed through).
 #[test]
 fn gesvd_complex_reconstructs() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::new(0);
     let (m, n) = (3usize, 5usize);
     let k = m.min(n);
@@ -459,7 +459,7 @@ fn gesvd_complex_reconstructs() {
 /// factorized call's.
 #[test]
 fn gesvd_values_only_agrees_with_the_factors() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::new(0);
     let rows: Vec<Vec<f64>> = (0..6).map(|i| (0..4).map(|j| ((i * 3 + j * 5) % 13) as f64 - 6.0).collect()).collect();
     let a = upload(&rows, ColMajor, &dev);
@@ -481,7 +481,7 @@ fn gesvd_values_only_agrees_with_the_factors() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn gesvd_owns_what_the_cpu_result_owns() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let rows: Vec<Vec<f64>> = (0..6).map(|i| (0..4).map(|j| ((i * 5 + j * 2) % 9) as f64 - 4.0).collect()).collect();
     // warm-up: the first poison-mode call creates the stream's poison slot
@@ -502,8 +502,8 @@ fn gesvd_owns_what_the_cpu_result_owns() {
 
 /* #region the eigh builders (syevd / sygvd) */
 
-use rstsr_cuda::linalg::lapack_eigh::syevd::{SSYEVD, SYEVD, ZHEEVD};
-use rstsr_cuda::linalg::lapack_eigh::sygvd::{SYGVD, ZHEGVD};
+use crate::backend::linalg::lapack_eigh::syevd::{SSYEVD, SYEVD, ZHEEVD};
+use crate::backend::linalg::lapack_eigh::sygvd::{SYGVD, ZHEGVD};
 
 /// The host residual checks are written once in `Complex<f64>`: a real result
 /// embeds with a zero imaginary part.
@@ -648,7 +648,7 @@ fn ascending(w: &[f64]) -> bool {
 /// `A V = V Λ`, orthonormal columns and an ascending spectrum.
 #[test]
 fn syevd_reconstructs_both_orders_and_triangles() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 10;
     for order in [RowMajor, ColMajor] {
@@ -670,7 +670,7 @@ fn syevd_reconstructs_both_orders_and_triangles() {
 /// come back as `V` and not `Vᴴ` (the in-place conjugate transpose).
 #[test]
 fn syevd_f32_and_complex() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 8;
     // f32
@@ -705,7 +705,7 @@ fn syevd_f32_and_complex() {
 /// doubly-strided view — all must agree on the spectrum with the f-contig run.
 #[test]
 fn syevd_serves_padded_and_strided_layouts() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 9;
     let f_contig = sym_f64(&dev, n, ColMajor);
@@ -763,7 +763,7 @@ fn syevd_serves_padded_and_strided_layouts() {
 /// A 0 × 0 input is the CPU's early return: an empty spectrum, no call.
 #[test]
 fn syevd_zero_size_needs_no_call() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let a: Tensor<f64, DeviceCuda, Ix2> = zeros_f(([0, 0].c(), &dev)).unwrap().into_dim::<Ix2>();
     let (w, _v) = SYEVD::default().a(a.view()).build().unwrap().run().unwrap();
@@ -775,7 +775,7 @@ fn syevd_zero_size_needs_no_call() {
 /// residual and the LAPACK normalization of each type.
 #[test]
 fn sygvd_itypes_both_orders() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 8;
     for order in [RowMajor, ColMajor] {
@@ -819,7 +819,7 @@ fn sygvd_itypes_both_orders() {
 /// NaN-poisoned by default, the check flag raises what the CPU raises.
 #[test]
 fn sygvd_info_contract_poison_then_check() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 6;
     assert!(poisoned_f(&dev).unwrap().is_none(), "a clean stream reports no failure");
@@ -859,7 +859,7 @@ fn sygvd_info_contract_poison_then_check() {
 /// the caller's buffer.
 #[test]
 fn eigh_builders_write_back_mutable_inputs() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 9;
     for order in [RowMajor, ColMajor] {
@@ -889,7 +889,7 @@ fn eigh_builders_write_back_mutable_inputs() {
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn eigh_builders_own_what_the_cpu_result_owns() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::default();
     let n = 8;
     // warm-up: the first poison-mode call creates the stream's poison slot
@@ -918,7 +918,7 @@ fn eigh_builders_own_what_the_cpu_result_owns() {
 /// not the guard.
 #[test]
 fn sygvd_failed_row_major_call_leaves_the_operand_untouched() {
-    require_cuda!();
+    require_device!();
     let mut flags = DeviceCuda::default().flags();
     flags.linalg_check_info = true;
     let dev = DeviceCuda::default().with_flags(flags);
@@ -958,7 +958,7 @@ fn sygvd_failed_row_major_call_leaves_the_operand_untouched() {
 /// bridge, the column-major one the direct call.
 #[test]
 fn geqrf_orgqr_reconstruct_both_orders() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         return;
     }
     let mut dev = DeviceCuda::new(0);
@@ -988,7 +988,7 @@ fn geqrf_orgqr_reconstruct_both_orders() {
 /// The complex pair: `?ungqr` reflects the columns of a Hermitian `Q`.
 #[test]
 fn geqrf_orgqr_complex_reconstruct() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         return;
     }
     let dev = DeviceCuda::new(0);
@@ -1009,7 +1009,7 @@ fn geqrf_orgqr_complex_reconstruct() {
 /// `orgqr`'s shape contract: `m >= n >= k`, and `tau` long enough.
 #[test]
 fn orgqr_checks_its_shape_contract() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         return;
     }
     let dev = DeviceCuda::new(0);
@@ -1041,7 +1041,7 @@ fn orgqr_checks_its_shape_contract() {
 /// `geqrf` on an empty operand returns no reflectors and an untouched buffer.
 #[test]
 fn geqrf_zero_size_has_no_reflectors() {
-    if !rstsr_cuda::registry::is_available() {
+    if !crate::backend::registry::is_available() {
         return;
     }
     let dev = DeviceCuda::new(0);
@@ -1088,7 +1088,7 @@ fn check_rotation_eig<R: num::Float + core::fmt::Debug>(w: &[Complex<R>], v: &[C
 
 #[test]
 fn geev_builders_padded_layouts_and_ownership() {
-    require_cuda_geev!();
+    require_geev!();
     let dev = DeviceCuda::default();
     for order in [RowMajor, ColMajor] {
         for padded in [false, true] {
@@ -1115,7 +1115,7 @@ fn geev_builders_padded_layouts_and_ownership() {
 
 #[test]
 fn geev_complex_row_major_output_scratch_and_values_only() {
-    require_cuda_geev!();
+    require_geev!();
     let dev = DeviceCuda::default();
     let c = |re: f64, im: f64| Complex::new(re, im);
     let a =

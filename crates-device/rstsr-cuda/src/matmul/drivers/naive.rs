@@ -180,7 +180,8 @@ where
     if rank > RANK_MAX {
         rstsr_raise!(
             UnImplemented,
-            "cuda matmul: the batch part has rank {rank}, over the limit of {RANK_MAX} of the naive kernel"
+            "{} matmul: the batch part has rank {rank}, over the limit of {RANK_MAX} of the naive kernel",
+            crate::backend::BACKEND_LOWER
         )?
     }
     let rank = rank.max(1);

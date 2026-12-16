@@ -11,20 +11,23 @@
 //! the *hardware* still declines at plan time is likewise a "does not fit": the executor records
 //! the decline and the rule list advances.
 
+#[cfg_attr(rstsr_hip, allow(unused_imports))]
 use crate::compute_mode::{ComputeMode, ComputePolicy, OutputType, Reduction};
 use crate::cutensor_wrap::compute_desc;
 use crate::flags::CudaRuntimeFlags;
 use cudarc::cutensor::sys;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use rstsr_core::prelude_dev::*;
 
-/// The reason `Performant` never fits cuTENSOR.
-pub(crate) const PERFORMANT_WHY: &str =
-    "cuTENSOR has no performant strategy; spell it [Emulated, Effective] to emulate where possible \
-     and run native otherwise";
+/// The reason `Performant` never fits the tensor backend.
+pub(crate) const PERFORMANT_WHY: &str = crate::backend::TENSOR_PERFORMANT_WHY;
 
 /// A cuTENSOR compute descriptor by kind; [`Self::resolve`] fetches the symbol from the loaded
 /// library (an error, not a downgrade, when the symbol is missing).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(rstsr_hip, allow(dead_code))]
 pub(crate) enum CutensorDesc {
     /// Plain fp32 (`32F`).
     D32F,
@@ -63,9 +66,30 @@ pub(crate) enum CutensorAsk {
     No(&'static str),
 }
 
+/// HIP: hipTensor spells descriptors as enum values and lacks the
+/// TF32/3XTF32/9X16BF/8XINT8/4X16F family: the trace line names only the
+/// descriptors it has.
+#[cfg(rstsr_hip)]
+pub(crate) fn descriptor_name(compute: sys::cutensorComputeDescriptor_t) -> &'static str {
+    use crate::cutensor_wrap::compute_desc as cd;
+    let same = |f: fn() -> Result<sys::cutensorComputeDescriptor_t>| f().map(|d| d == compute).unwrap_or(false);
+    if same(cd::desc_32f) {
+        "32F"
+    } else if same(cd::desc_16f) {
+        "16F"
+    } else if same(cd::desc_16bf) {
+        "16BF"
+    } else if same(cd::desc_64f) {
+        "64F"
+    } else {
+        "unknown"
+    }
+}
+
 /// The short name of a resolved descriptor, for the einsum trace line:
 /// resolved against the loaded library's own exports; "unknown" when none of
 /// the known descriptors matches (or the library cannot resolve any).
+#[cfg(not(rstsr_hip))]
 pub(crate) fn descriptor_name(compute: sys::cutensorComputeDescriptor_t) -> &'static str {
     let same =
         |f: fn() -> Result<sys::cutensorComputeDescriptor_t>| f().map(|d| std::ptr::eq(d, compute)).unwrap_or(false);
@@ -105,15 +129,35 @@ pub(crate) fn cutensor_controls(
     if mode.policy == ComputePolicy::Performant {
         return CutensorAsk::No(PERFORMANT_WHY);
     }
-    match output {
-        OutputType::F16 | OutputType::BF16 => cutensor_controls_half(output, mode),
-        OutputType::F32 | OutputType::C32 => cutensor_controls_32f(output, mode),
-        OutputType::F64 | OutputType::C64 => cutensor_controls_64f(mode, flags, cc),
+    #[cfg(rstsr_hip)]
+    {
+        let _ = (flags, cc);
+        return match mode.policy {
+            ComputePolicy::Effective | ComputePolicy::Pedantic => match output {
+                OutputType::F16 | OutputType::BF16 => CutensorAsk::Run(CutensorDesc::D32F),
+                OutputType::F32 | OutputType::C32 => CutensorAsk::Run(CutensorDesc::D32F),
+                OutputType::F64 | OutputType::C64 => CutensorAsk::Run(CutensorDesc::D64F),
+            },
+            ComputePolicy::Reduced(_) => {
+                CutensorAsk::No("hipTensor initial support declines reduced-precision compute policies")
+            },
+            ComputePolicy::Emulated => CutensorAsk::No("hipTensor has no floating-point emulation controls"),
+            ComputePolicy::Performant => unreachable!("handled by the caller"),
+        };
+    }
+    #[cfg(not(rstsr_hip))]
+    {
+        match output {
+            OutputType::F16 | OutputType::BF16 => cutensor_controls_half(output, mode),
+            OutputType::F32 | OutputType::C32 => cutensor_controls_32f(output, mode),
+            OutputType::F64 | OutputType::C64 => cutensor_controls_64f(mode, flags, cc),
+        }
     }
 }
 
 /// 16-bit storage: `32F` is the only descriptor the vendor's table lists for
 /// the output's own format; 16-bit accumulation runs in the storage format.
+#[cfg(not(rstsr_hip))]
 fn cutensor_controls_half(output: OutputType, mode: ComputeMode) -> CutensorAsk {
     match mode.policy {
         // the strict descriptor is the same `32F`; a documented same-descriptor policy
@@ -130,6 +174,7 @@ fn cutensor_controls_half(output: OutputType, mode: ComputeMode) -> CutensorAsk 
 
 /// `f32` / `c32` storage: TF32 and the half-width products, complex inputs
 /// only where the vendor's table lists them.
+#[cfg(not(rstsr_hip))]
 fn cutensor_controls_32f(output: OutputType, mode: ComputeMode) -> CutensorAsk {
     match mode.policy {
         ComputePolicy::Effective | ComputePolicy::Pedantic => CutensorAsk::Run(CutensorDesc::D32F),
@@ -155,6 +200,7 @@ fn cutensor_controls_32f(output: OutputType, mode: ComputeMode) -> CutensorAsk {
 
 /// `f64` / `c64` storage: no reduced-precision descriptor; the emulation is
 /// the INT8 fixed-point one.
+#[cfg(not(rstsr_hip))]
 fn cutensor_controls_64f(mode: ComputeMode, flags: &CudaRuntimeFlags, cc: (i32, i32)) -> CutensorAsk {
     match mode.policy {
         ComputePolicy::Effective | ComputePolicy::Pedantic => CutensorAsk::Run(CutensorDesc::D64F),
@@ -191,6 +237,7 @@ fn cutensor_controls_64f(mode: ComputeMode, flags: &CudaRuntimeFlags, cc: (i32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg_attr(rstsr_hip, allow(unused_imports))]
     use crate::compute_mode::{ComputeMode, WorkspacePolicy};
 
     fn default_flags() -> CudaRuntimeFlags {
@@ -231,14 +278,20 @@ mod tests {
         }
     }
 
-    /// `Performant` never fits, on every output; the reason names the escape
-    /// hatch.
+    /// `Performant` never fits, on every output; the reason names the next
+    /// policy to try.
     #[test]
     fn performant_never_fits() {
         for output in OutputType::ALL {
             let reason = why(output, ComputeMode::performant(), (10, 0));
             assert_eq!(reason, PERFORMANT_WHY);
+            #[cfg(not(rstsr_hip))]
             assert!(reason.contains("[Emulated, Effective]"), "{reason}");
+            #[cfg(rstsr_hip)]
+            assert!(
+                reason.contains("Effective") && !reason.contains("[Emulated, Effective]"),
+                "HIP must not recommend the Emulated route: {reason}"
+            );
         }
     }
 
@@ -246,22 +299,35 @@ mod tests {
     /// for `f32` only, everything else refused with its own reason.
     #[test]
     fn reduced_32f_table() {
-        assert_eq!(run(OutputType::F32, ComputeMode::reduced(Reduction::Tf32), (7, 5)), Some(CutensorDesc::DTf32));
-        assert_eq!(run(OutputType::C32, ComputeMode::reduced(Reduction::Tf32), (7, 5)), Some(CutensorDesc::DTf32));
-        assert_eq!(run(OutputType::F32, ComputeMode::reduced(Reduction::Fp16), (7, 5)), Some(CutensorDesc::D16F));
-        assert_eq!(run(OutputType::F32, ComputeMode::reduced(Reduction::Bf16), (7, 5)), Some(CutensorDesc::D16BF));
-        assert_eq!(
-            why(OutputType::C32, ComputeMode::reduced(Reduction::Fp16), (7, 5)),
-            "the cuTENSOR table has no 16F row for complex inputs"
-        );
-        assert_eq!(
-            why(OutputType::C32, ComputeMode::reduced(Reduction::Bf16), (7, 5)),
-            "the cuTENSOR table has no 16BF row for complex inputs"
-        );
-        assert_eq!(
-            why(OutputType::F32, ComputeMode::reduced(Reduction::Acc16F), (7, 5)),
-            "16-bit accumulation applies to f16 and bf16 outputs only"
-        );
+        #[cfg(rstsr_hip)]
+        {
+            for output in [OutputType::F32, OutputType::C32] {
+                for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16, Reduction::Acc16F] {
+                    let reason = why(output, ComputeMode::reduced(reduction), (7, 5));
+                    assert!(reason.contains("reduced-precision"), "{reason}");
+                }
+            }
+            return;
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            assert_eq!(run(OutputType::F32, ComputeMode::reduced(Reduction::Tf32), (7, 5)), Some(CutensorDesc::DTf32));
+            assert_eq!(run(OutputType::C32, ComputeMode::reduced(Reduction::Tf32), (7, 5)), Some(CutensorDesc::DTf32));
+            assert_eq!(run(OutputType::F32, ComputeMode::reduced(Reduction::Fp16), (7, 5)), Some(CutensorDesc::D16F));
+            assert_eq!(run(OutputType::F32, ComputeMode::reduced(Reduction::Bf16), (7, 5)), Some(CutensorDesc::D16BF));
+            assert_eq!(
+                why(OutputType::C32, ComputeMode::reduced(Reduction::Fp16), (7, 5)),
+                "the cuTENSOR table has no 16F row for complex inputs"
+            );
+            assert_eq!(
+                why(OutputType::C32, ComputeMode::reduced(Reduction::Bf16), (7, 5)),
+                "the cuTENSOR table has no 16BF row for complex inputs"
+            );
+            assert_eq!(
+                why(OutputType::F32, ComputeMode::reduced(Reduction::Acc16F), (7, 5)),
+                "16-bit accumulation applies to f16 and bf16 outputs only"
+            );
+        }
     }
 
     /// The 64-bit reduction table: every reduction is refused.
@@ -269,10 +335,11 @@ mod tests {
     fn reduced_64f_table() {
         for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16, Reduction::Acc16F] {
             for output in [OutputType::F64, OutputType::C64] {
-                assert_eq!(
-                    why(output, ComputeMode::reduced(reduction), (9, 0)),
-                    "the cuTENSOR table lists no reduced-precision descriptor for f64 storage"
-                );
+                let reason = why(output, ComputeMode::reduced(reduction), (9, 0));
+                #[cfg(rstsr_hip)]
+                assert!(reason.contains("reduced-precision"), "{reason}");
+                #[cfg(not(rstsr_hip))]
+                assert_eq!(reason, "the cuTENSOR table lists no reduced-precision descriptor for f64 storage");
             }
         }
     }
@@ -281,20 +348,36 @@ mod tests {
     /// the product reductions refused.
     #[test]
     fn reduced_half_table() {
-        assert_eq!(run(OutputType::F16, ComputeMode::reduced(Reduction::Acc16F), (7, 5)), Some(CutensorDesc::D16F));
-        assert_eq!(run(OutputType::BF16, ComputeMode::reduced(Reduction::Acc16F), (7, 5)), Some(CutensorDesc::D16BF));
-        for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16] {
-            for output in [OutputType::F16, OutputType::BF16] {
-                assert_eq!(
-                    why(output, ComputeMode::reduced(reduction), (7, 5)),
-                    "16-bit storage takes a 16-bit product or 32F only"
-                );
+        #[cfg(rstsr_hip)]
+        {
+            for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16, Reduction::Acc16F] {
+                for output in [OutputType::F16, OutputType::BF16] {
+                    let reason = why(output, ComputeMode::reduced(reduction), (7, 5));
+                    assert!(reason.contains("reduced-precision"), "{reason}");
+                }
             }
+            return;
         }
-        assert_eq!(
-            why(OutputType::F32, ComputeMode::reduced(Reduction::Acc16F), (7, 5)),
-            "16-bit accumulation applies to f16 and bf16 outputs only"
-        );
+        #[cfg(not(rstsr_hip))]
+        {
+            assert_eq!(run(OutputType::F16, ComputeMode::reduced(Reduction::Acc16F), (7, 5)), Some(CutensorDesc::D16F));
+            assert_eq!(
+                run(OutputType::BF16, ComputeMode::reduced(Reduction::Acc16F), (7, 5)),
+                Some(CutensorDesc::D16BF)
+            );
+            for reduction in [Reduction::Tf32, Reduction::Fp16, Reduction::Bf16] {
+                for output in [OutputType::F16, OutputType::BF16] {
+                    assert_eq!(
+                        why(output, ComputeMode::reduced(reduction), (7, 5)),
+                        "16-bit storage takes a 16-bit product or 32F only"
+                    );
+                }
+            }
+            assert_eq!(
+                why(OutputType::F32, ComputeMode::reduced(Reduction::Acc16F), (7, 5)),
+                "16-bit accumulation applies to f16 and bf16 outputs only"
+            );
+        }
     }
 
     /// `Emulated` on `f32`/`c32` is refused: no descriptor provably preserves
@@ -303,6 +386,9 @@ mod tests {
     fn emulated_32f_is_refused() {
         for output in [OutputType::F32, OutputType::C32] {
             let reason = why(output, ComputeMode::emulated(), (10, 0));
+            #[cfg(rstsr_hip)]
+            assert!(reason.contains("emulation controls"), "{reason}");
+            #[cfg(not(rstsr_hip))]
             assert!(reason.contains("provably preserves f32 accuracy"), "{reason}");
         }
     }
@@ -311,7 +397,11 @@ mod tests {
     #[test]
     fn emulated_half_is_refused() {
         for output in [OutputType::F16, OutputType::BF16] {
-            assert_eq!(why(output, ComputeMode::emulated(), (10, 0)), "cuTENSOR has no emulation for 16-bit storage");
+            let reason = why(output, ComputeMode::emulated(), (10, 0));
+            #[cfg(rstsr_hip)]
+            assert!(reason.contains("emulation controls"), "{reason}");
+            #[cfg(not(rstsr_hip))]
+            assert_eq!(reason, "cuTENSOR has no emulation for 16-bit storage");
         }
     }
 
@@ -320,33 +410,47 @@ mod tests {
     /// requirement.
     #[test]
     fn emulated_64f_table() {
-        assert_eq!(run(OutputType::F64, ComputeMode::emulated(), (9, 0)), Some(CutensorDesc::D8XInt8));
-        assert_eq!(run(OutputType::C64, ComputeMode::emulated(), (12, 0)), Some(CutensorDesc::D8XInt8));
-        let reason = why(OutputType::F64, ComputeMode::emulated_fixed(52), (9, 0));
-        assert_eq!(reason, "cuTENSOR has no fixed mantissa control");
-        let reason = why(OutputType::C64, ComputeMode::emulated(), (8, 7));
-        assert!(reason.contains("compute capability 9.0 or newer"), "{reason}");
-        let reason = why(OutputType::F64, ComputeMode::emulated_fixed(52), (8, 0));
-        // the mantissa refusal precedes the architecture check
-        assert_eq!(reason, "cuTENSOR has no fixed mantissa control");
-
-        // `verify_compute` refuses `Emulated` (no readback on cuTENSOR)
-        let mut verified = default_flags();
-        verified.verify_compute = true;
-        for output in [OutputType::F64, OutputType::C64] {
-            match cutensor_controls(output, ComputeMode::emulated(), &verified, (10, 0)) {
-                CutensorAsk::No(reason) => assert!(reason.contains("verify_compute"), "{reason}"),
-                CutensorAsk::Run(desc) => panic!("verify_compute must refuse {output:?} Emulated, got {desc:?}"),
+        #[cfg(rstsr_hip)]
+        {
+            for output in [OutputType::F64, OutputType::C64] {
+                let reason = why(output, ComputeMode::emulated(), (9, 0));
+                assert!(reason.contains("emulation controls"), "{reason}");
             }
+            return;
         }
+        #[cfg(not(rstsr_hip))]
+        {
+            assert_eq!(run(OutputType::F64, ComputeMode::emulated(), (9, 0)), Some(CutensorDesc::D8XInt8));
+            assert_eq!(run(OutputType::C64, ComputeMode::emulated(), (12, 0)), Some(CutensorDesc::D8XInt8));
+            let reason = why(OutputType::F64, ComputeMode::emulated_fixed(52), (9, 0));
+            assert_eq!(reason, "cuTENSOR has no fixed mantissa control");
+            let reason = why(OutputType::C64, ComputeMode::emulated(), (8, 7));
+            assert!(reason.contains("compute capability 9.0 or newer"), "{reason}");
+            let reason = why(OutputType::F64, ComputeMode::emulated_fixed(52), (8, 0));
+            // the mantissa refusal precedes the architecture check
+            assert_eq!(reason, "cuTENSOR has no fixed mantissa control");
 
-        // `WorkspacePolicy::None` refuses `Emulated` (0-byte cap always falls back to native 64F)
-        let mut no_ws = default_flags();
-        no_ws.workspace_policy = WorkspacePolicy::None;
-        for output in [OutputType::F64, OutputType::C64] {
-            match cutensor_controls(output, ComputeMode::emulated(), &no_ws, (10, 0)) {
-                CutensorAsk::No(reason) => assert!(reason.contains("workspace_policy"), "{reason}"),
-                CutensorAsk::Run(desc) => panic!("WorkspacePolicy::None must refuse {output:?} Emulated, got {desc:?}"),
+            // `verify_compute` refuses `Emulated` (no readback on cuTENSOR)
+            let mut verified = default_flags();
+            verified.verify_compute = true;
+            for output in [OutputType::F64, OutputType::C64] {
+                match cutensor_controls(output, ComputeMode::emulated(), &verified, (10, 0)) {
+                    CutensorAsk::No(reason) => assert!(reason.contains("verify_compute"), "{reason}"),
+                    CutensorAsk::Run(desc) => panic!("verify_compute must refuse {output:?} Emulated, got {desc:?}"),
+                }
+            }
+
+            // `WorkspacePolicy::None` refuses `Emulated` (0-byte cap always falls back to native
+            // 64F)
+            let mut no_ws = default_flags();
+            no_ws.workspace_policy = WorkspacePolicy::None;
+            for output in [OutputType::F64, OutputType::C64] {
+                match cutensor_controls(output, ComputeMode::emulated(), &no_ws, (10, 0)) {
+                    CutensorAsk::No(reason) => assert!(reason.contains("workspace_policy"), "{reason}"),
+                    CutensorAsk::Run(desc) => {
+                        panic!("WorkspacePolicy::None must refuse {output:?} Emulated, got {desc:?}")
+                    },
+                }
             }
         }
     }

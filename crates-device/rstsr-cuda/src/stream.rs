@@ -11,6 +11,9 @@ use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::CudaContext;
 use cudarc::driver::CudaStream;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Value the mantissa readback slot is primed with before a verified emulated product. The
@@ -379,12 +382,14 @@ mod tests {
     #[test]
     fn cusolver_handle_is_per_stream() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return;
         }
         let dev = DeviceCuda::default();
         let s1 = CudaStreamObj::new_f(&dev).unwrap();
-        let h1 = s1.cusolver().expect("libcusolver should load on a CUDA machine");
+        let h1 = s1.cusolver().unwrap_or_else(|| {
+            panic!("{} should load on a {} machine", crate::backend::LIBSOLVER, crate::backend::BACKEND)
+        });
         assert!(!h1.cu().is_null());
         assert!(std::ptr::eq(h1, s1.cusolver().unwrap()), "cached per stream");
         let s2 = CudaStreamObj::new_f(&dev).unwrap();

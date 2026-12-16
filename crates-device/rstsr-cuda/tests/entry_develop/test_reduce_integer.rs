@@ -1,14 +1,14 @@
 //! Integer reduction folds, wrapping arithmetic, split combines, and count predicates.
 
+use crate::backend::prelude_dev::*;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
 
 macro_rules! integer_reduction_tests {
     ($name:ident, $split_name:ident, $t:ty, $min:expr, $max:expr, $low:expr, $unsigned:expr,
      $sum_wrap:expr, $prod_wrap:expr) => {
         #[test]
         fn $name() {
-            require_cuda!();
+            require_device!();
             let dev = DeviceCuda::new(0);
             let cpu = DeviceCpuSerial::default();
             let min = <$t>::MIN;
@@ -132,7 +132,7 @@ macro_rules! integer_reduction_tests {
 
         #[test]
         fn $split_name() {
-            require_cuda!();
+            require_device!();
             let dev = DeviceCuda::new(0);
             let max = <$t>::MAX;
             let split_prod = 1 as $t;
@@ -289,7 +289,7 @@ integer_reduction_tests!(
 
 #[test]
 fn count_half_bits_signed_zero_nan_axes_and_empty() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::new(0);
     let f = rt::asarray((
         vec![
@@ -332,7 +332,7 @@ fn count_half_bits_signed_zero_nan_axes_and_empty() {
 
 #[test]
 fn count_complex_tiny_components() {
-    require_cuda!();
+    require_device!();
     let dev = DeviceCuda::new(0);
     let c32 = rt::asarray((
         vec![num::Complex::new(1e-30f32, 0.0), num::Complex::new(0.0, -1e-30), num::Complex::new(0.0, 0.0)],

@@ -1,0 +1,1 @@
+../../../../rstsr-cuda/tests/linalg_func/func_f64/solve_symmetric.rs

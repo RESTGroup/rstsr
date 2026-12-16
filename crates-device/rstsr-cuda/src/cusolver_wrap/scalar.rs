@@ -2,6 +2,9 @@
 
 use crate::dtype::CudaDType;
 use cudarc::cusolver::sys::cudaDataType;
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use num::Complex;
 
 /// The scalars the typed cuSOLVER entries cover: the real and complex floats.

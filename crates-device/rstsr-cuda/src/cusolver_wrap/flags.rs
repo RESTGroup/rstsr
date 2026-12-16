@@ -2,6 +2,9 @@
 //! Free functions rather than `From` impls: both the flag and the cudarc enum
 //! are foreign to this crate.
 
+#[cfg(rstsr_hip)]
+#[allow(unused_imports)]
+use hiprc::import_as_cuda as cudarc;
 use rstsr_core::prelude_dev::*;
 
 /// `FlagUpLo` → `cublasFillMode_t`.
@@ -15,6 +18,8 @@ pub(crate) fn uplo(flag: FlagUpLo) -> cudarc::cusolver::sys::cublasFillMode_t {
 /// `FlagTrans` → `cublasOperation_t`; `ConjNoTrans` has no cuSOLVER operation.
 pub(crate) fn trans(flag: FlagTrans) -> Result<cudarc::cusolver::sys::cublasOperation_t> {
     use cudarc::cusolver::sys::cublasOperation_t;
+    #[cfg(rstsr_hip)]
+    use hiprc::import_as_cuda as cudarc;
     match flag {
         FlagTrans::N => Ok(cublasOperation_t::CUBLAS_OP_N),
         FlagTrans::T => Ok(cublasOperation_t::CUBLAS_OP_T),
@@ -30,7 +35,7 @@ pub(crate) fn jobz(c: char) -> Result<cudarc::cusolver::sys::cusolverEigMode_t> 
     match c {
         'N' => Ok(cusolverEigMode_t::CUSOLVER_EIG_MODE_NOVECTOR),
         'V' => Ok(cusolverEigMode_t::CUSOLVER_EIG_MODE_VECTOR),
-        _ => rstsr_raise!(InvalidValue, "cuSOLVER: jobz must be 'N' or 'V', got {c:?}"),
+        _ => rstsr_raise!(InvalidValue, "{}: jobz must be 'N' or 'V', got {c:?}", crate::backend::SOLVER),
     }
 }
 
@@ -42,7 +47,7 @@ pub(crate) fn itype(i: i32) -> Result<cudarc::cusolver::sys::cusolverEigType_t> 
         1 => Ok(cusolverEigType_t::CUSOLVER_EIG_TYPE_1),
         2 => Ok(cusolverEigType_t::CUSOLVER_EIG_TYPE_2),
         3 => Ok(cusolverEigType_t::CUSOLVER_EIG_TYPE_3),
-        _ => rstsr_raise!(InvalidValue, "cuSOLVER: itype must be 1, 2 or 3, got {i}"),
+        _ => rstsr_raise!(InvalidValue, "{}: itype must be 1, 2 or 3, got {i}", crate::backend::SOLVER),
     }
 }
 

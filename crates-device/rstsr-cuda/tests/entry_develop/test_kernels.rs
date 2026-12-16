@@ -2,12 +2,12 @@
 //! creation, elementwise ops, stream mixing — all vs CPU reference
 //! (copy-and-compare parity shape).
 
+use crate::backend::prelude_dev::*;
+use crate::backend::registry::is_available;
 use half::{bf16, f16};
 use num::complex::Complex;
 use num::Zero;
 use rstsr::prelude::*;
-use rstsr_cuda::prelude_dev::*;
-use rstsr_cuda::registry::is_available;
 use std::sync::Arc;
 
 /// D2H of a tensor's visible elements by layout gather (house helper).
@@ -46,7 +46,7 @@ where
     DeviceToCpuAPI::<T>::to_cpu_vec(contig.storage()).rstsr_unwrap()
 }
 
-macro_rules! require_cuda {
+macro_rules! require_device {
     () => {
         // `cudarc` *panics* when the driver library is absent (nothing to dlopen) instead of
         // reporting zero devices, so `is_available()` is not a probe on a machine without CUDA —
@@ -54,7 +54,7 @@ macro_rules! require_cuda {
         // instead of failing every GPU test, and still runs normally where a driver is present.
         let available = std::panic::catch_unwind(is_available).unwrap_or(false);
         if !available {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no device visible");
             return;
         }
     };
@@ -64,7 +64,7 @@ macro_rules! require_cuda {
 
 #[test]
 fn assign_strided_view_sources() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let a: Tensor<f64, _, _> = rt::arange((0., 12., 1., &d)).into_shape([3, 4]);
 
@@ -88,7 +88,7 @@ fn assign_strided_view_sources() {
 
 #[test]
 fn assign_cast_pairs() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let a: Tensor<f64, _, _> = rt::arange((0., 16., 1., &d));
 
@@ -117,7 +117,7 @@ fn assign_cast_pairs() {
 
 #[test]
 fn fill_strided_and_full() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let c: Tensor<f64, _, _> = rt::full(([2, 3], 2.5f64, &d));
     assert_eq!(host_nd(&c), vec![2.5f64; 6]);
@@ -135,7 +135,7 @@ fn fill_strided_and_full() {
 
 #[test]
 fn arange_linspace_values() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let a: Tensor<f64, _, _> = rt::arange((0., 10., 2., &d));
     assert_eq!(host_vec1(&a), vec![0.0f64, 2.0, 4.0, 6.0, 8.0]);
@@ -149,7 +149,7 @@ fn arange_linspace_values() {
 
 #[test]
 fn binary_arith_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let a = rt::arange((0., 32., 1., &d)).into_shape([4, 8]);
@@ -178,7 +178,7 @@ fn binary_arith_vs_cpu() {
 
 #[test]
 fn compare_ops_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let a = rt::arange((0., 8., 1., &d));
@@ -193,7 +193,7 @@ fn compare_ops_vs_cpu() {
 
 #[test]
 fn unary_float_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let a = rt::linspace((0.1, 1.0, 16, &d));
@@ -218,7 +218,7 @@ fn unary_float_vs_cpu() {
 /// nothing, whereas integer exponents keep every result exact integer arithmetic on both sides.
 #[test]
 fn pow_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let base_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(48, 95), &dcpu)).into_shape([6, 8]);
@@ -236,7 +236,7 @@ fn pow_vs_cpu() {
 
 #[test]
 fn same_device_relaxed_streams() {
-    require_cuda!();
+    require_device!();
     let d1 = DeviceCuda::new(0);
     let s2 = d1.ordinal_obj().context().new_stream().unwrap();
     let s2obj = Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2));
@@ -254,7 +254,7 @@ fn same_device_relaxed_streams() {
 
 #[test]
 fn mixed_stream_assign() {
-    require_cuda!();
+    require_device!();
     // produce on stream A, assign on stream B (foreign-stream input)
     let d1 = DeviceCuda::new(0);
     let s2 = d1.ordinal_obj().context().new_stream().unwrap();
@@ -276,7 +276,7 @@ fn mixed_stream_assign() {
 #[cfg(feature = "faer")]
 #[test]
 fn faer_to_cuda_and_back() {
-    require_cuda!();
+    require_device!();
     let dcpu = DeviceFaer::default();
     let d = DeviceCuda::new(0);
     let a_cpu = rt::arange((0., 12., 1., &dcpu)).into_shape([3, 4]);
@@ -295,7 +295,7 @@ fn faer_to_cuda_and_back() {
 
 #[test]
 fn linspace_endpoint_false_and_complex() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -324,7 +324,7 @@ fn linspace_endpoint_false_and_complex() {
 
 #[test]
 fn scalar_ops_and_inplace_unary() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let a = rt::arange((0., 16., 1., &d)).into_shape([4, 4]);
@@ -356,7 +356,7 @@ fn scalar_ops_and_inplace_unary() {
 
 #[test]
 fn elementwise_negative_stride() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let v = rt::arange((0., 32., 1., &d));
@@ -374,7 +374,7 @@ fn elementwise_negative_stride() {
 
 #[test]
 fn cross_stream_ordering_loop() {
-    require_cuda!();
+    require_device!();
     // produce on stream A, consume on stream B, every iteration; event
     // ordering must make each read see the produced values
     let d1 = DeviceCuda::new(0);
@@ -399,7 +399,7 @@ fn cross_stream_ordering_loop() {
 
 #[test]
 fn assign_reshape_of_strided_view() {
-    require_cuda!();
+    require_device!();
     // rank/shape-changing assign: each side decomposes by its own shape, so
     // the result must match the CPU devices' positional zip
     let d = DeviceCuda::new(0);
@@ -418,7 +418,7 @@ fn assign_reshape_of_strided_view() {
 
 #[test]
 fn assign_reshape_flatten_of_strided_view() {
-    require_cuda!();
+    require_device!();
     // flattening a non-contiguous view: same-rank source/dest must not take
     // the linear-copy fast path
     let d = DeviceCuda::new(0);
@@ -437,7 +437,7 @@ fn assign_reshape_flatten_of_strided_view() {
 
 #[test]
 fn assign_shape_change_on_col_major_device() {
-    require_cuda!();
+    require_device!();
     // the same shape-changing assign under ColMajor must follow the
     // column-major positional zip
     let mut d = DeviceCuda::new(0);
@@ -458,7 +458,7 @@ fn assign_shape_change_on_col_major_device() {
 
 #[test]
 fn assign_same_size_cast_pairs() {
-    require_cuda!();
+    require_device!();
     // equal-size dtype pairs must cast element-wise, not byte-copy
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
@@ -493,7 +493,7 @@ fn assign_same_size_cast_pairs() {
 
 #[test]
 fn inplace_after_stream_retag() {
-    require_cuda!();
+    require_device!();
     // a re-tagged buffer lives on its allocation stream while ops run on the
     // device's execution stream; host reads must still see the op's result
     let d1 = DeviceCuda::new(0);
@@ -515,7 +515,7 @@ fn inplace_after_stream_retag() {
 
 #[test]
 fn set_index_orders_against_execution_stream() {
-    require_cuda!();
+    require_device!();
     // Allocate on d1's stream, then retag to d2. A raw D2D copy keeps d2 busy,
     // then a raw scalar H2D overwrites index 0 without a published write event.
     let d1 = DeviceCuda::new(0);
@@ -530,10 +530,19 @@ fn set_index_orders_against_execution_stream() {
     let stream = d2.stream().inner().cu_stream();
     let value = (-1.0f64).to_ne_bytes();
     unsafe {
-        cudarc::driver::result::memcpy_dtod_async(scratch.device_ptr_mut() as u64, src.device_ptr() as u64, N, stream)
-            .unwrap();
-        cudarc::driver::result::memcpy_htod_async(t.storage_mut().raw_mut().device_ptr_mut() as u64, &value, stream)
-            .unwrap();
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(
+            scratch.device_ptr_mut() as u64,
+            src.device_ptr() as u64,
+            N,
+            stream,
+        )
+        .unwrap();
+        crate::backend::cudarc::driver::result::memcpy_htod_async(
+            t.storage_mut().raw_mut().device_ptr_mut() as u64,
+            &value,
+            stream,
+        )
+        .unwrap();
     }
     t.storage_mut().set_index(0, 7.0);
     d2.synchronize();
@@ -653,7 +662,7 @@ fn vecdot_case(rows: usize, cols: usize, axis: isize, exact: bool) {
 /// below and a test of the same name would shadow it.
 #[test]
 fn vecdot_all_lane_counts_exact() {
-    require_cuda!();
+    require_device!();
     for &(rows, cols, axis) in VECDOT_CASES {
         vecdot_case(rows, cols, axis, true);
     }
@@ -662,7 +671,7 @@ fn vecdot_all_lane_counts_exact() {
 /// Every lane count, on data where only the tolerance applies.
 #[test]
 fn vecdot_all_lane_counts_vs_cpu() {
-    require_cuda!();
+    require_device!();
     for &(rows, cols, axis) in VECDOT_CASES {
         vecdot_case(rows, cols, axis, false);
     }
@@ -676,7 +685,7 @@ fn vecdot_all_lane_counts_vs_cpu() {
 /// comparison is bitwise.
 #[test]
 fn vecdot_offset_view() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let (rows, cols) = (100usize, 10_024usize);
@@ -699,7 +708,7 @@ fn vecdot_offset_view() {
 /// must fail rather than fall back to the host or silently pick a different kernel.
 #[test]
 fn vecdot_refuses_unplannable_shapes() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -759,7 +768,7 @@ fn vecdot_refuses_unplannable_shapes() {
 /// `reduce_plan::tests::multi_axis_output_is_planned` pins the same shape on the host.
 #[test]
 fn vecdot_multi_axis_output_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -778,7 +787,7 @@ fn vecdot_multi_axis_output_vs_cpu() {
 
 #[test]
 fn vecdot_complex_conjugate_exact() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     macro_rules! check {
@@ -802,7 +811,7 @@ fn vecdot_complex_conjugate_exact() {
 
 #[test]
 fn vecdot_complex_multi_output_shared_stage() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     macro_rules! check {
@@ -828,7 +837,7 @@ fn vecdot_complex_multi_output_shared_stage() {
 
 #[test]
 fn vecdot_half_bf16_accumulate_in_output_type() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     macro_rules! check {
         ($t:ty, $av:expr, $bv:expr, $want:expr) => {{
@@ -847,7 +856,7 @@ fn vecdot_half_bf16_accumulate_in_output_type() {
 
 #[test]
 fn vecdot_empty_from_offset_strided_foreign_stream() {
-    require_cuda!();
+    require_device!();
     let d1 = DeviceCuda::new(0);
     let s2 = d1.ordinal_obj().context().new_stream().unwrap();
     let mut d2 = d1.clone();
@@ -866,7 +875,7 @@ fn vecdot_empty_from_offset_strided_foreign_stream() {
 
 #[test]
 fn vecdot_nonempty_from_dense_foreign_stream() {
-    require_cuda!();
+    require_device!();
     let d1 = DeviceCuda::new(0);
     let s2 = d1.ordinal_obj().context().new_stream().unwrap();
     let mut d2 = d1.clone();
@@ -909,16 +918,26 @@ fn vecdot_nonempty_from_dense_foreign_stream() {
     }
     let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
     unsafe {
-        cudarc::driver::result::stream::launch_host_function(
+        #[cfg(not(rstsr_hip))]
+        crate::backend::cudarc::driver::result::stream::launch_host_function(
             d1.stream().inner().cu_stream(),
             hold_stream,
             &*flag as *const _ as *mut std::ffi::c_void,
         )
         .unwrap();
+        #[cfg(rstsr_hip)]
+        hiprc::hip::sys::hipLaunchHostFunc(
+            d1.stream().inner().cu_stream(),
+            Some(hold_stream),
+            &*flag as *const _ as *mut std::ffi::c_void,
+        )
+        .result()
+        .unwrap();
     }
     let release = ReleaseFlag(&flag);
     unsafe {
-        cudarc::driver::result::memcpy_dtod_async(c_ptr, stale_ptr, 8, d1.stream().inner().cu_stream()).unwrap();
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(c_ptr, stale_ptr, 8, d1.stream().inner().cu_stream())
+            .unwrap();
     }
 
     // Destination allocation belongs to stream 1; the kernel executes on stream 2.
@@ -983,7 +1002,7 @@ fn reduce_pair(
 /// `assert_eq!` rather than a tolerance, so a single flipped bit fails the test.
 #[test]
 fn reduce_sum_over_all_lane_counts() {
-    require_cuda!();
+    require_device!();
     for &(rows, cols, axis) in REDUCE_CASES {
         let (gpu, cpu) = reduce_pair(rows, cols, rows as u64 * 1_000_003 + cols as u64);
         let got: Vec<f64> = host_vec1(&gpu.sum_axes(axis));
@@ -996,7 +1015,7 @@ fn reduce_sum_over_all_lane_counts() {
 /// (order-dependent).
 #[test]
 fn reduce_families_vs_cpu() {
-    require_cuda!();
+    require_device!();
     for &(rows, cols, axis) in &[(7usize, 5usize, 0isize), (7, 5, 1), (3, 64, 1), (1_000, 33, 0)] {
         let (gpu, cpu) = reduce_pair(rows, cols, rows as u64 * 31 + cols as u64);
         let ctx = format!("({rows} x {cols}, axis {axis})");
@@ -1025,7 +1044,7 @@ fn reduce_families_vs_cpu() {
 /// representable and the comparison stays bitwise.
 #[test]
 fn reduce_prod_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let vals: Vec<f64> = (0..48).map(|k| [-2.0, -1.0, 0.0, 1.0, 2.0][(k * 7 + k / 5) % 5]).collect();
@@ -1044,7 +1063,7 @@ fn reduce_prod_vs_cpu() {
 /// comes back through `outof_cpu_vec`, so a mistake in either transfer shows up only here.
 #[test]
 fn reduce_multi_axis_keepdims_and_whole() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(24, 11), &dcpu)).into_shape([2, 3, 4]);
@@ -1086,7 +1105,7 @@ fn reduce_multi_axis_keepdims_and_whole() {
 /// base pointer, so a doubled or dropped offset shifts every result by a constant.
 #[test]
 fn reduce_offset_view() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(100 * 40, 5), &dcpu)).into_shape([100, 40]);
@@ -1103,7 +1122,7 @@ fn reduce_offset_view() {
 /// over `bool` (which is `TensorSumBoolAPI`, not `OpSumAPI`).
 #[test]
 fn reduce_bool_family() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let a: Tensor<f64, _, _> = rt::arange((0., 32., 1., &d)).into_shape([4, 8]);
@@ -1138,7 +1157,7 @@ fn reduce_bool_family() {
 /// the `RSTSR_MIN`/`RSTSR_MAX` preamble.
 #[test]
 fn reduce_min_max_nan_and_signed_zero() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1170,7 +1189,7 @@ fn reduce_min_max_nan_and_signed_zero() {
 /// axis forms the one-thread-per-output combine.
 #[test]
 fn min_max_split_path_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((probe_data(1 << 20, 21), &dcpu)).into_shape([1024, 1024]);
@@ -1187,7 +1206,7 @@ fn min_max_split_path_vs_cpu() {
 /// zero is exactly the bug this catches.
 #[test]
 fn reduce_empty_identities() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let e: Tensor<f64, _, _> = rt::zeros(([0usize, 3], &d));
 
@@ -1214,7 +1233,7 @@ fn reduce_empty_identities() {
 /// `f32` is not — which is what makes this a test of `@TACC@` and not just of the kernel running.
 #[test]
 fn reduce_dtype_accumulator() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1259,7 +1278,7 @@ fn reduce_dtype_accumulator() {
 /// tree, so a variance is the same quantity in two summation orders.
 #[test]
 fn var_std_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1311,7 +1330,7 @@ fn var_std_vs_cpu() {
 /// cases that would break if the widening dropped the operand's own stride or offset.
 #[test]
 fn outer_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let a: Tensor<f64, _, _> = rt::arange((0., 5., 1., &d));
@@ -1343,7 +1362,7 @@ fn outer_vs_cpu() {
 /// broadcast operand (stride 0 along the size-3 axis), a non-last axis, and a negative `axis`.
 #[test]
 fn cross_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1403,7 +1422,7 @@ fn matmul_pair(m: usize, k: usize, n: usize, seed: u64) -> (F64Pair, F64Pair) {
 /// those are what exercise the three clipping guards (A slab, B slab, epilogue).
 #[test]
 fn matmul_gemm22_vs_cpu() {
-    require_cuda!();
+    require_device!();
     for &(m, k, n) in &[(32usize, 32usize, 32usize), (64, 64, 64), (17, 33, 5), (1, 8, 9), (130, 70, 129)] {
         let ((a, a_cpu), (b, b_cpu)) = matmul_pair(m, k, n, m as u64 * 7 + n as u64);
         let got = host_nd(&rt::matmul(&a, &b));
@@ -1421,7 +1440,7 @@ fn matmul_gemm22_vs_cpu() {
 /// compile-time choice instead of a fixed axis.
 #[test]
 fn matmul_transposed_operands() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (40usize, 24usize, 20usize);
@@ -1456,7 +1475,7 @@ fn matmul_transposed_operands() {
 /// Batched matmul: one `grid.z` slice per output matrix.
 #[test]
 fn matmul_batched_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let (p, m, k, n) = (5usize, 12usize, 16usize, 8usize);
@@ -1484,7 +1503,7 @@ fn matmul_batched_vs_cpu() {
 /// is `MaybeUninit` and must never be read — hence the two entry points.
 #[test]
 fn matmul_from_alpha_beta() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (20usize, 12usize, 16usize);
@@ -1510,7 +1529,7 @@ fn matmul_from_alpha_beta() {
 /// the layout module presents every rule as a 2-D matmul on its `_matmul` parts.
 #[test]
 fn matmul_gemv_gevm_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let (m, k, n) = (24usize, 16usize, 18usize);
@@ -1536,7 +1555,7 @@ fn matmul_gemv_gevm_vs_cpu() {
 /// only a rectangular case can show.
 #[test]
 fn matmul_col_major_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let mut d = DeviceCuda::new(0);
     d.set_default_order(ColMajor);
     let mut dcpu = DeviceCpuSerial::default();
@@ -1567,7 +1586,7 @@ fn matmul_col_major_vs_cpu() {
 /// results were confused for one another, both would still compute the expected answer.
 #[test]
 fn matmul_from_several_threads_on_one_device() {
-    require_cuda!();
+    require_device!();
     const THREADS: u64 = 4;
     const ROUNDS: usize = 8;
     let (m, k, n) = (24usize, 16usize, 20usize);
@@ -1608,16 +1627,25 @@ fn matmul_from_several_threads_on_one_device() {
 
 /* #region tensordot */
 
-/// The tier-0 promise: a contraction that is a GEMM over **views**, so no copy is made.
+/// Planner-accepted contractions against the CPU oracle.
 ///
-/// Every case here is one the planner accepts; the refusals are pinned by
-/// [`tensordot_refuses_a_contraction_that_needs_a_pack`]. What is being tested is not the
-/// arithmetic (cuBLAS owns that) but the *scheduling*: the axis reorder to `[free…, ctr…]` /
-/// `[ctr…, free…]`, the merge of each block into one `M`/`K`/`N` factor, and the handover to
-/// `matmul`.
+/// What is being tested is the *scheduling*: the axis reorder to `[free…, ctr…]` /
+/// `[ctr…, free…]`, and the merge of each side's contracted block into one `K` factor.
+/// Every case runs on the tensor-contraction engine (cuTENSOR/hipTensor), so the cell
+/// skips behind the HIP-only baseline-probe gate and fails hard on CUDA without
+/// `libcutensor`.
 #[test]
-fn tensordot_views_only_vs_cpu() {
-    require_cuda!();
+fn tensordot_planner_cases_vs_cpu() {
+    require_device!();
+    // HIP: the baseline probe is the real hipTensor availability gate. CUDA keeps its
+    // former fail-hard missing-cuTENSOR contract.
+    if !crate::backend::cutensor_wrap::handle::is_available() {
+        #[cfg(rstsr_hip)]
+        {
+            eprintln!("skipping: the hipTensor baseline probe fails on this device");
+            return;
+        }
+    }
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1683,9 +1711,17 @@ fn tensordot_views_only_vs_cpu() {
 
 /// `ColMajor`: the planner is given col-major canonical blocks, and the geometry reverses and swaps
 /// them. A transposed answer is the failure mode, so the fixture is rectangular in every axis.
+/// Runs on the tensor-contraction engine; gated as in [`tensordot_planner_cases_vs_cpu`].
 #[test]
 fn tensordot_col_major_vs_cpu() {
-    require_cuda!();
+    require_device!();
+    if !crate::backend::cutensor_wrap::handle::is_available() {
+        #[cfg(rstsr_hip)]
+        {
+            eprintln!("skipping: the hipTensor baseline probe fails on this device");
+            return;
+        }
+    }
     let mut d = DeviceCuda::new(0);
     d.set_default_order(ColMajor);
     let mut dcpu = DeviceCpuSerial::default();
@@ -1695,7 +1731,7 @@ fn tensordot_col_major_vs_cpu() {
     let b_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(3 * 6, 79), &dcpu)).into_shape([3, 6]);
     let (a, b) = (a_cpu.to_device(&d), b_cpu.to_device(&d));
 
-    let out = rt::cuda::tensordot(&a, &b, ([2], [0]));
+    let out = crate::rt_backend::tensordot(&a, &b, ([2], [0]));
     assert!(out.layout().f_contig(), "fresh output must follow the device's ColMajor default");
     assert!(!out.layout().c_contig(), "shape [4, 5, 6] is not C-contiguous");
     let got = host_nd(&out);
@@ -1703,13 +1739,20 @@ fn tensordot_col_major_vs_cpu() {
     assert_eq!(got, host_nd(&rt::tensordot(&a_cpu, &b_cpu, ([2], [0]))), "col-major tensordot");
 }
 
-/// The former boundary case, now served: a `K` that is not one stride used to
-/// be refused by the view-GEMM tier (contracting `a`'s axes `[0, 2]` of
-/// `(2, 3, 4)` leaves the contracted axes with a hole between them in
-/// memory), and the cuTENSOR engine computes it against the CPU oracle.
+/// A `K` that is not one stride: contracting `a`'s axes `[0, 2]` of `(2, 3, 4)`
+/// leaves the contracted axes with a hole between them in memory. The
+/// tensor-contraction engine computes it against the CPU oracle; gated as in
+/// [`tensordot_planner_cases_vs_cpu`].
 #[test]
-fn tensordot_computes_a_contraction_the_gemm_tier_refused() {
-    require_cuda!();
+fn tensordot_computes_a_contraction_with_a_holed_k() {
+    require_device!();
+    if !crate::backend::cutensor_wrap::handle::is_available() {
+        #[cfg(rstsr_hip)]
+        {
+            eprintln!("skipping: the hipTensor baseline probe fails on this device");
+            return;
+        }
+    }
     let d = DeviceCuda::new(0);
     let a_cpu: Tensor<f64, _, _> =
         rt::asarray((exact_data(2 * 3 * 4, 80), &DeviceCpuSerial::default())).into_shape([2, 3, 4]);
@@ -1735,7 +1778,7 @@ fn tensordot_computes_a_contraction_the_gemm_tier_refused() {
 /// correction)` against the CPU.
 #[test]
 fn var_std_with_dtype_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1778,7 +1821,7 @@ fn var_std_with_dtype_vs_cpu() {
 /// NaNs are therefore placed deliberately rather than left to the data.
 #[test]
 fn arg_reductions_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1877,7 +1920,7 @@ fn arg_reductions_vs_cpu() {
 ///   index wrong, which is why this is checked rather than assumed.
 #[test]
 fn arg_refuses_a_contraction_not_in_logical_order() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let n = 6usize;
@@ -1922,7 +1965,7 @@ fn arg_refuses_a_contraction_not_in_logical_order() {
 /// - a transposed input, to check the two rest layouts really are read independently.
 #[test]
 fn cumulative_sum_prod_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -1996,7 +2039,7 @@ fn cumulative_sum_prod_vs_cpu() {
     }
 }
 
-use rstsr_cuda::dtype::{CudaArith, CudaDType};
+use crate::backend::dtype::{CudaArith, CudaDType};
 
 fn complex_scan_pair<T>(
     a: &TensorView<'_, T, DeviceCpuSerial, IxD>,
@@ -2113,7 +2156,7 @@ macro_rules! complex_scan_suite {
 
             #[test]
             fn lengths_axes_and_identities() {
-                require_cuda!();
+                require_device!();
                 let d = DeviceCuda::new(0);
                 for prod in [false, true] {
                     for n in [0usize, 1, 2, 31, 32, 33, 255, 256, 257, 600] {
@@ -2153,7 +2196,7 @@ macro_rules! complex_scan_suite {
 
             #[test]
             fn layouts_and_validation() {
-                require_cuda!();
+                require_device!();
                 let d = DeviceCuda::new(0);
                 for prod in [false, true] {
                     let values = if prod { units(60, 0) } else { gaussian(60, 7) };
@@ -2232,7 +2275,7 @@ macro_rules! complex_scan_suite {
 
             #[test]
             fn nonexact_finite_parity() {
-                require_cuda!();
+                require_device!();
                 let d = DeviceCuda::new(0);
                 for prod in [false, true] {
                     let mut values = Vec::new();
@@ -2278,7 +2321,7 @@ complex_scan_suite!(scan_c64, Complex<f64>, f64, 2e-12, 2e-11, 0.013);
 
 #[test]
 fn cumulative_real_and_complex_same_process() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
     let real_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(66, 145), &dcpu)).into_shape([2, 33]);
@@ -2340,7 +2383,7 @@ fn cumulative_real_and_complex_same_process() {
 /// `b = a op b` (destination is the second). `sub` and `div` are the ones that expose a swap.
 #[test]
 fn owned_binary_operands_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -2379,7 +2422,7 @@ fn owned_binary_operands_vs_cpu() {
 /// than raced, because the CPU's answer (last write wins) needs an order that threads do not have.
 #[test]
 fn index_select_and_put_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
@@ -2481,7 +2524,7 @@ fn index_select_and_put_vs_cpu() {
 
 #[test]
 fn foreign_stream_temporary_kernel_input_ordered() {
-    require_cuda!();
+    require_device!();
     // 2026-10-25 repro: a temporary allocated on S2 is consumed by a kernel
     // on S0 and freed (with immediate pool reuse on S2) while the kernel is
     // still pending. The launch-time read event must order the S2 free
@@ -2529,7 +2572,7 @@ fn foreign_stream_temporary_kernel_input_ordered() {
 /// the earlier fixtures deliberately stay below; this test crosses it for every family.
 #[test]
 fn reduce_korder_split_and_layout_vs_cpu() {
-    require_cuda!();
+    require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 

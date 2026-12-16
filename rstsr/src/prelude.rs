@@ -24,6 +24,11 @@ pub mod rstsr_traits {
     pub mod cuda {
         pub use rstsr_cuda::prelude::rstsr_traits::*;
     }
+
+    #[cfg(feature = "hip")]
+    pub mod hip {
+        pub use rstsr_hip::prelude::rstsr_traits::*;
+    }
 }
 
 pub mod rstsr_structs {
@@ -115,6 +120,11 @@ pub mod rstsr_structs {
     pub mod cuda {
         pub use rstsr_cuda::prelude::rstsr_structs::*;
     }
+
+    #[cfg(feature = "hip")]
+    pub mod hip {
+        pub use rstsr_hip::prelude::rstsr_structs::*;
+    }
 }
 
 pub mod rstsr_funcs {
@@ -142,6 +152,11 @@ pub mod rstsr_funcs {
     #[cfg(feature = "cuda")]
     pub mod cuda {
         pub use rstsr_cuda::prelude::rstsr_funcs::*;
+    }
+
+    #[cfg(feature = "hip")]
+    pub mod hip {
+        pub use rstsr_hip::prelude::rstsr_funcs::*;
     }
 }
 
@@ -196,6 +211,20 @@ pub mod cuda {
     pub use rstsr_cuda::cutensor_wrap;
 }
 
+#[cfg(feature = "hip")]
+pub mod hip {
+    pub use rstsr_hip::prelude::rstsr_funcs::*;
+    pub use rstsr_hip::prelude::rstsr_structs::*;
+    pub use rstsr_hip::prelude::rstsr_traits::*;
+
+    pub mod linalg {
+        pub use rstsr_hip::prelude::linalg::*;
+    }
+
+    #[cfg(feature = "hiptensor")]
+    pub use rstsr_hip::cutensor_wrap;
+}
+
 pub mod rt {
     pub use super::rstsr_funcs;
     pub use super::rstsr_macros;
@@ -221,6 +250,9 @@ pub mod rt {
 
     #[cfg(feature = "cuda")]
     pub use super::cuda;
+
+    #[cfg(feature = "hip")]
+    pub use super::hip;
 
     #[cfg(feature = "use_blas_traits")]
     pub use rstsr_blas_traits::prelude as blas;
