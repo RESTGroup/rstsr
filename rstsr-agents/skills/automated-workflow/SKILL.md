@@ -5,9 +5,11 @@ description: Orchestrate an explicitly requested automated RSTSR session through
 
 # Automated workflow
 
-Run a main-session orchestrator and fresh-context workers. This skill defines
-the engineering gates; it does not grant permissions. Explicit user
-instructions and repository policy always take precedence.
+Run a main-session orchestrator and delegated workers that start in fresh
+contexts. A grill-answer worker may continue into implementation only as
+Section 3 describes. This skill defines the engineering gates; it does not
+grant permissions. Explicit user instructions and repository policy always
+take precedence.
 
 Activation requires an explicit user request for an automated/autonomous
 session or this workflow in the current conversation. A task's size, available
@@ -105,8 +107,8 @@ answers.
    performance claims, error handling, testing blind spots, and scope creep.
    Use bounded scouts for independent fact finding when useful.
 2. A planning-strength worker answers each question against repository evidence
-   and recommends a resolution. Do not ask the maintainer to supply facts that
-   agents can inspect.
+   and recommends a resolution. Dispatch it read-only. Do not ask the maintainer
+   to supply facts that agents can inspect.
 3. The main session adopts, revises, or rejects each recommendation. Record
    consequential choices and uncertainties in the decision log. Repeat only
    when a serious design question remains unresolved; otherwise proceed.
@@ -116,13 +118,16 @@ and every unresolved item is either safe to defer or visible as a blocker.
 
 ## 3. Implement and verify
 
-For a bounded, fully resolved batch, default to continuing the grill-answer worker into
-implementation after the main session adopts the specification. Keep question generation separate,
-and keep this as two gated turns: the answer worker remains read-only until adoption. This reuses
-its repository evidence without letting it implement a rejected proposal. Use a fresh implementation
-worker when the design remains uncertain, the main session materially overrides the answer, the
-context is too long, a different model specialty is needed, or anchoring is evident. Proposal,
-re-review, and delta reviewers always remain independent of the answer and implementation work.
+For a bounded task whose grill is complete with no blocking item and whose
+recommendations the main session adopts without material revision, default to
+continuing the read-only grill-answer worker into implementation. The
+continuation is a new delegation carrying the adopted per-question dispositions,
+not an uninterrupted answer-and-implement turn. Keep question generation
+separate from implementation. Use a fresh implementation worker otherwise,
+including when the answer context is too long, the answer route does not fit
+the local preference order for implementation, or the worker defends its
+original answer against new evidence. Every review stage (Section 4) uses fresh
+workers.
 
 1. Select workers by the capabilities required by each step. Discover the exact
    available provider/model routes rather than assuming names. Apply the local
