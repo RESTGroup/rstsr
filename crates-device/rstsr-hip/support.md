@@ -104,8 +104,9 @@ crates share one physical implementation; see ADR-0018):
   result (`f32 x i16 -> f32`, `f32 x i32/isize/usize -> f64`, integer-only and
   bool/integer -> `f64`), excluding bool-only, half/bf16, complex, `i128`/`u128`,
   `isize`/`usize` pairs, and bool public scalars (tensor-tier `Num` bound).
-  `copysign` preserves exact bits including NaN payload/sign at the same width;
-  `atan2`/`hypot` match CPU finite values within small ULP caps on the agreed
+  `copysign` preserves exact bits including NaN payload/sign at the same width and
+  for an f64 NaN magnitude with an f32 sign; widened f32 NaN magnitudes are
+  class/sign only. `atan2`/`hypot` match CPU finite values within small ULP caps on the agreed
   finite domain excluding ±`f64::MAX` operands, and reproduce zero signs,
   infinity domination, and NaN class; `nextafter` matches non-NaN IEEE bits
   exactly (zero/subnormal/min-normal/MAX/infinity/equal and FTZ boundaries) with
