@@ -42,6 +42,9 @@ pub mod core_func {
     pub mod creation {
         pub static CATEGORY: &str = "creation";
 
+        #[path = "test_from_scalar.rs"]
+        pub mod test_from_scalar;
+
         #[path = "test_arange.rs"]
         pub mod test_arange;
 
@@ -161,6 +164,15 @@ pub mod core_func {
     }
     pub mod operators {
         pub static CATEGORY: &str = "operators";
+
+        #[path = "test_clip.rs"]
+        pub mod test_clip;
+
+        #[path = "test_arithmetic.rs"]
+        pub mod test_arithmetic;
+
+        #[path = "test_where.rs"]
+        pub mod test_where;
 
         #[path = "test_comparison.rs"]
         pub mod test_comparison;
