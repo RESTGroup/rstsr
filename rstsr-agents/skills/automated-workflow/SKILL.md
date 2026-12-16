@@ -116,6 +116,14 @@ and every unresolved item is either safe to defer or visible as a blocker.
 
 ## 3. Implement and verify
 
+For a bounded, fully resolved batch, default to continuing the grill-answer worker into
+implementation after the main session adopts the specification. Keep question generation separate,
+and keep this as two gated turns: the answer worker remains read-only until adoption. This reuses
+its repository evidence without letting it implement a rejected proposal. Use a fresh implementation
+worker when the design remains uncertain, the main session materially overrides the answer, the
+context is too long, a different model specialty is needed, or anchoring is evident. Proposal,
+re-review, and delta reviewers always remain independent of the answer and implementation work.
+
 1. Select workers by the capabilities required by each step. Discover the exact
    available provider/model routes rather than assuming names. Apply the local
    preference order; record a fallback or routing failure once and continue
