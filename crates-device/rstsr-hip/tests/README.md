@@ -41,9 +41,10 @@ from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclos
 `test_tri`. They reference their own crate only through the seams each entry's
 `main.rs` provides (`crate::backend`, `crate::rt_backend`, `require_device!`,
 `crate::DEVICE_LABEL`, `crate::witness_live`, and `crate::F64_SYSV_SOLVE_SUPPORTED`,
-see the refusals section). The three `test_kernels` tensordot cells skip behind the
-real hipTensor baseline probe (`cutensor_wrap::handle::is_available()`); on
-`gfx1201` the probe fails, those cells skip, and they are not counted as executed.
+see the refusals section). The three `test_kernels` tensordot cells genuinely need hipTensor on
+this base (there is no view-GEMM or pack tier): under `rstsr_hip` they skip behind the real
+baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201` the probe fails, those
+cells skip, and they are not counted as executed.
 
 CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap`
 (cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),

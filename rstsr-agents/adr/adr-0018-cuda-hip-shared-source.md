@@ -66,6 +66,32 @@ OP-1's tensor-operand seam and the rejection of a `Raw`-generic CPU seam remain
 unchanged, as do OP-2 through OP-4 and all other owner rulings. Only OP-5's
 requirement for fresh HIP translation file pairs is superseded.
 
+### Amendment 2026-12-16: cfg-gated HIP arms may live in the shared tree
+
+Decision 1 listed "documentation and backend-specific files" among the real
+files owned by their respective crates. Review found this reads as if every
+HIP-only item must be a physically separate file, which forced either copies or
+awkward indirection for small, fully HIP-owned pieces. We amend the ruling
+explicitly:
+
+- **Canonical aliases.** `cfg(rstsr_hip)` re-export arms in a shared source
+  file (for example `DeviceHip` in the shared `prelude`/`device` module) are a
+  lowest-seam shared-source arm, not an ownership violation. They add zero code
+  under `not(rstsr_hip)` and the CUDA spellings remain the compiled names.
+- **HIP-only modules and module docs.** A whole-file `#[cfg(rstsr_hip)]` module
+  (for example a kernels/eigh module) and a HIP-only module document
+  (`*-doc.md`, or its `#[doc = include_str!]` arm) may physically live in the
+  CUDA-owned shared tree when the HIP content is a named arm of a shared
+  module, not a fork of a CUDA-owned file. The inactive arm ships inertly inside
+  the CUDA package (dead text or an uncalled cfg arm); a packaging check that
+  dereferences symlinks already covers this, and `not(rstsr_hip)` builds must
+  not compile, expose, or document the arm.
+- **The boundary stands.** Crate roots (`lib.rs`), `Cargo.toml` manifests and
+  build scripts, support/readme documents, test entry binaries and their
+  `main.rs` seams remain real per-crate files. This amendment does not license a
+  wholesale HIP directory inside the CUDA tree: the file list stays the
+  shared-source set plus the small named arms above, each recorded in review.
+
 ## Considered
 
 - **A fresh HIP translation of the CUDA tree.** Rejected as the default: it
@@ -78,9 +104,10 @@ requirement for fresh HIP translation file pairs is superseded.
 - **Unconditional HIP branches or a vendor-neutral rewrite.** Rejected: they
   would churn working CUDA code and risk changing established behavior. Cfg
   arms keep vendor differences beside the shared logic they specialize.
-- **Sharing manifests and backend-specific files as well as implementation.**
-  Rejected: dependencies, ABI selection, public aliases, diagnostics, tests and
-  support contracts differ by crate and need real owners.
+- **Sharing manifests, crate roots, and backend-specific support/test entries.**
+  Rejected: dependencies, ABI selection, support contracts, and test topology
+  need real per-crate owners. Canonical aliases and narrow HIP module documents
+  are instead governed by the dated shared-source amendment above.
 
 ## Consequences
 

@@ -253,11 +253,17 @@ mod tests {
     #[test]
     fn compute_scope_applies_and_restores() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return;
         }
         let dev = crate::device::DeviceCuda::default();
-        let solver = dev.stream().cusolver().expect("libcusolver should load on a CUDA machine").clone();
+        let solver = dev
+            .stream()
+            .cusolver()
+            .unwrap_or_else(|| {
+                panic!("{} should load on a {} machine", crate::backend::LIBSOLVER, crate::backend::BACKEND)
+            })
+            .clone();
         if !symbols::has_math_mode() {
             eprintln!("skipping: the loaded libcusolver has no math mode entries");
             return;

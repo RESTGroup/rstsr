@@ -235,10 +235,9 @@ fn f64_solve_symmetric_col_major_factor_only() {
     }
 
     // the column-major default triangle is Upper: garbage in the unreferenced
-    // (lower) triangle changes nothing about the factor-only run. The linear
-    // index of an f-order matrix is row + col * n, so row > col is `j % n > j / n`.
-    // The garbage is finite; non-finite values (in either triangle) are covered
-    // by the pre-call refusal tests in `test_linalg_nonfinite`.
+    // (lower) triangle changes nothing about the factor-only run. The linear index of
+    // an f-order matrix is row + col * n, so row > col is `j % n > j / n`; the garbage is
+    // finite (non-finite values are covered by `test_linalg_nonfinite` refusals).
     let garbage: Vec<f64> = slot_a(1)
         .into_iter()
         .enumerate()

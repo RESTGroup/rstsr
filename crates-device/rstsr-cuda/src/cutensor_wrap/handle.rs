@@ -290,7 +290,7 @@ mod tests {
 
     fn test_device() -> Option<DeviceCuda> {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return None;
         }
         Some(DeviceCuda::new(0))
@@ -306,7 +306,7 @@ mod tests {
         }
         let handle = CutensorHandle::new(device.stream()).expect("cutensorCreate");
         let (major, _, _) = handle.version();
-        assert_eq!(major, 2, "cuTENSOR 2.x runtime, got {:?}", handle.version());
+        assert_eq!(major, 2, "{} 2.x runtime, got {:?}", crate::backend::TENSOR, handle.version());
     }
 
     /// The ordinal slot resolves to the same handle on every call, and declines to `None` (not a

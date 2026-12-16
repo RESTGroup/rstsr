@@ -54,7 +54,7 @@ jobs:
       - name: host-side unit tests with hipTensor bindings
         run: cargo test -p rstsr-hip --lib --release --features "docs,hiptensor"
       - name: doctests (compile; HIP examples skip without a device or libhiptensor)
-        run: cargo test -p rstsr-hip --doc --release --features docs
+        run: cargo test -p rstsr-hip --doc --release --features "docs,hiptensor"
       - name: compile the hardware test suite (not run — no device on this runner)
         run: cargo test -p rstsr-hip --all-targets --no-run --release --features "docs,hiptensor"
       - name: facade hip feature (rt::hip prelude wiring; test skips without a device)

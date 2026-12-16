@@ -1,6 +1,6 @@
 //! Tensor descriptors: extent, stride, dtype and pointer alignment of one operand.
 
-use crate::backend::TENSOR_LOWER as tensor_backend;
+use crate::backend::{TENSOR, TENSOR_LOWER as tensor_backend};
 use crate::cutensor_wrap::dtype::CutensorDType;
 use crate::cutensor_wrap::error::{self, Stage};
 use crate::cutensor_wrap::handle::CutensorHandle;
@@ -45,14 +45,14 @@ fn validate_layout(extent: &[usize], stride: &[isize]) -> Result<(Vec<i64>, Vec<
         return Err(rstsr_error!(
             InvalidValue,
             "{tensor_backend}: tensor descriptor: negative stride {s} (flip the operand into a \
-             materialized copy first; cuTENSOR has no negative strides)"
+             materialized copy first; {TENSOR} has no negative strides)"
         ));
     }
     if let Some(&e) = extent.iter().find(|&&e| e == 0) {
         return Err(rstsr_error!(
             InvalidValue,
             "{tensor_backend}: tensor descriptor: zero extent {e} (empty operands are refused; \
-             cuTENSOR rejects them with a bare INVALID_VALUE)"
+             {TENSOR} rejects them with a bare INVALID_VALUE)"
         ));
     }
     Ok((extent.iter().map(|&e| e as i64).collect(), stride.iter().map(|&s| s as i64).collect()))

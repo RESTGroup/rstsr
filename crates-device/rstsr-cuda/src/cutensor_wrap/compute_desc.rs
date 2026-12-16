@@ -151,7 +151,7 @@ mod tests {
     #[test]
     fn descriptors_resolve_on_hardware() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return;
         }
         if !crate::cutensor_wrap::handle::libcutensor_available() {

@@ -50,12 +50,12 @@ mod names {
     pub(crate) const NO_LT_SET_ATTR: &str = "the loaded libhipblasLt does not export hipblasLtMatmulDescSetAttribute";
     pub(crate) const NO_BLAS_SET_MATH_MODE: &str = "the loaded libhipblas does not export hipblasSetMathMode";
     pub(crate) const TENSOR_PERFORMANT_WHY: &str =
-        "hipTensor has no performant strategy; spell it [Emulated, Effective] to emulate where possible \
-         and run native otherwise";
+        "hipTensor has no performant strategy; use the Effective policy instead";
     pub(crate) const SOLVER_XHETRF_MISSING: &str =
         "hipsolver: the Hermitian (complex) factorization needs `hipsolverDnXhetrf`, which this hipSOLVER \
          library does not export; the legacy `?sytrf` factors the symmetric matrix, not the Hermitian one";
     pub(crate) const CACHE_SUBDIR: &str = "hip";
+    pub(crate) const PINNED_PREFIX: &str = "hip-pinned";
 }
 
 #[cfg(not(rstsr_hip))]
@@ -109,6 +109,7 @@ mod names {
          which this cuSOLVER library does not export; the legacy `?sytrf` factors the symmetric \
          matrix, not the Hermitian one";
     pub(crate) const CACHE_SUBDIR: &str = "cuda";
+    pub(crate) const PINNED_PREFIX: &str = "cuda-pinned";
 }
 
 pub(crate) use names::*;
@@ -116,4 +117,50 @@ pub(crate) use names::*;
 /// The active backend's environment variable name for a suffix (`ARCH`, `LOG`, ...).
 pub(crate) fn env_name(suffix: &str) -> String {
     format!("{ENV_PREFIX}_{suffix}")
+}
+
+#[cfg(rstsr_hip)]
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hip_diagnostics_name_hip() {
+        assert_eq!(BACKEND, "HIP");
+        assert_eq!(ENV_PREFIX, "RSTSR_HIP");
+        assert_eq!(TENSOR, "hipTensor");
+        assert_eq!(LIBTENSOR, "libhiptensor");
+        assert_eq!(SOLVER, "hipSOLVER");
+        assert_eq!(LIBSOLVER, "libhipsolver");
+        assert_eq!(BLAS, "hipBLAS");
+        assert_eq!(LIBBLAS, "libhipblas");
+        assert_eq!(PINNED_PREFIX, "hip-pinned");
+        assert_eq!(CACHE_SUBDIR, "hip");
+        assert!(!TENSOR_PERFORMANT_WHY.contains("Emulated, Effective"), "{TENSOR_PERFORMANT_WHY}");
+    }
+}
+
+#[cfg(not(rstsr_hip))]
+#[cfg(test)]
+mod cuda_tests {
+    use super::names::*;
+
+    // Pin the CUDA diagnostics byte-for-byte: sharing with HIP must not churn them.
+    #[test]
+    fn cuda_diagnostics_are_unchanged() {
+        assert_eq!(BACKEND, "CUDA");
+        assert_eq!(ENV_PREFIX, "RSTSR_CUDA");
+        assert_eq!(TENSOR, "cuTENSOR");
+        assert_eq!(LIBTENSOR, "libcutensor");
+        assert_eq!(SOLVER, "cuSOLVER");
+        assert_eq!(LIBSOLVER, "libcusolver");
+        assert_eq!(TENSOR_NOT_LOADABLE, "libcutensor is not loadable on this machine (no fallback engine)");
+        assert_eq!(
+            TENSOR_PERFORMANT_WHY,
+            "cuTENSOR has no performant strategy; spell it [Emulated, Effective] to emulate where \
+             possible and run native otherwise"
+        );
+        assert_eq!(PINNED_PREFIX, "cuda-pinned");
+        assert_eq!(CACHE_SUBDIR, "cuda");
+    }
 }

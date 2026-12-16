@@ -1,9 +1,9 @@
-//! #189: the default generated-kernel target must be native CUBIN, so an
-//! older driver never has to JIT the toolkit's newer PTX.
+//! #189: the default generated-kernel target must be a native code object, so
+//! the driver never has to JIT an intermediate representation at run time.
 //!
 //! Both kernels named by the issue run and match the CPU. With
-//! `RSTSR_HIP_ARCH` unset, a fresh cache directory must contain `.cubin`
-//! artifacts and no `.ptx`.
+//! `RSTSR_HIP_ARCH` unset, a fresh cache directory must contain `.hsaco`
+//! artifacts (hipRTC-compiled ELF code objects) and no intermediate `.ptx`.
 
 use rstsr::prelude::*;
 use rstsr_hip::matmul::{MatMulDrivers, MatMulUseSyrk};
@@ -37,7 +37,7 @@ fn close(got: Vec<f64>, want: Vec<f64>, msg: &str) {
 }
 
 #[test]
-fn issue_189_default_kernels_are_cubin() {
+fn issue_189_default_kernels_are_hsaco() {
     require_hip!();
     if std::env::var("RSTSR_HIP_ARCH").map(|v| !v.trim().is_empty() && v != "auto").unwrap_or(false) {
         eprintln!("skipping: RSTSR_HIP_ARCH selects a non-default target");
@@ -67,22 +67,18 @@ fn issue_189_default_kernels_are_cubin() {
     let idx = vec![2isize, 0, 2, 63];
     close(host_nd(&rt::index_select(&a, 0, idx.clone())), host_nd(&rt::index_select(&a_cpu, 0, idx)), "index_select");
 
-    // The artifact is a `.hsaco` ELF code object; the issue's rule is "the
-    // default emits native binary artifacts, never PTX".
-    let (mut bins, mut ptxs) = (0usize, 0usize);
+    // hipRTC on a gfx target always emits an ELF code object, so the rule is
+    // "the default emits native `.hsaco` artifacts, never intermediate PTX".
+    let (mut hsacos, mut ptxs) = (0usize, 0usize);
     for entry in std::fs::read_dir(&cache).expect("cache directory") {
         let path = entry.expect("cache entry").path();
         match path.extension().and_then(|e| e.to_str()) {
-            Some("cubin") | Some("hsaco") => bins += 1,
+            Some("hsaco") => hsacos += 1,
             Some("ptx") => ptxs += 1,
             _ => {},
         }
     }
     let _ = std::fs::remove_dir_all(&cache);
-    if bins == 0 && ptxs > 0 {
-        eprintln!("skipping: auto fell back to PTX (NVRTC does not support this device)");
-        return;
-    }
-    assert!(bins > 0, "the default emitted no binary artifacts: {bins} binary, {ptxs} ptx");
-    assert_eq!(ptxs, 0, "the default emitted PTX artifacts: {bins} binary, {ptxs} ptx");
+    assert!(hsacos > 0, "the default emitted no `.hsaco` artifacts: {hsacos} hsaco, {ptxs} ptx");
+    assert_eq!(ptxs, 0, "the default emitted intermediate PTX artifacts: {hsacos} hsaco, {ptxs} ptx");
 }

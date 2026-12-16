@@ -1,6 +1,6 @@
 //! Operation descriptors: one cuTENSOR operation (its operands, modes, operators and compute).
 
-use crate::backend::TENSOR_LOWER as tensor_backend;
+use crate::backend::{LIBTENSOR, TENSOR_LOWER as tensor_backend};
 use crate::cutensor_wrap::descriptor::TensorDescriptor;
 use crate::cutensor_wrap::dtype::{CutensorDType, CutensorScalar};
 use crate::cutensor_wrap::error::{self, Stage};
@@ -466,7 +466,7 @@ impl OperationDescriptor {
         if !handle.has_symbol(b"cutensorCreateContractionTrinary\0") {
             return Err(rstsr_error!(
                 UnImplemented,
-                "{tensor_backend}: trinary contraction requires libcutensor >= 2.1.1"
+                "{tensor_backend}: trinary contraction requires {LIBTENSOR} >= 2.1.1"
             ));
         }
         check_contraction_trinary_operands(

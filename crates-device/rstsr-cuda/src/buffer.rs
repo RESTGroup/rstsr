@@ -1,5 +1,6 @@
 //! Raw device buffer.
 
+use crate::backend::BACKEND;
 use crate::error::{map_driver_error, map_driver_result_alloc};
 use crate::prelude_dev::*;
 use core::marker::PhantomData;
@@ -55,7 +56,7 @@ impl<T> CudaBuffer<T> {
     pub fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
-            .ok_or_else(|| rstsr_error!(MemoryError, "CUDA buffer length overflow: {len} elements"))?;
+            .ok_or_else(|| rstsr_error!(MemoryError, "{BACKEND} buffer length overflow: {len} elements"))?;
         let slice = if byte_len == 0 {
             stream.inner().null().map_err(map_driver_error)?
         } else {

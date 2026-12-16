@@ -42,9 +42,9 @@ Shared files: `test_allclose`, `test_device_basic`, `test_host_read`,
 `test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
 `test_matmul_forms`, `test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`,
 `test_pinned`, `test_reduce_complex`, `test_tri`. The three `test_kernels`
-tensordot cells skip behind the real `cutensor_wrap::handle::is_available()`
-baseline probe, so a device whose tensor-contraction library declines (HIP on
-`gfx1201`) skips instead of failing.
+tensordot cells run on the tensor-contraction engine, so on CUDA they fail hard
+when `libcutensor` is absent; only the HIP build (`rstsr_hip`) compiles in the
+baseline-probe skip for devices whose hipTensor probe declines.
 
 CUDA-only files, with the reason:
 
@@ -199,9 +199,9 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
 
   Set `CUDARC_CUDA_VERSION` to the installed toolkit's pin when it differs;
   CI compiles the targets with its pinned CUDA versions but has no GPU runner.
-  The `test_kernels` tensordot cases need a loadable `libcutensor`: they skip
-  behind the `cutensor_wrap::handle::is_available()` baseline probe when the
-  library is absent. cuTENSOR is a separate download, not part of the
+  The `test_kernels` tensordot cases run on the tensor-contraction engine and
+  fail hard when `libcutensor` cannot load (the baseline-probe skip is HIP-only).
+  cuTENSOR is a separate download, not part of the
   CUDA toolkit: point `LD_LIBRARY_PATH` at a directory with the unversioned
   `libcutensor.so` (cudarc probes that name and CUDA-major variants, not the
   library's own `.so.2` soname).

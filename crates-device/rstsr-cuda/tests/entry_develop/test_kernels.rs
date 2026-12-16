@@ -1453,21 +1453,24 @@ fn matmul_from_several_threads_on_one_device() {
 
 /* #region tensordot */
 
-/// The tier-0 promise: a contraction that is a GEMM over **views**, so no copy is made.
+/// Planner-accepted contractions against the CPU oracle.
 ///
-/// Every case here is one the planner accepts; the refusals are pinned by
-/// [`tensordot_refuses_a_contraction_that_needs_a_pack`]. What is being tested is not the
-/// arithmetic (cuBLAS owns that) but the *scheduling*: the axis reorder to `[free…, ctr…]` /
-/// `[ctr…, free…]`, the merge of each block into one `M`/`K`/`N` factor, and the handover to
-/// `matmul`.
+/// What is being tested is the *scheduling*: the axis reorder to `[free…, ctr…]` /
+/// `[ctr…, free…]`, and the merge of each side's contracted block into one `K` factor.
+/// Every case runs on the tensor-contraction engine (cuTENSOR/hipTensor), so the cell
+/// skips behind the HIP-only baseline-probe gate and fails hard on CUDA without
+/// `libcutensor`.
 #[test]
-fn tensordot_views_only_vs_cpu() {
+fn tensordot_planner_cases_vs_cpu() {
     require_device!();
-    // the baseline probe is the real hipTensor/cuTENSOR availability gate: a device
-    // whose library probe fails declines `tensordot` before any work
+    // HIP: the baseline probe is the real hipTensor availability gate. CUDA keeps its
+    // former fail-hard missing-cuTENSOR contract.
     if !crate::backend::cutensor_wrap::handle::is_available() {
-        eprintln!("skipping: the tensor-contraction library baseline probe fails on this device");
-        return;
+        #[cfg(rstsr_hip)]
+        {
+            eprintln!("skipping: the hipTensor baseline probe fails on this device");
+            return;
+        }
     }
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
@@ -1534,14 +1537,16 @@ fn tensordot_views_only_vs_cpu() {
 
 /// `ColMajor`: the planner is given col-major canonical blocks, and the geometry reverses and swaps
 /// them. A transposed answer is the failure mode, so the fixture is rectangular in every axis.
+/// Runs on the tensor-contraction engine; gated as in [`tensordot_planner_cases_vs_cpu`].
 #[test]
 fn tensordot_col_major_vs_cpu() {
     require_device!();
-    // the baseline probe is the real hipTensor/cuTENSOR availability gate: a device
-    // whose library probe fails declines `tensordot` before any work
     if !crate::backend::cutensor_wrap::handle::is_available() {
-        eprintln!("skipping: the tensor-contraction library baseline probe fails on this device");
-        return;
+        #[cfg(rstsr_hip)]
+        {
+            eprintln!("skipping: the hipTensor baseline probe fails on this device");
+            return;
+        }
     }
     let mut d = DeviceCuda::new(0);
     d.set_default_order(ColMajor);
@@ -1560,18 +1565,19 @@ fn tensordot_col_major_vs_cpu() {
     assert_eq!(got, host_nd(&rt::tensordot(&a_cpu, &b_cpu, ([2], [0]))), "col-major tensordot");
 }
 
-/// The former boundary case, now served: a `K` that is not one stride used to
-/// be refused by the view-GEMM tier (contracting `a`'s axes `[0, 2]` of
-/// `(2, 3, 4)` leaves the contracted axes with a hole between them in
-/// memory), and the cuTENSOR engine computes it against the CPU oracle.
+/// A `K` that is not one stride: contracting `a`'s axes `[0, 2]` of `(2, 3, 4)`
+/// leaves the contracted axes with a hole between them in memory. The
+/// tensor-contraction engine computes it against the CPU oracle; gated as in
+/// [`tensordot_planner_cases_vs_cpu`].
 #[test]
-fn tensordot_computes_a_contraction_the_gemm_tier_refused() {
+fn tensordot_computes_a_contraction_with_a_holed_k() {
     require_device!();
-    // the baseline probe is the real hipTensor/cuTENSOR availability gate: a device
-    // whose library probe fails declines `tensordot` before any work
     if !crate::backend::cutensor_wrap::handle::is_available() {
-        eprintln!("skipping: the tensor-contraction library baseline probe fails on this device");
-        return;
+        #[cfg(rstsr_hip)]
+        {
+            eprintln!("skipping: the hipTensor baseline probe fails on this device");
+            return;
+        }
     }
     let d = DeviceCuda::new(0);
     let a_cpu: Tensor<f64, _, _> =

@@ -10,7 +10,7 @@ pub static TESTCFG: LazyLock<TestCfg<DeviceType>> = LazyLock::new(|| {
     let mut device = DeviceType::default();
     device.set_default_order(RowMajor);
     // NaN argmax/argmin on a non-C-contiguous operand is not supported by the
-    // CUDA kernel (it asks the caller to `to_contig` first); skip these two.
+    // generated kernel (it asks the caller to `to_contig` first); skip these two.
     TestCfg::init(
         device,
         vec!["reduction::custom_argmax_nan::test_nan_skipped", "reduction::custom_argmin_nan::test_nan_skipped"],

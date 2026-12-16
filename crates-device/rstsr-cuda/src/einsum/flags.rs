@@ -278,14 +278,20 @@ mod tests {
         }
     }
 
-    /// `Performant` never fits, on every output; the reason names the escape
-    /// hatch.
+    /// `Performant` never fits, on every output; the reason names the next
+    /// policy to try.
     #[test]
     fn performant_never_fits() {
         for output in OutputType::ALL {
             let reason = why(output, ComputeMode::performant(), (10, 0));
             assert_eq!(reason, PERFORMANT_WHY);
+            #[cfg(not(rstsr_hip))]
             assert!(reason.contains("[Emulated, Effective]"), "{reason}");
+            #[cfg(rstsr_hip)]
+            assert!(
+                reason.contains("Effective") && !reason.contains("[Emulated, Effective]"),
+                "HIP must not recommend the Emulated route: {reason}"
+            );
         }
     }
 

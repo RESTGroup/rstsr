@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn relayout2d_pack_and_unpack() {
         if !crate::registry::is_available() {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
             return;
         }
         use rstsr::prelude::*;

@@ -958,7 +958,7 @@ where
         core::ptr::copy_nonoverlapping(core::ptr::addr_of!(*v) as *const u8, vbytes.as_mut_ptr(), nbytes);
     }
     #[cfg(feature = "launch_trace")]
-    eprintln!("[rstsr-cuda] fill entry={entry} n={n}");
+    eprintln!("[{backend}] fill entry={entry} n={n}");
     // the vector entry works in pairs; size the grid from the pair count
     let launch_n = if vec_fill { n / 2 } else { n };
     let mut launch = FlatLaunch::new(exec, &f, launch_n);
@@ -2065,7 +2065,7 @@ where
         _ => "rstsr_clip_ss_pn",
     };
     #[cfg(feature = "launch_trace")]
-    eprintln!("[rstsr-cuda] clip2s_out entry={entry} n={n}");
+    eprintln!("[{backend}] clip2s_out entry={entry} n={n}");
     #[cfg(feature = "launch_trace")]
     let _ = entry;
     // both stages read/write the local `val` (sequential in the template);
