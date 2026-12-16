@@ -97,7 +97,7 @@ stacks.
 | `creation` | `test_arange`, `test_eye`, `test_full`, `test_from_scalar`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
-| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer` |
+| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_where` |
@@ -123,7 +123,8 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
-| `linalg` | `test_trace`, `test_vecdot` | only `f32`/`f64` reductions are implemented |
+| `linalg` | `test_trace` | only `f32`/`f64` reductions are implemented |
+| `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
 | `reduction` | `test_associated_methods` | custom integer reduction is not implemented |
 | `reduction` | `test_max`, `test_min`, `test_prod`, `test_sum` | integer reductions are not implemented (`ReduceAcc` covers `f32`/`f64`) |

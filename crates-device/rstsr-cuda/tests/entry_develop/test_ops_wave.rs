@@ -1801,3 +1801,386 @@ fn regression_linspace_close() {
         assert_close_f32(&g, &c, s, e, n);
     }
 }
+
+/// Arithmetic negation (`-a`, `rt::neg`, `.neg()`): free/operator/method,
+/// owned-in-place and strided forms; signed integers, floats, complex and
+/// half (unsigned/bool stay excluded by the CPU-compatible `Neg` bound).
+/// The signed minimum is a defined value (wrap), not C unary-minus UB.
+#[test]
+fn core_neg_api_forms() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    // i32: operator, free function, method (borrowed -> fresh output)
+    let ig = rt::asarray((vec![1i32, -4, 0, 7], &dg));
+    let ic = rt::asarray((vec![1i32, -4, 0, 7], &dc));
+    assert_eq!(host(&-&ig), host(&-&ic), "neg operator");
+    assert_eq!(host(&rt::neg(&ig)), host(&rt::neg(&ic)), "rt::neg");
+    assert_eq!(host(&TensorNegAPI::neg(&ig)), host(&TensorNegAPI::neg(&ic)), "neg method");
+
+    // owned destination reuses the buffer in place (op_muta)
+    let og = rt::asarray((vec![5i32, -6], &dg));
+    let neg_owned = -og;
+    assert_eq!(host(&neg_owned), vec![-5, 6], "neg owned in place");
+
+    // strided view (stepped + flipped)
+    let base_g = rt::arange((0i32, 12, 1, &dg)).into_shape([3, 4]);
+    let base_c = rt::arange((0i32, 12, 1, &dc)).into_shape([3, 4]);
+    let st_g = base_g.i((.., slice!(None, None, 2)));
+    let st_c = base_c.i((.., slice!(None, None, 2)));
+    assert_eq!(crate::host_nd(&-&st_g), crate::host_nd(&-&st_c), "neg strided");
+
+    // float, complex, half
+    let fg = rt::asarray((vec![1.5f64, -0.0, f64::NAN], &dg));
+    let fc = rt::asarray((vec![1.5f64, -0.0, f64::NAN], &dc));
+    let ng = host(&rt::neg(&fg));
+    for (x, y) in ng.iter().zip(host(&rt::neg(&fc))) {
+        assert!((x.is_nan() && y.is_nan()) || *x == y, "neg f64 {x} vs {y}");
+    }
+    assert_eq!(ng[1].to_bits(), 0.0f64.to_bits(), "neg preserves the sign flip of -0.0");
+    use num::Complex;
+    let zg = rt::asarray((vec![Complex::new(1.0f64, 2.0), Complex::new(-3.0, -4.0)], &dg));
+    let zc = rt::asarray((vec![Complex::new(1.0f64, 2.0), Complex::new(-3.0, -4.0)], &dc));
+    assert_eq!(host(&rt::neg(&zg)), host(&rt::neg(&zc)), "neg c64");
+    let h = half::f16::from_f32;
+    let hg = rt::asarray((vec![h(1.5), h(-2.5)], &dg));
+    let hc = rt::asarray((vec![h(1.5), h(-2.5)], &dc));
+    assert_eq!(host(&rt::neg(&hg)), host(&rt::neg(&hc)), "neg f16");
+
+    // signed minimum is defined (wraps, NumPy-style); the CPU device would
+    // panic on `-MIN` in a debug build, so this cell is pinned
+    let ming = rt::asarray((vec![i32::MIN, 1, -3], &dg));
+    assert_eq!(host(&rt::neg(&ming)), vec![i32::MIN, -1, 3], "neg i32::MIN");
+    let mini8g = rt::asarray((vec![i8::MIN, 0, -1], &dg));
+    assert_eq!(host(&rt::neg(&mini8g)), vec![i8::MIN, 0, 1], "neg i8::MIN");
+    // the shared expression also defines ext_neg at the minimum
+    assert_eq!(host(&rt::ext_neg(&mini8g)), vec![i8::MIN, 0, 1], "ext_neg i8::MIN");
+}
+
+/// `ext_bitand`/`ext_bitor`/`ext_bitxor` follow the CPU promotion table
+/// (bool pairs, bool/integer, mixed integer widths), with tensor-tensor,
+/// tensor-scalar and scalar-tensor forms.
+#[test]
+fn core_ext_bitwise_promoted() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    // bool & bool -> bool
+    let bg = rt::asarray((vec![true, false, true], &dg));
+    let bc = rt::asarray((vec![true, false, true], &dc));
+    let b2g = rt::asarray((vec![true, true, false], &dg));
+    let b2c = rt::asarray((vec![true, true, false], &dc));
+    assert_eq!(host(&rt::ext_bitand(&bg, &b2g)), host(&rt::ext_bitand(&bc, &b2c)), "bool&bool");
+    assert_eq!(host(&rt::ext_bitor(&bg, &b2g)), host(&rt::ext_bitor(&bc, &b2c)), "bool|bool");
+    assert_eq!(host(&rt::ext_bitxor(&bg, &b2g)), host(&rt::ext_bitxor(&bc, &b2c)), "bool^bool");
+
+    // bool with integer promotes to the integer
+    let ig = rt::asarray((vec![6i32, -1, 0], &dg));
+    let ic = rt::asarray((vec![6i32, -1, 0], &dc));
+    let rg: Tensor<i32, _, _> = rt::ext_bitand(&bg, &ig);
+    let rc: Tensor<i32, _, _> = rt::ext_bitand(&bc, &ic);
+    assert_eq!(host(&rg), host(&rc), "bool&i32 -> i32");
+
+    // mixed widths promote (i8 ^ u8 -> i16)
+    let a8g = rt::asarray((vec![0x0Fi8, -2], &dg));
+    let a8c = rt::asarray((vec![0x0Fi8, -2], &dc));
+    let b8g = rt::asarray((vec![0xF0u8, 3], &dg));
+    let b8c = rt::asarray((vec![0xF0u8, 3], &dc));
+    let xg: Tensor<i16, _, _> = rt::ext_bitxor(&a8g, &b8g);
+    let xc: Tensor<i16, _, _> = rt::ext_bitxor(&a8c, &b8c);
+    assert_eq!(host(&xg), host(&xc), "i8^u8 -> i16");
+    let og: Tensor<i16, _, _> = rt::ext_bitor(&a8g, &b8g);
+    let oc: Tensor<i16, _, _> = rt::ext_bitor(&a8c, &b8c);
+    assert_eq!(host(&og), host(&oc), "i8|u8 -> i16");
+
+    // tensor-scalar and scalar-tensor forms
+    assert_eq!(host(&rt::ext_bitand(&ig, 3i32)), host(&rt::ext_bitand(&ic, 3i32)), "tensor&scalar");
+    assert_eq!(host(&rt::ext_bitor(5i32, &ig)), host(&rt::ext_bitor(5i32, &ic)), "scalar|tensor");
+    assert_eq!(
+        host(&rt::ext_bitxor(&ig, 0xFu8)),
+        host(&rt::ext_bitxor(&ic, 0xFu8)),
+        "mixed-width scalar (i32 ^ u8 -> i32)"
+    );
+
+    // strided operand
+    let base_g = rt::arange((0i64, 12, 1, &dg)).into_shape([3, 4]);
+    let base_c = rt::arange((0i64, 12, 1, &dc)).into_shape([3, 4]);
+    let st_g = base_g.i((.., slice!(None, None, 2)));
+    let st_c = base_c.i((.., slice!(None, None, 2)));
+    assert_eq!(
+        crate::host_nd(&rt::ext_bitand(&st_g, &st_g)),
+        crate::host_nd(&rt::ext_bitand(&st_c, &st_c)),
+        "strided ext_bitand"
+    );
+}
+
+/// `ext_shl`/`ext_shr` mirror the CPU array-API shift rules, not the
+/// masked ordinary shifts: a left count that is negative, unrepresentable
+/// or reaches the promoted width yields 0; a right count saturates at
+/// width-1 (signed values sign-fill). Mixed-width and bool operands
+/// promote like the CPU.
+#[test]
+fn core_ext_shift_cpu_rules() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    let valg = rt::asarray((vec![3i32, -9, 12345], &dg));
+    let valc = rt::asarray((vec![3i32, -9, 12345], &dc));
+
+    // ordinary in-range counts: CPU parity through every call form
+    let cnt = rt::asarray((vec![0i32, 1, 4], &dg));
+    let cntc = rt::asarray((vec![0i32, 1, 4], &dc));
+    assert_eq!(host(&rt::ext_shl(&valg, &cnt)), host(&rt::ext_shl(&valc, &cntc)), "ext_shl basic");
+    assert_eq!(host(&rt::ext_shr(&valg, &cnt)), host(&rt::ext_shr(&valc, &cntc)), "ext_shr basic");
+    assert_eq!(host(&rt::ext_shl(&valg, 2i32)), host(&rt::ext_shl(&valc, 2i32)), "ext_shl tensor-scalar");
+    assert_eq!(host(&rt::ext_shl(1i32, &cnt)), host(&rt::ext_shl(1i32, &cntc)), "ext_shl scalar-tensor");
+    assert_eq!(host(&rt::ext_shr(&valg, 2i32)), host(&rt::ext_shr(&valc, 2i32)), "ext_shr tensor-scalar");
+    assert_eq!(host(&rt::ext_shr(12345i32, &cnt)), host(&rt::ext_shr(12345i32, &cntc)), "ext_shr scalar-tensor");
+
+    // negative, exact-width, and huge-positive counts (promoted width 64):
+    // shl -> 0, shr -> clamp at 63
+    let badg = rt::asarray((vec![-1i64, 64, i64::MAX], &dg));
+    let badc = rt::asarray((vec![-1i64, 64, i64::MAX], &dc));
+    let slg = host(&rt::ext_shl(&valg, &badg));
+    let slc = host(&rt::ext_shl(&valc, &badc));
+    assert_eq!(slg, slc, "ext_shl out-of-range counts vs cpu");
+    assert_eq!(slg, vec![0, 0, 0], "ext_shl out-of-range pinned");
+    let srg = host(&rt::ext_shr(&valg, &badg));
+    let src = host(&rt::ext_shr(&valc, &badc));
+    assert_eq!(srg, src, "ext_shr out-of-range counts vs cpu");
+    // counts clamp to width-1: 3 >> 63 = 0, -9 >> 63 = -1 (sign fill)
+    assert_eq!(srg, vec![0, -1, 0], "ext_shr clamp pinned");
+
+    // negative dividend, signed right shift saturates to all-ones
+    let one = rt::asarray((vec![-2i32], &dg));
+    let onec = rt::asarray((vec![-2i32], &dc));
+    let huge = rt::asarray((vec![u32::MAX], &dg));
+    let hugc = rt::asarray((vec![u32::MAX], &dc));
+    assert_eq!(host(&rt::ext_shr(&one, &huge)), host(&rt::ext_shr(&onec, &hugc)), "ext_shr -2 huge count");
+    assert_eq!(host(&rt::ext_shr(&one, &huge)), vec![-1], "ext_shr -2 saturate pinned");
+
+    // mixed-width promotion (i8 << u16 -> i32) and bool-to-int
+    let a8g = rt::asarray((vec![1i8, 3, -2], &dg));
+    let a8c = rt::asarray((vec![1i8, 3, -2], &dc));
+    let w16g = rt::asarray((vec![1u16, 2, 40], &dg));
+    let w16c = rt::asarray((vec![1u16, 2, 40], &dc));
+    let pg: Tensor<i32, _, _> = rt::ext_shl(&a8g, &w16g);
+    let pc: Tensor<i32, _, _> = rt::ext_shl(&a8c, &w16c);
+    assert_eq!(host(&pg), host(&pc), "i8<<u16 -> i32 (40 >= 32 gives 0)");
+    let bg = rt::asarray((vec![true, false, true], &dg));
+    let bc = rt::asarray((vec![true, false, true], &dc));
+    let cnt8g = rt::asarray((vec![1i8, 0, 3], &dg));
+    let cnt8c = rt::asarray((vec![1i8, 0, 3], &dc));
+    let bshg: Tensor<i8, _, _> = rt::ext_shl(&bg, &cnt8g);
+    let bshc: Tensor<i8, _, _> = rt::ext_shl(&bc, &cnt8c);
+    assert_eq!(host(&bshg), host(&bshc), "bool<<i8 -> i8");
+}
+
+/// Consuming remainder: owned-left (`rt::rem(a, &b)` -> LConsume),
+/// owned-right (`rt::rem(&a, b)` -> RConsume) and scalar-left operator
+/// routes (`5 % owned`), with zero divisors and `MIN % -1` defined as 0.
+#[test]
+fn core_consume_rem_forms() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    // owned-left and owned-right routes (noncommutative: check both orders)
+    let ag = rt::asarray((vec![-7i32, 7, -3, 9], &dg));
+    let ac = rt::asarray((vec![-7i32, 7, -3, 9], &dc));
+    let bg = rt::asarray((vec![3i32, 4, 3, 5], &dg));
+    let bc = rt::asarray((vec![3i32, 4, 3, 5], &dc));
+    let lg = host(&rt::rem(ag, &bg));
+    let lc = host(&rt::rem(ac, &bc));
+    assert_eq!(lg, lc, "rem owned-left vs cpu");
+    assert_eq!(lg, vec![-1, 3, 0, 4], "rem owned-left pinned (Rust truncated %)");
+    let rg = host(&rt::rem(&bg, rt::asarray((vec![2i32, 3, 5, 7], &dg))));
+    let rc = host(&rt::rem(&bc, rt::asarray((vec![2i32, 3, 5, 7], &dc))));
+    assert_eq!(rg, rc, "rem owned-right vs cpu");
+    assert_eq!(rg, vec![1, 1, 3, 5], "rem owned-right pinned");
+
+    // float owned-route remainder takes the divisor's sign (NumPy); the
+    // CPU owned route keeps Rust `%` — see the lib.rs divergence list
+    let fg = rt::asarray((vec![-5.5f64, 5.5, -3.0], &dg));
+    let f2g = rt::asarray((vec![2.0f64, -2.0, 2.0], &dg));
+    let fgot = host(&rt::rem(fg, &f2g));
+    assert_eq!(fgot, vec![0.5, -0.5, 1.0], "rem owned-left float (NumPy sign-of-divisor)");
+
+    // scalar-left operator route on an owned tensor (`OpRConsumeRemAPI`)
+    let og = rt::asarray((vec![7i32, -7, 5], &dg));
+    let oc = rt::asarray((vec![7i32, -7, 5], &dc));
+    assert_eq!(host(&(5i32 % og.clone())), host(&(5i32 % oc)), "scalar % owned vs cpu");
+    assert_eq!(host(&(5i32 % og)), vec![5, 5, 0], "scalar % owned pinned");
+    // owned % scalar reuses the owned buffer (LConsume route)
+    let og2 = rt::asarray((vec![7i32, -7, 0], &dg));
+    assert_eq!(host(&rt::rem(og2, 3i32)), vec![1, -1, 0], "owned % scalar");
+
+    // zero divisor and MIN % -1 are defined as 0 (NumPy); the CPU device
+    // would panic in a debug build, so these cells are pinned. The owned-left
+    // cells take LConsume, the owned-right cells RConsume.
+    let zg = rt::asarray((vec![5i32, -5], &dg));
+    let z0 = rt::asarray((vec![0i32, 0], &dg));
+    assert_eq!(host(&rt::rem(zg, &z0)), vec![0, 0], "rem by zero");
+    let ming = rt::asarray((vec![i32::MIN, 5], &dg));
+    let mone = rt::asarray((vec![-1i32, -1], &dg));
+    assert_eq!(host(&rt::rem(ming, &mone)), vec![0, 0], "rem MIN % -1");
+    let mini8 = rt::asarray((vec![i8::MIN], &dg));
+    let onei8 = rt::asarray((vec![-1i8], &dg));
+    assert_eq!(host(&rt::rem(mini8, &onei8)), vec![0], "rem i8 MIN % -1");
+    let minus_one_owned = rt::asarray((vec![-1i32], &dg));
+    assert_eq!(host(&(i32::MIN % minus_one_owned)), vec![0], "scalar MIN % owned -1");
+
+    // true owned-right route (`rt::rem(&a, owned_b)` -> RConsume)
+    let zg_r = rt::asarray((vec![5i32, -5], &dg));
+    let z0_r = rt::asarray((vec![0i32, 0], &dg));
+    assert_eq!(host(&rt::rem(&zg_r, z0_r)), vec![0, 0], "rem owned-right by zero");
+    let ming_r = rt::asarray((vec![i32::MIN, 5], &dg));
+    let mone_r = rt::asarray((vec![-1i32, -1], &dg));
+    assert_eq!(host(&rt::rem(&ming_r, mone_r)), vec![0, 0], "rem owned-right MIN % -1");
+    let mini8_r = rt::asarray((vec![i8::MIN], &dg));
+    let onei8_r = rt::asarray((vec![-1i8], &dg));
+    assert_eq!(host(&rt::rem(&mini8_r, onei8_r)), vec![0], "rem owned-right i8 MIN % -1");
+
+    // scalar-left route zero cases (`x % owned_b` -> OpRConsumeRemAPI::op_muta_numb)
+    let z0_scalar = rt::asarray((vec![0i32, 0], &dg));
+    assert_eq!(host(&(5i32 % z0_scalar)), vec![0, 0], "scalar % owned zero divisor");
+    let vals_scalar = rt::asarray((vec![7i32, -7], &dg));
+    assert_eq!(host(&(0i32 % vals_scalar)), vec![0, 0], "scalar zero % owned");
+    // float zero divisor stays NaN (NumPy)
+    let fz = rt::asarray((vec![1.5f64], &dg));
+    let fz0 = rt::asarray((vec![0.0f64], &dg));
+    let got = host(&rt::rem(fz, &fz0));
+    assert!(got[0].is_nan(), "rem float by zero is NaN, got {got:?}");
+}
+
+/// Right-consuming shifts (`&a << owned_b`, `1 << a`): the owned right
+/// operand is both destination and count provider; the ordinary CUDA
+/// masked-count semantics are preserved (negative counts wrap into
+/// range, full-width counts mask to zero).
+#[test]
+fn core_rconsume_shift_masked() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    // in-range counts: CPU parity for tensor and scalar-left forms
+    let valg = rt::asarray((vec![1i32, 3, -5], &dg));
+    let valc = rt::asarray((vec![1i32, 3, -5], &dc));
+    let cntg = rt::asarray((vec![0i32, 2, 3], &dg));
+    let cntc = rt::asarray((vec![0i32, 2, 3], &dc));
+    let lg = host(&(&valg << cntg));
+    let lc = host(&(&valc << cntc));
+    assert_eq!(lg, lc, "rconsume shl vs cpu");
+    assert_eq!(lg, vec![1, 12, -40], "rconsume shl pinned");
+    let rg = host(&(&valg >> rt::asarray((vec![1i32, 1, 1], &dg))));
+    let rc = host(&(&valc >> rt::asarray((vec![1i32, 1, 1], &dc))));
+    assert_eq!(rg, rc, "rconsume shr vs cpu (negative value sign-fills)");
+    assert_eq!(host(&(1i32 << rt::asarray((vec![0i32, 4, 1], &dg)))), vec![1, 16, 2], "scalar shl owned");
+    assert_eq!(host(&(-16i32 >> rt::asarray((vec![0i32, 1, 4], &dg)))), vec![-16, -8, -1], "scalar shr owned");
+
+    // count boundaries under the masked rule (CPU debug build would panic
+    // on an out-of-range shift, so these cells are pinned)
+    let counts = || rt::asarray((vec![0i32, 1, 31, 32, 33, -1], &dg));
+    let one = rt::asarray((vec![1i32, 1, 1, 1, 1, 1], &dg));
+    // 1 << counts [0,1,31,32,33,-1] masks to [0,1,31,0,1,31]
+    assert_eq!(host(&(one << counts())), vec![1, 2, i32::MIN, 1, 2, i32::MIN], "rconsume shl masked counts");
+    // -1 >> any masked count stays -1 (31-bit arithmetic fill)
+    let minus_one = rt::asarray((vec![-1i32, -1, -1, -1, -1, -1], &dg));
+    assert_eq!(host(&(minus_one >> counts())), vec![-1, -1, -1, -1, -1, -1], "rconsume shr masked counts");
+
+    // destination pointer reuse: the owned count tensor is consumed and
+    // returned as the result; the borrowed value operand is untouched
+    let valg2 = rt::asarray((vec![7i64, -7], &dg));
+    let val_before = host(&valg2);
+    let cnt_owned = rt::asarray((vec![1i64, 2], &dg));
+    let result = &valg2 << cnt_owned;
+    assert_eq!(host(&result), vec![14, -28], "destination reuse values");
+    assert_eq!(host(&valg2), val_before, "value operand untouched");
+    // the consumed tensor keeps its own storage identity as the output
+    assert_eq!(result.size(), 2, "result is the owned destination");
+}
+
+/// Mixed-width right-consuming shifts (i32 value, i64 owned count): the
+/// value must be cast to the destination width before shifting, so
+/// destination-width counts (32, 40) stay defined. The public `>>`
+/// operator cannot express this form (Rust `Shr` keeps the value's output
+/// type), so the device traits are driven directly.
+#[test]
+fn core_rconsume_shift_mixed_width() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+
+    // tensor method (`op_muta_refb`): count 32 would be UB for an `int`
+    // shifted in its own width, but is ordinary for the i64 destination
+    let val = rt::asarray((vec![5i32, -5], &dg));
+    let cnt = rt::asarray((vec![32i64, 40], &dg));
+    let (storage_a, la) = val.into_raw_parts();
+    let (mut storage_b, lb) = cnt.into_raw_parts();
+    OpRConsumeShrAPI::<i32, i64, _>::op_muta_refb(&dg, storage_b.raw_mut(), &lb, storage_a.raw(), &la).rstsr_unwrap();
+    let result = Tensor::new(storage_b, lb);
+    assert_eq!(host(&result), vec![0, -1], "shr mixed-width tensor form");
+
+    // scalar-left method (`op_muta_numb`): scalar i32 value, i64 counts
+    let cnt = rt::asarray((vec![32i64, 40, 63], &dg));
+    let (mut storage_b, lb) = cnt.into_raw_parts();
+    OpRConsumeShrAPI::<i32, i64, _>::op_muta_numb(&dg, storage_b.raw_mut(), &lb, 5i32).rstsr_unwrap();
+    let result = Tensor::new(storage_b, lb);
+    assert_eq!(host(&result), vec![0, 0, 0], "shr mixed-width scalar-left form");
+}
+
+/// The combined device markers (`DeviceNumAPI`, `DeviceComplexFloatAPI`)
+/// admit every supported dtype (compile-time surface, static dimension).
+#[test]
+fn device_markers_cover_supported_dtypes() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    use rstsr_cuda::dtype::CudaDType;
+    fn assert_num<T>(d: &DeviceCuda)
+    where
+        T: num::Num + CudaDType,
+        DeviceCuda: DeviceNumAPI<T, IxD> + DeviceNumAPI<T, Ix2>,
+    {
+        let _ = d;
+    }
+    fn assert_complex_float<T>(d: &DeviceCuda)
+    where
+        T: num::complex::ComplexFloat,
+        DeviceCuda: DeviceComplexFloatAPI<T, Ix2> + DeviceComplexFloatAPI<T, IxD>,
+    {
+        let _ = d;
+    }
+    assert_num::<i8>(&dg);
+    assert_num::<i16>(&dg);
+    assert_num::<i32>(&dg);
+    assert_num::<i64>(&dg);
+    assert_num::<isize>(&dg);
+    assert_num::<u8>(&dg);
+    assert_num::<u16>(&dg);
+    assert_num::<u32>(&dg);
+    assert_num::<u64>(&dg);
+    assert_num::<usize>(&dg);
+    assert_num::<f32>(&dg);
+    assert_num::<f64>(&dg);
+    assert_num::<num::Complex<f32>>(&dg);
+    assert_num::<num::Complex<f64>>(&dg);
+    assert_num::<half::f16>(&dg);
+    assert_num::<half::bf16>(&dg);
+    assert_complex_float::<f32>(&dg);
+    assert_complex_float::<f64>(&dg);
+    assert_complex_float::<num::Complex<f32>>(&dg);
+    assert_complex_float::<num::Complex<f64>>(&dg);
+
+    // the marker is usable as a generic bound on real code paths
+    fn fill_generic<T>(device: &DeviceCuda, v: T) -> Tensor<T, DeviceCuda>
+    where
+        T: Clone + num::Num + Send + Sync + 'static + rstsr_cuda::dtype::CudaDType,
+        DeviceCuda: DeviceNumAPI<T>,
+    {
+        rt::full(([2, 3], v, device))
+    }
+    let _ = fill_generic::<f64>(&dg, 1.5);
+    let _ = fill_generic::<num::Complex<f64>>(&dg, num::Complex::new(1.0, -1.0));
+}

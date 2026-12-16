@@ -29,7 +29,10 @@
 //!   `pow` does not admit half output or bool-only operands. Half `clip`/`pow` and the other
 //!   promoting binary families (`maximum`, `minimum`, `atan2`, ...) are deferred, so those families
 //!   remain same-dtype. `ext_add`/`ext_sub`/`ext_mul`/`ext_div` do follow the CPU promotion table
-//!   (`integer`/`float`, `real`/`complex` pairs).
+//!   (`integer`/`float`, `real`/`complex` pairs). `ext_bitand`/`ext_bitor`/`ext_bitxor` also follow
+//!   that table (results stay bool/integer), and `ext_shl`/`ext_shr` follow the CPU array-API shift
+//!   rules (out-of-range left counts give 0, right counts saturate), unlike the ordinary
+//!   `shl`/`shr` operators, whose shift count is masked to the element width.
 //! - Integer `pow` outputs truncate the exponent to `u32` and wrap on overflow, matching the CPU
 //!   `ext_pow` truncation (CPU debug builds panic on overflow). A signed integer tensor exponent
 //!   costs one gathered D2H scan and one synchronization, O(broadcast-exponent numel), before the
@@ -42,8 +45,28 @@
 //!   to float.
 //! - Float-to-integer casts use the C conversion rather than Rust's saturating `as` (`NaN -> 0` and
 //!   out-of-range clamping differ); integer-to-float and width changes follow the CPU.
-//! - Integer division and remainder by zero yield `0` (NumPy); the CPU reference devices panic on
-//!   Rust's `/` and `%`.
+//! - Integer division and remainder by zero yield `0` (NumPy), and signed `MIN % -1` is defined as
+//!   `0` there; the CPU reference devices panic on Rust's `/` and `%` (and wrap at the type minimum
+//!   in release). Arithmetic negation (`-a`, `ext_neg`) is likewise defined at the signed-integer
+//!   minimum (wrap).
+//! - Consuming floating-point remainder (`rt::rem(a, b)` owned forms, `x % owned`) takes the sign
+//!   of the divisor (NumPy, through the shared remainder kernel), while the CPU consuming routes
+//!   keep Rust `%` and take the dividend's sign. Integer consuming remainders agree.
+//! - `vecdot`/`vecdot_from` (same dtype) run on a planned reduction kernel that checks its layouts
+//!   up front. It refuses a destination that is not a dense row-major run in shape order
+//!   (`InvalidLayout`; rank 0 is accepted), a contracted part that is not one
+//!   arithmetic-progression block (axis order is free; a rank-0 part is one element and size-1 axes
+//!   are ignored), operands whose contracted axes enumerate in different memory orders (size-1 axes
+//!   impose no order), an operand output part that is not a row-major arithmetic-progression run in
+//!   shape order, and layouts with no unit-stride run on either the contracted or the output side
+//!   (`UnImplemented` for each of the last four). An empty contraction fills zero and an empty
+//!   output is a no-op; both bypass those layout checks. A launch grid above `u32` is refused with
+//!   `UnImplemented` as well.
+//! - Only same-dtype `vecdot`/`vecdot_from` are implemented; the dtype-promoting `ext_vecdot` is
+//!   not.
+//! - Half and bfloat16 are served by `neg` and by `vecdot` (which accumulates in the output type),
+//!   but `ext_neg` and the remainder family (`rem`, consuming forms) keep the `CudaArith` bound,
+//!   which excludes half; half `ext_neg`/remainder support is deferred.
 //! - Integer `matmul` wraps on overflow (C semantics, as NumPy does); the CPU reference devices
 //!   panic in debug builds.
 //! - `fill`/`ones`/`zeros` take the kernel path for every supported dtype (complex included).
@@ -57,9 +80,9 @@
 //! |---|---|
 //! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
-//! | elementwise | arithmetic, comparison, transcendentals, unary float families, promoting `where`/`clip`/`pow` (real clip and numeric pow outputs; half clip/pow excluded) |
+//! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow` (real clip and numeric pow outputs; half clip/pow excluded), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
 //! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes); `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand |
-//! | linalg | `outer`, `cross`, `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
+//! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
 //! | indexing | `index_select`, `index_put` |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
@@ -109,6 +132,12 @@
 //!   discrepancy at the level of ordinary summation error. The trade is deliberate. What a caller
 //!   gets instead is a result that is stable across runs and across devices of the same capability.
 //!
+//! Half and bfloat16 `vecdot` accumulates in the output type itself (`f16`/`bf16`), as the CPU
+//! devices do, with the shuffle-tree order above; the CPU serial device uses an eight-way unrolled
+//! fold on contiguous contractions (sequentially on strided paths), so the results can differ by
+//! half-precision rounding. The half `matmul` and cuTENSOR `einsum` paths apply `f32` opmath
+//! instead (accumulate in `f32` and round at the store).
+//!
 //! FMA contraction belongs to this tier too. `-fmad=true` is NVRTC's **default**, so `l2_norm`,
 //! `var` and `vecdot` may compute `fma(x, x, a)` where the CPU computes `fl(a + fl(x * x))` — one
 //! rounding instead of two. `RSTSR_CUDA_STRICT_FP=1` disables it at a throughput cost; the tree
@@ -123,14 +152,18 @@
 //! exact by construction. Reproducibility *across runs* is guaranteed; identity *with the CPU* is
 //! not, and buying it would cost the kernel.
 //!
-//! # Linalg: failures without a synchronization
+//! # Linalg: failure reporting
 //!
-//! Every linalg entry is enqueued and returns; nothing waits for the device — except the cuSOLVER
-//! eigensolver calls, which block the host themselves (their workspace query does not; see
-//! `cusolver_wrap/doc.md`). A matrix that fails (a Cholesky factorization of a matrix that is not
+//! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls block
+//! the host themselves (their workspace query does not; see `cusolver_wrap/doc.md`). A
+//! `sysv`/`hesv` solve with a right-hand side also drains its execution stream before
+//! `Xsytrs`/`Xhetrs` and the legacy stream afterward on either outcome. The first orders the pivot
+//! producer; the second is an explicit sanitizer-ordering barrier. Neither reads `info`.
+//! A matrix that fails (a Cholesky factorization of a matrix that is not
 //! positive definite) is NaN-filled by a kernel that runs right after the library call, and the
-//! first failure since the previous query is recorded in that stream's poison slot. The entries
-//! never raise: read the record with `linalg::poisoned_f(&device)` (the one synchronizing read; it
+//! first failure since the previous query is recorded in that stream's poison slot. Numerical
+//! failures do not raise by default: read the record with `linalg::poisoned_f(&device)` (a
+//! synchronizing failure-query read; it
 //! clears the record), or set the `linalg_check_info` flag for the CPU behaviour instead — the
 //! `info` value is read back and the call raises `InvalidValue`, at the price of one read-back per
 //! output. For the eigensolvers that read-back adds no wait: the routine already blocked the host.

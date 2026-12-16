@@ -6,6 +6,7 @@ use crate::buffer::CudaBuffer;
 use crate::dtype::{CudaArith, CudaCmp, CudaComplexFrom, CudaDType, CudaFloat, CudaReal, CudaTranscend};
 use crate::kernels::elementwise;
 use crate::prelude_dev::*;
+use num::Zero;
 
 // /* #region binary arithmetic */
 #[duplicate_item(
@@ -755,7 +756,9 @@ where
     }
 }
 
-/// `ext_neg`: two's-complement wrap for unsigned, plain negate else.
+/// `ext_neg`: two's-complement wrap for unsigned, plain negate else. The
+/// signed-integer minimum is handled by the shared `exprs::neg` builder
+/// (C unary minus is UB there).
 impl<T, D> OpExtNegAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
@@ -771,13 +774,44 @@ where
         b: &CudaBuffer<T>,
         lb: &Layout<D>,
     ) -> Result<()> {
-        elementwise::unary_launch::<T, T>(self, a, la, b, lb, "(-b[ib])")
+        let expr = crate::kernels::exprs::neg(T::CNAME, "b[ib]");
+        elementwise::unary_launch::<T, T>(self, a, la, b, lb, &expr)
     }
 
     fn op_muta(&self, a: &mut CudaBuffer<MaybeUninit<T>>, la: &Layout<D>) -> Result<()> {
+        let expr = crate::kernels::exprs::neg(T::CNAME, "a[io]");
         // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
         let a_typed: &mut CudaBuffer<T> = unsafe { crate::assignment::transmute_mut(a) };
-        elementwise::unary_launch_inplace::<T>(self, a_typed, la, "(-a[io])")
+        elementwise::unary_launch_inplace::<T>(self, a_typed, la, &expr)
+    }
+}
+
+/// Arithmetic negation (`-a`, `rt::neg`, `.neg()`): the CPU bound
+/// (`Neg<Output = TA>` on both operands) excludes unsigned and bool, so
+/// the kernel serves signed integers, floats and complex only.
+impl<TA, TB, D> OpNegAPI<TA, TB, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<MaybeUninit<TA>, Raw = CudaBuffer<MaybeUninit<TA>>>
+        + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
+    TA: CudaDType + core::ops::Neg<Output = TA>,
+    TB: CudaDType + core::ops::Neg<Output = TA>,
+    D: DimAPI,
+{
+    fn op_muta_refb(
+        &self,
+        a: &mut CudaBuffer<MaybeUninit<TA>>,
+        la: &Layout<D>,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        let expr = crate::kernels::exprs::neg(TA::CNAME, "b[ib]");
+        elementwise::unary_launch::<TA, TB>(self, a, la, b, lb, &expr)
+    }
+
+    fn op_muta(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>) -> Result<()> {
+        let expr = crate::kernels::exprs::neg(TA::CNAME, "a[io]");
+        elementwise::unary_launch_inplace::<TA>(self, a, la, &expr)
     }
 }
 
@@ -905,7 +939,7 @@ use crate::kernels::reduce_plan::classify_reduce;
 impl<T, D> DeviceVecdotAPI<T, T, T, D, D, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
-    T: CudaDType,
+    T: CudaDType + ExtNum + Zero,
     D: DimAPI,
 {
     fn vecdot(

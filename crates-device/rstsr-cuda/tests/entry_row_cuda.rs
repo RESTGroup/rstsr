@@ -110,6 +110,9 @@ pub mod core_func {
 
         #[path = "test_outer.rs"]
         pub mod test_outer;
+
+        #[path = "test_vecdot.rs"]
+        pub mod test_vecdot;
     }
     pub mod manipulation {
         pub static CATEGORY: &str = "manipulation";
