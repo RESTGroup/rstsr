@@ -17,15 +17,14 @@
 //!
 //! # Bounds
 //!
-//! `CudaReal` is narrower than the CPU's `Clone + Zero + Add`, and deliberately so: a complex scan
-//! would have to shuffle a two-register value through the warp tree. Refused by bound, not by a
-//! wrong answer.
+//! `CudaArith` covers real and complex scans; complex values shuffle their two components
+//! independently. Half remains excluded because its arithmetic needs explicit promotion.
 
 #![allow(clippy::type_complexity)]
 
 use core::mem::MaybeUninit;
 
-use crate::dtype::{CudaDType, CudaReal};
+use crate::dtype::{CudaArith, CudaDType};
 use crate::kernels::scan::{scan_launch, ScanOp};
 use crate::prelude_dev::*;
 
@@ -81,7 +80,7 @@ where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
         + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
         + DeviceCreationAnyAPI<T>,
-    T: CudaDType + CudaReal + num::Zero,
+    T: CudaDType + CudaArith + num::Zero,
     D: DimAPI,
 {
     type TOut = T;
@@ -102,7 +101,7 @@ where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
         + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
         + DeviceCreationAnyAPI<T>,
-    T: CudaDType + CudaReal + num::One,
+    T: CudaDType + CudaArith + num::One,
     D: DimAPI,
 {
     type TOut = T;

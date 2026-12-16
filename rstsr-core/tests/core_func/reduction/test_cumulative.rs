@@ -94,8 +94,8 @@ mod numpy_cumulative {
     }
 }
 
-// rstsr-specific behaviors: args spellings, strided/broadcast inputs, explicit
-// output dtype, zero-size axes, and the axis=None contract.
+// rstsr-specific behaviors: args spellings, strided/broadcast inputs, zero-size
+// axes, and the axis=None contract.
 mod custom_cumulative {
     use super::*;
     static FUNC: &str = "custom_cumulative";
@@ -165,27 +165,6 @@ mod custom_cumulative {
     }
 
     #[test]
-    fn test_with_dtype() {
-        crate::specify_test!("test_with_dtype");
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        // anti-overflow: accumulate u8 input in u64 (NumPy would widen automatically)
-        let a: Tensor<u8, _> = rt::tensor_from_nested!([200, 100], &device);
-        let r = a.cumulative_sum_with_dtype::<u64>(());
-        assert_eq!(r.to_vec(), vec![200_u64, 300]);
-        let r = a.cumulative_prod_with_dtype::<u64>(());
-        assert_eq!(r.to_vec(), vec![200_u64, 20000]);
-        // cast happens inside the scan: f64 accumulation of integer input
-        let b = rt::tensor_from_nested!([1, 2, 3], &device);
-        let r = b.cumulative_sum_with_dtype::<f64>(());
-        assert_equal(&r, &rt::tensor_from_nested!([1.0, 3.0, 6.0], &device), None);
-        // method spelling
-        let r = b.cumulative_sum_with_dtype::<i64>(0);
-        assert_eq!(r.to_vec(), vec![1_i64, 3, 6]);
-    }
-
-    #[test]
     fn test_zero_size() {
         crate::specify_test!("test_zero_size");
         let mut device = TESTCFG.device.clone();
@@ -216,8 +195,8 @@ mod custom_cumulative {
         // method forms on TensorAny
         let r = a.cumulative_sum((0, true));
         assert_eq!(r.shape().to_vec(), vec![3, 3]);
-        assert_eq!(r[[2, 2]], 9);
+        assert_eq!(r.get_index([2, 2]), 9);
         let r = a.cumulative_prod_f((0, true)).unwrap();
-        assert_eq!(r[[2, 2]], 18);
+        assert_eq!(r.get_index([2, 2]), 18);
     }
 }

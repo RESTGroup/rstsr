@@ -33,14 +33,10 @@
 //! layout without a contiguity precondition: rank-2, rank-3, transposed views and a nonzero offset
 //! all resolve through the same helper.
 //!
-//! # What is deliberately not supported
-//!
-//! A complex operand. The instantaneous scan value is shuffled as a primitive register, and a
-//! complex value is two registers, so it would need a second shuffle path in four places. The CPU
-//! accepts complex; this refuses at compile time through the `CudaReal` bound rather than giving a
-//! wrong answer.
+//! Complex operands shuffle their real and imaginary components independently, then reconstruct
+//! the pair before the lane guard. Every lane participates in every full-mask shuffle.
 
-use crate::dtype::CudaDType;
+use crate::dtype::{is_complex_cname, CudaDType};
 use crate::prelude_dev::*;
 
 use super::reduce_unary::render;
@@ -62,10 +58,19 @@ impl ScanOp {
 
     /// The identity, which is what the out-of-range tail lanes carry and what `include_initial`
     /// writes at position 0. It must be the operation's neutral element or the carry is wrong.
-    fn init(self) -> &'static str {
-        match self {
-            Self::Sum => "(@TO@)0",
-            Self::Prod => "(@TO@)1",
+    fn init(self, cname: &str) -> String {
+        if is_complex_cname(cname) {
+            let real = if cname == "rstsr_c32" { "float" } else { "double" };
+            let (re, im) = match self {
+                Self::Sum => ("0.0", "0.0"),
+                Self::Prod => ("1.0", "0.0"),
+            };
+            format!("rstsr_make_complex(({real}){re}, ({real}){im})")
+        } else {
+            match self {
+                Self::Sum => "(@TO@)0".to_string(),
+                Self::Prod => "(@TO@)1".to_string(),
+            }
         }
     }
 
@@ -82,6 +87,10 @@ impl ScanOp {
 
 const SCAN_ENTRY: &str = r#"
 #define RSTSR_SCAN_OP(x, y) (@OP@)
+#define RSTSR_SHFL_UP_SCALAR(M, V, O) __shfl_up_sync((M), (V), (O))
+#define RSTSR_SHFL_UP_COMPLEX(M, V, O) rstsr_make_complex( \
+    __shfl_up_sync((M), (V).re, (O)), __shfl_up_sync((M), (V).im, (O)))
+#define RSTSR_SHFL_UP(M, V, O) (@SHFL@(M, V, O))
 
 extern "C" __global__ void @NAME@(
     @TO@* __restrict__ out,
@@ -121,12 +130,12 @@ extern "C" __global__ void @NAME@(
         const rstsr_usz idx = base + (rstsr_usz)tid;
         // Tail lanes carry the identity and still take part: the warp scan is a shuffle, so a
         // `return` here would leave the warp's remaining lanes reading undefined values.
-        @TO@ x = (idx < size_m) ? a[ibase + (rstsr_isz)idx * step_in] : (@TO@)(@INIT@);
+        @TO@ x = (idx < size_m) ? a[ibase + (rstsr_isz)idx * step_in] : @INIT@;
 
         // Inclusive scan within the warp (`__shfl_up_sync` gives lane-off's value; lanes below
         // `off` must not take it).
         for (int off = 1; off < 32; off <<= 1) {
-            const @TO@ y = __shfl_up_sync(0xffffffffu, x, off);
+            const @TO@ y = RSTSR_SHFL_UP(0xffffffffu, x, off);
             if (lane >= off) { x = RSTSR_SCAN_OP(x, y); }
         }
 
@@ -163,10 +172,13 @@ extern "C" __global__ void @NAME@(
 /// and the unit test share this one function instead of each keeping its own list.
 fn render_scan(op: ScanOp, name: &str, cname: &str) -> String {
     let maxw = super::reduce_unary::MAX_WARPS_PER_BLOCK.to_string();
+    let init = op.init(cname);
+    let shfl = if is_complex_cname(cname) { "RSTSR_SHFL_UP_COMPLEX" } else { "RSTSR_SHFL_UP_SCALAR" };
     render(SCAN_ENTRY, &[
         ("@NAME@", name),
         ("@OP@", op.op()),
-        ("@INIT@", op.init()),
+        ("@INIT@", &init),
+        ("@SHFL@", shfl),
         ("@TO@", cname),
         ("@MAXW@", maxw.as_str()),
     ])
@@ -254,8 +266,10 @@ mod tests {
     /// is a wrong answer everywhere rather than in an edge case.
     #[test]
     fn identities_are_neutral() {
-        assert_eq!(ScanOp::Sum.init(), "(@TO@)0");
-        assert_eq!(ScanOp::Prod.init(), "(@TO@)1");
+        assert_eq!(ScanOp::Sum.init("double"), "(@TO@)0");
+        assert_eq!(ScanOp::Prod.init("double"), "(@TO@)1");
+        assert_eq!(ScanOp::Sum.init("rstsr_c32"), "rstsr_make_complex((float)0.0, (float)0.0)");
+        assert_eq!(ScanOp::Prod.init("rstsr_c64"), "rstsr_make_complex((double)1.0, (double)0.0)");
         assert!(ScanOp::Sum.op().contains("(x)") && ScanOp::Sum.op().contains("(y)"));
         assert!(ScanOp::Prod.op().contains('*'));
     }
@@ -263,15 +277,36 @@ mod tests {
     /// Render with real substitutions and read it — the cheap substitute for a GPU round trip.
     #[test]
     fn rendered_source_is_complete() {
-        for op in [ScanOp::Sum, ScanOp::Prod] {
-            let src = render_scan(op, &format!("rstsr_{}", op.name()), "double");
-            assert!(!src.contains('@'), "{}: unsubstituted token", op.name());
-            // Three uses of the operator macro: the warp scan, the carry fold, and the per-warp
-            // addition. A missing one is a scan that silently drops a chunk.
-            assert_eq!(src.matches("RSTSR_SCAN_OP(").count(), 4, "{}: scan op sites", op.name());
-            // The tail lanes must not return early: that is what makes the shuffle legal.
-            assert!(!src.contains("if (idx >= size_m) return"), "{}: early return", op.name());
-            assert_eq!(src.matches("__syncthreads()").count(), 4, "{}: barriers", op.name());
+        let mut sources = Vec::new();
+        for cname in ["float", "double", "rstsr_c32", "rstsr_c64"] {
+            for op in [ScanOp::Sum, ScanOp::Prod] {
+                let src = render_scan(op, &format!("rstsr_{}", op.name()), cname);
+                assert!(!src.contains('@'), "{} {cname}: unsubstituted token", op.name());
+                assert_eq!(src.matches("RSTSR_SCAN_OP(").count(), 4, "{}: scan op sites", op.name());
+                assert!(!src.contains("if (idx >= size_m) return"), "{}: early return", op.name());
+                assert_eq!(src.matches("__syncthreads()").count(), 4, "{}: barriers", op.name());
+                assert!(src.contains("RSTSR_SHFL_UP(0xffffffffu, x, off)"));
+                assert!(!src.contains("__shfl_down_sync"));
+                if is_complex_cname(cname) {
+                    assert!(src.contains("#define RSTSR_SHFL_UP(M, V, O) (RSTSR_SHFL_UP_COMPLEX(M, V, O))"));
+                    assert_eq!(src.matches("__shfl_up_sync(").count(), 3);
+                    assert!(
+                        src.find("__shfl_up_sync((M), (V).re, (O))").unwrap()
+                            < src.find("__shfl_up_sync((M), (V).im, (O))").unwrap()
+                    );
+                    assert!(src.contains("if (lane >= off) { x = RSTSR_SCAN_OP(x, y); }"));
+                    assert!(!src.contains(&format!("({cname})(rstsr_make_complex")));
+                    assert_eq!(src.matches(&op.init(cname).replace("@TO@", cname)).count(), 3);
+                } else {
+                    assert!(src.contains("#define RSTSR_SHFL_UP(M, V, O) (RSTSR_SHFL_UP_SCALAR(M, V, O))"));
+                    assert_eq!(src.matches("__shfl_up_sync(").count(), 3);
+                    assert_eq!(src.matches(&op.init(cname).replace("@TO@", cname)).count(), 3);
+                }
+                sources.push(src);
+            }
+        }
+        for (i, src) in sources.iter().enumerate() {
+            assert!(sources.iter().skip(i + 1).all(|other| other != src), "sources must be distinct");
         }
     }
 }

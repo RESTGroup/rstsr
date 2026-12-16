@@ -267,7 +267,7 @@ caller-side `rt::cumulative_sum(&x.reshape([-1]), 0)`.
   inputs (`int8`/`uint8`/`int16`/...) in the platform default integer (`int64`/`uint64`) when
   `dtype` is not given; `test_function_base.py::TestCumsum::test_basic` passes with small dtypes
   precisely because the accumulator is widened.
-- **rstsr:** entry_row_cpu::core_func::reduction::test_cumulative::custom_cumulative::test_with_dtype
+- **rstsr:** entry_row_cpu::core_func::reduction::test_cumulative_dtype::custom_cumulative_dtype::test_with_dtype
 - **tag:** intentional
 - **status:** open
 

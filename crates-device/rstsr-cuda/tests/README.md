@@ -90,7 +90,7 @@ stacks.
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (249 tests)
+## Enabled subset (258 tests)
 
 | Category | Shared files |
 |---|---|
@@ -101,7 +101,7 @@ stacks.
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_comparison` |
-| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_mean`, `test_nanargmax`, `test_nanargmin`, `test_std`, `test_var` |
+| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_mean`, `test_nanargmax`, `test_nanargmin`, `test_std`, `test_var` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
 
@@ -131,7 +131,7 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `operators` | `test_where` | mixed-dtype and borrowed-input `where` forms are not implemented |
 | `reduction` | `test_associated_methods` | custom integer reduction is not implemented |
 | `reduction` | `test_max`, `test_min`, `test_prod`, `test_sum` | integer reductions are not implemented (`ReduceAcc` covers `f32`/`f64`) |
-| `reduction` | `test_cumulative`, `test_reduce_args`, `test_reduce_custom`, `test_reduce_dtype`, `test_reduce_stride0` | integer/custom reductions and scan forms not covered by the current CUDA kernels |
+| `reduction` | `test_cumulative_dtype`, `test_reduce_args`, `test_reduce_custom`, `test_reduce_dtype`, `test_reduce_stride0` | integer/custom reductions, explicit-dtype scans, and stride-0 reductions are not covered by the current CUDA kernels |
 | `indexing` | all files | `array_index`, boolean-mask indexing, and `nonzero` are not implemented (scalar `get_index` is available) |
 | `searching` | all files | `nonzero` and `searchsorted` are not implemented |
 | `set` | all files | `unique_*` and `isin` are not implemented |
@@ -158,6 +158,12 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   Hardware coverage: `entry_develop::test_allclose`.
 - `TensorAny::as_ptr` on CUDA returns a device address. Tests compare it with
   other pointers from the same storage; they do not dereference it.
+- Plain `cumulative_sum`/`cumulative_prod` support integer, `f32`/`f64`, and
+  `c32`/`c64` inputs, including `include_initial`. Complex parity is claimed for
+  ordinary finite, in-range values with explicit component tolerances for
+  reassociated arithmetic; overflowed products, IEEE specials/payloads, signed
+  zero, and integer overflow are not exact CPU/GPU parity claims. The
+  `*_with_dtype` scan forms remain excluded because CUDA does not implement them.
 - Run with one test thread (the core body and the device share one GPU):
 
   ```bash
