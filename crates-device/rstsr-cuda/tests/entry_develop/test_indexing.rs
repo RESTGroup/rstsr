@@ -135,7 +135,7 @@ fn memory_with_layout<T: Clone>(
     raw
 }
 
-/// Direct F14 gather call with caller-owned raw output storage.
+/// Direct gather (`array_index`) call with caller-owned raw output storage.
 #[allow(clippy::too_many_arguments)]
 fn direct_gather<T: CudaDType>(
     dev: &DeviceCuda,
@@ -157,7 +157,7 @@ where
     dev.array_index(raw_mut_uninit(out_storage), lc, a.raw(), la, base_layout, indexers, consec, order)
 }
 
-/// Direct F15 scatter call with explicit layouts.
+/// Direct scatter (`array_index_assign`) call with explicit layouts.
 #[allow(clippy::too_many_arguments)]
 fn direct_assign<TC, TA>(
     dev: &DeviceCuda,
@@ -181,8 +181,8 @@ where
     dev.array_index_assign(a.raw_mut(), la, base_layout, indexers, value.raw(), lvalue, consec, order)
 }
 
-/// Direct F15 scatter of one scalar value onto `target[index]` through the
-/// full trait path, checking the cast result.
+/// Direct scatter (`array_index_assign`) of one scalar value onto
+/// `target[index]` through the full trait path, checking the cast result.
 fn direct_assign_one<TC, TA>(
     dev: &DeviceCuda,
     target: &mut Tensor<TC, DeviceCuda, IxD>,
@@ -208,7 +208,7 @@ fn direct_assign_one<TC, TA>(
     assert_eq!(host_logical(target)[index], expected);
 }
 
-/// Direct C3 `index_put` call with explicit layouts and host indices.
+/// Direct `index_put` call with explicit layouts and host indices.
 #[allow(clippy::too_many_arguments)]
 fn direct_put<TC, TA>(
     dev: &DeviceCuda,
@@ -1577,7 +1577,7 @@ fn fancy_gather_tensor_level_and_dtypes() {
         c64::new(5.0, -6.0)
     ]);
 
-    // Direct F14: caller-owned output with a sentinel canary.
+    // Direct gather: caller-owned output with a sentinel canary.
     {
         let a = rt::tensor_from_nested!([[1i32, 2, 3], [4, 5, 6], [7, 8, 9]], &dev);
         let rows = rt::tensor_from_nested!([2usize, 0], &dev);
@@ -2728,7 +2728,7 @@ fn indexing_foreign_stream_ordering() {
     let d1 = DeviceCuda::new(0);
     let d2 = d1.new_stream_f().unwrap();
 
-    // F13: tensor and outputs allocated on d2, executed on d1.
+    // nonzero: tensor and outputs allocated on d2, executed on d1.
     {
         let a2 = rt::tensor_from_nested!([[0, 1, 0], [2, 0, 3]], &d2);
         let count = d1.nonzero_count(a2.raw(), a2.layout()).unwrap();
@@ -2751,7 +2751,7 @@ fn indexing_foreign_stream_ordering() {
         assert_eq!(&c1[3..], &[999, 999]);
     }
 
-    // F16 mask_select: inputs and output on d2, executed on d1 (general and 0-d mask).
+    // mask_select: inputs and output on d2, executed on d1 (general and 0-d mask).
     {
         let a2 = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &d2);
         let m2 = rt::tensor_from_nested!([true, false, true], &d2);
@@ -2776,7 +2776,7 @@ fn indexing_foreign_stream_ordering() {
         assert_eq!(&got[8..], &[-8, -8]);
     }
 
-    // F16 mask_select: inputs and output on d1, executed on d2.
+    // mask_select: inputs and output on d1, executed on d2.
     {
         let a1 = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &d1);
         let m1 = rt::tensor_from_nested!([true, false, true], &d1);
@@ -2790,7 +2790,7 @@ fn indexing_foreign_stream_ordering() {
         assert_eq!(&got[4..], &[-9, -9]);
     }
 
-    // F16 mask_fill: both foreign directions.
+    // mask_fill: both foreign directions.
     {
         let mut a2 = rt::tensor_from_nested!([[0, 1], [2, 3]], &d2);
         let m2 = rt::tensor_from_nested!([true, false], &d2);
@@ -2811,7 +2811,7 @@ fn indexing_foreign_stream_ordering() {
         assert_eq!(host_logical(&a1), vec![7, 7, 2, 3]);
     }
 
-    // F14 array_index: source, indexers and output on d2, executed on d1.
+    // array_index: source, indexers and output on d2, executed on d1.
     {
         let a2 = rt::tensor_from_nested!([[1i32, 2, 3], [4, 5, 6], [7, 8, 9]], &d2);
         let rows2 = rt::tensor_from_nested!([2usize, 0], &d2);
@@ -2829,11 +2829,11 @@ fn indexing_foreign_stream_ordering() {
         let mut out2 = rt::asarray((vec![-7i32; 4], &d2));
         direct_gather(&d1, &mut out2, &lc, &a2, &la, &base, &metas, 0, RowMajor).unwrap();
         let got = host_logical(&out2);
-        assert_eq!(&got[..2], &[8, 1], "foreign F14 gather (d2 -> d1)");
-        assert_eq!(&got[2..], &[-7, -7], "foreign F14 gather canaries");
+        assert_eq!(&got[..2], &[8, 1], "foreign array_index gather (d2 -> d1)");
+        assert_eq!(&got[2..], &[-7, -7], "foreign array_index gather canaries");
     }
 
-    // F14 array_index: source, indexers and output on d1, executed on d2.
+    // array_index: source, indexers and output on d1, executed on d2.
     {
         let a1 = rt::tensor_from_nested!([[1i32, 2, 3], [4, 5, 6], [7, 8, 9]], &d1);
         let rows1 = rt::tensor_from_nested!([2usize, 0], &d1);
@@ -2851,11 +2851,11 @@ fn indexing_foreign_stream_ordering() {
         let mut out1 = rt::asarray((vec![-7i32; 4], &d1));
         direct_gather(&d2, &mut out1, &lc, &a1, &la, &base, &metas, 0, RowMajor).unwrap();
         let got = host_logical(&out1);
-        assert_eq!(&got[..2], &[8, 1], "foreign F14 gather (d1 -> d2)");
-        assert_eq!(&got[2..], &[-7, -7], "foreign F14 gather canaries");
+        assert_eq!(&got[..2], &[8, 1], "foreign array_index gather (d1 -> d2)");
+        assert_eq!(&got[2..], &[-7, -7], "foreign array_index gather canaries");
     }
 
-    // F15 array_index_assign: destination, indexer and value on d2, executed on d1.
+    // array_index_assign: destination, indexer and value on d2, executed on d1.
     {
         let mut a2: Tensor<i32, _, IxD> = rt::zeros(([2, 4], &d2));
         let la = a2.layout().clone();
@@ -2866,10 +2866,10 @@ fn indexing_foreign_stream_ordering() {
         let val_layout = vals2.layout().clone();
         let metas = [ArrayAuxIndexer { src_axis: 1, indices: idx2.raw(), layout: idx_layout }];
         direct_assign(&d1, &mut a2, &la, &base, &metas, &vals2, &val_layout, 1, RowMajor).unwrap();
-        assert_eq!(host_logical(&a2), vec![1, 3, 4, 0, 5, 7, 8, 0], "foreign F15 scatter (d2 -> d1)");
+        assert_eq!(host_logical(&a2), vec![1, 3, 4, 0, 5, 7, 8, 0], "foreign array_index_assign scatter (d2 -> d1)");
     }
 
-    // F15 array_index_assign: destination, indexer and value on d1, executed on d2.
+    // array_index_assign: destination, indexer and value on d1, executed on d2.
     {
         let mut a1: Tensor<i32, _, IxD> = rt::zeros(([2, 4], &d1));
         let la = a1.layout().clone();
@@ -2880,17 +2880,17 @@ fn indexing_foreign_stream_ordering() {
         let val_layout = vals1.layout().clone();
         let metas = [ArrayAuxIndexer { src_axis: 1, indices: idx1.raw(), layout: idx_layout }];
         direct_assign(&d2, &mut a1, &la, &base, &metas, &vals1, &val_layout, 1, RowMajor).unwrap();
-        assert_eq!(host_logical(&a1), vec![1, 3, 4, 0, 5, 7, 8, 0], "foreign F15 scatter (d1 -> d2)");
+        assert_eq!(host_logical(&a1), vec![1, 3, 4, 0, 5, 7, 8, 0], "foreign array_index_assign scatter (d1 -> d2)");
     }
 
-    // C3 index_put (host winner plan + async pair table): both foreign directions.
+    // index_put (host winner plan + async pair table): both foreign directions.
     {
         let mut a2 = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &d2);
         let v2 = rt::tensor_from_nested!([[10, 11], [20, 21], [30, 31]], &d2);
         let la = a2.layout().clone();
         let lv = v2.layout().clone();
         direct_put(&d1, &mut a2, &la, 0, &[2, 0, 2], &v2, &lv).unwrap();
-        assert_eq!(host_logical(&a2), vec![20, 21, 2, 3, 30, 31], "foreign C3 put (d2 -> d1)");
+        assert_eq!(host_logical(&a2), vec![20, 21, 2, 3, 30, 31], "foreign index_put (d2 -> d1)");
     }
     {
         let mut a1 = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &d1);
@@ -2898,7 +2898,7 @@ fn indexing_foreign_stream_ordering() {
         let la = a1.layout().clone();
         let lv = v1.layout().clone();
         direct_put(&d2, &mut a1, &la, 0, &[2, 0, 2], &v1, &lv).unwrap();
-        assert_eq!(host_logical(&a1), vec![20, 21, 2, 3, 30, 31], "foreign C3 put (d1 -> d2)");
+        assert_eq!(host_logical(&a1), vec![20, 21, 2, 3, 30, 31], "foreign index_put (d1 -> d2)");
     }
 
     // Churn: fresh tensors allocated on d2 while d1 consumes them; cached
@@ -2916,7 +2916,7 @@ fn indexing_foreign_stream_ordering() {
         }
         assert_eq!(host_logical(&t), vec![0, 1, iter + 10, iter + 10]);
 
-        // F14 fresh d2 tensors consumed by d1.
+        // array_index fresh d2 tensors consumed by d1.
         let src = rt::tensor_from_nested!([[iter, iter + 1], [iter + 2, iter + 3]], &d2);
         let idx = rt::tensor_from_nested!([1usize], &d2);
         let mut out = rt::asarray((vec![-1i32; 2], &d2));
@@ -2926,9 +2926,9 @@ fn indexing_foreign_stream_ordering() {
         let metas = [ArrayAuxIndexer { src_axis: 0, indices: idx.raw(), layout: idx_layout }];
         let lc = Layout::<IxD>::new(vec![1, 2], vec![2, 1], 0).unwrap();
         direct_gather(&d1, &mut out, &lc, &src, &la, &base, &metas, 0, RowMajor).unwrap();
-        assert_eq!(host_logical(&out), vec![iter + 2, iter + 3], "F14 churn iter {iter}");
+        assert_eq!(host_logical(&out), vec![iter + 2, iter + 3], "array_index churn iter {iter}");
 
-        // F15 fresh d2 tensors consumed by d1.
+        // array_index_assign fresh d2 tensors consumed by d1.
         let mut target: Tensor<i32, _, IxD> = rt::zeros(([3], &d2));
         let idx = rt::tensor_from_nested!([2usize], &d2);
         let val = rt::tensor_from_nested!([iter + 100i32], &d2);
@@ -2938,16 +2938,20 @@ fn indexing_foreign_stream_ordering() {
         let val_layout = val.layout().clone();
         let metas = [ArrayAuxIndexer { src_axis: 0, indices: idx.raw(), layout: idx_layout }];
         direct_assign(&d1, &mut target, &la, &base, &metas, &val, &val_layout, 0, RowMajor).unwrap();
-        assert_eq!(host_logical(&target), vec![0, 0, iter + 100], "F15 churn iter {iter}");
+        assert_eq!(host_logical(&target), vec![0, 0, iter + 100], "array_index_assign churn iter {iter}");
 
-        // C3 fresh d2 tensors with duplicate indices consumed by d1.
+        // index_put fresh d2 tensors with duplicate indices consumed by d1.
         let mut put_target = rt::tensor_from_nested!([[0, 1], [2, 3]], &d2);
         let put_val =
             rt::tensor_from_nested!([[iter + 10, iter + 11], [iter + 20, iter + 21], [iter + 30, iter + 31]], &d2);
         let la = put_target.layout().clone();
         let lv = put_val.layout().clone();
         direct_put(&d1, &mut put_target, &la, 0, &[1, 0, 1], &put_val, &lv).unwrap();
-        assert_eq!(host_logical(&put_target), vec![iter + 20, iter + 21, iter + 30, iter + 31], "C3 churn iter {iter}");
+        assert_eq!(
+            host_logical(&put_target),
+            vec![iter + 20, iter + 21, iter + 30, iter + 31],
+            "index_put churn iter {iter}"
+        );
     }
     d2.synchronize();
     d1.synchronize();
@@ -2980,7 +2984,7 @@ fn indexing_alloc_trace_witnesses() {
     let warm_vals = rt::tensor_from_nested!([7i32], &dev);
     warm_dst.array_index_assign(&warm_rows, &warm_vals);
 
-    // Warm the C3 winner-plan scatter kernel and its scratch pool.
+    // Warm the index_put winner-plan scatter kernel and its scratch pool.
     let mut warm_put = rt::tensor_from_nested!([0i32, 1, 2, 3], &dev);
     let warm_put_val = rt::tensor_from_nested!([10i32, 20, 30, 40], &dev);
     {
@@ -2989,18 +2993,18 @@ fn indexing_alloc_trace_witnesses() {
         direct_put(&dev, &mut warm_put, &la, 0, &[2, 0, 2, 1], &warm_put_val, &lv).unwrap();
     }
 
-    // F13 tensor-level nonzero: one live buffer per dimension, scratch released.
+    // tensor-level nonzero: one live buffer per dimension, scratch released.
     witness!(2, "nonzero output count equals ndim", rt::nonzero(&a));
     let z: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
     witness!(2, "nonzero all-zero output count still equals ndim", rt::nonzero(&z));
     let a0: Tensor<i32, _, Ix0> = rt::full(([], 1, &dev)).into_dim::<Ix0>();
     witness!(0, "nonzero 0-d rejection allocates nothing", rt::nonzero_f(&a0).unwrap_err());
 
-    // F13 direct count: transient totals/offsets scratch only.
+    // direct count: transient totals/offsets scratch only.
     let _ = dev.nonzero_count(a.raw(), a.layout()).unwrap();
     witness!(0, "nonzero_count releases its scratch", dev.nonzero_count(a.raw(), a.layout()).unwrap());
 
-    // F13 direct fill: caller-owned outputs, transient count/scan/pointer scratch.
+    // direct fill: caller-owned outputs, transient count/scan/pointer scratch.
     {
         let mut outs: Vec<Tensor<usize, DeviceCuda, IxD>> =
             (0..2).map(|_| rt::asarray((vec![0usize; 5], &dev))).collect();
@@ -3024,8 +3028,8 @@ fn indexing_alloc_trace_witnesses() {
         });
     }
 
-    // F16 mask_select: tensor-level allocates exactly one output buffer, even
-    // for zero-count empty outputs and the 0-d mask path.
+    // mask_select: tensor-level allocates exactly one output buffer, even for
+    // zero-count empty outputs and the 0-d mask path.
     let a_sel = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &dev);
     let m_sel = rt::tensor_from_nested!([true, false, true], &dev);
     witness!(1, "mask_select allocates one output buffer", rt::mask_select(&a_sel, &m_sel));
@@ -3034,7 +3038,7 @@ fn indexing_alloc_trace_witnesses() {
     let mt = rt::full(([], true, &dev));
     witness!(1, "mask_select 0-d mask output is one buffer", rt::mask_select(&a_sel, &mt));
 
-    // F16 direct mask_select: caller-owned output, transient scratch only.
+    // direct mask_select: caller-owned output, transient scratch only.
     {
         let mut c = rt::asarray((vec![-1i32; 6], &dev));
         {
@@ -3049,7 +3053,7 @@ fn indexing_alloc_trace_witnesses() {
         });
     }
 
-    // F16 mask_fill: in-place, no device allocation at either level.
+    // mask_fill: in-place, no device allocation at either level.
     {
         let mut t = rt::tensor_from_nested!([[0, 1], [2, 3]], &dev);
         let m = rt::tensor_from_nested!([true, false], &dev);
@@ -3061,7 +3065,7 @@ fn indexing_alloc_trace_witnesses() {
         });
     }
 
-    // F14 array_index: tensor-level keeps only the output buffer; direct calls
+    // array_index: tensor-level keeps only the output buffer; direct calls
     // (caller-owned output, empty broadcast, shape error) release all scratch.
     witness!(1, "array_index tensor-level allocates one output buffer", warm_src.array_index(&warm_idx));
     {
@@ -3102,7 +3106,7 @@ fn indexing_alloc_trace_witnesses() {
         });
     }
 
-    // F15 array_index_assign: in-place at both levels, no device allocation,
+    // array_index_assign: in-place at both levels, no device allocation,
     // including the empty-broadcast skip and shape errors.
     {
         let mut target = rt::tensor_from_nested!([0i32, 1, 2], &dev);
@@ -3133,7 +3137,7 @@ fn indexing_alloc_trace_witnesses() {
         });
     }
 
-    // C3 index_put: host winner plan and async pair-table scratch are transient;
+    // index_put: host winner plan and async pair-table scratch are transient;
     // the direct call releases all device scratch, and empty/error paths do no work.
     {
         let mut target = rt::tensor_from_nested!([0i32, 1, 2, 3], &dev);

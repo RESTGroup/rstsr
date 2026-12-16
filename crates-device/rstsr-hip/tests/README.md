@@ -15,14 +15,16 @@ issue-regression entry:
 
 | Target | Body | Notes |
 |---|---|---|
-| `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_cumulative` and `test_tri` |
+| `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_cumulative`, `test_tri` and the indexing/searching files |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 348 tests, including the shared
-`test_reduce_dtype` (5) and `test_cumulative_dtype` (1) bodies. Compile-time
-exclusions are described below.
+The enabled `entry_row_hip` subset is 422 tests, including the shared
+`test_reduce_dtype` (5) and `test_cumulative_dtype` (1) bodies, plus the shared
+indexing/searching files (`test_array_index`, `test_array_index_assign`,
+`test_indexing`, `test_index_put_mask_assign`, `test_mask_select` and
+`test_nonzero`). Compile-time exclusions are described below.
 
 The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
 only compiled through the explicit selection in the entry; a missing trait implementation is a
@@ -51,12 +53,12 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --doc -- --test-threads=1
 
 ### Shared development modules
 
-Fifteen backend-neutral development tests are symlinked one file at a time
+Sixteen backend-neutral development tests are symlinked one file at a time
 from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclose`,
-`test_device_basic`, `test_host_read`, `test_kernels`, `test_linalg_builders`,
-`test_linalg_entries`, `test_linalg_eig`, `test_matmul_forms`,
-`test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`, `test_pinned`,
-`test_reduce_complex`, `test_reduce_integer` and `test_tri`. They reference
+`test_device_basic`, `test_host_read`, `test_indexing`, `test_kernels`,
+`test_linalg_builders`, `test_linalg_entries`, `test_linalg_eig`,
+`test_matmul_forms`, `test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`,
+`test_pinned`, `test_reduce_complex`, `test_reduce_integer` and `test_tri`. They reference
 their own crate only through the seams each entry's `main.rs` provides
 (`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
 `crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
@@ -172,6 +174,12 @@ supported by the generated kernel (same reason as the CUDA entry).
 - **left/both-sided and generalized `eig`/`eigvals`**: only standard right
   eigenvectors and the standard spectrum are implemented; these requests are
   refused with `UnImplemented` before any vendor call.
+- **Indexing/searching compile-time absences**: `take_along_axis`/`put_along_axis`,
+  `searchsorted`, the sort/argsort kernels and the unique/isin family have no
+  HIP trait implementation; their shared files are unselected rather than
+  rejected at runtime. Custom `ExtZero` `nonzero` predicates and `i128`/`u128`
+  are outside the HIP dtype set. See *Indexing and searching* above for the
+  implemented surface.
 - hipTensor is optional (off by default). The ordinal slot performs one cached baseline probe:
   real descriptors for a minimal f32 1x1 contraction, a plan preference and a workspace-free plan,
   with no device buffer or launch. A descriptor, preference or plan failure (`ARCH_MISMATCH`,
@@ -249,6 +257,62 @@ tolerances, not for overflowed products, IEEE specials/payloads, signed zero
 or overflowed complex products. Integer scans are exact modulo their output
 width; floating scans retain grouped Hillis–Steele/warp/chunk arithmetic and
 use tolerance-based parity rather than a fixed left-to-right order.
+
+## Indexing and searching
+
+`entry_row_hip` enables the shared `test_array_index`, `test_array_index_assign`,
+`test_indexing`, `test_index_put_mask_assign`, `test_mask_select` and
+`test_nonzero` files; `entry_develop::test_indexing` is the same shared source
+as CUDA. Together they cover `index_select`, `index_put`, `array_index` (integer
+and boolean-mask indexers), `array_index_assign` (with `mask_assign`),
+`mask_select`, `mask_fill` and `nonzero` on the shared CUDA/HIP kernels, including
+both device orders, noncanonical indexer layouts, foreign streams, alloc-trace
+witnesses (with the `alloc_trace` feature) and exact-bit same-dtype copies.
+
+`test_put_along_axis`/`test_take_along_axis` are compile-time unselected: those
+ops take a device index buffer, so a range check would need a read-back on every
+call and no core caller needs them. `test_nonzero_custom` is unselected because
+custom `ExtZero` predicates (and `i128`/`u128`) are outside the HIP dtype set;
+`test_searchsorted`, the sort/argsort kernels and the unique/isin family remain
+unimplemented and their files are unselected.
+
+Ordering and shape rules match CUDA (one shared implementation): `nonzero`
+coordinates follow the device default order; `mask_select` follows that order
+and writes canonical device-order placement; `index_put` allows repeated indices
+and keeps the last occurrence in the host `indices` list, independent of the
+device default order, while `array_index_assign`/`mask_assign` keep the
+device-order last-write-wins rule. Array-valued assignment and `index_put`
+require the post-broadcast value shape to equal the selection shape; `mask_fill`
+rejects a broadcasted destination, and array-valued `mask_assign` declines a 0-d
+mask. `test_index_put_mask_assign` covers these tensor-level rules and no-write
+behavior; `test_kernels` pins `index_select`/`index_put` duplicate last-wins
+against CPU; `test_indexing` covers direct calls and error/canary paths.
+
+Dtypes and casts: `nonzero` covers `CudaDType + CudaEqCmp` (bool, integer, float,
+half/bfloat16 and complex); mask, gather and scatter cover `CudaDType`, with
+`DTypeCastAPI` for the value on `index_put`/`array_index_assign`. Same-dtype
+stores preserve exact bits (NaN payloads, signed zero, subnormals); mixed-dtype
+stores use C conversion, tested on in-range finite values only (complex-to-real
+casts remain absent). Half/bfloat16 `nonzero` subnormal probes are measured
+hardware evidence, not a portable FTZ guarantee; mixed-cast parity beyond the
+tested finite in-range set is not claimed.
+
+Accepted costs (no performance claims): device index tensors are resolved
+element by element through device storage; boolean masks run the `nonzero`
+count/fill path and a borrowed array-valued mask is materialized once.
+`nonzero`/`mask_select` pay a count read-back plus count/scan/emit launches
+(tensor-level `mask_select` repeats the count, and `nonzero`'s fill reruns the
+count); `mask_select` emits each selected trailing block's elements serially;
+`array_index_assign` runs base positions in parallel but visits broadcast
+positions serially; `index_put` pays an `O(n log n)` host winner plan and
+pair-table upload per nonempty call; `index_select` uploads its host index
+vector. No indexing kernel uses atomics: compaction uses deterministic
+count/scan/emit launches, and duplicate scatter writes are settled by the serial per-base
+visit order or the host winner plan. Stream ordering uses the shared guards:
+foreign-stream inputs
+are ordered before launch, output ownership is recorded, and scratch/pair tables
+remain alive through enqueue. The shared `test_indexing` hardware run covers
+foreign-stream execution in both directions.
 
 ## GEMM workspace selection
 

@@ -85,6 +85,12 @@ where
 /// in `indices` wins, independent of the device default order. Implementations
 /// may update the selected slices in parallel while preserving that winner. The
 /// value dtype `TA` is cast to `TC`.
+///
+/// Direct-call preconditions: `a` (the destination) must not share storage with
+/// `value`, because the CUDA/HIP scatter kernels read `value` while writing `a`
+/// and mark the two buffers restricted; implementations add no runtime alias
+/// check. The tensor-level entry detaches shared storage under its ownership and
+/// copy-on-write rules, so its safe API cannot form this alias.
 pub trait DeviceIndexPutAPI<TC, TA = TC>
 where
     Self: DeviceAPI<TC> + DeviceAPI<TA>,

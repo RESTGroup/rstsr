@@ -115,7 +115,7 @@
 //! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; explicit-dtype `sum`/`prod` accept CPU-compatible integer/float/complex output accumulators, while `mean`/`var`/`std` keep real-float outputs; `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), and plain plus explicit-dtype `cumsum`/`cumprod` |
 //! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, `pack_tri`/`unpack_tri` (every supported dtype; unpack is the CPU `ComplexFloat` set), and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
-//! | indexing | `index_select`, `index_put` |
+//! | indexing | `index_select`, `index_put` (the last occurrence in a host `indices` list wins on duplicates), `array_index` (integer and boolean-mask indexers), `array_index_assign` (including `mask_assign`), `mask_select`, `mask_fill` and `nonzero`; see *Indexing and searching* for order, dtype and accepted-cost details |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, compute policies from the `compute_fallback` rules, and the `trace_einsum` flag; no fallback engine, so both entries decline by name without `libcutensor` |
 //!
@@ -136,13 +136,13 @@
 //!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
-//! - `take_along_axis`/`put_along_axis`, `mask_select`: the first two take a *device* index buffer,
-//!   so an out-of-range index cannot be caught without a read-back on every call; `mask_select` is
-//!   a compaction and needs a mask prefix sum to be deterministic. No caller in the current
-//!   programs.
+//! - `take_along_axis`/`put_along_axis`: they take a *device* index buffer, so an out-of-range
+//!   index cannot be caught without a read-back on every call; no caller in the current programs
+//!   needs one. (`array_index`/`array_index_assign` cover device index arrays after resolution.)
 //! - `sort`, `argsort`, `unique`, `searchsorted`, `isin`: no caller. A GPU sort is a bitonic or
 //!   radix kernel family, not an afternoon.
-//! - `nonzero`: compaction, same shape of work as `mask_select`.
+//! - `nonzero` with custom `ExtZero` predicates, and `i128`/`u128` indexing: outside the CUDA dtype
+//!   set; `nonzero` covers `CudaDType + CudaEqCmp`.
 //! - `unraveled_arg*`: small, unimplemented, no caller.
 //! - the `rt::linalg` surface beyond the twenty-five entries above (`schur`, `lstsq`, the matrix
 //!   functions): not translated yet. Most have a cuSOLVER routine (generalized `ggev` remains
@@ -204,6 +204,59 @@
 //! bitwise `==`. Most tests use `assert_close` (`ATOL 1e-9`); a few integer/bit-pattern tests are
 //! exact by construction. Reproducibility *across runs* is guaranteed; identity *with the CPU* is
 //! not, and buying it would cost the kernel.
+//!
+//! # Indexing and searching
+//!
+//! `index_select`, `index_put`, `array_index` (integer and boolean-mask indexers),
+//! `array_index_assign` (with tensor-level `mask_assign`), `mask_select`, `mask_fill` and
+//! `nonzero` run over the shared `adv_index_ops` module; `searchsorted` is absent (see above).
+//!
+//! **Ordering and shape rules.**
+//!
+//! - `nonzero` returns one coordinate tensor per dimension in the device default order;
+//!   `mask_select` visits the mask in that order and writes the canonical device-order layout
+//!   (`out[j, ...]` for selected block `j`). `array_index` reads indexers and visits broadcast
+//!   dimensions in the device default order: when its integer index arrays stay together, the
+//!   values are order-independent and only the result arrangement follows the default order.
+//! - `array_index_assign` keeps the device-order last-write-wins rule for duplicate destinations
+//!   (parallel over base positions, serial over broadcast positions per base); `mask_assign`
+//!   inherits the mask's `nonzero` visit order.
+//! - `index_put` allows repeated indices and keeps the **last occurrence in the host `indices`
+//!   list**, independent of the device default order.
+//! - Array-valued assignment and `index_put` require the post-broadcast value shape to equal the
+//!   selection shape; `mask_fill` rejects a broadcasted destination, and array-valued `mask_assign`
+//!   declines a 0-d mask (`UnImplemented`).
+//!
+//! **Dtypes and copies.** `nonzero` covers `CudaDType + CudaEqCmp` (bool, integer, float,
+//! half/bfloat16 and complex). `index_select`, the mask family and fancy gather cover
+//! `CudaDType`; `index_put` and fancy scatter additionally require `DTypeCastAPI<TC>` for the
+//! value. Same-dtype stores are raw and keep exact bits (NaN payloads, signed zero, subnormals);
+//! mixed-dtype stores use the C conversion noted under *Divergences* and the shared tests cover
+//! in-range finite casts only (complex-to-real casts remain absent). Half/bfloat16 `nonzero`
+//! compares through float and includes subnormal probes in the hardware suites as measured
+//! evidence, not a portable FTZ guarantee. Custom `ExtZero` predicates and `i128`/`u128` are
+//! outside the CUDA dtype set.
+//!
+//! **Accepted costs (no performance claims).** Device index tensors are resolved element by
+//! element through device storage before the launch; host index lists skip that read-back.
+//! Boolean index masks run the `nonzero` count/fill path, and a borrowed mask passed to
+//! array-valued assignment is materialized once. `nonzero` pays one count read-back and
+//! count/scan/emit launches (its fill reruns the count); tensor-level `mask_select` repeats the
+//! count before its own count/scan/emit launch. `mask_fill` is one elementwise launch.
+//! `array_index` runs one thread per output element; `array_index_assign` runs one thread per base
+//! position and visits broadcast positions serially; `mask_select` emits each selected trailing
+//! block's elements serially (`dm < da`, `B > 1`). `index_put` pays an `O(n log n)` host winner
+//! plan and pair-table upload per nonempty call; `index_select` uploads its host index vector.
+//! These are correctness-first choices, not throughput claims.
+//!
+//! No indexing kernel uses atomics: compaction uses deterministic count/scan/emit launches,
+//! `array_index_assign` resolves duplicate destinations by serial per-base visit order, and
+//! `index_put` resolves them in the host winner table before launch.
+//!
+//! Stream guards and ordering for these kernels follow the shared execution model: foreign-stream
+//! inputs are ordered before the launch, output ownership is recorded, and scratch/pair tables stay
+//! alive through enqueue; the shared `test_indexing` hardware suite exercises both foreign
+//! directions.
 //!
 //! # Linalg: failure reporting
 //!

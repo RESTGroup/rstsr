@@ -1,7 +1,7 @@
 //! Fixed-grid compaction kernels for `nonzero` and mask indexing.
 //!
-//! The count, block scan and emit launches are shared by F13 (`nonzero`) and
-//! F16 (`mask_select`). Every nonempty operand is split into at most
+//! The count, block scan and emit launches are shared by `nonzero` and
+//! `mask_select`. Every nonempty operand is split into at most
 //! [`MAX_BLOCKS`] contiguous linear chunks (`chunk = ceil(n / grid)`, so a chunk
 //! need not be [`BLOCK`] entries long); each chunk is covered by one
 //! [`BLOCK`]-thread block striding over it. Each emit launch re-evaluates the

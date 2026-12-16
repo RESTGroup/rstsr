@@ -5,8 +5,8 @@
 //! ```text
 //! index_select   c[..., k, ...] = a[..., indices[k], ...]
 //! index_put      a[..., indices[k], ...] = v[..., k, ...]
-//! array_index    c[out] = a[base + indexed offsets]        (F14 fancy gather)
-//! array_index_assign  a[base + indexed offsets] = v[out]   (F15 fancy scatter)
+//! array_index    c[out] = a[base + indexed offsets]        (fancy gather)
+//! array_index_assign  a[base + indexed offsets] = v[out]   (fancy scatter)
 //! nonzero        coordinates of every entry `!= 0`, in device default order
 //! mask_select    compact the blocks selected by a boolean mask
 //! mask_fill      store a scalar into every masked element
@@ -144,7 +144,7 @@ fn check_layout_bounds<T>(buf: &CudaBuffer<T>, layout: &Layout<IxD>, what: &str,
     Ok(())
 }
 
-/// Build the shared F14/F15 address plan from the trait metadata.
+/// Build the shared fancy-index address plan from the trait metadata.
 fn build_fancy_plan(
     la: &Layout<IxD>,
     base_layout: &Layout<IxD>,
@@ -349,8 +349,8 @@ where
     }
 }
 
-/// F14 fancy gather: `c[out] = a[src]` through the shared address planner and
-/// descriptor-table kernel.
+/// Fancy gather (`array_index`): `c[out] = a[src]` through the shared address
+/// planner and descriptor-table kernel.
 impl<T> DeviceArrayIndexAPI<T> for DeviceCuda
 where
     Self: DeviceAPI<T>
@@ -401,9 +401,9 @@ where
     }
 }
 
-/// F15 fancy scatter: base positions in parallel, broadcast positions serial
-/// in device order, so duplicate destinations keep exact last-write-wins
-/// semantics without atomics or a winner-ID table.
+/// Fancy scatter (`array_index_assign`): base positions in parallel, broadcast
+/// positions serial in device order, so duplicate destinations keep exact
+/// last-write-wins semantics without atomics or a winner-ID table.
 impl<TC, TA> DeviceArrayIndexAssignAPI<TC, TA> for DeviceCuda
 where
     Self: DeviceAPI<TC>

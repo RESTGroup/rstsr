@@ -1,5 +1,5 @@
-//! Fancy indexing (F14 gather / F15 scatter): host validation, an indexer
-//! descriptor table, and separate rank-generic gather/scatter kernels.
+//! Fancy indexing (gather and scatter): host validation, an indexer descriptor
+//! table, and separate rank-generic gather/scatter kernels.
 //!
 //! # Addressing
 //!
@@ -28,7 +28,7 @@
 //! the CPU serial reference. Address arithmetic uses unsigned wrapping so
 //! negative strides/offsets (validated by the host) land on valid elements.
 //!
-//! # F14 gather and F15 scatter are separate kernels
+//! # Gather and scatter are separate kernels
 //!
 //! * `array_index_launch` launches one thread per output element; the output layout `lc` carries
 //!   the arrangement and non-overlap is validated by the caller module.
@@ -75,7 +75,7 @@ pub(crate) struct IndexerPlan {
     pub eff_strides: Vec<isize>,
 }
 
-/// Validated address-planning metadata shared by F14 and F15.
+/// Validated address-planning metadata shared by gather and scatter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FancyPlan {
     pub base_shape: Vec<usize>,
