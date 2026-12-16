@@ -1,10 +1,10 @@
 # RSTSR HIP device
 
 `rstsr-hip` is the HIP/ROCm backend of [RSTSR](https://github.com/RESTGroup/rstsr): device tensors,
-hipBLAS/hipBLASLt matmul, hipRTC elementwise kernels, HIP streams/events, pinned host memory, the
-hipSOLVER linalg entries, and optional hipTensor einsum/tensordot entries. It shares one physical
-implementation with `rstsr-cuda` (see [ADR-0018][adr-0018]), with HIP-specific
-routes and the documented capability refusals.
+hipBLAS/hipBLASLt matmul, hipRTC elementwise kernels and reductions, HIP streams/events, pinned
+host memory, the hipSOLVER linalg entries (including standard `eig`/`eigvals`), and optional
+hipTensor einsum/tensordot entries. It shares one physical implementation with `rstsr-cuda`
+(see [ADR-0018][adr-0018]), with HIP-specific routes and the documented capability refusals.
 
 ## Requirements
 
@@ -60,7 +60,8 @@ probe, and unsupported contractions decline with `UnImplemented` before any real
 host fallback.
 
 See [`support.md`](support.md) for the full policy behavior, the supported linalg surface, the
-current refusals (f64/c32/c64 solve-with-RHS, complex Hermitian `ldl`), and
-[`tests/README.md`](tests/README.md) for the test surface and expected refusals.
+current refusals (f64/c32/c64 solve-with-RHS, complex Hermitian `ldl`, and left/both-sided or
+generalized standard `eig`/`eigvals`), and [`tests/README.md`](tests/README.md) for the test
+surface and expected refusals.
 
 [adr-0018]: https://github.com/RESTGroup/rstsr/blob/main/rstsr-agents/adr/adr-0018-cuda-hip-shared-source.md

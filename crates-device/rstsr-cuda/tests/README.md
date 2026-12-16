@@ -37,7 +37,9 @@ backend-neutral development tests are symlinked into
 A shared file references its own crate only through the seams each entry's
 `main.rs` provides: `crate::backend` (the device crate alias), `crate::rt_backend`
 (the facade's `rt::<backend>` module), `require_device!` (the visibility skip),
-`crate::DEVICE_LABEL` (the `Display` device prefix) and `crate::witness_live`.
+`require_geev!` (the standard-eig availability skip), `crate::DEVICE_LABEL`
+(the `Display` device prefix), `crate::host_nd` (row-major host gather) and
+`crate::witness_live`.
 Shared files: `test_allclose`, `test_device_basic`, `test_host_read`,
 `test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
 `test_linalg_eig`, `test_matmul_forms`, `test_matmul_naive`,

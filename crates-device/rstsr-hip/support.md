@@ -57,6 +57,12 @@ DeviceFaer interop). The other device-local features remain on `rstsr-hip`.
 nominal types in distinct namespaces (`rt::hip::*` vs `rt::cuda::*`). Moving
 tensors between the two backends uses an explicit host intermediate.
 
+`dynamic-linking` is inherited from the shared sources: `cargo check
+--all-targets` succeeds, but final linking currently fails on HIP because the
+shared wrapper layers declare CUDA symbol names directly (cuBLAS/cuSOLVER/
+cuTENSOR). It is not part of the validated matrix; use the default
+runtime-loading build.
+
 ## Environment and cache
 
 | Variable | Effect |
@@ -143,9 +149,10 @@ Standard `eig` and `eigvals` use hipSOLVER's `hipsolverDnXgeev` for `f32`,
 `f64`, `c32` and `c64`, in both storage orders, including padded, strided and
 batched inputs. The default build probes the loaded hipSOLVER for the symbol
 at run time (`cusolver_wrap::geev_available`), so a runtime without it declines
-with `UnImplemented`. A `dynamic-linking` HIP build does not link the generic
-`Xgeev` declarations (they are CUDA-gated), so these entries are refused in
-that configuration.
+with `UnImplemented`. A HIP `dynamic-linking` build would not link the generic
+`Xgeev` declarations (they are CUDA-gated), so standard `eig`/`eigvals` are
+refused in that configuration (see the feature note above for the current link
+limitation).
 
 The supported forms are standard right eigenvectors and eigenvalues, or the
 standard homogeneous spectrum (`beta = 1`). Left/both-sided and generalized
@@ -201,7 +208,7 @@ inputs (the refusal tests also assert input preservation):
   eigenvectors and the standard spectrum are implemented; these requests are
   refused before any vendor call. Under `dynamic-linking`, standard
   `eig`/`eigvals` are also refused because the generic `Xgeev` symbol is not
-  linked.
+  linked (see the feature note above).
 
 These are library limitations of the tested hipSOLVER/rocSOLVER versions, not
 permanent API decisions; they are re-examined when the vendor ships the

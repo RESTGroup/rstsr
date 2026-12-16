@@ -69,7 +69,8 @@ HIP-owned development files: `test_eigh_manifest`, `test_gemm_workspace`,
 The standard `eig`/`eigvals` shared conformance bodies and the shared
 `test_linalg_eig`/builder cells skip when the loaded hipSOLVER does not export
 `hipsolverDnXgeev` (`cusolver_wrap::geev_available` is false); this includes a
-`dynamic-linking` HIP build.
+`dynamic-linking` HIP build, though that configuration currently fails at final
+link for unrelated shared-symbol reasons (see `support.md`).
 
 `entry_row_hip` skips `reduction::custom_argmax_nan::test_nan_skipped` and
 `reduction::custom_argmin_nan::test_nan_skipped`: their strided arg-reduction layout is not
