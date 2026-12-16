@@ -494,7 +494,7 @@ pub(crate) fn classify_reduce(
 
     // The output must be walkable as `c[j]`: a row-major block whose innermost step is 1. A rank-0
     // output is the single-element case and needs no step at all.
-    let c_ok = if lc.ndim() == 0 { n_out == 1 } else { output_step(lc) == Some(1) };
+    let c_ok = n_contract == 0 || n_out == 0 || if lc.ndim() == 0 { n_out == 1 } else { output_step(lc) == Some(1) };
     if !c_ok {
         rstsr_raise!(
             InvalidLayout,
@@ -726,6 +726,23 @@ mod tests {
         assert_eq!(output_step(&layout(&[8, 8], &[1, 8], 0)), None);
         assert_eq!(output_step(&layout(&[8, 8], &[9, 1], 0)), None);
         assert_eq!(output_step(&layout(&[], &[], 0)), None);
+    }
+
+    #[test]
+    fn empty_plans_bypass_only_dense_output_check() {
+        let a = layout(&[2, 0], &[0, 1], 3);
+        let strided_c = layout(&[2], &[4], 1);
+        let plan = classify_reduce(&a, &a, &strided_c, &[1], &[1], RowMajor).unwrap();
+        assert_eq!((plan.n_contract, plan.n_out), (0, 2));
+        let empty_c = layout(&[0], &[7], 2);
+        let plan = classify_reduce(&a, &a, &empty_c, &[0], &[0], RowMajor).unwrap();
+        assert_eq!((plan.n_contract, plan.n_out), (2, 0));
+        let empty_a = layout(&[0, 0], &[0, 1], 0);
+        let plan = classify_reduce(&empty_a, &empty_a, &empty_c, &[1], &[1], RowMajor).unwrap();
+        assert_eq!((plan.n_contract, plan.n_out), (0, 0));
+
+        let nonempty = layout(&[2, 3], &[3, 1], 0);
+        assert!(classify_reduce(&nonempty, &nonempty, &strided_c, &[1], &[1], RowMajor).is_err());
     }
 
     /// Contraction is the last axis, so it is the unit-stride one. `n_out = 1000` is far short of

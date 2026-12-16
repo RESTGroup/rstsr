@@ -334,9 +334,9 @@ mod custom_where {
         let xv: Vec<i64> = (0..n as i64).collect();
         let yv: Vec<i64> = (0..n as i64).map(|i| -i).collect();
         let cv: Vec<bool> = (0..n).map(|i| i % 3 == 0).collect();
-        let x = rt::asarray((&xv, &device));
-        let y = rt::asarray((&yv, &device));
-        let c = rt::asarray((&cv, &device));
+        let x = rt::asarray((xv, &device));
+        let y = rt::asarray((yv, &device));
+        let c = rt::asarray((cv, &device));
         let r = rt::r#where(&c, &x, &y);
         let expected: Vec<i64> = (0..n as i64).map(|i| if i % 3 == 0 { i } else { -i }).collect();
         assert_eq!(r.to_vec(), expected);
@@ -344,10 +344,10 @@ mod custom_where {
         // helper data: 4096 = 64 * 64 elements, cond true at every 5th
         let make = |sign: i64| -> Tensor<i64, _, _> {
             let v: Vec<i64> = (0..4096).map(|i| sign * i as i64).collect();
-            rt::asarray((&v, &device)).into_shape([64, 64])
+            rt::asarray((v, &device)).into_shape([64, 64])
         };
         let cv2: Vec<bool> = (0..4096).map(|i| i % 5 < 2).collect();
-        let c2 = rt::asarray((&cv2, &device)).into_shape([64, 64]);
+        let c2 = rt::asarray((cv2.clone(), &device)).into_shape([64, 64]);
 
         // 2-D fully strided (transposed views): blocked 2-D iteration
         let x = make(1);
@@ -367,9 +367,9 @@ mod custom_where {
         assert_eq!(r.reshape([-1]).to_vec(), expected);
 
         // 3-D strided (16^3): generic dispatch arm
-        let x = rt::asarray((&(0..4096).map(|i| i as i64).collect::<Vec<_>>(), &device)).into_shape([16, 16, 16]);
-        let y = rt::asarray((&(0..4096).map(|i| -(i as i64)).collect::<Vec<_>>(), &device)).into_shape([16, 16, 16]);
-        let c3 = rt::asarray((&cv2, &device)).into_shape([16, 16, 16]);
+        let x = rt::asarray(((0..4096).map(|i| i as i64).collect::<Vec<_>>(), &device)).into_shape([16, 16, 16]);
+        let y = rt::asarray(((0..4096).map(|i| -(i as i64)).collect::<Vec<_>>(), &device)).into_shape([16, 16, 16]);
+        let c3 = rt::asarray((cv2, &device)).into_shape([16, 16, 16]);
         let r = rt::r#where(&c3.t(), &x.t(), &y.t());
         let expected: Vec<i64> = (0..16usize)
             .flat_map(|i| (0..16).flat_map(move |j| (0..16).map(move |k| (i, j, k))))
@@ -387,7 +387,7 @@ mod custom_where {
         // broadcast cond (64, 1) against (64, 64): stride-0 leg disables the
         // blocked path -> generic dispatch with broadcast strides
         let cvb: Vec<bool> = (0..64).map(|i| i % 4 < 2).collect();
-        let cb = rt::asarray((&cvb, &device)).into_shape([64, 1]);
+        let cb = rt::asarray((cvb, &device)).into_shape([64, 1]);
         let x = make(1);
         let y = make(-1);
         let r = rt::r#where(&cb, &x, &y);

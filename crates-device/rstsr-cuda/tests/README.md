@@ -126,17 +126,17 @@ stacks.
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (249 tests)
+## Enabled subset (291 tests)
 
 | Category | Shared files |
 |---|---|
-| `creation` | `test_arange`, `test_eye`, `test_full`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
+| `creation` | `test_arange`, `test_eye`, `test_full`, `test_from_scalar`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
-| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer` |
+| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
-| `operators` | `test_comparison` |
+| `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_where` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_mean`, `test_nanargmax`, `test_nanargmin`, `test_std`, `test_var` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
@@ -156,15 +156,12 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 
 | Category | Shared files | Reason |
 |---|---|---|
-| `creation` | `test_from_scalar` | mixed-dtype `where` promotion is not implemented |
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
-| `linalg` | `test_trace`, `test_vecdot` | only `f32`/`f64` reductions are implemented |
-| `operators` | `test_arithmetic` | integer/unsigned power and negation bounds are incomplete |
-| `operators` | `test_clip` | integer/unsigned elementwise bounds are incomplete |
+| `linalg` | `test_trace` | only `f32`/`f64` reductions are implemented |
+| `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
-| `operators` | `test_where` | mixed-dtype and borrowed-input `where` forms are not implemented |
 | `reduction` | `test_associated_methods` | custom integer reduction is not implemented |
 | `reduction` | `test_max`, `test_min`, `test_prod`, `test_sum` | integer reductions are not implemented (`ReduceAcc` covers `f32`/`f64`) |
 | `reduction` | `test_cumulative`, `test_reduce_args`, `test_reduce_custom`, `test_reduce_dtype`, `test_reduce_stride0` | integer/custom reductions and scan forms not covered by the current CUDA kernels |
@@ -192,6 +189,18 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   tolerances as kernel arguments), so the shared test assertions — including broadcast/NaN
   behavior — run natively on the device. `allclose_axes` stays `unimplemented!` like on the CPU.
   Hardware coverage: `entry_develop::test_allclose`.
+- Mixed promotion is implemented only for `where`, `clip`, and `pow`; other
+  promoting binary families remain same-dtype, and half `clip`/`pow` outputs
+  are deferred. `pow` casts both operands to
+  the promoted output, preserves exact complex width, and always wraps integer
+  results (CPU debug builds panic on overflow) while truncating exponents to
+  u32. `clip` and `pow` do not admit half outputs or bool-only operands
+  (bool-only is CPU parity). A signed tensor exponent with an integer output
+  costs O(broadcast-exponent-numel), using one gathered D2H scan and one
+  synchronization; empty outputs return before validation or launch.
+- Elementwise `maximum`/`minimum`/`clip` return the second operand on equal
+  values (including `+0.0`/`-0.0`), matching the CPU `ExtReal` house rule;
+  `minimum`/`maximum` reductions stay order-independent on the device.
 - `TensorAny::as_ptr` on CUDA returns a device address. Tests compare it with
   other pointers from the same storage; they do not dereference it.
 - Run with one test thread (the core body and the device share one GPU):

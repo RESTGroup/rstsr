@@ -4,6 +4,9 @@
 
 use crate::backend::prelude_dev::*;
 use crate::backend::registry::is_available;
+use half::{bf16, f16};
+use num::complex::Complex;
+use num::Zero;
 use rstsr::prelude::*;
 use std::sync::Arc;
 
@@ -51,7 +54,7 @@ macro_rules! require_device {
         // instead of failing every GPU test, and still runs normally where a driver is present.
         let available = std::panic::catch_unwind(is_available).unwrap_or(false);
         if !available {
-            eprintln!("skipping: no CUDA device visible");
+            eprintln!("skipping: no device visible");
             return;
         }
     };
@@ -782,6 +785,178 @@ fn vecdot_multi_axis_output_vs_cpu() {
     assert_eq!(got, want, "rank-3 input with a two-axis output part");
 }
 
+#[test]
+fn vecdot_complex_conjugate_exact() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+    macro_rules! check {
+        ($t:ty, $zero:expr) => {{
+            let a_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> =
+                rt::asarray((vec![Complex::new(1., 0.), Complex::new(0., 2.), Complex::new(3., 0.)], &dcpu));
+            let b_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> =
+                rt::asarray((vec![Complex::new(1., 0.), Complex::new(2., 0.), Complex::new(3., 0.)], &dcpu));
+            let want = Complex::new(10., -4.);
+            assert_eq!(host_nd(&rt::vecdot(&a_cpu, &b_cpu, None)), vec![want]);
+            let got = host_nd(&rt::vecdot(&a_cpu.to_device(&d), &b_cpu.to_device(&d), None));
+            assert_eq!(got, vec![want]);
+            let empty_a: Tensor<Complex<$t>, _, _> = rt::zeros(([0], &d));
+            let empty_b: Tensor<Complex<$t>, _, _> = rt::zeros(([0], &d));
+            assert_eq!(host_nd(&rt::vecdot(&empty_a, &empty_b, None)), vec![$zero]);
+        }};
+    }
+    check!(f32, Complex::zero());
+    check!(f64, Complex::zero());
+}
+
+#[test]
+fn vecdot_complex_multi_output_shared_stage() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+    macro_rules! check {
+        ($t:ty) => {{
+            let mut av = Vec::new();
+            let mut bv = Vec::new();
+            for p in 0..512 {
+                for i in 0..64 {
+                    av.push(Complex::new((1 + p % 3) as $t, ((i % 5) as $t) - 2.));
+                    bv.push(Complex::new((2 - i % 3) as $t, (1 + p % 2) as $t));
+                }
+            }
+            let a_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> = rt::asarray((av, &dcpu)).into_shape([512, 64]);
+            let b_cpu: Tensor<Complex<$t>, DeviceCpuSerial, _> = rt::asarray((bv, &dcpu)).into_shape([512, 64]);
+            let want = host_vec1(&rt::vecdot(&a_cpu, &b_cpu, None));
+            let got = host_vec1(&rt::vecdot(&a_cpu.to_device(&d), &b_cpu.to_device(&d), None));
+            assert_eq!(got, want, "c{} multi-output shared-stage conjugate", core::mem::size_of::<$t>() * 4);
+        }};
+    }
+    check!(f32);
+    check!(f64);
+}
+
+#[test]
+fn vecdot_half_bf16_accumulate_in_output_type() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    macro_rules! check {
+        ($t:ty, $av:expr, $bv:expr, $want:expr) => {{
+            // These trees differ from an f32 accumulation rounded once at the end, so they
+            // enforce same-type half accumulation rather than accidental f32 promotion.
+            let av: Vec<$t> = $av.into_iter().map(<$t>::from_f64).collect();
+            let bv: Vec<$t> = $bv.into_iter().map(<$t>::from_f64).collect();
+            let a: Tensor<$t, _, _> = rt::asarray((av, &d));
+            let b: Tensor<$t, _, _> = rt::asarray((bv, &d));
+            assert_eq!(host_nd(&rt::vecdot(&a, &b, None)), vec![<$t>::from_f64($want)]);
+        }};
+    }
+    check!(f16, vec![-2047.9375, -0.25, 0.75, 2048.0625], vec![2., -0.5, 2., 2.], 2.);
+    check!(bf16, vec![-32., -31.75, 0., 4.5], vec![2., -2., 1., 0.5], 2.);
+}
+
+#[test]
+fn vecdot_empty_from_offset_strided_foreign_stream() {
+    require_device!();
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+    let a: Tensor<f64, _, _> = rt::zeros(([2, 3, 0], &d1));
+    let b: Tensor<f64, _, _> = rt::zeros(([2, 3, 0], &d1));
+    let mut storage: Tensor<f64, _, _> = rt::asarray((vec![7.; 10], &d1)).into_shape([2, 5]);
+    // Destination allocation belongs to stream 1; the fill executes on stream 2.
+    storage.device_mut().set_stream(d2.stream().clone());
+    let mut c = storage.i_mut((slice!(0isize, None::<isize>), slice!(1, 4)));
+    rt::vecdot_from(&mut c, &a, &b, None);
+    assert_eq!(host_nd(&c), vec![0.; 6]);
+    drop(c);
+    assert_eq!(host_nd(&storage), vec![7., 0., 0., 0., 7., 7., 0., 0., 0., 7.]);
+}
+
+#[test]
+fn vecdot_nonempty_from_dense_foreign_stream() {
+    require_device!();
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+
+    let dcpu = DeviceCpuSerial::default();
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::arange((0.0f64, 12.0, 1.0, &dcpu)).into_shape([4, 3]);
+    let b_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::arange((12.0f64, 24.0, 1.0, &dcpu)).into_shape([4, 3]);
+    let want = rt::vecdot(&a_cpu, &b_cpu, None).to_vec();
+
+    // Operands live on the execution stream; the destination is allocated on stream 1.
+    let a: Tensor<f64, _, _> = rt::arange((0.0f64, 12.0, 1.0, &d2)).into_shape([4, 3]);
+    let b: Tensor<f64, _, _> = rt::arange((12.0f64, 24.0, 1.0, &d2)).into_shape([4, 3]);
+
+    // Warm the kernel cache so the ordering probe launches immediately.
+    let mut warm: Tensor<f64, _, _> = rt::zeros(([4], &d1));
+    rt::vecdot_from(&mut warm, &a, &b, None);
+    assert_eq!(host_vec1(&warm), want, "warm-up");
+
+    let mut c: Tensor<f64, _, _> = rt::zeros(([4], &d1));
+    let stale: Tensor<f64, _, _> = rt::full(([1], -1.0f64, &d1));
+    let c_ptr = c.storage_mut().raw_mut().device_ptr_mut() as u64;
+    let stale_ptr = stale.storage().raw().device_ptr() as u64;
+    d1.synchronize();
+
+    // Keep stream 1 blocked at a host callback, with a raw destination overwrite queued behind it.
+    // Raw copies do not update the buffer's write-event bookkeeping, so only the kernel's
+    // destination ordering can make the stream-2 launch wait for that overwrite.
+    unsafe extern "C" fn hold_stream(arg: *mut std::ffi::c_void) {
+        let flag = unsafe { &*(arg as *const std::sync::atomic::AtomicBool) };
+        while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    struct ReleaseFlag<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for ReleaseFlag<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+    unsafe {
+        #[cfg(not(rstsr_hip))]
+        crate::backend::cudarc::driver::result::stream::launch_host_function(
+            d1.stream().inner().cu_stream(),
+            hold_stream,
+            &*flag as *const _ as *mut std::ffi::c_void,
+        )
+        .unwrap();
+        #[cfg(rstsr_hip)]
+        hiprc::hip::sys::hipLaunchHostFunc(
+            d1.stream().inner().cu_stream(),
+            Some(hold_stream),
+            &*flag as *const _ as *mut std::ffi::c_void,
+        )
+        .result()
+        .unwrap();
+    }
+    let release = ReleaseFlag(&flag);
+    unsafe {
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(c_ptr, stale_ptr, 8, d1.stream().inner().cu_stream())
+            .unwrap();
+    }
+
+    // Destination allocation belongs to stream 1; the kernel executes on stream 2.
+    c.device_mut().set_stream(d2.stream().clone());
+    rt::vecdot_from(&mut c, &a, &b, None);
+    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+    probe.record(d2.stream().inner()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let ran_before_release = probe.try_is_complete().unwrap();
+
+    drop(release);
+    let got = host_vec1(&c);
+    assert!(!ran_before_release, "vecdot ran before the destination allocation stream's pending write");
+    assert_eq!(got, want, "non-empty dense vecdot_from on a foreign stream");
+}
+
 /* #endregion */
 
 /* #region unary reductions */
@@ -977,9 +1152,8 @@ fn reduce_bool_family() {
 }
 
 /// `min`/`max` are the only rows whose identity is an infinity, and the only rows where the CPU and
-/// CUDA defaults disagree: `ExtReal::ext_min` propagates NaN (IEEE 754-2019 `minimum`), while
-/// CUDA's `fmin` returns the non-NaN operand. These two cases are what the `RSTSR_MIN` guard exists
-/// for.
+/// CUDA defaults disagree: `ExtReal::ext_min` propagates NaN, while CUDA's `fmin` returns the
+/// non-NaN operand. These two cases are what the `RSTSR_MIN` guard exists for.
 #[test]
 fn reduce_min_max_nan_and_signed_zero() {
     require_device!();
@@ -992,13 +1166,12 @@ fn reduce_min_max_nan_and_signed_zero() {
     assert!(g.min().is_nan(), "min must propagate NaN, like ExtReal::ext_min");
     assert!(g.max().is_nan(), "max must propagate NaN");
 
-    // ±0. The device must be order-INDEPENDENT here; the CPU is not. `ExtReal::ext_min` calls
-    // `T::min`, i.e. LLVM's `minnum`, which resolves an exact tie by operand position — so on this
-    // machine the CPU answers +0.0 for min(-0.0, +0.0) and -0.0 for min(+0.0, -0.0). A commutative
-    // tree cannot reproduce an order-dependent tie-break, and should not: IEEE 754-2019
-    // `minimum`/`maximum` (which `ExtReal`'s own doc says it wants) fixes the sign regardless of
-    // order, and that is what `fmin`/`fmax` give. The two are numerically equal either way, so the
-    // assertion is on the sign being stable, plus plain `==` against the CPU.
+    // ±0. The device must be order-INDEPENDENT here; the CPU is not. The CPU folds with
+    // `ExtReal::ext_min`, which resolves an exact tie to the second operand; a reduction still
+    // visits elements in order, so the CPU sign depends on the visiting order. A commutative tree
+    // cannot reproduce an order-dependent tie-break, and should not: `fmin`/`fmax` fix the sign
+    // regardless of order. The two are numerically equal either way, so the assertion is on the
+    // device sign being stable, plus plain `==` against the CPU.
     for vals in [vec![-0.0f64, 0.0], vec![0.0f64, -0.0]] {
         let c: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((vals, &dcpu));
         let g = c.to_device(&d);

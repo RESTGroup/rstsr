@@ -88,4 +88,41 @@ mod custom_maximum_minimum {
         assert_eq!(rt::maximum(&c, &d).to_vec(), vec![4.0, 5.0, 6.0]);
         assert_eq!(rt::minimum(&c, &d).to_vec(), vec![1.0, 2.0, 3.0]);
     }
+
+    #[test]
+    fn test_signed_zero_tie_and_nan_payload() {
+        crate::specify_test!("test_signed_zero_tie_and_nan_payload");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // Equal operands (including +0.0/-0.0) return the second operand on both devices.
+        macro_rules! zero_tie {
+            ($t:ty, $x:expr, $y:expr) => {{
+                let a: Tensor<$t, _, _> = rt::asarray((vec![$x], &device));
+                let b: Tensor<$t, _, _> = rt::asarray((vec![$y], &device));
+                let mx = rt::maximum(&a, &b).to_vec()[0].to_bits();
+                let mn = rt::minimum(&a, &b).to_vec()[0].to_bits();
+                assert_eq!(mx, ($y as $t).to_bits(), "maximum zero tie");
+                assert_eq!(mn, ($y as $t).to_bits(), "minimum zero tie");
+            }};
+        }
+        zero_tie!(f32, 0.0, -0.0);
+        zero_tie!(f32, -0.0, 0.0);
+        zero_tie!(f64, 0.0, -0.0);
+        zero_tie!(f64, -0.0, 0.0);
+
+        // NaN propagation keeps the NaN operand's payload from either side.
+        let nan = f64::from_bits(0x7ff8_1234_5678_9abc);
+        let payload = rt::asarray((vec![nan], &device));
+        let one = rt::asarray((vec![1.0f64], &device));
+        for out in [
+            rt::maximum(&payload, &one),
+            rt::maximum(&one, &payload),
+            rt::minimum(&payload, &one),
+            rt::minimum(&one, &payload),
+        ] {
+            assert_eq!(out.to_vec()[0].to_bits(), nan.to_bits());
+        }
+    }
 }

@@ -9,7 +9,7 @@
 //! coincide (`fmax/fmin` + explicit NaN guards, `rint`, `trunc`, ...).
 
 use crate::backend::BACKEND;
-use crate::dtype::{is_complex_cname, is_half_cname, is_int_cname, is_unsigned_cname};
+use crate::dtype::{is_complex_cname, is_half_cname, is_int_cname, is_signed_int_cname, is_unsigned_cname};
 use crate::kernels_ops::cast_expr_c;
 
 /// The compute-type C name an operand computes in (half promotes to
@@ -83,10 +83,40 @@ pub(crate) fn rem(tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
         return store(tc, &format!("rstsr_fremf({lx}, {ly})"));
     }
     if is_int_cname(tx) || is_int_cname(ty) {
-        return format!("({y} == 0 ? ({tc})0 : ({tc})(({x}) % ({y})))");
+        // `MIN % -1` is UB in C; the result is 0 for every signed pair, so
+        // fold it into the zero arm (both sides must be signed: `-1` is
+        // only a true negative one, and the common type a signed one,
+        // in that case)
+        let sign_guard =
+            if is_signed_int_cname(tx) && is_signed_int_cname(ty) { format!(" || ({y}) == -1") } else { String::new() };
+        return format!("(({y} == 0{sign_guard}) ? ({tc})0 : ({tc})(({x}) % ({y})))");
     }
     let s = f(&compute_type(tc));
     format!("rstsr_frem{s}({x}, {y})")
+}
+
+/// Negation expression: complex routes through the C++ unary operator (the
+/// `rstsr_cneg` helper); half computes through float; signed integers are
+/// defined at the type minimum (C unary minus is UB there; the CPU
+/// devices wrap in release); unsigned and float negate directly
+/// (mod-2^N / IEEE).
+pub(crate) fn neg(tc: &str, x: &str) -> String {
+    if is_complex_cname(tc) {
+        return format!("(-{x})");
+    }
+    if is_half_cname(tc) {
+        return store(tc, &format!("-{}", load(tc, x)));
+    }
+    if is_signed_int_cname(tc) {
+        let min = match tc {
+            "signed char" => "(-128)",
+            "short" => "(-32768)",
+            "int" => "(-2147483647 - 1)",
+            _ => "(-9223372036854775807LL - 1)",
+        };
+        return format!("({x} == {min} ? {x} : (-{x}))");
+    }
+    format!("(-{x})")
 }
 
 /// Binary arithmetic expression for `x op y` stored as `tc`.
@@ -101,20 +131,19 @@ pub(crate) fn arith_bin(op: char, tc: &str, x: &str, y: &str) -> String {
     format!("(({x}) {op} ({y}))")
 }
 
-/// `pow` element expression; ints use the shift-square `rstsr_ipow`
-/// helper (CPU `ext_pow` for ints), floats/complex `pow`-class.
-pub(crate) fn pow(tx: &str, ty: &str, _tc: &str, x: &str, y: &str) -> String {
-    if is_complex_cname(tx) {
-        return format!("rstsr_cpow({x}, {y})");
+/// `pow` element expression in the promoted output type. Integer output
+/// uses shift-square `rstsr_ipow` (CPU `ext_pow`); float and complex output
+/// use `powf`/`pow` and `rstsr_cpow`. Half output is not admitted by the op.
+pub(crate) fn pow(tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> Result<String> {
+    let x = cast_expr_c(tx, tc, x)?;
+    let y = cast_expr_c(ty, tc, y)?;
+    if is_complex_cname(tc) {
+        return Ok(format!("rstsr_cpow({x}, {y})"));
     }
-    if is_half_cname(tx) || is_half_cname(ty) {
-        let (lx, ly) = (load(tx, x), load(ty, y));
-        return store(tx, &format!("powf({lx}, {ly})"));
+    if is_int_cname(tc) {
+        return Ok(format!("rstsr_ipow({x}, {y})"));
     }
-    if tx.contains("char") || tx.contains("short") || tx.contains("int") || tx.contains("long") {
-        return format!("rstsr_ipow({x}, {y})");
-    }
-    format!("pow({x}, {y})")
+    Ok(format!("pow{}({x}, {y})", f(tc)))
 }
 
 /* #endregion */

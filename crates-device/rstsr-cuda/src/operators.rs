@@ -6,6 +6,7 @@ use crate::buffer::CudaBuffer;
 use crate::dtype::{CudaArith, CudaCmp, CudaComplexFrom, CudaDType, CudaFloat, CudaReal, CudaTranscend};
 use crate::kernels::elementwise;
 use crate::prelude_dev::*;
+use num::Zero;
 
 // /* #region binary arithmetic */
 #[duplicate_item(
@@ -281,12 +282,8 @@ fn transc_expr(t: &str, fn_base: &str, cfn: &str, compose: &str, is_recip: bool,
 // /* #endregion */
 // /* #region promoting binaries (B4) */
 /// The promoting-binary traits are `OpAPI<TA, TB, D>` with associated
-/// `TOut`: this backend implements the same-dtype form only. The CPU devices
-/// promote mixed operands inside the device op (`TOut = TA::Res`); that
-/// promotion is a documented divergence and not mirrored here yet. Float-only
-/// families bound `CudaFloat`; real families bound `CudaReal`; pow bounds
-/// `CudaArith` (complex included). (CPU reference:
-/// op_ternary_common.rs promotion tables.)
+/// `TOut`: only where, clip, and pow promote mixed operands on this backend.
+/// Float-only families bound `CudaFloat`; real families bound `CudaReal`.
 ///
 /// `f_suffix` aliases the exprs helper (real-math suffix by C type).
 use crate::kernels::exprs::f as f_suffix;
@@ -308,8 +305,9 @@ fn check_int_pow_exponent<T: CudaDType>(v: &T) -> Result<()> {
     Ok(())
 }
 
-/// Reject a negative element in an integer tensor exponent (CPU parity:
-/// one D2H + sync on this rare path).
+/// Reject a negative element in an integer tensor exponent. The caller must
+/// already have checked that the promoted output is integer; this is one
+/// gathered D2H scan plus one sync, O(broadcast-exponent-numel).
 fn check_int_pow_exponent_tensor<T: CudaDType, D: DimAPI>(
     device: &DeviceCuda,
     b: &CudaBuffer<T>,
@@ -330,7 +328,7 @@ fn check_int_pow_exponent_tensor<T: CudaDType, D: DimAPI>(
 }
 
 macro_rules! impl_promoting_binary {
-    ($OpAPI:ident, $bound:ident, $int_exp_check:expr, |$a:ident, $b:ident, $t:ident| $expr:expr) => {
+    ($OpAPI:ident, $bound:ident, |$a:ident, $b:ident, $t:ident| $expr:expr) => {
         impl<T, D> $OpAPI<T, T, D> for DeviceCuda
         where
             Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
@@ -348,9 +346,6 @@ macro_rules! impl_promoting_binary {
                 b: &CudaBuffer<T>,
                 lb: &Layout<D>,
             ) -> Result<()> {
-                if $int_exp_check {
-                    check_int_pow_exponent_tensor(self, b, lb)?;
-                }
                 let expr = {
                     let ($a, $b, $t) = ("a[ia]", "b[ib]", T::CNAME);
                     $expr.to_string()
@@ -366,9 +361,6 @@ macro_rules! impl_promoting_binary {
                 la: &Layout<D>,
                 b: T,
             ) -> Result<()> {
-                if $int_exp_check {
-                    check_int_pow_exponent(&b)?;
-                }
                 let expr = {
                     let ($a, $b, $t) = ("t[it]", "v", T::CNAME);
                     $expr.to_string()
@@ -394,14 +386,14 @@ macro_rules! impl_promoting_binary {
     };
 }
 
-impl_promoting_binary!(OpATan2API, CudaFloat, false, |a, b, t| format!("atan2{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpCopySignAPI, CudaFloat, false, |a, b, t| format!("copysign{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpHypotAPI, CudaFloat, false, |a, b, t| format!("hypot{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpNextAfterAPI, CudaFloat, false, |a, b, t| format!("nextafter{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpATan2API, CudaFloat, |a, b, t| format!("atan2{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpCopySignAPI, CudaFloat, |a, b, t| format!("copysign{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpHypotAPI, CudaFloat, |a, b, t| format!("hypot{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpNextAfterAPI, CudaFloat, |a, b, t| format!("nextafter{}({}, {})", f_suffix(t), a, b));
 // CPU: (a.exp() + b.exp()).ln() — CUDA libdevice has no logaddexp; emit
 // the same formula (fmax inside for stability is a numerical upgrade we
 // do NOT take: CPU parity rules).
-impl_promoting_binary!(OpLogAddExpAPI, CudaFloat, false, |a, b, t| format!(
+impl_promoting_binary!(OpLogAddExpAPI, CudaFloat, |a, b, t| format!(
     "log{s}((exp{s}({a}) + exp{s}({b})))",
     s = f_suffix(t)
 ));
@@ -418,14 +410,80 @@ fn floor_divide_expr(tc: &str, x: &str, y: &str) -> String {
     }
 }
 
-impl_promoting_binary!(OpFloorDivideAPI, CudaReal, false, |a, b, t| floor_divide_expr(t, a, b));
-impl_promoting_binary!(OpMaximumAPI, CudaReal, false, |a, b, t| crate::kernels::exprs::maximum(t, a, b));
-impl_promoting_binary!(OpMinimumAPI, CudaReal, false, |a, b, t| crate::kernels::exprs::minimum(t, a, b));
+impl_promoting_binary!(OpFloorDivideAPI, CudaReal, |a, b, t| floor_divide_expr(t, a, b));
+impl_promoting_binary!(OpMaximumAPI, CudaReal, |a, b, t| crate::kernels::exprs::maximum(t, a, b));
+impl_promoting_binary!(OpMinimumAPI, CudaReal, |a, b, t| crate::kernels::exprs::minimum(t, a, b));
 
-// `pow`: float powf / int ipow / complex cpow (exprs::pow dispatches).
-// Integer exponents are validated on the host (scalar value, or a one-pass
-// D2H scan of a tensor exponent) to match the CPU InvalidValue.
-impl_promoting_binary!(OpPowAPI, CudaArith, true, |a, b, t| crate::kernels::exprs::pow(t, t, t, a, b));
+/// `pow`: both operands cast to the promoted output before evaluation.
+/// Integer outputs wrap and truncate the exponent to u32; negative integer
+/// exponents are rejected by a scalar check or one gathered scan + sync.
+impl<TA, TB, D> OpPowAPI<TA, TB, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<MaybeUninit<TA::Res>, Raw = CudaBuffer<MaybeUninit<TA::Res>>>,
+    TA: CudaDType + DTypePromoteAPI<TB>,
+    TB: CudaDType,
+    TA::Res: CudaDType + CudaArith,
+    D: DimAPI,
+{
+    type TOut = TA::Res;
+
+    fn op_mutc_refa_refb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<Self::TOut>>,
+        lc: &Layout<D>,
+        a: &CudaBuffer<TA>,
+        la: &Layout<D>,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        if lc.size() == 0 {
+            return Ok(());
+        }
+        if crate::dtype::is_int_cname(Self::TOut::CNAME) && crate::dtype::is_signed_int_cname(TB::CNAME) {
+            check_int_pow_exponent_tensor(self, b, lb)?;
+        }
+        let expr = crate::kernels::exprs::pow(TA::CNAME, TB::CNAME, Self::TOut::CNAME, "a[ia]", "b[ib]")?;
+        elementwise::binary_launch(self, c, lc, a, la, b, lb, &expr)
+    }
+
+    fn op_mutc_refa_numb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<Self::TOut>>,
+        lc: &Layout<D>,
+        a: &CudaBuffer<TA>,
+        la: &Layout<D>,
+        b: TB,
+    ) -> Result<()> {
+        if lc.size() == 0 {
+            return Ok(());
+        }
+        if crate::dtype::is_int_cname(Self::TOut::CNAME) && crate::dtype::is_signed_int_cname(TB::CNAME) {
+            check_int_pow_exponent(&b)?;
+        }
+        let expr = crate::kernels::exprs::pow(TA::CNAME, TB::CNAME, Self::TOut::CNAME, "t[it]", "v")?;
+        elementwise::scalar_launch(self, c, lc, a, la, &b, &expr)
+    }
+
+    fn op_mutc_numa_refb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<Self::TOut>>,
+        lc: &Layout<D>,
+        a: TA,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        if lc.size() == 0 {
+            return Ok(());
+        }
+        if crate::dtype::is_int_cname(Self::TOut::CNAME) && crate::dtype::is_signed_int_cname(TB::CNAME) {
+            check_int_pow_exponent_tensor(self, b, lb)?;
+        }
+        let expr = crate::kernels::exprs::pow(TA::CNAME, TB::CNAME, Self::TOut::CNAME, "v", "t[it]")?;
+        elementwise::scalar_launch(self, c, lc, b, lb, &a, &expr)
+    }
+}
 
 // /* #endregion */
 // /* #region non-transcendental unaries (B5) */
@@ -698,7 +756,9 @@ where
     }
 }
 
-/// `ext_neg`: two's-complement wrap for unsigned, plain negate else.
+/// `ext_neg`: two's-complement wrap for unsigned, plain negate else. The
+/// signed-integer minimum is handled by the shared `exprs::neg` builder
+/// (C unary minus is UB there).
 impl<T, D> OpExtNegAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
@@ -714,13 +774,44 @@ where
         b: &CudaBuffer<T>,
         lb: &Layout<D>,
     ) -> Result<()> {
-        elementwise::unary_launch::<T, T>(self, a, la, b, lb, "(-b[ib])")
+        let expr = crate::kernels::exprs::neg(T::CNAME, "b[ib]");
+        elementwise::unary_launch::<T, T>(self, a, la, b, lb, &expr)
     }
 
     fn op_muta(&self, a: &mut CudaBuffer<MaybeUninit<T>>, la: &Layout<D>) -> Result<()> {
+        let expr = crate::kernels::exprs::neg(T::CNAME, "a[io]");
         // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
         let a_typed: &mut CudaBuffer<T> = unsafe { crate::assignment::transmute_mut(a) };
-        elementwise::unary_launch_inplace::<T>(self, a_typed, la, "(-a[io])")
+        elementwise::unary_launch_inplace::<T>(self, a_typed, la, &expr)
+    }
+}
+
+/// Arithmetic negation (`-a`, `rt::neg`, `.neg()`): the CPU bound
+/// (`Neg<Output = TA>` on both operands) excludes unsigned and bool, so
+/// the kernel serves signed integers, floats and complex only.
+impl<TA, TB, D> OpNegAPI<TA, TB, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<MaybeUninit<TA>, Raw = CudaBuffer<MaybeUninit<TA>>>
+        + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
+    TA: CudaDType + core::ops::Neg<Output = TA>,
+    TB: CudaDType + core::ops::Neg<Output = TA>,
+    D: DimAPI,
+{
+    fn op_muta_refb(
+        &self,
+        a: &mut CudaBuffer<MaybeUninit<TA>>,
+        la: &Layout<D>,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        let expr = crate::kernels::exprs::neg(TA::CNAME, "b[ib]");
+        elementwise::unary_launch::<TA, TB>(self, a, la, b, lb, &expr)
+    }
+
+    fn op_muta(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>) -> Result<()> {
+        let expr = crate::kernels::exprs::neg(TA::CNAME, "a[io]");
+        elementwise::unary_launch_inplace::<TA>(self, a, la, &expr)
     }
 }
 
@@ -848,7 +939,7 @@ use crate::kernels::reduce_plan::classify_reduce;
 impl<T, D> DeviceVecdotAPI<T, T, T, D, D, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
-    T: CudaDType,
+    T: CudaDType + ExtNum + Zero,
     D: DimAPI,
 {
     fn vecdot(

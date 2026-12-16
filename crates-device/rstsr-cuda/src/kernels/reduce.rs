@@ -59,6 +59,7 @@ use std::sync::Arc;
 use super::reduce_plan::{ReducePlan, BLOCK};
 use crate::dtype::CudaDType;
 use cudarc::driver::CudaFunction;
+use num::Zero;
 
 /// Largest number of warps a block can contain, assuming a warp is at least 32 lanes.
 ///
@@ -68,6 +69,10 @@ const MAX_WARPS_PER_BLOCK: usize = BLOCK / 32;
 /// Kernel body. `@NAME@` tokens are substituted by [`render`]; the plan's geometry is baked in, so
 /// `LANES`, `LOG2_LANES` and `OPB` are compile-time constants.
 const VECDOT_ENTRY: &str = r#"
+@SHFL_HELPERS@
+#define RSTSR_VADD(A, B) ((A) + (B))
+#define RSTSR_VMUL(A, B) ((A) * (B))
+#define RSTSR_VCONJ(A) (A)
 extern "C" __global__ void rstsr_vecdot(
     @T@* __restrict__ c,
     const @T@* __restrict__ a,
@@ -82,12 +87,12 @@ extern "C" __global__ void rstsr_vecdot(
     const rstsr_usz lane = (rstsr_usz)threadIdx.x & (@LANES@ - 1u);
     const rstsr_usz j = (rstsr_usz)blockIdx.x * @OPB@ + ((rstsr_usz)threadIdx.x >> @LOG2_LANES@);
 
-    @T@ acc = (@T@)0;
+    @T@ acc = @ZERO@;
     if (j < n_out) {
         const rstsr_isz ia = (rstsr_isz)j * sa_out;
         const rstsr_isz ib = (rstsr_isz)j * sb_out;
         for (rstsr_usz m = lane; m < n_contract; m += @LANES@) {
-            acc = acc + a[ia + (rstsr_isz)m * sa] * b[ib + (rstsr_isz)m * sb];
+            acc = @ADD@(acc, @MUL@(@CONJ@(a[ia + (rstsr_isz)m * sa]), b[ib + (rstsr_isz)m * sb]));
         }
     }
 
@@ -102,8 +107,8 @@ extern "C" __global__ void rstsr_vecdot(
     __syncwarp();
     const int ws = warpSize;
     for (int off = (@LANES@ <= 32 ? (@LANES@ >> 1) : (ws >> 1)); off > 0; off >>= 1) {
-        @T@ other = __shfl_down_sync(__activemask(), acc, off);
-        acc = acc + (((rstsr_usz)off + lane < @LANES@) ? other : (@T@)0);
+        @T@ other = @SHFL@(__activemask(), acc, off);
+        acc = (((rstsr_usz)off + lane < @LANES@) ? @ADD@(acc, other) : acc);
     }
 
     // Stage 2: only when one output spans several warps. Statically dead for LANES <= 32.
@@ -117,10 +122,10 @@ extern "C" __global__ void rstsr_vecdot(
 
         if (wid % nw == 0) {
             // Every lane of this warp runs: the butterfly below uses a full-warp mask.
-            @T@ v = (tl < nw) ? wpart[(wid / nw) * nw + tl] : (@T@)0;
+            @T@ v = (tl < nw) ? wpart[(wid / nw) * nw + tl] : @ZERO@;
             for (int off = nw >> 1; off > 0; off >>= 1) {
-                @T@ o = __shfl_down_sync(__activemask(), v, off);
-                v = v + (((int)tl + off < nw) ? o : (@T@)0);
+                @T@ o = @SHFL@(__activemask(), v, off);
+                v = (((int)tl + off < nw) ? @ADD@(v, o) : v);
             }
             if (tl == 0 && j < n_out) c[j] = v;
         }
@@ -191,13 +196,19 @@ pub(crate) fn vecdot_launch<T>(
     plan: &ReducePlan,
 ) -> Result<()>
 where
-    T: CudaDType,
+    T: CudaDType + Zero + DTypeCastAPI<T>,
 {
     let ReducePlan { lanes, outputs_per_block, block, n_contract, step_a, step_b, n_out, out_step_a, out_step_b } =
         *plan;
 
-    if n_out == 0 || n_contract == 0 {
+    if n_out == 0 {
         return Ok(());
+    }
+    if n_contract == 0 {
+        // SAFETY: layout-identical `MaybeUninit` transmute; the fill initializes every
+        // visible output through the stream-guarded, layout-aware assignment path.
+        let c_typed: &mut CudaBuffer<T> = unsafe { crate::assignment::transmute_mut(c) };
+        return crate::kernels_ops::fill_dispatch::<T, T, IxD>(device, c_typed, lc, T::zero());
     }
 
     let opb = outputs_per_block as usize;
@@ -214,11 +225,62 @@ where
     let exec = device.stream();
     let _ga = crate::kernel::order_input(a, exec)?;
     let _gb = crate::kernel::order_input(b, exec)?;
+    // An initialized destination may live on another stream; order it before the launch as well.
+    let _gc = crate::kernel::order_input(c, exec)?;
 
-    let disc = format!("{}|L{lanes}|B{block}", T::CNAME);
+    let disc = format!("{}|L{lanes}|B{block}|conj", T::CNAME);
+    let complex = crate::dtype::is_complex_cname(T::CNAME);
+    let half = crate::dtype::is_half_cname(T::CNAME);
+    let zero = match T::CNAME {
+        "rstsr_c32" => "rstsr_make_complex(0.0f, 0.0f)".to_string(),
+        "rstsr_c64" => "rstsr_make_complex(0.0, 0.0)".to_string(),
+        "__half" => "__float2half(0.0f)".to_string(),
+        "__nv_bfloat16" => "__float2bfloat16(0.0f)".to_string(),
+        _ => format!("({})0", T::CNAME),
+    };
+    let shfl_helpers = if T::CNAME == "__half" {
+        "__device__ __half rstsr_shfl_half(RSTSR_WARP_MASK_T mask, __half v, unsigned off) { return __ushort_as_half(__shfl_down_sync(mask, __half_as_ushort(v), off)); }"
+    } else if T::CNAME == "__nv_bfloat16" {
+        "__device__ __nv_bfloat16 rstsr_shfl_half(RSTSR_WARP_MASK_T mask, __nv_bfloat16 v, unsigned off) { return __ushort_as_bfloat16(__shfl_down_sync(mask, __bfloat16_as_ushort(v), off)); }"
+    } else {
+        ""
+    };
     let f = reduce_function(device, "rstsr_vecdot", T::INCLUDES, &disc, || {
         render(VECDOT_ENTRY, &[
             ("@T@", T::CNAME),
+            ("@ZERO@", &zero),
+            (
+                "@ADD@",
+                if complex {
+                    "rstsr_cadd"
+                } else if half {
+                    "__hadd"
+                } else {
+                    "RSTSR_VADD"
+                },
+            ),
+            (
+                "@MUL@",
+                if complex {
+                    "rstsr_cmul"
+                } else if half {
+                    "__hmul"
+                } else {
+                    "RSTSR_VMUL"
+                },
+            ),
+            ("@CONJ@", if complex { "rstsr_cconj" } else { "RSTSR_VCONJ" }),
+            (
+                "@SHFL@",
+                if complex {
+                    "rstsr_cshfl_down"
+                } else if half {
+                    "rstsr_shfl_half"
+                } else {
+                    "__shfl_down_sync"
+                },
+            ),
+            ("@SHFL_HELPERS@", shfl_helpers),
             ("@LANES@", &lanes.to_string()),
             ("@LOG2_LANES@", &lanes.trailing_zeros().to_string()),
             ("@OPB@", &outputs_per_block.to_string()),

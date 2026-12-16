@@ -751,8 +751,8 @@ pub(crate) fn launch_binary_generic<TOUT: CudaDType, TA: CudaDType, TB: CudaDTyp
         return Ok(());
     }
     let exec = device.stream();
-    // order foreign-stream inputs before the kernel; guards dropped after
-    // the launch below
+    // order foreign-stream inputs before the kernel; guards stay alive past
+    // the launch and output ordering below
     let _ga = order_input(a, exec)?;
     let _gb = order_input(b, exec)?;
     let includes = [TA::INCLUDES, TB::INCLUDES, TOUT::INCLUDES].concat();
@@ -781,7 +781,9 @@ pub(crate) fn launch_binary_generic<TOUT: CudaDType, TA: CudaDType, TB: CudaDTyp
         .arg_u64(pack.strides[2])
         .arg_usize(lb.offset)
         .arg_usize(n);
-    launch.launch()
+    launch.launch()?;
+    let _go = order_output(c_typed, exec)?;
+    Ok(())
 }
 
 /// Launch a compiled unary elementwise kernel (async, no sync).
@@ -798,7 +800,8 @@ pub(crate) fn launch_unary_generic<TOUT: CudaDType, TB: CudaDType>(
         return Ok(());
     }
     let exec = device.stream();
-    // order a foreign-stream input before the kernel
+    // order a foreign-stream input before the kernel; guard stays alive past
+    // the launch and output ordering below
     let _gb = order_input(b, exec)?;
     let includes = [TB::INCLUDES, TOUT::INCLUDES].concat();
     let src = assemble_source(&includes, &unary_source(TOUT::CNAME, TB::CNAME, expr));
@@ -822,7 +825,9 @@ pub(crate) fn launch_unary_generic<TOUT: CudaDType, TB: CudaDType>(
         .arg_u64(pack.strides[1])
         .arg_usize(lb.offset)
         .arg_usize(n);
-    launch.launch()
+    launch.launch()?;
+    let _go = order_output(c_typed, exec)?;
+    Ok(())
 }
 
 /* #region scalar-operand kernels */
@@ -865,6 +870,8 @@ pub(crate) fn launch_scalar_generic<TOUT: CudaDType, TT: CudaDType, TS: CudaDTyp
         return Ok(());
     }
     let exec = device.stream();
+    // order a foreign-stream input before the kernel; guard stays alive past
+    // the launch and output ordering below
     let _gt = order_input(t, exec)?;
     let includes = [TT::INCLUDES, TS::INCLUDES, TOUT::INCLUDES].concat();
     let src = assemble_source(&includes, &scalar_source(TOUT::CNAME, TT::CNAME, TS::CNAME, expr));
@@ -895,7 +902,9 @@ pub(crate) fn launch_scalar_generic<TOUT: CudaDType, TT: CudaDType, TS: CudaDTyp
         .arg_usize(lt.offset)
         .arg_bytes(&sbytes)
         .arg_usize(n);
-    launch.launch()
+    launch.launch()?;
+    let _go = order_output(c_typed, exec)?;
+    Ok(())
 }
 
 /* #endregion */
@@ -1218,6 +1227,8 @@ where
     TB: CudaDType,
     TC: CudaDType,
 {
+    let cast_b = cast_expr_c(TB::CNAME, TD::CNAME, "b[ib]")?;
+    let cast_c = cast_expr_c(TC::CNAME, TD::CNAME, "c[ic]")?;
     let src = format!(
         r#"
 extern "C" __global__ void rstsr_where_g(
@@ -1233,7 +1244,7 @@ extern "C" __global__ void rstsr_where_g(
     rstsr_usz ia = rstsr_index_to_offset(lin, rank, shape, astr, aoff);
     rstsr_usz ib = rstsr_index_to_offset(lin, rank, shape, bstr, boff);
     rstsr_usz ic = rstsr_index_to_offset(lin, rank, shape, cstr, coff);
-    d[id] = a[ia] ? b[ib] : c[ic];
+    d[id] = a[ia] ? ({cast_b}) : ({cast_c});
 }}
 "#,
         td = TD::CNAME,
@@ -1293,6 +1304,8 @@ where
     TB: CudaDType,
     TC: CudaDType,
 {
+    let cast_b = cast_expr_c(TB::CNAME, TD::CNAME, "b[ib]")?;
+    let cast_c = cast_expr_c(TC::CNAME, TD::CNAME, "v")?;
     let nb = core::mem::size_of::<TC>();
     let mut cb = vec![0u8; nb];
     // SAFETY: TC is a plain scalar; bytes are its device representation
@@ -1312,7 +1325,7 @@ extern "C" __global__ void rstsr_where_sc_g(
     rstsr_usz id = rstsr_index_to_offset(lin, rank, shape, dstr, doff);
     rstsr_usz ia = rstsr_index_to_offset(lin, rank, shape, astr, aoff);
     rstsr_usz ib = rstsr_index_to_offset(lin, rank, shape, bstr, boff);
-    d[id] = (a[ia] ^ inv) ? b[ib] : v;
+    d[id] = (a[ia] ^ inv) ? ({cast_b}) : ({cast_c});
 }}
 "#,
         td = TD::CNAME,
@@ -1351,40 +1364,45 @@ extern "C" __global__ void rstsr_where_sc_g(
 
 /// Generic clip floor (runtime strides; bound kinds as ClipBound).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn clip_generic<TD, TB, TC>(
+pub(crate) fn clip_generic<TA, TD, TB, TC>(
     device: &DeviceCuda,
     d: &mut CudaBuffer<MaybeUninit<TD>>,
     ld: &Layout<impl DimAPI>,
-    a: &CudaBuffer<TD>,
+    a: &CudaBuffer<TA>,
     la: &Layout<impl DimAPI>,
     lo: crate::kernels::elementwise::ClipBound<TB, impl DimAPI>,
     hi: crate::kernels::elementwise::ClipBound<TC, impl DimAPI>,
     max_expr: &str,
     min_expr: &str,
+    ab: &str,
+    ab_includes: &'static [&'static str],
 ) -> Result<()>
 where
+    TA: CudaDType,
     TD: CudaDType,
     TB: CudaDType,
     TC: CudaDType,
 {
     use crate::kernels::elementwise::ClipBound;
-    let nb = core::mem::size_of::<TD>();
-    let mut blob = vec![0u8; nb];
-    let mut hib = vec![0u8; nb];
-    // SAFETY: scalar bytes (TD-sized, same-type promotion at tensor tier)
+    let nlb = core::mem::size_of::<TB>();
+    let nhc = core::mem::size_of::<TC>();
+    let a_cast = cast_expr_c(TA::CNAME, ab, "a_raw")?;
+    let mut blob = vec![0u8; nlb];
+    let mut hib = vec![0u8; nhc];
+    // SAFETY: absent bounds are zeroed in their own parameter width.
     unsafe {
         if let ClipBound::Scalar(v) = &lo {
-            core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, blob.as_mut_ptr(), nb);
+            core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, blob.as_mut_ptr(), nlb);
         }
         if let ClipBound::Scalar(v) = &hi {
-            core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, hib.as_mut_ptr(), nb);
+            core::ptr::copy_nonoverlapping(core::ptr::addr_of!(**v) as *const u8, hib.as_mut_ptr(), nhc);
         }
     }
     let src = format!(
         r#"
 extern "C" __global__ void rstsr_clip_g(
     {t}* d, int rank, const rstsr_usz* shape, const rstsr_usz* dstr, rstsr_usz doff,
-    const {t}* a, const rstsr_usz* astr, rstsr_usz aoff,
+    const {ta}* a, const rstsr_usz* astr, rstsr_usz aoff,
     const {tb}* b, const rstsr_usz* bstr, rstsr_usz boff, int b_kind,
     const {tc}* c, const rstsr_usz* cstr, rstsr_usz coff, int c_kind,
     {tb} v_lo, {tc} v_hi, rstsr_usz n)
@@ -1393,19 +1411,21 @@ extern "C" __global__ void rstsr_clip_g(
     if (lin >= n) return;
     rstsr_usz id = rstsr_index_to_offset(lin, rank, shape, dstr, doff);
     rstsr_usz x = rstsr_index_to_offset(lin, rank, shape, astr, aoff);
-    {t} val = a[x];
+    {ta} a_raw = a[x];
+    {t} val = ({t}){a_cast};
     if (b_kind != 0) {{
-        {t} lo = (b_kind == 1) ? b[rstsr_index_to_offset(lin, rank, shape, bstr, boff)] : ({t}) v_lo;
+        {tb} b_raw = (b_kind == 1) ? b[rstsr_index_to_offset(lin, rank, shape, bstr, boff)] : v_lo;
         val = {max_expr};
     }}
     if (c_kind != 0) {{
-        {t} hi = (c_kind == 1) ? c[rstsr_index_to_offset(lin, rank, shape, cstr, coff)] : ({t}) v_hi;
+        {tc} hi_raw = (c_kind == 1) ? c[rstsr_index_to_offset(lin, rank, shape, cstr, coff)] : v_hi;
         val = {min_expr};
     }}
     d[id] = val;
 }}
 "#,
         t = TD::CNAME,
+        ta = TA::CNAME,
         tb = TB::CNAME,
         tc = TC::CNAME,
         max_expr = max_expr,
@@ -1422,7 +1442,7 @@ extern "C" __global__ void rstsr_clip_g(
     let key = make_key(
         device.ordinal_obj(),
         "rstsr_clip_g",
-        &assemble_source(&[TD::INCLUDES, TB::INCLUDES, TC::INCLUDES].concat(), &src),
+        &assemble_source(&[TA::INCLUDES, TD::INCLUDES, TB::INCLUDES, TC::INCLUDES, ab_includes].concat(), &src),
         &[],
     )?;
     let f = device.ordinal_obj().kernel_function(&key)?;
