@@ -41,9 +41,9 @@ mod numpy_put_along_axis {
 }
 
 #[cfg(test)]
-mod custom_put_along_axis {
+mod custom_scatter {
     use super::*;
-    static FUNC: &str = "custom_put_along_axis";
+    static FUNC: &str = "custom_scatter";
 
     #[test]
     fn test_errors() {

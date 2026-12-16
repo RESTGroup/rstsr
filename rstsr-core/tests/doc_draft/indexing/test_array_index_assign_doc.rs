@@ -84,5 +84,26 @@ mod doc_array_index_assign {
         //  [ 0 0 0 0]
         //  [ 5 5 5 5]]
         assert_eq!(format!("{d}"), "[[ 9 9 9 9]\n [ 0 0 0 0]\n [ 5 5 5 5]]");
+
+        // 2-D broadcast selection with duplicate destinations: visit order decides
+        device.set_default_order(RowMajor);
+        let rows = rt::tensor_from_nested!([[0, 0], [0, 0]], &device);
+        let cols = rt::tensor_from_nested!([[0, 1], [1, 0]], &device);
+        let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let mut a: Tensor<i32, _> = rt::zeros(([1, 2], &device));
+        a.array_index_assign((rows, cols), &vals);
+        println!("{a}");
+        // [[ 4 3]]
+        assert_eq!(format!("{a}"), "[[ 4 3]]");
+
+        device.set_default_order(ColMajor);
+        let rows = rt::tensor_from_nested!([[0, 0], [0, 0]], &device);
+        let cols = rt::tensor_from_nested!([[0, 1], [1, 0]], &device);
+        let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let mut b: Tensor<i32, _> = rt::zeros(([1, 2], &device));
+        b.array_index_assign((rows, cols), &vals);
+        println!("{b}");
+        // [[ 4 2]]
+        assert_eq!(format!("{b}"), "[[ 4 2]]");
     }
 }

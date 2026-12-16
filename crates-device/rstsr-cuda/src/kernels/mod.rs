@@ -9,6 +9,7 @@
 //!   see dtype.rs complex INCLUDES).
 
 pub(crate) mod adv_index;
+pub(crate) mod compaction;
 pub(crate) mod eig;
 #[cfg(rstsr_hip)]
 pub(crate) mod eigh;

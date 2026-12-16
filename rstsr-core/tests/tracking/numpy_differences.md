@@ -469,15 +469,23 @@ under `ColMajor` (the visit order is the device's, registered under `col-major-t
 last write wins is part of the operator semantics, not an implementation detail: the serial CPU
 devices execute the scatter in visit order, and a parallel implementation must preserve the same
 winner for duplicate destinations. The derived setters (`put_along_axis`, `index_put`, array-valued
-`mask_assign`) follow the same rule; `index_put` is additionally order-independent, since duplicate
-indices write the same selection slices and the last occurrence in `indices` wins under either
-device order.
+`mask_assign`) follow the same rule. For `index_put`, a value accepted under both orders writes the
+same selection slices and the same values (the last occurrence in `indices` wins under either
+device order); broadcast acceptance is order-specific under the strict array-valued shape rule, so
+`index_put` is not unconditionally order-independent.
 
-The value shape rule matches NumPy: the value broadcasts against the selection shape and, after
+For **array-valued indexing** (an indexer containing at least one array indexer or boolean mask),
+the value shape rule matches NumPy: the value broadcasts against the selection shape and, after
 broadcasting, must equal it; a broadcast that would enlarge the selection is rejected before any
-element is written. An empty selection accepts any value broadcastable to it and writes nothing.
-Under `ColMajor` the broadcast itself aligns from the first axis, so which values broadcast to a
-given selection can differ from row-major (order-specific broadcasting).
+element is written. An empty array-valued selection accepts any value broadcastable to it and
+writes nothing. **Basic indexers** (integers, slices/ranges, `NewAxis`, with no array indexer)
+route to ordinary slice assignment through `assign_f`'s symmetric broadcasting; that path is
+unchanged, and the strict post-broadcast equality rule does not apply to it. Under `ColMajor` the
+array-valued broadcast aligns from the first axis, so which values satisfy the rule can differ from
+row-major (order-specific broadcasting). An array-valued `mask_assign` with a mask of rank two or
+more also carries the mask's `nonzero` visit order on its count axis, so its value mapping can
+differ under `ColMajor`; the both-order tests cover 2-D broadcast duplicate winners and the
+`mask_assign` value mapping.
 
 ## Array indexing: no zero-dimensional boolean indexers
 
@@ -493,8 +501,8 @@ This is a permanent decision rather than a follow-up; a lone boolean array in th
 is unaffected (it routes to `rt::mask_select`).
 
 The whole-tensor mask ops are different: `rt::mask_fill` and `rt::mask_select` accept a 0-d
-boolean mask (it adds or removes the count axis, selecting all or nothing), while array-valued
-`rt::mask_assign` declines it like `rt::array_index`.
+boolean mask (it always adds a count axis of length 0 or 1, selecting all or nothing), while
+array-valued `rt::mask_assign` declines it like `rt::array_index`.
 
 ## Gathering results follow the device order when flattened
 

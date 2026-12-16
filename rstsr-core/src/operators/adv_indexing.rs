@@ -55,10 +55,8 @@ where
 /// position, the value read from `values` is written into `a` at `idx` along
 /// `axis`. `idx` has the same rank as `a`, and the `values` layout is broadcast
 /// to the indices' shape. Duplicate index targets write the same destination
-/// more than once; the device default order visit decides the winner (last
-/// write wins). Implementations may parallelize over positions whose
-/// destinations are disjoint while preserving that order. The value dtype `TA`
-/// is cast to `TC`.
+/// more than once; the visit order decides the winner (last write wins), so
+/// this op is not parallelized. The value dtype `TA` is cast to `TC`.
 pub trait DevicePutAlongAxisAPI<TC, DA, DI, TA = TC>
 where
     DA: DimAPI,

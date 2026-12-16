@@ -857,12 +857,14 @@ where
 /// device; RSTSR keeps its device-order convention for flattened visit
 /// orders, as in [`crate::tensor::nonzero::nonzero`].
 ///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`impl TensorViewAPI<Type = T, Backend = B>`][TensorViewAPI]: the source tensor.
 /// - `mask`: [`impl TensorViewAPI<Type = bool, Backend = B>`][TensorViewAPI]: the mask; at most
 ///   `x.ndim()` axes, each matching the corresponding leading axis of `x` (a zero-size axis selects
-///   nothing; a 0-d mask selects all or nothing and adds or removes the count axis).
+///   nothing; a 0-d mask selects all or nothing and always adds a count axis of length 0 or 1).
 ///
 /// # Returns
 ///
@@ -881,6 +883,47 @@ where
 /// println!("{}", rt::mask_select(&a, &mask));
 /// // [ 0 2 7 10]
 /// # assert_eq!(rt::mask_select(&a, &mask).to_vec(), vec![0, 2, 7, 10]);
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The selection sequence and the result arrangement both follow the device default order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::arange((12, &device)).into_shape([3, 4]);
+/// let mask = rt::tensor_from_nested!(
+///     [[true, false, true, false], [false, false, false, true], [false, false, true, false]],
+///     &device
+/// );
+/// println!("{}", rt::mask_select(&a, &mask));
+/// // [ 0 2 7 10]
+/// # assert_eq!(format!("{}", rt::mask_select(&a, &mask)), "[ 0 2 7 10]");
+///
+/// device.set_default_order(ColMajor);
+/// let a = rt::tensor_from_nested!([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]], &device);
+/// let mask = rt::tensor_from_nested!(
+///     [[true, false, true, false], [false, false, false, true], [false, false, true, false]],
+///     &device
+/// );
+/// println!("{}", rt::mask_select(&a, &mask));
+/// // [ 0 2 10 7]
+/// # assert_eq!(format!("{}", rt::mask_select(&a, &mask)), "[ 0 2 10 7]");
+///
+/// // a prefix mask selects whole trailing blocks; `out` is F-contiguous
+/// let a = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &device);
+/// let mask = rt::tensor_from_nested!([true, false, true], &device);
+/// let out = rt::mask_select(&a, &mask);
+/// println!("{out}");
+/// // [[ 0 1]
+/// //  [ 4 5]]
+/// # assert_eq!(format!("{out}"), "[[ 0 1]\n [ 4 5]]");
+/// let mem = out.into_shape([-1]).to_vec();
+/// println!("{mem:?}");
+/// // [0, 4, 1, 5]
+/// # assert_eq!(mem, vec![0, 4, 1, 5]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -962,6 +1005,8 @@ where
 ///
 /// See [`mask_select`] for the mask-shape contract. Only a scalar `value` is
 /// supported.
+///
+/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
 /// # Parameters
 ///
@@ -1169,9 +1214,6 @@ where
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
 /// default orders.
 ///
-/// Duplicate indices write the same destination slice more than once; the last
-/// occurrence in `indices` wins under either device default order.
-///
 /// # Parameters
 ///
 /// - `tensor`: [`&mut TensorAny<R, T, B, DA>`](TensorAny): the destination tensor.
@@ -1330,8 +1372,22 @@ where
 /// Writes a broadcastable value along one axis at a host index list. The
 /// inverse of [`index_select`].
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders.
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// </div>
+///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
+/// For any value accepted under both orders (for example, any value whose shape
+/// equals the selection shape), the selected elements and the written values are
+/// order-independent. Broadcast acceptance is order-specific: when `value` has
+/// fewer axes than the selection shape or carries size-1 axes, dimensions align
+/// from the last axis under [`RowMajor`] and from the first axis under
+/// [`ColMajor`], so a value accepted by one order may be rejected by the other.
 ///
 /// # Parameters
 ///
@@ -1341,7 +1397,8 @@ where
 ///   [`AxesIndex<isize>`][AxesIndex].
 /// - `value`: the values to write, broadcast to the selection shape and cast to `T`. After
 ///   broadcasting, its shape must equal the selection shape (a broadcast that would enlarge the
-///   selection is rejected).
+///   selection is rejected). Broadcast alignment follows the device default order (see the notice
+///   above).
 ///
 /// # Examples
 ///
@@ -1357,6 +1414,42 @@ where
 /// //  [ 0 0]
 /// //  [ 3 4]]
 /// # assert_eq!(a.reshape([-1]).to_vec(), vec![1, 2, 0, 0, 3, 4]);
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// Under [`RowMajor`], the length-3 value below broadcasts across the two selected rows; under
+/// [`ColMajor`] it would align against the leading axis and is rejected. A selection-shaped value
+/// works under either order and writes the same values:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let row = rt::tensor_from_nested!([10, 20, 30], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// rt::index_put(&mut a, 0, [0, 1], &row);
+/// println!("{a}");
+/// // [[ 10 20 30]
+/// //  [ 10 20 30]]
+/// # assert_eq!(format!("{a}"), "[[ 10 20 30]\n [ 10 20 30]]");
+///
+/// device.set_default_order(ColMajor);
+/// let rows = rt::tensor_from_nested!([[10, 20, 30], [40, 50, 60]], &device);
+/// let mut b: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// rt::index_put(&mut b, 0, [0, 1], &rows);
+/// println!("{b}");
+/// // [[ 10 20 30]
+/// //  [ 40 50 60]]
+/// # assert_eq!(format!("{b}"), "[[ 10 20 30]\n [ 40 50 60]]");
+///
+/// let row = rt::tensor_from_nested!([10, 20, 30], &device);
+/// let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// let rejected = rt::index_put_f(&mut c, 0, [0, 1], &row);
+/// println!("broadcast rejected under ColMajor: {}", rejected.is_err());
+/// // broadcast rejected under ColMajor: true
+/// # assert!(rejected.is_err());
+/// # assert_eq!(format!("{c}"), "[[ 0 0 0]\n [ 0 0 0]]");
 /// ```
 ///
 /// # Overload List
@@ -1475,8 +1568,24 @@ where
 /// broadcasting it must equal the selected shape, and a broadcast that would
 /// enlarge the selection is rejected. A zero-dimensional boolean mask is
 /// declined for this array-valued form (`UnImplemented`), unlike [`mask_fill`]
-/// and [`mask_select`], which accept a 0-d mask (it adds or removes the count
-/// axis).
+/// and [`mask_select`], which accept a 0-d mask (it always adds a count axis of
+/// length 0 or 1).
+///
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// </div>
+///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
+/// The mask is lowered to its `nonzero` coordinates in the device default order; for a mask of
+/// rank two or more the count-axis mapping of `value` therefore follows that visit order, so the
+/// same value can be written to different selected elements under [`ColMajor`] than under
+/// [`RowMajor`] (see the example below). Repeated selected positions also follow
+/// [`array_index_assign`]'s duplicate-write rule.
 ///
 /// # Parameters
 ///
@@ -1503,6 +1612,35 @@ where
 /// //  [ 0 0]
 /// //  [ 3 4]]
 /// # assert_eq!(a.reshape([-1]).to_vec(), vec![1, 2, 0, 0, 3, 4]);
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The mask's `nonzero` visit order decides which element of `value` each selected position
+/// receives:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let mask = rt::tensor_from_nested!([[false, true], [true, false]], &device);
+/// let vals = rt::tensor_from_nested!([10, 20], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 2], &device));
+/// rt::mask_assign(&mut a, &mask, &vals);
+/// println!("{a}");
+/// // [[ 0 10]
+/// //  [ 20 0]]
+/// # assert_eq!(format!("{a}"), "[[ 0 10]\n [ 20 0]]");
+///
+/// device.set_default_order(ColMajor);
+/// let mask = rt::tensor_from_nested!([[false, true], [true, false]], &device);
+/// let vals = rt::tensor_from_nested!([10, 20], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 2], &device));
+/// rt::mask_assign(&mut a, &mask, &vals);
+/// println!("{a}");
+/// // [[ 0 20]
+/// //  [ 10 0]]
+/// # assert_eq!(format!("{a}"), "[[ 0 20]\n [ 10 0]]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -1828,9 +1966,9 @@ mod test {
         let mf = tensor_from_nested!([[true, false, true], [false, true, false]], &device_col);
         c.mask_fill(&mf, 9);
         let expected = [[9, 1, 9], [3, 9, 5]];
-        for r in 0..2 {
-            for cc in 0..3 {
-                assert_eq!(c.i((r, cc)).to_scalar(), expected[r][cc]);
+        for (r, expected_row) in expected.iter().enumerate() {
+            for (cc, &want) in expected_row.iter().enumerate() {
+                assert_eq!(c.i((r, cc)).to_scalar(), want);
             }
         }
     }

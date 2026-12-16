@@ -140,6 +140,32 @@ mod custom_array_index_assign {
     }
 
     #[test]
+    fn test_duplicate_winners_both_orders() {
+        crate::specify_test!("test_duplicate_winners_both_orders");
+
+        // A 2-D broadcast selection block where (0, 1) and (1, 0) both target
+        // destination (0, 1): the visit order decides the winner.
+        let device_row = dev();
+        let rows = rt::tensor_from_nested!([[0, 0], [0, 0]], &device_row);
+        let cols = rt::tensor_from_nested!([[0, 1], [1, 0]], &device_row);
+        let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device_row);
+        let mut a: Tensor<i32, _> = rt::zeros(([1, 2], &device_row));
+        a.array_index_assign((rows, cols), &vals);
+        // row-major visit: (0, 1) writes 2, then (1, 0) writes 3 -> [4, 3]
+        assert_eq!(logical(&a), vec![4, 3]);
+
+        let mut device_col = TESTCFG.device.clone();
+        device_col.set_default_order(ColMajor);
+        let rows = rt::tensor_from_nested!([[0, 0], [0, 0]], &device_col);
+        let cols = rt::tensor_from_nested!([[0, 1], [1, 0]], &device_col);
+        let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device_col);
+        let mut b: Tensor<i32, _> = rt::zeros(([1, 2], &device_col));
+        b.array_index_assign((rows, cols), &vals);
+        // column-major visit: (1, 0) writes 3, then (0, 1) writes 2 -> [4, 2]
+        assert_eq!(logical(&b), vec![4, 2]);
+    }
+
+    #[test]
     fn test_value_shape_and_no_write() {
         crate::specify_test!("test_value_shape_and_no_write");
         let device = dev();
@@ -220,6 +246,16 @@ mod custom_array_index_assign {
         assert_eq!(logical(&b), vec![7, 8, 2, 3, 4, 5]);
         b.array_index_assign([1], rt::full(([1, 1], 9i32, &device_col)));
         assert_eq!(logical(&b), vec![7, 8, 9, 9, 4, 5]);
+
+        // The RowMajor-accepted length-2 value above is a negative case under
+        // ColMajor: aligning from the first axis broadcasts [2] against the
+        // (1, 2) selection to (2, 2), which would enlarge the selection and is
+        // rejected without writing.
+        let mut c = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &device_col);
+        let before_c = logical(&c);
+        let err = c.array_index_assign_f([0], rt::tensor_from_nested!([5, 6], &device_col)).unwrap_err();
+        assert!(is_layout_error(&err), "an enlarging value broadcast is an InvalidLayout error: {err}");
+        assert_eq!(logical(&c), before_c);
     }
 
     #[test]

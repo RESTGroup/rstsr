@@ -99,6 +99,12 @@ pub mod core_func {
         #[path = "test_astype.rs"]
         pub mod test_astype;
     }
+    pub mod indexing {
+        pub static CATEGORY: &str = "indexing";
+
+        #[path = "test_mask_select.rs"]
+        pub mod test_mask_select;
+    }
     pub mod linalg {
         pub static CATEGORY: &str = "linalg";
 
@@ -236,6 +242,12 @@ pub mod core_func {
 
         #[path = "test_var.rs"]
         pub mod test_var;
+    }
+    pub mod searching {
+        pub static CATEGORY: &str = "searching";
+
+        #[path = "test_nonzero.rs"]
+        pub mod test_nonzero;
     }
 }
 

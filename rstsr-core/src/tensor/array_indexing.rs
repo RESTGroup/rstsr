@@ -961,11 +961,12 @@ where
 /// Assigns a broadcastable value into the elements selected by an array index.
 ///
 /// This is the assignment form of [`array_index`]: the index selects the same
-/// elements (`tensor.array_index(indexer)`), `value` is broadcast to that
-/// result's shape and cast to `tensor`'s element type, and the selected
-/// elements are overwritten in place. A boolean mask in the index selects the
-/// positions it keeps (an array-valued `x[mask] = value`); a basic indexer
-/// makes it an ordinary slice assignment.
+/// elements (`tensor.array_index(indexer)`), `value` is cast to `tensor`'s
+/// element type, and the selected elements are overwritten in place. For
+/// array-valued indexing, `value` must broadcast to the selection shape; a
+/// basic indexer (one with no array indexer) makes it an ordinary slice
+/// assignment. A boolean mask in the index selects the positions it keeps (an
+/// array-valued `x[mask] = value`).
 ///
 /// <div class="warning">
 ///
@@ -975,14 +976,23 @@ where
 ///
 /// </div>
 ///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
 /// The index arrays and the placement of the broadcast index dimensions follow
 /// [`array_index`] (see its Row/Column Major Notice). When an element is
 /// selected by more than one index entry (duplicate entries), the value written
 /// last wins — the entries are visited in the device default order.
 ///
-/// The value broadcasts against the selection shape and must not enlarge it:
-/// after broadcasting, its shape must equal the selection shape. For an empty
-/// selection, any value broadcastable to it is accepted and nothing is written.
+/// For **array-valued indexing** (an indexer containing at least one integer or
+/// boolean array indexer or mask), the value broadcasts against the selection
+/// shape and must not enlarge it: after broadcasting, its shape must equal the
+/// selection shape, and a mismatch is rejected before any element is written.
+/// For an empty array-valued selection, any value broadcastable to it is accepted
+/// and nothing is written. A **basic indexer** (integers, slices/ranges,
+/// `NewAxis`, with no array indexer) routes to ordinary slice assignment through
+/// [`assign_f`], keeping that path's symmetric broadcasting between the
+/// destination slice and the value; the strict equality rule above does not apply
+/// there.
 ///
 /// # Overloads Table
 ///
@@ -1005,8 +1015,10 @@ where
 ///   broadcasted view.
 /// - `indexer`: Into [`ArrayIndexArgs<B>`]: the indexers, as in [`array_index`].
 /// - `value`: [`impl TensorViewAPI<Type = U, Backend = B>`][TensorViewAPI]: the source; any tensor
-///   (view or owned), broadcast to the shape of `tensor.array_index(indexer)` and cast from `U` to
-///   `T`.
+///   (view or owned), cast from `U` to `T`. For array-valued indexing it is broadcast to the shape
+///   of `tensor.array_index(indexer)` and must match that shape after broadcasting (a broadcast
+///   that would enlarge the selection is rejected); basic indexers follow [`assign`]'s broadcasting
+///   into the destination slice.
 ///
 /// # Examples
 ///
@@ -1043,6 +1055,35 @@ where
 /// # assert_eq!(format!("{a}"), "[[ 1.5 1.5]\n [ 0 0]\n [ 1.5 1.5]]");
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// Two broadcast index arrays form a 2-D selection block; when several entries
+/// select the same destination, the visit order decides the winner:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let rows = rt::tensor_from_nested!([[0, 0], [0, 0]], &device);
+/// let cols = rt::tensor_from_nested!([[0, 1], [1, 0]], &device);
+/// let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([1, 2], &device));
+/// a.array_index_assign((rows, cols), &vals);
+/// println!("{a}");
+/// // [[ 4 3]]
+/// # assert_eq!(format!("{a}"), "[[ 4 3]]");
+///
+/// device.set_default_order(ColMajor);
+/// let rows = rt::tensor_from_nested!([[0, 0], [0, 0]], &device);
+/// let cols = rt::tensor_from_nested!([[0, 1], [1, 0]], &device);
+/// let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+/// let mut b: Tensor<i32, _> = rt::zeros(([1, 2], &device));
+/// b.array_index_assign((rows, cols), &vals);
+/// println!("{b}");
+/// // [[ 4 2]]
+/// # assert_eq!(format!("{b}"), "[[ 4 2]]");
+/// ```
+///
 /// # Overload List
 ///
 /// The `indexer` argument is overloaded exactly as in [`array_index`]:
@@ -1057,8 +1098,10 @@ where
 /// - `array_index_assign(tensor, axes_index, value)` — an [`AxesIndex<ArrayIndexer<B>>`][AxesIndex]
 ///   (`Val` = one indexer, `Vec` = a list).
 ///
-/// The `value` argument takes any tensor (owned or a view/reference); it is broadcast to the shape
-/// of `tensor.array_index(indexer)` and cast to the destination dtype. Scalars are not accepted.
+/// The `value` argument takes any tensor (owned or a view/reference) and is cast to the destination
+/// dtype. For an array-valued indexer it must broadcast to exactly the selection shape (enlarging
+/// the selection is rejected); for a basic indexer it is broadcast into the destination slice as in
+/// [`assign`]. Scalars are not accepted.
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -1095,9 +1138,9 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if the index is invalid (as [`array_index`]), if `value` cannot be broadcast to the
-///   selected shape (or, after broadcasting, does not match it), if the devices differ, or if the
-///   destination is a broadcasted (read-only) view.
+/// - Panics if the index is invalid (as [`array_index`]), if `value` cannot be broadcast or does
+///   not match the selected shape under the array-valued rule above (basic indexers follow
+///   [`assign`]), if the devices differ, or if the destination is a broadcasted (read-only) view.
 ///
 /// For a fallible version, use [`array_index_assign_f`].
 ///
