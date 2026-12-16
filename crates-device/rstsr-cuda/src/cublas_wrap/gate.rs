@@ -582,7 +582,7 @@ mod tests {
                 assert_eq!(c.math, Some(MathMode::Pedantic.raw()), "pedantic on {output:?}");
             } else {
                 let ClassicAsk::No(why) = ask else { panic!("pedantic without the math mode must be refused") };
-                assert!(why.contains("cublasSetMathMode"), "{why}");
+                assert_eq!(why, crate::backend::NO_BLAS_SET_MATH_MODE, "pedantic on {output:?}");
             }
         }
     }
