@@ -123,7 +123,8 @@ crates share one physical implementation; see ADR-0018):
   shared compute-policy vocabulary, route resolution and capability report
   (`Display` of `ComputeCapabilities` names HIP libraries and `gfx` arch).
 - **Linalg**: the 25 current linalg entries and their solver routes, with the
-  HIP-specific policies and refusals below.
+  HIP-specific policies and refusals below; `pack_tri`/`unpack_tri` over the
+  shared kernels (every supported dtype; unpack is the CPU `ComplexFloat` set).
 - **Facade**: `rstsr` `hip` / `hiptensor` features, `rt::hip` prelude, and the
   canonical HIP aliases (`DeviceHip`, `HipBuffer`, `HipStreamObj`, `HipEvent`,
   `Hip*` traits, ...) alongside the shared `Cuda*` spellings (compatibility).
