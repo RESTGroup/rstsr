@@ -462,7 +462,7 @@ info.report(&device, a.view())?;
   vendor writes complex W directly and real pair-packed VR into output
   scratch. An info-guarded device kernel expands VR into complex output
   columns. Complex A uses native complex W/VR, with output-only scratch for
-  row-major VR. Nonfinite inputs pass through with `info` often 0 and no host
+  row-major VR. Nonfinite inputs pass through with `info = 0` in the measured cases and no host
   finite check; the default call adds no host `info` read-back or
   synchronization (CuPy-style), so the poison/raise contract is not an
   end-to-end nonfinite guarantee. This is the exact `geev` exception, not a

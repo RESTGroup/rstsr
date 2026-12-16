@@ -58,7 +58,7 @@ Re-exported at the module root: `check` and `CusolverHandle`
 - A failed factorization may leave the buffer **unchanged** (the
   exactly-singular case) — the linalg layer's poison kernel is the
   guarantee that a failed slice is NaN (see `linalg::info`).
-- The symmetric eigensolver calls (`Xsyevd`/`Xsygvd`) block the host (the
+- The eigensolver calls (`Xsyevd`/`Xsygvd`, and `Xgeev` on the probed runtime) block the host (the
   workspace query does not), and the workspace they need is independent of
   `jobz`, `uplo` and `itype`
   (~4.2 n² elements; `sygvd` has a 2²¹ floor at small n), so the builders
@@ -70,7 +70,7 @@ Re-exported at the module root: `check` and `CusolverHandle`
   for its symbol, so any runtime that exports it is accepted; a
   `dynamic-linking` build supplies the direct-link declarations only from the
   `cusolver_xgeev` cfg, set for a CUDA 12.8+ pin (the first cudarc pin that
-  guarantees it). `Xgeev` adds no host finite check, `info` read-back or
+  guarantees it). `Xgeev` adds no host finite check, `info` read-back or extra
   synchronization by default; measured NaN/Inf inputs returned with `info = 0`
   and passed through (see [`crate::linalg`]).
 - `syevj`/`sygvj` are bound by cudarc but unused: the entries follow the

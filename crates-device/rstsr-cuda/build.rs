@@ -207,7 +207,7 @@ mod tests {
     /// The linked `Xgeev` declarations need the first cudarc pin that guarantees the symbols
     /// (12.8); 12.6 GA predates them and the default build probes at run time instead.
     #[test]
-    fn xgeev_linked_requires_the_cu_solver_11_7_or_newer_pin() {
+    fn xgeev_linked_requires_the_cuda_12_8_pin() {
         assert!(!super::xgeev_linked(Some((12, 6))));
         assert!(!super::xgeev_linked(Some((10, 0))));
         assert!(!super::xgeev_linked(None));

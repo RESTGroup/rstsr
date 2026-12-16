@@ -10,8 +10,8 @@
 //! default build resolves it from the loaded library, and a
 //! `dynamic-linking` build can only link it under a CUDA 12.8+ cudarc pin (the
 //! first pin that guarantees it). The driver adds no host finite check and no
-//! host `info` read-back or synchronization by default; measured nonfinite
-//! inputs pass through with `info` often 0, so the poison/raise contract is
+//! host `info` read-back or extra synchronization by default; measured nonfinite
+//! inputs pass through with `info = 0` in every case, so the poison/raise contract is
 //! not a nonfinite guarantee.
 //!
 //! Device-specific exception to the closed substitution table: the probe and

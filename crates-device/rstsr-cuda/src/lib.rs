@@ -169,10 +169,9 @@
 //!
 //! # Linalg: failure reporting
 //!
-//! Linalg entries normally return after enqueueing their work. The symmetric cuSOLVER eigensolver
-//! calls block the host themselves (their workspace query does not; see
-//! `cusolver_wrap/doc.md`), while `Xgeev` adds no host `info` read-back or synchronization of its
-//! own by default. A
+//! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls
+//! block the host themselves (their workspace query does not; see `cusolver_wrap/doc.md`), and
+//! the driver adds no host `info` read-back or extra synchronization by default. A
 //! `sysv`/`hesv` solve with a right-hand side also drains its execution stream before
 //! `Xsytrs`/`Xhetrs` and the legacy stream afterward on either outcome. The first orders the pivot
 //! producer; the second is an explicit sanitizer-ordering barrier. Neither reads `info`.
@@ -183,8 +182,7 @@
 //! synchronizing failure-query read; it
 //! clears the record), or set the `linalg_check_info` flag for the CPU behaviour instead — the
 //! `info` value is read back and the call raises `InvalidValue`, at the price of one read-back per
-//! output. For the symmetric eigensolvers that read-back adds no wait: the routine already blocked
-//! the host; for `Xgeev` it is the opt-in read-back.
+//! output. For the eigensolver calls that block the host, that read-back adds no wait.
 //!
 //! # Running the tests
 //!
