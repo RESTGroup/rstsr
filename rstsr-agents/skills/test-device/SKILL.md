@@ -67,10 +67,13 @@ edited there, every crate picks them up through the symlinks). A test case:
 
 See skill `cargo-inst` for the full command set; the device specifics:
 
-- `--test-threads=1`: always for device crates, every invocation (full suite,
-  filtered single test, with or without `--exact`/`--nocapture`) - parallel
-  test threads oversubscribe the CPU since each test already calls
-  multi-threaded BLAS.
+- `--test-threads=1`: always for device crates, every invocation, on every
+  host - CPU BLAS and CUDA/HIP alike; full suite, filtered single test, `--lib`,
+  `--doc`, filtered tests, release builds and CI-equivalent commands, with or
+  without `--exact`/`--nocapture`. Parallel test threads oversubscribe and race
+  a CPU BLAS thread pool, and CUDA/HIP device initialization can deadlock
+  outright. GPU-less CI may run in parallel and hide this, so never copy its
+  commands verbatim without adding the flag.
 - `RSTSR_DEV=1`: switches the crate's dev `build.rs` on, linking the backend
   at build time (search paths from `LD_LIBRARY_PATH`/`LIBRARY_PATH` plus
   `MKL_ROOT`-style variables; rpath baked in). Prefer this over the

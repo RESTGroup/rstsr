@@ -19,6 +19,10 @@
 #      sources (the shared sources are relative symlinks; a published crate
 #      must carry their content, not dangling links).
 #
+# Every real test run (any host and any device crate, CPU BLAS included) must
+# add `--test-threads=1`; these GPU-less CI commands are the exception, and
+# parallel HIP device initialization can deadlock even for `--lib`/`--doc`.
+#
 # The real-HIP runs (entries with `--test-threads=1` and `/opt/rocm/lib` on
 # the loader path) happen on the AMD GPU host; see
 # `crates-device/rstsr-hip/tests/README.md`.

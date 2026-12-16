@@ -6,6 +6,13 @@ theoretically supported, and what the backend explicitly refuses. It is
 maintained with the code; where this file and the code disagree, the code is
 right — please report the mismatch.
 
+> **Run every test in this crate with `--test-threads=1`, on every host.**
+> Device tests in every crate (CPU BLAS included) are single-threaded: parallel
+> test threads oversubscribe/race CPU BLAS pools and can deadlock HIP device
+> initialization. This applies to `--lib`, `--doc`, filtered tests, release
+> builds and the shared/hardware entries; the GPU-less CI tier runs in parallel
+> and does not expose it.
+
 ## Versions and MSRV
 
 | Component | Requirement |

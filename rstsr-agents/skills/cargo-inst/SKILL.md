@@ -52,7 +52,7 @@ RUST_BACKTRACE=1 cargo test --package rstsr-core --test entry_row_cpu --features
 
 - Cargo feature selection (for crates listed in `crates-device`):
   - **Only test usual situation, unless user explicitly specifies**.
-  - **Always pass `--test-threads=1` to every `cargo test` run of a device crate** - full suite, single test, with or without `--exact`/`--nocapture`. Parallel test threads oversubscribe the CPU and race the BLAS backend's thread pool. Example: `RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_linalg_func -- --test-threads=1`.
+  - **Always pass `--test-threads=1` to every `cargo test` run of a device crate, on every host (CPU BLAS and CUDA/HIP alike)** - full suite, single test, `--lib`, `--doc`, filtered tests, release builds and CI-equivalent commands, with or without `--exact`/`--nocapture`. Parallel test threads oversubscribe/race a CPU BLAS thread pool, and CUDA/HIP device initialization can deadlock, while GPU-less CI may run in parallel. Example: `RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_linalg_func -- --test-threads=1`.
   - Usual situation: `--features "rstsr/backtrace"` with other default features.
     - Exception for crate `rstsr-openblas`'s usual case: `--features "rstsr/backtrace openmp"`
   - Currently integration test only allows row-major.

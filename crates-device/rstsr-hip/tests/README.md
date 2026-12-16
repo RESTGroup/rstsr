@@ -1,5 +1,12 @@
 # rstsr-hip tests
 
+> **Run every test in this crate with `--test-threads=1`, on every host.**
+> Device tests in every crate (CPU BLAS included) are single-threaded: parallel
+> test threads oversubscribe/race a CPU BLAS thread pool and can deadlock
+> CUDA/HIP device initialization. Pass the flag to `--lib`, `--doc`, filtered
+> tests, release builds and CI-equivalent commands; GPU-less CI may pass in
+> parallel and hide the problem.
+
 The authoritative support statement (versions, policies, refusals) is
 [`../support.md`](../support.md).
 
@@ -17,7 +24,7 @@ The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_i
 only compiled through the explicit selection in the entry; a missing trait implementation is a
 compile error and runtime `TESTCFG` skips cannot hide it.
 
-Run the entries on a HIP machine with one test thread and the ROCm loader path:
+**Run every entry with `--test-threads=1`** and the ROCm loader path:
 
 ```bash
 LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_row_hip -- --test-threads=1
@@ -25,10 +32,17 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_linalg_hip --
 LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test tests_issues -- --test-threads=1
 ```
 
-`entry_develop` needs the same one-thread / loader-path invocation:
+`entry_develop` needs the same invocation:
 
 ```bash
 LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop -- --test-threads=1
+```
+
+Host-side `--lib` and doctest runs need the same flag:
+
+```bash
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --lib -- --test-threads=1
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --doc -- --test-threads=1
 ```
 
 ### Shared development modules
