@@ -569,6 +569,14 @@ mod custom_atan2 {
             "atan2 f64/f64",
         );
 
+        // Mixed f32/f64 widens to f64 in both directions.
+        let a = rt::asarray((vec![1.0f32, -1.0], &device));
+        let b = rt::asarray((vec![1.0f64, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, -f64c::FRAC_PI_4], 2, "atan2 f32/f64");
+        let out: Tensor<f64, _, _> = rt::atan2(&b, &a);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, THREE_PI_OVER_4_F64], 2, "atan2 f64/f32");
+
         // Integer x integer widens through the promoted integer type to f64.
         let a = rt::asarray((vec![3i16, -3, 4, -4], &device));
         let b = rt::asarray((vec![3i32, 3, 0, 0], &device));
@@ -777,6 +785,54 @@ mod custom_copysign {
             &out.to_vec(),
             &[0xbff0_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000],
             "copysign f64/f64",
+        );
+
+        // Mixed f32/f64 widens to f64; finite bits are exact. Widened NaN
+        // payloads are class/sign only, while an f64 NaN magnitude keeps its
+        // payload exactly.
+        let a = rt::asarray((vec![1.0f32, -2.0], &device));
+        let b = rt::asarray((vec![-1.0f64, -1.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0xbff0_0000_0000_0000, 0xc000_0000_0000_0000], "copysign f32/f64");
+        let out: Tensor<f64, _, _> = rt::copysign(&b, &a);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000], "copysign f64/f32");
+        let a_nan = rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &device));
+        let b_signed = rt::asarray((vec![-1.0f64, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a_nan, &b_signed);
+        let vals = out.to_vec();
+        assert!(vals.iter().all(|v| v.is_nan()), "copysign f32/f64 NaN class");
+        assert!(vals[0].is_sign_negative() && vals[1].is_sign_positive(), "copysign f32/f64 NaN sign");
+        let a_signed = rt::asarray((vec![-1.0f64, 1.0], &device));
+        let b_nan = rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a_signed, &b_nan);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000], "copysign f64/f32 NaN sign");
+        let f64_nan =
+            rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc), f64::from_bits(0xfff8_abcd_ef01_2345)], &device));
+        let f32_signed = rt::asarray((vec![-1.0f32, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&f64_nan, &f32_signed);
+        assert_bits_f64(&out.to_vec(), &[0xfff8_1234_5678_9abc, 0x7ff8_abcd_ef01_2345], "copysign f64 NaN / f32 sign");
+        // Cross-width scalar roles in both directions.
+        let out: Tensor<f64, _, _> = rt::copysign(&f64_nan, -1.0f32);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xfff8_1234_5678_9abc, 0xfff8_abcd_ef01_2345],
+            "copysign f64 NaN / f32 scalar",
+        );
+        let out: Tensor<f64, _, _> = rt::copysign(-1.0f32, &f64_nan);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000],
+            "copysign f32 scalar / f64 NaN sign",
+        );
+        let out: Tensor<f64, _, _> = rt::copysign(&a_nan, -1.0f64);
+        let vals = out.to_vec();
+        assert!(vals.iter().all(|v| v.is_nan()), "copysign f32 NaN / f64 scalar NaN class");
+        assert!(vals.iter().all(|v| v.is_sign_negative()), "copysign f32 NaN / f64 scalar NaN sign");
+        let out: Tensor<f64, _, _> = rt::copysign(-1.0f64, &a_nan);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000],
+            "copysign f64 scalar / f32 NaN sign",
         );
 
         // Integer and bool operands widen through their promoted numeric type.
@@ -1012,6 +1068,14 @@ mod custom_hypot {
         let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
         assert_ulp_f64(&out.to_vec(), &[5.0, 5.0, 13.0, 17.0], 4, "hypot f64/f64");
 
+        // Mixed f32/f64 widens to f64 in both directions.
+        let a = rt::asarray((vec![3.0f32, -3.0], &device));
+        let b = rt::asarray((vec![4.0f64, 4.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0], 4, "hypot f32/f64");
+        let out: Tensor<f64, _, _> = rt::hypot(&b, &a);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0], 4, "hypot f64/f32");
+
         let a = rt::asarray((vec![3i16, 4, 5], &device));
         let b = rt::asarray((vec![4i32, 3, 12], &device));
         let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
@@ -1239,6 +1303,25 @@ mod custom_nextafter {
         let b = rt::asarray((vec![2.0f64, 1.0], &device));
         let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
         assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x0000_0000_0000_0001], "nextafter f64/f64");
+
+        // Mixed f32/f64 widens to f64 in both directions; non-NaN bits are
+        // exact and NaN inputs are class-only.
+        let a = rt::asarray((vec![1.0f32, 0.0], &device));
+        let b = rt::asarray((vec![2.0f64, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x0000_0000_0000_0001], "nextafter f32/f64");
+        let x = rt::asarray((vec![1.0f64, 0.0], &device));
+        let y = rt::asarray((vec![2.0f32, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x0000_0000_0000_0001], "nextafter f64/f32");
+        let x = rt::asarray((vec![f32::NAN, 1.0], &device));
+        let y = rt::asarray((vec![1.0f64, f64::NAN], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f32/f64 NaN class");
+        let x = rt::asarray((vec![f64::NAN, 1.0], &device));
+        let y = rt::asarray((vec![1.0f32, f32::NAN], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f64/f32 NaN class");
 
         let a = rt::asarray((vec![1i16, 2], &device));
         let b = rt::asarray((vec![2i32, 0], &device));

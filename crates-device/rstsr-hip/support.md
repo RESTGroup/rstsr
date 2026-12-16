@@ -105,12 +105,13 @@ crates share one physical implementation; see ADR-0018):
   bool/integer -> `f64`), excluding bool-only, half/bf16, complex, `i128`/`u128`,
   `isize`/`usize` pairs, and bool public scalars (tensor-tier `Num` bound).
   `copysign` preserves exact bits including NaN payload/sign at the same width;
-  `atan2`/`hypot` match CPU finite values within small ULP caps and reproduce
-  zero signs, infinity domination, and NaN class; `nextafter` matches non-NaN
-  IEEE bits exactly (zero/subnormal/min-normal/MAX/infinity/equal and FTZ
-  boundaries) with NaN class only. `hypot(±f64::MAX, finite nonzero)` is `+inf`
-  on CUDA libdevice, while the CPU and the HIP target contract return
-  `f64::MAX`; the shared device test pins the backend expected value.
+  `atan2`/`hypot` match CPU finite values within small ULP caps on the agreed
+  finite domain excluding ±`f64::MAX` operands, and reproduce zero signs,
+  infinity domination, and NaN class; `nextafter` matches non-NaN IEEE bits
+  exactly (zero/subnormal/min-normal/MAX/infinity/equal and FTZ boundaries) with
+  NaN class only. `hypot(±f64::MAX, finite nonzero)` is `+inf` on CUDA libdevice,
+  while the CPU and measured HIP return `f64::MAX`; the shared `test_ops_wave`
+  device test pins the per-backend expectation.
   Half/complex and bool-only outputs remain excluded for
   `maximum`/`minimum`/`floor_divide`. Integer
   `floor_divide` returns zero for a zero divisor and the dividend for signed

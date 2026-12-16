@@ -39,12 +39,14 @@
 //!   left counts give 0, right counts saturate), unlike the ordinary `shl`/`shr` operators, whose
 //!   shift count is masked to the element width.
 //! - Real special-function numerics: `copysign` preserves exact bits, including NaN payload and
-//!   sign at the same width (cross-width NaN payloads are class/sign only). `atan2` and `hypot`
-//!   match CPU finite results within small ULP caps and reproduce zero signs, infinity domination,
-//!   and NaN class. `hypot(±f64::MAX, finite nonzero)` returns `+inf` on CUDA libdevice while the
-//!   CPU reference returns `f64::MAX`; the shared device test pins this divergence. `nextafter`
-//!   matches non-NaN IEEE bits exactly, including zero/subnormal/min-normal/MAX/infinity/equal and
-//!   FTZ boundaries, in tensor and both scalar roles; NaN inputs are class-only.
+//!   sign at the same width and for an f64 NaN magnitude with an f32 sign; a widened f32 NaN
+//!   magnitude is checked for class/sign only. `atan2` and `hypot` match CPU finite results within
+//!   small ULP caps on the agreed finite domain excluding ±`f64::MAX` operands, and reproduce zero
+//!   signs, infinity domination, and NaN class. `hypot(±f64::MAX, finite nonzero)` returns `+inf`
+//!   on CUDA libdevice while the CPU reference and measured HIP return `f64::MAX`; the shared
+//!   `test_ops_wave` device test pins the per-backend expectation. `nextafter` matches non-NaN IEEE
+//!   bits exactly, including zero/subnormal/min-normal/MAX/infinity/equal and FTZ boundaries, in
+//!   tensor and both scalar roles; NaN inputs are class-only.
 //! - Integer `pow` outputs truncate the exponent to `u32` and wrap on overflow, matching the CPU
 //!   `ext_pow` truncation (CPU debug builds panic on overflow). A signed integer tensor exponent
 //!   costs one gathered D2H scan and one synchronization, O(broadcast-exponent numel), before the
@@ -109,7 +111,7 @@
 //! |---|---|
 //! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
-//! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow`/`maximum`/`minimum`/`floor_divide` with family-specific dtype bounds (`maximum`/`minimum`/`floor_divide` have real outputs and exclude half/complex/bool-only), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
+//! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow`/`maximum`/`minimum`/`floor_divide` with family-specific dtype bounds (`maximum`/`minimum`/`floor_divide` have real outputs and exclude half/complex/bool-only), promoting `atan2`/`copysign`/`hypot`/`nextafter` with real float outputs and bool/integer tensor widening (same-dtype `logaddexp` unchanged), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
 //! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; explicit-dtype `sum`/`prod` accept CPU-compatible integer/float/complex output accumulators, while `mean`/`var`/`std` keep real-float outputs; `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), and plain plus explicit-dtype `cumsum`/`cumprod` |
 //! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, `pack_tri`/`unpack_tri` (every supported dtype; unpack is the CPU `ComplexFloat` set), and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |

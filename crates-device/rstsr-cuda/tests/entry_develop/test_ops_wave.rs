@@ -2969,7 +2969,7 @@ fn device_markers_cover_supported_dtypes() {
     let _ = fill_generic::<num::Complex<f64>>(&dg, num::Complex::new(1.0, -1.0));
 }
 
-// ---- D5b real special functions: atan2, copysign, hypot, nextafter promotion ----
+// ---- promoted real special functions: atan2, copysign, hypot, nextafter ----
 
 fn ulp_f32_distance(a: f32, b: f32) -> u32 {
     let key = |x: f32| -> i32 {
@@ -3038,12 +3038,6 @@ fn assert_raw_bits_f64(actual: &[f64], expected: &[u64], message: &str) {
 fn assert_same_raw_bits_f32(actual: &[f32], expected: &[f32], message: &str) {
     let got: Vec<u32> = actual.iter().map(|x| x.to_bits()).collect();
     let want: Vec<u32> = expected.iter().map(|x| x.to_bits()).collect();
-    assert_eq!(got, want, "{message}");
-}
-
-fn assert_same_raw_bits_f64(actual: &[f64], expected: &[f64], message: &str) {
-    let got: Vec<u64> = actual.iter().map(|x| x.to_bits()).collect();
-    let want: Vec<u64> = expected.iter().map(|x| x.to_bits()).collect();
     assert_eq!(got, want, "{message}");
 }
 
@@ -3156,16 +3150,18 @@ where
 }
 
 #[test]
-fn regression_special_promotion_direct_traits() {
+fn new_ops_special_promotion_direct_traits() {
     require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
 
     // Output dtypes: same-type floats keep their width; integer-only and
     // bool/integer operands widen to f64; f32 x i16 stays f32; f32 x i32,
-    // f32 x isize/usize widen to f64.
+    // f32 x isize/usize widen to f64; mixed f32/f64 widens to f64 both ways.
     assert_atan2_tout::<f32, f32, f32>();
     assert_atan2_tout::<f64, f64, f64>();
+    assert_atan2_tout::<f32, f64, f64>();
+    assert_atan2_tout::<f64, f32, f64>();
     assert_atan2_tout::<i16, i32, f64>();
     assert_atan2_tout::<i32, u32, f64>();
     assert_atan2_tout::<f32, i32, f64>();
@@ -3180,6 +3176,8 @@ fn regression_special_promotion_direct_traits() {
     assert_atan2_tout::<u32, f32, f64>();
     assert_copysign_tout::<f32, f32, f32>();
     assert_copysign_tout::<f64, f64, f64>();
+    assert_copysign_tout::<f32, f64, f64>();
+    assert_copysign_tout::<f64, f32, f64>();
     assert_copysign_tout::<i16, i32, f64>();
     assert_copysign_tout::<i32, u32, f64>();
     assert_copysign_tout::<f32, i32, f64>();
@@ -3192,6 +3190,8 @@ fn regression_special_promotion_direct_traits() {
     assert_copysign_tout::<f64, isize, f64>();
     assert_hypot_tout::<f32, f32, f32>();
     assert_hypot_tout::<f64, f64, f64>();
+    assert_hypot_tout::<f32, f64, f64>();
+    assert_hypot_tout::<f64, f32, f64>();
     assert_hypot_tout::<i16, i32, f64>();
     assert_hypot_tout::<i32, u32, f64>();
     assert_hypot_tout::<f32, i32, f64>();
@@ -3203,6 +3203,8 @@ fn regression_special_promotion_direct_traits() {
     assert_hypot_tout::<usize, f32, f64>();
     assert_nextafter_tout::<f32, f32, f32>();
     assert_nextafter_tout::<f64, f64, f64>();
+    assert_nextafter_tout::<f32, f64, f64>();
+    assert_nextafter_tout::<f64, f32, f64>();
     assert_nextafter_tout::<i16, i32, f64>();
     assert_nextafter_tout::<i32, u32, f64>();
     assert_nextafter_tout::<f32, i32, f64>();
@@ -3295,7 +3297,7 @@ fn regression_special_promotion_direct_traits() {
 }
 
 #[test]
-fn regression_special_methods_and_scalar_roles() {
+fn new_ops_special_methods_and_scalar_roles() {
     require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -3322,18 +3324,18 @@ fn regression_special_methods_and_scalar_roles() {
     assert_ulp_f64(&host(&out), &host(&rt::hypot(2.0f64, &bc)), 4, "hypot method scalar/ref");
 
     let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
-    assert_same_raw_bits_f64(&host(&out), &host(&rt::copysign(&ac, &bc)), "copysign method ref/ref");
+    assert_f64_bits(&host(&out), &host(&rt::copysign(&ac, &bc)), "copysign method ref/ref");
     let out: Tensor<f64, _, _> = rt::copysign(&a, -0.0f64);
-    assert_same_raw_bits_f64(&host(&out), &host(&rt::copysign(&ac, -0.0f64)), "copysign method ref/scalar");
+    assert_f64_bits(&host(&out), &host(&rt::copysign(&ac, -0.0f64)), "copysign method ref/scalar");
     let out: Tensor<f64, _, _> = rt::copysign(-0.0f64, &b);
-    assert_same_raw_bits_f64(&host(&out), &host(&rt::copysign(-0.0f64, &bc)), "copysign method scalar/ref");
+    assert_f64_bits(&host(&out), &host(&rt::copysign(-0.0f64, &bc)), "copysign method scalar/ref");
 
     let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
-    assert_same_raw_bits_f64(&host(&out), &host(&rt::nextafter(&ac, &bc)), "nextafter method ref/ref");
+    assert_f64_bits(&host(&out), &host(&rt::nextafter(&ac, &bc)), "nextafter method ref/ref");
     let out: Tensor<f64, _, _> = rt::nextafter(&a, 2.0f64);
-    assert_same_raw_bits_f64(&host(&out), &host(&rt::nextafter(&ac, 2.0f64)), "nextafter method ref/scalar");
+    assert_f64_bits(&host(&out), &host(&rt::nextafter(&ac, 2.0f64)), "nextafter method ref/scalar");
     let out: Tensor<f64, _, _> = rt::nextafter(2.0f64, &b);
-    assert_same_raw_bits_f64(&host(&out), &host(&rt::nextafter(2.0f64, &bc)), "nextafter method scalar/ref");
+    assert_f64_bits(&host(&out), &host(&rt::nextafter(2.0f64, &bc)), "nextafter method scalar/ref");
 
     // >32-bit scalar payloads: sign/magnitude must survive the conversion.
     let s = (1i64 << 40) as f64;
@@ -3398,6 +3400,23 @@ fn regression_special_methods_and_scalar_roles() {
         "nextafter f32 tensor / i32 scalar",
     );
 
+    // Zero/subnormal/min-normal exact bits on the device (FTZ-sensitive).
+    let x = rt::asarray((vec![0.0f32, -0.0, f32::from_bits(1), f32::from_bits(0x8000_0001), f32::MIN_POSITIVE], &dg));
+    let y = rt::asarray((vec![0.0f32, 0.0, 1.0, -1.0, 0.0], &dg));
+    let out: Tensor<f32, _, _> = rt::nextafter(&x, &y);
+    assert_raw_bits_f32(&host(&out), &[0, 0, 2, 0x8000_0002, 0x007f_ffff], "nextafter f32 zero/subnormal/min-normal");
+    let x = rt::asarray((
+        vec![0.0f64, -0.0, f64::from_bits(1), f64::from_bits(0x8000_0000_0000_0001), f64::MIN_POSITIVE],
+        &dg,
+    ));
+    let y = rt::asarray((vec![0.0f64, 0.0, 1.0, -1.0, 0.0], &dg));
+    let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+    assert_raw_bits_f64(
+        &host(&out),
+        &[0, 0, 2, 0x8000_0000_0000_0002, 0x000f_ffff_ffff_ffff],
+        "nextafter f64 zero/subnormal/min-normal",
+    );
+
     // isize/usize tensor aliases through the public methods.
     let u = rt::asarray((vec![3usize, 5], &dg));
     let i = rt::asarray((vec![4i64, 12], &dg));
@@ -3408,7 +3427,7 @@ fn regression_special_methods_and_scalar_roles() {
     let out: Tensor<f64, _, _> = rt::atan2(&u, &i);
     assert_ulp_f64(&host(&out), &host(&rt::atan2(&uc, &ic)), 2, "atan2 usize/i64");
     let out: Tensor<f64, _, _> = rt::copysign(&i, &u);
-    assert_same_raw_bits_f64(&host(&out), &host(&rt::copysign(&ic, &uc)), "copysign i64/usize");
+    assert_f64_bits(&host(&out), &host(&rt::copysign(&ic, &uc)), "copysign i64/usize");
     let isz = rt::asarray((vec![3isize, 5], &dg));
     let out: Tensor<f64, _, _> = rt::hypot(&isz, &i);
     assert_ulp_f64(&host(&out), &[5.0, 13.0], 4, "hypot isize/i64");
@@ -3418,7 +3437,7 @@ fn regression_special_methods_and_scalar_roles() {
 }
 
 #[test]
-fn regression_special_planned_generic_cache_roles() {
+fn new_ops_special_planned_generic_cache_roles() {
     require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -3443,20 +3462,20 @@ fn regression_special_planned_generic_cache_roles() {
     let got: Tensor<f64, _, _> = rt::copysign(&rt::asarray((p_f64.clone(), &dg)), &rt::asarray((p_f64_b.clone(), &dg)));
     let want: Tensor<f64, _, _> =
         rt::copysign(&rt::asarray((p_f64.clone(), &dc)), &rt::asarray((p_f64_b.clone(), &dc)));
-    assert_same_raw_bits_f64(&host(&got), &host(&want), "planned copysign f64/f64");
+    assert_f64_bits(&host(&got), &host(&want), "planned copysign f64/f64");
 
     let got: Tensor<f64, _, _> =
         rt::nextafter(&rt::asarray((p_f64.clone(), &dg)), &rt::asarray((p_f64_b.clone(), &dg)));
     let want: Tensor<f64, _, _> =
         rt::nextafter(&rt::asarray((p_f64.clone(), &dc)), &rt::asarray((p_f64_b.clone(), &dc)));
-    assert_same_raw_bits_f64(&host(&got), &host(&want), "planned nextafter f64/f64");
+    assert_f64_bits(&host(&got), &host(&want), "planned nextafter f64/f64");
 
     let got: Tensor<f64, _, _> = rt::atan2(&rt::asarray((p_i16.clone(), &dg)), 2i32);
     let want: Tensor<f64, _, _> = rt::atan2(&rt::asarray((p_i16.clone(), &dc)), 2i32);
     assert_ulp_f64(&host(&got), &host(&want), 2, "planned atan2 scalar-rhs");
     let got: Tensor<f64, _, _> = rt::nextafter(&rt::asarray((p_f64.clone(), &dg)), 1i64 << 40);
     let want: Tensor<f64, _, _> = rt::nextafter(&rt::asarray((p_f64.clone(), &dc)), 1i64 << 40);
-    assert_same_raw_bits_f64(&host(&got), &host(&want), "planned nextafter scalar-rhs");
+    assert_f64_bits(&host(&got), &host(&want), "planned nextafter scalar-rhs");
 
     // Genuine Generic layout: reversed non-singleton strides on rank 5
     // ([2,3,2,3,2], strides [1,2,6,12,36]); pinned by the planner unit test.
@@ -3495,12 +3514,12 @@ fn regression_special_planned_generic_cache_roles() {
         4,
         "generic hypot f32/i32",
     );
-    assert_same_raw_bits_f64(
+    assert_f64_bits(
         &host_flat!(rt::copysign(&gf64, &gf64b)),
         &host_flat!(rt::copysign(&cf64, &cf64b)),
         "generic copysign f64/f64",
     );
-    assert_same_raw_bits_f64(
+    assert_f64_bits(
         &host_flat!(rt::nextafter(&gf64, &gf64b)),
         &host_flat!(rt::nextafter(&cf64, &cf64b)),
         "generic nextafter f64/f64",
@@ -3511,7 +3530,7 @@ fn regression_special_planned_generic_cache_roles() {
         2,
         "generic atan2 scalar-rhs",
     );
-    assert_same_raw_bits_f64(
+    assert_f64_bits(
         &host_flat!(rt::nextafter(1i64 << 40, &gf64)),
         &host_flat!(rt::nextafter(1i64 << 40, &cf64)),
         "generic nextafter scalar-lhs",
@@ -3535,7 +3554,7 @@ fn regression_special_planned_generic_cache_roles() {
 }
 
 #[test]
-fn regression_special_atan2_hypot_values() {
+fn new_ops_special_atan2_hypot_values() {
     require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -3774,411 +3793,6 @@ fn regression_special_atan2_hypot_values() {
     assert_ulp_f64(&host(&out), &[f64::INFINITY, f64::NAN], 4, "hypot f64 scalar NaN / tensor");
 }
 
-#[test]
-fn regression_special_copysign_payload_and_nextafter_bits() {
-    require_device!();
-    let dg = DeviceCuda::new(0);
-
-    // copysign: exact bits, including NaN payload and sign.
-    let table32: [(u32, u32, u32); 15] = [
-        (0x3f80_0000, 0xbf80_0000, 0xbf80_0000),
-        (0xbf80_0000, 0xbf80_0000, 0xbf80_0000),
-        (0x3f80_0000, 0x0000_0000, 0x3f80_0000),
-        (0x3f80_0000, 0x8000_0000, 0xbf80_0000),
-        (0x0000_0000, 0x8000_0000, 0x8000_0000),
-        (0x8000_0000, 0x0000_0000, 0x0000_0000),
-        (0x7f80_0000, 0xbf80_0000, 0xff80_0000),
-        (0xff80_0000, 0x3f80_0000, 0x7f80_0000),
-        (0x7fc1_2345, 0xbf80_0000, 0xffc1_2345),
-        (0xffc5_4321, 0x3f80_0000, 0x7fc5_4321),
-        (0x3f80_0000, 0xffc1_2345, 0xbf80_0000),
-        (0x3f80_0000, 0x7fc5_4321, 0x3f80_0000),
-        (0x7fc1_2345, 0x7fc5_4321, 0x7fc1_2345),
-        (0xffc1_2345, 0x7fc5_4321, 0x7fc1_2345),
-        (0x7fc1_2345, 0xffc5_4321, 0xffc1_2345),
-    ];
-    let x = rt::asarray((table32.iter().map(|&(a, _, _)| f32::from_bits(a)).collect::<Vec<_>>(), &dg));
-    let y = rt::asarray((table32.iter().map(|&(_, b, _)| f32::from_bits(b)).collect::<Vec<_>>(), &dg));
-    let out: Tensor<f32, _, _> = rt::copysign(&x, &y);
-    assert_raw_bits_f32(
-        &host(&out),
-        &table32.iter().map(|&(_, _, c)| c).collect::<Vec<_>>(),
-        "copysign f32 exact bits",
-    );
-    let table64: [(u64, u64, u64); 15] = [
-        (0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0xbff0_0000_0000_0000),
-        (0xbff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0xbff0_0000_0000_0000),
-        (0x3ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x3ff0_0000_0000_0000),
-        (0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000, 0xbff0_0000_0000_0000),
-        (0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
-        (0x8000_0000_0000_0000, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
-        (0x7ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0xfff0_0000_0000_0000),
-        (0xfff0_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x7ff0_0000_0000_0000),
-        (0x7ff8_1234_5678_9abc, 0xbff0_0000_0000_0000, 0xfff8_1234_5678_9abc),
-        (0xfff8_abcd_ef01_2345, 0x3ff0_0000_0000_0000, 0x7ff8_abcd_ef01_2345),
-        (0x3ff0_0000_0000_0000, 0xfff8_1234_5678_9abc, 0xbff0_0000_0000_0000),
-        (0x3ff0_0000_0000_0000, 0x7ff8_abcd_ef01_2345, 0x3ff0_0000_0000_0000),
-        (0x7ff8_1234_5678_9abc, 0x7ff8_abcd_ef01_2345, 0x7ff8_1234_5678_9abc),
-        (0xfff8_1234_5678_9abc, 0x7ff8_abcd_ef01_2345, 0x7ff8_1234_5678_9abc),
-        (0x7ff8_1234_5678_9abc, 0xfff8_abcd_ef01_2345, 0xfff8_1234_5678_9abc),
-    ];
-    let x = rt::asarray((table64.iter().map(|&(a, _, _)| f64::from_bits(a)).collect::<Vec<_>>(), &dg));
-    let y = rt::asarray((table64.iter().map(|&(_, b, _)| f64::from_bits(b)).collect::<Vec<_>>(), &dg));
-    let out: Tensor<f64, _, _> = rt::copysign(&x, &y);
-    assert_raw_bits_f64(
-        &host(&out),
-        &table64.iter().map(|&(_, _, c)| c).collect::<Vec<_>>(),
-        "copysign f64 exact bits",
-    );
-
-    let x = rt::asarray((vec![1.0f32, -1.0, 0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY], &dg));
-    let out: Tensor<f32, _, _> = rt::copysign(&x, -1.0f32);
-    assert_raw_bits_f32(
-        &host(&out),
-        &[0xbf80_0000, 0xbf80_0000, 0x8000_0000, 0x8000_0000, 0xff80_0000, 0xff80_0000],
-        "copysign f32 tensor / scalar",
-    );
-    let nan = f32::from_bits(0x7fc1_2345);
-    let out: Tensor<f32, _, _> = rt::copysign(nan, &rt::asarray((vec![1.0f32, -1.0, 0.0, -0.0], &dg)));
-    assert_raw_bits_f32(
-        &host(&out),
-        &[0x7fc1_2345, 0xffc1_2345, 0x7fc1_2345, 0xffc1_2345],
-        "copysign f32 scalar NaN / tensor",
-    );
-    let out: Tensor<f32, _, _> =
-        rt::copysign(&rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &dg)), -1.0f32);
-    assert_raw_bits_f32(&host(&out), &[0xffc1_2345, 0xffc5_4321], "copysign f32 tensor NaN / scalar");
-
-    let x = rt::asarray((vec![1.0f64, -1.0, 0.0, -0.0, f64::INFINITY, f64::NEG_INFINITY], &dg));
-    let out: Tensor<f64, _, _> = rt::copysign(&x, -1.0f64);
-    assert_raw_bits_f64(
-        &host(&out),
-        &[
-            0xbff0_0000_0000_0000,
-            0xbff0_0000_0000_0000,
-            0x8000_0000_0000_0000,
-            0x8000_0000_0000_0000,
-            0xfff0_0000_0000_0000,
-            0xfff0_0000_0000_0000,
-        ],
-        "copysign f64 tensor / scalar",
-    );
-    let nan = f64::from_bits(0x7ff8_1234_5678_9abc);
-    let out: Tensor<f64, _, _> = rt::copysign(nan, &rt::asarray((vec![1.0f64, -1.0, 0.0, -0.0], &dg)));
-    assert_raw_bits_f64(
-        &host(&out),
-        &[0x7ff8_1234_5678_9abc, 0xfff8_1234_5678_9abc, 0x7ff8_1234_5678_9abc, 0xfff8_1234_5678_9abc],
-        "copysign f64 scalar NaN / tensor",
-    );
-    let out: Tensor<f64, _, _> = rt::copysign(
-        &rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc), f64::from_bits(0xfff8_abcd_ef01_2345)], &dg)),
-        -1.0f64,
-    );
-    assert_raw_bits_f64(
-        &host(&out),
-        &[0xfff8_1234_5678_9abc, 0xfff8_abcd_ef01_2345],
-        "copysign f64 tensor NaN / scalar",
-    );
-
-    let out: Tensor<f64, _, _> = rt::copysign(
-        &rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc)], &dg)),
-        &rt::asarray((vec![-1i16], &dg)),
-    );
-    assert_raw_bits_f64(&host(&out), &[0xfff8_1234_5678_9abc], "copysign f64 NaN / i16 sign");
-    let out: Tensor<f64, _, _> = rt::copysign(
-        &rt::asarray((vec![-3i16, 3], &dg)),
-        &rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc), f64::from_bits(0xfff8_abcd_ef01_2345)], &dg)),
-    );
-    assert_raw_bits_f64(
-        &host(&out),
-        &[0x4008_0000_0000_0000, 0xc008_0000_0000_0000],
-        "copysign i16 / f64 NaN sign pairs",
-    );
-    let out: Tensor<f64, _, _> = rt::copysign(
-        &rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &dg)),
-        &rt::asarray((vec![-1i32, 1], &dg)),
-    );
-    let vals = host(&out);
-    assert!(vals.iter().all(|v| v.is_nan()), "copysign f32 NaN / i32 -> f64 NaN class");
-    assert!(vals[0].is_sign_negative() && vals[1].is_sign_positive(), "copysign f32 NaN / i32 -> f64 sign");
-    let out: Tensor<f64, _, _> =
-        rt::copysign(&rt::asarray((vec![-3i32], &dg)), &rt::asarray((vec![f32::from_bits(0xffc5_4321)], &dg)));
-    assert_raw_bits_f64(&host(&out), &[0xc008_0000_0000_0000], "copysign i32 / f32 NaN sign");
-
-    // nextafter: exact bits for zero/subnormal/min-normal/max/inf/equal.
-    let table32: [(u32, u32, u32); 42] = [
-        (0, 0, 0),
-        (0x8000_0000, 0, 0),
-        (0, 0x8000_0000, 0x8000_0000),
-        (0x8000_0000, 0x8000_0000, 0x8000_0000),
-        (0, 0x0000_0001, 0x0000_0001),
-        (0, 0x8000_0001, 0x8000_0001),
-        (0x8000_0000, 0x0000_0001, 0x0000_0001),
-        (0x8000_0000, 0x8000_0001, 0x8000_0001),
-        (0x0000_0001, 0, 0),
-        (0x0000_0001, 0x8000_0000, 0),
-        (0x8000_0001, 0, 0x8000_0000),
-        (0x8000_0001, 0x8000_0000, 0x8000_0000),
-        (0x0000_0001, 0x3f80_0000, 0x0000_0002),
-        (0x0000_0001, 0xbf80_0000, 0),
-        (0x8000_0001, 0x3f80_0000, 0x8000_0000),
-        (0x8000_0001, 0xbf80_0000, 0x8000_0002),
-        (0x007f_ffff, 0x3f80_0000, 0x0080_0000),
-        (0x007f_ffff, 0, 0x007f_fffe),
-        (0x007f_ffff, 0x8000_0000, 0x007f_fffe),
-        (0x0080_0000, 0, 0x007f_ffff),
-        (0x0080_0000, 0x3f80_0000, 0x0080_0001),
-        (0x0080_0000, 0xbf80_0000, 0x007f_ffff),
-        (0x8080_0000, 0, 0x807f_ffff),
-        (0x8080_0000, 0xbf80_0000, 0x8080_0001),
-        (0x3f80_0000, 0x4000_0000, 0x3f80_0001),
-        (0x3f80_0000, 0, 0x3f7f_ffff),
-        (0x3f80_0000, 0xbf80_0000, 0x3f7f_ffff),
-        (0x3f80_0000, 0x3f80_0000, 0x3f80_0000),
-        (0x3f80_0000, 0x8000_0000, 0x3f7f_ffff),
-        (0x7f7f_ffff, 0x7f80_0000, 0x7f80_0000),
-        (0x7f7f_ffff, 0xff80_0000, 0x7f7f_fffe),
-        (0x7f7f_ffff, 0, 0x7f7f_fffe),
-        (0xff7f_ffff, 0, 0xff7f_fffe),
-        (0xff7f_ffff, 0xff80_0000, 0xff80_0000),
-        (0x7f80_0000, 0, 0x7f7f_ffff),
-        (0x7f80_0000, 0x7f80_0000, 0x7f80_0000),
-        (0x7f80_0000, 0xff80_0000, 0x7f7f_ffff),
-        (0xff80_0000, 0, 0xff7f_ffff),
-        (0xff80_0000, 0xff80_0000, 0xff80_0000),
-        (0xff80_0000, 0x7f80_0000, 0xff7f_ffff),
-        (0x7f80_0000, 0x7f7f_ffff, 0x7f7f_ffff),
-        (0xff80_0000, 0xff7f_ffff, 0xff7f_ffff),
-    ];
-    let xs: Vec<f32> = table32.iter().map(|&(x, _, _)| f32::from_bits(x)).collect();
-    let ys: Vec<f32> = table32.iter().map(|&(_, y, _)| f32::from_bits(y)).collect();
-    let out: Tensor<f32, _, _> = rt::nextafter(&rt::asarray((xs, &dg)), &rt::asarray((ys, &dg)));
-    assert_raw_bits_f32(
-        &host(&out),
-        &table32.iter().map(|&(_, _, e)| e).collect::<Vec<_>>(),
-        "nextafter f32 exact bits",
-    );
-    let table64: [(u64, u64, u64); 42] = [
-        (0x0000_0000_0000_0000, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
-        (0x8000_0000_0000_0000, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
-        (0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
-        (0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
-        (0x0000_0000_0000_0000, 0x0000_0000_0000_0001, 0x0000_0000_0000_0001),
-        (0x0000_0000_0000_0000, 0x8000_0000_0000_0001, 0x8000_0000_0000_0001),
-        (0x8000_0000_0000_0000, 0x0000_0000_0000_0001, 0x0000_0000_0000_0001),
-        (0x8000_0000_0000_0000, 0x8000_0000_0000_0001, 0x8000_0000_0000_0001),
-        (0x0000_0000_0000_0001, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
-        (0x0000_0000_0000_0001, 0x8000_0000_0000_0000, 0x0000_0000_0000_0000),
-        (0x8000_0000_0000_0001, 0x0000_0000_0000_0000, 0x8000_0000_0000_0000),
-        (0x8000_0000_0000_0001, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
-        (0x0000_0000_0000_0001, 0x3ff0_0000_0000_0000, 0x0000_0000_0000_0002),
-        (0x0000_0000_0000_0001, 0xbff0_0000_0000_0000, 0x0000_0000_0000_0000),
-        (0x8000_0000_0000_0001, 0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000),
-        (0x8000_0000_0000_0001, 0xbff0_0000_0000_0000, 0x8000_0000_0000_0002),
-        (0x000f_ffff_ffff_ffff, 0x3ff0_0000_0000_0000, 0x0010_0000_0000_0000),
-        (0x000f_ffff_ffff_ffff, 0x0000_0000_0000_0000, 0x000f_ffff_ffff_fffe),
-        (0x000f_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0x000f_ffff_ffff_fffe),
-        (0x0010_0000_0000_0000, 0x0000_0000_0000_0000, 0x000f_ffff_ffff_ffff),
-        (0x0010_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x0010_0000_0000_0001),
-        (0x0010_0000_0000_0000, 0xbff0_0000_0000_0000, 0x000f_ffff_ffff_ffff),
-        (0x8010_0000_0000_0000, 0x0000_0000_0000_0000, 0x800f_ffff_ffff_ffff),
-        (0x8010_0000_0000_0000, 0xbff0_0000_0000_0000, 0x8010_0000_0000_0001),
-        (0x3ff0_0000_0000_0000, 0x4000_0000_0000_0000, 0x3ff0_0000_0000_0001),
-        (0x3ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x3fef_ffff_ffff_ffff),
-        (0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0x3fef_ffff_ffff_ffff),
-        (0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
-        (0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000, 0x3fef_ffff_ffff_ffff),
-        (0x7fef_ffff_ffff_ffff, 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000),
-        (0x7fef_ffff_ffff_ffff, 0xfff0_0000_0000_0000, 0x7fef_ffff_ffff_fffe),
-        (0x7fef_ffff_ffff_ffff, 0x0000_0000_0000_0000, 0x7fef_ffff_ffff_fffe),
-        (0xffef_ffff_ffff_ffff, 0x0000_0000_0000_0000, 0xffef_ffff_ffff_fffe),
-        (0xffef_ffff_ffff_ffff, 0xfff0_0000_0000_0000, 0xfff0_0000_0000_0000),
-        (0x7ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x7fef_ffff_ffff_ffff),
-        (0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000),
-        (0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff),
-        (0xfff0_0000_0000_0000, 0x0000_0000_0000_0000, 0xffef_ffff_ffff_ffff),
-        (0xfff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0xfff0_0000_0000_0000),
-        (0xfff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0xffef_ffff_ffff_ffff),
-        (0x7ff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff, 0x7fef_ffff_ffff_ffff),
-        (0xfff0_0000_0000_0000, 0xffef_ffff_ffff_ffff, 0xffef_ffff_ffff_ffff),
-    ];
-    let xs: Vec<f64> = table64.iter().map(|&(x, _, _)| f64::from_bits(x)).collect();
-    let ys: Vec<f64> = table64.iter().map(|&(_, y, _)| f64::from_bits(y)).collect();
-    let out: Tensor<f64, _, _> = rt::nextafter(&rt::asarray((xs, &dg)), &rt::asarray((ys, &dg)));
-    assert_raw_bits_f64(
-        &host(&out),
-        &table64.iter().map(|&(_, _, e)| e).collect::<Vec<_>>(),
-        "nextafter f64 exact bits",
-    );
-
-    // Scalar roles for nextafter (f32), including FTZ-sensitive boundaries.
-    let out: Tensor<f32, _, _> =
-        rt::nextafter(&rt::asarray((vec![0.0f32, -0.0, 1.0, f32::MAX, f32::INFINITY], &dg)), 0.0f32);
-    assert_raw_bits_f32(&host(&out), &[0, 0, 0x3f7f_ffff, 0x7f7f_fffe, 0x7f7f_ffff], "nextafter f32 scalar-rhs zero");
-    let out: Tensor<f32, _, _> = rt::nextafter(
-        &rt::asarray((vec![0.0f32, -0.0, f32::from_bits(1), f32::from_bits(0x007f_ffff), f32::MIN_POSITIVE, 1.0], &dg)),
-        f32::INFINITY,
-    );
-    assert_raw_bits_f32(&host(&out), &[1, 1, 2, 0x0080_0000, 0x0080_0001, 0x3f80_0001], "nextafter f32 scalar-rhs inf");
-    let out: Tensor<f32, _, _> = rt::nextafter(
-        &rt::asarray((
-            vec![
-                0.0f32,
-                -0.0,
-                1.0,
-                -1.0,
-                f32::INFINITY,
-                f32::NEG_INFINITY,
-                f32::from_bits(1),
-                f32::from_bits(0x8000_0001),
-            ],
-            &dg,
-        )),
-        f32::NEG_INFINITY,
-    );
-    assert_raw_bits_f32(
-        &host(&out),
-        &[0x8000_0001, 0x8000_0001, 0x3f7f_ffff, 0xbf80_0001, 0x7f7f_ffff, 0xff80_0000, 0, 0x8000_0002],
-        "nextafter f32 scalar-rhs -inf",
-    );
-    let out: Tensor<f32, _, _> = rt::nextafter(&rt::asarray((vec![0.0f32, -0.0], &dg)), -0.0f32);
-    assert_raw_bits_f32(&host(&out), &[0x8000_0000, 0x8000_0000], "nextafter f32 scalar-rhs -0");
-    let y = rt::asarray((vec![0.0f32, -0.0, 1.0, -1.0, f32::INFINITY, f32::NEG_INFINITY], &dg));
-    let out: Tensor<f32, _, _> = rt::nextafter(0.0f32, &y);
-    assert_raw_bits_f32(
-        &host(&out),
-        &[0, 0x8000_0000, 1, 0x8000_0001, 1, 0x8000_0001],
-        "nextafter f32 scalar-lhs zero",
-    );
-    let y = rt::asarray((vec![2.0f32, 0.0, 1.0, -1.0, f32::INFINITY, f32::NEG_INFINITY], &dg));
-    let out: Tensor<f32, _, _> = rt::nextafter(1.0f32, &y);
-    assert_raw_bits_f32(
-        &host(&out),
-        &[0x3f80_0001, 0x3f7f_ffff, 0x3f80_0000, 0x3f7f_ffff, 0x3f80_0001, 0x3f7f_ffff],
-        "nextafter f32 scalar-lhs one",
-    );
-    let out: Tensor<f32, _, _> =
-        rt::nextafter(f32::INFINITY, &rt::asarray((vec![0.0f32, f32::INFINITY, f32::NEG_INFINITY], &dg)));
-    assert_raw_bits_f32(&host(&out), &[0x7f7f_ffff, 0x7f80_0000, 0x7f7f_ffff], "nextafter f32 scalar-lhs inf");
-    let out: Tensor<f32, _, _> =
-        rt::nextafter(f32::NEG_INFINITY, &rt::asarray((vec![0.0f32, f32::NEG_INFINITY, f32::INFINITY], &dg)));
-    assert_raw_bits_f32(&host(&out), &[0xff7f_ffff, 0xff80_0000, 0xff7f_ffff], "nextafter f32 scalar-lhs -inf");
-    let out: Tensor<f32, _, _> = rt::nextafter(f32::MAX, &rt::asarray((vec![f32::INFINITY, 0.0], &dg)));
-    assert_raw_bits_f32(&host(&out), &[0x7f80_0000, 0x7f7f_fffe], "nextafter f32 scalar-lhs max");
-    let out: Tensor<f32, _, _> = rt::nextafter(-0.0f32, &rt::asarray((vec![0.0f32, -0.0], &dg)));
-    assert_raw_bits_f32(&host(&out), &[0, 0x8000_0000], "nextafter f32 scalar-lhs -0");
-
-    // Scalar roles for nextafter (f64).
-    let out: Tensor<f64, _, _> =
-        rt::nextafter(&rt::asarray((vec![0.0f64, -0.0, 1.0, f64::MAX, f64::INFINITY], &dg)), 0.0f64);
-    assert_raw_bits_f64(
-        &host(&out),
-        &[0, 0, 0x3fef_ffff_ffff_ffff, 0x7fef_ffff_ffff_fffe, 0x7fef_ffff_ffff_ffff],
-        "nextafter f64 scalar-rhs zero",
-    );
-    let out: Tensor<f64, _, _> = rt::nextafter(
-        &rt::asarray((
-            vec![0.0f64, -0.0, f64::from_bits(1), f64::from_bits(0x000f_ffff_ffff_ffff), f64::MIN_POSITIVE, 1.0],
-            &dg,
-        )),
-        f64::INFINITY,
-    );
-    assert_raw_bits_f64(
-        &host(&out),
-        &[1, 1, 2, 0x0010_0000_0000_0000, 0x0010_0000_0000_0001, 0x3ff0_0000_0000_0001],
-        "nextafter f64 scalar-rhs inf",
-    );
-    let out: Tensor<f64, _, _> = rt::nextafter(
-        &rt::asarray((
-            vec![
-                0.0f64,
-                -0.0,
-                1.0,
-                -1.0,
-                f64::INFINITY,
-                f64::NEG_INFINITY,
-                f64::from_bits(1),
-                f64::from_bits(0x8000_0000_0000_0001),
-            ],
-            &dg,
-        )),
-        f64::NEG_INFINITY,
-    );
-    assert_raw_bits_f64(
-        &host(&out),
-        &[
-            0x8000_0000_0000_0001,
-            0x8000_0000_0000_0001,
-            0x3fef_ffff_ffff_ffff,
-            0xbff0_0000_0000_0001,
-            0x7fef_ffff_ffff_ffff,
-            0xfff0_0000_0000_0000,
-            0,
-            0x8000_0000_0000_0002,
-        ],
-        "nextafter f64 scalar-rhs -inf",
-    );
-    let out: Tensor<f64, _, _> = rt::nextafter(&rt::asarray((vec![0.0f64, -0.0], &dg)), -0.0f64);
-    assert_raw_bits_f64(&host(&out), &[0x8000_0000_0000_0000, 0x8000_0000_0000_0000], "nextafter f64 scalar-rhs -0");
-    let y = rt::asarray((vec![0.0f64, -0.0, 1.0, -1.0, f64::INFINITY, f64::NEG_INFINITY], &dg));
-    let out: Tensor<f64, _, _> = rt::nextafter(0.0f64, &y);
-    assert_raw_bits_f64(
-        &host(&out),
-        &[0, 0x8000_0000_0000_0000, 1, 0x8000_0000_0000_0001, 1, 0x8000_0000_0000_0001],
-        "nextafter f64 scalar-lhs zero",
-    );
-    let y = rt::asarray((vec![2.0f64, 0.0, 1.0, -1.0, f64::INFINITY, f64::NEG_INFINITY], &dg));
-    let out: Tensor<f64, _, _> = rt::nextafter(1.0f64, &y);
-    assert_raw_bits_f64(
-        &host(&out),
-        &[
-            0x3ff0_0000_0000_0001,
-            0x3fef_ffff_ffff_ffff,
-            0x3ff0_0000_0000_0000,
-            0x3fef_ffff_ffff_ffff,
-            0x3ff0_0000_0000_0001,
-            0x3fef_ffff_ffff_ffff,
-        ],
-        "nextafter f64 scalar-lhs one",
-    );
-    let out: Tensor<f64, _, _> =
-        rt::nextafter(f64::INFINITY, &rt::asarray((vec![0.0f64, f64::INFINITY, f64::NEG_INFINITY], &dg)));
-    assert_raw_bits_f64(
-        &host(&out),
-        &[0x7fef_ffff_ffff_ffff, 0x7ff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff],
-        "nextafter f64 scalar-lhs inf",
-    );
-    let out: Tensor<f64, _, _> =
-        rt::nextafter(f64::NEG_INFINITY, &rt::asarray((vec![0.0f64, f64::NEG_INFINITY, f64::INFINITY], &dg)));
-    assert_raw_bits_f64(
-        &host(&out),
-        &[0xffef_ffff_ffff_ffff, 0xfff0_0000_0000_0000, 0xffef_ffff_ffff_ffff],
-        "nextafter f64 scalar-lhs -inf",
-    );
-    let out: Tensor<f64, _, _> = rt::nextafter(f64::MAX, &rt::asarray((vec![f64::INFINITY, 0.0], &dg)));
-    assert_raw_bits_f64(&host(&out), &[0x7ff0_0000_0000_0000, 0x7fef_ffff_ffff_fffe], "nextafter f64 scalar-lhs max");
-    let out: Tensor<f64, _, _> = rt::nextafter(-0.0f64, &rt::asarray((vec![0.0f64, -0.0], &dg)));
-    assert_raw_bits_f64(&host(&out), &[0, 0x8000_0000_0000_0000], "nextafter f64 scalar-lhs -0");
-
-    // NaN inputs: class only.
-    let x = rt::asarray((vec![f32::NAN, 1.0, f32::INFINITY, f32::NAN], &dg));
-    let y = rt::asarray((vec![1.0f32, f32::NAN, f32::NAN, f32::NAN], &dg));
-    let out: Tensor<f32, _, _> = rt::nextafter(&x, &y);
-    assert!(host(&out).iter().all(|v| v.is_nan()), "nextafter f32 NaN class");
-    let out: Tensor<f32, _, _> = rt::nextafter(&rt::asarray((vec![1.0f32, f32::NAN, f32::INFINITY], &dg)), f32::NAN);
-    assert!(host(&out).iter().all(|v| v.is_nan()), "nextafter f32 scalar-rhs NaN class");
-    let out: Tensor<f32, _, _> = rt::nextafter(f32::NAN, &rt::asarray((vec![1.0f32, f32::NAN, f32::INFINITY], &dg)));
-    assert!(host(&out).iter().all(|v| v.is_nan()), "nextafter f32 scalar-lhs NaN class");
-    let x = rt::asarray((vec![f64::NAN, 1.0, f64::INFINITY, f64::NAN], &dg));
-    let y = rt::asarray((vec![1.0f64, f64::NAN, f64::NAN, f64::NAN], &dg));
-    let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
-    assert!(host(&out).iter().all(|v| v.is_nan()), "nextafter f64 NaN class");
-    let out: Tensor<f64, _, _> = rt::nextafter(&rt::asarray((vec![1.0f64, f64::NAN, f64::INFINITY], &dg)), f64::NAN);
-    assert!(host(&out).iter().all(|v| v.is_nan()), "nextafter f64 scalar-rhs NaN class");
-    let out: Tensor<f64, _, _> = rt::nextafter(f64::NAN, &rt::asarray((vec![1.0f64, f64::NAN, f64::INFINITY], &dg)));
-    assert!(host(&out).iter().all(|v| v.is_nan()), "nextafter f64 scalar-lhs NaN class");
-}
-
 fn special_grid_f32() -> (Vec<f32>, Vec<f32>) {
     let mut xs = Vec::new();
     let mut ys = Vec::new();
@@ -4282,7 +3896,7 @@ fn special_grid_f64() -> (Vec<f64>, Vec<f64>) {
 }
 
 #[test]
-fn regression_special_ulp_and_hypot_boundary() {
+fn new_ops_special_ulp_and_hypot_boundary() {
     require_device!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -4369,7 +3983,7 @@ fn regression_special_ulp_and_hypot_boundary() {
 }
 
 #[test]
-fn regression_special_layout_orders() {
+fn new_ops_special_layout_orders() {
     require_device!();
     for order in [RowMajor, ColMajor] {
         let mut dg = DeviceCuda::new(0);
@@ -4405,7 +4019,7 @@ fn regression_special_layout_orders() {
                     assert_eq!(copy.layout().c_contig(), c, "{tag} copysign c_contig");
                     assert_eq!(copy.layout().f_contig(), f, "{tag} copysign f_contig");
                 }
-                assert_same_raw_bits_f64(&host_flat!(copy), &host_flat!(copy_c), &format!("{tag} copysign"));
+                assert_f64_bits(&host_flat!(copy), &host_flat!(copy_c), &format!("{tag} copysign"));
 
                 let next: Tensor<f64, _, _> = rt::nextafter($a, $b);
                 let next_c: Tensor<f64, _, _> = rt::nextafter($ac, $bc);
@@ -4414,7 +4028,7 @@ fn regression_special_layout_orders() {
                     assert_eq!(next.layout().c_contig(), c, "{tag} nextafter c_contig");
                     assert_eq!(next.layout().f_contig(), f, "{tag} nextafter f_contig");
                 }
-                assert_same_raw_bits_f64(&host_flat!(next), &host_flat!(next_c), &format!("{tag} nextafter"));
+                assert_f64_bits(&host_flat!(next), &host_flat!(next_c), &format!("{tag} nextafter"));
 
                 // Scalar forms follow the input layout as well.
                 let scalar_rhs: Tensor<f64, _, _> = rt::hypot($a, 2.5f32);

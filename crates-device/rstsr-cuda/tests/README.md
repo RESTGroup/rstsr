@@ -275,15 +275,21 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   results, and tensor `%` tensor matmul versus scalar `%` remainder. Shared
   arithmetic tests add only non-edge sign/role cases, so CPU panic cells stay in
   this device-only module.
-- The same module pins the real special-function contract: compile-time promoted
-  output dtypes and direct trait launches, tensor/tensor and both scalar roles
-  across widths (`usize`/`isize`, >32-bit payloads), sequential planned/Generic
-  cache roles, exact `copysign` bits including NaN payload/sign, exact
-  `nextafter` non-NaN IEEE bits (zero/subnormal/min-normal/MAX/infinity/equal and
-  FTZ boundaries, NaN class only), and `atan2`/`hypot` finite ULP caps (f32/f64:
-  atan2 4/2, hypot 2/4) plus zero signs, infinity domination, and NaN class.
-  `hypot(±f64::MAX, finite nonzero)` returns `+inf` on CUDA libdevice while the
-  CPU returns `f64::MAX`, and the finite parity grids exclude ±MAX operands.
+- The real special-function contract is split between shared rows and this module:
+  shared `test_arithmetic` rows (`custom_atan2`, `custom_copysign`, `custom_hypot`,
+  `custom_nextafter`) pin promoted output dtypes, special values/zero signs, exact
+  `copysign` bits including NaN payload/sign at the same width and for an f64 NaN
+  magnitude with an f32 sign (widened f32 NaN magnitudes are class/sign only), and
+  exact `nextafter` non-NaN IEEE bits (zero/subnormal/min-normal/MAX/infinity/equal,
+  both scalar roles, NaN class
+  only). `entry_develop::test_ops_wave` keeps compile-time promoted dtypes and
+  direct trait launches, tensor/tensor and both scalar roles across widths
+  (`usize`/`isize`, >32-bit payloads), sequential planned/Generic cache roles,
+  layouts, finite ULP grids with the agreed caps (f32/f64: atan2 4/2, hypot 2/4;
+  agreed finite domain excluding ±`f64::MAX`), a compact FTZ-sensitive `nextafter`
+  f32/f64 exact-bit block, and the backend-specific boundary:
+  `hypot(±f64::MAX, finite nonzero)` returns `+inf` on CUDA libdevice while CPU and
+  measured HIP return `f64::MAX`; the finite parity grids exclude ±MAX operands.
 - Elementwise `maximum`/`minimum`/`clip` return the second operand on equal
   values (including `+0.0`/`-0.0`), matching the CPU `ExtReal` house rule;
   `minimum`/`maximum` reductions stay order-independent on the device.
