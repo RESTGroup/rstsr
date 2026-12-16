@@ -26,10 +26,18 @@
 //!
 //! - `where`, `clip`, and `pow` promote their operands through `DTypePromoteAPI`; `clip` promotes
 //!   the input and bounds left-associated. `clip` does not admit half output or bool-only operands;
-//!   `pow` does not admit half output or bool-only operands. Other promoting binary families
-//!   (`maximum`, `minimum`, `atan2`, ...) remain same-dtype.
-//!   `ext_add`/`ext_sub`/`ext_mul`/`ext_div` do follow the CPU promotion table (`integer`/`float`,
-//!   `real`/`complex` pairs).
+//!   `pow` does not admit half output or bool-only operands. Half `clip`/`pow` and the other
+//!   promoting binary families (`maximum`, `minimum`, `atan2`, ...) are deferred, so those families
+//!   remain same-dtype. `ext_add`/`ext_sub`/`ext_mul`/`ext_div` do follow the CPU promotion table
+//!   (`integer`/`float`, `real`/`complex` pairs).
+//! - Integer `pow` outputs truncate the exponent to `u32` and wrap on overflow, matching the CPU
+//!   `ext_pow` truncation (CPU debug builds panic on overflow). A signed integer tensor exponent
+//!   costs one gathered D2H scan and one synchronization, O(broadcast-exponent numel), before the
+//!   launch; empty outputs return before validation or launch.
+//! - Signed-zero ties in elementwise `maximum`/`minimum`/`clip` follow the second-operand house
+//!   rule shared with the CPU `ExtReal`: equal operands (including `+0.0` and `-0.0`) return the
+//!   second operand, so the sign is deterministic for a fixed operand order. Reductions remain
+//!   order-independent on the device.
 //! - Transcendental unaries accept `f32`/`f64`/complex only; the CPU devices widen integer inputs
 //!   to float.
 //! - Float-to-integer casts use the C conversion rather than Rust's saturating `as` (`NaN -> 0` and

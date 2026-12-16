@@ -748,8 +748,8 @@ pub(crate) fn launch_binary_generic<TOUT: CudaDType, TA: CudaDType, TB: CudaDTyp
         return Ok(());
     }
     let exec = device.stream();
-    // order foreign-stream inputs before the kernel; guards dropped after
-    // the launch below
+    // order foreign-stream inputs before the kernel; guards stay alive past
+    // the launch and output ordering below
     let _ga = order_input(a, exec)?;
     let _gb = order_input(b, exec)?;
     let includes = [TA::INCLUDES, TB::INCLUDES, TOUT::INCLUDES].concat();
@@ -778,7 +778,9 @@ pub(crate) fn launch_binary_generic<TOUT: CudaDType, TA: CudaDType, TB: CudaDTyp
         .arg_u64(pack.strides[2])
         .arg_usize(lb.offset)
         .arg_usize(n);
-    launch.launch()
+    launch.launch()?;
+    let _go = order_output(c_typed, exec)?;
+    Ok(())
 }
 
 /// Launch a compiled unary elementwise kernel (async, no sync).
@@ -795,7 +797,8 @@ pub(crate) fn launch_unary_generic<TOUT: CudaDType, TB: CudaDType>(
         return Ok(());
     }
     let exec = device.stream();
-    // order a foreign-stream input before the kernel
+    // order a foreign-stream input before the kernel; guard stays alive past
+    // the launch and output ordering below
     let _gb = order_input(b, exec)?;
     let includes = [TB::INCLUDES, TOUT::INCLUDES].concat();
     let src = assemble_source(&includes, &unary_source(TOUT::CNAME, TB::CNAME, expr));
@@ -819,7 +822,9 @@ pub(crate) fn launch_unary_generic<TOUT: CudaDType, TB: CudaDType>(
         .arg_u64(pack.strides[1])
         .arg_usize(lb.offset)
         .arg_usize(n);
-    launch.launch()
+    launch.launch()?;
+    let _go = order_output(c_typed, exec)?;
+    Ok(())
 }
 
 /* #region scalar-operand kernels */
@@ -862,6 +867,8 @@ pub(crate) fn launch_scalar_generic<TOUT: CudaDType, TT: CudaDType, TS: CudaDTyp
         return Ok(());
     }
     let exec = device.stream();
+    // order a foreign-stream input before the kernel; guard stays alive past
+    // the launch and output ordering below
     let _gt = order_input(t, exec)?;
     let includes = [TT::INCLUDES, TS::INCLUDES, TOUT::INCLUDES].concat();
     let src = assemble_source(&includes, &scalar_source(TOUT::CNAME, TT::CNAME, TS::CNAME, expr));
@@ -892,7 +899,9 @@ pub(crate) fn launch_scalar_generic<TOUT: CudaDType, TT: CudaDType, TS: CudaDTyp
         .arg_usize(lt.offset)
         .arg_bytes(&sbytes)
         .arg_usize(n);
-    launch.launch()
+    launch.launch()?;
+    let _go = order_output(c_typed, exec)?;
+    Ok(())
 }
 
 /* #endregion */

@@ -968,9 +968,8 @@ fn reduce_bool_family() {
 }
 
 /// `min`/`max` are the only rows whose identity is an infinity, and the only rows where the CPU and
-/// CUDA defaults disagree: `ExtReal::ext_min` propagates NaN (IEEE 754-2019 `minimum`), while
-/// CUDA's `fmin` returns the non-NaN operand. These two cases are what the `RSTSR_MIN` guard exists
-/// for.
+/// CUDA defaults disagree: `ExtReal::ext_min` propagates NaN, while CUDA's `fmin` returns the
+/// non-NaN operand. These two cases are what the `RSTSR_MIN` guard exists for.
 #[test]
 fn reduce_min_max_nan_and_signed_zero() {
     require_cuda!();
@@ -983,13 +982,12 @@ fn reduce_min_max_nan_and_signed_zero() {
     assert!(g.min().is_nan(), "min must propagate NaN, like ExtReal::ext_min");
     assert!(g.max().is_nan(), "max must propagate NaN");
 
-    // ±0. The device must be order-INDEPENDENT here; the CPU is not. `ExtReal::ext_min` calls
-    // `T::min`, i.e. LLVM's `minnum`, which resolves an exact tie by operand position — so on this
-    // machine the CPU answers +0.0 for min(-0.0, +0.0) and -0.0 for min(+0.0, -0.0). A commutative
-    // tree cannot reproduce an order-dependent tie-break, and should not: IEEE 754-2019
-    // `minimum`/`maximum` (which `ExtReal`'s own doc says it wants) fixes the sign regardless of
-    // order, and that is what `fmin`/`fmax` give. The two are numerically equal either way, so the
-    // assertion is on the sign being stable, plus plain `==` against the CPU.
+    // ±0. The device must be order-INDEPENDENT here; the CPU is not. The CPU folds with
+    // `ExtReal::ext_min`, which resolves an exact tie to the second operand; a reduction still
+    // visits elements in order, so the CPU sign depends on the visiting order. A commutative tree
+    // cannot reproduce an order-dependent tie-break, and should not: `fmin`/`fmax` fix the sign
+    // regardless of order. The two are numerically equal either way, so the assertion is on the
+    // device sign being stable, plus plain `==` against the CPU.
     for vals in [vec![-0.0f64, 0.0], vec![0.0f64, -0.0]] {
         let c: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((vals, &dcpu));
         let g = c.to_device(&d);

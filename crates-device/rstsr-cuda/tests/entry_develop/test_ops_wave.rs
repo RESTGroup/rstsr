@@ -619,6 +619,7 @@ fn regression_where_promotion_paths() {
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
     let cond = rt::asarray((vec![true, false, true], &dg));
+    let condc = rt::asarray((vec![true, false, true], &dc));
     let x = rt::asarray((vec![1.0f32, 2.0, 3.0], &dg));
     let y = rt::asarray((vec![10.0f64, 20.0, 30.0], &dg));
     let expected = vec![1.0f64, 20.0, 3.0];
@@ -649,6 +650,23 @@ fn regression_where_promotion_paths() {
     let want_i = host_flat!(rt::r#where(&g5c, 16_777_217.0f64, &gx5c));
     assert_eq!(host_flat!(rt::r#where(&g5, 16_777_217.0f64, &gx5)), want_i);
 
+    // Generic bool x bool and bool x int arms exercise the in-kernel casts.
+    let bv1 = (0..32).map(|i| i % 2 == 0).collect::<Vec<_>>();
+    let bv2 = (0..32).map(|i| i % 3 == 0).collect::<Vec<_>>();
+    let nv = (0..32).map(|i| i as i32 - 16).collect::<Vec<_>>();
+    let gb1 = rt::asarray((bv1.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gb2 = rt::asarray((bv2.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gn = rt::asarray((nv.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gb1c = rt::asarray((bv1, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gb2c = rt::asarray((bv2, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gnc = rt::asarray((nv, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let want_bb = host_flat!(rt::r#where(&g5c, &gb1c, &gb2c));
+    assert_eq!(host_flat!(rt::r#where(&g5, &gb1, &gb2)), want_bb, "generic where bool x bool");
+    let want_bi = host_flat!(rt::r#where(&g5c, &gb1c, &gnc));
+    assert_eq!(host_flat!(rt::r#where(&g5, &gb1, &gn)), want_bi, "generic where bool x int");
+    let want_ib = host_flat!(rt::r#where(&g5c, &gnc, &gb1c));
+    assert_eq!(host_flat!(rt::r#where(&g5, &gn, &gb1)), want_ib, "generic where int x bool");
+
     use num::Complex;
     let z = rt::asarray((vec![Complex::new(1.0f32, 2.0), Complex::new(3.0, 4.0)], &dg));
     let w = rt::asarray((vec![Complex::new(5.0f64, 6.0), Complex::new(7.0, 8.0)], &dg));
@@ -665,6 +683,16 @@ fn regression_where_promotion_paths() {
     let n = rt::asarray((vec![2i32, 3, 4], &dg));
     assert_eq!(host(&rt::r#where(&cond, &b, &n)), vec![1i32, 3, 1]);
     assert_eq!(host(&rt::r#where(&cond, &n, &b)), vec![2i32, 0, 4]);
+
+    // bool x bool: output bool, second arm selected on false positions.
+    let bb1 = rt::asarray((vec![true, false, true], &dg));
+    let bb2 = rt::asarray((vec![false, true, false], &dg));
+    let bb1c = rt::asarray((vec![true, false, true], &dc));
+    let bb2c = rt::asarray((vec![false, true, false], &dc));
+    assert_eq!(host(&rt::r#where(&cond, &bb1, &bb2)), vec![true, true, true]);
+    assert_eq!(host(&rt::r#where(&condc, &bb1c, &bb2c)), vec![true, true, true]);
+    assert_eq!(host(&rt::r#where(&cond, &bb2, &bb1)), vec![false, false, false]);
+    assert_eq!(host(&rt::r#where(&condc, &bb2c, &bb1c)), vec![false, false, false]);
 
     use half::f16;
     let h = rt::asarray((vec![f16::from_f32(1.5), f16::from_f32(-2.0), f16::from_f32(3.0)], &dg));
@@ -809,7 +837,8 @@ fn clip_i8_f32_u16(
     host(&rt::clip(x, (f, u)))
 }
 
-/// Clip preserves NaN payloads and second-operand signed-zero ties in every operand.
+/// Clip preserves NaN payloads on same-width paths and second-operand signed-zero ties in every
+/// operand; a NaN widened from f32 to f64 is only required to stay NaN.
 #[test]
 fn regression_clip_promotion_nan_zero_bits() {
     require_cuda!();
@@ -823,11 +852,10 @@ fn regression_clip_promotion_nan_zero_bits() {
     let lo_nan = rt::asarray((vec![nan], &dg));
     let lo_nan_c = rt::asarray((vec![nan], &dc));
     assert_eq!(host(&rt::clip(&x, (0.0f32, 1.0f32)))[0].to_bits(), host(&rt::clip(&xc, (0.0f32, 1.0f32)))[0].to_bits());
-    assert_eq!(
-        host(&rt::clip(&one, (&lo_nan, 2.0f32)))[0].to_bits(),
-        host(&rt::clip(&onec, (&lo_nan_c, 2.0f32)))[0].to_bits()
-    );
-    assert_eq!(host(&rt::clip(&one, (0.0f32, nan)))[0].to_bits(), host(&rt::clip(&onec, (0.0f32, nan)))[0].to_bits());
+    assert!(host(&rt::clip(&one, (&lo_nan, 2.0f32)))[0].is_nan(), "f64 clip with f32 NaN lo bound");
+    assert!(host(&rt::clip(&onec, (&lo_nan_c, 2.0f32)))[0].is_nan(), "f64 CPU clip with f32 NaN lo bound");
+    assert!(host(&rt::clip(&one, (0.0f32, nan)))[0].is_nan(), "f64 clip with f32 NaN hi bound");
+    assert!(host(&rt::clip(&onec, (0.0f32, nan)))[0].is_nan(), "f64 CPU clip with f32 NaN hi bound");
 
     for (a, b) in [(0.0f64, -0.0f64), (-0.0f64, 0.0f64)] {
         let v = rt::asarray((vec![a], &dg));
@@ -845,6 +873,126 @@ fn regression_clip_promotion_nan_zero_bits() {
     }
     // Sequential min(max(x, lo), hi): lo > hi produces hi, not lo.
     assert_eq!(host(&rt::clip(&rt::asarray((vec![0.0f64], &dg)), (5u16, 2.0f32))), vec![2.0f64]);
+}
+
+/// `isize`/`usize` cells promote like their alias widths and keep their
+/// `long long`/`unsigned long long` kernel signatures across where, clip, and pow.
+#[test]
+fn regression_isize_usize_promotion() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+    let cond = rt::asarray((vec![true, false, true], &dg));
+    let condc = rt::asarray((vec![true, false, true], &dc));
+
+    // where: i64 x isize -> isize, u64 x usize -> usize, both arm orders.
+    let i64g = rt::asarray((vec![1i64, 2, 3], &dg));
+    let i64c = rt::asarray((vec![1i64, 2, 3], &dc));
+    let isg = rt::asarray((vec![10isize, 20, 30], &dg));
+    let isc = rt::asarray((vec![10isize, 20, 30], &dc));
+    let w: Tensor<isize, _, _> = rt::r#where(&cond, &i64g, &isg);
+    let wc: Tensor<isize, _, _> = rt::r#where(&condc, &i64c, &isc);
+    assert_eq!(host(&w), host(&wc), "where i64 x isize");
+    assert_eq!(host(&w), vec![1isize, 20, 3]);
+    let w: Tensor<isize, _, _> = rt::r#where(&cond, &isg, &i64g);
+    let wc: Tensor<isize, _, _> = rt::r#where(&condc, &isc, &i64c);
+    assert_eq!(host(&w), host(&wc), "where isize x i64");
+    assert_eq!(host(&w), vec![10isize, 2, 30]);
+
+    let u64g = rt::asarray((vec![1u64, 2, 3], &dg));
+    let u64c = rt::asarray((vec![1u64, 2, 3], &dc));
+    let usg = rt::asarray((vec![10usize, 20, 30], &dg));
+    let usc = rt::asarray((vec![10usize, 20, 30], &dc));
+    let w: Tensor<usize, _, _> = rt::r#where(&cond, &u64g, &usg);
+    let wc: Tensor<usize, _, _> = rt::r#where(&condc, &u64c, &usc);
+    assert_eq!(host(&w), host(&wc), "where u64 x usize");
+    assert_eq!(host(&w), vec![1usize, 20, 3]);
+    let w: Tensor<usize, _, _> = rt::r#where(&cond, &usg, &u64g);
+    let wc: Tensor<usize, _, _> = rt::r#where(&condc, &usc, &u64c);
+    assert_eq!(host(&w), host(&wc), "where usize x u64");
+    assert_eq!(host(&w), vec![10usize, 2, 30]);
+
+    // clip: alias-width bound tensors and scalars.
+    let xg = rt::asarray((vec![-5isize, 5, 15], &dg));
+    let xc = rt::asarray((vec![-5isize, 5, 15], &dc));
+    let lo = rt::asarray((vec![0i64, 2, 4], &dg));
+    let loc = rt::asarray((vec![0i64, 2, 4], &dc));
+    let c: Tensor<isize, _, _> = rt::clip(&xg, (&lo, 10i64));
+    let cc: Tensor<isize, _, _> = rt::clip(&xc, (&loc, 10i64));
+    assert_eq!(host(&c), host(&cc), "clip isize with i64/isize bounds");
+    assert_eq!(host(&c), vec![0isize, 5, 10]);
+    let c: Tensor<isize, _, _> = rt::clip(&i64g, (&isg, 10i64));
+    let cc: Tensor<isize, _, _> = rt::clip(&i64c, (&isc, 10i64));
+    assert_eq!(host(&c), host(&cc), "clip i64 with isize tensor bound");
+    assert_eq!(host(&c), vec![10isize, 10, 10]);
+
+    let uxg = rt::asarray((vec![3usize, 8, 20], &dg));
+    let uxc = rt::asarray((vec![3usize, 8, 20], &dc));
+    let ulo = rt::asarray((vec![4u64, 1, 10], &dg));
+    let uloc = rt::asarray((vec![4u64, 1, 10], &dc));
+    let c: Tensor<usize, _, _> = rt::clip(&uxg, (&ulo, 10u64));
+    let cc: Tensor<usize, _, _> = rt::clip(&uxc, (&uloc, 10u64));
+    assert_eq!(host(&c), host(&cc), "clip usize with u64/usize bounds");
+    assert_eq!(host(&c), vec![4usize, 8, 10]);
+    let c: Tensor<usize, _, _> = rt::clip(&u64g, (&usg, 10u64));
+    let cc: Tensor<usize, _, _> = rt::clip(&u64c, (&usc, 10u64));
+    assert_eq!(host(&c), host(&cc), "clip u64 with usize tensor bound");
+    assert_eq!(host(&c), vec![10usize, 10, 10]);
+
+    // pow: alias-width integer outputs, scalar forms, and signed exponent checks.
+    let ibase = rt::asarray((vec![2isize, 3, 4], &dg));
+    let ibasec = rt::asarray((vec![2isize, 3, 4], &dc));
+    let iexp = rt::asarray((vec![3i64, 2, 1], &dg));
+    let iexpc = rt::asarray((vec![3i64, 2, 1], &dc));
+    let p: Tensor<isize, _, _> = rt::pow(&ibase, &iexp);
+    let pc: Tensor<isize, _, _> = rt::pow(&ibasec, &iexpc);
+    assert_eq!(host(&p), host(&pc), "pow isize x i64");
+    assert_eq!(host(&p), vec![8isize, 9, 4]);
+
+    let ub = rt::asarray((vec![2usize, 3, 4], &dg));
+    let ubc = rt::asarray((vec![2usize, 3, 4], &dc));
+    let ue = rt::asarray((vec![3u64, 2, 1], &dg));
+    let uec = rt::asarray((vec![3u64, 2, 1], &dc));
+    let p: Tensor<usize, _, _> = rt::pow(&ub, &ue);
+    let pc: Tensor<usize, _, _> = rt::pow(&ubc, &uec);
+    assert_eq!(host(&p), host(&pc), "pow usize x u64");
+    assert_eq!(host(&p), vec![8usize, 9, 4]);
+
+    let p: Tensor<isize, _, _> = rt::pow(&ibase, 2isize);
+    let pc: Tensor<isize, _, _> = rt::pow(&ibasec, 2isize);
+    assert_eq!(host(&p), host(&pc), "pow isize scalar exponent");
+    assert_eq!(host(&p), vec![4isize, 9, 16]);
+
+    let is_exp = rt::asarray((vec![3isize, 2, 1], &dg));
+    let is_expc = rt::asarray((vec![3isize, 2, 1], &dc));
+    let p: Tensor<isize, _, _> = rt::pow(&ibase, &is_exp);
+    let pc: Tensor<isize, _, _> = rt::pow(&ibasec, &is_expc);
+    assert_eq!(host(&p), host(&pc), "pow isize x isize tensor exponent");
+    assert_eq!(host(&p), vec![8isize, 9, 4]);
+
+    let p: Tensor<isize, _, _> = rt::pow(2i64, &is_exp);
+    let pc: Tensor<isize, _, _> = rt::pow(2i64, &is_expc);
+    assert_eq!(host(&p), host(&pc), "pow i64 scalar base x isize exponent");
+    assert_eq!(host(&p), vec![8isize, 4, 2]);
+
+    let us_exp = rt::asarray((vec![3usize, 2, 1], &dg));
+    let us_expc = rt::asarray((vec![3usize, 2, 1], &dc));
+    let p: Tensor<usize, _, _> = rt::pow(&ub, &us_exp);
+    let pc: Tensor<usize, _, _> = rt::pow(&ubc, &us_expc);
+    assert_eq!(host(&p), host(&pc), "pow usize x usize tensor exponent");
+    assert_eq!(host(&p), vec![8usize, 9, 4]);
+
+    let p: Tensor<usize, _, _> = rt::pow(&ub, 2usize);
+    let pc: Tensor<usize, _, _> = rt::pow(&ubc, 2usize);
+    assert_eq!(host(&p), host(&pc), "pow usize scalar exponent");
+    assert_eq!(host(&p), vec![4usize, 9, 16]);
+
+    let neg_is = rt::asarray((vec![-1isize, 2, 1], &dg));
+    let neg_i64 = rt::asarray((vec![-1i64, 2, 1], &dg));
+    assert!(rt::pow_f(&ibase, &neg_is).is_err(), "isize tensor exponent must reject negatives");
+    assert!(rt::pow_f(&ibase, &neg_i64).is_err(), "isize base with i64 tensor exponent must reject negatives");
+    assert!(rt::pow_f(&ibase, -1i64).is_err(), "isize base with i64 scalar exponent must reject negatives");
+    assert!(rt::pow_f(2i64, &neg_is).is_err(), "i64 base with isize exponent must reject negatives");
 }
 
 /// f32/c32 query unaries and f32 `sign`/`abs` (the f-suffixed NVRTC names do
@@ -1123,12 +1271,73 @@ fn regression_mixed_complex_pow_widths() {
     assert!((got[1] - Complex::new(0.0, 2.0)).norm() < 1e-12);
 }
 
+/// Real bases with complex exponents: scalar and tensor exponent forms in
+/// both complex widths, against the CPU promotion result.
+#[test]
+fn regression_mixed_real_base_complex_exponent() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+    use num::Complex;
+
+    let close64 = |name: &str, got: &[Complex<f64>], want: &[Complex<f64>]| {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).norm() <= 1e-12 * w.norm().max(1.0), "{name}: {g:?} vs {w:?}");
+        }
+    };
+    let close32 = |name: &str, got: &[Complex<f32>], want: &[Complex<f32>]| {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).norm() <= 1e-5 * w.norm().max(1.0), "{name}: {g:?} vs {w:?}");
+        }
+    };
+
+    // i32 tensor base x c32 tensor exponent -> c64
+    let base_i = rt::asarray((vec![4i32, 9], &dg));
+    let base_ic = rt::asarray((vec![4i32, 9], &dc));
+    let exp_c32 = rt::asarray((vec![Complex::new(0.5f32, 0.0), Complex::new(1.0, 0.0)], &dg));
+    let exp_c32c = rt::asarray((vec![Complex::new(0.5f32, 0.0), Complex::new(1.0, 0.0)], &dc));
+    let out: Tensor<Complex<f64>, _, _> = rt::pow(&base_i, &exp_c32);
+    let want: Tensor<Complex<f64>, _, _> = rt::pow(&base_ic, &exp_c32c);
+    close64("i32 x c32 tensor exponent", &host(&out), &host(&want));
+    assert!((host(&out)[0] - Complex::new(2.0, 0.0)).norm() < 1e-12);
+
+    // i32 tensor base x c64 scalar exponent -> c64
+    let out: Tensor<Complex<f64>, _, _> = rt::pow(&base_i, Complex::new(0.5f64, 0.0));
+    let want: Tensor<Complex<f64>, _, _> = rt::pow(&base_ic, Complex::new(0.5f64, 0.0));
+    close64("i32 x c64 scalar exponent", &host(&out), &host(&want));
+
+    // f32 tensor base x c32 scalar exponent -> c32
+    let base_f32 = rt::asarray((vec![4.0f32, 9.0], &dg));
+    let base_f32c = rt::asarray((vec![4.0f32, 9.0], &dc));
+    let out: Tensor<Complex<f32>, _, _> = rt::pow(&base_f32, Complex::new(0.5f32, 0.0));
+    let want: Tensor<Complex<f32>, _, _> = rt::pow(&base_f32c, Complex::new(0.5f32, 0.0));
+    close32("f32 x c32 scalar exponent", &host(&out), &host(&want));
+
+    // Real scalar base x complex tensor exponent (both complex widths).
+    let out: Tensor<Complex<f64>, _, _> = rt::pow(4i32, &exp_c32);
+    let want: Tensor<Complex<f64>, _, _> = rt::pow(4i32, &exp_c32c);
+    close64("i32 scalar x c32 tensor exponent", &host(&out), &host(&want));
+    let exp_c64 = rt::asarray((vec![Complex::new(0.5f64, 0.0), Complex::new(1.0, 0.0), Complex::new(0.25, 0.5)], &dg));
+    let exp_c64c = rt::asarray((vec![Complex::new(0.5f64, 0.0), Complex::new(1.0, 0.0), Complex::new(0.25, 0.5)], &dc));
+    let out: Tensor<Complex<f64>, _, _> = rt::pow(2.0f64, &exp_c64);
+    let want: Tensor<Complex<f64>, _, _> = rt::pow(2.0f64, &exp_c64c);
+    close64("f64 scalar x c64 tensor exponent", &host(&out), &host(&want));
+
+    // f64 tensor base x c64 tensor exponent -> c64
+    let base_f64 = rt::asarray((vec![4.0f64, 9.0, 16.0], &dg));
+    let base_f64c = rt::asarray((vec![4.0f64, 9.0, 16.0], &dc));
+    let out: Tensor<Complex<f64>, _, _> = rt::pow(&base_f64, &exp_c64);
+    let want: Tensor<Complex<f64>, _, _> = rt::pow(&base_f64c, &exp_c64c);
+    close64("f64 x c64 tensor exponent", &host(&out), &host(&want));
+}
+
 /// Signed tensor-exponent scans cover all broadcast layouts and both base
 /// roles; an empty output returns before any scalar/exponent validation.
 #[test]
 fn regression_mixed_pow_exponent_scans() {
     require_cuda!();
     let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
     let one = rt::asarray((vec![1i64, 2, 3, 4], &dg));
     let neg = rt::asarray((vec![-1i64, 2, -3, 4], &dg));
     assert!(rt::pow_f(2i64, &neg).is_err());
@@ -1143,6 +1352,25 @@ fn regression_mixed_pow_exponent_scans() {
     let rank5 = rank4.broadcast_to(vec![2, 1, 2, 1, 4]);
     assert!(rt::pow_f(2i64, &rank5).is_err());
     assert!(rt::pow_f(&one, &rank5).is_err());
+
+    // Late negative detection: the only negative element is the trailing one
+    // of a permuted rank-five layout, and the broadcast negative is only
+    // reached in the last quarter of the scan.
+    let mut late_vals = vec![1i64; 32];
+    late_vals[31] = -2;
+    let late_g = rt::asarray((late_vals.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let late_c = rt::asarray((late_vals, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let base_g = rt::asarray((vec![2i64; 32], &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let base_c = rt::asarray((vec![2i64; 32], &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    assert!(rt::pow_f(&base_g, &late_g).is_err(), "permuted generic late negative exponent");
+    assert!(rt::pow_f(&base_c, &late_c).is_err(), "CPU permuted generic late negative exponent");
+    assert!(rt::pow_f(2i64, &late_g).is_err(), "scalar base late negative exponent");
+    assert!(rt::pow_f(2i64, &late_c).is_err(), "CPU scalar base late negative exponent");
+    let late_bcast_src = rt::asarray((vec![1i64, 1, 1, -2], &dg)).into_shape([4, 1, 1, 1, 1]);
+    let late_bcast = late_bcast_src.broadcast_to(vec![4, 2, 2, 2, 2]);
+    let base_bcast = rt::asarray((vec![2i64; 64], &dg)).into_shape([4, 2, 2, 2, 2]);
+    assert!(rt::pow_f(&base_bcast, &late_bcast).is_err(), "broadcast generic late negative exponent");
+    assert!(rt::pow_f(2i64, &late_bcast).is_err(), "scalar base broadcast late negative exponent");
 
     let empty: Tensor<i64, _, _> = rt::zeros(([0, 2], &dg));
     let empty_neg = rt::asarray((vec![-1i64, -2], &dg));
@@ -1178,6 +1406,34 @@ fn regression_generic_pow_promotion_launches() {
     let ec = rt::asarray((iexp, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
     assert_eq!(host_flat!(rt::pow(&bg, &eg)), host_flat!(rt::pow(&bc, &ec)), "generic pow tensor/tensor");
     assert_eq!(host_flat!(rt::pow(-2i64, &eg)), host_flat!(rt::pow(-2i64, &ec)), "generic pow scalar/tensor");
+
+    // positive signed tensor exponent at permuted and broadcast generic layouts
+    let sbase: Vec<i64> = (0..32).map(|i| (i % 4) as i64 + 1).collect();
+    let sexp: Vec<i64> = (0..32).map(|i| (i % 3) as i64 + 1).collect();
+    let sbg = rt::asarray((sbase.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let seg = rt::asarray((sexp.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let sbc = rt::asarray((sbase, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let sec = rt::asarray((sexp, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    assert_eq!(host_flat!(rt::pow(&sbg, &seg)), host_flat!(rt::pow(&sbc, &sec)), "generic pow signed tensor exponent");
+    assert_eq!(
+        host_flat!(rt::pow(2i64, &seg)),
+        host_flat!(rt::pow(2i64, &sec)),
+        "generic pow scalar base, signed exponent"
+    );
+    let bexp_src_g = rt::asarray((vec![1i64, 2, 3, 4], &dg)).into_shape([1, 2, 1, 2, 1]);
+    let bexp_g = bexp_src_g.broadcast_to(vec![2, 2, 2, 2, 2]);
+    let bexp_src_c = rt::asarray((vec![1i64, 2, 3, 4], &dc)).into_shape([1, 2, 1, 2, 1]);
+    let bexp_c = bexp_src_c.broadcast_to(vec![2, 2, 2, 2, 2]);
+    assert_eq!(
+        host_flat!(rt::pow(&sbg, &bexp_g)),
+        host_flat!(rt::pow(&sbc, &bexp_c)),
+        "generic pow broadcast signed tensor exponent"
+    );
+    assert_eq!(
+        host_flat!(rt::pow(2i64, &bexp_g)),
+        host_flat!(rt::pow(2i64, &bexp_c)),
+        "generic pow scalar base, broadcast signed exponent"
+    );
 
     // float tensor base with an f64 scalar exponent: the compute width is
     // the promoted f64

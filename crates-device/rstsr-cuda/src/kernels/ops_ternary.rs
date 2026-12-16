@@ -101,8 +101,8 @@ where
     ) -> Result<()> {
         let (ab, a_cast) = clip_expressions::<TA, TB>();
         let a_cast = format!("({}){a_cast}", Self::TOut::CNAME);
-        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, "TB", &ab, "b_raw");
-        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", "TC", Self::TOut::CNAME, "hi_raw");
+        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, TB::CNAME, &ab, "b_raw");
+        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", TC::CNAME, Self::TOut::CNAME, "hi_raw");
         let lo = b.map_or(ClipBound::<TB, D>::None, |(buf, lb)| ClipBound::Tensor(buf, lb));
         let hi = c.map_or(ClipBound::<TC, D>::None, |(buf, lc)| ClipBound::Tensor(buf, lc));
         elementwise::clip_launch(
@@ -131,8 +131,8 @@ where
     ) -> Result<()> {
         let (ab, a_cast) = clip_expressions::<TA, TB>();
         let a_cast = format!("({}){a_cast}", Self::TOut::CNAME);
-        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, "TB", &ab, "b_raw");
-        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", "TC", Self::TOut::CNAME, "hi_raw");
+        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, TB::CNAME, &ab, "b_raw");
+        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", TC::CNAME, Self::TOut::CNAME, "hi_raw");
         let lo = b.map_or(ClipBound::<TB, D>::None, |(buf, lb)| ClipBound::Tensor(buf, lb));
         let hi = c.as_ref().map_or(ClipBound::<TC, D>::None, |v| ClipBound::Scalar(v));
         elementwise::clip_launch(
@@ -161,8 +161,8 @@ where
     ) -> Result<()> {
         let (ab, a_cast) = clip_expressions::<TA, TB>();
         let a_cast = format!("({}){a_cast}", Self::TOut::CNAME);
-        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, "TB", &ab, "b_raw");
-        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", "TC", Self::TOut::CNAME, "hi_raw");
+        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, TB::CNAME, &ab, "b_raw");
+        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", TC::CNAME, Self::TOut::CNAME, "hi_raw");
         let lo = b.as_ref().map_or(ClipBound::<TB, D>::None, |v| ClipBound::Scalar(v));
         let hi = c.map_or(ClipBound::<TC, D>::None, |(buf, lc)| ClipBound::Tensor(buf, lc));
         elementwise::clip_launch(
@@ -191,8 +191,8 @@ where
     ) -> Result<()> {
         let (ab, a_cast) = clip_expressions::<TA, TB>();
         let a_cast = format!("({}){a_cast}", Self::TOut::CNAME);
-        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, "TB", &ab, "b_raw");
-        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", "TC", Self::TOut::CNAME, "hi_raw");
+        let max_expr = clip_stage(true, Self::TOut::CNAME, &a_cast, TB::CNAME, &ab, "b_raw");
+        let min_expr = clip_stage(false, Self::TOut::CNAME, "val", TC::CNAME, Self::TOut::CNAME, "hi_raw");
         let lo = b.as_ref().map_or(ClipBound::<TB, D>::None, |v| ClipBound::Scalar(v));
         let hi = c.as_ref().map_or(ClipBound::<TC, D>::None, |v| ClipBound::Scalar(v));
         elementwise::clip_launch(
