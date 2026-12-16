@@ -69,6 +69,8 @@
 //!   which excludes half; half `ext_neg`/remainder support is deferred.
 //! - Integer `matmul` wraps on overflow (C semantics, as NumPy does); the CPU reference devices
 //!   panic in debug builds.
+//! - Integer `sum`/`prod` reductions (including `trace`) always wrap modulo their width. The CPU
+//!   reference devices panic on overflow in debug builds and wrap in release builds.
 //! - `fill`/`ones`/`zeros` take the kernel path for every supported dtype (complex included).
 //! - `matmul` of operands with different dtypes (`matmul_from`/`matmul_with_output`, which have no
 //!   `Mul` bound) casts each operand to the output type in the naive kernel: no copy, and no cuBLAS
@@ -81,7 +83,7 @@
 //! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow` (real clip and numeric pow outputs; half clip/pow excluded), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
-//! | reductions | `sum`/`prod`/`mean`/`l2_norm`/`min`/`max`/`all`/`any`/`count_nonzero` (+ dtype variants), `var`/`std` (+ dtype), `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes); `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand |
+//! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; `mean`/`l2_norm`/`var`/`std` (+ dtype), `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes), and floating-output dtype variants as documented |
 //! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
 //! | indexing | `index_select`, `index_put` |
@@ -120,7 +122,8 @@
 //! - the norms serve complex input (their L2 fold and their `abs` reduce into the operand's real
 //!   part), and the complex folds themselves are `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` — the
 //!   pair fold accumulates `|x|²` in the same pair as `Σx`, so its output is the operand's real
-//!   part; `min`/`max`/`all`/`any`/`count_nonzero` and the arg rows stay real or integer.
+//!   part; `min`/`max` cover real and integer operands, `all`/`any` cover bool, and `count_nonzero`
+//!   also covers half and complex operands.
 //! - `allclose`: `allclose_axes` is `unimplemented!()` on the CPU devices too.
 //! - `mapv` and the `Op_Mut*_Ref*` closure traits: a host closure cannot cross into a kernel, so
 //!   these are unimplementable on any accelerator rather than missing here.
@@ -146,6 +149,8 @@
 //!   serial walk over the contraction: the kernel's entire reason to exist, surrendered for a
 //!   discrepancy at the level of ordinary summation error. The trade is deliberate. What a caller
 //!   gets instead is a result that is stable across runs and across devices of the same capability.
+//!   Integer `sum`/`prod` are the exception to tolerance comparisons: unsigned modular arithmetic
+//!   makes every tree order exact, and overflow wraps on CUDA in every build profile.
 //!
 //! Half and bfloat16 `vecdot` accumulates in the output type itself (`f16`/`bf16`), as the CPU
 //! devices do, with the shuffle-tree order above; the CPU serial device uses an eight-way unrolled

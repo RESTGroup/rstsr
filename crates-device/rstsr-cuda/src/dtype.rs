@@ -152,9 +152,10 @@ pub trait CudaBitwise: CudaDType {}
 )]
 impl CudaBitwise for T {}
 
-/// Real types with CUDA C `<`/`>` and `fmin`/`fmax`-class ordering
-/// (everything CudaCmp covers minus bool and the halfs; bool is not
-/// ordered/`ExtReal` on the CPU devices, so it stays out here too).
+/// Real types with CUDA C `<`/`>` ordering: the ten integers (bool excluded)
+/// plus f32/f64; half would need promotion wrappers and complex has no
+/// ordering, so both are excluded. Reduction min/max use direct comparisons
+/// for integers and NaN-propagating float helpers for floats.
 pub trait CudaReal: CudaDType {}
 #[duplicate_item(
     T;
@@ -234,10 +235,13 @@ pub fn is_signed_int_cname(t: &str) -> bool {
 /// eigenvalues for a complex Hermitian input, as the CPU builders do. It is
 /// also `BlasFloat`, so the device-generic linalg argument types
 /// (`rstsr_linalg_traits::EighArgs_`) name a CUDA scalar.
+/// Its `Real: CudaReal` bound is load-bearing beyond the BLAS/LAPACK kernels:
+/// `matrix_rank` routes its threshold through `max_with_args` over the
+/// singular values, which needs the device's real reduction impls on `T::Real`.
 pub trait CudaBlasFloat:
     CudaArith
     + CudaComplexFrom
-    + num::complex::ComplexFloat
+    + num::complex::ComplexFloat<Real: CudaReal>
     + num::Num
     + num::NumCast
     + Clone

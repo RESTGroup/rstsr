@@ -86,6 +86,16 @@ crates share one physical implementation; see ADR-0018):
   events; elementwise/accumulation/advanced-indexing kernels compiled at
   runtime through hipRTC into `gfx<N>` `.hsaco` code objects (never PTX; CUDA
   architecture spellings are rejected).
+- **Reductions**: `sum`/`prod`/`min`/`max`/`trace` for the ten integer dtypes
+  through 64 bits and `f32`/`f64`; integer `sum`/`prod` (including `trace`)
+  wrap modulo their width, and integer `min`/`max` use exact extrema. The CPU
+  reference devices instead panic on overflow in debug builds and wrap only in
+  release builds.
+  `count_nonzero` accepts real, integer, half and complex operands; complex
+  `sum`/`prod`/`mean`/`l2_norm`/`var`/`std`, floating-output `*_with_dtype`,
+  `all`/`any`, arg/nanarg, and same-dtype `cumsum`/`cumprod` follow the shared
+  device surface. An empty reduced axis raises `InvalidValue` for `min`/`max`;
+  an empty output with nonempty reduced axes returns an empty tensor.
 - **Matmul**: all current routes (naive/tiled kernels, typed hipBLAS,
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report
@@ -228,9 +238,9 @@ Real entries: `entry_row_hip` (shared core conformance), `entry_linalg_hip`
 (shared linalg conformance, including standard `eig`/`eigvals`),
 `entry_develop` (HIP contracts: expected
   refusals including the non-finite factorization-operand guard,
-  complex-eigh manifest regression, standard-eig hardware contracts, GEMM
-  workspace selection, hipTensor capability probing, and mandatory two-GPU
-  coverage),
+  complex-eigh manifest regression, standard-eig and integer-reduction hardware
+  contracts, GEMM workspace selection, hipTensor capability probing, and
+  mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected
 refusals are listed in [`tests/README.md`](tests/README.md). CI
 (`tier3-hip.yml`) compiles and host-tests only; the hardware runs happen on an

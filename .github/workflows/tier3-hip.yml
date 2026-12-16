@@ -69,7 +69,7 @@ jobs:
           echo "$cfgs"
           grep -qx rstsr_hip <<<"$cfgs"
           grep -qx cublas_math_mode <<<"$cfgs"
-          for absent in cublas_fixedpoint_math cusolver_x_symbols cusolver_xsygvd cusolver_emulation_math cusolver_fixedpoint_mantissa; do
+          for absent in cublas_fixedpoint_math cusolver_x_symbols cusolver_xsygvd cusolver_xgeev cusolver_emulation_math cusolver_fixedpoint_mantissa; do
             ! grep -q "$absent" <<<"$cfgs"
           done
       - name: the hiprc dependency resolves to exactly 0.2.1

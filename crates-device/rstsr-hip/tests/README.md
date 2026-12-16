@@ -10,7 +10,7 @@ issue-regression entry:
 |---|---|---|
 | `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs` |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
-| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
+| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig and integer-reduction hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
 The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
@@ -33,15 +33,17 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop -- --
 
 ### Shared development modules
 
-Fourteen backend-neutral development tests are symlinked one file at a time
+Fifteen backend-neutral development tests are symlinked one file at a time
 from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclose`,
 `test_device_basic`, `test_host_read`, `test_kernels`, `test_linalg_builders`,
 `test_linalg_entries`, `test_linalg_eig`, `test_matmul_forms`,
 `test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`, `test_pinned`,
-`test_reduce_complex` and `test_tri`. They reference their own crate only through the seams each entry's
-`main.rs` provides (`crate::backend`, `crate::rt_backend`, `require_device!`,
-`crate::DEVICE_LABEL`, `crate::witness_live`, and `crate::F64_SYSV_SOLVE_SUPPORTED`,
-see the refusals section). The three `test_kernels` tensordot cells genuinely need hipTensor on
+`test_reduce_complex`, `test_reduce_integer` and `test_tri`. They reference
+their own crate only through the seams each entry's `main.rs` provides
+(`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
+`crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
+`crate::F64_SYSV_SOLVE_SUPPORTED`, see the refusals section). The three
+`test_kernels` tensordot cells genuinely need hipTensor on
 this base (there is no view-GEMM or pack tier): under `rstsr_hip` they skip behind the real
 baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201` the probe fails, those
 cells skip, and they are not counted as executed.
@@ -160,6 +162,21 @@ cuSOLVER overwrite it, so the HIP roots report
 input as scratch and assert overwrite only on backends that provide it.
 hipSOLVER `Xgeev` availability is runtime-probed, so the eig bodies skip on a
 library without the symbol instead of failing.
+
+## Integer reductions
+
+`entry_row_hip` enables the shared `test_trace`, `test_max`, `test_min`,
+`test_prod`, `test_sum` and `test_count_nonzero` bodies, and
+`entry_develop::test_reduce_integer` covers the ten integer dtypes through
+64 bits: wrapping sum/product, both split-combine shapes, exact min/max
+identities, empty inputs/outputs, trace offsets and stacks, and the half
+`count_nonzero` predicate. Complex and tiny-component `count_nonzero` cases
+are in the same file and the shared body. Integer `sum`/`prod` (including
+`trace`) wrap modulo their width on HIP, where the CPU reference devices panic
+in debug builds. The other shared reduction files remain unselected as on
+CUDA: host-closure custom reductions, unraveled-arg tuples, integer-output
+dtype accumulators, stride-zero contraction planning, and `*_with_dtype` scan
+accumulators.
 
 ## GEMM workspace selection
 

@@ -90,6 +90,7 @@ mod test_matmul_tiled;
 mod test_ops_wave;
 mod test_pinned;
 mod test_reduce_complex;
+mod test_reduce_integer;
 mod test_tri;
 
 // HIP-owned modules
