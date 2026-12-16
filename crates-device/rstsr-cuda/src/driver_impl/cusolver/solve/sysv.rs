@@ -23,11 +23,11 @@
 //! `b`; and `nrhs == 0` skips the solve altogether instead of passing a dummy
 //! `B` that `?sysv` would ignore.
 //!
-//! `Xsytrs`/`Xhetrs` copy the device pivots to host through the legacy stream on entry. Since
-//! execution uses non-blocking streams, a nonempty solve drains the execution stream before entry
-//! and drains the legacy stream on every return before the pivot temporary is dropped. This is a
-//! deliberate synchronous exception to the tier's usual info policy (ADR-0013), not an info
-//! readback.
+//! On the tested CUDA 13.4 route, `Xsytrs`/`Xhetrs` synchronously copy device pivots to host
+//! through the legacy stream on entry. A nonempty solve drains the execution stream before entry
+//! to order the pivot producer, then drains the legacy stream on success and error as an explicit
+//! sanitizer-ordering barrier. This is a vendor-ordering exception, not an `info` readback
+//! (ADR-0013).
 
 use crate::cusolver_wrap::x_symbol::hermitian_solve_available;
 use crate::cusolver_wrap::CusolverScalar;
@@ -44,8 +44,9 @@ use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
 
 /// Drain the legacy stream used by `Xsytrs`/`Xhetrs` for their pivot copy.
-fn synchronize_legacy_stream() -> Result<()> {
-    // SAFETY: the null handle is CUDA's process-lifetime legacy stream.
+fn synchronize_legacy_stream(device: &DeviceCuda) -> Result<()> {
+    device.stream().inner().context().bind_to_thread().map_err(crate::error::map_driver_error)?;
+    // SAFETY: null is the legacy-stream sentinel in the context bound above.
     crate::error::map_driver_result(unsafe {
         cudarc::driver::result::stream::synchronize(cudarc::driver::result::stream::null())
     })
@@ -175,8 +176,9 @@ where
                     )
                 }
             };
-            // Always drain the legacy pivot copy before any temporary is dropped, including errors.
-            let legacy_sync = synchronize_legacy_stream();
+            // Drain the legacy stream on both outcomes as the pivot copy's sanitizer-ordering
+            // barrier.
+            let legacy_sync = synchronize_legacy_stream(device);
             solve_result?;
             legacy_sync?;
             // Transpose the outputs in the CPU thunk's order: `A`, then `B`
