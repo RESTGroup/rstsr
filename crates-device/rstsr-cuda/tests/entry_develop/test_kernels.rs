@@ -1863,6 +1863,18 @@ fn complex_scan_values(v: &[Complex<f64>]) -> Vec<Complex<f64>> {
     v.to_vec()
 }
 
+fn scan_panic_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(e) = payload.downcast_ref::<rstsr_common::error::Error>() {
+        format!("{e:?}")
+    } else {
+        "<non-string panic>".to_string()
+    }
+}
+
 fn assert_complex_scan_close(
     expected: &[Complex<f64>],
     actual: &[Complex<f64>],
@@ -1974,6 +1986,10 @@ macro_rules! complex_scan_suite {
                     let rank0_rest = tensor(&[]);
                     check(&rank0_rest.view(), &d, prod, 0, false, true);
                     check(&rank0_rest.view(), &d, prod, 0, true, true);
+                    let no_lines: Tensor<Complex<$real>, DeviceCpuSerial, _> =
+                        rt::zeros(([0, 4], &DeviceCpuSerial::default()));
+                    check(&no_lines.view(), &d, prod, 1, false, true);
+                    check(&no_lines.view(), &d, prod, 1, true, true);
 
                     let a = tensor(&if prod { units(24, 2) } else { gaussian(24, 5) }).into_shape([2, 3, 4]);
                     for axis in [0isize, 1, 2, -1, -2, -3] {
@@ -2020,6 +2036,7 @@ macro_rules! complex_scan_suite {
                     assert_eq!(rev.stride(), &[-12, 4, 1]);
                     assert_eq!(rev.offset(), 12);
                     check(&rev.view(), &d, prod, 0, false, true);
+                    check(&rev.view(), &d, prod, 1, false, true);
                     let rev_gpu = rev.to_device(&d);
                     let cpu_panic = std::panic::catch_unwind(|| {
                         if prod {
@@ -2035,10 +2052,22 @@ macro_rules! complex_scan_suite {
                             rt::cumulative_sum(&rev_gpu, (1, true))
                         }
                     });
-                    assert!(
-                        cpu_panic.is_err() && gpu_panic.is_err(),
-                        "reversed rest + initial must mirror the pre-existing layout panic"
-                    );
+                    let cpu_text = match cpu_panic {
+                        Err(payload) => scan_panic_text(payload.as_ref()),
+                        Ok(_) => panic!("CPU reversed rest + initial unexpectedly succeeded"),
+                    };
+                    let gpu_text = match gpu_panic {
+                        Err(payload) => scan_panic_text(payload.as_ref()),
+                        Ok(_) => panic!("CUDA reversed rest + initial unexpectedly succeeded"),
+                    };
+                    for text in [&cpu_text, &gpu_text] {
+                        assert!(
+                            text.contains("InvalidLayout")
+                                && text.contains("elem_cum")
+                                && text.contains("15 not match to pattern 0..stride_abs = 0..12"),
+                            "unexpected reversed-rest panic: {text}"
+                        );
+                    }
 
                     let stepped = tensor(&values[..6]).into_shape([6]);
                     let stepped = stepped.i((slice!(None, None, -2),));
@@ -2101,6 +2130,13 @@ macro_rules! complex_scan_suite {
                         "{} prod={prod} length600: worst component abs error={worst_abs:.6e}, worst error/bound={worst_ratio:.6e}",
                         stringify!($suite)
                     );
+                    let reversed = a.flip(1);
+                    let (cpu, gpu) = complex_scan_pair(&reversed.view(), &d, prod, 1, false);
+                    assert_eq!(gpu.shape(), cpu.shape());
+                    assert_eq!(gpu.stride(), cpu.stride());
+                    let expected = host_nd(&cpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>();
+                    let actual = host_nd(&gpu).iter().map(|v| Complex::new(v.re as f64, v.im as f64)).collect::<Vec<_>>();
+                    assert_complex_scan_close(&expected, &actual, $atol, $rtol, "length600 negative-step scan");
                 }
             }
         }
