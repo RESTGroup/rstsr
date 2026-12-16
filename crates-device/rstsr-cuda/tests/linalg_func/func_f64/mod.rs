@@ -86,9 +86,9 @@ pub(crate) fn eig_left_supported() -> bool {
 pub(crate) fn eig_generalized_supported() -> bool {
     false
 }
-/// The generic `Xgeev` route exists from CUDA 12.6: a pre-12.6 runtime
-/// declines every call, so the standard bodies skip on the driver's own
-/// availability query instead of failing.
+/// The generic `Xgeev` route exists from CUDA 12.6 Update 2 (cuSOLVER 11.7):
+/// an older runtime declines every call, so the standard bodies skip on the
+/// driver's own availability query instead of failing.
 pub(crate) fn eig_standard_supported() -> bool {
     rstsr_cuda::cusolver_wrap::geev_available()
 }

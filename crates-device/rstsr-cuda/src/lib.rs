@@ -79,11 +79,20 @@
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, compute policies from the `compute_fallback` rules, and the `trace_einsum` flag; no fallback engine, so both entries decline by name without `libcutensor` |
 //!
-//! Standard `eig`/`eigvals` require CUDA >= 12.6: the generic `Xgeev` route is
-//! resolved from the loaded library at run time and declines by name when its
-//! symbol is absent. Their declared mixed-representation exception keeps real A
-//! real, accepts the vendor's complex W and real pair-packed VR, and expands VR
-//! into complex columns on the device with info-guarded write-back.
+//! Standard `eig`/`eigvals` require CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer:
+//! the generic `Xgeev` route is resolved from the loaded library at run time and
+//! declines by name when its symbol is absent. The default build probes the
+//! loaded library; a `dynamic-linking` build links the declarations only under a
+//! CUDA 12.8+ cudarc pin (12.6 GA predates `Xgeev`). Their declared
+//! mixed-representation exception keeps real A real, accepts the vendor's complex
+//! W and real pair-packed VR, and expands VR into complex columns on the device
+//! with info-guarded write-back.
+//!
+//! `eig`/`eigvals` add no host finite check, no host `info` read-back and no host
+//! synchronization by default (CuPy-style). Measured on CUDA 13.4, Xgeev returned
+//! normally with `info = 0` for NaN/Inf inputs and passed them through to the
+//! outputs, so the poison/raise contract is not a nonfinite guarantee;
+//! `linalg_check_info` opts into the read-back.
 //!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
@@ -151,8 +160,10 @@
 //!
 //! # Linalg: failure reporting
 //!
-//! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls block
-//! the host themselves (their workspace query does not; see `cusolver_wrap/doc.md`). A
+//! Linalg entries normally return after enqueueing their work. The symmetric cuSOLVER eigensolver
+//! calls block the host themselves (their workspace query does not; see
+//! `cusolver_wrap/doc.md`), while `Xgeev` adds no host `info` read-back or synchronization of its
+//! own by default. A
 //! `sysv`/`hesv` solve with a right-hand side also drains its execution stream before
 //! `Xsytrs`/`Xhetrs` and the legacy stream afterward on either outcome. The first orders the pivot
 //! producer; the second is an explicit sanitizer-ordering barrier. Neither reads `info`.
@@ -163,7 +174,8 @@
 //! synchronizing failure-query read; it
 //! clears the record), or set the `linalg_check_info` flag for the CPU behaviour instead — the
 //! `info` value is read back and the call raises `InvalidValue`, at the price of one read-back per
-//! output. For the eigensolvers that read-back adds no wait: the routine already blocked the host.
+//! output. For the symmetric eigensolvers that read-back adds no wait: the routine already blocked
+//! the host; for `Xgeev` it is the opt-in read-back.
 //!
 //! # Running the tests
 //!

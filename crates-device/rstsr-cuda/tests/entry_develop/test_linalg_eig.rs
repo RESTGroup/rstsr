@@ -1,13 +1,16 @@
 //! Standard GEEV hardware contracts: paired signs, residuals, homogeneous
 //! spectra, storage orders, empty inputs and named refusals.
 //!
-//! Final-output info failure coverage is unavailable on the probed CUDA 13.4
-//! runtime (RTX 5070 Laptop GPU, driver 595.112.07): real f64 matrices of
-//! sizes 2-4 with one NaN, +Inf, -Inf, `MIN_POSITIVE`, or `MAX` in every
-//! position (145 cases), and complex c64 matrices of sizes 2-4 with one NaN or
-//! +Inf in every position (58 cases), all returned normally from Xgeev. No
-//! reliable vendor `info > 0` case was found, so the poison/raise contract is
-//! not end-to-end tested without injecting a host `info` write.
+//! Nonfinite inputs and `info` coverage: on the probed CUDA 13.4 runtime (RTX
+//! 5070 Laptop GPU, driver 595.112.07), real f64 matrices of sizes 2-4 with
+//! one NaN, +Inf, -Inf, `MIN_POSITIVE`, or `MAX` in every position (145 cases),
+//! and complex c64 matrices of sizes 2-4 with one NaN or +Inf in every
+//! position (58 cases), all returned normally from Xgeev with `info = 0`.
+//! There is no host finite check and no host `info` read-back by default:
+//! nonfinite inputs pass through (CuPy-style), and no reliable vendor
+//! `info > 0` case was found. The poison/raise contract of GEEV is therefore
+//! covered at the kernel/report level (the pair-expansion `info` guard and
+//! `InfoSlot::report`), not end-to-end through a failing Xgeev call.
 
 use num::{Complex, Float, One, Zero};
 use rstsr::prelude::linalg::{EigSide, Homogeneous};

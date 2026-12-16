@@ -68,8 +68,9 @@ where
 }
 
 /// Expand paired real eigenvectors into the caller's complex view on the
-/// device. The write is guarded by the library's `info`; absent vector output
-/// needs no launch.
+/// device. The write is guarded by the library's `info` and requires
+/// non-negative destination strides (the kernel indexes with unsigned
+/// arithmetic); absent vector output needs no launch.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn postprocess<R: CudaDType>(
     device: &DeviceCuda,
@@ -86,13 +87,18 @@ where
     let Some(mut v) = v else {
         return Ok(());
     };
+    let strides = *v.layout().stride();
+    rstsr_assert!(
+        strides.iter().all(|&s| s >= 0),
+        InvalidLayout,
+        "Lapack GEEV: VR strides must be non-negative for the real input path, got {strides:?}"
+    )?;
     let exec = device.stream();
     // Input guards cover the enqueue; publish the write to the allocation stream.
     let _destination = order_input(v.raw(), exec)?;
     let _info = order_input(info.buf(), exec)?;
     let _w = order_input(w, exec)?;
     let _vr = vr.map(|buf| order_input(buf, exec)).transpose()?;
-    let strides = *v.layout().stride();
     launch(device, info, w, vr, Some(v.as_mut_ptr()), n, ldvr, strides[0], strides[1])?;
     let _publish = order_output(v.raw(), exec)?;
     Ok(())

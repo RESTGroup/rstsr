@@ -4,6 +4,9 @@
 //! real in cuSOLVER, the vendor writes complex W directly, and VR is LAPACK's
 //! pair-packed real matrix. A device kernel expands each conjugate pair into
 //! RSTSR's complex columns, guarded by `info`.
+//!
+//! The generic `Xgeev` entry requires CUDA 12.6 Update 2 (cuSOLVER 11.7) or
+//! newer at run time; the runtime query declines older libraries by name.
 
 use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::eig::xgeev::CudaGeevFloat;
@@ -17,9 +20,15 @@ use rstsr_blas_traits::prelude::*;
 pub trait CusolverGeevDriverAPI<T: CudaGeevFloat> {
     /// The standard nonsymmetric eigenpairs of `a`. `w` and `vr` are the
     /// caller's complex outputs; the real pair expansion runs on the device.
+    /// `jobvr = 'V'` requires `vr` and `jobvr = 'N'` refuses it (`InvalidValue`
+    /// before any call); the real-input path additionally requires non-negative
+    /// VR strides (`InvalidLayout` before any call).
     ///
     /// # Safety
-    /// Live `n x n` A, `n` eigenvalues, and (when present) `n x n` VR.
+    /// Live `n x n` A, `n` eigenvalues, and (when present) a live `n x n` VR
+    /// block; `info` is the slot the call reports through. Buffers may live on
+    /// another stream of the device: the driver orders the vendor's direct
+    /// accesses and the kernel accesses with their allocation streams.
     #[allow(clippy::too_many_arguments)]
     unsafe fn driver_geev(
         device: &DeviceCuda,

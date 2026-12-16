@@ -16,8 +16,9 @@ macro_rules! require_cuda {
 }
 
 /// Skip the current test unless the visible runtime exports the generic
-/// `Xgeev` route (CUDA 12.6+; a pre-12.6 runtime declines every call), the
-/// read-only query the GEEV driver itself makes.
+/// `Xgeev` route (CUDA 12.6 Update 2, cuSOLVER 11.7, or newer; an older
+/// runtime declines every call), the read-only query the GEEV driver itself
+/// makes.
 macro_rules! require_cuda_geev {
     () => {
         if !::rstsr_cuda::registry::is_available() {
@@ -25,7 +26,7 @@ macro_rules! require_cuda_geev {
             return;
         }
         if !::rstsr_cuda::cusolver_wrap::geev_available() {
-            eprintln!("skipping: the runtime has no generic Xgeev route (CUDA 12.6+)");
+            eprintln!("skipping: the runtime has no generic Xgeev route (CUDA 12.6 Update 2 / cuSOLVER 11.7 or newer)");
             return;
         }
     };

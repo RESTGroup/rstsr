@@ -396,12 +396,13 @@ The test's lists are reviewed state:
   `geqrf` and `gesvd` are translated);
 
 **Declared `geev` exception:** standard `eig`/`eigvals` now exist through
-the runtime-resolved generic `Xgeev` route (CUDA >= 12.6). Real A remains
-real, complex W is written directly by the vendor, and real pair-packed VR
-is expanded into complex columns by an info-guarded device kernel. Complex
-row-major VR is output-only scratch. This exact real-A/complex-W/
-real-paired-VR exception does not generalize to other routines; left,
-both-sided and generalized forms remain `UnImplemented`.
+the runtime-resolved generic `Xgeev` route (CUDA 12.6 Update 2, cuSOLVER
+11.7, or newer; the linked `dynamic-linking` declarations use the conservative
+CUDA 12.8+ pin). Real A remains real, complex W is written directly by the
+vendor, and real pair-packed VR is expanded into complex columns by an
+info-guarded device kernel. Complex row-major VR is output-only scratch. This
+exact real-A/complex-W/real-paired-VR exception does not generalize to other
+routines; left, both-sided and generalized forms remain `UnImplemented`.
 - `EXPRESSED_ELSEWHERE` — a CPU row served by another device tier, with
   that tier's file: the cblas GEMM rows are the matmul tier's
   (`src/matmul/drivers/cublas.rs`), which predates this tree.

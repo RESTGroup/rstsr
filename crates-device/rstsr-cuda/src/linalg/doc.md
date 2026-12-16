@@ -9,7 +9,7 @@ The linalg drivers, laid out like `rstsr-blas-traits`:
 | [`lapack_solve::sytrf`](lapack_solve::sytrf), [`lapack_solve::sysv`](lapack_solve::sysv) | the Bunch–Kaufman factorization and the symmetric solve builders (cuSOLVER) and their seam traits, with the device's pivot kit (`pivots`) |
 | [`lapack_solve::getrf`](lapack_solve::getrf), [`lapack_solve::gesv`](lapack_solve::gesv), [`lapack_solve::getri`](lapack_solve::getri) | the general LU factorization, the general solve and the inversion builders (cuSOLVER) and their seam traits |
 | [`lapack_eigh::syevd`](lapack_eigh::syevd), [`lapack_eigh::sygvd`](lapack_eigh::sygvd) | the standard and the generalized symmetric eigensolver builders (cuSOLVER) and their seam traits |
-| [`lapack_eig::geev`](lapack_eig::geev) | the standard nonsymmetric eigensolver builder and its seam trait (generic `Xgeev`, CUDA 12.6+) |
+| [`lapack_eig::geev`](lapack_eig::geev) | the standard nonsymmetric eigensolver builder and its seam trait (generic `Xgeev`, CUDA 12.6 Update 2 / cuSOLVER 11.7 or newer) |
 | [`crate::driver_impl`] | the translations at the CPU `driver_impl/{cblas,lapack}/` paths: the typed FFI entry, the `_work` tier with the layout branch, the driver tier, the seam impl |
 | `layout` | the row-major bridge of the `_work` tiers: the pack and the write-back (the `lapack/` `RowMajor` arm of the BLAS devices) |
 | `kernels/transpose.rs` | the relayout kernel behind `layout`: one 2-D tile copied between two storages of the same matrix, each side through its own strides |
@@ -44,10 +44,14 @@ only the generic form and call it outright; `sygvd` has both (the generic
 `Xsygvd` from CUDA 13.2 on, the legacy typed call below it) and routes by
 the same gate as `sytrf`.
 
-`geev` has only the generic `Xgeev` route (CUDA >= 12.6). It resolves both
-library symbols at run time; a toolkit without them declines the entry by
-name. The real-A/complex-W/real-paired-VR representation is a declared
-device-specific exception, not a generic fallback route.
+`geev` has only the generic `Xgeev` route (CUDA 12.6 Update 2, cuSOLVER 11.7,
+or newer; 12.6 GA predates it). It resolves both library symbols at run time;
+a toolkit without them declines the entry by name. The default build probes
+the loaded library, so any runtime exporting the symbols is accepted; a
+`dynamic-linking` build links them only under a CUDA 12.8+ cudarc pin (the
+first pin that guarantees them). The real-A/complex-W/real-paired-VR
+representation is a declared device-specific exception, not a generic
+fallback route.
 
 `sytrf` and `sysv` carry both: the generic `Xsytrf` (CUDA 13.4) and the
 legacy typed `?sytrf` as its fallback, with the solve `Xsytrs`, whose pivots
@@ -579,11 +583,24 @@ it asks the same two builders for eigenvalues only.
 ## Standard nonsymmetric eigenproblem
 
 `eig` and `eigvals` use `cusolverDnXgeev` for f32/f64/c32/c64 and require
-CUDA >= 12.6 at run time. Only the standard problem is implemented: left
-and both-sided requests, and every generalized `(a, b)` form, return
-`UnImplemented` before conversion (including empty inputs). Eigenvalues
-remain unsorted in library order. Standard `Homogeneous` returns `(alpha,
-beta)` with `beta = 1` in the CPU shape and order.
+CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer at run time. Only the standard
+problem is implemented: left and both-sided requests, and every generalized
+`(a, b)` form, return `UnImplemented` before conversion (including empty
+inputs). Eigenvalues remain unsorted in library order. Standard `Homogeneous`
+returns `(alpha, beta)` with `beta = 1` in the CPU shape and order.
+
+**Asynchronous nonfinite policy (CuPy-style).** `eig`/`eigvals` perform no
+host finite check and no host read-back of `info` by default: the call adds no
+host synchronization, and `linalg_check_info` is the opt-in read-back. On the
+probed CUDA 13.4 runtime (RTX 5070 Laptop GPU, cuSOLVER 12.3.4), real f64
+matrices of sizes 2-4 with one NaN, +Inf, -Inf, `MIN_POSITIVE` or `MAX` in
+every position (145 cases), and complex c64 matrices of sizes 2-4 with one NaN
+or +Inf in every position (58 cases), all returned normally with `info = 0`.
+Xgeev therefore passes nonfinite inputs through to the outputs; no poison or
+raise guarantee is attached to them, and no reliable vendor `info > 0` case
+was found. The poison/raise contract is covered at the kernel/report level
+(the pair-expansion `info` guard and `InfoSlot::report`), not end-to-end
+through a failing Xgeev call.
 
 **Declared device-specific exception to the closed translation table:** real
 A remains real through query and compute. The vendor writes complex W
@@ -593,10 +610,21 @@ inputs keep native complex A/W/VR, with output-only scratch for row-major
 VR. Query and compute use the actual packed leading dimensions. Workspace
 query, FFI and postprocessing share one compute-rule scope keyed by the
 input/compute scalar T. The host workspace keeps the established `XWorkspace`
-lifetime; no stronger asynchronous-lifetime guarantee is made. Row-major
-write-back and pair expansion read `info` on the device, and input/output
-event guards order W, VR, info and the destination with their allocation
-streams.
+lifetime; no stronger asynchronous-lifetime guarantee is made.
+
+The workspace query is a host size call whose returned sizes are
+address-independent; it is not a stream-ordered operand read. Around the
+compute call, input/output event guards order every caller buffer the vendor
+touches directly — W, `info`, a column-major A and a complex column-major
+caller VR — with their allocation streams. A row-major A and a row-major
+complex VR are relaid out through tight column-major scratch: the read kernel
+orders its caller operand, the write-back kernel orders the caller destination
+and `info` on the device, and the real-input pair expansion orders its `info`,
+W, real scratch VR and the caller destination. The real-input path writes VR
+from that kernel and refuses negative VR strides (`InvalidLayout`) before the
+call. `jobvr = 'V'` requires a VR block and `jobvr = 'N'` refuses one
+(`InvalidValue`), enforced before the query; no arm reads a VR block the caller
+did not pass.
 
 [`OutputType`]: crate::compute_mode::OutputType
 [`ComputePolicy`]: crate::compute_mode::ComputePolicy

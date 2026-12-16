@@ -6,6 +6,14 @@
 //! workspace and the compute call as two statements (the
 //! [`CusolverGeevDriverAPI`] impl for [`DeviceCuda`]).
 //!
+//! `cusolverDnXgeev` arrived in CUDA 12.6 Update 2 (cuSOLVER 11.7): the
+//! default build resolves it from the loaded library, and a
+//! `dynamic-linking` build can only link it under a CUDA 12.8+ cudarc pin (the
+//! first pin that guarantees it). The driver adds no host finite check and no
+//! host `info` read-back or synchronization by default; measured nonfinite
+//! inputs pass through with `info` often 0, so the poison/raise contract is
+//! not a nonfinite guarantee.
+//!
 //! Device-specific exception to the closed substitution table: the probe and
 //! vendor interface support a real A with complex W and real packed VR. This
 //! file keeps that representation through query and compute, then expands the
@@ -57,13 +65,40 @@ impl CusolverGeevScalar for T {
     const GEEV_VR_TYPE: cudaDataType = vr_type;
 }
 
+/// The `jobvr`/`vr` pairing the public seam requires: `'V'` needs the caller's
+/// VR block and `'N'` refuses one; an invalid `jobvr` is `InvalidValue`.
+fn check_vr_pairing(jobvr: char, vr_is_some: bool) -> Result<()> {
+    flags::jobz(jobvr)?;
+    match (jobvr, vr_is_some) {
+        ('V', false) => rstsr_raise!(InvalidValue, "Lapack GEEV: jobvr = 'V' requires a VR output tensor")?,
+        ('N', true) => rstsr_raise!(InvalidValue, "Lapack GEEV: jobvr = 'N' does not take a VR output tensor")?,
+        _ => {},
+    }
+    Ok(())
+}
+
+/// The real-input path writes the caller's complex VR through the
+/// pair-expansion kernel, whose unsigned index arithmetic requires non-negative
+/// destination strides.
+fn check_real_vr_strides<R: CudaDType>(vr: &TensorMutable<'_, Complex<R>, DeviceCuda, Ix2>) -> Result<()> {
+    let strides = *vr.view().layout().stride();
+    rstsr_assert!(
+        strides.iter().all(|&s| s >= 0),
+        InvalidLayout,
+        "Lapack GEEV: VR strides must be non-negative for the real input path, got {strides:?}"
+    )?;
+    Ok(())
+}
+
 /// The raw `cusolverDnXgeev` call: `a` is destroyed, `w` gets the `n`
 /// eigenvalues, `vr` the packed right eigenvectors where `jobvr` asks for
 /// them; `info` is written to device memory.
 ///
 /// # Safety
-/// All pointers live on the handle's stream; the workspace is the one the
-/// driver tier queried for this shape.
+/// All pointers are live device addresses ordered by the caller; `jobvr` is
+/// `'N'` or `'V'` and `vr`/`ldvr` match it (`vr` is null for `'N'`; for `'V'`
+/// it names a live block with leading dimension `ldvr`). The workspace is the
+/// one the driver tier queried for this shape.
 #[allow(clippy::too_many_arguments)]
 unsafe fn geev_ffi<T: CudaGeevFloat>(
     raw_handle: cusolverDnHandle_t,
@@ -115,6 +150,17 @@ where
 /// The LAPACKE `_work` tier on the locked handle. The CPU row-major bridge is
 /// kept for A and complex VR; real VR is always a fresh real scratch, written
 /// directly to the complex caller output by the pair-expansion kernel.
+///
+/// # Safety
+/// `a` is a live `n x n` operand, `w` `n` live eigenvalues and (for
+/// `jobvr == 'V'`) `vr` a live `n x n` block. `jobvr = 'V'` requires `vr` and
+/// `jobvr = 'N'` refuses it; a mismatched pairing or negative real-path VR
+/// strides is `InvalidValue`/`InvalidLayout` before any work. The workspace is
+/// the queried pair and `info` is the slot the call writes through. Caller
+/// buffers may live on another stream of the device: direct vendor buffers
+/// (`ColMajor` A, complex `ColMajor` caller VR), `W` and `info` are ordered
+/// with their allocation streams, and the row-major write-back kernels and
+/// real pair expansion order their caller operands and destinations too.
 #[allow(clippy::too_many_arguments)]
 unsafe fn geev_work_on_handle<T: CudaGeevFloat>(
     device: &DeviceCuda,
@@ -132,6 +178,12 @@ unsafe fn geev_work_on_handle<T: CudaGeevFloat>(
 where
     Complex<T::Real>: CudaDType,
 {
+    check_vr_pairing(jobvr, vr.is_some())?;
+    if T::GEEV_IS_REAL && jobvr == 'V' {
+        if let Some(v) = vr.as_deref() {
+            check_real_vr_strides(v)?;
+        }
+    }
     rstsr_assert!(
         order == ColMajor || a.view().ld(RowMajor).is_none_or(|lda| lda >= n),
         InvalidLayout,
@@ -157,7 +209,9 @@ where
             (packed.ptr().cast::<Complex<T::Real>>(), packed.ld())
         },
         ColMajor if jobvr == 'V' => {
-            let vr = vr.as_deref_mut().expect("requested VR");
+            let vr = vr
+                .as_deref_mut()
+                .ok_or_else(|| rstsr_error!(InvalidValue, "Lapack GEEV: jobvr = 'V' requires a VR output tensor"))?;
             (vr.view_mut().as_mut_ptr().cast::<Complex<T::Real>>(), vr.view().testify_ld(ColMajor, "VR")?)
         },
         RowMajor if jobvr == 'V' && T::GEEV_IS_REAL => {
@@ -173,7 +227,17 @@ where
         },
         _ => (core::ptr::null_mut::<Complex<T::Real>>(), 1),
     };
-    let _w_input = crate::kernel::order_input(w.view().raw(), device.stream())?;
+    let exec = device.stream();
+    let direct_a = order == ColMajor;
+    let direct_vr = order == ColMajor && jobvr == 'V' && !T::GEEV_IS_REAL;
+    let _a_input = if direct_a { crate::kernel::order_input(a.view().raw(), exec)? } else { None };
+    let _vr_input = if direct_vr {
+        vr.as_deref().map(|v| crate::kernel::order_input(v.view().raw(), exec)).transpose()?
+    } else {
+        None
+    };
+    let _info_input = crate::kernel::order_input(info.buf(), exec)?;
+    let _w_input = crate::kernel::order_input(w.view().raw(), exec)?;
     // Call LAPACK function and adjust info.
     let status = unsafe {
         geev_ffi::<T>(
@@ -197,7 +261,14 @@ where
     if matches!(outcome, CusolverCallOutcome::Declined(_)) {
         return Ok(outcome);
     }
-    let _w_output = crate::kernel::order_output(w.view().raw(), device.stream())?;
+    let _a_output = if direct_a { crate::kernel::order_output(a.view().raw(), exec)? } else { None };
+    let _vr_output = if direct_vr {
+        vr.as_deref().map(|v| crate::kernel::order_output(v.view().raw(), exec)).transpose()?
+    } else {
+        None
+    };
+    let _info_output = crate::kernel::order_output(info.buf(), exec)?;
+    let _w_output = crate::kernel::order_output(w.view().raw(), exec)?;
     // Transpose the destroyed input back only on info == 0.
     unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)?;
     if T::GEEV_IS_REAL {
@@ -213,7 +284,9 @@ where
         )?;
     } else if let Some(packed) = &packed_vr {
         // Transpose output matrices, only on info == 0.
-        unpack_c2r(device, order, packed, vr.expect("VR").view_mut(), "VR", info)?;
+        let vr =
+            vr.ok_or_else(|| rstsr_error!(InvalidValue, "Lapack GEEV: jobvr = 'V' requires a VR output tensor"))?;
+        unpack_c2r(device, order, packed, vr.view_mut(), "VR", info)?;
     }
     Ok(outcome)
 }
@@ -268,12 +341,23 @@ where
         mut vr: Option<&mut TensorMutable<'_, Complex<T::Real>, DeviceCuda, Ix2>>,
         info: &InfoSlot,
     ) -> Result<()> {
+        check_vr_pairing(jobvr, vr.is_some())?;
+        if T::GEEV_IS_REAL && jobvr == 'V' {
+            if let Some(v) = vr.as_deref() {
+                check_real_vr_strides(v)?;
+            }
+        }
         if !geev_available() {
-            return rstsr_raise!(UnImplemented, "cusolver: the generic Xgeev route is unavailable");
+            return rstsr_raise!(
+                UnImplemented,
+                "cusolver: the generic Xgeev route requires CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer"
+            );
         }
         let params = Params::new_f()?;
         run_cusolver_with_rules::<T>(device, "geev", |raw_handle| {
             // Query optimal working array(s) size with the actual packed lds.
+            // The sizes are address-independent, so the direct-buffer event
+            // guards start around the compute call in the work tier below.
             let (a_query, lda_query): (*const T, usize) = match order {
                 ColMajor => (a.view().as_ptr(), a.view().testify_ld(ColMajor, "A")?),
                 RowMajor => (core::ptr::null(), n.max(1)),
@@ -281,7 +365,10 @@ where
             let ldvr_query = if jobvr == 'V' {
                 match order {
                     ColMajor if !T::GEEV_IS_REAL => {
-                        vr.as_ref().expect("requested VR").view().testify_ld(ColMajor, "VR")?
+                        let vr = vr.as_deref().ok_or_else(|| {
+                            rstsr_error!(InvalidValue, "Lapack GEEV: jobvr = 'V' requires a VR output tensor")
+                        })?;
+                        vr.view().testify_ld(ColMajor, "VR")?
                     },
                     _ => n.max(1),
                 }
@@ -346,8 +433,9 @@ mod tests {
     use rstsr::prelude::*;
 
     /// The hardware gates: a visible device whose loaded library exports the
-    /// generic `Xgeev` route (a pre-12.6 runtime declines every call, so its
-    /// contracts are the forced-gate refusal below instead).
+    /// generic `Xgeev` route (a runtime older than CUDA 12.6 Update 2, cuSOLVER
+    /// 11.7, declines every call, so its contracts are the forced-gate refusal
+    /// below instead).
     fn hardware_ready() -> bool {
         crate::registry::is_available() && geev_available()
     }
@@ -460,17 +548,158 @@ mod tests {
         let mut a = TensorMutable::Owned(buf);
         let mut w =
             TensorMutable::Owned(rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>());
+        let mut vr = TensorMutable::Owned(
+            rt::asarray((vec![Complex::new(0.0f64, 0.0); 4], [2, 2].c(), &device)).into_dim::<Ix2>(),
+        );
+        let params = Params::new_f().rstsr_unwrap();
+        let mut workspace = XWorkspace::new_f(&device, 1, 0).rstsr_unwrap();
+        let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero).rstsr_unwrap();
+        // SAFETY: live buffers; the call must refuse before enqueuing
+        let err = unsafe {
+            geev_work(&device, RowMajor, 'V', 2, &mut a, &mut w, Some(&mut vr), &params, &mut workspace, &info)
+        }
+        .expect_err("refused");
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+    }
+
+    /// The `_work` tier refuses a mismatched `jobvr`/VR pair before packing or
+    /// calling the vendor: `'N'` with a VR block, and `'V'` without one.
+    #[test]
+    fn work_tier_refuses_a_mismatched_vr_pairing() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((vec![0.0f64, -1.0, 1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let mut a = TensorMutable::Owned(a);
+        let mut w =
+            TensorMutable::Owned(rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>());
+        let mut vr = TensorMutable::Owned(
+            rt::asarray((vec![Complex::new(-7.0f64, 0.0); 4], [2, 2].c(), &device)).into_dim::<Ix2>(),
+        );
         let params = Params::new_f().rstsr_unwrap();
         let mut workspace = XWorkspace::new_f(&device, 1, 0).rstsr_unwrap();
         let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero).rstsr_unwrap();
         // SAFETY: live buffers; the call must refuse before enqueuing
         let err = unsafe { geev_work(&device, RowMajor, 'V', 2, &mut a, &mut w, None, &params, &mut workspace, &info) }
-            .expect_err("refused");
-        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{err:?}");
+            .expect_err("'V' needs a VR tensor");
+        assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+        // SAFETY: live buffers; the call must refuse before touching VR
+        let err = unsafe {
+            geev_work(&device, RowMajor, 'N', 2, &mut a, &mut w, Some(&mut vr), &params, &mut workspace, &info)
+        }
+        .expect_err("'N' refuses a VR tensor");
+        assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{err:?}");
+        assert_eq!(
+            crate::transfer::d2h_full(vr.view().raw()).rstsr_unwrap(),
+            vec![Complex::new(-7.0f64, 0.0); 4],
+            "the refused VR block must be untouched"
+        );
+    }
+
+    /// The driver seam refuses inconsistent `jobvr`/VR pairings before the
+    /// query: `'V'` with no VR used to panic, and `'N'` with a VR block used to
+    /// launch the real pair expansion against a null source.
+    #[test]
+    fn driver_refuses_a_mismatched_vr_pairing() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero).rstsr_unwrap();
+        for order in [RowMajor, ColMajor] {
+            let mut a = TensorMutable::Owned(
+                rt::asarray((vec![0.0f64, -1.0, 1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_contig(order),
+            );
+            let mut w = TensorMutable::Owned(
+                rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>(),
+            );
+            let mut vr = TensorMutable::Owned(
+                rt::asarray((vec![Complex::new(-7.0f64, 0.0); 4], [2, 2].c(), &device))
+                    .into_dim::<Ix2>()
+                    .into_contig(order),
+            );
+            // SAFETY: live operands; the driver refuses before any call
+            let err = unsafe { DeviceCuda::driver_geev(&device, order, 'V', 2, &mut a, &mut w, None, &info) }
+                .expect_err("'V' needs a VR tensor");
+            assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{order:?}: {err:?}");
+            // SAFETY: live operands; the driver refuses before touching VR
+            let err = unsafe { DeviceCuda::driver_geev(&device, order, 'N', 2, &mut a, &mut w, Some(&mut vr), &info) }
+                .expect_err("'N' refuses a VR tensor");
+            assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{order:?}: {err:?}");
+            assert_eq!(
+                crate::transfer::d2h_full(vr.view().raw()).rstsr_unwrap(),
+                vec![Complex::new(-7.0f64, 0.0); 4],
+                "{order:?}: the refused VR block must be untouched"
+            );
+        }
+        // the complex input path used to panic on a missing VR in its column-major arm
+        for order in [RowMajor, ColMajor] {
+            let mut a = TensorMutable::Owned(
+                rt::asarray((
+                    vec![
+                        Complex::new(0.0f64, 0.0),
+                        Complex::new(-1.0, 0.0),
+                        Complex::new(1.0, 0.0),
+                        Complex::new(0.0, 0.0),
+                    ],
+                    [2, 2].c(),
+                    &device,
+                ))
+                .into_dim::<Ix2>()
+                .into_contig(order),
+            );
+            let mut w = TensorMutable::Owned(
+                rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>(),
+            );
+            let mut vr = TensorMutable::Owned(
+                rt::asarray((vec![Complex::new(-7.0f64, 0.0); 4], [2, 2].c(), &device))
+                    .into_dim::<Ix2>()
+                    .into_contig(order),
+            );
+            // SAFETY: live operands; the driver refuses before any call
+            let err = unsafe { DeviceCuda::driver_geev(&device, order, 'V', 2, &mut a, &mut w, None, &info) }
+                .expect_err("'V' needs a VR tensor");
+            assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{order:?}: {err:?}");
+            // SAFETY: live operands; the driver refuses before touching VR
+            let err = unsafe { DeviceCuda::driver_geev(&device, order, 'N', 2, &mut a, &mut w, Some(&mut vr), &info) }
+                .expect_err("'N' refuses a VR tensor");
+            assert!(matches!(err.inner, RSTSRError::InvalidValue(_)), "{order:?}: {err:?}");
+            assert_eq!(crate::transfer::d2h_full(vr.view().raw()).rstsr_unwrap(), vec![Complex::new(-7.0f64, 0.0); 4]);
+        }
+    }
+
+    /// The real-input path writes VR through the pair-expansion kernel with
+    /// unsigned index arithmetic, so a negative-stride VR layout is refused
+    /// before the vendor call; the complex path keeps its own leading-dimension
+    /// checks.
+    #[test]
+    fn real_input_refuses_negative_vr_strides() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero).rstsr_unwrap();
+        for order in [RowMajor, ColMajor] {
+            let mut a = TensorMutable::Owned(
+                rt::asarray((vec![0.0f64, -1.0, 1.0, 0.0], [2, 2].c(), &device)).into_dim::<Ix2>().into_contig(order),
+            );
+            let mut w = TensorMutable::Owned(
+                rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>(),
+            );
+            let vr = rt::asarray((vec![Complex::new(0.0f64, 0.0); 4], [2, 2].c(), &device)).into_dim::<Ix2>();
+            let mut vr = TensorMutable::Owned(vr.into_flip(0));
+            assert!(vr.view().layout().stride().iter().any(|&s| s < 0));
+            // SAFETY: live operands; the stride check refuses before any call
+            let err = unsafe { DeviceCuda::driver_geev(&device, order, 'V', 2, &mut a, &mut w, Some(&mut vr), &info) }
+                .expect_err("negative VR strides");
+            assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "{order:?}: {err:?}");
+        }
     }
 
     /// The driver refuses by name when the generic route is unavailable: the
-    /// forced gate pins the pre-12.6 arm, and `driver_geev` raises
+    /// forced gate pins the non-generic arm (the one a runtime older than CUDA
+    /// 12.6 Update 2, cuSOLVER 11.7, takes), and `driver_geev` raises
     /// `UnImplemented` before any call — the refusal a runtime without the
     /// symbol gets without the pin.
     #[test]
@@ -483,13 +712,17 @@ mod tests {
         let mut a = TensorMutable::Owned(a);
         let mut w =
             TensorMutable::Owned(rt::asarray((vec![Complex::new(0.0f64, 0.0); 2], [2].c(), &device)).into_dim::<Ix1>());
+        let mut vr = TensorMutable::Owned(
+            rt::asarray((vec![Complex::new(0.0f64, 0.0); 4], [2, 2].c(), &device)).into_dim::<Ix2>(),
+        );
         let info = InfoSlot::new_f(device.stream(), "Lapack GEEV", InfoRule::AnyNonzero).rstsr_unwrap();
         let err = {
             let _pin = forced_gate(Gate::Legacy);
             // SAFETY: live operands; the driver refuses before any call
-            unsafe { DeviceCuda::driver_geev(&device, RowMajor, 'V', 2, &mut a, &mut w, None, &info) }
+            unsafe { DeviceCuda::driver_geev(&device, RowMajor, 'V', 2, &mut a, &mut w, Some(&mut vr), &info) }
         }
         .expect_err("the pinned legacy arm has no generic geev");
         assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+        assert!(format!("{err}").contains("CUDA 12.6 Update 2"), "{err}");
     }
 }

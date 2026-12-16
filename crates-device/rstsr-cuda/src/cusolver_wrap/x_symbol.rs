@@ -277,7 +277,10 @@ pub(crate) fn sygvd_available() -> bool {
     *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer").is_ok())
 }
 
-/// Whether the generic non-symmetric eigensolver is reachable.
+/// Whether the generic non-symmetric eigensolver is reachable: the pin first,
+/// then the loaded library. The default mode asks the loaded library for the
+/// symbol, so a runtime with `Xgeev` (CUDA 12.6 Update 2, cuSOLVER 11.7, or
+/// newer) is accepted whatever cudarc pin the build used.
 pub(crate) fn geev_available() -> bool {
     match gate() {
         Gate::Legacy => return false,
@@ -285,7 +288,9 @@ pub(crate) fn geev_available() -> bool {
         Gate::Auto => {},
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
-    *CACHE.get_or_init(|| resolve::<GeevBufferSize>(XGEEV_BUFFER_SIZE, "CUDA 12.6 or newer").is_ok())
+    *CACHE.get_or_init(|| {
+        resolve::<GeevBufferSize>(XGEEV_BUFFER_SIZE, "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer").is_ok()
+    })
 }
 
 /// The factorization entry of the symmetric or the Hermitian form, resolved
@@ -342,8 +347,8 @@ pub(crate) fn geev_entry() -> Result<GeevEntry> {
         return Ok(*entry);
     }
     let entry = GeevEntry {
-        buffer_size: resolve(XGEEV_BUFFER_SIZE, "CUDA 12.6 or newer")?,
-        geev: resolve(XGEEV, "CUDA 12.6 or newer")?,
+        buffer_size: resolve(XGEEV_BUFFER_SIZE, "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer")?,
+        geev: resolve(XGEEV, "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer")?,
     };
     let _ = GEEV.set(entry);
     Ok(entry)
@@ -493,6 +498,10 @@ mod linked {
             device_bytes: *mut usize,
             host_bytes: *mut usize,
         ) -> cusolverStatus_t;
+        // `dynamic-linking` links these declarations; Xgeev arrived in CUDA 12.6
+        // Update 2 (cuSOLVER 11.7), and 12.8 is cudarc's first pin that guarantees
+        // it, so `cusolver_xgeev` is set from 12.8 on. The default build probes the
+        // loaded library and does not depend on this pin.
         #[cfg(cusolver_xgeev)]
         fn cusolverDnXgeev(
             handle: cusolverDnHandle_t,
@@ -544,6 +553,10 @@ mod linked {
 
     /// The address of `symbol` in the build: `None` when the entry is not one
     /// this module declares.
+    // With no enabled `X` entry for the pin (for example CUDA 12.6, whose
+    // `Xgeev` declarations wait for 12.8), every arm is cfg'd out and the
+    // final `Some` is unreachable; keep that conservative build warning-free.
+    #[allow(unreachable_code)]
     pub(super) fn address(symbol: &'static [u8]) -> Option<*const c_void> {
         let address: *const c_void = match symbol {
             #[cfg(cusolver_x_symbols)]

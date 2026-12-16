@@ -456,13 +456,18 @@ info.report(&device, a.view())?;
   `inv`, `qr`, `svd`/`svdvals`/`pinv`/`matrix_rank`, and
   `vector_norm`/`matrix_norm`.
 - **Standard `eig`/`eigvals` are a declared mixed-representation exception.**
-  They require CUDA >= 12.6 and the runtime-resolved generic `Xgeev` symbols.
-  Real A stays real; the vendor writes complex W directly and real
-  pair-packed VR into output scratch. An info-guarded device kernel expands
-  VR into complex output columns. Complex A uses native complex W/VR, with
-  output-only scratch for row-major VR. This is the exact `geev` exception,
-  not a general substitution for other real-output/complex-output routines;
-  left, both-sided and generalized forms remain `UnImplemented`.
+  They require CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer at run time and the
+  runtime-resolved generic `Xgeev` symbols; the linked `dynamic-linking`
+  declarations use the conservative CUDA 12.8+ pin. Real A stays real; the
+  vendor writes complex W directly and real pair-packed VR into output
+  scratch. An info-guarded device kernel expands VR into complex output
+  columns. Complex A uses native complex W/VR, with output-only scratch for
+  row-major VR. Nonfinite inputs pass through with `info` often 0 and no host
+  finite check; the default call adds no host `info` read-back or
+  synchronization (CuPy-style), so the poison/raise contract is not an
+  end-to-end nonfinite guarantee. This is the exact `geev` exception, not a
+  general substitution for other real-output/complex-output routines; left,
+  both-sided and generalized forms remain `UnImplemented`.
 - The LU family keeps the pivots on the device: `lu_factor`'s public pivots
   are the CPU's `usize` (one `astype` from the seam's `i32`), `lu` writes
   them through `to_perm`, the factor form of `lu_solve` inverts them back to

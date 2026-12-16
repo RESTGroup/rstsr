@@ -78,11 +78,16 @@ non-symmetric `eig`/`eigvals` files use explicit capability hooks:
 `eig_left_supported` and `eig_generalized_supported` default to full CPU
 behavior and are false in the CUDA roots, and `eig_standard_supported`
 defaults to full CPU behavior and answers in the CUDA roots with the GEEV
-driver's runtime query (`cusolver_wrap::geev_available`), so a pre-12.6
-runtime skips the standard bodies instead of failing them. The shared bodies
-are not forked;
+driver's runtime query (`cusolver_wrap::geev_available`), so a runtime older
+than CUDA 12.6 Update 2 (cuSOLVER 11.7) skips the standard bodies instead of
+failing them. The shared bodies are not forked;
 `entry_develop::test_linalg_eig` covers all four dtypes, paired signs,
-residuals, homogeneous output, empty inputs, refusals and ownership.
+residuals, homogeneous output, empty inputs, refusals and ownership. GEEV
+nonfinite inputs pass through with `info` often 0 and no host finite check;
+its poison/raise contract is covered at the kernel/report level only, not
+end-to-end through a failing Xgeev call. The driver seam's invalid
+`jobvr`/VR pairings and negative real VR strides are bounded unit tests in
+`driver_impl::cusolver::eig::xgeev`.
 
 - `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
   (the dedicated-file exception of ADR-0012): they list the shared-body
