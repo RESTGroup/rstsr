@@ -1376,9 +1376,9 @@ mod tests {
         let fast = compile_options_with(&[], &includes, false);
         let strict = compile_options_with(&[], &includes, true);
         assert!(!fast.iter().any(|o| o.starts_with("--fmad")), "{fast:?}");
-        assert!(strict.contains(&"--fmad=false".to_string()), "{strict:?}");
-        assert!(fast.contains(&"--include-path=/usr/local/cuda/include".to_string()), "{fast:?}");
-        assert!(strict.contains(&"--std=c++17".to_string()), "{strict:?}");
+        assert!(strict.iter().any(|opt| opt == "--fmad=false"), "{strict:?}");
+        assert!(fast.iter().any(|opt| opt == "--include-path=/usr/local/cuda/include"), "{fast:?}");
+        assert!(strict.iter().any(|opt| opt == "--std=c++17"), "{strict:?}");
         assert_eq!(fast.iter().any(|o| o == "-lineinfo"), cfg!(debug_assertions));
         assert_ne!(fast, strict);
         let other = compile_options_with(&[], &["/other/include".to_string()], false);
