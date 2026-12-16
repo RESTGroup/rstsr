@@ -158,6 +158,11 @@ or expanding the task without updating the specification.
 Pin the fixed point and review the complete three-dot diff. Use the
 `code-review` Standards and Spec axes when available, with fresh reviewers;
 the main-session specification supplies the Spec source when no issue exists.
+By default, one fresh proposal reviewer covers both axes and reports separate
+Standards and Spec sections, each with its own findings or explicit PASS. Use
+separate workers for unusually large or high-risk diffs, or when an independent
+second opinion is needed. This shares diff reading, not a review stage:
+re-review, triage, and delta review retain their freshness requirements.
 Run proposal, re-review, and triage at `xhigh` reasoning effort, falling back to
 `max` when `xhigh` is unavailable; discover the selected route's supported
 values rather than assuming them.
