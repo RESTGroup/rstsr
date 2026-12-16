@@ -916,7 +916,7 @@ fn vecdot_nonempty_from_dense_foreign_stream() {
         )
         .unwrap();
     }
-    let release = ReleaseFlag(&*flag);
+    let release = ReleaseFlag(&flag);
     unsafe {
         cudarc::driver::result::memcpy_dtod_async(c_ptr, stale_ptr, 8, d1.stream().inner().cu_stream()).unwrap();
     }

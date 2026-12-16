@@ -125,7 +125,7 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
 | `linalg` | `test_trace` | only `f32`/`f64` reductions are implemented |
-| `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner), and its `ext_vecdot` cases have no CUDA implementation |
+| `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `operators` | `test_arithmetic` | mixed-width integer power (`i8` x `i16`) is not implemented |
 | `operators` | `test_clip` | integer/unsigned elementwise bounds are incomplete |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
