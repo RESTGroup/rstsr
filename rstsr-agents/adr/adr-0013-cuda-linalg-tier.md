@@ -19,6 +19,10 @@ with lowest-seam cfg exceptions, rather than fresh translation file pairs.
 ADR-0018 supersedes only OP-5's HIP-fresh-files decision; the tensor-operand
 seam, memory discipline and CPU-to-CUDA parity rules are unchanged.*
 
+*Amended 2026-12-16: nonempty `sysv`/`hesv` solves take a narrow
+`Xsytrs`/`Xhetrs` pivot-ordering exception. The default `info` reporting
+contract is unchanged; see the dated amendment.*
+
 ## Context
 
 The BLAS devices serve `rt::linalg` through four layers: the LAPACKE
@@ -320,3 +324,19 @@ with `syevd`/`sygvd` and the `eigh`/`eigvalsh` entries absent.
   the CPU tiers this one twins.
 - ADR-0012 (entry-binary test matrix): how the shared linalg body reaches
   the CUDA crate.
+
+## Amendment - 2026-12-16
+
+On the tested CUDA 13.4 route, `Xsytrs`/`Xhetrs` use a synchronous
+`cudaMemcpy` to copy device `i64` pivots to host through the legacy default
+stream on entry. A `sysv`/`hesv` call with `nrhs > 0` therefore drains its
+non-blocking execution stream immediately before the solve, ordering the pivot
+producer. It also drains the legacy stream on success and error as an explicit
+compute-sanitizer ordering barrier. That post-solve drain is not evidence of a
+post-return pivot-lifetime requirement; neither drain reads `info`.
+
+Factor-only calls do not pay these barriers. The legacy drain applies to the
+calling thread's current device context and may wait for unrelated work on
+that context's legacy stream; it is not a cross-context ordering guarantee.
+Other cuSOLVER routines do not inherit the barriers without evidence:
+`Xgetrs` consumes pivots in device-side kernels rather than this host copy.

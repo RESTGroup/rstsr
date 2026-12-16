@@ -16,7 +16,7 @@
 //! same code: streams, kernels through hipRTC code objects, hipBLAS/hipBLASLt/
 //! hipSOLVER machine layers, hipTensor where the hardware serves).
 //!
-//! HIP-specific facts: the MSRV is 1.88 (hiprc 0.2.0) and the facade `hip`
+//! HIP-specific facts: the MSRV is 1.88 (hiprc 0.2.1) and the facade `hip`
 //! feature raises the build's MSRV accordingly; the environment and cache use
 //! the HIP-native `RSTSR_HIP_*` / `rstsr/hip` names; the default compute
 //! policy is `Effective`, with `Emulated`/`Reduced` (and hipSOLVER

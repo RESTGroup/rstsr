@@ -5,7 +5,7 @@
 New features
 
 - `rstsr-hip`: HIP (ROCm) backend sharing the `rstsr-cuda` implementation
-  through `hiprc 0.2.0`'s `import_as_cuda` layer — hipBLAS/hipBLASLt matmul,
+  through `hiprc 0.2.1`'s `import_as_cuda` layer — hipBLAS/hipBLASLt matmul,
   hipRTC elementwise kernels, HIP streams/events, pinned host memory, the
   hipSOLVER linalg entries, optional hipTensor contractions, and the canonical
   HIP aliases (`DeviceHip`, `Hip*` traits/types); facade `hip` / `hiptensor`

@@ -114,14 +114,19 @@
 //! exact by construction. Reproducibility *across runs* is guaranteed; identity *with the CPU* is
 //! not, and buying it would cost the kernel.
 //!
-//! # Linalg: failures without a synchronization
+//! # Linalg: failure reporting
 //!
-//! Every linalg entry is enqueued and returns; nothing waits for the device — except the cuSOLVER
-//! eigensolver calls, which block the host themselves (their workspace query does not; see
-//! `cusolver_wrap/doc.md`). A matrix that fails (a Cholesky factorization of a matrix that is not
+//! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls block
+//! the host themselves (their workspace query does not; see `cusolver_wrap/doc.md`). A
+//! On CUDA, a `sysv`/`hesv` solve with a right-hand side also drains its execution stream before
+//! `Xsytrs`/`Xhetrs` and the legacy stream afterward on either outcome. The first orders the pivot
+//! producer; the second is an explicit sanitizer-ordering barrier. Neither CUDA drain reads
+//! `info`.
+//! A matrix that fails (a Cholesky factorization of a matrix that is not
 //! positive definite) is NaN-filled by a kernel that runs right after the library call, and the
-//! first failure since the previous query is recorded in that stream's poison slot. The entries
-//! never raise: read the record with `linalg::poisoned_f(&device)` (the one synchronizing read; it
+//! first failure since the previous query is recorded in that stream's poison slot. Numerical
+//! failures do not raise by default: read the record with `linalg::poisoned_f(&device)` (a
+//! synchronizing failure-query read; it
 //! clears the record), or set the `linalg_check_info` flag for the CPU behaviour instead — the
 //! `info` value is read back and the call raises `InvalidValue`, at the price of one read-back per
 //! output. For the eigensolvers that read-back adds no wait: the routine already blocked the host.

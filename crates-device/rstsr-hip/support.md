@@ -10,9 +10,9 @@ right — please report the mismatch.
 
 | Component | Requirement |
 |---|---|
-| Rust (this crate) | **1.88**. `hiprc 0.2.0` requires it; the rest of the RSTSR workspace stays at 1.82. Using the `rstsr` facade `hip` / `hiptensor` features therefore raises the effective MSRV of that build to 1.88. |
-| `hiprc` | **`=0.2.0`** exactly (exact pin; its `import_as_cuda` compatibility layer targets the cudarc **0.19.10** ABI, which is what the shared sources compile against). |
-| ROCm/HIP runtime | A ROCm release mapping onto an ABI node supported by hiprc `0.2.0` (ROCm 6.4 and newer, or its supported DTK nodes). The build never requires the toolkit to be present (see *ABI selection* below), but running needs the HIP runtime libraries on the loader path (typically `/opt/rocm/lib`). Only the tested configuration below is validated. |
+| Rust (this crate) | **1.88**. `hiprc 0.2.1` requires it; the rest of the RSTSR workspace stays at 1.82. Using the `rstsr` facade `hip` / `hiptensor` features therefore raises the effective MSRV of that build to 1.88. |
+| `hiprc` | **`=0.2.1`** exactly (exact pin; its `import_as_cuda` compatibility layer targets the cudarc **0.19.10** ABI, which is what the shared sources compile against). |
+| ROCm/HIP runtime | A ROCm release mapping onto an ABI node supported by hiprc `0.2.1` (ROCm 6.4 and newer, or its supported DTK nodes). The build never requires the toolkit to be present (see *ABI selection* below), but running needs the HIP runtime libraries on the loader path (typically `/opt/rocm/lib`). Only the tested configuration below is validated. |
 
 **Tested environment.** The validated hardware run for this backend used two
 AMD Radeon RX 9070 GPUs (`gfx1201`, HIP ordinals 0 and 1) on ROCm core 10.2 /

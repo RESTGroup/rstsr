@@ -427,12 +427,18 @@ the eigensolvers fill both of their outputs) and the first failure is
 atomically recorded into the per-stream
 `PoisonSlot` (4 × `i32`: `{poisoned, routine, slice, info}`), fully async;
 a stream whose slot could not be allocated gets no poison launch.
-`poisoned_f(&device)` is the only sync point: one launch copies the slot to
+`poisoned_f(&device)` is the failure-query synchronization point: one launch copies the slot to
 a scratch buffer and clears it, then one D2H copy reads that buffer. The
 read and the clear are one launch, so no marker can slip between them.
 `Ok(None)` means no failure since the previous query. The slot is per
 ordinal and shared by the process's host threads: any thread may query it,
 and a failure is returned to the first query that observes it.
+On CUDA, a `sysv`/`hesv` solve with `nrhs > 0` is the vendor-ordering
+exception. It drains the execution stream before `Xsytrs`/`Xhetrs` to order
+the pivot producer, then drains the legacy stream on success and error as an
+explicit sanitizer-ordering barrier. Neither drain reads `info`. Factor-only
+calls do not pay them, and other CUDA routines do not inherit them without
+evidence of the same host pivot copy.
 A call with two outputs reports each of them: the eigensolvers'
 eigenvector matrix keeps its `2-D` strides and the fresh `w` is one contiguous
 row.

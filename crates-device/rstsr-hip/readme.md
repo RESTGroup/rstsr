@@ -9,8 +9,8 @@ routes and the documented capability refusals.
 ## Requirements
 
 - **Rust 1.88** for this crate (and for any `rstsr` build that enables the `hip`/`hiptensor`
-  features): `hiprc 0.2.0` requires it. The rest of the RSTSR workspace stays at 1.82.
-- `hiprc` is pinned to **exactly 0.2.0**; its `import_as_cuda` layer targets the cudarc 0.19.10
+  features): `hiprc 0.2.1` requires it. The rest of the RSTSR workspace stays at 1.82.
+- `hiprc` is pinned to **exactly 0.2.1**; its `import_as_cuda` layer targets the cudarc 0.19.10
   ABI. The HIP ABI must map onto one of its supported ROCm/DTK nodes; building needs no HIP
   toolkit at all (see below), running needs the HIP runtime
   libraries on the loader path (typically `/opt/rocm/lib`).

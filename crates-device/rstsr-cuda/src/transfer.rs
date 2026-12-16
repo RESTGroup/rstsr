@@ -161,8 +161,8 @@ pub(crate) fn dtod_full<T>(src: &CudaBuffer<T>, dst: &mut CudaBuffer<T>) -> Resu
 
 /// HIP: cross-ordinal device-to-device copy through the peer path.
 ///
-/// The raw D2D copy is tried first; peer access is queried and enabled only if the driver
-/// reports it as not enabled. A failed or unsupported peer copy is a named error (the caller's
+/// The peer copy is tried first; peer access is queried and enabled only if the driver reports
+/// it as not enabled. A failed or unsupported peer copy is a named error (the caller's
 /// fresh destination is dropped, so no partial output escapes); there is no host staging.
 #[cfg(rstsr_hip)]
 fn hip_dtod_cross_ordinal(
@@ -176,25 +176,32 @@ fn hip_dtod_cross_ordinal(
     let dst_ordinal = dst_stream.context().ordinal();
     map_driver_result(src_stream.synchronize())?;
     map_driver_result(dst_stream.context().bind_to_thread())?;
-    let copy = || unsafe { result::memcpy_dtod_async(dptr, sptr, byte_len, dst_stream.cu_stream()) };
+    let copy = || unsafe {
+        hiprc::hip::result::memcpy_peer_async(
+            core::ptr::with_exposed_provenance_mut(dptr as usize),
+            dst_ordinal as i32,
+            core::ptr::with_exposed_provenance(sptr as usize),
+            src_ordinal as i32,
+            byte_len,
+            dst_stream.cu_stream(),
+        )
+    };
     if let Err(err) = copy() {
         if err.0 != hiprc::hip::sys::hipError_t::hipErrorPeerAccessNotEnabled {
             return Err(hip_cross_copy_error(err, src_ordinal, dst_ordinal));
         }
-        let mut can_access = 0i32;
-        let status =
-            unsafe { hiprc::hip::sys::hipDeviceCanAccessPeer(&mut can_access, dst_ordinal as i32, src_ordinal as i32) };
-        status.result().map_err(|err| hip_cross_copy_error(err, src_ordinal, dst_ordinal))?;
-        if can_access == 0 {
+        let can_access = hiprc::hip::result::device::can_access_peer(dst_ordinal as i32, src_ordinal as i32)
+            .map_err(|err| hip_cross_copy_error(err, src_ordinal, dst_ordinal))?;
+        if !can_access {
             return Err(rstsr_error!(
                 DeviceError,
                 "hip: cross-ordinal copy from ordinal {src_ordinal} to ordinal {dst_ordinal}: \
                  peer access is unavailable"
             ));
         }
-        match unsafe { hiprc::hip::sys::hipDeviceEnablePeerAccess(src_ordinal as i32, 0) }.result() {
+        match hiprc::hip::result::device::enable_peer_access(src_ordinal as i32, 0) {
             Ok(()) => {},
-            Err(err) if err.0 == hiprc::hip::sys::hipError_t::hipErrorPeerAccessAlreadyEnabled => {},
+            Err(err) if err.code() == hiprc::hip::sys::hipError_t::hipErrorPeerAccessAlreadyEnabled => {},
             Err(err) => return Err(hip_cross_copy_error(err, src_ordinal, dst_ordinal)),
         }
         copy().map_err(|err| hip_cross_copy_error(err, src_ordinal, dst_ordinal))?;
