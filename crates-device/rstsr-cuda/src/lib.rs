@@ -124,9 +124,10 @@
 //!   gets instead is a result that is stable across runs and across devices of the same capability.
 //!
 //! Half and bfloat16 `vecdot` accumulates in the output type itself (`f16`/`bf16`), as the CPU
-//! devices do, with the shuffle-tree order above; the CPU serial device adds sequentially, so the
-//! results can differ by half-precision rounding. The half `matmul` and cuTENSOR `einsum` paths
-//! apply `f32` opmath instead (accumulate in `f32` and round at the store).
+//! devices do, with the shuffle-tree order above; the CPU serial device uses an eight-way unrolled
+//! fold on contiguous contractions (sequentially on strided paths), so the results can differ by
+//! half-precision rounding. The half `matmul` and cuTENSOR `einsum` paths apply `f32` opmath
+//! instead (accumulate in `f32` and round at the store).
 //!
 //! FMA contraction belongs to this tier too. `-fmad=true` is NVRTC's **default**, so `l2_norm`,
 //! `var` and `vecdot` may compute `fma(x, x, a)` where the CPU computes `fl(a + fl(x * x))` — one
