@@ -179,6 +179,9 @@ pub mod core_func {
 
         #[path = "test_comparison.rs"]
         pub mod test_comparison;
+
+        #[path = "test_tri.rs"]
+        pub mod test_tri;
     }
     pub mod reduction {
         pub static CATEGORY: &str = "reduction";

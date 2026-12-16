@@ -191,7 +191,11 @@ pub fn inner_unpack_tril_c_contig<T>(
             for i in 0..n {
                 for j in 0..=i {
                     a[i * n + j].write(b[idx_b]);
-                    a[j * n + i].write(b[idx_b].conj());
+                    // the selected diagonal stays raw; only the strict
+                    // opposite triangle is conjugated
+                    if i != j {
+                        a[j * n + i].write(b[idx_b].conj());
+                    }
                     idx_b += 1;
                 }
             }
@@ -268,7 +272,11 @@ pub fn inner_unpack_tril_general<T>(
                     let loc_a_ij = la.index_uncheck(&[i, j]) as usize;
                     let loc_a_ji = la.index_uncheck(&[j, i]) as usize;
                     a[loc_a_ij].write(b[loc_b]);
-                    a[loc_a_ji].write(b[loc_b].conj());
+                    // the selected diagonal stays raw; only the strict
+                    // opposite triangle is conjugated
+                    if i != j {
+                        a[loc_a_ji].write(b[loc_b].conj());
+                    }
                     idx_b += 1;
                 }
             }
@@ -349,7 +357,11 @@ pub fn inner_unpack_triu_c_contig<T>(
             for i in 0..n {
                 for j in i..n {
                     a[i * n + j].write(b[idx_b]);
-                    a[j * n + i].write(b[idx_b].conj());
+                    // the selected diagonal stays raw; only the strict
+                    // opposite triangle is conjugated
+                    if i != j {
+                        a[j * n + i].write(b[idx_b].conj());
+                    }
                     idx_b += 1;
                 }
             }
@@ -425,7 +437,11 @@ pub fn inner_unpack_triu_general<T>(
                     let loc_a_ij = la.index_uncheck(&[i, j]) as usize;
                     let loc_a_ji = la.index_uncheck(&[j, i]) as usize;
                     a[loc_a_ij].write(b[loc_b]);
-                    a[loc_a_ji].write(b[loc_b].conj());
+                    // the selected diagonal stays raw; only the strict
+                    // opposite triangle is conjugated
+                    if i != j {
+                        a[loc_a_ji].write(b[loc_b].conj());
+                    }
                     idx_b += 1;
                 }
             }
