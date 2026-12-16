@@ -113,7 +113,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (312 tests)
+## Enabled subset (322 tests)
 
 | Category | Shared files |
 |---|---|
@@ -124,7 +124,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_where` |
-| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_std`, `test_sum`, `test_var` |
+| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_std`, `test_sum`, `test_var` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
 
@@ -152,7 +152,7 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `reduction` | `test_reduce_args` | the unraveled-arg reduction (index-tuple output) is deferred by name; the file names no host closures |
 | `reduction` | `test_reduce_dtype` | integer output accumulators are refused by bound; floating-output `*_with_dtype` exists |
 | `reduction` | `test_reduce_stride0` | stride-zero contraction planning is not implemented |
-| `reduction` | `test_cumulative` | `*_with_dtype` scan accumulators are not implemented (same-dtype `cumsum`/`cumprod` exist on the device) |
+| `reduction` | `test_cumulative_dtype` | `*_with_dtype` scan accumulators are not implemented (same-dtype real/complex `cumsum`/`cumprod` exist on the device) |
 | `indexing` | all files | `array_index`, boolean-mask indexing, and `nonzero` are not implemented (scalar `get_index` is available) |
 | `searching` | all files | `nonzero` and `searchsorted` are not implemented |
 | `set` | all files | `unique_*` and `isin` are not implemented |
@@ -191,6 +191,12 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   `minimum`/`maximum` reductions stay order-independent on the device.
 - `TensorAny::as_ptr` on CUDA returns a device address. Tests compare it with
   other pointers from the same storage; they do not dereference it.
+- Plain `cumulative_sum`/`cumulative_prod` support integer, `f32`/`f64`, and
+  `c32`/`c64` inputs, including `include_initial`. Complex parity is claimed for
+  ordinary finite, in-range values with explicit component tolerances for
+  reassociated arithmetic; overflowed products, IEEE specials/payloads, signed
+  zero, and integer overflow are not exact CPU/GPU parity claims. The
+  `*_with_dtype` scan forms remain excluded because CUDA does not implement them.
 - Run with one test thread (the core body and the device share one GPU):
 
   ```bash
