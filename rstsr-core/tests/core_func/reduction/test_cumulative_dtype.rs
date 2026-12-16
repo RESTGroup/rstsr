@@ -6,7 +6,7 @@ use rstsr::prelude::*;
 use super::CATEGORY;
 use crate::TESTCFG;
 
-// rstsr-specific explicit-output-dtype scans; CUDA has no *_with_dtype scan impls.
+// rstsr-specific explicit-output-dtype scans shared by CPU and device backends.
 mod custom_cumulative_dtype {
     use super::*;
     static FUNC: &str = "custom_cumulative_dtype";

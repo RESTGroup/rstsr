@@ -9,9 +9,9 @@
 //! | `OpL2NormAPI` | `L2Norm` | `T::Real` | `0` | the squared magnitude lands in the real part |
 //! | `OpMinAPI` | `Min` | `T` | float `+inf`, integer MAX | NaN-propagating floats; empty reduced axes raise |
 //! | `OpMaxAPI` | `Max` | `T` | float `-inf`, integer MIN | NaN-propagating floats; empty reduced axes raise |
-//! | `OpSumDtypeAPI` | `Sum` | `TOut` | `0` | `f32 → f64`, `i32 → f64` accumulate |
+//! | `OpSumDtypeAPI` | `Sum` | `TOut` | `0` | CPU-compatible cast pairs; integers wrap |
 //! | `OpProdDtypeAPI` | `Prod` | `TOut` | `1` | |
-//! | `OpMeanDtypeAPI` | `Mean` | `TOut` | NaN | |
+//! | `OpMeanDtypeAPI` | `Mean` | `TOut` | NaN | real-float output only |
 //! | `OpAllAPI` | `All` | `int` | `1` | `bool` in, `bool` out |
 //! | `OpAnyAPI` | `Any` | `int` | `0` | `bool` in, `bool` out |
 //! | `OpCountNonZeroAPI` | `CountNonZero` | `u64` | `0` | `usize` out; real, integer, half and complex dtypes |
@@ -42,16 +42,18 @@
 //!   top of `kernels::reduce_arg`. The accumulator is a `(value, index)` pair that must move
 //!   together, the empty state is not an identity value, and the index has to be raveled in the
 //!   *logical* order, which is a precondition this module never has to state.
-//! - **`OpCumSumAPI`, `OpCumProdAPI`** — [`crate::scan_ops`] on top of `kernels::scan`. A scan is
-//!   not a reduction: every prefix is an output, so there is no plan, no lane count and no
-//!   reordering.
+//! - **`OpCumSumAPI`, `OpCumProdAPI`, `OpCumSumDtypeAPI`, `OpCumProdDtypeAPI`** —
+//!   [`crate::scan_ops`] on top of `kernels::scan`. A scan is not a reduction: every prefix is an
+//!   output, so there is no reduction plan; the grouped Hillis–Steele/warp/chunk arithmetic remains
+//!   tolerance-based for floating outputs.
 //! - **`OpVarDtypeAPI`, `OpStdDtypeAPI`** — the two rows at the end of this file. They are the same
 //!   pair fold with `T` and `TOut` bound separately, which the kernel already supported.
 //!
 //! Integer `sum`/`prod` always wrap modulo their width. Explicit-output `sum`/`prod` (including
-//! `trace_with_dtype`) intentionally accept floating output accumulators only:
+//! `trace_with_dtype`) accept every CPU-compatible `DTypeCastAPI` pair whose output supports
+//! reduction arithmetic:
 //!
-//! ```compile_fail,E0277
+//! ```no_run
 //! use rstsr::prelude::*;
 //! # #[cfg(rstsr_hip)]
 //! # use rstsr_hip::prelude_dev::*;
@@ -59,10 +61,11 @@
 //! # use rstsr_cuda::prelude_dev::*;
 //! let device = DeviceCuda::new(0);
 //! let a = rt::asarray((vec![1i32, 2], &device));
-//! rt::sum_with_dtype::<i32, i64, _, _>(&a, ());
+//! let sums = rt::sum_with_dtype::<i32, i64, _, _>(&a, ());
+//! # assert_eq!(sums.to_scalar(), 3i64);
 //! ```
 //!
-//! ```compile_fail,E0277
+//! ```no_run
 //! use rstsr::prelude::*;
 //! # #[cfg(rstsr_hip)]
 //! # use rstsr_hip::prelude_dev::*;
@@ -70,10 +73,11 @@
 //! # use rstsr_cuda::prelude_dev::*;
 //! let device = DeviceCuda::new(0);
 //! let a = rt::asarray((vec![1i32, 2], &device));
-//! rt::prod_with_dtype::<i32, i64, _, _>(&a, ());
+//! let products = rt::prod_with_dtype::<i32, i64, _, _>(&a, ());
+//! # assert_eq!(products.to_scalar(), 2i64);
 //! ```
 //!
-//! ```compile_fail,E0277
+//! ```no_run
 //! use rstsr::prelude::*;
 //! # #[cfg(rstsr_hip)]
 //! # use rstsr_hip::prelude_dev::*;
@@ -81,7 +85,56 @@
 //! # use rstsr_cuda::prelude_dev::*;
 //! let device = DeviceCuda::new(0);
 //! let a = rt::asarray((vec![1i32, 2, 3, 4], [2, 2].c(), &device));
-//! rt::trace_with_dtype::<i32, i64, _, _>(&a, ());
+//! let diagonal = rt::trace_with_dtype::<i32, i64, _, _>(&a, ());
+//! # assert_eq!(diagonal.to_scalar(), 5i64);
+//! ```
+//!
+//! Complex-to-real accumulation is refused at compile time by `DTypeCastAPI`, as on CPU:
+//!
+//! ```compile_fail,E0277
+//! use rstsr::prelude::*;
+//! # #[cfg(rstsr_hip)]
+//! # use rstsr_hip::prelude_dev::*;
+//! # #[cfg(not(rstsr_hip))]
+//! # use rstsr_cuda::prelude_dev::*;
+//! let device = DeviceCuda::new(0);
+//! let a = rt::asarray((vec![num::Complex::new(1.0, 2.0)], &device));
+//! rt::sum_with_dtype::<num::Complex<f64>, f64, _, _>(&a, ());
+//! ```
+//!
+//! `mean`/`var`/`std` retain real-float output bounds:
+//!
+//! ```compile_fail,E0277
+//! use rstsr::prelude::*;
+//! # #[cfg(rstsr_hip)]
+//! # use rstsr_hip::prelude_dev::*;
+//! # #[cfg(not(rstsr_hip))]
+//! # use rstsr_cuda::prelude_dev::*;
+//! let device = DeviceCuda::new(0);
+//! let a = rt::asarray((vec![1i32, 2], &device));
+//! rt::mean_with_dtype::<i32, i64, _, _>(&a, ());
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use rstsr::prelude::*;
+//! # #[cfg(rstsr_hip)]
+//! # use rstsr_hip::prelude_dev::*;
+//! # #[cfg(not(rstsr_hip))]
+//! # use rstsr_cuda::prelude_dev::*;
+//! let device = DeviceCuda::new(0);
+//! let a = rt::asarray((vec![1.0f64, 2.0], &device));
+//! rt::var_with_dtype::<f64, num::Complex<f64>, _, _>(&a, ());
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use rstsr::prelude::*;
+//! # #[cfg(rstsr_hip)]
+//! # use rstsr_hip::prelude_dev::*;
+//! # #[cfg(not(rstsr_hip))]
+//! # use rstsr_cuda::prelude_dev::*;
+//! let device = DeviceCuda::new(0);
+//! let a = rt::asarray((vec![1.0f64, 2.0], &device));
+//! rt::std_with_dtype::<f64, num::Complex<f64>, _, _>(&a, ());
 //! ```
 //!
 //! What is still absent, and why:
@@ -100,7 +153,7 @@ use core::mem::MaybeUninit;
 
 use num::{complex::ComplexFloat, Float, Zero};
 
-use crate::dtype::{is_complex_cname, CudaArith, CudaEqCmp, CudaFloat, CudaReal};
+use crate::dtype::{CudaArith, CudaEqCmp, CudaReal};
 use crate::kernels::reduce_pair::{reduce_pair_launch, PairOp};
 use crate::kernels::reduce_plan::{classify_reduce_k, ReducePlanK};
 use crate::kernels::reduce_unary::{reduce_unary_launch, AccSpec, ReduceAcc, UnaryOp};
@@ -403,31 +456,9 @@ where
 
 // --- explicit-output-dtype variants -------------------------------------------------------------
 //
-// The same kernel with a wider accumulator: `@TACC@` is `TOut`, and the fold casts each element
-// into it, which is what `into_cast` does on the CPU. The cast happens in the kernel, so the host
-// never touches a value — hence no `Add`/`Mul`/`Clone` bound on `T`, and `T` need not implement
-// `ReduceAcc`: only the accumulator type does.
-//
-// `TOut` is a floating accumulator here; `T` may be any CUDA scalar the kernel can read, as the
-// cast is inside the kernel. `sum_bool` has its own row.
-//
-// The cast exists in one direction only: a complex element has no real cast (the CPU has no
-// `DTypeCastAPI` for that pair either, so it is rejected there at compile time), while a real
-// element into a complex accumulator would need a scalar-to-complex constructor the fold does not
-// have — that row stays a documented CUDA narrowing.
-
-/// Reject the element→accumulator pair that the kernel's `(@TACC@)(X)` cast cannot express.
-fn check_dtype_accumulator<T: CudaDType, TOut: CudaDType>() -> Result<()> {
-    if is_complex_cname(T::CNAME) && !is_complex_cname(TOut::CNAME) {
-        rstsr_raise!(
-            UnImplemented,
-            "{backend} reduce: cannot accumulate a complex element into a real accumulator ({} -> {})",
-            T::CNAME,
-            TOut::CNAME
-        )?;
-    }
-    Ok(())
-}
+// The same kernel with `@TACC@ = TOut`: each element is cast before arithmetic, as `into_cast`
+// does on CPU. `DTypeCastAPI` excludes complex-to-real pairs at compile time; real, bool, integer
+// and complex-to-complex pairs use the shared cast-expression helper without a host cast copy.
 
 impl<T, TOut, D> OpSumDtypeAPI<T, TOut, D> for DeviceCuda
 where
@@ -435,8 +466,8 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType,
-    TOut: CudaDType + CudaFloat + ReduceAcc + num::Zero,
+    T: CudaDType + DTypeCastAPI<TOut>,
+    TOut: CudaDType + CudaArith + ReduceAcc + num::Zero,
     D: DimAPI,
 {
     fn sum_axes_dtype(
@@ -445,7 +476,6 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
-        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Sum, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::zero())
     }
 }
@@ -456,8 +486,8 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType,
-    TOut: CudaDType + CudaFloat + ReduceAcc + num::One,
+    T: CudaDType + DTypeCastAPI<TOut>,
+    TOut: CudaDType + CudaArith + ReduceAcc + num::One,
     D: DimAPI,
 {
     fn prod_axes_dtype(
@@ -466,7 +496,6 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
-        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Prod, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::one())
     }
 }
@@ -477,7 +506,7 @@ where
         + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
-    T: CudaDType,
+    T: CudaDType + DTypeCastAPI<TOut>,
     TOut: CudaDType + CudaReal + ReduceAcc + num::Float,
     D: DimAPI,
 {
@@ -487,7 +516,6 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
-        check_dtype_accumulator::<T, TOut>()?;
         reduce_axes_impl(self, UnaryOp::Mean, TOut::SPEC, a, &la.to_dim::<IxD>()?, axes, TOut::nan())
     }
 }
@@ -704,10 +732,7 @@ impl_var_std!(OpStdAPI, PairOp::Std, std_all, std_axes, true);
 /// `var_axes_dtype`/`std_axes_dtype`: the same pair fold with an **explicit accumulator type**.
 ///
 /// The kernel already carries three type names (`@TIN@`, `@TACC@`, `@TOUT@`) and casts the element
-/// into the accumulator on every fold (`(@TACC@)(X)`), which is exactly `into_cast` on the CPU
-/// side. So the mixed-precision row needs no new kernel — only this impl, where `T` and `TOut` are
-/// bound separately. Until it existed, `var_with_dtype` did not exist for CUDA at all: the public
-/// wrapper names `OpVarDtypeAPI` in its `where` clause.
+/// into the real-float accumulator on every fold, which is exactly `into_cast` on the CPU side.
 macro_rules! impl_var_std_dtype {
     ($tr:ident, $op:expr, $axes:ident, $is_std:literal) => {
         impl<T, TOut, D> $tr<T, TOut, D> for DeviceCuda
@@ -717,10 +742,8 @@ macro_rules! impl_var_std_dtype {
                 + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
                 + DeviceCreationAnyAPI<TOut>
                 + OpMulAPI<TOut, TOut, TOut, IxD>,
-            T: CudaDType,
-            // The accumulator is the *output* type here, so it is the one that must be a real
-            // float: `Σx²` in an integer accumulator is not a variance, and a complex pair has no
-            // cast from the element.
+            T: CudaDType + DTypeCastAPI<TOut>,
+            // Variance and standard deviation retain a real-float output/accumulator.
             TOut: CudaDType + CudaReal + CudaArith + ReduceAcc + num::Float,
             D: DimAPI,
         {
@@ -731,7 +754,6 @@ macro_rules! impl_var_std_dtype {
                 axes: &[isize],
                 correction: Option<f64>,
             ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
-                check_dtype_accumulator::<T, TOut>()?;
                 let fill = TOut::nan();
                 let (raw, layout) =
                     reduce_pair_axes_impl::<T, TOut, TOut>(self, $op, a, &la.to_dim::<IxD>()?, axes, fill)?;

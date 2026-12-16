@@ -42,7 +42,7 @@ mod custom_stride0 {
         // with_args + keepdims over a stride-0 summed axis
         let sk = rt::sum_with_args(&b, (1, true));
         assert_eq!(sk.shape().to_vec(), vec![4, 1]);
-        assert_eq!(sk[[2, 0]], 6);
+        assert_eq!(sk.i((2, 0)).to_scalar(), 6);
 
         // larger than the contiguous switch (exercises the branch-1 slice path)
         let a2: Tensor<f64, _> = rt::arange((8.0, &device)).into_shape([8, 1]).into_dyn();
@@ -71,7 +71,7 @@ mod custom_stride0 {
         assert_eq!(s.to_vec(), vec![0u64, 3, 6, 9]);
         let s = b.sum_with_dtype::<u64>(([0], true));
         assert_eq!(s.shape().to_vec(), vec![1, 3]);
-        assert_eq!(s[[0, 2]], 6u64);
+        assert_eq!(s.i((0, 2)).to_scalar(), 6u64);
 
         // zero-size input through with_dtype (whole-array kernel: sum = 0)
         let e: Tensor<i64, _> = rt::zeros(([0, 3], &device));
@@ -101,8 +101,8 @@ mod custom_stride0 {
         let z: Tensor<f64, _> = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
         let v = z.var_with_dtype::<f64>(VarArgs { axes: vec![0isize].into(), keepdims: true, correction: Some(1.0) });
         assert_eq!(v.shape().to_vec(), vec![1, 2]);
-        assert!((v[[0, 0]] - 2.0).abs() < 1e-12);
-        assert!((v[[0, 1]] - 2.0).abs() < 1e-12);
+        assert!((v.i((0, 0)).to_scalar() - 2.0).abs() < 1e-12);
+        assert!((v.i((0, 1)).to_scalar() - 2.0).abs() < 1e-12);
 
         // M - correction <= 0 -> NaN
         let y: Tensor<f64, _> = rt::tensor_from_nested!([1.0, 2.0], &device);

@@ -201,6 +201,9 @@ pub mod core_func {
         #[path = "test_cumulative.rs"]
         pub mod test_cumulative;
 
+        #[path = "test_cumulative_dtype.rs"]
+        pub mod test_cumulative_dtype;
+
         #[path = "test_max.rs"]
         pub mod test_max;
 
@@ -218,6 +221,9 @@ pub mod core_func {
 
         #[path = "test_prod.rs"]
         pub mod test_prod;
+
+        #[path = "test_reduce_dtype.rs"]
+        pub mod test_reduce_dtype;
 
         #[path = "test_std.rs"]
         pub mod test_std;
