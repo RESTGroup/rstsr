@@ -156,11 +156,15 @@ inputs (the refusal tests also assert input preservation):
 - **c64 `solve_symmetric` with a right-hand side**: the vendor solve can
   return NaNs with success status for complex-symmetric inputs. Both symmetric
   and Hermitian c64 solves are refused before input modification; c64
-  complex-symmetric factor-only/LDL remains supported.
+  complex-symmetric factor-only/LDL remains supported. Direct `Zsytrf`/`Xsytrs`
+  reproduced the failure on the 6x6 lower-triangle manifest case at `nrhs = 3`
+  and 4; smaller RHS counts and synthetic controls passed, so the all-RHS
+  refusal is deliberately conservative.
 - **c32 `solve_symmetric` with a right-hand side**: the same silent vendor
-  solve failure affects c32; c32 symmetric solves with a right-hand side are
-  refused before input modification. c32 complex-symmetric factor-only/LDL
-  remains supported.
+  solve failure affects c32: direct `Csytrf`/`Xsytrs` returned success/info 0
+  with 15/18 NaNs at `nrhs = 3` and 20/24 at `nrhs = 4` on that manifest case.
+  All c32 solves with a right-hand side are conservatively refused before input
+  modification; c32 complex-symmetric factor-only/LDL remains supported.
 - **complex Hermitian `ldl` (c64/c32)**: hipSOLVER lacks
   `Xhetrf`/`Xhetrs`, and the legacy complex `?sytrf` is symmetric, not
   Hermitian. Complex-symmetric LDL remains supported.

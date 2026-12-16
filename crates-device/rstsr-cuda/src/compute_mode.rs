@@ -229,7 +229,7 @@ pub struct CapabilityEntry {
     pub note: &'static str,
 }
 
-/// Host-side snapshot of which compute policies this device and its loaded CUDA libraries can
+/// Host-side snapshot of which compute policies this device and its loaded vendor libraries can
 /// resolve, grouped by operation family and output type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -328,7 +328,7 @@ impl fmt::Display for ComputeCapabilities {
                 "  cuBLAS {} | cuBLASLt {} | cuSOLVER {} | cuTENSOR {}",
                 fmt_int_version(self.cublas_version),
                 fmt_size_version(self.cublaslt_version),
-                if self.cusolver_available { fmt_int_version(self.cusolver_version) } else { "unavailable".into() },
+                fmt_int_version(self.cusolver_version),
                 fmt_size_version(self.cutensor_version),
             )?;
         }

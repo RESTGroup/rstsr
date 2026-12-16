@@ -180,6 +180,19 @@ const XHETRS_BUFFER_SIZE: &[u8] = b"cusolverDnXhetrs_bufferSize\0";
 const XSYGVD: &[u8] = b"cusolverDnXsygvd\0";
 const XSYGVD_BUFFER_SIZE: &[u8] = b"cusolverDnXsygvd_bufferSize\0";
 
+#[cfg(not(rstsr_hip))]
+const INDEFINITE_REQUIREMENT: &str = "CUDA 13.4 or newer";
+#[cfg(rstsr_hip)]
+const INDEFINITE_REQUIREMENT: &str = "hipSOLVER generic Xsytrf/Xhetrf support";
+#[cfg(not(rstsr_hip))]
+const HERMITIAN_SOLVE_REQUIREMENT: &str = "CUDA 13.4 or newer";
+#[cfg(rstsr_hip)]
+const HERMITIAN_SOLVE_REQUIREMENT: &str = "hipSOLVER generic Xhetrs support";
+#[cfg(not(rstsr_hip))]
+const SYGVD_REQUIREMENT: &str = "CUDA 13.2 or newer";
+#[cfg(rstsr_hip)]
+const SYGVD_REQUIREMENT: &str = "hipSOLVER generic Xsygvd support";
+
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
 /// or Hermitian form is reachable: the pin first, then the loaded library. A
 /// pinned arm answers without probing, so `Generic` asks for the generic entry
@@ -193,7 +206,7 @@ pub(crate) fn indefinite_available(hermitian: bool) -> bool {
     static SYMMETRIC: OnceLock<bool> = OnceLock::new();
     static HERMITIAN: OnceLock<bool> = OnceLock::new();
     let (symbol, cache) = if hermitian { (XHETRF_BUFFER_SIZE, &HERMITIAN) } else { (XSYTRF_BUFFER_SIZE, &SYMMETRIC) };
-    *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol, "CUDA 13.4 or newer").is_ok())
+    *cache.get_or_init(|| resolve::<IndefiniteBufferSize>(symbol, INDEFINITE_REQUIREMENT).is_ok())
 }
 
 /// Whether the generic Hermitian solve is reachable: the pin first, then the
@@ -205,7 +218,7 @@ pub(crate) fn hermitian_solve_available() -> bool {
         Gate::Auto => {},
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
-    *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE, "CUDA 13.4 or newer").is_ok())
+    *CACHE.get_or_init(|| resolve::<HermitianSolveBufferSize>(XHETRS_BUFFER_SIZE, HERMITIAN_SOLVE_REQUIREMENT).is_ok())
 }
 
 /// Whether the generic generalized eigensolver is reachable: the pin first,
@@ -217,7 +230,7 @@ pub(crate) fn sygvd_available() -> bool {
         Gate::Auto => {},
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
-    *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer").is_ok())
+    *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, SYGVD_REQUIREMENT).is_ok())
 }
 
 /// The factorization entry of the symmetric or the Hermitian form, resolved
@@ -230,9 +243,9 @@ pub(crate) fn indefinite_entry(hermitian: bool) -> Result<IndefiniteEntry> {
         return Ok(*entry);
     }
     let (factorize, buffer_size) = if hermitian {
-        (resolve(XHETRF, "CUDA 13.4 or newer")?, resolve(XHETRF_BUFFER_SIZE, "CUDA 13.4 or newer")?)
+        (resolve(XHETRF, INDEFINITE_REQUIREMENT)?, resolve(XHETRF_BUFFER_SIZE, INDEFINITE_REQUIREMENT)?)
     } else {
-        (resolve(XSYTRF, "CUDA 13.4 or newer")?, resolve(XSYTRF_BUFFER_SIZE, "CUDA 13.4 or newer")?)
+        (resolve(XSYTRF, INDEFINITE_REQUIREMENT)?, resolve(XSYTRF_BUFFER_SIZE, INDEFINITE_REQUIREMENT)?)
     };
     let entry = IndefiniteEntry { buffer_size, factorize };
     let _ = cache.set(entry);
@@ -246,8 +259,8 @@ pub(crate) fn hermitian_solve_entry() -> Result<HermitianSolveEntry> {
         return Ok(*entry);
     }
     let entry = HermitianSolveEntry {
-        buffer_size: resolve(XHETRS_BUFFER_SIZE, "CUDA 13.4 or newer")?,
-        solve: resolve(XHETRS, "CUDA 13.4 or newer")?,
+        buffer_size: resolve(XHETRS_BUFFER_SIZE, HERMITIAN_SOLVE_REQUIREMENT)?,
+        solve: resolve(XHETRS, HERMITIAN_SOLVE_REQUIREMENT)?,
     };
     let _ = SOLVE.set(entry);
     Ok(entry)
@@ -260,8 +273,8 @@ pub(crate) fn sygvd_entry() -> Result<SygvdEntry> {
         return Ok(*entry);
     }
     let entry = SygvdEntry {
-        buffer_size: resolve(XSYGVD_BUFFER_SIZE, "CUDA 13.2 or newer")?,
-        sygvd: resolve(XSYGVD, "CUDA 13.2 or newer")?,
+        buffer_size: resolve(XSYGVD_BUFFER_SIZE, SYGVD_REQUIREMENT)?,
+        sygvd: resolve(XSYGVD, SYGVD_REQUIREMENT)?,
     };
     let _ = SYGVD.set(entry);
     Ok(entry)
@@ -491,6 +504,15 @@ fn or_missing<T, E>(resolved: core::result::Result<T, E>, name: &str, required: 
 mod tests {
     use super::*;
     use crate::cusolver_wrap::route::forced_gate;
+
+    #[test]
+    fn missing_symbol_requirements_name_the_backend() {
+        let err = or_missing::<(), _>(Err(()), "cusolverDnXsytrf", INDEFINITE_REQUIREMENT).unwrap_err().to_string();
+        #[cfg(rstsr_hip)]
+        assert!(err.contains("hipSOLVER") && err.contains("generic Xsytrf") && !err.contains("CUDA 13.4"));
+        #[cfg(not(rstsr_hip))]
+        assert!(err.contains("cuSOLVER") && err.contains("CUDA 13.4"));
+    }
 
     /// A pinned arm answers without probing: `Generic` asks for the generic entry on every route
     /// (the resolve then fails by name where the library does not export it) and `Legacy` refuses.
