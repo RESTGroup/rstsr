@@ -171,7 +171,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (340 tests)
+## Enabled subset (348 tests)
 
 | Category | Shared files |
 |---|---|
@@ -233,10 +233,16 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   behavior — run natively on the device. `allclose_axes` stays `unimplemented!` like on the CPU.
   Hardware coverage: `entry_develop::test_allclose`.
 - Mixed promotion is implemented for `where`, `clip`, `pow`, `maximum`,
-  `minimum`, and `floor_divide`; the five special functions remain same-dtype,
-  and each casts both operands to the promoted output before evaluation.
-  `maximum`/`minimum`/`floor_divide` exclude half/complex and bool-only outputs;
-  `pow` excludes half/bool-only outputs, and `where` retains bool/half arms.
+  `minimum`, `floor_divide`, and the real special functions `atan2`, `copysign`,
+  `hypot`, and `nextafter`; `logaddexp` remains same-dtype, and promoting
+  families cast both operands to the promoted output before evaluation.
+  Real special functions promote bool and integer tensor operands to the float
+  type of the promoted result (`f32 x i16 -> f32`, `f32 x i32/isize/usize -> f64`,
+  integer-only and bool/integer -> `f64`), excluding bool-only, half/bf16,
+  complex, `i128`/`u128`, and `isize`/`usize` pairs; public scalar operands keep
+  the tensor tier's `Num` bound. `maximum`/`minimum`/`floor_divide` exclude
+  half/complex and bool-only outputs; `pow` excludes half/bool-only outputs, and
+  `where` retains bool/half arms.
   `pow` preserves exact complex width and always wraps integer results (CPU
   debug builds panic on overflow) while truncating exponents to u32. A signed
   tensor exponent with an integer output
@@ -269,6 +275,15 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   results, and tensor `%` tensor matmul versus scalar `%` remainder. Shared
   arithmetic tests add only non-edge sign/role cases, so CPU panic cells stay in
   this device-only module.
+- The same module pins the real special-function contract: compile-time promoted
+  output dtypes and direct trait launches, tensor/tensor and both scalar roles
+  across widths (`usize`/`isize`, >32-bit payloads), sequential planned/Generic
+  cache roles, exact `copysign` bits including NaN payload/sign, exact
+  `nextafter` non-NaN IEEE bits (zero/subnormal/min-normal/MAX/infinity/equal and
+  FTZ boundaries, NaN class only), and `atan2`/`hypot` finite ULP caps (f32/f64:
+  atan2 4/2, hypot 2/4) plus zero signs, infinity domination, and NaN class.
+  `hypot(±f64::MAX, finite nonzero)` returns `+inf` on CUDA libdevice while the
+  CPU returns `f64::MAX`, and the finite parity grids exclude ±MAX operands.
 - Elementwise `maximum`/`minimum`/`clip` return the second operand on equal
   values (including `+0.0`/`-0.0`), matching the CPU `ExtReal` house rule;
   `minimum`/`maximum` reductions stay order-independent on the device.

@@ -7,6 +7,7 @@ use crate::dtype::{CudaArith, CudaCmp, CudaComplexFrom, CudaDType, CudaFloat, Cu
 use crate::kernels::elementwise;
 use crate::prelude_dev::*;
 use num::Zero;
+use rstsr_dtype_traits::DTypeIntoFloatAPI;
 
 // /* #region binary arithmetic */
 #[duplicate_item(
@@ -176,7 +177,9 @@ where
 /// ones use the rstsr_complex.cuh functions (Smith/Hull-Tenan formulas
 /// as in CuPy complex.cuh and pytorch ComplexMath.cuh; see the header).
 /// Bound is `CudaTranscend` (f32/f64/complex); integer inputs are rejected
-/// at compile time (the CPU devices widen them to float — divergence).
+/// at compile time, unlike the CPU devices which widen them to float. Binary
+/// real special functions (`atan2`, `copysign`, `hypot`, `nextafter`) do
+/// follow CPU promotion for integer and bool tensor operands.
 #[duplicate_item(
     OpAPI        fn_base  is_recip  cfn        compose;
     [OpSinAPI     ] ["sin"]   [false] ["csin"]   [""];
@@ -282,9 +285,10 @@ fn transc_expr(t: &str, fn_base: &str, cfn: &str, compose: &str, is_recip: bool,
 // /* #endregion */
 // /* #region promoting binaries */
 /// The promoting-binary traits are `OpAPI<TA, TB, D>` with associated
-/// `TOut`. `where`, `clip`, `pow`, `maximum`, `minimum`, and `floor_divide`
-/// promote mixed operands; the special functions below remain same-dtype.
-/// Float-only families bound `CudaFloat`; real families bound `CudaReal`.
+/// `TOut`. `where`, `clip`, `pow`, `maximum`, `minimum`, `floor_divide`, and
+/// the real special functions (`atan2`, `copysign`, `hypot`, `nextafter`)
+/// promote mixed operands; `logaddexp` remains same-dtype. Float-only families
+/// bound `CudaFloat`; real families bound `CudaReal`.
 ///
 /// `f_suffix` aliases the exprs helper (real-math suffix by C type).
 use crate::kernels::exprs::f as f_suffix;
@@ -388,10 +392,83 @@ macro_rules! impl_promoting_binary {
     };
 }
 
-impl_promoting_binary!(OpATan2API, CudaFloat, |a, b, t| format!("atan2{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpCopySignAPI, CudaFloat, |a, b, t| format!("copysign{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpHypotAPI, CudaFloat, |a, b, t| format!("hypot{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpNextAfterAPI, CudaFloat, |a, b, t| format!("nextafter{}({}, {})", f_suffix(t), a, b));
+/// Float output type of a promoting real special function.
+type SpecialFloat<TA, TB> = <<TA as DTypePromoteAPI<TB>>::Res as DTypeIntoFloatAPI>::FloatType;
+
+/// Cast both operands to the output float type and call the libdevice function at that width.
+fn special_float_expr(fn_base: &str, tc: &str, ta: &str, tb: &str, x: &str, y: &str) -> Result<String> {
+    let x = crate::kernels_ops::cast_expr_c(ta, tc, x)?;
+    let y = crate::kernels_ops::cast_expr_c(tb, tc, y)?;
+    Ok(format!("{fn_base}{}({x}, {y})", f_suffix(tc)))
+}
+
+/// Real special functions promote their operands left-first through
+/// `DTypePromoteAPI`, cast each operand to the float type of the promoted
+/// result, and evaluate the libdevice function at that width. Integer and bool
+/// tensor operands widen to `f32`/`f64` as on the CPU devices; half/bf16,
+/// complex, bool-only and `isize`/`usize` pairs remain compile-time exclusions,
+/// and public scalar operands keep the tensor tier's `Num` bound.
+#[duplicate_item(
+    OpAPI           fn_base;
+    [OpATan2API    ] ["atan2"];
+    [OpCopySignAPI ] ["copysign"];
+    [OpHypotAPI    ] ["hypot"];
+    [OpNextAfterAPI] ["nextafter"];
+)]
+impl<TA, TB, D> OpAPI<TA, TB, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<MaybeUninit<SpecialFloat<TA, TB>>, Raw = CudaBuffer<MaybeUninit<SpecialFloat<TA, TB>>>>,
+    TA: CudaDType + DTypePromoteAPI<TB>,
+    TB: CudaDType,
+    TA::Res: DTypeIntoFloatAPI,
+    SpecialFloat<TA, TB>: CudaFloat,
+    D: DimAPI,
+{
+    type TOut = SpecialFloat<TA, TB>;
+
+    fn op_mutc_refa_refb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<SpecialFloat<TA, TB>>>,
+        lc: &Layout<D>,
+        a: &CudaBuffer<TA>,
+        la: &Layout<D>,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        let tc = <Self::TOut as CudaDType>::CNAME;
+        let expr = special_float_expr(fn_base, tc, TA::CNAME, TB::CNAME, "a[ia]", "b[ib]")?;
+        elementwise::binary_launch::<Self::TOut, TA, TB>(self, c, lc, a, la, b, lb, &expr)
+    }
+
+    fn op_mutc_refa_numb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<SpecialFloat<TA, TB>>>,
+        lc: &Layout<D>,
+        a: &CudaBuffer<TA>,
+        la: &Layout<D>,
+        b: TB,
+    ) -> Result<()> {
+        let tc = <Self::TOut as CudaDType>::CNAME;
+        let expr = special_float_expr(fn_base, tc, TA::CNAME, TB::CNAME, "t[it]", "v")?;
+        elementwise::scalar_launch::<Self::TOut, TA, TB>(self, c, lc, a, la, &b, &expr)
+    }
+
+    fn op_mutc_numa_refb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<SpecialFloat<TA, TB>>>,
+        lc: &Layout<D>,
+        a: TA,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        let tc = <Self::TOut as CudaDType>::CNAME;
+        let expr = special_float_expr(fn_base, tc, TA::CNAME, TB::CNAME, "v", "t[it]")?;
+        elementwise::scalar_launch::<Self::TOut, TB, TA>(self, c, lc, b, lb, &a, &expr)
+    }
+}
+
 // CPU: (a.exp() + b.exp()).ln() — CUDA libdevice has no logaddexp; emit
 // the same formula (fmax inside for stability is a numerical upgrade we
 // do NOT take: CPU parity rules).
