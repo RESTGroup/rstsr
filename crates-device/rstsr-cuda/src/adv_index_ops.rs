@@ -112,15 +112,7 @@ fn check_mask_axes(la: &Layout<IxD>, lm: &Layout<IxD>) -> Result<()> {
 
 /// Check that every index a layout can address lies inside the buffer.
 fn check_buffer_bounds<T>(buf: &CudaBuffer<T>, layout: &Layout<IxD>, what: &str) -> Result<()> {
-    let (_, upper) = layout.bounds_index()?;
-    if upper > buf.len() {
-        rstsr_raise!(
-            InvalidLayout,
-            "{backend} {what}: layout addresses up to index {upper}, but the buffer has {} elements",
-            buf.len()
-        )?;
-    }
-    Ok(())
+    check_layout_bounds(buf, layout, what, "operand")
 }
 
 /// Check a layout offset against a buffer length even for an empty selection.
