@@ -1375,8 +1375,6 @@ where
     let nlb = core::mem::size_of::<TB>();
     let nhc = core::mem::size_of::<TC>();
     let a_cast = cast_expr_c(TA::CNAME, ab, "a_raw")?;
-    let lo_cast = cast_expr_c(TB::CNAME, ab, "b_raw")?;
-    let hi_cast = cast_expr_c(TC::CNAME, TD::CNAME, "hi_raw")?;
     let mut blob = vec![0u8; nlb];
     let mut hib = vec![0u8; nhc];
     // SAFETY: absent bounds are zeroed in their own parameter width.
@@ -1405,12 +1403,10 @@ extern "C" __global__ void rstsr_clip_g(
     {t} val = ({t}){a_cast};
     if (b_kind != 0) {{
         {tb} b_raw = (b_kind == 1) ? b[rstsr_index_to_offset(lin, rank, shape, bstr, boff)] : v_lo;
-        {t} lo = ({t}){lo_cast};
         val = {max_expr};
     }}
     if (c_kind != 0) {{
         {tc} hi_raw = (c_kind == 1) ? c[rstsr_index_to_offset(lin, rank, shape, cstr, coff)] : v_hi;
-        {t} hi = ({t}){hi_cast};
         val = {min_expr};
     }}
     d[id] = val;

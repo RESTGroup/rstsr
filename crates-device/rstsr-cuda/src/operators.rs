@@ -327,7 +327,7 @@ fn check_int_pow_exponent_tensor<T: CudaDType, D: DimAPI>(
 }
 
 macro_rules! impl_promoting_binary {
-    ($OpAPI:ident, $bound:ident, $int_exp_check:expr, |$a:ident, $b:ident, $t:ident| $expr:expr) => {
+    ($OpAPI:ident, $bound:ident, |$a:ident, $b:ident, $t:ident| $expr:expr) => {
         impl<T, D> $OpAPI<T, T, D> for DeviceCuda
         where
             Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,
@@ -345,9 +345,6 @@ macro_rules! impl_promoting_binary {
                 b: &CudaBuffer<T>,
                 lb: &Layout<D>,
             ) -> Result<()> {
-                if $int_exp_check {
-                    check_int_pow_exponent_tensor(self, b, lb)?;
-                }
                 let expr = {
                     let ($a, $b, $t) = ("a[ia]", "b[ib]", T::CNAME);
                     $expr.to_string()
@@ -363,9 +360,6 @@ macro_rules! impl_promoting_binary {
                 la: &Layout<D>,
                 b: T,
             ) -> Result<()> {
-                if $int_exp_check {
-                    check_int_pow_exponent(&b)?;
-                }
                 let expr = {
                     let ($a, $b, $t) = ("t[it]", "v", T::CNAME);
                     $expr.to_string()
@@ -391,14 +385,14 @@ macro_rules! impl_promoting_binary {
     };
 }
 
-impl_promoting_binary!(OpATan2API, CudaFloat, false, |a, b, t| format!("atan2{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpCopySignAPI, CudaFloat, false, |a, b, t| format!("copysign{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpHypotAPI, CudaFloat, false, |a, b, t| format!("hypot{}({}, {})", f_suffix(t), a, b));
-impl_promoting_binary!(OpNextAfterAPI, CudaFloat, false, |a, b, t| format!("nextafter{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpATan2API, CudaFloat, |a, b, t| format!("atan2{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpCopySignAPI, CudaFloat, |a, b, t| format!("copysign{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpHypotAPI, CudaFloat, |a, b, t| format!("hypot{}({}, {})", f_suffix(t), a, b));
+impl_promoting_binary!(OpNextAfterAPI, CudaFloat, |a, b, t| format!("nextafter{}({}, {})", f_suffix(t), a, b));
 // CPU: (a.exp() + b.exp()).ln() — CUDA libdevice has no logaddexp; emit
 // the same formula (fmax inside for stability is a numerical upgrade we
 // do NOT take: CPU parity rules).
-impl_promoting_binary!(OpLogAddExpAPI, CudaFloat, false, |a, b, t| format!(
+impl_promoting_binary!(OpLogAddExpAPI, CudaFloat, |a, b, t| format!(
     "log{s}((exp{s}({a}) + exp{s}({b})))",
     s = f_suffix(t)
 ));
@@ -415,9 +409,9 @@ fn floor_divide_expr(tc: &str, x: &str, y: &str) -> String {
     }
 }
 
-impl_promoting_binary!(OpFloorDivideAPI, CudaReal, false, |a, b, t| floor_divide_expr(t, a, b));
-impl_promoting_binary!(OpMaximumAPI, CudaReal, false, |a, b, t| crate::kernels::exprs::maximum(t, a, b));
-impl_promoting_binary!(OpMinimumAPI, CudaReal, false, |a, b, t| crate::kernels::exprs::minimum(t, a, b));
+impl_promoting_binary!(OpFloorDivideAPI, CudaReal, |a, b, t| floor_divide_expr(t, a, b));
+impl_promoting_binary!(OpMaximumAPI, CudaReal, |a, b, t| crate::kernels::exprs::maximum(t, a, b));
+impl_promoting_binary!(OpMinimumAPI, CudaReal, |a, b, t| crate::kernels::exprs::minimum(t, a, b));
 
 /// `pow`: both operands cast to the promoted output before evaluation.
 /// Integer outputs wrap and truncate the exponent to u32; negative integer
@@ -427,7 +421,7 @@ where
     Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
         + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
         + DeviceRawAPI<MaybeUninit<TA::Res>, Raw = CudaBuffer<MaybeUninit<TA::Res>>>,
-    TA: CudaDType + rstsr_dtype_traits::DTypePromoteAPI<TB>,
+    TA: CudaDType + DTypePromoteAPI<TB>,
     TB: CudaDType,
     TA::Res: CudaDType + CudaArith,
     D: DimAPI,

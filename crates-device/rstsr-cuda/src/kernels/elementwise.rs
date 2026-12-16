@@ -1302,8 +1302,8 @@ extern "C" __global__ void rstsr_where_sc_f(
 }
 "#;
 
-/// Where with a tensor `b` and scalar `c` (same dtype; the scalar rides in
-/// the parameter list). `invert` flips the condition in-kernel, which
+/// Where with a tensor `b` and scalar `c`; the scalar rides in the
+/// parameter list. `invert` flips the condition in-kernel, which
 /// serves the scalar-`b` arm (`d = cond ? b : c` becomes
 /// `d = !cond ? c : b`) without a scratch mask.
 pub(crate) fn where_launch_sc<TD, TB, TC>(
@@ -1801,7 +1801,7 @@ extern "C" __global__ void rstsr_clip_ss_f(
 {
     rstsr_usz g = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
     rstsr_usz w = (rstsr_usz)gridDim.x * (rstsr_usz)blockDim.x;
-    #define RSTSR_STEP(I) { rstsr_usz io = g + (I) * w; if (io < n) { @TA@ a_raw = a[io]; @TD@ val = @ACAST@; @TB@ b_raw = lo; @TC@ hi_raw = hi; @TD@ lo = @LOCAST@; @TD@ hi = @HICAST@; val = @MAXEXPR@; out[io] = @MINEXPR@; } }
+    #define RSTSR_STEP(I) { rstsr_usz io = g + (I) * w; if (io < n) { @TA@ a_raw = a[io]; @TD@ val = @ACAST@; @TB@ b_raw = lo; @TC@ hi_raw = hi; val = @MAXEXPR@; out[io] = @MINEXPR@; } }
     RSTSR_STEP(0) RSTSR_STEP(1) RSTSR_STEP(2) RSTSR_STEP(3)
     #undef RSTSR_STEP
 }
@@ -1819,8 +1819,6 @@ extern "C" __global__ void rstsr_clip_ss_pn(
             @TD@ val = @ACAST@;
             @TB@ b_raw = lo;
             @TC@ hi_raw = hi;
-            @TD@ lo = @LOCAST@;
-            @TD@ hi = @HICAST@;
             val = @MAXEXPR@;
             out[io] = @MINEXPR@;
         }
@@ -1852,12 +1850,10 @@ extern "C" __global__ void rstsr_clip_p(
     @TD@ val = @ACAST@;
     if (b_kind != 0) {
         @TB@ b_raw = (b_kind == 1) ? b[rstsr_plan_offset(lin, bp, 0)] : v_lo;
-        @TD@ lo = @LOCAST@;
         val = @MAXEXPR@;
     }
     if (c_kind != 0) {
         @TC@ hi_raw = (c_kind == 1) ? c[rstsr_plan_offset(lin, cp, 0)] : v_hi;
-        @TD@ hi = @HICAST@;
         val = @MINEXPR@;
     }
     d[id] = val;
@@ -1881,13 +1877,11 @@ extern "C" __global__ void rstsr_clip_pn(
             if (b_kind != 0) {
                 rstsr_isz ib = rstsr_plan_offset_n(lin, bp);
                 @TB@ b_raw = (b_kind == 1) ? b[ib] : v_lo;
-                @TD@ lo = @LOCAST@;
                 val = @MAXEXPR@;
             }
             if (c_kind != 0) {
                 rstsr_isz ic = rstsr_plan_offset_n(lin, cp);
                 @TC@ hi_raw = (c_kind == 1) ? c[ic] : v_hi;
-                @TD@ hi = @HICAST@;
                 val = @MINEXPR@;
             }
             d[id] = val;
@@ -1898,7 +1892,8 @@ extern "C" __global__ void rstsr_clip_pn(
 "#;
 
 /// Single-pass clip launch over any bound combination. `MAXEXPR`/`MINEXPR`
-/// are the NaN-propagating expressions on `(val, lo)` / `(val, hi)`.
+/// are the NaN-propagating expressions on `val` with the bound casts of
+/// `b_raw`/`hi_raw` embedded.
 pub(crate) fn clip_launch<TA, TD, TB, TC, LD, LA, LB, LC>(
     device: &DeviceCuda,
     d: &mut CudaBuffer<MaybeUninit<TD>>,
@@ -2003,8 +1998,6 @@ where
         PlanVariant::Wide => "rstsr_clip_p",
     };
     let a_cast = kernels_ops::cast_expr_c(TA::CNAME, ab, "a_raw")?;
-    let lo_cast = kernels_ops::cast_expr_c(TB::CNAME, ab, "b_raw")?;
-    let hi_cast = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "hi_raw")?;
     let includes = [TA::INCLUDES, TB::INCLUDES, TC::INCLUDES, TD::INCLUDES, ab_includes].concat();
     let subs = [
         ("@TA@", TA::CNAME),
@@ -2014,8 +2007,6 @@ where
         ("@MAXEXPR@", max_expr),
         ("@MINEXPR@", min_expr),
         ("@ACAST@", &format!("({}){a_cast}", TD::CNAME)),
-        ("@LOCAST@", &format!("({}){lo_cast}", TD::CNAME)),
-        ("@HICAST@", &format!("({}){hi_cast}", TD::CNAME)),
     ];
     let f = planned_function(device, entry, &includes, &subs_disc(&subs), || render(CLIP_ENTRIES, &subs))?;
     // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
@@ -2129,8 +2120,6 @@ where
     let max_stage = max_expr;
     let min_stage = min_expr;
     let a_cast = kernels_ops::cast_expr_c(TA::CNAME, ab, "a_raw")?;
-    let lo_cast = kernels_ops::cast_expr_c(TB::CNAME, ab, "b_raw")?;
-    let hi_cast = kernels_ops::cast_expr_c(TC::CNAME, TD::CNAME, "hi_raw")?;
     let subs = [
         ("@TA@", TA::CNAME),
         ("@TB@", TB::CNAME),
@@ -2139,8 +2128,6 @@ where
         ("@MAXEXPR@", max_stage),
         ("@MINEXPR@", min_stage),
         ("@ACAST@", &format!("({}){a_cast}", TD::CNAME)),
-        ("@LOCAST@", &format!("({}){lo_cast}", TD::CNAME)),
-        ("@HICAST@", &format!("({}){hi_cast}", TD::CNAME)),
     ];
     let includes = [TA::INCLUDES, TB::INCLUDES, TC::INCLUDES, TD::INCLUDES, ab_includes].concat();
     let f = planned_function(device, entry, &includes, &subs_disc(&subs), || render(CLIP_SS_ENTRIES, &subs))?;

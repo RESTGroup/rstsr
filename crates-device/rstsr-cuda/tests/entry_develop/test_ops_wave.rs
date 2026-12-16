@@ -37,6 +37,12 @@ where
     DeviceToCpuAPI::<f64>::to_cpu_vec(contig.storage()).rstsr_unwrap()
 }
 
+macro_rules! host_flat {
+    ($tensor:expr) => {
+        host(&$tensor.into_contig(RowMajor).into_shape([-1]))
+    };
+}
+
 macro_rules! require_cuda {
     () => {
         if !is_available() {
@@ -611,6 +617,7 @@ fn regression_clip_paths() {
 fn regression_where_promotion_paths() {
     require_cuda!();
     let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
     let cond = rt::asarray((vec![true, false, true], &dg));
     let x = rt::asarray((vec![1.0f32, 2.0, 3.0], &dg));
     let y = rt::asarray((vec![10.0f64, 20.0, 30.0], &dg));
@@ -624,13 +631,23 @@ fn regression_where_promotion_paths() {
     let mixed0: Vec<f64> = host(&rt::r#where(&c0, &x0, &y0).into_shape([1]));
     assert_eq!(mixed0, vec![16_777_216.0]);
 
-    // Rank five forces the generic tensor/scalar/inverted kernels.
-    let c5 = cond.clone().into_shape([1, 1, 1, 1, 3]);
-    let x5 = x.into_shape([1, 1, 1, 1, 3]);
-    let y5 = y.into_shape([1, 1, 1, 1, 3]);
-    assert_eq!(host(&rt::r#where(&c5, &x5, &y5).into_shape([3])), expected);
-    assert_eq!(host(&rt::r#where(&c5, &x5, 16_777_217.0f64).into_shape([3])), vec![1.0, 16_777_217.0, 3.0]);
-    assert_eq!(host(&rt::r#where(&c5, 16_777_217.0f64, &x5).into_shape([3])), vec![16_777_217.0, 2.0, 16_777_217.0]);
+    // Permuted rank five (32 elements) plans Generic, so the rank-generic
+    // tensor/scalar/inverted kernels actually launch.
+    let cv = (0..32).map(|i| i % 3 != 0).collect::<Vec<_>>();
+    let xv = (0..32).map(|i| (i + 1) as f32).collect::<Vec<_>>();
+    let yv = (0..32).map(|i| 1000.0 + i as f64).collect::<Vec<_>>();
+    let g5 = rt::asarray((cv.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gx5 = rt::asarray((xv.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gy5 = rt::asarray((yv.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let g5c = rt::asarray((cv, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gx5c = rt::asarray((xv, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gy5c = rt::asarray((yv, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let want_t = host_flat!(rt::r#where(&g5c, &gx5c, &gy5c));
+    assert_eq!(host_flat!(rt::r#where(&g5, &gx5, &gy5)), want_t);
+    let want_s = host_flat!(rt::r#where(&g5c, &gx5c, 16_777_217.0f64));
+    assert_eq!(host_flat!(rt::r#where(&g5, &gx5, 16_777_217.0f64)), want_s);
+    let want_i = host_flat!(rt::r#where(&g5c, 16_777_217.0f64, &gx5c));
+    assert_eq!(host_flat!(rt::r#where(&g5, 16_777_217.0f64, &gx5)), want_i);
 
     use num::Complex;
     let z = rt::asarray((vec![Complex::new(1.0f32, 2.0), Complex::new(3.0, 4.0)], &dg));
@@ -660,6 +677,20 @@ fn regression_where_promotion_paths() {
     ]);
     let hcond2 = rt::asarray((vec![true, false, true], &dg));
     assert_eq!(host(&rt::r#where(&hcond2, &h, &h)), host(&h));
+
+    // Half scalar arms (normal and inverted) for f16 and bf16; a bool
+    // tensor may hold the other tensor role (promoted to the half width).
+    let hs = f16::from_f32(0.5);
+    assert_eq!(host(&rt::r#where(&hcond, &h, hs)), vec![f16::from_f32(1.5), hs, f16::from_f32(3.0)]);
+    assert_eq!(host(&rt::r#where(&hcond, hs, &h)), vec![hs, f16::from_f32(-2.0), hs]);
+    assert_eq!(host(&rt::r#where(&hcond, &hbool, hs)), vec![f16::from_f32(1.0), hs, f16::from_f32(0.0)]);
+    assert_eq!(host(&rt::r#where(&hcond, hs, &hbool)), vec![hs, f16::from_f32(1.0), hs]);
+    let b = rt::asarray((vec![half::bf16::from_f32(1.5), half::bf16::from_f32(-2.0), half::bf16::from_f32(3.0)], &dg));
+    let bs = half::bf16::from_f32(0.5);
+    assert_eq!(host(&rt::r#where(&hcond, &b, bs)), vec![half::bf16::from_f32(1.5), bs, half::bf16::from_f32(3.0)]);
+    assert_eq!(host(&rt::r#where(&hcond, bs, &b)), vec![bs, half::bf16::from_f32(-2.0), bs]);
+    assert_eq!(host(&rt::r#where(&hcond, &hbool, bs)), vec![half::bf16::from_f32(1.0), bs, half::bf16::from_f32(0.0)]);
+    assert_eq!(host(&rt::r#where(&hcond, bs, &hbool)), vec![bs, half::bf16::from_f32(1.0), bs]);
 }
 
 /// Every clip method carries distinct TA/TB/TC and exact-width scalar arguments.
@@ -667,6 +698,7 @@ fn regression_where_promotion_paths() {
 fn regression_clip_promotion_methods() {
     require_cuda!();
     let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
     let x = rt::asarray((vec![-2i8, 1, 7], &dg));
     let lo = rt::asarray((vec![0u16, 2, 4], &dg));
     let hi = rt::asarray((vec![3.0f32, 2.5, 6.0], &dg));
@@ -684,19 +716,28 @@ fn regression_clip_promotion_methods() {
     let clip0: Vec<f64> = host(&rt::clip(&x0, (&lo0, &hi0)).into_shape([1]));
     assert_eq!(clip0, vec![0.0]);
 
-    // Generic clip exercises the same four method shapes at rank five.
-    let x5 = x.into_shape([1, 1, 1, 1, 3]);
-    let lo5 = lo.into_shape([1, 1, 1, 1, 3]);
-    let hi5 = hi.into_shape([1, 1, 1, 1, 3]);
-    assert_eq!(host(&rt::clip(&x5, (&lo5, &hi5)).into_shape([3])), vec![0.0f64, 2.0, 6.0]);
-    assert_eq!(host(&rt::clip(&x5, (&lo5, 5.0f32)).into_shape([3])), vec![0.0f64, 2.0, 5.0]);
-    assert_eq!(host(&rt::clip(&x5, (1u16, &hi5)).into_shape([3])), vec![1.0f64, 1.0, 6.0]);
-    assert_eq!(host(&rt::clip(&x5, (1u16, 5.0f32)).into_shape([3])), vec![1.0f64, 1.0, 5.0]);
-    assert_eq!(host(&rt::clip(&x5, (&lo5, None)).into_shape([3])), vec![0i32, 2, 7]);
-    assert_eq!(host(&rt::clip(&x5, (None, &hi5)).into_shape([3])), vec![-2.0f32, 1.0, 6.0]);
-    assert_eq!(host(&rt::clip(&x5, (1u16, None)).into_shape([3])), vec![1i32, 1, 7]);
-    assert_eq!(host(&rt::clip(&x5, (None, 5.0f32)).into_shape([3])), vec![-2.0f32, 1.0, 5.0]);
-    assert_eq!(host(&rt::clip(&x5, (None::<i8>, None::<i8>)).into_shape([3])), vec![-2i8, 1, 7]);
+    // Generic clip (permuted rank five, 32 elements) over every bound method.
+    let xs: Vec<i8> = (0..32).map(|i| i as i8 - 16).collect();
+    let los: Vec<u16> = (0..32).map(|i| ((i * 2) % 8) as u16).collect();
+    let his: Vec<f32> = (0..32).map(|i| ((i % 8) as f32) * 1.5 + 1.0).collect();
+    let gx = rt::asarray((xs.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let glo = rt::asarray((los.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let ghi = rt::asarray((his.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let gc = rt::asarray((xs, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let glc = rt::asarray((los, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let ghc = rt::asarray((his, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    assert_eq!(host_flat!(rt::clip(&gx, (&glo, &ghi))), host_flat!(rt::clip(&gc, (&glc, &ghc))));
+    assert_eq!(host_flat!(rt::clip(&gx, (&glo, 5.0f32))), host_flat!(rt::clip(&gc, (&glc, 5.0f32))));
+    assert_eq!(host_flat!(rt::clip(&gx, (1u16, &ghi))), host_flat!(rt::clip(&gc, (1u16, &ghc))));
+    assert_eq!(host_flat!(rt::clip(&gx, (1u16, 5.0f32))), host_flat!(rt::clip(&gc, (1u16, 5.0f32))));
+    assert_eq!(host_flat!(rt::clip(&gx, (&glo, None))), host_flat!(rt::clip(&gc, (&glc, None))));
+    assert_eq!(host_flat!(rt::clip(&gx, (None, &ghi))), host_flat!(rt::clip(&gc, (None, &ghc))));
+    assert_eq!(host_flat!(rt::clip(&gx, (1u16, None))), host_flat!(rt::clip(&gc, (1u16, None))));
+    assert_eq!(host_flat!(rt::clip(&gx, (None, 5.0f32))), host_flat!(rt::clip(&gc, (None, 5.0f32))));
+    assert_eq!(
+        host_flat!(rt::clip(&gx, (None::<i8>, None::<i8>))),
+        host_flat!(rt::clip(&gc, (None::<i8>, None::<i8>)))
+    );
 
     // Bool bounds are one byte in both tensor and scalar parameter slots.
     let f = rt::asarray((vec![0.0f32, 0.5, 2.0], &dg));
@@ -708,6 +749,13 @@ fn regression_clip_promotion_methods() {
     assert_eq!(host(&rt::clip(&f, (None, false))), vec![0.0f32; 3]);
     let f5 = f.into_shape([1, 1, 1, 1, 3]);
     assert_eq!(host(&rt::clip(&f5, (false, 1.0f32)).into_shape([3])), vec![0.0f32, 0.5, 1.0]);
+
+    // Bool input with numeric bounds: bool promotes to the numeric output
+    // before the bounds apply.
+    let b_in = rt::asarray((vec![true, false, true, false], &dg));
+    assert_eq!(host(&rt::clip(&b_in, (0.5, 2.0))), vec![1.0f64, 0.5, 1.0, 0.5]);
+    let num_lo = rt::asarray((vec![0.25f64, 0.75, 0.5, 1.0], &dg));
+    assert_eq!(host(&rt::clip(&b_in, (&num_lo, None))), vec![1.0f64, 0.75, 1.0, 1.0]);
 }
 
 /// Left-associated promotion, cache role/type separation, and layout edge cases.
@@ -946,7 +994,7 @@ fn regression_inplace_not() {
 /// A negative integer exponent (scalar or tensor element) is rejected on
 /// both devices.
 #[test]
-fn regression_integer_pow_negative_scalar_exponent() {
+fn regression_integer_pow_negative_exponent() {
     require_cuda!();
     let dg = DeviceCuda::new(0);
     let dc = DeviceCpuSerial::default();
@@ -1041,11 +1089,18 @@ fn regression_mixed_complex_pow_widths() {
     assert!((got_wide[0] - Complex::new(0.0, 2.0)).norm() < 1e-12);
     assert!((got_wide[1] - Complex::new(3.0, -4.0)).norm() < 1e-12);
     let scalar32: Tensor<Complex<f32>, _, _> = rt::pow(&c32, Complex::new(-1.0f32, 0.0));
-    assert_eq!(host(&scalar32).len(), 2);
+    let got = host(&scalar32);
+    assert!((got[0] - Complex::new(0.5f32, -0.5)).norm() < 1e-6);
+    assert!((got[1] - Complex::new(0.4f32, 0.2)).norm() < 1e-6);
     let scalar32: Tensor<Complex<f64>, _, _> = rt::pow(&c32, -1i32);
-    assert_eq!(host(&scalar32).len(), 2);
-    let scalar_base32: Tensor<Complex<f32>, _, _> = rt::pow(Complex::new(1.0f32, 1.0), &c32);
-    assert_eq!(host(&scalar_base32).len(), 2);
+    let got = host(&scalar32);
+    assert!((got[0] - Complex::new(0.5, -0.5)).norm() < 1e-12);
+    assert!((got[1] - Complex::new(0.4, 0.2)).norm() < 1e-12);
+    let unit_exp = rt::asarray((vec![Complex::new(1.0f32, 0.0), Complex::new(2.0, 0.0)], &dg));
+    let scalar_base32: Tensor<Complex<f32>, _, _> = rt::pow(Complex::new(1.0f32, 1.0), &unit_exp);
+    let got = host(&scalar_base32);
+    assert!((got[0] - Complex::new(1.0f32, 1.0)).norm() < 1e-5);
+    assert!((got[1] - Complex::new(0.0f32, 2.0)).norm() < 1e-5);
 
     let c64 = rt::asarray((vec![Complex::new(1.0f64, 1.0), Complex::new(2.0, -1.0)], &dg));
     let neg = rt::asarray((vec![-1i32, 2], &dg));
@@ -1054,11 +1109,18 @@ fn regression_mixed_complex_pow_widths() {
     assert!((got64[0] - Complex::new(0.5, -0.5)).norm() < 1e-12);
     assert!((got64[1] - Complex::new(3.0, -4.0)).norm() < 1e-12);
     let scalar64: Tensor<Complex<f64>, _, _> = rt::pow(&c64, Complex::new(-1.0f64, 0.0));
-    assert_eq!(host(&scalar64).len(), 2);
+    let got = host(&scalar64);
+    assert!((got[0] - Complex::new(0.5, -0.5)).norm() < 1e-12);
+    assert!((got[1] - Complex::new(0.4, 0.2)).norm() < 1e-12);
     let scalar64: Tensor<Complex<f64>, _, _> = rt::pow(&c64, -1i32);
-    assert_eq!(host(&scalar64).len(), 2);
-    let scalar_base64: Tensor<Complex<f64>, _, _> = rt::pow(Complex::new(1.0f64, 1.0), &c64);
-    assert_eq!(host(&scalar_base64).len(), 2);
+    let got = host(&scalar64);
+    assert!((got[0] - Complex::new(0.5, -0.5)).norm() < 1e-12);
+    assert!((got[1] - Complex::new(0.4, 0.2)).norm() < 1e-12);
+    let unit_exp = rt::asarray((vec![Complex::new(1.0f64, 0.0), Complex::new(2.0, 0.0)], &dg));
+    let scalar_base64: Tensor<Complex<f64>, _, _> = rt::pow(Complex::new(1.0f64, 1.0), &unit_exp);
+    let got = host(&scalar_base64);
+    assert!((got[0] - Complex::new(1.0, 1.0)).norm() < 1e-12);
+    assert!((got[1] - Complex::new(0.0, 2.0)).norm() < 1e-12);
 }
 
 /// Signed tensor-exponent scans cover all broadcast layouts and both base
@@ -1095,6 +1157,49 @@ fn regression_mixed_pow_exponent_scans() {
     assert_eq!(host(&rt::pow(2u8, &rt::asarray((vec![3u32], &dg)))), vec![8u32]);
     assert_eq!(host(&rt::pow(2i32, &rt::asarray((vec![-1.0f64], &dg)))), vec![0.5]);
     assert_eq!(host(&rt::pow(2i32, &rt::asarray((vec![false, true], &dg)))), vec![1i32, 2]);
+}
+
+/// Valid pow launches at generic (permuted rank five) layouts: tensor/tensor,
+/// scalar/tensor, and tensor/scalar across promoting widths; the values would
+/// lose digits under a wrong-width compute. Error and zero-size cases stay in
+/// the exponent-scan and integer-pow tests.
+#[test]
+fn regression_generic_pow_promotion_launches() {
+    require_cuda!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    // signed base, unsigned tensor exponent: exact integer results
+    let ibase: Vec<i64> = (0..32).map(|i| (i % 7) as i64 - 2).collect();
+    let iexp: Vec<u8> = (0..32).map(|i| ((i % 3) as u8) + 1).collect();
+    let bg = rt::asarray((ibase.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let eg = rt::asarray((iexp.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let bc = rt::asarray((ibase, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let ec = rt::asarray((iexp, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    assert_eq!(host_flat!(rt::pow(&bg, &eg)), host_flat!(rt::pow(&bc, &ec)), "generic pow tensor/tensor");
+    assert_eq!(host_flat!(rt::pow(-2i64, &eg)), host_flat!(rt::pow(-2i64, &ec)), "generic pow scalar/tensor");
+
+    // float tensor base with an f64 scalar exponent: the compute width is
+    // the promoted f64
+    let fbase: Vec<f32> = (0..32).map(|i| ((i % 8) as f32) + 1.0).collect();
+    let fg = rt::asarray((fbase.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let fc = rt::asarray((fbase, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let got: Vec<f64> = host_flat!(rt::pow(&fg, 0.5f64));
+    let want: Vec<f64> = host_flat!(rt::pow(&fc, 0.5f64));
+    assert_eq!(got.len(), 32);
+    for (x, y) in got.iter().zip(&want) {
+        assert!((x - y).abs() <= 1e-12 * y.abs().max(1.0), "generic pow tensor/scalar {x} vs {y}");
+    }
+
+    // scalar base by value with an f64 tensor exponent
+    let fexp: Vec<f64> = (0..32).map(|i| ((i % 4) as f64) * 0.25 + 0.5).collect();
+    let fe_g = rt::asarray((fexp.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let fe_c = rt::asarray((fexp, &dc)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let got: Vec<f64> = host_flat!(rt::pow(9i32, &fe_g));
+    let want: Vec<f64> = host_flat!(rt::pow(9i32, &fe_c));
+    for (x, y) in got.iter().zip(&want) {
+        assert!((x - y).abs() <= 1e-12 * y.abs().max(1.0), "generic pow scalar/tensor float {x} vs {y}");
+    }
 }
 
 /// Column-major devices: the tiled transpose and elementwise paths agree

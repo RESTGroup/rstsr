@@ -156,9 +156,10 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   promoting binary families remain same-dtype. `pow` casts both operands to
   the promoted output, preserves exact complex width, and always wraps integer
   results (CPU debug builds panic on overflow) while truncating exponents to
-  u32. Half and bool-only `pow` are excluded. A signed tensor exponent with an
-  integer output costs O(broadcast-exponent-numel), using one gathered D2H scan
-  and one synchronization; empty outputs return before validation or launch.
+  u32. `clip` and `pow` do not admit half outputs or bool-only operands
+  (bool-only is CPU parity). A signed tensor exponent with an integer output
+  costs O(broadcast-exponent-numel), using one gathered D2H scan and one
+  synchronization; empty outputs return before validation or launch.
 - `TensorAny::as_ptr` on CUDA returns a device address. Tests compare it with
   other pointers from the same storage; they do not dereference it.
 - Run with one test thread (the core body and the device share one GPU):
