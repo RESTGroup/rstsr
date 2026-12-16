@@ -20,7 +20,7 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 338 tests, including the shared
+The enabled `entry_row_hip` subset is 340 tests, including the shared
 `test_reduce_dtype` (5) and `test_cumulative_dtype` (1) bodies. Compile-time
 exclusions are described below.
 
@@ -72,7 +72,12 @@ roles, bool tensor × numeric tensor, NaN payloads and signed zeros, all signed
 integer widths and the `MIN/-1` guard, mixed-integer float IEEE results,
 sequential type/role cache separation, both device orders, strided/broadcast/
 empty layouts, and a non-singleton rank-five Generic layout with a planner
-unit-test assertion. Half, complex, and bool-only outputs remain excluded.
+unit-test assertion. It also pins ordinary division sentinels across every
+public signed width and route, unsigned zero/`MAX` controls, converted-width
+scalars, `ext_div` integer and mixed-to-float IEEE cases, direct mixed
+computation-width/narrowing cases, and the existing integer remainder
+zero/`MIN % -1` guard. Half, complex, and bool-only outputs remain excluded
+where the promoted families exclude them; float/complex division is unchanged.
 
 CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap`
 (cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),

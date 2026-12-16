@@ -101,6 +101,34 @@ mod custom_div {
         assert_equal(rt::div(&a, &b), rt::tensor_from_nested!([[5.0, 5.0], [6.0, 5.0]], &device), None);
         assert_equal(&(&a / &b), rt::tensor_from_nested!([[5.0, 5.0], [6.0, 5.0]], &device), None);
     }
+
+    #[test]
+    fn test_integer_truncation_and_scalar_roles() {
+        crate::specify_test!("test_integer_truncation_and_scalar_roles");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([-7i32, 7, -8, 9], &device);
+        let b = rt::tensor_from_nested!([3i32, -3, 2, -4], &device);
+        let expected = vec![-2i32, -2, -4, -2];
+        assert_eq!(rt::div(&a, &b).to_vec(), expected);
+        assert_eq!((&a / &b).to_vec(), expected);
+        assert_eq!(rt::div(a.clone(), &b).to_vec(), expected);
+        assert_eq!(rt::div(&a, b.clone()).to_vec(), expected);
+        assert_eq!(rt::div(&a, 3i32).to_vec(), vec![-2, 2, -2, 3]);
+        assert_eq!(rt::div(7i32, &b).to_vec(), vec![2, -2, 3, -1]);
+
+        let mut assigned = a.clone();
+        rt::div_assign(&mut assigned, &b);
+        assert_eq!(assigned.to_vec(), expected);
+        rt::div_assign(&mut assigned, -3i32);
+        assert_eq!(assigned.to_vec(), vec![0, 0, 1, 0]);
+
+        let mut output = rt::zeros(([4], &device));
+        rt::div_with_output(&a, &b, output.view_mut());
+        assert_eq!(output.to_vec(), expected);
+    }
 }
 
 #[cfg(test)]
@@ -124,6 +152,34 @@ mod custom_rem {
         // remainder (the elementwise rem binding is commented out so the matmul Rem
         // impl in linalg/matmul.rs applies). a % b == a.matmul(b) == [[135, 187], [319, 440]].
         assert_equal(&a % &b, rt::tensor_from_nested!([[135, 187], [319, 440]], &device), None);
+    }
+
+    #[test]
+    fn test_integer_dividend_sign_and_scalar_roles() {
+        crate::specify_test!("test_integer_dividend_sign_and_scalar_roles");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([-7i32, 7, -8, 9], &device);
+        let b = rt::tensor_from_nested!([3i32, -3, 2, -4], &device);
+        let expected = vec![-1i32, 1, 0, 1];
+        assert_eq!(rt::rem(&a, &b).to_vec(), expected);
+        assert_eq!(rt::rem(a.clone(), &b).to_vec(), expected);
+        assert_eq!(rt::rem(&a, b.clone()).to_vec(), expected);
+        assert_eq!(rt::rem(&a, 3i32).to_vec(), vec![-1, 1, -2, 0]);
+        assert_eq!(rt::rem(7i32, &b).to_vec(), vec![1, 1, 1, 3]);
+        assert_eq!((7i32 % &b).to_vec(), vec![1, 1, 1, 3]);
+
+        let mut assigned = a.clone();
+        rt::rem_assign(&mut assigned, &b);
+        assert_eq!(assigned.to_vec(), expected);
+        rt::rem_assign(&mut assigned, -3i32);
+        assert_eq!(assigned.to_vec(), expected);
+
+        let mut output = rt::zeros(([4], &device));
+        rt::rem_with_output(&a, &b, output.view_mut());
+        assert_eq!(output.to_vec(), expected);
     }
 
     // `assert_equal` goes through `allclose`, which conflates `+0.0`/`-0.0`, so the

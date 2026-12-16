@@ -27,11 +27,13 @@
 //!
 //! </div>
 //!
-//! For floating-point dtypes, [`rem`](rem()) follows the array API / NumPy
-//! `remainder` — the result takes the sign of the *divisor* (Python's `%`),
+//! For floating-point dtypes, borrowed [`rem`](rem()) forms follow the array API /
+//! NumPy `remainder` — the result takes the sign of the *divisor* (Python's `%`),
 //! unlike Rust's `%` which takes the sign of the dividend; the signed-zero and
-//! infinite-divisor special cases are handled too. Integer operands keep Rust's
-//! `%`.
+//! infinite-divisor special cases are handled too. On CPU reference devices,
+//! consuming and in-place remainder routes keep Rust `%`. Integer operands keep
+//! Rust's dividend-sign `%`, and integer division truncates toward zero. CPU
+//! integer `/` and `%` panic on zero and on signed `MIN/-1` in debug and release.
 //!
 //! For mixed-dtype operands (the Array API `add` / `subtract` / `multiply` /
 //! `divide` contract), the promoted counterparts `ext_add` / `ext_sub` /

@@ -46,15 +46,23 @@
 //!   to float.
 //! - Float-to-integer casts use the C conversion rather than Rust's saturating `as` (`NaN -> 0` and
 //!   out-of-range clamping differ); integer-to-float and width changes follow the CPU.
-//! - Integer division and remainder by zero yield `0` (NumPy), and signed `MIN % -1` is defined as
-//!   `0` there; the CPU reference devices panic on Rust's `/` and `%` (and wrap at the type minimum
-//!   in release). `floor_divide` dispatches on its promoted output: float outputs use `floor(x/y)`
-//!   (including mixed integers promoted to `f64`), integer zero yields `0`, and signed `MIN/-1`
-//!   returns the dividend before any signed division or remainder. Arithmetic negation (`-a`,
-//!   `ext_neg`) is likewise defined at the signed-integer minimum (wrap).
-//! - Consuming floating-point remainder (`rt::rem(a, b)` owned forms, `x % owned`) takes the sign
-//!   of the divisor (NumPy, through the shared remainder kernel), while the CPU consuming routes
-//!   keep Rust `%` and take the dividend's sign. Integer consuming remainders agree.
+//! - Ordinary integer division truncates toward zero, and integer remainder takes the dividend's
+//!   sign. Division and remainder by zero yield `0`; signed `MIN / -1` yields the dividend and `MIN
+//!   % -1` yields `0`. The CPU reference devices panic on zero and on signed `MIN/-1` for both `/`
+//!   and `%` in debug and release builds. `ext_div` casts both operands to its promoted output
+//!   before evaluation, so mixed `i64`/`u64` to `f64` keeps IEEE zero/inf/NaN results. Direct
+//!   mixed-dtype device division computes in the operands' common C type: its minimum arm converts
+//!   the computation dividend to the output, and narrowing output casts are C++17
+//!   implementation-defined rather than portable output-`MIN` sentinels.
+//! - `floor_divide` alone floors: float outputs use `floor(x/y)` (including mixed integers promoted
+//!   to `f64`), integer zero yields `0`, and signed `MIN/-1` returns the dividend before any signed
+//!   division or remainder. Arithmetic negation (`-a`, `ext_neg`) is likewise defined at the
+//!   signed-integer minimum (wrap).
+//! - Consuming and in-place floating-point remainder (`rt::rem(a, b)` owned forms, `x % owned`,
+//!   `rem_assign`/`%=`) takes the sign of the divisor (NumPy, through the shared remainder kernel),
+//!   while the CPU routes keep Rust `%` and take the dividend's sign. Integer consuming and
+//!   in-place remainders agree only for ordinary finite values; zero and `MIN % -1` use the device
+//!   sentinels above while the CPU panics.
 //! - `vecdot`/`vecdot_from` (same dtype) run on a planned reduction kernel that checks its layouts
 //!   up front. It refuses a destination that is not a dense row-major run in shape order
 //!   (`InvalidLayout`; rank 0 is accepted), a contracted part that is not one

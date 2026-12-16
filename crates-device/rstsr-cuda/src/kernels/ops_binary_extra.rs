@@ -9,7 +9,7 @@ use crate::prelude_dev::*;
 use rstsr_dtype_traits::DTypePromoteAPI;
 
 // /* #region rem + bitwise + shifts (B1/B2) */
-/// `rem`: int `%` with zero-divisor guard, NumPy float remainder
+/// `rem`: dividend-sign int `%` with zero/minimum guards, NumPy float remainder
 /// (sign-of-divisor), Gaussian complex remainder — `exprs::rem`
 /// carries the dispatch. Bounds follow the CPU's `Rem` table: all
 /// `CudaArith` dtypes (complex included; num-complex has `Rem`).
@@ -199,12 +199,12 @@ macro_rules! impl_assign_arith_cuda {
                 b: &CudaBuffer<TB>,
                 lb: &Layout<D>,
             ) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, "t[it]", "b[ib]");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "b[ib]");
                 elementwise::binary_assign_launch::<TA, TB>(self, a, la, b, lb, &expr)
             }
 
             fn op_muta_numb(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>, b: TB) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, "t[it]", "v");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "v");
                 elementwise::scalar_assign_launch::<TA, TB>(self, a, la, &b, &expr)
             }
         }
@@ -233,12 +233,12 @@ macro_rules! impl_assign_int_cuda {
                 b: &CudaBuffer<TB>,
                 lb: &Layout<D>,
             ) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, "t[it]", "b[ib]");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "b[ib]");
                 elementwise::binary_assign_launch::<TA, TB>(self, a, la, b, lb, &expr)
             }
 
             fn op_muta_numb(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>, b: TB) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, "t[it]", "v");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "v");
                 elementwise::scalar_assign_launch::<TA, TB>(self, a, la, &b, &expr)
             }
         }
@@ -249,8 +249,8 @@ impl_assign_int_cuda!(OpBitOrAssignAPI, '|');
 impl_assign_int_cuda!(OpBitAndAssignAPI, '&');
 impl_assign_int_cuda!(OpBitXorAssignAPI, '^');
 
-/// `rem_assign`: float-capable (the expression builder dispatches int
-/// `%` vs NumPy float remainder vs Gaussian complex remainder).
+/// `rem_assign`: float-capable (int dividend-sign `%`, NumPy float remainder,
+/// or Gaussian complex remainder).
 impl<TA, TB, D> OpRemAssignAPI<TA, TB, D> for DeviceCuda
 where
     Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>> + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>,
@@ -347,12 +347,12 @@ macro_rules! impl_rconsume_arith_cuda {
                 a: &CudaBuffer<TA>,
                 la: &Layout<D>,
             ) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TB::CNAME, "b[ib]", "t[it]");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TB::CNAME, "b[ib]", "t[it]");
                 elementwise::binary_assign_launch::<TB, TA>(self, b, lb, a, la, &expr)
             }
 
             fn op_muta_numb(&self, b: &mut CudaBuffer<TB>, lb: &Layout<D>, a: TA) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TB::CNAME, "v", "t[it]");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TB::CNAME, "v", "t[it]");
                 elementwise::scalar_assign_launch::<TB, TA>(self, b, lb, &a, &expr)
             }
         }
@@ -381,12 +381,12 @@ macro_rules! impl_rconsume_int_cuda {
                 a: &CudaBuffer<TA>,
                 la: &Layout<D>,
             ) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TB::CNAME, "b[ib]", "t[it]");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TB::CNAME, "b[ib]", "t[it]");
                 elementwise::binary_assign_launch::<TB, TA>(self, b, lb, a, la, &expr)
             }
 
             fn op_muta_numb(&self, b: &mut CudaBuffer<TB>, lb: &Layout<D>, a: TA) -> Result<()> {
-                let expr = crate::kernels::exprs::arith_bin($opchar, TB::CNAME, "v", "t[it]");
+                let expr = crate::kernels::exprs::arith_bin($opchar, TA::CNAME, TB::CNAME, TB::CNAME, "v", "t[it]");
                 elementwise::scalar_assign_launch::<TB, TA>(self, b, lb, &a, &expr)
             }
         }
@@ -430,7 +430,7 @@ macro_rules! impl_ext_arith_cuda {
                 let tc = <TA::Res as CudaDType>::CNAME;
                 let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "a[ia]")?;
                 let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "b[ib]")?;
-                let expr = crate::kernels::exprs::arith_bin($opchar, tc, &x, &y);
+                let expr = crate::kernels::exprs::arith_bin($opchar, tc, tc, tc, &x, &y);
                 elementwise::binary_launch::<TA::Res, TA, TB>(self, c, lc, a, la, b, lb, &expr)
             }
 
@@ -445,7 +445,7 @@ macro_rules! impl_ext_arith_cuda {
                 let tc = <TA::Res as CudaDType>::CNAME;
                 let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "t[it]")?;
                 let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "v")?;
-                let expr = crate::kernels::exprs::arith_bin($opchar, tc, &x, &y);
+                let expr = crate::kernels::exprs::arith_bin($opchar, tc, tc, tc, &x, &y);
                 elementwise::scalar_launch::<TA::Res, TA, TB>(self, c, lc, a, la, &b, &expr)
             }
 
@@ -460,7 +460,7 @@ macro_rules! impl_ext_arith_cuda {
                 let tc = <TA::Res as CudaDType>::CNAME;
                 let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "v")?;
                 let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "t[it]")?;
-                let expr = crate::kernels::exprs::arith_bin($opchar, tc, &x, &y);
+                let expr = crate::kernels::exprs::arith_bin($opchar, tc, tc, tc, &x, &y);
                 elementwise::scalar_launch::<TA::Res, TB, TA>(self, c, lc, b, lb, &a, &expr)
             }
         }

@@ -171,7 +171,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (338 tests)
+## Enabled subset (340 tests)
 
 | Category | Shared files |
 |---|---|
@@ -246,10 +246,26 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   behavior. `floor_divide` uses float `floor(x/y)` for float outputs (including
   mixed integers promoted to `f64`), returns zero for integer division by zero,
   and returns the signed dividend for `MIN/-1` before division or remainder.
+  Ordinary integer `/` truncates and integer `%` takes the dividend's sign;
+  division/remainder zero yields `0`, signed `MIN / -1` yields the dividend, and
+  `MIN % -1` yields `0`. The CPU reference devices panic on zero and signed
+  `MIN/-1` for `/` and `%` in debug and release builds.
   `entry_develop::test_ops_wave` covers mixed scalar/tensor methods, payloads,
   signed zeros, all signed widths, role/type cache separation, both device
   orders, strided/broadcast/empty layouts, and a non-singleton rank-five
   Generic layout whose planner classification is asserted by a unit test.
+- `entry_develop::test_ops_wave` pins signed division sentinels (including
+  `isize`) across borrowed/owned, scalar, assign, consuming and `with_output`
+  routes; unsigned zero/`MAX` controls; converted-width public scalars;
+  `ext_div` integer sentinels and mixed `i64`/`u64` to `f64` IEEE results; and
+  direct mixed computation-width cases. Narrowing outputs are measured CUDA
+  values, not portable C++17 sentinels. Signed-char/short minimum arms apply only
+  when both operands and the output are that same type; wider outputs use C
+  integer promotion. The remainder audit found no production
+  gap: exact-expression tests and runtime routes cover the existing zero/`-1`
+  guard, dividend-sign integer results, and tensor `%` tensor matmul versus
+  scalar `%` remainder. Shared arithmetic tests add only non-edge sign/role
+  cases, so CPU panic cells stay in this device-only module.
 - Elementwise `maximum`/`minimum`/`clip` return the second operand on equal
   values (including `+0.0`/`-0.0`), matching the CPU `ExtReal` house rule;
   `minimum`/`maximum` reductions stay order-independent on the device.
