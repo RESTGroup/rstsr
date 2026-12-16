@@ -29,7 +29,9 @@ mod cho_factor;
 mod cho_solve;
 mod cholesky;
 mod det;
+mod eig;
 mod eigh;
+mod eigvals;
 mod eigvalsh;
 mod generalized_eigh;
 mod inv;
@@ -73,4 +75,21 @@ pub(crate) fn general_solve_oracle(
     b: TensorView<'_, c64, DeviceBLAS, impl DimAPI>,
 ) -> Option<Tensor<c64, DeviceBLAS, IxD>> {
     Some(rt::linalg::solve_general((a, b)))
+}
+
+/// HIP implements standard right eigenvectors only.
+pub(crate) fn eig_left_supported() -> bool {
+    false
+}
+/// Generalized QZ is not translated on HIP.
+pub(crate) fn eig_generalized_supported() -> bool {
+    false
+}
+/// The generic `Xgeev` route is queried from the loaded hipSOLVER.
+pub(crate) fn eig_standard_supported() -> bool {
+    rstsr_hip::cusolver_wrap::geev_available()
+}
+/// hipSOLVER leaves an in-order mutable A intact; callers must still treat it as scratch.
+pub(crate) fn eig_mutable_input_destroyed() -> bool {
+    false
 }

@@ -164,6 +164,64 @@ pub(crate) struct SygvdEntry {
     pub(crate) sygvd: Sygvd,
 }
 
+/// `cusolverDnXgeev_bufferSize`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) type GeevBufferSize = unsafe extern "C" fn(
+    cusolverDnHandle_t,
+    cusolverDnParams_t,
+    cusolverEigMode_t,
+    cusolverEigMode_t,
+    i64,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *const c_void,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *const c_void,
+    i64,
+    cudaDataType,
+    *mut usize,
+    *mut usize,
+) -> cusolverStatus_t;
+
+/// `cusolverDnXgeev`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) type Geev = unsafe extern "C" fn(
+    cusolverDnHandle_t,
+    cusolverDnParams_t,
+    cusolverEigMode_t,
+    cusolverEigMode_t,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    i64,
+    cudaDataType,
+    *mut c_void,
+    usize,
+    *mut c_void,
+    usize,
+    *mut c_int,
+) -> cusolverStatus_t;
+
+/// The standard non-symmetric eigensolver and its workspace query.
+#[derive(Clone, Copy)]
+pub(crate) struct GeevEntry {
+    pub(crate) buffer_size: GeevBufferSize,
+    pub(crate) geev: Geev,
+}
+
 /// The Hermitian solve and its workspace query.
 #[derive(Clone, Copy)]
 pub(crate) struct HermitianSolveEntry {
@@ -179,6 +237,8 @@ const XHETRS: &[u8] = b"cusolverDnXhetrs\0";
 const XHETRS_BUFFER_SIZE: &[u8] = b"cusolverDnXhetrs_bufferSize\0";
 const XSYGVD: &[u8] = b"cusolverDnXsygvd\0";
 const XSYGVD_BUFFER_SIZE: &[u8] = b"cusolverDnXsygvd_bufferSize\0";
+const XGEEV: &[u8] = b"cusolverDnXgeev\0";
+const XGEEV_BUFFER_SIZE: &[u8] = b"cusolverDnXgeev_bufferSize\0";
 
 #[cfg(not(rstsr_hip))]
 const INDEFINITE_REQUIREMENT: &str = "CUDA 13.4 or newer";
@@ -192,6 +252,10 @@ const HERMITIAN_SOLVE_REQUIREMENT: &str = "hipSOLVER generic Xhetrs support";
 const SYGVD_REQUIREMENT: &str = "CUDA 13.2 or newer";
 #[cfg(rstsr_hip)]
 const SYGVD_REQUIREMENT: &str = "hipSOLVER generic Xsygvd support";
+#[cfg(not(rstsr_hip))]
+pub(crate) const GEEV_REQUIREMENT: &str = "CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer";
+#[cfg(rstsr_hip)]
+pub(crate) const GEEV_REQUIREMENT: &str = "hipSOLVER generic Xgeev support";
 
 /// Whether the generic factorization of the symmetric (`hermitian == false`)
 /// or Hermitian form is reachable: the pin first, then the loaded library. A
@@ -231,6 +295,21 @@ pub(crate) fn sygvd_available() -> bool {
     }
     static CACHE: OnceLock<bool> = OnceLock::new();
     *CACHE.get_or_init(|| resolve::<SygvdBufferSize>(XSYGVD_BUFFER_SIZE, SYGVD_REQUIREMENT).is_ok())
+}
+
+/// Whether the generic non-symmetric eigensolver is reachable: the pin first,
+/// then the loaded library. The default mode asks the loaded library for the
+/// symbol, so a runtime with `Xgeev` (CUDA 12.6 Update 2, cuSOLVER 11.7, or
+/// newer) is accepted whatever cudarc pin the build used. On HIP the same probe
+/// asks for `hipsolverDnXgeev`.
+pub(crate) fn geev_available() -> bool {
+    match gate() {
+        Gate::Legacy => return false,
+        Gate::Generic => return true,
+        Gate::Auto => {},
+    }
+    static CACHE: OnceLock<bool> = OnceLock::new();
+    *CACHE.get_or_init(|| resolve::<GeevBufferSize>(XGEEV_BUFFER_SIZE, GEEV_REQUIREMENT).is_ok())
 }
 
 /// The factorization entry of the symmetric or the Hermitian form, resolved
@@ -277,6 +356,20 @@ pub(crate) fn sygvd_entry() -> Result<SygvdEntry> {
         sygvd: resolve(XSYGVD, SYGVD_REQUIREMENT)?,
     };
     let _ = SYGVD.set(entry);
+    Ok(entry)
+}
+
+/// The non-symmetric eigensolver entry, resolved once per process.
+pub(crate) fn geev_entry() -> Result<GeevEntry> {
+    static GEEV: OnceLock<GeevEntry> = OnceLock::new();
+    if let Some(entry) = GEEV.get() {
+        return Ok(*entry);
+    }
+    let entry = GeevEntry {
+        buffer_size: resolve(XGEEV_BUFFER_SIZE, GEEV_REQUIREMENT)?,
+        geev: resolve(XGEEV, GEEV_REQUIREMENT)?,
+    };
+    let _ = GEEV.set(entry);
     Ok(entry)
 }
 
@@ -424,10 +517,65 @@ mod linked {
             device_bytes: *mut usize,
             host_bytes: *mut usize,
         ) -> cusolverStatus_t;
+        // `dynamic-linking` links these declarations; Xgeev arrived in CUDA 12.6
+        // Update 2 (cuSOLVER 11.7), and 12.8 is cudarc's first pin that guarantees
+        // it, so `cusolver_xgeev` is set from 12.8 on. The default build probes the
+        // loaded library and does not depend on this pin.
+        #[cfg(cusolver_xgeev)]
+        fn cusolverDnXgeev(
+            handle: cusolverDnHandle_t,
+            params: cusolverDnParams_t,
+            jobvl: cusolverEigMode_t,
+            jobvr: cusolverEigMode_t,
+            n: i64,
+            data_type_a: cudaDataType,
+            a: *mut c_void,
+            lda: i64,
+            data_type_w: cudaDataType,
+            w: *mut c_void,
+            data_type_vl: cudaDataType,
+            vl: *mut c_void,
+            ldvl: i64,
+            data_type_vr: cudaDataType,
+            vr: *mut c_void,
+            ldvr: i64,
+            compute_type: cudaDataType,
+            buffer_on_device: *mut c_void,
+            device_bytes: usize,
+            buffer_on_host: *mut c_void,
+            host_bytes: usize,
+            info: *mut c_int,
+        ) -> cusolverStatus_t;
+        #[cfg(cusolver_xgeev)]
+        fn cusolverDnXgeev_bufferSize(
+            handle: cusolverDnHandle_t,
+            params: cusolverDnParams_t,
+            jobvl: cusolverEigMode_t,
+            jobvr: cusolverEigMode_t,
+            n: i64,
+            data_type_a: cudaDataType,
+            a: *const c_void,
+            lda: i64,
+            data_type_w: cudaDataType,
+            w: *const c_void,
+            data_type_vl: cudaDataType,
+            vl: *const c_void,
+            ldvl: i64,
+            data_type_vr: cudaDataType,
+            vr: *const c_void,
+            ldvr: i64,
+            compute_type: cudaDataType,
+            device_bytes: *mut usize,
+            host_bytes: *mut usize,
+        ) -> cusolverStatus_t;
     }
 
     /// The address of `symbol` in the build: `None` when the entry is not one
     /// this module declares.
+    // With no enabled `X` entry for the pin (for example CUDA 12.6, whose
+    // `Xgeev` declarations wait for 12.8), every arm is cfg'd out and the
+    // final `Some` is unreachable; keep that conservative build warning-free.
+    #[allow(unreachable_code)]
     pub(super) fn address(symbol: &'static [u8]) -> Option<*const c_void> {
         let address: *const c_void = match symbol {
             #[cfg(cusolver_x_symbols)]
@@ -446,6 +594,10 @@ mod linked {
             sym if sym == XSYGVD => cusolverDnXsygvd as *const c_void,
             #[cfg(cusolver_xsygvd)]
             sym if sym == XSYGVD_BUFFER_SIZE => cusolverDnXsygvd_bufferSize as *const c_void,
+            #[cfg(cusolver_xgeev)]
+            sym if sym == XGEEV => cusolverDnXgeev as *const c_void,
+            #[cfg(cusolver_xgeev)]
+            sym if sym == XGEEV_BUFFER_SIZE => cusolverDnXgeev_bufferSize as *const c_void,
             _ => return None,
         };
         Some(address)
@@ -477,7 +629,8 @@ fn resolve<T: Copy>(symbol: &'static [u8], required: &'static str) -> Result<T> 
                 crate::backend::LIBSOLVER
             ));
         }
-        cudarc::cusolver::sys::culib().get::<T>(symbol).map(|symbol| *symbol)
+        let lookup = display_symbol_name(name);
+        cudarc::cusolver::sys::culib().get::<T>(lookup.as_bytes()).map(|symbol| *symbol)
     };
     #[cfg(feature = "dynamic-linking")]
     let resolved = linked::address(symbol).ok_or(()).map(|address| {
@@ -537,6 +690,7 @@ mod tests {
             assert!(indefinite_available(true));
             assert!(hermitian_solve_available());
             assert!(sygvd_available());
+            assert!(geev_available());
         }
         {
             let _pin = forced_gate(Gate::Legacy);
@@ -544,6 +698,7 @@ mod tests {
             assert!(!indefinite_available(true));
             assert!(!hermitian_solve_available());
             assert!(!sygvd_available());
+            assert!(!geev_available());
         }
     }
 }

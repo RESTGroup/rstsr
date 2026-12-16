@@ -32,10 +32,11 @@
 //! axes than `a` is rejected there with `InvalidLayout` (use dynamic dims for
 //! that broadcast).
 //!
-//! The inputs are consumed as scratch: an in-order owned or mutable input is
-//! destroyed by the per-slice driver call when its batch needs no broadcast
-//! (`GEEV`/`GGEV` overwrite it; nothing is written back); every other input
-//! is copied into the call order.
+//! The inputs are consumed as scratch: an in-order owned or mutable input may
+//! be overwritten by the per-slice driver call when its batch needs no
+//! broadcast (`GEEV`/`GGEV` overwrite it on CPU and cuSOLVER; hipSOLVER may
+//! leave it intact; nothing is written back); every other input is copied into
+//! the call order. Treat every input as destroyed.
 //!
 //! See also [`eigvals`](crate::linalg_auto_impl::eigvals).
 

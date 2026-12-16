@@ -7,6 +7,7 @@
 
 use crate::backend::dtype::CudaDType;
 use crate::backend::linalg::blas3::trsm::{TRSM, ZTRSM};
+use crate::backend::linalg::lapack_eig::geev::GEEV;
 use crate::backend::linalg::lapack_qr::geqrf::{DGEQRF, ZGEQRF};
 use crate::backend::linalg::lapack_qr::orgqr::{DORGQR, ZORGQR};
 use crate::backend::linalg::lapack_solve::potrf::POTRF;
@@ -1050,4 +1051,80 @@ fn geqrf_zero_size_has_no_reflectors() {
         assert_eq!(h.view().shape(), &[m, n]);
         assert_eq!(tau.shape(), &[m.min(n)]);
     }
+}
+
+fn rotation_f64(order: FlagOrder, dev: &DeviceCuda, padded: bool) -> Tensor<f64, DeviceCuda, Ix2> {
+    if !padded {
+        return upload(&[vec![0.0, -1.0], vec![1.0, 0.0]], order, dev);
+    }
+    let rows: Vec<Vec<f64>> = (0..4)
+        .map(|i| {
+            (0..4)
+                .map(|j| {
+                    if (i, j) == (1, 2) {
+                        -1.0
+                    } else if (i, j) == (2, 1) {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    upload(&rows, order, dev)
+}
+
+fn check_rotation_eig<R: num::Float + core::fmt::Debug>(w: &[Complex<R>], v: &[Complex<R>]) {
+    let tol = R::epsilon() * R::from(256.0).unwrap();
+    assert!(w.iter().any(|z| (z.im.abs() - R::one()).abs() < tol), "{w:?}");
+    for j in 0..2 {
+        let av0 = -v[2 + j];
+        let av1 = v[j];
+        assert!((av0 - w[j] * v[j]).norm() < tol);
+        assert!((av1 - w[j] * v[2 + j]).norm() < tol);
+    }
+}
+
+#[test]
+fn geev_builders_padded_layouts_and_ownership() {
+    require_geev!();
+    let dev = DeviceCuda::default();
+    for order in [RowMajor, ColMajor] {
+        for padded in [false, true] {
+            let base = rotation_f64(order, &dev, padded);
+            let a = if padded { base.i((1..3, 1..3)).into_dim::<Ix2>() } else { base.view() };
+            assert_eq!(a.layout().offset() > 0, padded);
+            if padded {
+                assert!(a.layout().stride()[0] > 2 || a.layout().stride()[1] > 2);
+            }
+            let before = host_nd(&a);
+            let (w, vr) = GEEV::default().a(a.view()).build().unwrap().run().unwrap();
+            assert_eq!(host_nd(&a), before, "read-only A is preserved: {order:?}, padded={padded}");
+            check_rotation_eig(&host_nd(&w), &host_nd(vr.as_ref().unwrap()));
+
+            let mut base = rotation_f64(order, &dev, padded);
+            let mut a = if padded { base.slice_mut((1..3, 1..3)).into_dim::<Ix2>() } else { base.view_mut() };
+            let ptr = a.as_ptr() as usize;
+            let (w, vr) = GEEV::default().a(a.view_mut()).build().unwrap().run().unwrap();
+            assert_eq!(a.as_ptr() as usize, ptr, "mutable A is consumed in place");
+            check_rotation_eig(&host_nd(&w), &host_nd(vr.as_ref().unwrap()));
+        }
+    }
+}
+
+#[test]
+fn geev_complex_row_major_output_scratch_and_values_only() {
+    require_geev!();
+    let dev = DeviceCuda::default();
+    let c = |re: f64, im: f64| Complex::new(re, im);
+    let a =
+        rt::asarray((vec![c(0.0, 0.0), c(-1.0, 0.0), c(1.0, 0.0), c(0.0, 0.0)], [2, 2].c(), &dev)).into_dim::<Ix2>();
+    let before = host_nd(&a);
+    let (w, vr) = GEEV::default().a(a.view()).build().unwrap().run().unwrap();
+    check_rotation_eig(&host_nd(&w), &host_nd(vr.as_ref().unwrap()));
+    assert_eq!(host_nd(&a), before);
+    let values = GEEV::default().a(a.view()).right(false).build().unwrap().run().unwrap();
+    assert!(values.1.is_none());
+    assert_eq!(host_nd(&values.0), host_nd(&w));
 }

@@ -5,6 +5,7 @@ pub mod blas3;
 pub mod cross;
 pub mod func_impl;
 pub mod info;
+pub mod lapack_eig;
 pub mod lapack_eigh;
 pub mod lapack_qr;
 pub mod lapack_solve;

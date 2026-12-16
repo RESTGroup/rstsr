@@ -1,6 +1,6 @@
 Linear algebra on [`DeviceHip`](crate::DeviceHip), with hipBLAS/hipBLASLt BLAS-3
 operations and the hipSOLVER builders under `lapack_solve`, `lapack_eigh`,
-`lapack_qr`, and `lapack_svd`.
+`lapack_eig`, `lapack_qr`, and `lapack_svd`.
 
 The builders retain the shared device-info and poison protocol. Set the device
 `linalg_check_info` flag when a call should synchronously return an error;
@@ -10,8 +10,12 @@ before the vendor call.
 
 The [crate support statement](crate) is authoritative for unsupported routines:
 HIP refuses f64/c32/c64 symmetric solves with right-hand sides, complex
-Hermitian LDL, and non-finite factorization operands before unsafe vendor calls.
+Hermitian LDL, left/both-sided and generalized standard `eig`/`eigvals`
+requests, and non-finite factorization operands before unsafe vendor calls.
 These are explicit capability or safety refusals, not silent CPU fallbacks.
+Standard `eig`/`eigvals` use `hipsolverDnXgeev` when the loaded hipSOLVER
+exports it; hipSOLVER leaves a mutable input intact, so callers must still
+treat it as scratch.
 
 ```rust
 use rstsr::prelude::*;

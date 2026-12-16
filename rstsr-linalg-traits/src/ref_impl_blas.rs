@@ -167,7 +167,8 @@ where
 /* #region eig */
 
 /// Eigenvalues (and the requested eigenvector blocks) of one 2-D matrix; the
-/// input is consumed as scratch (destroyed by `GEEV`).
+/// input is consumed as scratch (overwritten by `GEEV` where the backend
+/// writes it back).
 pub fn ref_impl_eig_simple_f<T, B>(
     a: TensorReference<'_, T, B, Ix2>,
     left: bool,

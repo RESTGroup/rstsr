@@ -147,3 +147,30 @@ pub(crate) fn leading_block<T: Copy>(flat: &[T], n: usize, full: usize) -> Vec<T
     }
     out
 }
+
+/// Whether the device implements left and both-sided standard eigenvectors.
+#[allow(dead_code)]
+pub(crate) fn eig_left_supported() -> bool {
+    true
+}
+
+/// Whether the device implements the generalized eigenvalue problem.
+#[allow(dead_code)]
+pub(crate) fn eig_generalized_supported() -> bool {
+    true
+}
+
+/// Whether the device solves the standard `eig`/`eigvals` at all: a device
+/// whose runtime lacks the route skips those bodies instead of failing (the
+/// CUDA roots answer with the driver's own availability query).
+#[allow(dead_code)]
+pub(crate) fn eig_standard_supported() -> bool {
+    true
+}
+
+/// Whether an in-order mutable input is overwritten by the driver call.
+/// Callers must treat the buffer as scratch either way.
+#[allow(dead_code)]
+pub(crate) fn eig_mutable_input_destroyed() -> bool {
+    true
+}

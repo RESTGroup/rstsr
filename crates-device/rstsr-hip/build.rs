@@ -25,6 +25,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(cutensor_dynamic_loading)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_x_symbols)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_xsygvd)");
+    println!("cargo:rustc-check-cfg=cfg(cusolver_xgeev)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_emulation_math)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_fixedpoint_mantissa)");
 

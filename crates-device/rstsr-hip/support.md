@@ -90,7 +90,7 @@ crates share one physical implementation; see ADR-0018):
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report
   (`Display` of `ComputeCapabilities` names HIP libraries and `gfx` arch).
-- **Linalg**: the 23 current linalg entries and their solver routes, with the
+- **Linalg**: the 25 current linalg entries and their solver routes, with the
   HIP-specific policies and refusals below.
 - **Facade**: `rstsr` `hip` / `hiptensor` features, `rt::hip` prelude, and the
   canonical HIP aliases (`DeviceHip`, `HipBuffer`, `HipStreamObj`, `HipEvent`,
@@ -126,6 +126,25 @@ part zeroed **on the device** before standard and typed generalized
 eigensolver calls. With that fix, **c32 and c64 standard and generalized
 `eigh` / `eigvalsh` are supported and tested**; no complex-eigh capability
 guard remains. The canonicalization is HIP-only; CUDA is unchanged.
+
+## Standard non-symmetric eigensolvers (`eig`, `eigvals`)
+
+Standard `eig` and `eigvals` use hipSOLVER's `hipsolverDnXgeev` for `f32`,
+`f64`, `c32` and `c64`, in both storage orders, including padded, strided and
+batched inputs. The default build probes the loaded hipSOLVER for the symbol
+at run time (`cusolver_wrap::geev_available`), so a runtime without it declines
+with `UnImplemented`. A `dynamic-linking` HIP build does not link the generic
+`Xgeev` declarations (they are CUDA-gated), so these entries are refused in
+that configuration.
+
+The supported forms are standard right eigenvectors and eigenvalues, or the
+standard homogeneous spectrum (`beta = 1`). Left/both-sided and generalized
+requests are refused with `UnImplemented` before any vendor call, as on CUDA.
+Unlike CPU and cuSOLVER, hipSOLVER leaves an in-order mutable `A` intact; the
+input is still scratch and must be treated as destroyed, and no result is
+written back. The driver adds no host finite check, host `info` read-back or
+extra synchronization by default; `linalg_check_info` opts into the shared
+poison/raise protocol. The CUDA nonfinite measurements are not a HIP claim.
 
 ## Current refusals
 
@@ -168,6 +187,11 @@ inputs (the refusal tests also assert input preservation):
 - **complex Hermitian `ldl` (c64/c32)**: hipSOLVER lacks
   `Xhetrf`/`Xhetrs`, and the legacy complex `?sytrf` is symmetric, not
   Hermitian. Complex-symmetric LDL remains supported.
+- **left/both-sided and generalized `eig`/`eigvals`**: only standard right
+  eigenvectors and the standard spectrum are implemented; these requests are
+  refused before any vendor call. Under `dynamic-linking`, standard
+  `eig`/`eigvals` are also refused because the generic `Xgeev` symbol is not
+  linked.
 
 These are library limitations of the tested hipSOLVER/rocSOLVER versions, not
 permanent API decisions; they are re-examined when the vendor ships the
@@ -201,10 +225,12 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 ## Test surface
 
 Real entries: `entry_row_hip` (shared core conformance), `entry_linalg_hip`
-(shared linalg conformance), `entry_develop` (HIP contracts: expected
+(shared linalg conformance, including standard `eig`/`eigvals`),
+`entry_develop` (HIP contracts: expected
   refusals including the non-finite factorization-operand guard,
-  complex-eigh manifest regression, GEMM workspace selection, hipTensor
-  capability probing, and mandatory two-GPU coverage),
+  complex-eigh manifest regression, standard-eig hardware contracts, GEMM
+  workspace selection, hipTensor capability probing, and mandatory two-GPU
+  coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected
 refusals are listed in [`tests/README.md`](tests/README.md). CI
 (`tier3-hip.yml`) compiles and host-tests only; the hardware runs happen on an

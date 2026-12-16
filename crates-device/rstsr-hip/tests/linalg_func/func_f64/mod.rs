@@ -12,7 +12,8 @@ pub use rstsr_test_manifest::get_vec;
 
 // the host copy of a result, for the tests' element reads
 pub(crate) use super::{
-    called_triangle, host, host_row_major, other_triangle, perm_vec, perm_vec_f64, raw_vec, stack_tensor, stacked,
+    called_triangle, host, host_row_major, leading_block, other_triangle, perm_vec, perm_vec_f64, raw_vec,
+    stack_tensor, stacked,
 };
 use rstsr_hip::prelude_dev::CudaRuntimeFlags;
 
@@ -23,7 +24,9 @@ mod cho_factor;
 mod cho_solve;
 mod cholesky;
 mod det;
+mod eig;
 mod eigh;
+mod eigvals;
 mod eigvalsh;
 mod inv;
 mod ldl;
@@ -77,4 +80,21 @@ pub(crate) fn symmetric_solve_oracle(
     // HIP's f64 SYSV solve is refused with a right-hand side; see `entry_develop`.
     let _ = (a, b);
     None
+}
+
+/// HIP implements standard right eigenvectors only.
+pub(crate) fn eig_left_supported() -> bool {
+    false
+}
+/// Generalized QZ is not translated on HIP.
+pub(crate) fn eig_generalized_supported() -> bool {
+    false
+}
+/// The generic `Xgeev` route is queried from the loaded hipSOLVER.
+pub(crate) fn eig_standard_supported() -> bool {
+    rstsr_hip::cusolver_wrap::geev_available()
+}
+/// hipSOLVER leaves an in-order mutable A intact; callers must still treat it as scratch.
+pub(crate) fn eig_mutable_input_destroyed() -> bool {
+    false
 }

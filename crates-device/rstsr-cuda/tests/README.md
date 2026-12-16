@@ -5,14 +5,14 @@ This crate has two conformance entries, `entry_row_cuda` and
 issue-regression entry, `tests_issues`. `entry_row_cuda`
 runs the device-agnostic `core_func/` body shared with `rstsr-core`, plus
 selected shared issue regressions; `entry_linalg_cuda` runs the shared linalg
-body for the twenty-three entries that have one (see
+body for the twenty-five entries that have one (see
 [Linalg conformance body](#linalg-conformance-body)). The BLAS driver
 conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 
 | Target | Body | Notes |
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
-| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-three shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
+| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-five shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files; a backend-neutral subset is symlinked into `rstsr-hip/tests/entry_develop/`) | development/hardware tests; add new CUDA development tests here |
 | `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
@@ -94,9 +94,9 @@ compiled subset explicit in one entry file.
 
 ## Linalg conformance body
 
-`entry_linalg_cuda` runs the shared `rt::linalg` body (206 tests, real and
-complex) for the twenty-three entries: `cholesky`, `cho_factor`, `cho_solve`,
-`solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`,
+`entry_linalg_cuda` runs the shared `rt::linalg` body (real and complex) for
+the twenty-five entries: `cholesky`, `cho_factor`, `cho_solve`,
+`solve_triangular`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`,
 `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
 `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
 `matrix_norm`. Every test file of `linalg_func/` is a symlink to the
@@ -107,16 +107,35 @@ device's default order; `host_row_major` when the values meet row-major
 fixture data), reads a buffer whole with `raw_vec` (one D2H), and
 checks a triangle with
 `rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
-directly. The eigensolver files carry no device hook: their
-cells are the BLAS devices' fingerprint values (1024 x 1024; the c64
-generalized cells at 128) and the residual/orthogonality checks on 5 x 5
-stacks.
+directly. The symmetric eigensolver files carry no device hook: their cells
+are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized
+cells at 128) and the residual/orthogonality checks on 5 x 5 stacks. The
+non-symmetric `eig`/`eigvals` files use explicit capability hooks:
+`eig_left_supported` and `eig_generalized_supported` default to full CPU
+behavior and are false in the CUDA roots, and `eig_standard_supported`
+defaults to full CPU behavior and answers in the CUDA roots with the GEEV
+driver's runtime query (`cusolver_wrap::geev_available`), so a runtime older
+than CUDA 12.6 Update 2 (cuSOLVER 11.7) skips the standard bodies instead of
+failing them. `eig_mutable_input_destroyed` records whether the driver
+overwrites an in-order mutable `A` (true on CUDA and the CPU backends; false
+on HIP, where hipSOLVER leaves it intact), and the destruction assertions run
+only when it is true. The shared bodies are not forked;
+`entry_develop::test_linalg_eig` covers all four dtypes, paired signs,
+residuals, homogeneous output, empty inputs, refusals and ownership. GEEV
+nonfinite inputs pass through with `info` often 0 and no host finite check;
+its poison/raise contract is covered at the kernel/report level only, not
+end-to-end through a failing Xgeev call. The driver seam's invalid
+`jobvr`/VR pairings and negative real VR strides are bounded unit tests in
+`driver_impl::cusolver::eig::xgeev`.
 
 - `linalg_func/func_f64/mod.rs` and `func_c64/mod.rs` are the two real files
   (the dedicated-file exception of ADR-0012): they list the shared-body
   modules — the entry set in `func_f64`, and in `func_c64` the same set plus
   the shared `generalized_eigh` — and carry the device hooks of the shared
-  tests — `raising_device` (a failed factorization raises only under the
+  tests — `eig_left_supported`/`eig_generalized_supported` (false on CUDA),
+  `eig_standard_supported` (the runtime query `cusolver_wrap::geev_available`),
+  `eig_mutable_input_destroyed` (true on CUDA: in-order mutable `A` is
+  overwritten), `raising_device` (a failed factorization raises only under the
   `linalg_check_info` flag), `DESTRUCTIVE_FAIL_IS_NAN` (the memory device's
   NaN fill) and the solve oracles (`Some`: the device implements
   `solve_general` and `solve_symmetric`).

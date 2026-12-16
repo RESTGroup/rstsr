@@ -31,6 +31,7 @@ fn main() {
     println!("cargo:rustc-check-cfg=cfg(cutensor_dynamic_loading)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_x_symbols)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_xsygvd)");
+    println!("cargo:rustc-check-cfg=cfg(cusolver_xgeev)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_emulation_math)");
     println!("cargo:rustc-check-cfg=cfg(cusolver_fixedpoint_mantissa)");
 
@@ -58,6 +59,12 @@ fn main() {
     if (major, minor) >= (13, 2) {
         println!("cargo:rustc-cfg=cusolver_xsygvd");
     }
+    // Xgeev arrived in CUDA 12.6 Update 2 (cuSOLVER 11.7), not in 12.6 GA.
+    // cudarc has no pin between 12.6 and 12.8, so the linked declarations require
+    // 12.8+; the default build probes the loaded library instead.
+    if xgeev_linked(Some((major, minor))) {
+        println!("cargo:rustc-cfg=cusolver_xgeev");
+    }
     if cutensor_bindings(Some((major, minor))) {
         println!("cargo:rustc-cfg=cutensor_bindings");
         // Under `dynamic-linking` cudarc links `-lcutensor` and drops `culib()`, so the compute
@@ -72,6 +79,13 @@ fn main() {
 /// pin from 12.0 up (cudarc compiles the module out for the 11.4-11.8 pins).
 fn cutensor_bindings(version: Option<(u32, u32)>) -> bool {
     version.is_some_and(|(major, _)| major >= 12)
+}
+
+/// Whether the `cusolver_xgeev` cfg may declare and link `cusolverDnXgeev`: the
+/// generic non-symmetric eigensolver arrived in CUDA 12.6 Update 2 (cuSOLVER
+/// 11.7), which cudarc cannot pin; 12.8 is the first pin that guarantees it.
+fn xgeev_linked(version: Option<(u32, u32)>) -> bool {
+    version.is_some_and(|(major, minor)| (major, minor) >= (12, 8))
 }
 
 /// `(major, minor)` of the CUDA version `cudarc` binds, or `None` when it cannot be told (nvcc
@@ -191,6 +205,18 @@ mod tests {
         assert!(!super::cutensor_bindings(Some((11, 4))));
         assert!(!super::cutensor_bindings(Some((0, 0))));
         assert!(!super::cutensor_bindings(None));
+    }
+
+    /// The linked `Xgeev` declarations need the first cudarc pin that guarantees the symbols
+    /// (12.8); 12.6 GA predates them and the default build probes at run time instead.
+    #[test]
+    fn xgeev_linked_requires_the_cuda_12_8_pin() {
+        assert!(!super::xgeev_linked(Some((12, 6))));
+        assert!(!super::xgeev_linked(Some((10, 0))));
+        assert!(!super::xgeev_linked(None));
+        assert!(super::xgeev_linked(Some((12, 8))));
+        assert!(super::xgeev_linked(Some((12, 9))));
+        assert!(super::xgeev_linked(Some((13, 0))));
     }
 
     /// Any pin cudarc supports resolves without a list to extend; the highest enabled pin wins, and

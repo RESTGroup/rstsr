@@ -1,6 +1,7 @@
 //! HIP development tests: HIP-specific numeric refusals, the complex-f32 eigh manifest
-//! regression, the GEMM workspace selection, the hipTensor baseline probe and the two-GPU
-//! ordinal/copy tests — plus the shared device development modules symlinked from
+//! regression, standard-eig hardware contracts, the GEMM workspace selection, the hipTensor
+//! baseline probe and the two-GPU ordinal/copy tests — plus the shared device development
+//! modules symlinked from
 //! `rstsr-cuda/tests/entry_develop` (see `tests/README.md` for the included/excluded matrix).
 
 use rstsr::prelude::*;
@@ -25,6 +26,18 @@ macro_rules! require_device {
     () => {
         if !crate::backend::registry::is_available() {
             eprintln!("skipping: no device visible");
+            return;
+        }
+    };
+}
+
+/// Skip the current test unless the visible runtime exports the generic
+/// `Xgeev` route, the read-only query the GEEV driver itself makes.
+macro_rules! require_geev {
+    () => {
+        require_device!();
+        if !crate::backend::cusolver_wrap::geev_available() {
+            eprintln!("skipping: the runtime has no generic Xgeev route (hipSOLVER)");
             return;
         }
     };
@@ -69,6 +82,7 @@ mod test_device_basic;
 mod test_host_read;
 mod test_kernels;
 mod test_linalg_builders;
+mod test_linalg_eig;
 mod test_linalg_entries;
 mod test_matmul_forms;
 mod test_matmul_naive;
