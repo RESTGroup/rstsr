@@ -111,6 +111,9 @@ pub mod core_func {
         #[path = "test_indexing.rs"]
         pub mod test_indexing;
 
+        #[path = "test_index_put_mask_assign.rs"]
+        pub mod test_index_put_mask_assign;
+
         #[path = "test_mask_select.rs"]
         pub mod test_mask_select;
     }

@@ -225,6 +225,12 @@ where
 /// the visit order — the device default order — decides the winner (the last
 /// write wins). Implementations may parallelize over positions with disjoint
 /// destinations while preserving that order for duplicates.
+///
+/// Direct-call preconditions: `a` (the destination) must not share storage with
+/// `value` or any indexer buffer, since the scatter reads them while writing
+/// `a`. Race-free per-base parallelism requires `base_layout` to be the
+/// non-indexed subspace of `la`, with integer selections folded into its offset
+/// (a `NewAxis` stride-0 entry is allowed).
 pub trait DeviceArrayIndexAssignAPI<TC, TA = TC>
 where
     Self: DeviceAPI<TC> + DeviceAPI<TA> + DeviceRawAPI<usize>,

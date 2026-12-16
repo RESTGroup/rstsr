@@ -1389,6 +1389,12 @@ where
 /// from the last axis under [`RowMajor`] and from the first axis under
 /// [`ColMajor`], so a value accepted by one order may be rejected by the other.
 ///
+/// Repeated indices are allowed. Each selected slice is written in `indices` order, so when an
+/// index occurs more than once, the last occurrence in `indices` wins. That winner is independent
+/// of the device default order; only the broadcast acceptance of `value` above is order-specific.
+/// `value` still has to match the full selection shape, including slices overwritten by a later
+/// duplicate.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`&mut TensorAny<R, T, B, D>`](TensorAny): the destination tensor.

@@ -17,7 +17,7 @@ fn dev() -> DeviceType {
 }
 
 /// Logical row-major values of a tensor, independent of its memory layout.
-fn logical<T: Clone>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
+fn logical<T: Clone + Copy>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
     let shape = tensor.shape().clone();
     let n: usize = shape.iter().product();
     let mut out = Vec::with_capacity(n);

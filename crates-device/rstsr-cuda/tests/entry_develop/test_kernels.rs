@@ -2917,10 +2917,8 @@ fn owned_binary_operands_vs_cpu() {
 /// - a **middle** axis of a 3-D array, where the indirect axis is neither first nor last;
 /// - a transposed input, indexed along both its fast and its slow axis;
 /// - a repeated index for the select — legal, and the CPU does it too;
+/// - duplicate indices for the put — the last occurrence wins, as on the CPU;
 /// - an in-place put, which must leave every unselected element untouched.
-///
-/// The error path is the other half of the contract: duplicate indices on a put are refused rather
-/// than raced, because the CPU's answer (last write wins) needs an order that threads do not have.
 #[test]
 fn index_select_and_put_vs_cpu() {
     require_device!();
@@ -3006,17 +3004,31 @@ fn index_select_and_put_vs_cpu() {
     rt::index_put(&mut got_t, 1, vec![4isize, 1], &v1);
     assert_eq!(host_nd(&got_t), host_nd(&want_t), "index_put into a strided destination");
 
-    // (7) duplicates on a put: refused, with the index named
+    // (7) duplicates on a put: the last occurrence in `indices` wins, matching the CPU
     let mut dup = a_cpu.to_device(&d);
     let v2_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(m * 2, 155), &dcpu)).into_shape([m, 2]);
     let v2 = v2_cpu.to_device(&d);
-    match rt::index_put_f(&mut dup, 1, vec![2isize, 2], &v2) {
-        Ok(()) => panic!("repeated indices should be refused"),
-        Err(e) => {
-            let msg = format!("{e}");
-            assert!(msg.contains("more than once"), "unexpected error: {msg}");
-        },
-    }
+    let mut want_dup = a_cpu.clone();
+    rt::index_put(&mut want_dup, 1, vec![2isize, 2], &v2_cpu);
+    rt::index_put(&mut dup, 1, vec![2isize, 2], &v2);
+    assert_eq!(host_nd(&dup), host_nd(&want_dup), "index_put duplicate last-wins");
+
+    // Range and shape errors still leave the destination untouched.
+    let before_dup = host_nd(&dup);
+    let bad_idx = rt::index_put_f(&mut dup, 1, vec![2isize, n as isize], &v2);
+    assert!(
+        matches!(bad_idx.unwrap_err().inner, rstsr_core::prelude_dev::RSTSRError::IndexError(_)),
+        "out-of-range index must be an IndexError"
+    );
+    assert_eq!(host_nd(&dup), before_dup, "range error must not write");
+    let bad_val_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(m * 3, 157), &dcpu)).into_shape([m, 3]);
+    let bad_val = bad_val_cpu.to_device(&d);
+    let bad_shape = rt::index_put_f(&mut dup, 1, vec![2isize, 2], &bad_val);
+    assert!(
+        matches!(bad_shape.unwrap_err().inner, rstsr_core::prelude_dev::RSTSRError::InvalidLayout(_)),
+        "value shape mismatch must be an InvalidLayout"
+    );
+    assert_eq!(host_nd(&dup), before_dup, "shape error must not write");
 }
 
 /* #endregion */

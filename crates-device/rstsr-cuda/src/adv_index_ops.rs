@@ -12,27 +12,27 @@
 //! mask_fill      store a scalar into every masked element
 //! ```
 //!
-//! `index_select`/`index_put` share the one-axis kernels in `kernels::adv_index`;
-//! fancy indexing uses the host address planner, descriptor table and separate
-//! gather/scatter kernels in `kernels::fancy_index`.
+//! `index_select`/`index_put` share the one-axis addressing family in
+//! `kernels::adv_index`: gather for select and the paired winner-table scatter
+//! for put. Fancy indexing uses the host address planner, descriptor table and
+//! separate gather/scatter kernels in `kernels::fancy_index`.
 //!
 //! # Why the checks are on the host, and why they are not optional
 //!
 //! The trait hands us `indices` as a host slice, so the two properties that decide whether the
-//! kernel is *safe* — every index in range, and (for the scatter) no index repeated — can be
-//! established before a single thread runs:
+//! kernel is *safe* or *order-dependent* can be established before a single thread runs:
 //!
 //! - **range**: an out-of-range index is an out-of-bounds read (select) or **write** (put), which
 //!   on a GPU silently touches whatever the caching allocator put next door. There is no fault for
 //!   it. The CPU raises `IndexError`; this raises before launching.
 //! - **duplicates**: the CPU's `index_put` loops over `k` and writes, so a repeated index means
-//!   *last write wins*. Threads have no order, so instead of a race that resolves differently on
-//!   each run, duplicates are refused by name. `index_select` is exempt: gathering the same element
-//!   twice is well defined.
+//!   *last write wins*. The host folds repeated destinations into a deterministic `(dest, src_k)`
+//!   winner table (last `k` per destination, sorted by destination) and the paired scatter kernel
+//!   gives each destination slot exactly one writer. `index_select` is exempt: gathering the same
+//!   element twice is well defined.
 //!
-//! The duplicate check costs a sort of the index vector, `O(n log n)` on the host, once per call.
-//! That is the same order as the H2D that uploads it and small next to any real scatter, but it is
-//! a real cost and the reason `index_select` does not pay it.
+//! The winner plan costs one hash pass and a sort over distinct destinations, `O(n log n)` on the
+//! host, once per put. This is an accepted host-staging cost; `index_select` does not pay it.
 //!
 //! `nonzero` and the mask operations use the fixed-grid compaction kernels in
 //! `kernels::compaction`; this module performs the host validation and
@@ -55,8 +55,6 @@
 //! - `take_along_axis` / `put_along_axis`: the index buffer lives on the *device*, so the range
 //!   check above would need a read-back on every call. Deferred until something needs it — the same
 //!   rule that keeps `sort`/`unique` out.
-//! - `index_put` duplicate winners: repeated host indices are still refused until the C3 host
-//!   winner plan lands.
 
 #![allow(clippy::type_complexity)]
 use crate::backend::BACKEND_LOWER as backend;
@@ -242,12 +240,44 @@ where
     }
 }
 
-/// `index_put`: writes in place, so duplicate indices are refused rather than raced.
+/// Number of elements in the rest slice: the product of `shape` with `axis` omitted.
+fn index_put_rest_size(shape: &[usize], axis: usize, what: &str) -> Result<usize> {
+    let mut n_rest = 1_usize;
+    for (ax, &extent) in shape.iter().enumerate() {
+        if ax == axis {
+            continue;
+        }
+        n_rest = match n_rest.checked_mul(extent) {
+            Some(n) => n,
+            None => return rstsr_raise!(InvalidLayout, "{what}: rest size overflows usize"),
+        };
+    }
+    Ok(n_rest)
+}
+
+/// Host last-occurrence winner plan: `[dest_0, src_k_0, dest_1, src_k_1, ...]`
+/// sorted by destination, keeping only the last `k` for each destination.
+fn index_put_winner_pairs(indices: &[usize]) -> Vec<usize> {
+    let mut last: std::collections::HashMap<usize, usize> = std::collections::HashMap::with_capacity(indices.len());
+    for (k, &dest) in indices.iter().enumerate() {
+        last.insert(dest, k);
+    }
+    let mut entries: Vec<(usize, usize)> = last.into_iter().collect();
+    entries.sort_unstable_by_key(|&(dest, _)| dest);
+    let mut pairs = Vec::with_capacity(entries.len() * 2);
+    for (dest, src_k) in entries {
+        pairs.push(dest);
+        pairs.push(src_k);
+    }
+    pairs
+}
+
+/// `index_put`: host last-occurrence winner plan + paired scatter kernel.
 impl<TC, TA> DeviceIndexPutAPI<TC, TA> for DeviceCuda
 where
     Self: DeviceRawAPI<TC, Raw = CudaBuffer<TC>> + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>,
     TC: CudaDType,
-    TA: CudaDType,
+    TA: CudaDType + DTypeCastAPI<TC>,
 {
     fn index_put(
         &self,
@@ -258,8 +288,9 @@ where
         value: &CudaBuffer<TA>,
         lvalue: &Layout<IxD>,
     ) -> Result<()> {
+        let what = "index_put";
         let axis = rstsr_check_axis!(axis as isize, la.ndim())?;
-        check_rest_shapes(lvalue.shape(), la.shape(), axis, "{backend} index_put")?;
+        check_rest_shapes(lvalue.shape(), la.shape(), axis, &format!("{backend} {what}"))?;
         if lvalue.shape()[axis] != indices.len() {
             rstsr_raise!(
                 InvalidLayout,
@@ -277,27 +308,44 @@ where
                 )?;
             }
         }
-        // The CPU writes sequentially over `k`, so a repeat means last-wins. Threads have no order.
-        if indices.len() > 1 {
-            let mut sorted = indices.to_vec();
-            sorted.sort_unstable();
-            if let Some(w) = sorted.windows(2).find(|w| w[0] == w[1]) {
-                rstsr_raise!(
-                    InvalidValue,
-                    "{backend} index_put: index {} appears more than once; the CPU resolves repeats as \
-                     last-write-wins, which is not expressible without an ordering between threads. \
-                     Deduplicate the indices, or use the CPU device.",
-                    w[0]
-                )?;
-            }
-        }
 
-        let n = lvalue.size();
-        if n == 0 {
+        // Writes need an injective coordinate-to-storage map: broadcasted or overlapping
+        // destinations would alias distinct logical slots.
+        rstsr_assert!(!la.is_broadcasted(), InvalidLayout, "cannot assign to broadcasted tensor")?;
+        la.check_strides(false)?;
+
+        let n_rest = index_put_rest_size(la.shape(), axis, &format!("{backend} {what}"))?;
+        let n_selection = match indices.len().checked_mul(n_rest) {
+            Some(n) => n,
+            None => return rstsr_raise!(InvalidLayout, "{backend} index_put: selection size overflows usize"),
+        };
+        if lvalue.size() != n_selection {
+            rstsr_raise!(
+                InvalidLayout,
+                "{backend} index_put: value selection has {} elements, expected {n_selection}",
+                lvalue.size()
+            )?;
+        }
+        // The value offset is rejected even for an empty selection; bounds are checked only when
+        // at least one element is actually read/written.
+        check_layout_offset(value.len(), lvalue.offset(), what, "value")?;
+        if n_selection == 0 {
             return Ok(());
         }
-        let idx = upload_indices(self, indices)?;
-        scatter_launch(self, a, la, axis, &idx, value, lvalue, n)
+        check_layout_bounds(value, lvalue, what, "value")?;
+        check_layout_bounds(&*a, la, what, "destination")?;
+
+        // Last occurrence in `indices` wins; every unique destination has one writer in the kernel.
+        let pairs = index_put_winner_pairs(indices);
+        let n_unique = pairs.len() / 2;
+        let n_out = match n_unique.checked_mul(n_rest) {
+            Some(n) => n,
+            None => return rstsr_raise!(InvalidLayout, "{backend} index_put: winner write size overflows usize"),
+        };
+        if n_out == 0 {
+            return Ok(());
+        }
+        scatter_launch(self, a, la, axis, &pairs, n_rest, value, lvalue, n_out)
     }
 }
 
@@ -517,11 +565,9 @@ where
         if la.size() == 0 || lm.size() == 0 {
             return Ok(());
         }
-        // The kernel reads `mask` while writing `a`; a same-storage bool view
-        // would race. Raw/Cow callers can build that alias even though the
-        // safe tensor API cannot; reject it before ordering or launching. The
-        // empty early return above precedes this check, so zero-size buffers
-        // (possibly both null) are never compared as aliases.
+        // The kernel reads `mask` while writing `a`; raw/Cow callers can build
+        // that alias even though the safe API cannot. The empty early return
+        // above precedes this check, so zero-size buffers are never compared.
         if core::any::TypeId::of::<TA>() == core::any::TypeId::of::<bool>()
             && std::ptr::eq(a.device_ptr() as *const (), mask.device_ptr() as *const ())
         {
@@ -568,7 +614,33 @@ mod tests {
     }
 
     #[test]
+    fn index_put_winner_pairs_keep_last_occurrence_sorted() {
+        assert_eq!(index_put_winner_pairs(&[]), Vec::<usize>::new());
+        // dest0 -> k4, dest1 -> k3, dest2 -> k2; emitted sorted by destination.
+        assert_eq!(index_put_winner_pairs(&[2, 0, 2, 1, 0]), vec![0, 4, 1, 3, 2, 2]);
+        assert_eq!(index_put_winner_pairs(&[5, 5, 5]), vec![5, 2]);
+        assert_eq!(index_put_winner_pairs(&[1, 0]), vec![0, 1, 1, 0]);
+        // The last duplicate wins even when source positions are out of order.
+        assert_eq!(index_put_winner_pairs(&[4, 1, 4, 2, 1]), vec![1, 4, 2, 3, 4, 2]);
+    }
+
+    #[test]
+    fn index_put_rest_size_boundaries() {
+        assert_eq!(index_put_rest_size(&[2, 3, 4], 1, "t").unwrap(), 8);
+        assert_eq!(index_put_rest_size(&[2, 3, 4], 0, "t").unwrap(), 12);
+        assert_eq!(index_put_rest_size(&[2], 0, "t").unwrap(), 1);
+        assert_eq!(index_put_rest_size(&[0, 3], 0, "t").unwrap(), 3);
+        let over = index_put_rest_size(&[2, usize::MAX, usize::MAX], 0, "t").unwrap_err();
+        assert!(matches!(over.inner, RSTSRError::InvalidLayout(_)), "got {over}");
+    }
+
+    #[test]
     fn trait_impls_cover_generic_dims() {
+        fn put<TC: CudaDType, TA: CudaDType + DTypeCastAPI<TC>>()
+        where
+            DeviceCuda: DeviceIndexPutAPI<TC, TA>,
+        {
+        }
         fn nonzero<T: CudaDType + CudaEqCmp, D: DimAPI>()
         where
             DeviceCuda: OpNonzeroAPI<T, D>,
@@ -607,5 +679,10 @@ mod tests {
         fancy_assign::<f32, f64>();
         fancy_assign::<bool, i32>();
         fancy_assign::<Complex<f64>, Complex<f32>>();
+        put::<f64, i32>();
+        put::<f32, f64>();
+        put::<bool, i32>();
+        put::<i32, bool>();
+        put::<Complex<f64>, Complex<f32>>();
     }
 }
