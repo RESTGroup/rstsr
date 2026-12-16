@@ -125,4 +125,61 @@ mod custom_maximum_minimum {
             assert_eq!(out.to_vec()[0].to_bits(), nan.to_bits());
         }
     }
+
+    #[test]
+    fn test_mixed_promotion_and_scalar_forms() {
+        crate::specify_test!("test_mixed_promotion_and_scalar_forms");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let signed = rt::tensor_from_nested!([-1i32, 2_147_483_647, -2_147_483_648], &device);
+        let unsigned = rt::tensor_from_nested!([1u32, 0, 2_147_483_648], &device);
+        let wide: Tensor<i64, _, _> = rt::maximum(&signed, &unsigned);
+        assert_eq!(wide.to_vec(), vec![1i64, 2_147_483_647, 2_147_483_648]);
+        let narrow: Tensor<i64, _, _> = rt::minimum(&unsigned, &signed);
+        assert_eq!(narrow.to_vec(), vec![-1i64, 0, -2_147_483_648]);
+        let scalar_right: Tensor<i64, _, _> = rt::maximum(&signed, 2_147_483_648u32);
+        let scalar_left: Tensor<i64, _, _> = rt::minimum(2_147_483_648u32, &signed);
+        assert_eq!(scalar_right.to_vec(), vec![2_147_483_648i64; 3]);
+        assert_eq!(scalar_left.to_vec(), vec![-1i64, 2_147_483_647, -2_147_483_648]);
+
+        let small = rt::tensor_from_nested!([16_777_216.0f32, 1.5, -2.0], &device);
+        let large = rt::tensor_from_nested!([16_777_217i64, -3, 2], &device);
+        let promoted: Tensor<f64, _, _> = rt::maximum(&small, &large);
+        assert_eq!(promoted.to_vec(), vec![16_777_217.0, 1.5, 2.0]);
+        let reversed: Tensor<f64, _, _> = rt::minimum(&large, &small);
+        assert_eq!(reversed.to_vec(), vec![16_777_216.0, -3.0, -2.0]);
+        assert_eq!(rt::maximum(&small, 16_777_217i64).to_vec(), vec![16_777_217.0, 16_777_217.0, 16_777_217.0]);
+        assert_eq!(rt::minimum(16_777_217i64, &small).to_vec(), vec![16_777_216.0, 1.5, -2.0]);
+
+        let flags = rt::tensor_from_nested!([true, false, true], &device);
+        let values = rt::tensor_from_nested!([-2i16, 3, 4], &device);
+        let from_bool: Tensor<i16, _, _> = rt::maximum(&flags, &values);
+        assert_eq!(from_bool.to_vec(), vec![1i16, 3, 4]);
+        let to_bool: Tensor<i16, _, _> = rt::minimum(&values, &flags);
+        assert_eq!(to_bool.to_vec(), vec![-2i16, 0, 1]);
+    }
+
+    #[test]
+    fn test_mixed_nan_and_signed_zero() {
+        crate::specify_test!("test_mixed_nan_and_signed_zero");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let nan = f32::from_bits(0x7fc1_2345);
+        let small = rt::tensor_from_nested!([nan, -0.0f32], &device);
+        let large = rt::tensor_from_nested!([1.0f64, 0.0], &device);
+        for (out, zero) in [
+            (rt::maximum(&small, &large), 0.0f64),
+            (rt::maximum(&large, &small), -0.0f64),
+            (rt::minimum(&small, &large), 0.0f64),
+            (rt::minimum(&large, &small), -0.0f64),
+        ] {
+            let values = out.to_vec();
+            assert!(values[0].is_nan());
+            assert_eq!(values[1].to_bits(), zero.to_bits());
+        }
+    }
 }

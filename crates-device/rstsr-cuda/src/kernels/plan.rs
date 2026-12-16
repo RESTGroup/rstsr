@@ -467,4 +467,12 @@ mod test {
         let p = plan_of(&shape, &[81, 27, 9, 3, 1], RowMajor, 243);
         assert_eq!(p, OperandPlan::Flat);
     }
+
+    #[test]
+    fn permuted_mixed_extent_rank_five_is_generic() {
+        let shape = [2, 3, 2, 3, 2];
+        let stride = [1, 2, 6, 12, 36];
+        assert!(shape.iter().all(|&n| n > 1));
+        assert_eq!(plan_of(&shape, &stride, RowMajor, 72), OperandPlan::Generic);
+    }
 }

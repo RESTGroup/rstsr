@@ -171,7 +171,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (328 tests)
+## Enabled subset (334 tests)
 
 | Category | Shared files |
 |---|---|
@@ -233,15 +233,24 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   tolerances as kernel arguments), so the shared test assertions — including broadcast/NaN
   behavior — run natively on the device. `allclose_axes` stays `unimplemented!` like on the CPU.
   Hardware coverage: `entry_develop::test_allclose`.
-- Mixed promotion is implemented only for `where`, `clip`, and `pow`; other
-  promoting binary families remain same-dtype, and half `clip`/`pow` outputs
-  are deferred. `pow` casts both operands to
-  the promoted output, preserves exact complex width, and always wraps integer
-  results (CPU debug builds panic on overflow) while truncating exponents to
-  u32. `clip` and `pow` do not admit half outputs or bool-only operands
-  (bool-only is CPU parity). A signed tensor exponent with an integer output
+- Mixed promotion is implemented for `where`, `clip`, `pow`, `maximum`,
+  `minimum`, and `floor_divide`; the five special functions remain same-dtype,
+  and each casts both operands to the promoted output before evaluation.
+  `maximum`/`minimum`/`floor_divide` exclude half/complex and bool-only outputs;
+  `pow` excludes half/bool-only outputs, and `where` retains bool/half arms.
+  `pow` preserves exact complex width and always wraps integer results (CPU
+  debug builds panic on overflow) while truncating exponents to u32. A signed
+  tensor exponent with an integer output
   costs O(broadcast-exponent-numel), using one gathered D2H scan and one
   synchronization; empty outputs return before validation or launch.
+- `maximum`/`minimum` keep CPU NaN propagation and second-on-tie signed-zero
+  behavior. `floor_divide` uses float `floor(x/y)` for float outputs (including
+  mixed integers promoted to `f64`), returns zero for integer division by zero,
+  and returns the signed dividend for `MIN/-1` before division or remainder.
+  `entry_develop::test_ops_wave` covers mixed scalar/tensor methods, payloads,
+  signed zeros, all signed widths, role/type cache separation, both device
+  orders, strided/broadcast/empty layouts, and a non-singleton rank-five
+  Generic layout whose planner classification is asserted by a unit test.
 - Elementwise `maximum`/`minimum`/`clip` return the second operand on equal
   values (including `+0.0`/`-0.0`), matching the CPU `ExtReal` house rule;
   `minimum`/`maximum` reductions stay order-independent on the device.

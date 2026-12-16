@@ -165,6 +165,110 @@ mod custom_rem {
 }
 
 #[cfg(test)]
+mod custom_floor_divide {
+    use super::*;
+    static FUNC: &str = "custom_floor_divide";
+
+    fn bits(values: &[f64]) -> Vec<u64> {
+        values.iter().map(|x| if x.is_nan() { f64::NAN.to_bits() } else { x.to_bits() }).collect()
+    }
+
+    #[test]
+    fn test_float_special_and_signed_zero() {
+        crate::specify_test!("test_float_special_and_signed_zero");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([1.0f64, -1.0, 0.0, -0.0, 1.0, -1.0, f64::NAN, 1.0], &device);
+        let b = rt::tensor_from_nested!([0.0f64, 0.0, 0.0, -0.0, f64::INFINITY, f64::INFINITY, 1.0, f64::NAN], &device);
+        let out = rt::floor_divide(&a, &b).to_vec();
+        assert_eq!(
+            bits(&out),
+            bits(&[f64::INFINITY, f64::NEG_INFINITY, f64::NAN, f64::NAN, 0.0, -0.0, f64::NAN, f64::NAN])
+        );
+        assert_eq!(
+            bits(&rt::floor_divide(&a, 0.0f64).to_vec()),
+            bits(&[
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NAN,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NAN,
+                f64::INFINITY
+            ])
+        );
+        assert_eq!(
+            bits(&rt::floor_divide(1.0f64, &b).to_vec()),
+            bits(&[f64::INFINITY, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, 0.0, 0.0, 1.0, f64::NAN])
+        );
+    }
+
+    #[test]
+    fn test_mixed_integer_floor_and_scalar_forms() {
+        crate::specify_test!("test_mixed_integer_floor_and_scalar_forms");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([i64::MIN, i64::MIN, -7, 6], &device);
+        let b = rt::tensor_from_nested!([2i8, -2, 3, 2], &device);
+        let out: Tensor<i64, _, _> = rt::floor_divide(&a, &b);
+        assert_eq!(out.to_vec(), vec![i64::MIN / 2, 4_611_686_018_427_387_904, -3, 3]);
+        assert_eq!(rt::floor_divide(&a, -2i8).to_vec(), vec![i64::MIN / -2, i64::MIN / -2, 3, -3]);
+        assert_eq!(rt::floor_divide(i64::MIN, &b).to_vec(), vec![
+            i64::MIN / 2,
+            i64::MIN / -2,
+            -3_074_457_345_618_258_603,
+            i64::MIN / 2
+        ]);
+
+        let unsigned = rt::tensor_from_nested!([7u16, 8, 9, 10], &device);
+        let signed = rt::tensor_from_nested!([2i8, -3, 4, -5], &device);
+        let mixed: Tensor<i32, _, _> = rt::floor_divide(&unsigned, &signed);
+        assert_eq!(mixed.to_vec(), vec![3i32, -3, 2, -2]);
+    }
+
+    #[test]
+    fn test_mixed_integer_float_ieee() {
+        crate::specify_test!("test_mixed_integer_float_ieee");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let signed = rt::tensor_from_nested!([0i64, -1, 1, 0], &device);
+        let unsigned = rt::tensor_from_nested!([2u64, 0, 2, 0], &device);
+        let out: Tensor<f64, _, _> = rt::floor_divide(&signed, &unsigned);
+        assert_eq!(bits(&out.to_vec()), bits(&[0.0, f64::NEG_INFINITY, 0.0, f64::NAN]));
+        let reversed: Tensor<f64, _, _> = rt::floor_divide(&unsigned, &signed);
+        assert_eq!(bits(&reversed.to_vec()), bits(&[f64::INFINITY, -0.0, 2.0, f64::NAN]));
+        assert_eq!(
+            bits(&rt::floor_divide(&signed, 0u64).to_vec()),
+            bits(&[f64::NAN, f64::NEG_INFINITY, f64::INFINITY, f64::NAN])
+        );
+        assert_eq!(bits(&rt::floor_divide(0u64, &signed).to_vec()), bits(&[f64::NAN, -0.0, 0.0, f64::NAN]));
+    }
+
+    #[test]
+    fn test_bool_numeric_tensor_promotion() {
+        crate::specify_test!("test_bool_numeric_tensor_promotion");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let flags = rt::tensor_from_nested!([true, false, true], &device);
+        let values = rt::tensor_from_nested!([2i16, -2, 3], &device);
+        let out: Tensor<i16, _, _> = rt::floor_divide(&flags, &values);
+        assert_eq!(out.to_vec(), vec![0i16, 0, 0]);
+        let true_flags = rt::tensor_from_nested!([true, true, true], &device);
+        let reversed: Tensor<i16, _, _> = rt::floor_divide(&values, &true_flags);
+        assert_eq!(reversed.to_vec(), vec![2i16, -2, 3]);
+    }
+}
+
+#[cfg(test)]
 mod custom_pow {
     use super::*;
     static FUNC: &str = "custom_pow";
