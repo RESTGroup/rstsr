@@ -131,7 +131,6 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
-| `linalg` | `test_vecdot` | broadcast/non-contiguous planner forms are not enabled |
 | `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `operators` | `test_tri` | packed triangular pack/unpack is not implemented |
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
