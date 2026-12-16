@@ -42,8 +42,9 @@ where
         consec: usize,
         order: FlagOrder,
     ) -> Result<()> {
-        // the scatter is serial: duplicate index targets make disjoint writes
-        // impossible, so no rayon kernel (the serial kernel is called directly)
+        // CPU rayon keeps the serial scatter: duplicate index targets write in
+        // the device default order, last write wins. A parallel device must
+        // preserve that winner for duplicate destinations.
         let indexers: Vec<(usize, &[usize], Layout<IxD>)> =
             indexers.iter().map(|ix| (ix.src_axis, ix.indices.as_slice(), ix.layout.clone())).collect();
         array_index_assign_promote_cpu_serial(a, la, base_layout, &indexers, value, lvalue, consec, order)

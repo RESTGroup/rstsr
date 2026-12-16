@@ -55,8 +55,10 @@ where
 /// position, the value read from `values` is written into `a` at `idx` along
 /// `axis`. `idx` has the same rank as `a`, and the `values` layout is broadcast
 /// to the indices' shape. Duplicate index targets write the same destination
-/// more than once; the visit order decides the winner (last write wins), so
-/// this op is not parallelized. The value dtype `TA` is cast to `TC`.
+/// more than once; the device default order visit decides the winner (last
+/// write wins). Implementations may parallelize over positions whose
+/// destinations are disjoint while preserving that order. The value dtype `TA`
+/// is cast to `TC`.
 pub trait DevicePutAlongAxisAPI<TC, DA, DI, TA = TC>
 where
     DA: DimAPI,
@@ -81,8 +83,10 @@ where
 /// The inverse of [`DeviceIndexSelectAPI::index_select`]: the value read from
 /// `value` at the selection shape (the input shape with `axis` of length
 /// `indices.len()`) is written into `a` along `axis` at `indices`. Duplicate
-/// indices write the same destination more than once (last write wins), so this
-/// op is not parallelized. The value dtype `TA` is cast to `TC`.
+/// indices write the same destination slice more than once; the last occurrence
+/// in `indices` wins, independent of the device default order. Implementations
+/// may update the selected slices in parallel while preserving that winner. The
+/// value dtype `TA` is cast to `TC`.
 pub trait DeviceIndexPutAPI<TC, TA = TC>
 where
     Self: DeviceAPI<TC> + DeviceAPI<TA>,
@@ -115,7 +119,13 @@ where
     /// Gather the blocks of `a` selected by `mask` into `c`.
     ///
     /// `c` has capacity `count * B` (`count` = number of `true` entries in
-    /// `mask`), written front-to-back in the mask visit order.
+    /// `mask`) and is filled in the canonical contiguous device-order layout of
+    /// `(count,) + a.shape()[dm ..]` (C-contiguous under `RowMajor`,
+    /// F-contiguous under `ColMajor`): the block selected by the `j`-th true
+    /// mask entry occupies the logical slice `out[j, ...]`. Under `RowMajor`
+    /// its offset is `j * B + t`; under `ColMajor` the count axis is the
+    /// fastest, so its offset is `j + count * t` (`t` the trailing-block offset
+    /// in device order) and the blocks are not adjacent in memory.
     fn mask_select(
         &self,
         c: &mut <Self as DeviceRawAPI<MaybeUninit<TA>>>::Raw,
@@ -126,6 +136,9 @@ where
     ) -> Result<()>;
 
     /// Write `value` into every element of `a` selected by `mask`.
+    ///
+    /// `la` must not be a broadcasted layout; the tensor level rejects a
+    /// broadcasted destination, and a direct caller must not pass one.
     fn mask_fill(
         &self,
         a: &mut <Self as DeviceRawAPI<TA>>::Raw,
@@ -203,7 +216,8 @@ where
 ///
 /// Duplicate index targets write the same destination position more than once;
 /// the visit order — the device default order — decides the winner (the last
-/// write wins), so this op is not parallelized.
+/// write wins). Implementations may parallelize over positions with disjoint
+/// destinations while preserving that order for duplicates.
 pub trait DeviceArrayIndexAssignAPI<TC, TA = TC>
 where
     Self: DeviceAPI<TC> + DeviceAPI<TA> + DeviceRawAPI<usize>,

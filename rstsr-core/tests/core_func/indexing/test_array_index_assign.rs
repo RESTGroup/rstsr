@@ -16,11 +16,36 @@ fn is_index_error(err: &rt::Error) -> bool {
     matches!(err.inner, rstsr_core::prelude_dev::RSTSRError::IndexError(_))
 }
 
+/// `true` when the error is a layout error — the kind reported for a value
+/// whose shape does not match the selection after broadcasting.
+fn is_layout_error(err: &rt::Error) -> bool {
+    matches!(err.inner, rstsr_core::prelude_dev::RSTSRError::InvalidLayout(_))
+}
+
 /// A row-major device from the entry binary's test device.
 fn dev() -> DeviceType {
     let mut device = TESTCFG.device.clone();
     device.set_default_order(RowMajor);
     device
+}
+
+/// Logical row-major values of a tensor, independent of its memory layout.
+fn logical<T: Clone>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
+    let shape = tensor.shape().clone();
+    let n: usize = shape.iter().product();
+    let mut out = Vec::with_capacity(n);
+    let mut idx = vec![0_usize; shape.len()];
+    for _ in 0..n {
+        out.push(tensor.i(idx.clone()).to_scalar());
+        for d in (0..shape.len()).rev() {
+            idx[d] += 1;
+            if idx[d] < shape[d] {
+                break;
+            }
+            idx[d] = 0;
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -112,6 +137,89 @@ mod custom_array_index_assign {
         let mut a: Tensor<i64, _> = rt::zeros(([4], &device));
         a.array_index_assign([3, 3, 3], rt::tensor_from_nested!([1i64, 2, 3], &device));
         assert_eq!(a.to_vec(), vec![0, 0, 0, 3]);
+    }
+
+    #[test]
+    fn test_value_shape_and_no_write() {
+        crate::specify_test!("test_value_shape_and_no_write");
+        let device = dev();
+
+        // selected row 0 has shape (1, 3); a (2, 3) value broadcasts to
+        // (2, 3) and must be rejected without writing
+        let mut a = rt::arange((9, &device)).into_shape([3, 3]);
+        let before = logical(&a);
+        let oversized = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let err = a.array_index_assign_f([0], oversized).unwrap_err();
+        assert!(is_layout_error(&err), "a value shape mismatch is an InvalidLayout error: {err}");
+        assert_eq!(logical(&a), before);
+
+        // selected rows 0 and 1 have shape (2, 3); a (3, 3) value is rejected
+        let mut b = rt::arange((9, &device)).into_shape([3, 3]);
+        let before_b = logical(&b);
+        let taller = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6], [7, 8, 9]], &device);
+        let err = b.array_index_assign_f([0, 1], taller).unwrap_err();
+        assert!(is_layout_error(&err), "a value shape mismatch is an InvalidLayout error: {err}");
+        assert_eq!(logical(&b), before_b);
+
+        // exact shape and values that broadcast to exactly the selection shape
+        let mut c = rt::arange((9, &device)).into_shape([3, 3]);
+        c.array_index_assign([0], rt::tensor_from_nested!([10, 11, 12], &device));
+        assert_eq!(logical(&c), vec![10, 11, 12, 3, 4, 5, 6, 7, 8]);
+        c.array_index_assign([1], rt::full(([1, 1], 20i32, &device)));
+        assert_eq!(logical(&c), vec![10, 11, 12, 20, 20, 20, 6, 7, 8]);
+
+        // mask selection (2, 2): broadcastable values are accepted, oversized
+        // ones are rejected
+        let mask = rt::tensor_from_nested!([true, false, true], &device);
+        let mut d: Tensor<i32, _> = rt::zeros(([3, 2], &device));
+        d.array_index_assign(&mask, rt::tensor_from_nested!([[1, 2]], &device));
+        assert_eq!(logical(&d), vec![1, 2, 0, 0, 1, 2]);
+        let before_d = logical(&d);
+        let too_many = rt::tensor_from_nested!([[1, 2], [3, 4], [5, 6]], &device);
+        assert!(d.array_index_assign_f(&mask, too_many).is_err());
+        assert_eq!(logical(&d), before_d);
+
+        // empty selection: broadcastable values are accepted, nothing is written
+        let mut e = rt::arange((6, &device)).into_shape([3, 2]);
+        let before_e = logical(&e);
+        let empty = rt::asarray((Vec::<isize>::new(), &device));
+        e.array_index_assign(&empty, rt::full(([0, 2], 0i32, &device)));
+        e.array_index_assign(&empty, rt::full(([1, 2], 1i32, &device)));
+        e.array_index_assign(&empty, rt::full(([0, 1], 1i32, &device)));
+        assert_eq!(logical(&e), before_e);
+        let incompatible = rt::full(([2, 2], 1i32, &device));
+        assert!(e.array_index_assign_f(&empty, incompatible).is_err());
+        assert_eq!(logical(&e), before_e);
+
+        // an all-false mask has an empty (0, 2) selection
+        let mut f = rt::arange((6, &device)).into_shape([3, 2]);
+        let none = rt::tensor_from_nested!([false, false, false], &device);
+        f.array_index_assign(&none, rt::full(([1, 2], 1i32, &device)));
+        assert_eq!(logical(&f), before_e);
+        assert!(f.array_index_assign_f(&none, rt::full(([2, 2], 1i32, &device))).is_err());
+        assert_eq!(logical(&f), before_e);
+    }
+
+    #[test]
+    fn test_order_specific_broadcast() {
+        crate::specify_test!("test_order_specific_broadcast");
+
+        // RowMajor aligns from the last axis: a length-2 value broadcasts to
+        // the (1, 2) selection
+        let device = dev();
+        let mut a = rt::arange((6, &device)).into_shape([3, 2]);
+        a.array_index_assign([0], rt::tensor_from_nested!([5, 6], &device));
+        assert_eq!(a.into_shape([-1]).to_vec(), vec![5, 6, 2, 3, 4, 5]);
+
+        // ColMajor exact selection shape, and a (1, 1) value that broadcasts
+        // to (1, 2) under either order
+        let mut device_col = TESTCFG.device.clone();
+        device_col.set_default_order(ColMajor);
+        let mut b = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &device_col);
+        b.array_index_assign([0], rt::tensor_from_nested!([[7, 8]], &device_col));
+        assert_eq!(logical(&b), vec![7, 8, 2, 3, 4, 5]);
+        b.array_index_assign([1], rt::full(([1, 1], 9i32, &device_col)));
+        assert_eq!(logical(&b), vec![7, 8, 9, 9, 4, 5]);
     }
 
     #[test]

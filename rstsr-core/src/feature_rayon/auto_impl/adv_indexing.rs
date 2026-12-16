@@ -58,8 +58,9 @@ where
         value: &Vec<TA>,
         lvalue: &Layout<IxD>,
     ) -> Result<()> {
-        // the scatter is serial: duplicate indices make disjoint writes
-        // impossible, so the serial kernel is called directly
+        // CPU rayon keeps the serial scatter: duplicate indices target the same
+        // slice and the last occurrence in `indices` wins. A parallel device
+        // must resolve winners while preserving that order.
         index_put_promote_cpu_serial(a, la, axis, indices, value, lvalue)
     }
 }

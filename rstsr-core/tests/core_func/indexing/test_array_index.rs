@@ -1018,11 +1018,20 @@ mod device_order {
         // an n-dimensional mask: the count axis follows the device's `nonzero`
         // visit order, so the column-major result is NOT the row-major one
         // re-arranged — the values at a multi-index differ
-        // built from a logical grid, so both devices hold the same mask
-        // whatever their layout (the flat-listing construction trap)
+        // built from a nested grid, so both devices hold the same logical mask
+        // (the flat-listing construction trap)
         let build_mask = |device: &DeviceType| {
-            let grid = rt::arange((5, device)).into_shape([5, 1]) * 5 + rt::arange((5, device)).into_shape([1, 5]);
-            grid.map(|v| *v == 3 || *v == 17) // trues at (0, 3) and (3, 2)
+            // trues at (0, 3) and (3, 2)
+            rt::tensor_from_nested!(
+                [
+                    [false, false, false, true, false],
+                    [false, false, false, false, false],
+                    [false, false, false, false, false],
+                    [false, false, true, false, false],
+                    [false, false, false, false, false],
+                ],
+                device
+            )
         };
         let mask_row = build_mask(&dev_row);
         let mask_col = build_mask(&dev_col);

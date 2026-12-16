@@ -12,8 +12,9 @@ use crate::prelude_dev::*;
 const PARALLEL_SWITCH: usize = 16384;
 
 /// Rayon twin of [`crate::cpu_serial::mask_indexing::mask_select_cpu_serial`]:
-/// identical output; the mask visit order is split into chunks and the selected
-/// blocks are copied in parallel at their prefix-summed output offsets.
+/// identical output in the canonical `(count,) + trailing` layout (see there);
+/// the mask visit order is split into chunks and the selected blocks are copied
+/// in parallel at their prefix-summed output offsets.
 pub fn mask_select_cpu_rayon<T>(
     c: &mut [MaybeUninit<T>],
     a: &[T],
@@ -36,7 +37,7 @@ where
     let lm_dim = lm.to_dim::<IxD>()?;
     let nm = lm_dim.size();
     // `nm * block` is `la`'s element count; below the switch the serial scan wins
-    if nm == 0 || block == 0 || nm * block < PARALLEL_SWITCH {
+    if nm == 0 || block == 0 || c.is_empty() || nm * block < PARALLEL_SWITCH {
         return mask_select_cpu_serial(c, a, la, mask, lm, order);
     }
 
@@ -44,8 +45,8 @@ where
     let la_stride: &[isize] = &la.stride()[..];
     let rel = &rel;
 
-    // Split the visit order into chunks; a chunk's output base is the exclusive
-    // prefix of the chunk true-counts, so the blocks land in visit order.
+    // Split the visit order into chunks; a chunk's rank base is the exclusive
+    // prefix of the chunk true-counts, so each block gets its visit rank.
     let n_chunks = (pool.current_num_threads() * 4).min(nm);
     let chunk_len = nm.div_ceil(n_chunks);
     let mut chunks: Vec<IndexedIterLayout<IxD>> = Vec::with_capacity(n_chunks);
@@ -67,6 +68,7 @@ where
         *offset = acc;
         acc += count;
     }
+    let count = acc;
 
     let c_ptr = AtomicPtr::new(c.as_mut_ptr());
     let task = || {
@@ -81,13 +83,16 @@ where
                 for (d, &ix) in index.iter().enumerate() {
                     base += ix as isize * la_stride[d];
                 }
-                // SAFETY: block `rank` writes the disjoint output range
-                // `[rank*block, (rank+1)*block)`; selected mask positions have
-                // disjoint source blocks.
-                let p = unsafe { cp.add(rank * block) };
+                let (out_base, out_step) = match order {
+                    RowMajor => (rank * block, 1_usize),
+                    ColMajor => (rank, count),
+                };
+                // SAFETY: block `rank` writes the distinct canonical slots
+                // `out_base + j * out_step` (`j < block`), one per trailing
+                // element; selected mask positions have disjoint source blocks.
                 for (j, &r) in rel.iter().enumerate() {
                     unsafe {
-                        p.add(j).write(MaybeUninit::new(a[(base + r) as usize].clone()));
+                        cp.add(out_base + j * out_step).write(MaybeUninit::new(a[(base + r) as usize].clone()));
                     }
                 }
                 rank += 1;
@@ -146,4 +151,52 @@ where
     };
     pool.expect("pool checked Some above").install(task);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mask_select_col_major_small_matches_canonical_placement() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let a = vec![0_i32, 1, 2, 3, 4, 5];
+        let la = Layout::<IxD>::new(vec![3, 2], vec![2, 1], 0).unwrap();
+        let mask = vec![true, false, true];
+        let lm = Layout::<IxD>::new(vec![3], vec![1], 0).unwrap();
+
+        let mut c = vec![MaybeUninit::<i32>::uninit(); 4];
+        mask_select_cpu_rayon(&mut c, &a, &la, &mask, &lm, ColMajor, Some(&pool)).unwrap();
+        let c: Vec<i32> = c.into_iter().map(|x| unsafe { x.assume_init() }).collect();
+        assert_eq!(c, vec![0, 4, 1, 5]);
+    }
+
+    /// Past `PARALLEL_SWITCH`, the `ColMajor` result still interleaves the
+    /// selected blocks by the count axis (offset `j + count * t`).
+    #[test]
+    fn mask_select_col_major_parallel_branch_matches_canonical_placement() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+        let rows = 3_usize;
+        let cols = PARALLEL_SWITCH / rows + 1;
+        assert!(rows * cols >= PARALLEL_SWITCH);
+        let a: Vec<i32> = (0..rows * cols).map(|i| i as i32).collect();
+        let la = Layout::<IxD>::new(vec![rows, cols], vec![cols as isize, 1], 0).unwrap();
+        let mask = vec![true, false, true];
+        let lm = Layout::<IxD>::new(vec![rows], vec![1], 0).unwrap();
+
+        let mut c = vec![MaybeUninit::<i32>::uninit(); 2 * cols];
+        mask_select_cpu_rayon(&mut c, &a, &la, &mask, &lm, ColMajor, Some(&pool)).unwrap();
+        let c: Vec<i32> = c.into_iter().map(|x| unsafe { x.assume_init() }).collect();
+        for t in 0..cols {
+            assert_eq!(c[2 * t], a[t], "block 0, element {t}");
+            assert_eq!(c[2 * t + 1], a[2 * cols + t], "block 1, element {t}");
+        }
+
+        let mut c_row = vec![MaybeUninit::<i32>::uninit(); 2 * cols];
+        mask_select_cpu_rayon(&mut c_row, &a, &la, &mask, &lm, RowMajor, Some(&pool)).unwrap();
+        let c_row: Vec<i32> = c_row.into_iter().map(|x| unsafe { x.assume_init() }).collect();
+        let mut expected_row = a[..cols].to_vec();
+        expected_row.extend_from_slice(&a[2 * cols..]);
+        assert_eq!(c_row, expected_row);
+    }
 }

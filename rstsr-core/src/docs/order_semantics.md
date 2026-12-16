@@ -71,7 +71,11 @@ same class as [`mask_select`]'s sequence below.
 the mask visit order, which follows the device default order by design. It does
 not follow the row-major rule the Python Array API prescribes for boolean index
 arrays, so on a column-major device even a 1-D result carries the column-major
-sequence.
+sequence. Its result is allocated contiguously in the device default order, and
+the block selected by the `j`-th true mask entry is the logical slice
+`out[j, ...]`: under [`ColMajor`] the count axis is the fastest, so the selected
+trailing blocks are interleaved in memory (memory offset `j + count * t`, with
+`t` the trailing-block offset in device order) rather than adjacent.
 
 For every other function, consult its own docstring notice rather than
 assuming.

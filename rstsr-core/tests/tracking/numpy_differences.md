@@ -457,7 +457,8 @@ argument is a dedicated argument type ([`ArrayIndexArgs`]) rather than
 
 - **numpy:** when an index selects the same element more than once
   (`a[[3, 3, 3]] = [1, 2, 3]`), the value written last wins, in C (row-major) order.
-- **rstsr:** entry_row_cpu::core_func::indexing::test_array_index_assign
+- **rstsr:** entry_row_cpu::core_func::indexing::test_array_index_assign and
+  entry_row_cpu::core_func::indexing::test_index_put_mask_assign
 - **tag:** col-major-transfer
 - **status:** open
 
@@ -465,16 +466,24 @@ argument is a dedicated argument type ([`ArrayIndexArgs`]) rather than
 more than one index entry, the value written last wins, and the entries are visited in the device
 default order — exactly NumPy's C-order last-write-wins under `RowMajor`, but a **different winner**
 under `ColMajor` (the visit order is the device's, registered under `col-major-transfer`). The
-scatter is deliberately serial: a rayon scatter would race on duplicate destinations (undefined
-behavior for concurrent non-atomic stores), so the device trait contract is serial and the rayon
-device delegates to the serial kernel. The derived setters (`put_along_axis`, `index_put`,
-array-valued `mask_assign`) follow the same rule: their gathers (`take_along_axis`, `index_select`,
-`mask_select`) are parallel, but the scatters are serial with the same last-write-wins order.
+last write wins is part of the operator semantics, not an implementation detail: the serial CPU
+devices execute the scatter in visit order, and a parallel implementation must preserve the same
+winner for duplicate destinations. The derived setters (`put_along_axis`, `index_put`, array-valued
+`mask_assign`) follow the same rule; `index_put` is additionally order-independent, since duplicate
+indices write the same selection slices and the last occurrence in `indices` wins under either
+device order.
+
+The value shape rule matches NumPy: the value broadcasts against the selection shape and, after
+broadcasting, must equal it; a broadcast that would enlarge the selection is rejected before any
+element is written. An empty selection accepts any value broadcastable to it and writes nothing.
+Under `ColMajor` the broadcast itself aligns from the first axis, so which values broadcast to a
+given selection can differ from row-major (order-specific broadcasting).
 
 ## Array indexing: no zero-dimensional boolean indexers
 
 - **numpy:** a zero-dimensional boolean adds a `{0, 1}`-sized block without consuming an axis.
-- **rstsr:** entry_row_cpu::core_func::indexing::test_array_index::custom_array_index
+- **rstsr:** entry_row_cpu::core_func::indexing::test_array_index::custom_array_index and
+  entry_row_cpu::core_func::indexing::test_mask_select::custom_mask_select
 - **tag:** intentional
 - **status:** wontfix
 
@@ -482,6 +491,10 @@ A zero-dimensional boolean is declined in `rt::array_index` (`UnImplemented`): i
 `{0, 1}`-sized block without consuming an axis, which the index-array lowering cannot express.
 This is a permanent decision rather than a follow-up; a lone boolean array in the Python layer
 is unaffected (it routes to `rt::mask_select`).
+
+The whole-tensor mask ops are different: `rt::mask_fill` and `rt::mask_select` accept a 0-d
+boolean mask (it adds or removes the count axis, selecting all or nothing), while array-valued
+`rt::mask_assign` declines it like `rt::array_index`.
 
 ## Gathering results follow the device order when flattened
 
@@ -495,6 +508,8 @@ is unaffected (it routes to `rt::mask_select`).
   `ravel(order='F')`), `test_array_index_order_invariance` (the shapes and
   values of together runs) and `test_boolean_mask_orders` (the same for boolean
   masks, plus the count-axis `nonzero` sequence of a rank-2 mask), plus
+  `core_func::indexing::test_mask_select::device_order` (the mask visit order
+  and canonical block placement of `mask_select`), and
   [`mask_select`]'s Row/Column Major Notice for the mask side
 - **tag:** col-major-transfer
 - **status:** open
@@ -512,9 +527,12 @@ count dimension: under `ColMajor` it gathers the same positions in a different o
 difference and not merely an arrangement one. `rt::mask_select` goes one step further: its selection
 *sequence* is the mask visit order, which follows the device default order by design (its
 Row/Column Major Notice), so there the element order itself — not merely the memory arrangement —
-is device-dependent, and a 1-D result carries the device sequence. All of these follow NumPy
-exactly under the row-major default order, which is the order the library is held to (the
-column-major device-order convention of
+is device-dependent, and a 1-D result carries the device sequence. Its result is allocated
+contiguously in the device default order, with the block selected by the `j`-th true mask entry at
+logical `out[j, ...]`; under `ColMajor` the count axis is the fastest, so the selected trailing
+blocks are interleaved in memory rather than adjacent. All of these follow NumPy exactly under the
+row-major default order, which is the order the library is held to (the column-major device-order
+convention of
 [`order_semantics`](https://github.com/RESTGroup/rstsr-core/blob/main/rstsr-core/src/docs/order_semantics.md)
 is the registered transfer this entry tracks).
 

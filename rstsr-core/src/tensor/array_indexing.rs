@@ -938,6 +938,13 @@ where
             let lvalue0 = value.layout().to_dim::<IxD>()?;
             let out_layout: Layout<IxD> = out_shape.new_contig(None, order);
             let (_, lvalue) = broadcast_layout_to_first(&out_layout, &lvalue0, order)?;
+            rstsr_assert!(
+                lvalue.shape() == out_layout.shape(),
+                InvalidLayout,
+                "value cannot broadcast to the selected shape (broadcast value shape {:?}, selected shape {:?})",
+                lvalue.shape(),
+                out_layout.shape()
+            )?;
             let aux: Vec<ArrayAuxIndexer<'_, B>> = resolved
                 .iter()
                 .map(|(src_axis, layout, buffer)| ArrayAuxIndexer {
@@ -972,6 +979,10 @@ where
 /// [`array_index`] (see its Row/Column Major Notice). When an element is
 /// selected by more than one index entry (duplicate entries), the value written
 /// last wins — the entries are visited in the device default order.
+///
+/// The value broadcasts against the selection shape and must not enlarge it:
+/// after broadcasting, its shape must equal the selection shape. For an empty
+/// selection, any value broadcastable to it is accepted and nothing is written.
 ///
 /// # Overloads Table
 ///
@@ -1085,8 +1096,8 @@ where
 /// # Panics
 ///
 /// - Panics if the index is invalid (as [`array_index`]), if `value` cannot be broadcast to the
-///   selected shape, if the devices differ, or if the destination is a broadcasted (read-only)
-///   view.
+///   selected shape (or, after broadcasting, does not match it), if the devices differ, or if the
+///   destination is a broadcasted (read-only) view.
 ///
 /// For a fallible version, use [`array_index_assign_f`].
 ///
@@ -1388,6 +1399,31 @@ mod test {
         assert!(z.array_index_assign_f([0, 1, 2], tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device)).is_err());
         // index out of range
         assert!(z.array_index_assign_f([9], tensor_from_nested!([1, 2], &device)).is_err());
+    }
+
+    #[test]
+    fn test_array_index_assign_strict_value_shape() {
+        let mut device = DeviceCpu::default();
+        device.set_default_order(RowMajor);
+
+        // selection row 0 is (1, 3); a (2, 3) value would enlarge it and must
+        // be rejected before any element is written
+        let mut a = arange((9, &device)).into_shape([3, 3]);
+        let oversized = tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let err = a.array_index_assign_f([0], oversized).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert_eq!(a.into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+
+        // empty selection: values broadcastable to (0, 2) are accepted; a
+        // (2, 2) value is rejected
+        let mut b = arange((6, &device)).into_shape([3, 2]);
+        let empty = asarray((Vec::<isize>::new(), &device));
+        b.array_index_assign(&empty, full(([1, 2], 1i32, &device)));
+        b.array_index_assign(&empty, full(([0, 1], 1i32, &device)));
+        assert_eq!(b.clone().into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 4, 5]);
+        let err = b.array_index_assign_f(&empty, full(([2, 2], 1i32, &device))).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert_eq!(b.into_shape([-1]).to_vec(), vec![0, 1, 2, 3, 4, 5]);
     }
 
     #[test]

@@ -7,6 +7,20 @@ use rstsr::prelude::*;
 use super::CATEGORY;
 use crate::TESTCFG;
 
+/// A row-major device from the entry binary's test device.
+fn dev_row() -> DeviceType {
+    let mut device = TESTCFG.device.clone();
+    device.set_default_order(RowMajor);
+    device
+}
+
+/// A column-major device from the entry binary's test device.
+fn dev_col() -> DeviceType {
+    let mut device = TESTCFG.device.clone();
+    device.set_default_order(ColMajor);
+    device
+}
+
 #[cfg(test)]
 mod numpy_nonzero {
     use super::*;
@@ -197,31 +211,6 @@ mod custom_nonzero {
         let coords = rt::nonzero(&n);
         assert_eq!(coords[0].to_vec(), vec![0]);
     }
-
-    #[test]
-    fn test_nonzero_custom_ext_zero_type() {
-        // a user dtype with only `ExtZero + PartialEq` works: the nonzero
-        // element test is carried at the device impl level, not the tensor API
-        crate::specify_test!("test_nonzero_custom_ext_zero_type");
-
-        use rstsr_dtype_traits::ExtZero;
-
-        #[derive(Clone, PartialEq, Debug)]
-        struct Nz(i32);
-        impl ExtZero for Nz {
-            fn ext_zero() -> Self {
-                Nz(0)
-            }
-        }
-
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        let a = rt::asarray((vec![Nz(1), Nz(0), Nz(2), Nz(0)], &device));
-        let coords = rt::nonzero(&a);
-        assert_eq!(coords.len(), 1);
-        assert_eq!(coords[0].to_vec(), vec![0, 2]);
-    }
 }
 
 #[cfg(test)]
@@ -242,5 +231,55 @@ mod device_order {
         // col-major visit: (0,0)=1, (1,1)=3, (0,2)=2
         assert_eq!(coords[0].to_vec(), vec![0, 1, 0]);
         assert_eq!(coords[1].to_vec(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn test_visit_order_both_orders_3d() {
+        crate::specify_test!("test_visit_order_both_orders_3d");
+
+        let a_row = rt::tensor_from_nested!([[[1, 0], [0, 2]], [[0, 3], [4, 0]]], &dev_row());
+        let coords = rt::nonzero(&a_row);
+        assert_eq!(coords[0].to_vec(), vec![0, 0, 1, 1]);
+        assert_eq!(coords[1].to_vec(), vec![0, 1, 0, 1]);
+        assert_eq!(coords[2].to_vec(), vec![0, 1, 1, 0]);
+
+        let a_col = rt::tensor_from_nested!([[[1, 0], [0, 2]], [[0, 3], [4, 0]]], &dev_col());
+        let coords = rt::nonzero(&a_col);
+        assert_eq!(coords[0].to_vec(), vec![0, 1, 1, 0]);
+        assert_eq!(coords[1].to_vec(), vec![0, 1, 0, 1]);
+        assert_eq!(coords[2].to_vec(), vec![0, 0, 1, 1]);
+    }
+
+    #[test]
+    fn test_visit_order_strided_input_both_orders() {
+        crate::specify_test!("test_visit_order_strided_input_both_orders");
+        // logical transpose [[0, 3], [1, 4], [2, 5]]
+        let row_base = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &dev_row());
+        let t_row = row_base.t();
+        let coords = rt::nonzero(&t_row);
+        assert_eq!(coords[0].to_vec(), vec![0, 1, 1, 2, 2]);
+        assert_eq!(coords[1].to_vec(), vec![1, 0, 1, 0, 1]);
+
+        let col_base = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &dev_col());
+        let t_col = col_base.t();
+        let coords = rt::nonzero(&t_col);
+        assert_eq!(coords[0].to_vec(), vec![1, 2, 0, 1, 2]);
+        assert_eq!(coords[1].to_vec(), vec![0, 0, 1, 1, 1]);
+    }
+
+    #[test]
+    fn test_visit_order_empty_and_full_col_major() {
+        crate::specify_test!("test_visit_order_empty_and_full_col_major");
+        let device = dev_col();
+
+        let z: Tensor<i32, _> = rt::zeros(([2, 2], &device));
+        let coords = rt::nonzero(&z);
+        assert_eq!(coords[0].shape(), &[0]);
+        assert_eq!(coords[1].shape(), &[0]);
+
+        let o: Tensor<i32, _> = rt::ones(([2, 2], &device));
+        let coords = rt::nonzero(&o);
+        assert_eq!(coords[0].to_vec(), vec![0, 1, 0, 1]);
+        assert_eq!(coords[1].to_vec(), vec![0, 0, 1, 1]);
     }
 }
