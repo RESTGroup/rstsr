@@ -1,6 +1,7 @@
 //! Vector dot product with Array-API dtype promotion.
 
 use crate::prelude_dev::*;
+use crate::tensor::linalg::vecdot::vecdot_result_layout;
 
 /* #region ext_vecdot by function */
 
@@ -238,11 +239,7 @@ where
     let default_order = a.device().default_order();
     let (lam_b, lbm_b) = broadcast_layout(&lam, &lbm, default_order)?;
     // generate output layout
-    let layout_c = match TensorIterOrder::default() {
-        TensorIterOrder::C => lam_b.shape().c(),
-        TensorIterOrder::F => lam_b.shape().f(),
-        _ => get_layout_for_binary_op(&lam_b, &lbm_b, default_order)?,
-    };
+    let layout_c = vecdot_result_layout(&lam_b, &lbm_b, las.size() == 0, default_order)?;
     let mut storage_c = device.uninit_impl(layout_c.bounds_index()?.1)?;
     device.ext_vecdot(storage_c.raw_mut(), &layout_c, a.raw(), a.layout(), b.raw(), b.layout(), &axes_a, &axes_b)?;
     // SAFETY: `device.ext_vecdot` above wrote every element of `layout_c`, covering

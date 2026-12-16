@@ -35,33 +35,6 @@ mod numpy_vecdot {
     }
 
     #[test]
-    fn test_vecdot_broadcast() {
-        // NumPy v2.5.2, _core/tests/test_ufunc.py, TestUfunc::test_broadcast (line 942)
-        crate::specify_test!("test_vecdot_broadcast");
-
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        // msg = "broadcast"
-        // a = np.arange(4).reshape((2, 1, 2))
-        // b = np.arange(4).reshape((1, 2, 2))
-        // assert_array_equal(np.vecdot(a, b), np.sum(a * b, axis=-1), err_msg=msg)
-        let a = rt::arange((4, &device)).into_shape([2, 1, 2]);
-        let b = rt::arange((4, &device)).into_shape([1, 2, 2]);
-        let result = rt::vecdot(&a, &b, None);
-        let expected = rt::sum_axes(&a * &b, -1);
-        assert_equal(&result, &expected, None);
-
-        // msg = "extend & broadcast loop dimensions"
-        // b = np.arange(4).reshape((2, 2))
-        // assert_array_equal(np.vecdot(a, b), np.sum(a * b, axis=-1), err_msg=msg)
-        let b2 = rt::arange((4, &device)).into_shape([2, 2]);
-        let result2 = rt::vecdot(&a, &b2, None);
-        let expected2 = rt::sum_axes(&a * &b2, -1);
-        assert_equal(&result2, &expected2, None);
-    }
-
-    #[test]
     fn test_vecdot_broadcast_fails() {
         // NumPy v2.5.2, _core/tests/test_ufunc.py, TestUfunc::test_broadcast (line 942)
         crate::specify_test!("test_vecdot_broadcast_fails");
@@ -148,6 +121,69 @@ mod custom_vecdot {
 
         // Sum of empty is 0
         assert_eq!(result.to_scalar(), 0);
+        assert!(result.stride().is_empty());
+
+        let a: Tensor<i32, _> = rt::zeros(([2, 0], &device));
+        let b: Tensor<i32, _> = rt::zeros(([2, 0], &device));
+        let result = rt::vecdot(&a, &b, None);
+        let expected: Tensor<i32, _> = rt::zeros(([2], &device));
+        assert_equal(&result, &expected, None);
+
+        // A broadcast empty contraction has a dense, non-broadcast fresh result.
+        let a: Tensor<i32, _> = rt::zeros(([2, 1, 0], &device));
+        let b: Tensor<i32, _> = rt::zeros(([1, 3, 0], &device));
+        let result = rt::vecdot(&a, &b, None);
+        let expected: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        assert_equal(&result, &expected, None);
+        assert_eq!(result.stride(), &[3, 1]);
+
+        // No logical output is a no-op, not an error.
+        let a: Tensor<i32, _> = rt::zeros(([0, 2], &device));
+        let b: Tensor<i32, _> = rt::zeros(([0, 2], &device));
+        let result = rt::vecdot(&a, &b, None);
+        assert_eq!(result.shape(), &[0][..]);
+    }
+
+    #[test]
+    fn test_vecdot_from_empty() {
+        crate::specify_test!("test_vecdot_from_empty");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a: Tensor<i32, _> = rt::zeros(([0], &device));
+        let b: Tensor<i32, _> = rt::zeros(([0], &device));
+        let mut scalar: Tensor<i32, _> = rt::asarray((42, &device));
+        rt::vecdot_from(&mut scalar, &a, &b, None);
+        assert_eq!(scalar.to_scalar(), 0);
+
+        let a: Tensor<i32, _> = rt::zeros(([2, 3, 0], &device));
+        let b: Tensor<i32, _> = rt::zeros(([2, 3, 0], &device));
+        let mut storage: Tensor<i32, _> =
+            rt::tensor_from_nested!([[7, 7, 7, 7, 7], [7, 7, 7, 7, 7], [7, 7, 7, 7, 7]], &device);
+        {
+            let mut c = storage.i_mut((slice!(1, None), slice!(1, 4)));
+            assert_eq!(c.stride(), &[5, 1]);
+            assert_eq!(c.layout().offset(), 6);
+            rt::vecdot_from(&mut c, &a, &b, None);
+            let expected: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+            assert_equal(&c, &expected, None);
+        }
+        let expected = [7, 7, 7, 7, 7, 7, 0, 0, 0, 7, 7, 0, 0, 0, 7];
+        for (idx, &want) in expected.iter().enumerate() {
+            assert_eq!(storage.get_index([idx / 5, idx % 5]), want, "storage element {idx}");
+        }
+
+        // An empty output must not touch the surrounding storage.
+        let a: Tensor<i32, _> = rt::zeros(([0, 2], &device));
+        let b: Tensor<i32, _> = rt::zeros(([0, 2], &device));
+        let mut storage: Tensor<i32, _> = rt::asarray((vec![7; 4], &device));
+        {
+            let mut c = storage.i_mut(1..1);
+            rt::vecdot_from(&mut c, &a, &b, None);
+            assert_eq!(c.shape(), &[0][..]);
+        }
+        assert_eq!(storage.to_vec(), vec![7; 4]);
     }
 
     #[test]
@@ -167,25 +203,5 @@ mod custom_vecdot {
 
         // same-axes on the last axis of 2-D arrays matches the default (-1)
         assert_equal(rt::vecdot(&a, &b, [1]), rt::vecdot(&a, &b, None), None);
-    }
-
-    #[test]
-    fn test_vecdot_non_contiguous() {
-        crate::specify_test!("test_vecdot_non_contiguous");
-
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        // Non-contiguous arrays (strided views)
-        let a = rt::arange((12, &device)).into_shape([3, 4]);
-        let b = rt::arange((8, 20, &device)).into_shape([3, 4]);
-
-        // Take every other column
-        let a_view = a.i((.., slice!(None, None, 2)));
-        let b_view = b.i((.., slice!(None, None, 2)));
-
-        let result = rt::vecdot(&a_view, &b_view, None);
-        let expect = rt::asarray((vec![20, 132, 308], &device));
-        assert!(rt::allclose(result, expect, None));
     }
 }

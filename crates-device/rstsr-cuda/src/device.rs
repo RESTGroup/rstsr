@@ -9,6 +9,7 @@ use crate::flags::{self, CudaRuntimeFlags};
 use crate::matmul::geom::resolve_geom;
 use crate::registry::{ordinal_obj, CudaOrdinalObj};
 use crate::stream::CudaStreamObj;
+use num::Num;
 use rstsr_core::prelude_dev::*;
 use std::sync::Arc;
 
@@ -754,6 +755,28 @@ impl<T: Copy> DeviceStorageAPI<T> for DeviceCuda {
 // POD-only storage (see `DeviceStorageAPI` above); finer capability gating
 // lives on the op-impl level (`CudaDType`).
 impl<T: Copy> DeviceAPI<T> for DeviceCuda {}
+
+/// Combined numeric marker (`DeviceNumAPI`): every kernel-representable
+/// `Num` type. The reflexive `DTypeCastAPI<T> for T` impl covers the
+/// assign supertraits, so no extra bound is needed; half/complex carry
+/// `Num` through their crates.
+impl<T, D> DeviceNumAPI<T, D> for DeviceCuda
+where
+    T: CudaDType + Num,
+    D: DimAPI,
+{
+}
+
+/// Combined complex-float marker (`DeviceComplexFloatAPI`): the four
+/// cuBLAS-representable scalar kinds (`f32`/`f64`/`c32`/`c64`), through
+/// the precise `CudaBlasFloat` bound — half is not covered.
+impl<T, D> DeviceComplexFloatAPI<T, D> for DeviceCuda
+where
+    T: crate::dtype::CudaBlasFloat,
+    T::Real: CudaDType + crate::dtype::CudaComplexFrom + Num,
+    D: DimAPI,
+{
+}
 
 /// Display prints `cuda:<ordinal>`; `Debug` is the detailed form.
 impl core::fmt::Display for DeviceCuda {
