@@ -65,9 +65,9 @@ own (skill `api-cheatsheet-conventions`, tier 1).
 7. **Device-crate tests are single-threaded**: pass `--test-threads=1` to
    every `cargo test` of a `crates-device/*` crate, on every host - CPU BLAS
    and CUDA/HIP alike; full suite or filtered, including `--lib`, `--doc` and
-   release/CI-equivalent commands. Parallel test threads oversubscribe and race
-   a CPU BLAS thread pool, and CUDA/HIP device initialization can deadlock;
-   GPU-less CI may run in parallel and hide this.
+   release/CI commands. Parallel test threads oversubscribe and race a CPU BLAS
+   thread pool, and CUDA/HIP device initialization can deadlock; a GPU-less
+   parallel run can appear green and hide the race.
 
 ## CI tiers
 

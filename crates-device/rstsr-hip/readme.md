@@ -25,9 +25,9 @@ policies, and every current refusal — is [`support.md`](support.md).
 
 **Run every HIP test with `--test-threads=1`, on every host** — all device-crate tests, CPU
 BLAS included, are single-threaded. Pass the flag to `--lib`, `--doc`, filtered tests, release
-builds and the shared/hardware entries; parallel test threads oversubscribe/race CPU BLAS pools
-and can deadlock HIP device initialization. See [`tests/README.md`](tests/README.md) for targets
-and commands.
+builds, CI commands and the shared/hardware entries; parallel test threads oversubscribe/race CPU
+BLAS pools and can deadlock HIP device initialization. See [`tests/README.md`](tests/README.md)
+for targets and commands.
 
 ## Usage
 

@@ -28,13 +28,14 @@ Dev infrastructure
 
 - ADR-0018 records the shared CUDA/HIP source policy (lowest-seam
   `cfg(rstsr_hip)` arms, real-file exceptions), amends ADR-0013 and
-  `driver-translation-parity` §3/OP-5 accordingly, and updates the device-test
-  rules/skills (including serial `--test-threads=1` runs for every device-crate
-  test on every host); `rstsr-hip` ships its support statement and test-surface
-  documentation.
+  `driver-translation-parity` §3/OP-5 accordingly; the device-test rules/skills
+  and every device-crate test README now require serial `--test-threads=1`
+  runs for every device-crate test on every host, CPU BLAS included;
+  `rstsr-hip` ships its support statement and test-surface documentation.
 - `tier3-hip.yml` adds compile-only HIP CI (host tests, no-toolkit ABI pin,
   cfg/compat checks, facade `hip` and `cuda+hip`, packaging, an explicit Rust
-  1.88 MSRV job), and `clippy.yml` lints `rstsr-hip` with a named feature set.
+  1.88 MSRV job), `clippy.yml` lints `rstsr-hip` with a named feature set, and
+  all `tier3-cuda` / `tier3-hip` test commands run with `--test-threads=1`.
 
 ## v0.11.0-alpha.1 -- 2026-12-15
 

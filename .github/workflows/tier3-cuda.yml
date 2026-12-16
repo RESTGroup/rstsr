@@ -20,6 +20,10 @@
 # It does not *run* the hardware suite. Those tests start with `require_cuda!()` and print
 # "skipping: no CUDA device visible" when there is no driver, so running them on this runner would
 # end green after executing nothing — a worse signal than not running them at all.
+#
+# Every test command below passes `--test-threads=1`, like every device-crate test run on CI or a
+# GPU host (CPU BLAS included): parallel threads race CPU BLAS pools and can deadlock CUDA device
+# initialization even for `--lib`/`--doc`.
 name: tier3-cuda
 
 on:
@@ -40,9 +44,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - name: host-side unit tests with the live-buffer witness
-        run: cargo test -p rstsr-cuda --lib --release --features alloc_trace
+        run: cargo test -p rstsr-cuda --lib --release --features alloc_trace -- --test-threads=1
       - name: linalg builders and entries with the witness (device cases skip without a GPU)
-        run: cargo test -p rstsr-cuda --test entry_develop test_linalg --release --features alloc_trace
+        run: cargo test -p rstsr-cuda --test entry_develop test_linalg --release --features alloc_trace -- --test-threads=1
 
   host-tests:
     runs-on: ubuntu-latest
@@ -58,15 +62,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - name: host-side unit tests
-        run: cargo test -p rstsr-cuda --lib --release
+        run: cargo test -p rstsr-cuda --lib --release -- --test-threads=1
       - name: doctests (compile; CUDA examples skip without a device or libcutensor)
-        run: cargo test -p rstsr-cuda --doc --release
+        run: cargo test -p rstsr-cuda --doc --release -- --test-threads=1
       - name: compile the hardware test suite (not run — no device on this runner)
         run: cargo test -p rstsr-cuda --all-targets --no-run --release
       - name: facade cuda feature (rt::cuda prelude wiring; test skips without a device)
-        run: cargo test -p rstsr --features "cuda backtrace row_major" --no-default-features --lib
+        run: cargo test -p rstsr --features "cuda backtrace row_major" --no-default-features --lib -- --test-threads=1
       - name: facade cuda with default features (DeviceFaer transfer edge)
-        run: cargo test -p rstsr --features "cuda backtrace row_major" --lib
+        run: cargo test -p rstsr --features "cuda backtrace row_major" --lib -- --test-threads=1
       - name: the build's cfgs match the pinned CUDA version
         run: |
           cfgs=$(cargo rustc -p rstsr-cuda --lib -- --print cfg)

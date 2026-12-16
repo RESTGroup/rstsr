@@ -10,8 +10,7 @@ right — please report the mismatch.
 > Device tests in every crate (CPU BLAS included) are single-threaded: parallel
 > test threads oversubscribe/race CPU BLAS pools and can deadlock HIP device
 > initialization. This applies to `--lib`, `--doc`, filtered tests, release
-> builds and the shared/hardware entries; the GPU-less CI tier runs in parallel
-> and does not expose it.
+> builds and the shared/hardware entries; CI and GPU hosts alike run it.
 
 ## Versions and MSRV
 

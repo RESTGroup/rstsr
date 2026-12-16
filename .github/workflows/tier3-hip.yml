@@ -19,9 +19,10 @@
 #      sources (the shared sources are relative symlinks; a published crate
 #      must carry their content, not dangling links).
 #
-# Every real test run (any host and any device crate, CPU BLAS included) must
-# add `--test-threads=1`; these GPU-less CI commands are the exception, and
-# parallel HIP device initialization can deadlock even for `--lib`/`--doc`.
+# Every test command below, like every device-crate test run on CI or a GPU
+# host (CPU BLAS included), passes `--test-threads=1`; parallel threads race
+# CPU BLAS pools and can deadlock HIP device initialization even for
+# `--lib`/`--doc`.
 #
 # The real-HIP runs (entries with `--test-threads=1` and `/opt/rocm/lib` on
 # the loader path) happen on the AMD GPU host; see
@@ -44,9 +45,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - name: host-side unit tests with the live-buffer witness
-        run: cargo test -p rstsr-hip --lib --release --features "docs,alloc_trace"
+        run: cargo test -p rstsr-hip --lib --release --features "docs,alloc_trace" -- --test-threads=1
       - name: linalg builders and entries with the witness (device cases skip without a GPU)
-        run: cargo test -p rstsr-hip --test entry_develop test_linalg --release --features "docs,alloc_trace"
+        run: cargo test -p rstsr-hip --test entry_develop test_linalg --release --features "docs,alloc_trace" -- --test-threads=1
 
   host-tests:
     runs-on: ubuntu-latest
@@ -54,19 +55,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - name: host-side unit tests (deterministic no-toolkit ABI)
-        run: cargo test -p rstsr-hip --lib --release --features docs
+        run: cargo test -p rstsr-hip --lib --release --features docs -- --test-threads=1
       - name: host-side unit tests with hipTensor bindings
-        run: cargo test -p rstsr-hip --lib --release --features "docs,hiptensor"
+        run: cargo test -p rstsr-hip --lib --release --features "docs,hiptensor" -- --test-threads=1
       - name: doctests (compile; HIP examples skip without a device or libhiptensor)
-        run: cargo test -p rstsr-hip --doc --release --features "docs,hiptensor"
+        run: cargo test -p rstsr-hip --doc --release --features "docs,hiptensor" -- --test-threads=1
       - name: compile the hardware test suite (not run — no device on this runner)
         run: cargo test -p rstsr-hip --all-targets --no-run --release --features "docs,hiptensor"
       - name: facade hip feature (rt::hip prelude wiring; test skips without a device)
-        run: cargo test -p rstsr --no-default-features --features "hip backtrace row_major" --lib
+        run: cargo test -p rstsr --no-default-features --features "hip backtrace row_major" --lib -- --test-threads=1
       - name: facade cuda+hip coexistence (CUDA 13.0 ABI pin; no toolkit on this runner)
         env:
           CUDARC_CUDA_VERSION: "13040"
-        run: cargo test -p rstsr --no-default-features --features "cuda,hip,hiptensor backtrace row_major" --lib
+        run: cargo test -p rstsr --no-default-features --features "cuda,hip,hiptensor backtrace row_major" --lib -- --test-threads=1
       - name: the build's cfgs match the HIP facts
         run: |
           cfgs=$(cargo rustc -p rstsr-hip --lib --features docs -- --print cfg)
