@@ -3,10 +3,11 @@
 //! # Why this is not a `ReducePlan` job
 //!
 //! A reduction produces one value per output and can reorder freely — that freedom is what the
-//! butterfly and the `lanes` knob are for. A scan produces `n` values per line and reorders
-//! *nothing*: `out[k]` must be `x[0] op … op x[k]`. So there is no plan here, and no
-//! `classify_reduce`: the geometry is one block per line, and the arithmetic inside the block is a
-//! Hillis–Steele scan followed by a per-warp carry.
+//! butterfly and the `lanes` knob are for. A scan produces `n` values per line, so there is no
+//! reduction plan and no `classify_reduce`: the geometry is one block per line, and the arithmetic
+//! inside the block is a Hillis–Steele scan followed by a per-warp carry. That grouping remains
+//! part of the implementation, not a fixed left-to-right arithmetic contract: floating parity is
+//! tolerance-based, while integer arithmetic is exact modulo the output width.
 //!
 //! ```text
 //! warp 0: [x0 x1 x2 ... x15]  -> inclusive scan within the warp
@@ -37,7 +38,8 @@
 //! the pair before the lane guard. Every lane participates in every full-mask shuffle.
 
 use crate::backend::BACKEND_LOWER as backend;
-use crate::dtype::{is_complex_cname, CudaDType};
+use crate::dtype::{is_complex_cname, is_int_cname, CudaDType};
+use crate::kernels_ops::cast_expr_c;
 use crate::prelude_dev::*;
 
 use super::reduce_unary::render;
@@ -78,10 +80,17 @@ impl ScanOp {
     /// `RSTSR_SCAN_OP(x, y)`. Written as a macro body over the *parameters*, because a body that
     /// names something else is exactly the failure that cost a hardware round trip in
     /// [`super::reduce_pair`].
-    fn op(self) -> &'static str {
+    fn op(self, tout: &str) -> String {
+        if is_int_cname(tout) {
+            let arith = super::reduce_unary::unsigned_arith_cname(tout);
+            return match self {
+                Self::Sum => format!("(({arith})(x) + ({arith})(y))"),
+                Self::Prod => format!("(({arith})(x) * ({arith})(y))"),
+            };
+        }
         match self {
-            Self::Sum => "((x) + (y))",
-            Self::Prod => "((x) * (y))",
+            Self::Sum => "((x) + (y))".to_string(),
+            Self::Prod => "((x) * (y))".to_string(),
         }
     }
 }
@@ -92,10 +101,11 @@ const SCAN_ENTRY: &str = r#"
 #define RSTSR_SHFL_UP_COMPLEX(M, V, O) rstsr_make_complex( \
     __shfl_up_sync((M), (V).re, (O)), __shfl_up_sync((M), (V).im, (O)))
 #define RSTSR_SHFL_UP(M, V, O) (@SHFL@(M, V, O))
+#define RSTSR_SCAN_CAST(X) (@CAST@)
 
 extern "C" __global__ void @NAME@(
     @TO@* __restrict__ out,
-    const @TO@* __restrict__ a,
+    const @TI@* __restrict__ a,
     int rrank,                       // rank of the "everything but the scan axis" layout
     const rstsr_usz* oshape,         // its shape (shared by input and output)
     const rstsr_usz* ostrides,       // output rest strides
@@ -131,7 +141,7 @@ extern "C" __global__ void @NAME@(
         const rstsr_usz idx = base + (rstsr_usz)tid;
         // Tail lanes carry the identity and still take part: the warp scan is a shuffle, so a
         // `return` here would leave the warp's remaining lanes reading undefined values.
-        @TO@ x = (idx < size_m) ? a[ibase + (rstsr_isz)idx * step_in] : @INIT@;
+        @TO@ x = (idx < size_m) ? RSTSR_SCAN_CAST(a[ibase + (rstsr_isz)idx * step_in]) : @INIT@;
 
         // Inclusive scan within the warp (`__shfl_up_sync` gives lane-off's value; lanes below
         // `off` must not take it).
@@ -167,22 +177,24 @@ extern "C" __global__ void @NAME@(
 }
 "#;
 
-/// Render the entry. The substitution **order** is part of the contract: `@INIT@` expands to
-/// `(@TO@)0`, so it must be substituted *before* `@TO@` or the inner token is never expanded and
-/// NVRTC sees `@TO@`. This is the same rule `reduce_unary` documents, and it is why the launcher
-/// and the unit test share this one function instead of each keeping its own list.
-fn render_scan(op: ScanOp, name: &str, cname: &str) -> String {
+/// Render the entry. Producer substitutions (`@CAST@`, `@INIT@`) precede the type tokens they may
+/// contain, so no generated token reaches the compiler.
+fn render_scan(op: ScanOp, name: &str, tin: &str, tout: &str) -> Result<String> {
     let maxw = super::reduce_unary::MAX_WARPS_PER_BLOCK.to_string();
-    let init = op.init(cname);
-    let shfl = if is_complex_cname(cname) { "RSTSR_SHFL_UP_COMPLEX" } else { "RSTSR_SHFL_UP_SCALAR" };
-    render(SCAN_ENTRY, &[
+    let init = op.init(tout);
+    let cast = cast_expr_c(tin, tout, "X")?;
+    let scan_op = op.op(tout);
+    let shfl = if is_complex_cname(tout) { "RSTSR_SHFL_UP_COMPLEX" } else { "RSTSR_SHFL_UP_SCALAR" };
+    Ok(render(SCAN_ENTRY, &[
         ("@NAME@", name),
-        ("@OP@", op.op()),
+        ("@OP@", &scan_op),
+        ("@CAST@", &cast),
         ("@INIT@", &init),
         ("@SHFL@", shfl),
-        ("@TO@", cname),
+        ("@TI@", tin),
+        ("@TO@", tout),
         ("@MAXW@", maxw.as_str()),
-    ])
+    ]))
 }
 
 /// Launch one scan.
@@ -191,12 +203,12 @@ fn render_scan(op: ScanOp, name: &str, cname: &str) -> String {
 /// the offset of their own base pointer, and both describe the *same* multi-index set, which is
 /// what makes `blockIdx.x` mean the same line on the two sides.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn scan_launch<T>(
+pub(crate) fn scan_launch<TIn, TOut>(
     device: &DeviceCuda,
     op: ScanOp,
-    c: &mut CudaBuffer<MaybeUninit<T>>,
+    c: &mut CudaBuffer<MaybeUninit<TOut>>,
     lo_rest: &Layout<IxD>,
-    a: &CudaBuffer<T>,
+    a: &CudaBuffer<TIn>,
     lm: &Layout<IxD>,
     size_m: usize,
     step_in: isize,
@@ -204,7 +216,8 @@ pub(crate) fn scan_launch<T>(
     include_initial: bool,
 ) -> Result<()>
 where
-    T: CudaDType,
+    TIn: CudaDType,
+    TOut: CudaDType,
 {
     use crate::kernels_ops::{FlatLayout, LayoutPack};
 
@@ -217,8 +230,14 @@ where
     let _ga = crate::kernel::order_input(a, exec)?;
 
     let entry = format!("rstsr_{}", op.name());
-    let body = render_scan(op, &entry, T::CNAME);
-    let src = crate::kernel::assemble_source(T::INCLUDES, &body);
+    let body = render_scan(op, &entry, TIn::CNAME, TOut::CNAME)?;
+    let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
+    for inc in TOut::INCLUDES.iter().copied() {
+        if !includes.contains(&inc) {
+            includes.push(inc);
+        }
+    }
+    let src = crate::kernel::assemble_source(&includes, &body);
     // `make_key`'s name is the **symbol** looked up in the module, not a cache label: passing the
     // bare `cumsum` here compiled the kernel and then failed to find it
     // (`CUDA_ERROR_NOT_FOUND, "named symbol not found"`), because the entry is `rstsr_cumsum`.
@@ -231,7 +250,8 @@ where
 
     // SAFETY: `MaybeUninit<T>` and `T` are layout-identical; every element of the output is written
     // exactly once (each line writes its `size_m` positions, plus the initial one when asked).
-    let c_typed: &mut CudaBuffer<T> = unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<T>> as *mut CudaBuffer<T>) };
+    let c_typed: &mut CudaBuffer<TOut> =
+        unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<TOut>> as *mut CudaBuffer<TOut>) };
 
     let block = super::reduce_plan::BLOCK;
     let grid = n_lines;
@@ -271,43 +291,97 @@ mod tests {
         assert_eq!(ScanOp::Prod.init("double"), "(@TO@)1");
         assert_eq!(ScanOp::Sum.init("rstsr_c32"), "rstsr_make_complex((float)0.0, (float)0.0)");
         assert_eq!(ScanOp::Prod.init("rstsr_c64"), "rstsr_make_complex((double)1.0, (double)0.0)");
-        assert!(ScanOp::Sum.op().contains("(x)") && ScanOp::Sum.op().contains("(y)"));
-        assert!(ScanOp::Prod.op().contains('*'));
+        assert!(ScanOp::Sum.op("double").contains("(x)") && ScanOp::Sum.op("double").contains("(y)"));
+        assert!(ScanOp::Prod.op("double").contains('*'));
     }
 
     /// Render with real substitutions and read it — the cheap substitute for a GPU round trip.
     #[test]
     fn rendered_source_is_complete() {
         let mut sources = Vec::new();
-        for cname in ["float", "double", "rstsr_c32", "rstsr_c64"] {
-            for op in [ScanOp::Sum, ScanOp::Prod] {
-                let src = render_scan(op, &format!("rstsr_{}", op.name()), cname);
-                assert!(!src.contains('@'), "{} {cname}: unsubstituted token", op.name());
-                assert_eq!(src.matches("RSTSR_SCAN_OP(").count(), 4, "{}: scan op sites", op.name());
-                assert!(!src.contains("if (idx >= size_m) return"), "{}: early return", op.name());
-                assert_eq!(src.matches("__syncthreads()").count(), 4, "{}: barriers", op.name());
-                assert!(src.contains("RSTSR_SHFL_UP(RSTSR_WARP_MASK, x, off)"));
-                assert!(!src.contains("__shfl_down_sync"));
-                if is_complex_cname(cname) {
-                    assert!(src.contains("#define RSTSR_SHFL_UP(M, V, O) (RSTSR_SHFL_UP_COMPLEX(M, V, O))"));
-                    assert_eq!(src.matches("__shfl_up_sync(").count(), 3);
-                    assert!(
-                        src.find("__shfl_up_sync((M), (V).re, (O))").unwrap()
-                            < src.find("__shfl_up_sync((M), (V).im, (O))").unwrap()
-                    );
-                    assert!(src.contains("if (lane >= off) { x = RSTSR_SCAN_OP(x, y); }"));
-                    assert!(!src.contains(&format!("({cname})(rstsr_make_complex")));
-                    assert_eq!(src.matches(&op.init(cname).replace("@TO@", cname)).count(), 3);
-                } else {
-                    assert!(src.contains("#define RSTSR_SHFL_UP(M, V, O) (RSTSR_SHFL_UP_SCALAR(M, V, O))"));
-                    assert_eq!(src.matches("__shfl_up_sync(").count(), 3);
-                    assert_eq!(src.matches(&op.init(cname).replace("@TO@", cname)).count(), 3);
+        let inputs = [
+            "bool",
+            "signed char",
+            "short",
+            "int",
+            "long long",
+            "unsigned char",
+            "unsigned short",
+            "unsigned int",
+            "unsigned long long",
+            "float",
+            "double",
+            "__half",
+            "__nv_bfloat16",
+            "rstsr_c32",
+            "rstsr_c64",
+        ];
+        let outputs = [
+            "signed char",
+            "short",
+            "int",
+            "long long",
+            "unsigned char",
+            "unsigned short",
+            "unsigned int",
+            "unsigned long long",
+            "float",
+            "double",
+            "rstsr_c32",
+            "rstsr_c64",
+        ];
+        for tin in inputs {
+            for tout in outputs {
+                if is_complex_cname(tin) && !is_complex_cname(tout) {
+                    continue;
                 }
-                sources.push(src);
+                for op in [ScanOp::Sum, ScanOp::Prod] {
+                    let src = render_scan(op, &format!("rstsr_{}", op.name()), tin, tout).unwrap();
+                    assert!(!src.contains('@'), "{} {tin} -> {tout}: unsubstituted token", op.name());
+                    assert!(src.contains(&format!("const {tin}* __restrict__ a")), "{src}");
+                    assert!(src.contains(&format!("{tout}* __restrict__ out")), "{src}");
+                    assert_eq!(src.matches("RSTSR_SCAN_OP(").count(), 4, "{}: scan op sites", op.name());
+                    assert!(!src.contains("if (idx >= size_m) return"), "{}: early return", op.name());
+                    assert_eq!(src.matches("__syncthreads()").count(), 4, "{}: barriers", op.name());
+                    assert!(src.contains("RSTSR_SHFL_UP(RSTSR_WARP_MASK, x, off)"));
+                    assert!(!src.contains("__shfl_down_sync"));
+                    assert!(src.contains("RSTSR_SCAN_CAST(a[ibase + (rstsr_isz)idx * step_in])"));
+                    assert_eq!(src.matches(&op.init(tout).replace("@TO@", tout)).count(), 3);
+                    if is_complex_cname(tout) {
+                        assert!(src.contains("#define RSTSR_SHFL_UP(M, V, O) (RSTSR_SHFL_UP_COMPLEX(M, V, O))"));
+                        assert_eq!(src.matches("__shfl_up_sync(").count(), 3);
+                        assert!(
+                            src.find("__shfl_up_sync((M), (V).re, (O))").unwrap()
+                                < src.find("__shfl_up_sync((M), (V).im, (O))").unwrap()
+                        );
+                        assert!(src.contains("if (lane >= off) { x = RSTSR_SCAN_OP(x, y); }"));
+                        assert!(!src.contains(&format!("({tout})(rstsr_make_complex")));
+                    } else {
+                        assert!(src.contains("#define RSTSR_SHFL_UP(M, V, O) (RSTSR_SHFL_UP_SCALAR(M, V, O))"));
+                        assert_eq!(src.matches("__shfl_up_sync(").count(), 3);
+                    }
+                    if is_int_cname(tout) {
+                        assert!(src.contains(&format!("#define RSTSR_SCAN_OP(x, y) ({})", op.op(tout))));
+                    }
+                    sources.push(src);
+                }
             }
         }
         for (i, src) in sources.iter().enumerate() {
             assert!(sources.iter().skip(i + 1).all(|other| other != src), "sources must be distinct");
         }
+    }
+
+    #[test]
+    fn render_rejects_complex_to_real_and_preserves_width_aliases() {
+        for op in [ScanOp::Sum, ScanOp::Prod] {
+            assert!(render_scan(op, "entry", "rstsr_c64", "double").is_err());
+        }
+        assert_eq!(<isize as CudaDType>::CNAME, <i64 as CudaDType>::CNAME);
+        assert_eq!(<usize as CudaDType>::CNAME, <u64 as CudaDType>::CNAME);
+        let aliased = render_scan(ScanOp::Sum, "entry", "long long", "long long").unwrap();
+        let canonical =
+            render_scan(ScanOp::Sum, "entry", <i64 as CudaDType>::CNAME, <i64 as CudaDType>::CNAME).unwrap();
+        assert_eq!(aliased, canonical);
     }
 }

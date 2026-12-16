@@ -33,10 +33,9 @@
 //! `@TIN@` is what is loaded, `@TACC@` is what the tree adds up, `@TOUT@` is what is stored. They
 //! are equal for most rows, but the split is load-bearing:
 //!
-//! - `sum_axes_dtype` casts a narrower input into a wider accumulator (`f32 → f64`, `i32 → f64`),
-//!   which is what `into_cast` means on the CPU side. Every fold casts the element **explicitly**
-//!   (`(@TACC@)(X)`) rather than relying on C++'s implicit promotion, because `acc + x` with mixed
-//!   types rounds to the wider type first and then narrows on assignment — one rounding too many.
+//! - `sum_axes_dtype`/`prod_axes_dtype`/`mean_axes_dtype` cast each loaded element once through
+//!   `cast_expr_c` before the fold, which is what `into_cast` means on the CPU side. The cast is
+//!   explicit rather than relying on C++'s implicit mixed-type arithmetic.
 //! - `l2_norm` accumulates a *real* quantity from a possibly complex operand: `@TIN@` is the
 //!   complex pair, `@TACC@` and `@TOUT@` its real part, and the fold's `rstsr_abs2` overload is
 //!   what makes the same text compile for both.
@@ -77,6 +76,7 @@ use std::sync::Arc;
 
 use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
 use crate::dtype::{is_int_cname, CudaDType};
+use crate::kernels_ops::cast_expr_c;
 use cudarc::driver::CudaFunction;
 use num::Complex;
 
@@ -220,7 +220,7 @@ impl ReduceAcc for usize {
 }
 
 /// Promotion-safe unsigned type for modular integer sum/product.
-fn unsigned_arith_cname(cname: &str) -> &'static str {
+pub(super) fn unsigned_arith_cname(cname: &str) -> &'static str {
     match cname {
         "signed char" | "short" | "int" | "unsigned char" | "unsigned short" | "unsigned int" => "unsigned int",
         "long long" | "unsigned long long" => "unsigned long long",
@@ -265,6 +265,10 @@ impl UnaryOp {
         }
     }
 
+    fn casts_element(self) -> bool {
+        matches!(self, Self::Sum | Self::Prod | Self::Mean)
+    }
+
     /// Source text for the accumulator's initial value. Must be the operation's identity — see the
     /// module docs.
     ///
@@ -293,8 +297,8 @@ impl UnaryOp {
             };
         }
         match self {
-            Self::Sum | Self::Mean => "((A) + (@TACC@)(X))",
-            Self::Prod => "((A) * (@TACC@)(X))",
+            Self::Sum | Self::Mean => "((A) + (X))",
+            Self::Prod => "((A) * (X))",
             Self::Min => "RSTSR_MIN((A), (@TACC@)(X))",
             Self::Max => "RSTSR_MAX((A), (@TACC@)(X))",
             Self::L2Norm => "((A) + (@TACC@)rstsr_abs2(X))",
@@ -387,6 +391,7 @@ const REDUCE_UNARY_ENTRY: &str = r#"
 #define RSTSR_SHFL_COMPLEX(M, V, O) rstsr_cshfl_down((M), (V), (O))
 #define RSTSR_SHFL(M, V, O) (@SHFL@(M, V, O))
 #define RSTSR_INIT        (@INIT@)
+#define RSTSR_ELEMENT(X)  (@ELEMENT@)
 #define RSTSR_FOLD(A, X)  (@FOLD@)
 #define RSTSR_COMB(A, B)  (@COMB@)
 #define RSTSR_POST(V)     (@POST@)
@@ -431,14 +436,14 @@ extern "C" __global__ void @NAME@(
         const rstsr_usz stride = @LANES@;
         rstsr_usz m = start + lane;
         for (; m + 3u * stride < end; m += 4u * stride) {
-            a0 = RSTSR_FOLD(a0, ap[(rstsr_isz)m * step]);
-            a1 = RSTSR_FOLD(a1, ap[(rstsr_isz)(m + stride) * step]);
-            a2 = RSTSR_FOLD(a2, ap[(rstsr_isz)(m + 2u * stride) * step]);
-            a3 = RSTSR_FOLD(a3, ap[(rstsr_isz)(m + 3u * stride) * step]);
+            a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)m * step]));
+            a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(ap[(rstsr_isz)(m + stride) * step]));
+            a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(ap[(rstsr_isz)(m + 2u * stride) * step]));
+            a3 = RSTSR_FOLD(a3, RSTSR_ELEMENT(ap[(rstsr_isz)(m + 3u * stride) * step]));
         }
-        if (m < end) { a0 = RSTSR_FOLD(a0, ap[(rstsr_isz)m * step]); m += stride; }
-        if (m < end) { a1 = RSTSR_FOLD(a1, ap[(rstsr_isz)m * step]); m += stride; }
-        if (m < end) { a2 = RSTSR_FOLD(a2, ap[(rstsr_isz)m * step]); }
+        if (m < end) { a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); m += stride; }
+        if (m < end) { a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); m += stride; }
+        if (m < end) { a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); }
     }
     @TACC@ acc = RSTSR_COMB(RSTSR_COMB(a0, a1), RSTSR_COMB(a2, a3));
 #else
@@ -446,7 +451,7 @@ extern "C" __global__ void @NAME@(
     if (j < n_out && start < end) {
         const @TIN@* ap = a + base;
         for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
-            acc = RSTSR_FOLD(acc, ap[(rstsr_isz)m * step]);
+            acc = RSTSR_FOLD(acc, RSTSR_ELEMENT(ap[(rstsr_isz)m * step]));
         }
     }
 #endif
@@ -557,6 +562,7 @@ fn render_entry(
     lanes: u32,
     block: u32,
     unroll: usize,
+    element: &str,
 ) -> String {
     let init = op.init(acc);
     let opb = (block / lanes).to_string();
@@ -569,6 +575,7 @@ fn render_entry(
         ("@KEEP_MAP@", KEEP_MAP_STRUCT),
         ("@PREAMBLE@", op.preamble(acc)),
         ("@NAME@", name),
+        ("@ELEMENT@", element),
         ("@FOLD@", &op.fold(tin, acc)),
         ("@COMB@", &op.comb(acc)),
         ("@POST@", op.post()),
@@ -584,6 +591,14 @@ fn render_entry(
         ("@MAXW@", maxw_s.as_str()),
         ("@UNROLL@", unroll_s.as_str()),
     ])
+}
+
+fn element_cast(op: UnaryOp, tin: &str, acc: &AccSpec) -> Result<String> {
+    if op.casts_element() {
+        cast_expr_c(tin, acc.cname, "X")
+    } else {
+        Ok("(X)".to_string())
+    }
 }
 
 fn render_combine(op: UnaryOp, acc: &AccSpec, name: &str, tout: &str, warp: bool) -> String {
@@ -680,6 +695,8 @@ where
         rstsr_raise!(InvalidLayout, "{backend} {}: plan has lanes={lanes}, block={block}", op.name())?;
     }
 
+    let element = element_cast(op, TIn::CNAME, &acc)?;
+
     let exec = device.stream();
     let _ga = crate::kernel::order_input(a, exec)?;
 
@@ -695,7 +712,7 @@ where
     }
 
     let f = reduce_unary_function(device, &name, &disc, &includes, || {
-        render_entry(op, &acc, &name, TIn::CNAME, TOut::CNAME, lanes, block, unroll)
+        render_entry(op, &acc, &name, TIn::CNAME, TOut::CNAME, lanes, block, unroll, &element)
     })?;
 
     // SAFETY: `MaybeUninit<TOut>` and `TOut` are layout-identical; the kernel writes every visited
@@ -804,15 +821,12 @@ mod tests {
             assert!(!op.name().contains('@'), "{:?}: unresolved token in the name", op);
         }
 
-        // The rows that sum the element itself must cast it to the accumulator; relying on C++
-        // promotion would round to the wider type first and narrow on assignment. `count_nonzero`
-        // is excluded on purpose: its cast wraps the predicate, not the element.
-        for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean, UnaryOp::Min, UnaryOp::Max] {
-            assert!(
-                op.fold("double", &SCALAR_ACC).contains("(@TACC@)(X)"),
-                "{:?}: fold must cast the element to the accumulator",
-                op
-            );
+        // Arithmetic rows receive an already-cast element; extrema keep their direct element cast.
+        for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean] {
+            assert!(!op.fold("double", &SCALAR_ACC).contains("(@TACC@)(X)"), "{op:?}");
+        }
+        for op in [UnaryOp::Min, UnaryOp::Max] {
+            assert!(op.fold("double", &SCALAR_ACC).contains("(@TACC@)(X)"), "{op:?}");
         }
         // `l2_norm` folds the squared magnitude instead, which keeps the element in its own type
         // for a complex operand and lands in the real accumulator.
@@ -848,6 +862,7 @@ mod tests {
             "@KEEP_MAP@",
             "@PREAMBLE@",
             "@NAME@",
+            "@ELEMENT@",
             "@FOLD@",
             "@COMB@",
             "@POST@",
@@ -888,7 +903,7 @@ mod tests {
         }
 
         // A token whose replacement text contains another token must come first.
-        for producer in ["@FOLD@", "@COMB@", "@POST@"] {
+        for producer in ["@ELEMENT@", "@FOLD@", "@COMB@", "@POST@"] {
             for consumer in ["@TIN@", "@TACC@", "@TOUT@"] {
                 let (p, c) = (
                     order.iter().position(|t| *t == producer).unwrap(),
@@ -1028,7 +1043,8 @@ mod tests {
     fn rendered_integer_templates_are_complete() {
         for acc in INTEGER_ACCS {
             for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Min, UnaryOp::Max] {
-                let entry = render_entry(op, &acc, "entry", acc.cname, acc.cname, 32, 32, 1);
+                let element = element_cast(op, acc.cname, &acc).unwrap();
+                let entry = render_entry(op, &acc, "entry", acc.cname, acc.cname, 32, 32, 1, &element);
                 let warp = render_combine(op, &acc, "warp", acc.cname, true);
                 let thread = render_combine(op, &acc, "thread", acc.cname, false);
                 for src in [&entry, &warp, &thread] {
@@ -1050,6 +1066,50 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn mixed_dtype_element_casts_render_once_before_arithmetic() {
+        let pairs = [
+            ("bool", "int", <i32 as ReduceAcc>::SPEC),
+            ("long long", "signed char", <i8 as ReduceAcc>::SPEC),
+            ("double", "int", <i32 as ReduceAcc>::SPEC),
+            ("int", "float", <f32 as ReduceAcc>::SPEC),
+            ("double", "rstsr_c64", <Complex<f64> as ReduceAcc>::SPEC),
+            ("rstsr_c64", "rstsr_c32", <Complex<f32> as ReduceAcc>::SPEC),
+            ("rstsr_c32", "rstsr_c64", <Complex<f64> as ReduceAcc>::SPEC),
+            ("__half", "float", <f32 as ReduceAcc>::SPEC),
+        ];
+        let mut sources = Vec::new();
+        for (tin, tout, acc) in pairs {
+            for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean] {
+                let cast = element_cast(op, tin, &acc).unwrap();
+                let src = render_entry(op, &acc, "entry", tin, tout, 32, 32, 1, &cast);
+                assert!(!src.contains('@'), "{op:?} {tin} -> {tout}");
+                assert!(src.contains(&format!("#define RSTSR_ELEMENT(X)  ({cast})")), "{src}");
+                assert!(src.find("RSTSR_ELEMENT(X)").unwrap() < src.find("RSTSR_FOLD(A, X)").unwrap());
+                assert_eq!(src.matches("RSTSR_ELEMENT(ap[").count(), 8, "{op:?} {tin} -> {tout}");
+                if is_int_cname(tout) && !matches!(op, UnaryOp::Mean) {
+                    let arith = unsigned_arith_cname(tout);
+                    assert!(src.contains(&format!("({arith})(A)")), "{src}");
+                    assert!(src.contains(&format!("({arith})(X)")), "{src}");
+                }
+                sources.push(src);
+            }
+        }
+        for (i, src) in sources.iter().enumerate() {
+            assert!(sources.iter().skip(i + 1).all(|other| other != src), "mixed-pair sources must be distinct");
+        }
+    }
+
+    #[test]
+    fn non_arithmetic_rows_do_not_cast_the_element() {
+        for op in [UnaryOp::L2Norm, UnaryOp::Min, UnaryOp::Max, UnaryOp::All, UnaryOp::Any, UnaryOp::CountNonZero] {
+            assert_eq!(element_cast(op, "rstsr_c64", &COMPLEX_ACC).unwrap(), "(X)", "{op:?}");
+        }
+        for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean] {
+            assert!(element_cast(op, "rstsr_c64", &SCALAR_ACC).is_err(), "{op:?}");
         }
     }
 }

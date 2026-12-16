@@ -46,6 +46,11 @@ fn close_f64(name: &str, got: f64, want: f64) {
     assert!((got - want).abs() <= 1e-12 * scale, "{name}: got {got}, want {want}");
 }
 
+fn close_c32(name: &str, got: num::Complex<f32>, want: num::Complex<f32>) {
+    let scale = 1.0 + want.norm();
+    assert!((got - want).norm() <= 1e-5 * scale, "{name}: got {got:?}, want {want:?}");
+}
+
 #[test]
 fn reduce_complex_matches_cpu() {
     if !crate::backend::registry::is_available() {
@@ -339,33 +344,217 @@ fn reduce_complex_split_covers_both_combine_templates() {
     }
 }
 
-/// A complex element has no real cast, so the `*_dtype` rows reject a real
-/// accumulator before kernel compilation; the CPU rejects the same pair at
-/// compile time. The complex-accumulator pair that does cast still runs.
 #[test]
-fn reduce_dtype_accumulator_mixing_is_diagnosed() {
-    use rstsr_core::prelude_dev::RSTSRError;
-
-    if !crate::backend::registry::is_available() {
-        eprintln!("skip: no CUDA device");
-        return;
-    }
+fn reduce_dtype_real_bool_and_integer_to_complex() {
+    require_device!();
     let dev = DeviceCuda::new(0);
-    let a = rt::asarray((data_c64(), [3, 4].c(), &dev)).into_dim::<Ix2>();
+    let cpu = DeviceCpuSerial::default();
 
-    for err in [
-        a.sum_with_dtype_f::<f64>(()).unwrap_err(),
-        a.prod_with_dtype_f::<f64>(()).unwrap_err(),
-        a.mean_with_dtype_f::<f64>(()).unwrap_err(),
-        a.var_with_dtype_f::<f64>(()).unwrap_err(),
-        a.std_with_dtype_f::<f64>(()).unwrap_err(),
-    ] {
-        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "expected UnImplemented: {err:?}");
+    let real = rt::asarray((vec![1.0f64, -2.0, 0.5, 3.0], &dev));
+    let real_cpu = rt::asarray((vec![1.0f64, -2.0, 0.5, 3.0], &cpu));
+    close_c64(
+        "real -> c64 sum",
+        real.sum_with_dtype::<c64>(()).to_scalar(),
+        real_cpu.sum_with_dtype::<c64>(()).to_scalar(),
+    );
+    close_c64(
+        "real -> c64 prod",
+        real.prod_with_dtype::<c64>(()).to_scalar(),
+        real_cpu.prod_with_dtype::<c64>(()).to_scalar(),
+    );
+
+    let booleans = rt::asarray((vec![true, false, true, true], &dev));
+    let booleans_cpu = rt::asarray((vec![true, false, true, true], &cpu));
+    close_c64(
+        "bool -> c64 sum",
+        booleans.sum_with_dtype::<c64>(()).to_scalar(),
+        booleans_cpu.sum_with_dtype::<c64>(()).to_scalar(),
+    );
+    close_c64(
+        "bool -> c64 prod",
+        booleans.prod_with_dtype::<c64>(()).to_scalar(),
+        booleans_cpu.prod_with_dtype::<c64>(()).to_scalar(),
+    );
+
+    let integers = rt::asarray((vec![1i32, -2, 3, 4], &dev));
+    let integers_cpu = rt::asarray((vec![1i32, -2, 3, 4], &cpu));
+    close_c64(
+        "int -> c64 sum",
+        integers.sum_with_dtype::<c64>(()).to_scalar(),
+        integers_cpu.sum_with_dtype::<c64>(()).to_scalar(),
+    );
+    close_c64(
+        "int -> c64 prod",
+        integers.prod_with_dtype::<c64>(()).to_scalar(),
+        integers_cpu.prod_with_dtype::<c64>(()).to_scalar(),
+    );
+
+    let real32 = rt::asarray((vec![1.0f32, -2.0, 0.5, 3.0], &dev));
+    let real32_cpu = rt::asarray((vec![1.0f32, -2.0, 0.5, 3.0], &cpu));
+    close_c32(
+        "f32 -> c32 sum",
+        real32.sum_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+        real32_cpu.sum_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+    );
+    close_c32(
+        "f32 -> c32 prod",
+        real32.prod_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+        real32_cpu.prod_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+    );
+}
+
+#[test]
+fn reduce_dtype_complex_width_changes_and_empty_identities() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let data: Vec<num::Complex<f32>> =
+        data_c64().into_iter().map(|z| num::Complex::new(z.re as f32, z.im as f32)).collect();
+
+    let narrow = rt::asarray((data_c64(), &dev));
+    let narrow_cpu = rt::asarray((data_c64(), &cpu));
+    close_c32(
+        "c64 -> c32 sum",
+        narrow.sum_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+        narrow_cpu.sum_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+    );
+    close_c32(
+        "c64 -> c32 prod",
+        narrow.prod_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+        narrow_cpu.prod_with_dtype::<num::Complex<f32>>(()).to_scalar(),
+    );
+
+    let widen = rt::asarray((data.clone(), &dev));
+    let widen_cpu = rt::asarray((data, &cpu));
+    close_c64(
+        "c32 -> c64 sum",
+        widen.sum_with_dtype::<c64>(()).to_scalar(),
+        widen_cpu.sum_with_dtype::<c64>(()).to_scalar(),
+    );
+    close_c64(
+        "c32 -> c64 prod",
+        widen.prod_with_dtype::<c64>(()).to_scalar(),
+        widen_cpu.prod_with_dtype::<c64>(()).to_scalar(),
+    );
+
+    let empty: Tensor<c64, _, _> = rt::zeros(([0, 3].c(), &dev));
+    assert_eq!(empty.sum_with_dtype::<num::Complex<f32>>(()).to_scalar(), num::Complex::new(0.0f32, 0.0));
+    assert_eq!(empty.prod_with_dtype::<num::Complex<f32>>(()).to_scalar(), num::Complex::new(1.0f32, 0.0));
+}
+
+#[test]
+fn reduce_dtype_complex_split_covers_both_combine_templates() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+
+    let values: Vec<c64> = (0..1024 * 2048).map(|i| c64::new(((i % 7) as f64) - 3.0, ((i % 5) as f64) - 2.0)).collect();
+    let a = rt::asarray((values.clone(), &dev)).into_shape([1024, 2048]);
+    let a_cpu = rt::asarray((values, &cpu)).into_shape([1024, 2048]);
+    let got = host_vec(&a.sum_with_dtype::<num::Complex<f32>>(1));
+    let want = a_cpu.sum_with_dtype::<num::Complex<f32>>(1).to_vec();
+    assert_eq!(got.len(), want.len());
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("c64 -> c32 thread sum [{i}]"), *g, *w);
     }
 
-    // A real element into a real accumulator is the row the bound allows; the
-    // CPU's real-element-to-complex-accumulator row has no CUDA counterpart.
-    let d = rt::asarray((vec![1.0f64, 2.0, 3.0], [3usize].c(), &dev)).into_dim::<Ix1>();
-    let got: f64 = d.sum_with_dtype_f::<f64>(()).rstsr_unwrap().to_scalar();
-    assert_eq!(got, 6.0);
+    let units = |n: usize| -> Vec<c64> {
+        const UNITS: [(i32, i32); 4] = [(1, 0), (0, 1), (-1, 0), (0, -1)];
+        (0..n).map(|i| c64::new(UNITS[i % 4].0 as f64, UNITS[i % 4].1 as f64)).collect()
+    };
+    let mut values = units(1024 * 2048);
+    values[512] = c64::new(2.0, 0.0);
+    let a = rt::asarray((values.clone(), &dev)).into_shape([1024, 2048]);
+    let a_cpu = rt::asarray((values, &cpu)).into_shape([1024, 2048]);
+    let got = host_vec(&a.prod_with_dtype::<num::Complex<f32>>(1));
+    let want = a_cpu.prod_with_dtype::<num::Complex<f32>>(1).to_vec();
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("c64 -> c32 thread prod [{i}]"), *g, *w);
+    }
+
+    let values: Vec<c64> = (0..131072 * 8).map(|i| c64::new(((i % 7) as f64) - 3.0, ((i % 5) as f64) - 2.0)).collect();
+    let a = rt::asarray((values.clone(), &dev)).into_shape([131072, 8]);
+    let a_cpu = rt::asarray((values, &cpu)).into_shape([131072, 8]);
+    let got = host_vec(&a.sum_with_dtype::<num::Complex<f32>>(0));
+    let want = a_cpu.sum_with_dtype::<num::Complex<f32>>(0).to_vec();
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("c64 -> c32 warp sum [{i}]"), *g, *w);
+    }
+
+    let mut values = units(131072 * 8);
+    values[256 * 8] = c64::new(2.0, 0.0);
+    let a = rt::asarray((values.clone(), &dev)).into_shape([131072, 8]);
+    let a_cpu = rt::asarray((values, &cpu)).into_shape([131072, 8]);
+    let got = host_vec(&a.prod_with_dtype::<num::Complex<f32>>(0));
+    let want = a_cpu.prod_with_dtype::<num::Complex<f32>>(0).to_vec();
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("c64 -> c32 warp prod [{i}]"), *g, *w);
+    }
+}
+
+#[test]
+fn reduce_dtype_complex_layouts_and_gapped_refusal() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let values: Vec<c64> = (0..64).map(|i| c64::new((i % 9) as f64 - 4.0, (i % 5) as f64 - 2.0)).collect();
+    let base_cpu = rt::asarray((values.clone(), &cpu)).into_shape([4, 16]);
+    let base = rt::asarray((values, &dev)).into_shape([4, 16]);
+
+    let check = |label: &str,
+                 a: &TensorView<'_, c64, DeviceCuda, IxD>,
+                 c: &TensorView<'_, c64, DeviceCpuSerial, IxD>,
+                 axis: isize| {
+        let got = a.sum_with_dtype::<num::Complex<f32>>(axis);
+        let want = c.sum_with_dtype::<num::Complex<f32>>(axis);
+        assert_eq!(got.shape(), want.shape(), "{label}: shape");
+        assert_eq!(got.stride(), want.stride(), "{label}: stride");
+        assert_eq!(got.offset(), want.offset(), "{label}: offset");
+        let got = host_vec(&got);
+        let want = want.to_vec();
+        assert_eq!(got.len(), want.len(), "{label}: length");
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            close_c32(&format!("{label} [{i}]"), *g, *w);
+        }
+    };
+
+    check("transposed", &base.swapaxes(0, 1).view(), &base_cpu.swapaxes(0, 1).view(), 1);
+    check("reversed", &base.flip(1).view(), &base_cpu.flip(1).view(), 1);
+    check(
+        "stepped offset",
+        &base.i((slice!(None, None, 2), slice!(1, None, 3))).view(),
+        &base_cpu.i((slice!(None, None, 2), slice!(1, None, 3))).view(),
+        1,
+    );
+    let broadcast_base_cpu = base_cpu.i((slice!(None, None, 1), slice!(0, 1)));
+    let broadcast_cpu = rt::broadcast_to(&broadcast_base_cpu, vec![4, 4]);
+    let broadcast_base = base.i((slice!(None, None, 1), slice!(0, 1)));
+    let broadcast = rt::broadcast_to(&broadcast_base, vec![4, 4]);
+    check("broadcast contracted", &broadcast.view(), &broadcast_cpu.view(), 1);
+
+    let layout = Layout::<IxD>::new(vec![2, 3], vec![12, 2], 7).unwrap();
+    let padded_cpu = rt::asarray((values_padded_c64(), &cpu));
+    // SAFETY: the largest addressed element is 7 + 12 + 2*2 = 23, within the allocation.
+    let padded_cpu = unsafe { Tensor::new_unchecked(padded_cpu.into_data(), layout.clone()) };
+    let padded = padded_cpu.to_device(&dev);
+    check("padded offset", &padded.view(), &padded_cpu.view(), 0);
+
+    let gapped_cpu = rt::asarray((vec![c64::new(0.0, 0.0); 512], &cpu));
+    // SAFETY: the layout addresses exactly the 512-element allocation.
+    let gapped_cpu = unsafe {
+        Tensor::new_unchecked(gapped_cpu.into_data(), Layout::<IxD>::new(vec![4, 8, 8], vec![128, 16, 1], 0).unwrap())
+    };
+    let gapped = gapped_cpu.to_device(&dev);
+    let plain = gapped.sum_axes_f([1, 2]).unwrap_err();
+    let dtype = gapped.sum_with_dtype_f::<num::Complex<f32>>([1, 2]).unwrap_err();
+    assert!(format!("{plain}").contains("contiguous block"), "{plain}");
+    assert!(format!("{dtype}").contains("contiguous block"), "{dtype}");
+    let plain = gapped.prod_axes_f([1, 2]).unwrap_err();
+    let dtype = gapped.prod_with_dtype_f::<num::Complex<f32>>([1, 2]).unwrap_err();
+    assert!(format!("{plain}").contains("contiguous block"), "{plain}");
+    assert!(format!("{dtype}").contains("contiguous block"), "{dtype}");
+}
+
+fn values_padded_c64() -> Vec<c64> {
+    (0..64).map(|i| c64::new((i % 9) as f64 - 4.0, (i % 5) as f64 - 2.0)).collect()
 }

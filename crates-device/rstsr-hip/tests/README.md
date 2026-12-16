@@ -20,6 +20,10 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
+The enabled `entry_row_hip` subset is 328 tests, including the shared
+`test_reduce_dtype` (5) and `test_cumulative_dtype` (1) bodies. Compile-time
+exclusions are described below.
+
 The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
 only compiled through the explicit selection in the entry; a missing trait implementation is a
 compile error and runtime `TESTCFG` skips cannot hide it.
@@ -181,30 +185,37 @@ library without the symbol instead of failing.
 ## Integer reductions
 
 `entry_row_hip` enables the shared `test_trace`, `test_max`, `test_min`,
-`test_prod`, `test_sum` and `test_count_nonzero` bodies, and
+`test_prod`, `test_sum`, `test_count_nonzero` and `test_reduce_dtype` bodies, and
 `entry_develop::test_reduce_integer` covers the ten integer dtypes through
 64 bits: wrapping sum/product, both split-combine shapes, exact min/max
-identities, empty inputs/outputs, trace offsets and stacks, and the half
-`count_nonzero` predicate. Complex and tiny-component `count_nonzero` cases
-are in the same file and the shared body. Integer `sum`/`prod` (including
-`trace`) wrap modulo their width on HIP, where the CPU reference devices panic
-in debug builds. The other shared reduction files remain unselected as on
-CUDA: host-closure custom reductions, unraveled-arg tuples, integer-output
-dtype accumulators, stride-zero contraction planning, and
-`test_cumulative_dtype` (`*_with_dtype` scan accumulators).
+identities, empty inputs/outputs, trace offsets and stacks, explicit-dtype
+narrowing/wrapping oracles, mixed-size split combines, finite float-to-integer
+casts, and the half `count_nonzero` predicate. Complex and tiny-component
+`count_nonzero` cases are in the same file and the shared body. Integer
+`sum`/`prod` (including `trace`) and integer scans wrap modulo their output
+width on HIP, where the CPU reference devices panic in debug builds. The other
+shared reduction files remain unselected as on CUDA: host-closure custom
+reductions, unraveled-arg tuples, and `test_reduce_stride0` (whole-array and
+mixed-axis stride-1/stride-0 contractions are refused as not one contiguous
+block; CUDA hardware passes only 2/4 tests in that file).
 
 ## Cumulative scans
 
-`entry_row_hip` enables the shared `test_cumulative` body (10 tests):
+`entry_row_hip` enables the shared `test_cumulative` body (10 tests) and
+`test_cumulative_dtype` body (1 test):
 NumPy `cumsum`/`cumprod`, `include_initial`, broadcast and strided inputs,
 zero-size axes, and the reversed/stepped `include_initial` layout cases fixed
 for both devices. `entry_develop::test_kernels` adds `c32`/`c64` complex scan
-suites: exact Gaussian/unit fixtures, identity and layout edges, long-line
-component tolerances, and a real+complex same-process smoke. The shared scan
-kernel moves complex components through the HIP 64-bit `RSTSR_WARP_MASK`.
+suites, explicit-dtype pair/layout/empty-identity coverage, independent integer
+wrapping oracles across chunk boundaries, a condition-scaled floating
+cancellation fixture, foreign-stream pending-producer controls, and a
+real+complex same-process smoke. The shared scan kernel moves complex
+components through the HIP 64-bit `RSTSR_WARP_MASK`.
 Complex parity is claimed for finite, in-range values with component
 tolerances, not for overflowed products, IEEE specials/payloads, signed zero
-or integer overflow.
+or overflowed complex products. Integer scans are exact modulo their output
+width; floating scans retain grouped Hillis–Steele/warp/chunk arithmetic and
+use tolerance-based parity rather than a fixed left-to-right order.
 
 ## GEMM workspace selection
 

@@ -27,8 +27,8 @@ mod custom_with_dtype {
         let b = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
         let s = b.sum_with_dtype::<f64>(([0], true));
         assert_eq!(s.shape().to_vec(), vec![1, 3]);
-        assert_eq!(s[[0, 0]], 5.0);
-        assert_eq!(s[[0, 2]], 9.0);
+        assert_eq!(s.i((0, 0)).to_scalar(), 5.0);
+        assert_eq!(s.i((0, 2)).to_scalar(), 9.0);
 
         // method form
         let s = b.sum_with_dtype::<f32>(1);
@@ -65,8 +65,8 @@ mod custom_with_dtype {
         // a = np.array([[1, 2], [3, 4]]); a.mean(axis=1, dtype=float) -> [1.5, 3.5]
         let b = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
         let m = b.mean_with_dtype::<f64>(1);
-        assert_eq!(m[[0]], 1.5);
-        assert_eq!(m[[1]], 3.5);
+        assert_eq!(m.i((0,)).to_scalar(), 1.5);
+        assert_eq!(m.i((1,)).to_scalar(), 3.5);
     }
 
     #[test]

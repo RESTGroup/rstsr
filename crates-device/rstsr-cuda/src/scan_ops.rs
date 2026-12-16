@@ -1,8 +1,10 @@
 //! `cumsum`/`cumprod` on CUDA.
 //!
-//! Two rows, one kernel (`kernels::scan`). Unlike the reduce family there is no plan object here:
-//! a scan fixes the order of the arithmetic, so the only decisions are the line split and the
-//! chunk carry, and both are properties of the kernel rather than of the layout.
+//! Plain and explicit-dtype rows share one kernel (`kernels::scan`). Unlike the reduce family
+//! there is no reduction plan here: the line split, grouped Hillis–Steele warp scan and chunk carry
+//! are kernel properties rather than layout-planner choices. Floating scans use tolerance-based
+//! parity because the grouped arithmetic is not CPU left-to-right order; integer scans are exact
+//! modulo their output width.
 //!
 //! The output layout is computed exactly as the CPU does it — the shape with the scan axis grown by
 //! one when `include_initial`, then `layout_for_array_copy(.., K)` — because the output layout is
@@ -30,19 +32,21 @@ use crate::dtype::{CudaArith, CudaDType};
 use crate::kernels::scan::{scan_launch, ScanOp};
 use crate::prelude_dev::*;
 
-fn scan_impl<T>(
+fn scan_impl<TIn, TOut>(
     device: &DeviceCuda,
     op: ScanOp,
-    a: &CudaBuffer<T>,
+    a: &CudaBuffer<TIn>,
     la: &Layout<IxD>,
     axis: isize,
     include_initial: bool,
-) -> Result<(Storage<DataOwned<CudaBuffer<T>>, T, DeviceCuda>, Layout<IxD>)>
+) -> Result<(Storage<DataOwned<CudaBuffer<TOut>>, TOut, DeviceCuda>, Layout<IxD>)>
 where
-    T: CudaDType,
-    DeviceCuda: DeviceRawAPI<T, Raw = CudaBuffer<T>>
-        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
-        + DeviceCreationAnyAPI<T>,
+    TIn: CudaDType,
+    TOut: CudaDType,
+    DeviceCuda: DeviceRawAPI<TIn, Raw = CudaBuffer<TIn>>
+        + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
+        + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
+        + DeviceCreationAnyAPI<TOut>,
 {
     let axis = rstsr_check_axis!(axis, la.ndim())?;
     // `dim_split_axes` gives the scan axis on its own and everything else as one layout, which is
@@ -66,13 +70,13 @@ where
 
     // SAFETY: each line writes its own `size_m` (plus the initial slot when asked) consecutive
     // positions, so every element of `lo` is written before it is read.
-    let mut st: Storage<DataOwned<CudaBuffer<T>>, T, DeviceCuda> = unsafe { device.empty_impl(lo.size())? };
+    let mut st: Storage<DataOwned<CudaBuffer<TOut>>, TOut, DeviceCuda> = unsafe { device.empty_impl(lo.size())? };
 
     if lm.size() > 0 && lo.size() > 0 {
-        let buf: &mut CudaBuffer<T> = st.raw_mut();
+        let buf: &mut CudaBuffer<TOut> = st.raw_mut();
         // SAFETY: layout-identical `MaybeUninit` transmute, the crate's standing convention.
-        let buf_uninit: &mut CudaBuffer<MaybeUninit<T>> =
-            unsafe { &mut *(buf as *mut CudaBuffer<T> as *mut CudaBuffer<MaybeUninit<T>>) };
+        let buf_uninit: &mut CudaBuffer<MaybeUninit<TOut>> =
+            unsafe { &mut *(buf as *mut CudaBuffer<TOut> as *mut CudaBuffer<MaybeUninit<TOut>>) };
         scan_launch(device, op, buf_uninit, &lo_rest, a, &lm, size_m, step_in, step_out, include_initial)?;
     }
 
@@ -96,7 +100,7 @@ where
         axis: isize,
         include_initial: bool,
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        scan_impl(self, ScanOp::Sum, a, &la.to_dim::<IxD>()?, axis, include_initial)
+        scan_impl::<T, T>(self, ScanOp::Sum, a, &la.to_dim::<IxD>()?, axis, include_initial)
     }
 }
 
@@ -117,6 +121,48 @@ where
         axis: isize,
         include_initial: bool,
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        scan_impl(self, ScanOp::Prod, a, &la.to_dim::<IxD>()?, axis, include_initial)
+        scan_impl::<T, T>(self, ScanOp::Prod, a, &la.to_dim::<IxD>()?, axis, include_initial)
+    }
+}
+
+impl<T, TOut, D> OpCumSumDtypeAPI<T, TOut, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
+        + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
+        + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
+        + DeviceCreationAnyAPI<TOut>,
+    T: CudaDType + DTypeCastAPI<TOut>,
+    TOut: CudaDType + CudaArith + num::Zero,
+    D: DimAPI,
+{
+    fn cumulative_sum_dtype(
+        &self,
+        a: &CudaBuffer<T>,
+        la: &Layout<D>,
+        axis: isize,
+        include_initial: bool,
+    ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        scan_impl::<T, TOut>(self, ScanOp::Sum, a, &la.to_dim::<IxD>()?, axis, include_initial)
+    }
+}
+
+impl<T, TOut, D> OpCumProdDtypeAPI<T, TOut, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>
+        + DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>>
+        + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
+        + DeviceCreationAnyAPI<TOut>,
+    T: CudaDType + DTypeCastAPI<TOut>,
+    TOut: CudaDType + CudaArith + num::One,
+    D: DimAPI,
+{
+    fn cumulative_prod_dtype(
+        &self,
+        a: &CudaBuffer<T>,
+        la: &Layout<D>,
+        axis: isize,
+        include_initial: bool,
+    ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<TOut>>::Raw>, TOut, Self>, Layout<IxD>)> {
+        scan_impl::<T, TOut>(self, ScanOp::Prod, a, &la.to_dim::<IxD>()?, axis, include_initial)
     }
 }
