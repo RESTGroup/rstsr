@@ -84,11 +84,26 @@
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow` (real clip and numeric pow outputs; half clip/pow excluded), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
 //! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; `mean`/`l2_norm`/`var`/`std` (+ dtype), `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), `cumsum`/`cumprod` (real dtypes), and floating-output dtype variants as documented |
-//! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
+//! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
 //! | indexing | `index_select`, `index_put` |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, compute policies from the `compute_fallback` rules, and the `trace_einsum` flag; no fallback engine, so both entries decline by name without `libcutensor` |
+//!
+//! Standard `eig`/`eigvals` require CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer:
+//! the generic `Xgeev` route is resolved from the loaded library at run time and
+//! declines by name when its symbol is absent. The default build probes the
+//! loaded library; a `dynamic-linking` build links the declarations only under a
+//! CUDA 12.8+ cudarc pin (12.6 GA predates `Xgeev`). Their declared
+//! mixed-representation exception keeps real A real, accepts the vendor's complex
+//! W and real pair-packed VR, and expands VR into complex columns on the device
+//! with info-guarded write-back.
+//!
+//! `eig`/`eigvals` add no host finite check, no host `info` read-back and no host
+//! synchronization by default (CuPy-style). Measured on CUDA 13.4, Xgeev returned
+//! normally with `info = 0` for NaN/Inf inputs and passed them through to the
+//! outputs, so the poison/raise contract is not a nonfinite guarantee;
+//! `linalg_check_info` opts into the read-back.
 //!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
@@ -100,10 +115,10 @@
 //!   radix kernel family, not an afternoon.
 //! - `nonzero`: compaction, same shape of work as `mask_select`.
 //! - `cumsum`/`cumprod` `_dtype`, `unraveled_arg*`: small, unimplemented, no caller.
-//! - the `rt::linalg` surface beyond the twenty-three entries above (`eig`, `schur`, `lstsq`, the
-//!   matrix functions): not translated yet. Most have a cuSOLVER routine (`eig` only through the
-//!   64-bit `X` API); cuSOLVER has no Schur form and no rank-revealing least squares (`gelsd`),
-//!   which need another route.
+//! - the `rt::linalg` surface beyond the twenty-five entries above (`schur`, `lstsq`, the matrix
+//!   functions): not translated yet. Most have a cuSOLVER routine (generalized `ggev` remains
+//!   absent); cuSOLVER has no Schur form and no rank-revealing least squares (`gelsd`), which need
+//!   another route.
 //! - the norms serve complex input (their L2 fold and their `abs` reduce into the operand's real
 //!   part), and the complex folds themselves are `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` — the
 //!   pair fold accumulates `|x|²` in the same pair as `Σx`, so its output is the operand's real
@@ -159,8 +174,9 @@
 //!
 //! # Linalg: failure reporting
 //!
-//! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls block
-//! the host themselves (their workspace query does not; see `cusolver_wrap/doc.md`). A
+//! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls
+//! block the host themselves (their workspace query does not; see `cusolver_wrap/doc.md`), and
+//! the driver adds no host `info` read-back or extra synchronization by default. A
 //! `sysv`/`hesv` solve with a right-hand side also drains its execution stream before
 //! `Xsytrs`/`Xhetrs` and the legacy stream afterward on either outcome. The first orders the pivot
 //! producer; the second is an explicit sanitizer-ordering barrier. Neither reads `info`.
@@ -171,7 +187,7 @@
 //! synchronizing failure-query read; it
 //! clears the record), or set the `linalg_check_info` flag for the CPU behaviour instead — the
 //! `info` value is read back and the call raises `InvalidValue`, at the price of one read-back per
-//! output. For the eigensolvers that read-back adds no wait: the routine already blocked the host.
+//! output. For the eigensolver calls that block the host, that read-back adds no wait.
 //!
 //! # Running the tests
 //!

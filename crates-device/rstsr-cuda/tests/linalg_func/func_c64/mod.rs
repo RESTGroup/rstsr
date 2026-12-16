@@ -33,7 +33,9 @@ mod cho_factor;
 mod cho_solve;
 mod cholesky;
 mod det;
+mod eig;
 mod eigh;
+mod eigvals;
 mod eigvalsh;
 mod generalized_eigh;
 mod inv;
@@ -79,4 +81,19 @@ pub(crate) fn general_solve_oracle(
     b: TensorView<'_, c64, DeviceBLAS, impl DimAPI>,
 ) -> Option<Tensor<c64, DeviceBLAS, IxD>> {
     Some(rt::linalg::solve_general((a, b)))
+}
+
+/// CUDA implements standard right eigenvectors only.
+pub(crate) fn eig_left_supported() -> bool {
+    false
+}
+/// Generalized QZ is not translated on CUDA.
+pub(crate) fn eig_generalized_supported() -> bool {
+    false
+}
+/// The generic `Xgeev` route exists from CUDA 12.6 Update 2 (cuSOLVER 11.7):
+/// an older runtime declines every call, so the standard bodies skip on the
+/// driver's own availability query instead of failing.
+pub(crate) fn eig_standard_supported() -> bool {
+    rstsr_cuda::cusolver_wrap::geev_available()
 }

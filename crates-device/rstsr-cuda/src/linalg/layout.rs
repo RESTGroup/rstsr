@@ -47,6 +47,10 @@ impl<T> Packed<T> {
     pub(crate) fn ptr(&mut self) -> *mut T {
         self.ptr
     }
+
+    pub(crate) fn scratch(&self) -> Option<&CudaBuffer<T>> {
+        self.scratch.as_ref()
+    }
 }
 
 /// Pack an operand `[nrow, ncol]` as the column-major routine is to see it:
@@ -174,7 +178,7 @@ mod tests {
         // SAFETY: `a` is a live 3 x 5 operand, unchanged until the unpack
         let packed = unsafe { pack_r2c(&device, RowMajor, a.view_mut(), "A") }.rstsr_unwrap();
         assert_eq!(packed.ld(), nrow);
-        let scratch = packed.scratch.as_ref().expect("a row-major operand is packed");
+        let scratch = packed.scratch().expect("a row-major operand is packed");
         let packed_host: Vec<f64> = crate::transfer::d2h_full(scratch).rstsr_unwrap();
         for i in 0..nrow {
             for j in 0..ncol {

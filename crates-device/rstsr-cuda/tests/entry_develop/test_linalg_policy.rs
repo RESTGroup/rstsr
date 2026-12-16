@@ -19,6 +19,7 @@ use rstsr::prelude::*;
 use rstsr_cuda::cublas_wrap::CublasScalar;
 use rstsr_cuda::cusolver_wrap::CusolverScalar;
 use rstsr_cuda::driver_impl::cublas::blas3::trsm::CublasTrsmScalar;
+use rstsr_cuda::driver_impl::cusolver::eig::xgeev::CudaGeevFloat;
 use rstsr_cuda::driver_impl::cusolver::qr::orgqr::CusolverOrgqrScalar;
 use rstsr_cuda::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
 use rstsr_cuda::dtype::{CudaBlasFloat, CudaDType};
@@ -656,6 +657,118 @@ fn trace_linalg_exercised() {
     let n = 6usize;
     let a = mat(spd_real(n, 1), &d, n);
     rt::linalg::cholesky_f(a.view()).rstsr_unwrap();
+}
+
+/* #endregion */
+
+/* #region B2. geev (family Cusolver, standard eig) */
+
+/// The typed rotation `[[0, -1], [1, 0]]`: exact ±1 entries in any dtype,
+/// spectrum `±i`.
+fn rotation<T>(d: &DeviceCuda) -> Tensor<T, DeviceCuda, Ix2>
+where
+    T: CudaDType + num::Zero + num::One + core::ops::Neg<Output = T>,
+{
+    let (zero, one) = (T::zero(), T::one());
+    rt::asarray((vec![zero, -one, one, zero], [2, 2].c(), d)).into_dim::<Ix2>()
+}
+
+/// The eigenvalues of the typed rotation matrix on `d`, read back to the host.
+fn geev_spectrum<T>(d: &DeviceCuda) -> Vec<Complex<T::Real>>
+where
+    T: CudaGeevFloat,
+    Complex<T::Real>: CudaDType,
+{
+    let a = rotation::<T>(d);
+    let res = rt::linalg::eig(a.view());
+    crate::host_nd(&res.eigenvalues)
+}
+
+/// The spectrum is exactly `±i` within the typed `tol`, in either order.
+fn spectrum_pm_i<R: num::Float + core::fmt::Debug>(w: &[Complex<R>], tol: R, what: &str) {
+    let (zero, one) = (R::zero(), R::one());
+    assert_eq!(w.len(), 2, "{what}: {w:?}");
+    assert!(
+        w.iter().any(|z| (z - Complex::new(zero, one)).norm() <= tol)
+            && w.iter().any(|z| (z - Complex::new(zero, -one)).norm() <= tol),
+        "{what}: {w:?}"
+    );
+}
+
+/// One GEEV policy cell: the typed rotation solve on `d` is `±i` within `tol`.
+fn geev_case<T>(d: &DeviceCuda, tol: f64, what: &str)
+where
+    T: CudaGeevFloat,
+    Complex<T::Real>: CudaDType,
+{
+    let tol = num::cast::cast::<f64, T::Real>(tol).unwrap();
+    let w = geev_spectrum::<T>(d);
+    spectrum_pm_i(&w, tol, what);
+}
+
+/// The (flattened) message of a GEEV call on the typed rotation that must fail.
+fn geev_err<T>(d: &DeviceCuda) -> String
+where
+    T: CudaGeevFloat,
+    Complex<T::Real>: CudaDType,
+{
+    let a = rotation::<T>(d);
+    err_msg(rt::linalg::eig_f(a.view()))
+}
+
+/// Default flags and `[Pedantic]` solve the typed `±i` spectrum in all four
+/// input dtypes.
+#[test]
+fn geev_default_and_pedantic_solve_every_dtype() {
+    require_cuda_geev!();
+    let plain = dev(|_| ());
+    let pedantic = dev(|f| f.compute_fallback = ComputeRule::for_all(ComputePolicy::Pedantic));
+    for (d, name) in [(&plain, "default"), (&pedantic, "pedantic")] {
+        geev_case::<f32>(d, 1e-4, &format!("geev f32 {name}"));
+        geev_case::<f64>(d, 1e-10, &format!("geev f64 {name}"));
+        geev_case::<Complex<f32>>(d, 1e-4, &format!("geev c32 {name}"));
+        geev_case::<Complex<f64>>(d, 1e-10, &format!("geev c64 {name}"));
+    }
+}
+
+/// A sole `Reduced(Tf32)` rule keyed by the *input* type exhausts the GEEV
+/// rule list naming `rule#0` and the `Effective` suggestion, in all four
+/// dtypes; the `[Reduced(Tf32), Pedantic]` spelling serves the very same
+/// calls. The rules key on the input type, not the complex eigenvalues: a
+/// c32-keyed rule never reaches the f32 driver, which falls back to
+/// `Effective` and still solves.
+#[test]
+fn geev_reduced_exhausts_by_input_type_and_pedantic_rescues() {
+    require_cuda_geev!();
+    let exhausts = |msg: String, what: &str| {
+        assert!(msg.contains("rule#0") && msg.contains("ComputePolicy::Effective"), "{what}: {msg}");
+    };
+    let d = dev(|f| f.compute_fallback = rule::<f32>(ComputePolicy::Reduced(Reduction::Tf32)));
+    exhausts(geev_err::<f32>(&d), "f32 tf32");
+    let d = dev(|f| f.compute_fallback = rule::<f64>(ComputePolicy::Reduced(Reduction::Tf32)));
+    exhausts(geev_err::<f64>(&d), "f64 tf32");
+    let d = dev(|f| f.compute_fallback = rule::<Complex<f32>>(ComputePolicy::Reduced(Reduction::Tf32)));
+    exhausts(geev_err::<Complex<f32>>(&d), "c32 tf32");
+    let d = dev(|f| f.compute_fallback = rule::<Complex<f64>>(ComputePolicy::Reduced(Reduction::Tf32)));
+    exhausts(geev_err::<Complex<f64>>(&d), "c64 tf32");
+
+    let d =
+        dev(|f| f.compute_fallback = rules::<f32>(ComputePolicy::Reduced(Reduction::Tf32), ComputePolicy::Pedantic));
+    geev_case::<f32>(&d, 1e-4, "geev f32 tf32 -> pedantic");
+    let d =
+        dev(|f| f.compute_fallback = rules::<f64>(ComputePolicy::Reduced(Reduction::Tf32), ComputePolicy::Pedantic));
+    geev_case::<f64>(&d, 1e-10, "geev f64 tf32 -> pedantic");
+    let d = dev(|f| {
+        f.compute_fallback = rules::<Complex<f32>>(ComputePolicy::Reduced(Reduction::Tf32), ComputePolicy::Pedantic);
+    });
+    geev_case::<Complex<f32>>(&d, 1e-4, "geev c32 tf32 -> pedantic");
+    let d = dev(|f| {
+        f.compute_fallback = rules::<Complex<f64>>(ComputePolicy::Reduced(Reduction::Tf32), ComputePolicy::Pedantic);
+    });
+    geev_case::<Complex<f64>>(&d, 1e-10, "geev c64 tf32 -> pedantic");
+
+    let d = dev(|f| f.compute_fallback = rule::<Complex<f32>>(ComputePolicy::Reduced(Reduction::Tf32)));
+    geev_case::<f32>(&d, 1e-4, "geev f32 with a c32-keyed rule");
 }
 
 /* #endregion */

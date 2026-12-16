@@ -25,6 +25,7 @@ const TRANSLATION_ROOTS: &[(&str, &str)] =
 const DEVICE_ROOTS: &[&str] = &[
     "src/linalg/blas3",
     "src/linalg/lapack_eigh",
+    "src/linalg/lapack_eig",
     "src/linalg/lapack_qr",
     "src/linalg/lapack_solve",
     "src/linalg/lapack_svd",
@@ -37,7 +38,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("src/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
     ("src/blas3/syhemm.rs", "no syhemm builder or entry on the device (declared gap)"),
     ("src/lapack_eig/gees.rs", "no general-eigensolver binding is translated"),
-    ("src/lapack_eig/geev.rs", "no general-eigensolver binding is translated"),
     ("src/lapack_eig/ggev.rs", "no general-eigensolver binding is translated"),
     ("src/lapack_eig/trsyl.rs", "no Sylvester driver is translated"),
     ("src/lapack_eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
@@ -47,7 +47,6 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("driver_impl/cblas/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
     ("driver_impl/cblas/blas3/syhemm.rs", "no syhemm builder or entry on the device (declared gap)"),
     ("driver_impl/lapack/eig/gees.rs", "no general-eigensolver binding is translated"),
-    ("driver_impl/lapack/eig/geev.rs", "no general-eigensolver binding is translated"),
     ("driver_impl/lapack/eig/ggev.rs", "no general-eigensolver binding is translated"),
     ("driver_impl/lapack/eig/trsyl.rs", "no Sylvester driver is translated"),
     ("driver_impl/lapack/eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
@@ -96,8 +95,6 @@ const DEVICE_ONLY: &[(&str, &str)] = &[
 const ENTRY_UNIMPLEMENTED: &[(&str, &str)] = &[
     ("coshm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("cosm.rs", "declared absent: a matrix function, not in the device linalg surface"),
-    ("eig.rs", "deferred: the general eigensolver is not translated"),
-    ("eigvals.rs", "deferred: the general eigensolver is not translated"),
     ("expm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("fractional_matrix_power.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("funm.rs", "declared absent: a matrix function, not in the device linalg surface"),

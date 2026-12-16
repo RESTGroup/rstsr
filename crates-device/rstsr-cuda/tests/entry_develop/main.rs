@@ -15,6 +15,23 @@ macro_rules! require_cuda {
     };
 }
 
+/// Skip the current test unless the visible runtime exports the generic
+/// `Xgeev` route (CUDA 12.6 Update 2, cuSOLVER 11.7, or newer; an older
+/// runtime declines every call), the read-only query the GEEV driver itself
+/// makes.
+macro_rules! require_cuda_geev {
+    () => {
+        if !::rstsr_cuda::registry::is_available() {
+            eprintln!("skipping: no CUDA device visible");
+            return;
+        }
+        if !::rstsr_cuda::cusolver_wrap::geev_available() {
+            eprintln!("skipping: the runtime has no generic Xgeev route (CUDA 12.6 Update 2 / cuSOLVER 11.7 or newer)");
+            return;
+        }
+    };
+}
+
 /// Row-major host values of a tensor (the house D2H gather): position
 /// `i * ncol + j` is the logical element `(i, j)`.
 pub(crate) fn host_nd<'a, T, Tr, B, D>(t: &TensorAny<Tr, T, B, D>) -> Vec<T>
@@ -58,6 +75,7 @@ mod test_host_read;
 mod test_kernel_public_api;
 mod test_kernels;
 mod test_linalg_builders;
+mod test_linalg_eig;
 mod test_linalg_entries;
 mod test_linalg_policy;
 mod test_matmul_capabilities;
