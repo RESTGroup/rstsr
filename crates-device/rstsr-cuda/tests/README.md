@@ -57,7 +57,13 @@ CUDA-only files, with the reason:
 | `test_matmul_policy` | every Reduced/Emulated success/resolution cell is CUDA-specific (HIP refuses those policies) |
 | `test_matmul_capabilities` | emulation machinery, `sm_X.Y` capability text and driver-resolution gates |
 | `test_matmul_workspace` | exact GemmEx two-tier workspace sizing is route-specific (HIP has its own `test_gemm_workspace`) |
+| `test_multi_device` | explicit CUDA contexts, peer-copy recovery, and cross-context source-event ordering |
 | `test_path_parity`, `test_statement_parity` | CUDA-only CPU path/statement parity |
+
+`test_multi_device` checks exact bidirectional `to_device`/`into_device` copies
+and pending-source ordering on CUDA ordinals 0 and 1. It skips when fewer than
+two devices are visible; `RSTSR_CUDA_REQUIRE_TWO_GPUS=1` turns that condition
+into a hard failure. A completed hardware run prints `RSTSR_CUDA_TWO_GPU_PASS`.
 
 Do **not** add CUDA-only tests to `core_func`. That directory is the shared
 `rstsr-core` conformance body, symlinked here and compiled only through the

@@ -79,6 +79,7 @@ mod test_matmul_naive;
 mod test_matmul_policy;
 mod test_matmul_tiled;
 mod test_matmul_workspace;
+mod test_multi_device;
 mod test_ops_wave;
 mod test_path_parity;
 mod test_pinned;

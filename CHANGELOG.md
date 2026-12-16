@@ -15,6 +15,12 @@ New features
   right-hand side, complex Hermitian `ldl`) refuse with named errors.
   `rstsr-hip` requires Rust 1.88; the rest of the workspace stays at 1.82.
 
+Bug Fix
+
+- `rstsr-cuda`: cross-ordinal `to_device` / `into_device` use explicit
+  peer-context copies with source-event ordering, peer-access recovery, and
+  destination-context restoration, without host staging.
+
 Dev infrastructure
 
 - ADR-0018 records the shared CUDA/HIP source policy (lowest-seam
