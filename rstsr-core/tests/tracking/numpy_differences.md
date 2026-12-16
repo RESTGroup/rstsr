@@ -246,6 +246,24 @@ applies instead. For example, with `a = [[10, 21], [33, 44]]` and
 `rt::rem(&a, &b)` provides the NumPy-compatible elementwise remainder; the
 parity test asserts both `rt::rem` (remainder) and `a % b` (matmul) accordingly.
 
+## Consuming and in-place floating-point remainder keeps Rust `%` on CPU
+
+- **numpy:** `_core/tests/test_umath.py::TestRemainder::test_float_remainder_exact` (L755) expects
+  sign-of-divisor remainder and signed-zero behavior.
+- **rstsr:** entry_row_cpu::core_func::operators::test_arithmetic::custom_rem::test_float_floored_and_special;
+  entry_develop::test_ops_wave::core_consume_rem_forms
+- **tag:** intentional
+- **status:** open
+
+Borrowed `rt::rem` uses NumPy's sign-of-divisor floating remainder on every device. On the CPU
+reference devices, consuming (`rt::rem` owned forms) and in-place
+(`rt::rem_assign`, `%=`) floating-point routes keep Rust `%` (fmod, dividend sign): for example,
+`-5.5 % 2.0` is `-1.5` on CPU where NumPy gives `0.5`. CUDA/HIP use the shared divisor-sign route
+for borrowed, consuming, and in-place forms. Integer consuming and in-place remainders agree with
+CPU only for ordinary non-edge values: CPU panics on zero and `MIN % -1`, while CUDA/HIP return the
+documented `0` sentinels. CPU behavior is unchanged; whether consuming and in-place float remainder
+adopts the borrowed contract is a separate decision.
+
 ## `cumulative_sum`/`cumulative_prod` require `axis` for n-D input (no flatten-on-`None`)
 
 - **numpy:** `np.cumsum(a)` / `np.cumprod(a)` with `axis=None` (the default) flatten the input

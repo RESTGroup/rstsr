@@ -77,7 +77,7 @@ fn to_complex(tc: &str, t: &str, x: &str) -> String {
 ///
 /// - complex output (any operand complex): Gaussian-integer remainder (num-complex `Rem`), the real
 ///   side widened to complex;
-/// - ints: truncated `%` with a zero-divisor result of 0 (NumPy; a plain `%` traps/UBs);
+/// - ints: dividend-sign `%` with zero and signed `MIN % -1` mapped to 0 (a plain `%` traps/UBs);
 /// - floats: CPU `ExtReal::ext_rem` = fmod then sign-fix toward the divisor (`rstsr_frem` device
 ///   helper below);
 /// - half: round-trips through f32 (CPU does the same).
@@ -131,12 +131,42 @@ pub(crate) fn neg(tc: &str, x: &str) -> String {
     format!("(-{x})")
 }
 
-/// Binary arithmetic expression for `x op y` stored as `tc`.
+/// Binary arithmetic expression for `x op y` computed from `tx`/`ty` and stored as `tc`.
 ///
-/// Integer division by zero yields 0 (NumPy; the CPU reference device
-/// panics on Rust's `/`, a documented divergence); every other case is the
-/// plain C operator (float division by zero stays IEEE).
-pub(crate) fn arith_bin(op: char, tc: &str, x: &str, y: &str) -> String {
+/// Integer division by zero yields 0 (NumPy; the CPU reference device panics
+/// on Rust's `/`). Signed division guards the computation-width minimum before
+/// `MIN / -1`; the minimum arm converts the dividend to the output type.
+/// Signed-char/short minimum arms apply only when both operands and the output
+/// are that same type; wider outputs use C integer promotion.
+/// Direct mixed-output signed narrowing remains C++17 implementation-defined;
+/// unsigned destinations use modulo and float destinations use floating conversion rules.
+pub(crate) fn arith_bin(op: char, tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
+    if op == '/' && is_int_cname(tx) && is_int_cname(ty) {
+        if tc != "float" && tc != "double" && !is_int_cname(tc) {
+            return format!("(({x}) {op} ({y}))");
+        }
+        let min = if is_signed_int_cname(tx) && is_signed_int_cname(ty) {
+            if tx == "long long" || ty == "long long" {
+                Some("(-9223372036854775807LL - 1)")
+            } else if tx == "int" || ty == "int" {
+                Some("(-2147483647 - 1)")
+            } else if tx == ty && tc == tx && tx == "signed char" {
+                Some("(-128)")
+            } else if tx == ty && tc == tx && tx == "short" {
+                Some("(-32768)")
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(min) = min {
+            return format!(
+                "(({y}) == 0 ? ({tc})0 : ((({x}) == {min} && ({y}) == -1) ? (({tc})({x})) : (({tc})(({x}) / ({y})))))"
+            );
+        }
+        return format!("(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))))");
+    }
     if op == '/' && is_int_cname(tc) {
         return format!("(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))))");
     }
@@ -493,5 +523,156 @@ mod nonzero_tests {
         assert_eq!(nonzero("__nv_bfloat16", "x"), "((__bfloat162float(x)) != 0.0f)");
         assert_eq!(nonzero("rstsr_c32", "x"), "(((x).re != 0.0) || ((x).im != 0.0))");
         assert_eq!(nonzero("rstsr_c64", "x"), "(((x).re != 0.0) || ((x).im != 0.0))");
+    }
+}
+
+#[cfg(test)]
+mod arithmetic_tests {
+    use super::{arith_bin, rem};
+
+    fn zero_only(tc: &str, x: &str, y: &str) -> String {
+        format!("(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))))")
+    }
+
+    fn min_guard(tc: &str, min: &str, x: &str, y: &str) -> String {
+        format!("(({y}) == 0 ? ({tc})0 : ((({x}) == {min} && ({y}) == -1) ? (({tc})({x})) : (({tc})(({x}) / ({y})))))")
+    }
+
+    #[test]
+    fn non_division_preserves_plain_expression_bytes() {
+        for op in ['+', '-', '*', '|', '&', '^'] {
+            for (tx, ty, tc) in [("int", "long long", "int"), ("float", "int", "double"), ("bool", "int", "bool")] {
+                assert_eq!(arith_bin(op, tx, ty, tc, "x", "y"), format!("((x) {op} (y))"));
+            }
+        }
+    }
+
+    #[test]
+    fn signed_min_guard_uses_common_computation_width() {
+        for (tx, ty, tc, min) in [
+            ("signed char", "signed char", "signed char", "(-128)"),
+            ("short", "short", "short", "(-32768)"),
+            ("int", "int", "int", "(-2147483647 - 1)"),
+            ("long long", "long long", "long long", "(-9223372036854775807LL - 1)"),
+            ("int", "long long", "long long", "(-9223372036854775807LL - 1)"),
+            ("long long", "int", "long long", "(-9223372036854775807LL - 1)"),
+            ("int", "short", "int", "(-2147483647 - 1)"),
+            ("short", "int", "int", "(-2147483647 - 1)"),
+        ] {
+            let expr = arith_bin('/', tx, ty, tc, "x", "y");
+            assert_eq!(expr, min_guard(tc, min, "x", "y"), "{tx}/{ty}->{tc}");
+            assert_eq!(expr.matches(" / ").count(), 1, "{expr}");
+        }
+    }
+
+    #[test]
+    fn small_signed_routes_without_uniform_output_stay_zero_only() {
+        for (tx, ty, tc) in [
+            ("signed char", "short", "int"),
+            ("short", "signed char", "int"),
+            ("signed char", "signed char", "int"),
+            ("signed char", "signed char", "short"),
+            ("signed char", "signed char", "double"),
+            ("short", "short", "int"),
+            ("short", "short", "double"),
+        ] {
+            assert_eq!(arith_bin('/', tx, ty, tc, "x", "y"), zero_only(tc, "x", "y"), "{tx}/{ty}->{tc}");
+        }
+        assert_eq!(
+            arith_bin('/', "signed char", "int", "int", "x", "y"),
+            min_guard("int", "(-2147483647 - 1)", "x", "y")
+        );
+    }
+
+    #[test]
+    fn both_integer_real_outputs_always_guard_zero_and_cast_min_arm() {
+        assert_eq!(
+            arith_bin('/', "int", "int", "float", "a[ia]", "b[ib]"),
+            min_guard("float", "(-2147483647 - 1)", "a[ia]", "b[ib]")
+        );
+        assert_eq!(
+            arith_bin('/', "long long", "int", "double", "v", "t[it]"),
+            min_guard("double", "(-9223372036854775807LL - 1)", "v", "t[it]")
+        );
+        assert_eq!(arith_bin('/', "signed char", "signed char", "double", "x", "y"), zero_only("double", "x", "y"));
+        assert_eq!(
+            arith_bin('/', "int", "int", "long long", "x", "y"),
+            min_guard("long long", "(-2147483647 - 1)", "x", "y")
+        );
+    }
+
+    #[test]
+    fn unsigned_and_signedness_mixed_pairs_keep_zero_only_expression() {
+        for (tx, ty, tc) in [
+            ("unsigned char", "unsigned char", "unsigned char"),
+            ("unsigned long long", "unsigned long long", "unsigned long long"),
+            ("int", "unsigned int", "int"),
+            ("long long", "unsigned long long", "long long"),
+            ("unsigned long long", "long long", "unsigned long long"),
+            ("int", "unsigned int", "float"),
+            ("unsigned long long", "long long", "double"),
+        ] {
+            let expr = arith_bin('/', tx, ty, tc, "x", "y");
+            assert_eq!(expr, zero_only(tc, "x", "y"), "{tx}/{ty}->{tc}");
+            assert!(!expr.contains("== -1"), "{expr}");
+        }
+    }
+
+    #[test]
+    fn both_integer_non_real_output_keeps_plain_expression() {
+        for tc in ["rstsr_c32", "rstsr_c64", "__half", "__nv_bfloat16", "bool"] {
+            assert_eq!(arith_bin('/', "int", "int", tc, "x", "y"), "((x) / (y))", "{tc}");
+        }
+    }
+
+    #[test]
+    fn non_both_integer_routes_keep_legacy_classifier_bytes() {
+        for (tx, ty, tc) in [("float", "float", "int"), ("float", "int", "int"), ("__half", "int", "int")] {
+            assert_eq!(arith_bin('/', tx, ty, tc, "x", "y"), zero_only(tc, "x", "y"), "{tx}/{ty}->{tc}");
+        }
+        for (tx, ty, tc) in [
+            ("float", "float", "float"),
+            ("double", "int", "double"),
+            ("__half", "float", "float"),
+            ("rstsr_c64", "int", "rstsr_c64"),
+        ] {
+            assert_eq!(arith_bin('/', tx, ty, tc, "x", "y"), "((x) / (y))", "{tx}/{ty}->{tc}");
+        }
+    }
+
+    #[test]
+    fn ext_div_guards_the_precast_computation_operands() {
+        assert_eq!(
+            arith_bin('/', "long long", "long long", "long long", "((long long)(v))", "((long long)(t[it]))"),
+            min_guard("long long", "(-9223372036854775807LL - 1)", "((long long)(v))", "((long long)(t[it]))")
+        );
+        assert_eq!(
+            arith_bin('/', "double", "double", "double", "((double)(a[ia]))", "((double)(b[ib]))"),
+            "((((double)(a[ia]))) / (((double)(b[ib]))))"
+        );
+    }
+
+    #[test]
+    fn remainder_audit_preserves_zero_and_signed_minus_one_guards() {
+        for (tx, ty, tc, x, y, sign_guard) in [
+            ("int", "int", "int", "a[ia]", "b[ib]", " || (b[ib]) == -1"),
+            ("long long", "int", "long long", "v", "t[it]", " || (t[it]) == -1"),
+            ("signed char", "signed char", "signed char", "t[it]", "v", " || (v) == -1"),
+            ("short", "short", "int", "t[it]", "b[ib]", " || (b[ib]) == -1"),
+            ("int", "unsigned int", "int", "a[ia]", "b[ib]", ""),
+            ("unsigned long long", "long long", "unsigned long long", "v", "t[it]", ""),
+            ("float", "int", "int", "t[it]", "v", ""),
+        ] {
+            assert_eq!(
+                rem(tx, ty, tc, x, y),
+                format!("(({y} == 0{sign_guard}) ? ({tc})0 : ({tc})(({x}) % ({y})))"),
+                "{tx}%{ty}->{tc}"
+            );
+        }
+        assert_eq!(rem("double", "double", "double", "x", "y"), "rstsr_frem(x, y)");
+        assert_eq!(
+            rem("rstsr_c64", "double", "rstsr_c64", "x", "y"),
+            "rstsr_crem(x, rstsr_make_complex((double)(y), (double)0.0))"
+        );
     }
 }

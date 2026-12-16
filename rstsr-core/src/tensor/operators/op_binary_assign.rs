@@ -15,7 +15,9 @@
 //!
 //! Unlike the binary `%` operator (which is matrix multiplication, see
 //! [`matmul`](crate::tensor::linalg::matmul::matmul())), the in-place
-//! [`rem_assign`](rem_assign()) applies the element-wise remainder.
+//! [`rem_assign`](rem_assign()) applies the element-wise remainder. On the CPU
+//! reference devices this keeps Rust `%` (float fmod/dividend-sign); integer `/=`
+//! and `%=` panic on zero and signed `MIN/-1` in debug and release builds.
 //!
 //! </div>
 //!

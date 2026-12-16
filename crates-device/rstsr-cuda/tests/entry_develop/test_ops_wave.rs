@@ -1820,6 +1820,505 @@ fn regression_int_div_zero_contract() {
     assert_eq!(host(&accg), vec![0, 0], "div assign by zero");
 }
 
+/// Every public signed-width division route guards zero and signed MIN/-1.
+#[test]
+fn regression_signed_div_sentinel_routes() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    macro_rules! check_signed_routes {
+        ($t:ty) => {{
+            let min = <$t>::MIN;
+            let dividends = rt::asarray((vec![min, min, -7, 7, 9], &dg));
+            let divisors = rt::asarray((vec![-1 as $t, 1, 3, -3, 0], &dg));
+            let expected = vec![min, min, -2, -2, 0];
+            assert_eq!(host(&rt::div(&dividends, &divisors)), expected, "{} borrowed", stringify!($t));
+            assert_eq!(host(&(&dividends / &divisors)), expected, "{} operator", stringify!($t));
+            assert_eq!(host(&rt::div(dividends.clone(), &divisors)), expected, "{} owned left", stringify!($t));
+            assert_eq!(host(&rt::div(&dividends, divisors.clone())), expected, "{} owned right", stringify!($t));
+
+            let minus_ones = rt::full(([5], -1 as $t, &dg));
+            assert_eq!(
+                host(&rt::div(&dividends, -1 as $t)),
+                vec![min, min, 7, -7, -9],
+                "{} scalar right",
+                stringify!($t)
+            );
+            assert_eq!(
+                host(&rt::div(dividends.clone(), -1 as $t)),
+                vec![min, min, 7, -7, -9],
+                "{} owned scalar",
+                stringify!($t)
+            );
+            assert_eq!(host(&rt::div(&dividends, 0 as $t)), vec![0 as $t; 5], "{} scalar zero", stringify!($t));
+            assert_eq!(
+                host(&rt::div(dividends.clone(), 0 as $t)),
+                vec![0 as $t; 5],
+                "{} owned scalar zero",
+                stringify!($t)
+            );
+            assert_eq!(host(&rt::div(min, &minus_ones)), vec![min; 5], "{} scalar left", stringify!($t));
+            assert_eq!(host(&rt::div(0 as $t, &divisors)), vec![0 as $t; 5], "{} scalar left zero", stringify!($t));
+            assert_eq!(host(&rt::div(-1 as $t, &dividends)), vec![0; 5], "{} reversed roles", stringify!($t));
+            assert_eq!(
+                host(&rt::div(&minus_ones, rt::full(([5], min, &dg)))),
+                vec![0; 5],
+                "{} owned reversed roles",
+                stringify!($t)
+            );
+
+            let mut assigned = dividends.clone();
+            rt::div_assign(&mut assigned, &divisors);
+            assert_eq!(host(&assigned), expected, "{} assign", stringify!($t));
+            assigned /= -1 as $t;
+            assert_eq!(host(&assigned), vec![min, min, 2, 2, 0], "{} operator assign", stringify!($t));
+            assigned /= 0 as $t;
+            assert_eq!(host(&assigned), vec![0 as $t; 5], "{} operator assign zero", stringify!($t));
+
+            let mut output = rt::full(([5], 0 as $t, &dg));
+            rt::div_with_output(&dividends, &divisors, output.view_mut());
+            assert_eq!(host(&output), expected, "{} with_output", stringify!($t));
+        }};
+    }
+
+    check_signed_routes!(i8);
+    check_signed_routes!(i16);
+    check_signed_routes!(i32);
+    check_signed_routes!(i64);
+    check_signed_routes!(isize);
+}
+
+/// Unsigned division keeps zero->0 and exact MAX controls on every route.
+#[test]
+fn regression_unsigned_div_zero_and_max_routes() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    macro_rules! check_unsigned_routes {
+        ($t:ty) => {{
+            let max = <$t>::MAX;
+            let dividends = rt::asarray((vec![0 as $t, 1, max, max - 1], &dg));
+            let divisors = rt::asarray((vec![0 as $t, 1, 3, 0], &dg));
+            let expected = vec![0 as $t, 1, max / 3, 0];
+            assert_eq!(host(&rt::div(&dividends, &divisors)), expected, "{} borrowed", stringify!($t));
+            assert_eq!(host(&rt::div(dividends.clone(), &divisors)), expected, "{} owned left", stringify!($t));
+            assert_eq!(host(&rt::div(&dividends, divisors.clone())), expected, "{} owned right", stringify!($t));
+            assert_eq!(
+                host(&rt::div(&dividends, 3 as $t)),
+                vec![0, 0, max / 3, (max - 1) / 3],
+                "{} scalar right",
+                stringify!($t)
+            );
+            assert_eq!(host(&rt::div(max, &divisors)), vec![0, max, max / 3, 0], "{} scalar left", stringify!($t));
+            assert_eq!(host(&rt::div(&dividends, 0 as $t)), vec![0 as $t; 4], "{} scalar zero", stringify!($t));
+            assert_eq!(host(&rt::div(0 as $t, &divisors)), vec![0 as $t; 4], "{} scalar left zero", stringify!($t));
+            let mut assigned = dividends.clone();
+            rt::div_assign(&mut assigned, &divisors);
+            assert_eq!(host(&assigned), expected, "{} assign", stringify!($t));
+            assigned /= 0 as $t;
+            assert_eq!(host(&assigned), vec![0 as $t; 4], "{} operator assign zero", stringify!($t));
+            let mut output = rt::full(([4], 0 as $t, &dg));
+            rt::div_with_output(&dividends, &divisors, output.view_mut());
+            assert_eq!(host(&output), expected, "{} with_output", stringify!($t));
+            assert_eq!(host(&rt::ext_div(&dividends, &divisors)), expected, "{} ext_div", stringify!($t));
+            assert_eq!(host(&rt::ext_div(&dividends, 0 as $t)), vec![0 as $t; 4], "{} ext scalar zero", stringify!($t));
+            assert_eq!(
+                host(&rt::ext_div(0 as $t, &divisors)),
+                vec![0 as $t; 4],
+                "{} ext scalar left zero",
+                stringify!($t)
+            );
+        }};
+    }
+
+    check_unsigned_routes!(u8);
+    check_unsigned_routes!(u16);
+    check_unsigned_routes!(u32);
+    check_unsigned_routes!(u64);
+    check_unsigned_routes!(usize);
+}
+
+/// Public scalar operands convert to the tensor width before the launch.
+#[test]
+fn regression_public_div_scalar_converted_width() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    let min64 = rt::asarray((vec![i64::MIN; 3], &dg));
+    assert_eq!(host(&rt::div(&min64, -1i8)), vec![i64::MIN; 3]);
+    assert_eq!(host(&rt::div(min64.clone(), -1i8)), vec![i64::MIN; 3]);
+    assert_eq!(host(&rt::div(-1i64, &min64)), vec![0i64; 3]);
+    assert_eq!(host(&rt::div(-1i8, &min64)), vec![0i64; 3]);
+
+    let minus_one64 = rt::asarray((vec![-1i64], &dg));
+    assert_eq!(host(&rt::div(i32::MIN, &minus_one64)), vec![2_147_483_648i64]);
+    assert_eq!(host(&rt::div(i8::MIN, &minus_one64)), vec![128i64]);
+    assert_eq!(host(&rt::div(&minus_one64, i32::MIN)), vec![0i64]);
+    assert_eq!(host(&rt::div(&minus_one64, i8::MIN)), vec![0i64]);
+
+    let min32 = rt::asarray((vec![i32::MIN], &dg));
+    assert_eq!(host(&rt::div(&min32, -1i8)), vec![i32::MIN]);
+    assert_eq!(host(&rt::div(i32::MIN, &min32)), vec![1i32]);
+    assert_eq!(host(&rt::div(&min64, 0i8)), vec![0i64; 3]);
+    assert_eq!(host(&rt::div(0i8, &min64)), vec![0i64; 3]);
+}
+
+/// `ext_div` guards its pre-cast integer operands and preserves IEEE mixed output.
+#[test]
+fn regression_ext_div_integer_and_ieee_sentinels() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    macro_rules! check_signed_ext_div {
+        ($t:ty) => {{
+            let min = <$t>::MIN;
+            let dividends = rt::asarray((vec![min, min, -7, 7, 9], &dg));
+            let divisors = rt::asarray((vec![-1 as $t, 1, 3, -3, 0], &dg));
+            let expected = vec![min, min, -2, -2, 0];
+            assert_eq!(host(&rt::ext_div(&dividends, &divisors)), expected, "{} tensor", stringify!($t));
+            assert_eq!(
+                host(&rt::ext_div(&dividends, -1 as $t)),
+                vec![min, min, 7, -7, -9],
+                "{} scalar right",
+                stringify!($t)
+            );
+            assert_eq!(host(&rt::ext_div(&dividends, 0 as $t)), vec![0 as $t; 5], "{} scalar zero", stringify!($t));
+            assert_eq!(host(&rt::ext_div(0 as $t, &divisors)), vec![0 as $t; 5], "{} scalar left zero", stringify!($t));
+            assert_eq!(host(&rt::ext_div(7 as $t, &divisors)), vec![-7, 7, 2, -2, 0], "{} scalar left", stringify!($t));
+        }};
+    }
+
+    check_signed_ext_div!(i8);
+    check_signed_ext_div!(i16);
+    check_signed_ext_div!(i32);
+    check_signed_ext_div!(i64);
+    check_signed_ext_div!(isize);
+
+    let min32 = rt::asarray((vec![i32::MIN], &dg));
+    let min64 = rt::asarray((vec![i64::MIN], &dg));
+    let minus_one64 = rt::asarray((vec![-1i64], &dg));
+    let out: Tensor<i64, _, _> = rt::ext_div(&min32, &minus_one64);
+    assert_eq!(host(&out), vec![2_147_483_648i64], "ext_div pre-cast i32/i64");
+    let out: Tensor<i64, _, _> = rt::ext_div(i32::MIN, &minus_one64);
+    assert_eq!(host(&out), vec![2_147_483_648i64], "ext_div pre-cast scalar i32/i64");
+    let out: Tensor<i64, _, _> = rt::ext_div(&min64, -1i32);
+    assert_eq!(host(&out), vec![i64::MIN], "ext_div pre-cast i64/i32");
+
+    let signed = rt::asarray((vec![0i64, -1, 1, 0], &dg));
+    let unsigned = rt::asarray((vec![2u64, 0, 2, 0], &dg));
+    let out: Tensor<f64, _, _> = rt::ext_div(&signed, &unsigned);
+    assert_f64_bits(&host(&out), &[0.0, f64::NEG_INFINITY, 0.5, f64::NAN], "ext_div i64/u64 tensor");
+    let out: Tensor<f64, _, _> = rt::ext_div(&unsigned, &signed);
+    assert_f64_bits(&host(&out), &[f64::INFINITY, -0.0, 2.0, f64::NAN], "ext_div u64/i64 tensor");
+    let out: Tensor<f64, _, _> = rt::ext_div(&signed, 0u64);
+    assert_f64_bits(&host(&out), &[f64::NAN, f64::NEG_INFINITY, f64::INFINITY, f64::NAN], "ext_div scalar right");
+    let out: Tensor<f64, _, _> = rt::ext_div(0u64, &signed);
+    assert_f64_bits(&host(&out), &[f64::NAN, -0.0, 0.0, f64::NAN], "ext_div scalar left");
+}
+
+/// The existing remainder builder guards every public integer route; `%` between tensors stays
+/// matmul.
+#[test]
+fn regression_integer_rem_route_audit() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    macro_rules! check_signed_rem_routes {
+        ($t:ty) => {{
+            let min = <$t>::MIN;
+            let dividends = rt::asarray((vec![min, -7, 7, 9], &dg));
+            let divisors = rt::asarray((vec![-1 as $t, 3, -3, 0], &dg));
+            let expected = vec![0 as $t, -1, 1, 0];
+            assert_eq!(host(&rt::rem(&dividends, &divisors)), expected, "{} borrowed", stringify!($t));
+            assert_eq!(host(&rt::rem(dividends.clone(), &divisors)), expected, "{} owned left", stringify!($t));
+            assert_eq!(host(&rt::rem(&dividends, divisors.clone())), expected, "{} owned right", stringify!($t));
+            assert_eq!(host(&rt::rem(&dividends, -1 as $t)), vec![0 as $t; 4], "{} scalar right", stringify!($t));
+            assert_eq!(host(&rt::rem(&dividends, 0 as $t)), vec![0 as $t; 4], "{} scalar zero", stringify!($t));
+            assert_eq!(host(&rt::rem(min, &divisors)), vec![0, -2, -2, 0], "{} scalar left", stringify!($t));
+            assert_eq!(host(&rt::rem(0 as $t, &divisors)), vec![0 as $t; 4], "{} scalar left zero", stringify!($t));
+            assert_eq!(host(&(min % divisors.clone())), vec![0, -2, -2, 0], "{} scalar operator", stringify!($t));
+
+            let mut assigned = dividends.clone();
+            rt::rem_assign(&mut assigned, &divisors);
+            assert_eq!(host(&assigned), expected, "{} assign", stringify!($t));
+            assigned %= -1 as $t;
+            assert_eq!(host(&assigned), vec![0 as $t; 4], "{} operator assign", stringify!($t));
+            assigned %= 0 as $t;
+            assert_eq!(host(&assigned), vec![0 as $t; 4], "{} operator assign zero", stringify!($t));
+
+            let mut output = rt::full(([4], 0 as $t, &dg));
+            rt::rem_with_output(&dividends, &divisors, output.view_mut());
+            assert_eq!(host(&output), expected, "{} with_output", stringify!($t));
+        }};
+    }
+
+    check_signed_rem_routes!(i8);
+    check_signed_rem_routes!(i16);
+    check_signed_rem_routes!(i32);
+    check_signed_rem_routes!(i64);
+    check_signed_rem_routes!(isize);
+
+    let left = rt::asarray((vec![1i32, 2, 3, 4], &dg)).into_shape([2, 2]);
+    let right = rt::asarray((vec![5i32, 6, 7, 8], &dg)).into_shape([2, 2]);
+    assert_eq!(host_flat!(&left % &right), vec![19, 22, 43, 50], "tensor % tensor remains matmul");
+    assert_eq!(host_flat!(5i32 % &right), vec![0, 5, 5, 5], "scalar % tensor remains remainder");
+}
+
+fn direct_div_values<TA, TB, TC>(device: &DeviceCuda, a: &[TA], b: &[TB]) -> Vec<TC>
+where
+    TA: crate::backend::dtype::CudaDType,
+    TB: crate::backend::dtype::CudaDType,
+    TC: crate::backend::dtype::CudaDType,
+    DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>
+        + DeviceCreationAnyAPI<TA>
+        + DeviceCreationAnyAPI<TB>
+        + DeviceCreationAnyAPI<TC>
+        + OpDivAPI<TA, TB, TC, IxD>,
+{
+    let a = rt::asarray((a.to_vec(), device));
+    let b = rt::asarray((b.to_vec(), device));
+    let layout = a.layout().clone();
+    let mut storage = <DeviceCuda as DeviceCreationAnyAPI<TC>>::uninit_impl(device, a.size()).rstsr_unwrap();
+    OpDivAPI::<TA, TB, TC, IxD>::op_mutc_refa_refb(
+        device,
+        storage.raw_mut(),
+        &layout,
+        a.raw(),
+        a.layout(),
+        b.raw(),
+        b.layout(),
+    )
+    .rstsr_unwrap();
+    // SAFETY: the device op wrote every element of the fresh output layout.
+    let storage = unsafe { <DeviceCuda as DeviceCreationAnyAPI<TC>>::assume_init_impl(storage) }.rstsr_unwrap();
+    host(&Tensor::new(storage, layout))
+}
+
+fn direct_div_scalar_rhs_values<TA, TB, TC>(device: &DeviceCuda, a: &[TA], b: TB) -> Vec<TC>
+where
+    TA: crate::backend::dtype::CudaDType,
+    TB: crate::backend::dtype::CudaDType,
+    TC: crate::backend::dtype::CudaDType,
+    DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>
+        + DeviceCreationAnyAPI<TA>
+        + DeviceCreationAnyAPI<TB>
+        + DeviceCreationAnyAPI<TC>
+        + OpDivAPI<TA, TB, TC, IxD>,
+{
+    let a = rt::asarray((a.to_vec(), device));
+    let layout = a.layout().clone();
+    let mut storage = <DeviceCuda as DeviceCreationAnyAPI<TC>>::uninit_impl(device, a.size()).rstsr_unwrap();
+    OpDivAPI::<TA, TB, TC, IxD>::op_mutc_refa_numb(device, storage.raw_mut(), &layout, a.raw(), a.layout(), b)
+        .rstsr_unwrap();
+    // SAFETY: the device op wrote every element of the fresh output layout.
+    let storage = unsafe { <DeviceCuda as DeviceCreationAnyAPI<TC>>::assume_init_impl(storage) }.rstsr_unwrap();
+    host(&Tensor::new(storage, layout))
+}
+
+fn direct_div_scalar_lhs_values<TA, TB, TC>(device: &DeviceCuda, a: TA, b: &[TB]) -> Vec<TC>
+where
+    TA: crate::backend::dtype::CudaDType,
+    TB: crate::backend::dtype::CudaDType,
+    TC: crate::backend::dtype::CudaDType,
+    DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>
+        + DeviceCreationAnyAPI<TA>
+        + DeviceCreationAnyAPI<TB>
+        + DeviceCreationAnyAPI<TC>
+        + OpDivAPI<TA, TB, TC, IxD>,
+{
+    let b = rt::asarray((b.to_vec(), device));
+    let layout = b.layout().clone();
+    let mut storage = <DeviceCuda as DeviceCreationAnyAPI<TC>>::uninit_impl(device, b.size()).rstsr_unwrap();
+    OpDivAPI::<TA, TB, TC, IxD>::op_mutc_numa_refb(device, storage.raw_mut(), &layout, a, b.raw(), b.layout())
+        .rstsr_unwrap();
+    // SAFETY: the device op wrote every element of the fresh output layout.
+    let storage = unsafe { <DeviceCuda as DeviceCreationAnyAPI<TC>>::assume_init_impl(storage) }.rstsr_unwrap();
+    host(&Tensor::new(storage, layout))
+}
+
+/// Direct mixed traits use the operands' computation width, not the output width.
+/// Signed narrowing casts are C++17 implementation-defined; unsigned destinations use modulo and
+/// float destinations use floating conversion rules. These are measured CUDA and HIP outputs.
+#[test]
+fn regression_direct_mixed_div_classifier() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    assert_eq!(direct_div_values::<i32, i32, i64>(&dg, &[i32::MIN, 0, 7], &[-1, 0, 2]), vec![-2_147_483_648i64, 0, 3]);
+    assert_eq!(direct_div_values::<i32, i32, f32>(&dg, &[i32::MIN, 0, 7], &[-1, 0, 2]), vec![
+        -2_147_483_648.0f32,
+        0.0,
+        3.0
+    ]);
+    assert_eq!(direct_div_values::<i32, i32, u32>(&dg, &[i32::MIN, 0, 7], &[-1, 0, 2]), vec![2_147_483_648u32, 0, 3]);
+    assert_eq!(direct_div_values::<i64, i64, i32>(&dg, &[i64::MIN, 0, 7], &[-1, 0, 2]), vec![0i32, 0, 3]);
+    assert_eq!(direct_div_values::<i32, i64, i64>(&dg, &[i32::MIN, 0, 7], &[-1i64, 0, 2]), vec![
+        2_147_483_648i64,
+        0,
+        3
+    ]);
+    assert_eq!(direct_div_values::<i64, i32, i64>(&dg, &[i64::MIN, 0, 7], &[-1i32, 0, 2]), vec![i64::MIN, 0, 3]);
+    assert_eq!(direct_div_scalar_rhs_values::<i32, i64, i64>(&dg, &[i32::MIN, 7], -1i64), vec![2_147_483_648i64, -7]);
+    assert_eq!(direct_div_scalar_rhs_values::<i64, i32, i64>(&dg, &[i64::MIN, 7], -1i32), vec![i64::MIN, -7]);
+    assert_eq!(direct_div_scalar_lhs_values::<i32, i64, i64>(&dg, i32::MIN, &[-1i64, 2]), vec![
+        2_147_483_648i64,
+        -1_073_741_824
+    ]);
+    assert_eq!(direct_div_scalar_lhs_values::<i64, i32, i64>(&dg, i64::MIN, &[-1i32, 2]), vec![
+        i64::MIN,
+        -4_611_686_018_427_387_904
+    ]);
+    assert_eq!(direct_div_values::<i32, i64, i32>(&dg, &[i32::MIN, 0, 7], &[-1i64, 0, 2]), vec![i32::MIN, 0, 3]);
+    assert_eq!(direct_div_values::<i64, i32, i32>(&dg, &[i64::MIN, 0, 7], &[-1i32, 0, 2]), vec![0i32, 0, 3]);
+    assert_eq!(direct_div_values::<i8, i8, i8>(&dg, &[i8::MIN, 0, 7], &[-1, 0, 2]), vec![-128i8, 0, 3]);
+    assert_eq!(direct_div_values::<i8, i8, i16>(&dg, &[i8::MIN, 0, 7], &[-1, 0, 2]), vec![128i16, 0, 3]);
+    assert_eq!(direct_div_values::<i8, i8, f32>(&dg, &[i8::MIN, 0, 7], &[-1, 0, 2]), vec![128.0f32, 0.0, 3.0]);
+    assert_eq!(direct_div_values::<i16, i16, i8>(&dg, &[i16::MIN, 0, 7], &[-1, 0, 2]), vec![0i8, 0, 3]);
+    assert_eq!(direct_div_values::<i8, i16, i8>(&dg, &[i8::MIN, 0, 7], &[-1i16, 0, 2]), vec![-128i8, 0, 3]);
+    assert_eq!(direct_div_values::<i64, i64, u64>(&dg, &[i64::MIN, 0, 7], &[-1, 0, 2]), vec![
+        9_223_372_036_854_775_808u64,
+        0,
+        3
+    ]);
+    assert_eq!(direct_div_values::<i64, u64, i64>(&dg, &[i64::MIN, 0, 7], &[u64::MAX, 0, 2]), vec![0i64, 0, 3]);
+    assert_eq!(direct_div_values::<u64, i64, u64>(&dg, &[u64::MAX, 0, 7], &[i64::MIN, 0, 2]), vec![1u64, 0, 3]);
+    assert_eq!(direct_div_values::<f32, f64, f64>(&dg, &[1.5f32, -7.5], &[0.5f64, 2.5]), vec![3.0f64, -3.0]);
+    assert_eq!(
+        direct_div_values::<f32, f32, i32>(&dg, &[7.0f32, 0.0, -7.0], &[2.0, 0.0, 2.0]),
+        vec![3i32, 0, -3],
+        "legacy float/float->int zero guard"
+    );
+
+    let source = rt::asarray((vec![i32::MIN, 7], &dg));
+    let dest = rt::asarray((vec![-1i64, 2], &dg));
+    let (source, la) = source.into_raw_parts();
+    let (mut dest, lb) = dest.into_raw_parts();
+    OpRConsumeDivAPI::<i32, i64, IxD>::op_muta_refb(&dg, dest.raw_mut(), &lb, source.raw(), &la).rstsr_unwrap();
+    assert_eq!(host(&Tensor::new(dest, lb)), vec![2_147_483_648i64, 3]);
+
+    let source = rt::asarray((vec![i64::MIN, 7], &dg));
+    let dest = rt::asarray((vec![-1i32, 2], &dg));
+    let (source, la) = source.into_raw_parts();
+    let (mut dest, lb) = dest.into_raw_parts();
+    OpRConsumeDivAPI::<i64, i32, IxD>::op_muta_refb(&dg, dest.raw_mut(), &lb, source.raw(), &la).rstsr_unwrap();
+    assert_eq!(host(&Tensor::new(dest, lb)), vec![0i32, 3]);
+
+    let dest = rt::asarray((vec![-1i64, 2], &dg));
+    let (mut dest, lb) = dest.into_raw_parts();
+    OpRConsumeDivAPI::<i32, i64, IxD>::op_muta_numb(&dg, dest.raw_mut(), &lb, i32::MIN).rstsr_unwrap();
+    assert_eq!(host(&Tensor::new(dest, lb)), vec![2_147_483_648i64, -1_073_741_824]);
+
+    let dest = rt::asarray((vec![-1i32, 2], &dg));
+    let (mut dest, lb) = dest.into_raw_parts();
+    OpRConsumeDivAPI::<i64, i32, IxD>::op_muta_numb(&dg, dest.raw_mut(), &lb, i64::MIN).rstsr_unwrap();
+    assert_eq!(host(&Tensor::new(dest, lb)), vec![0i32, 0]);
+
+    let dest = rt::asarray((vec![i32::MIN, 7], &dg));
+    let source = rt::asarray((vec![-1i64, 2], &dg));
+    let (mut dest, lb) = dest.into_raw_parts();
+    let (source, la) = source.into_raw_parts();
+    OpDivAssignAPI::<i32, i64, IxD>::op_muta_refb(&dg, dest.raw_mut(), &lb, source.raw(), &la).rstsr_unwrap();
+    assert_eq!(host(&Tensor::new(dest, lb)), vec![i32::MIN, 3]);
+
+    let dest = rt::asarray((vec![i64::MIN, 7], &dg));
+    let source = rt::asarray((vec![-1i32, 2], &dg));
+    let (mut dest, lb) = dest.into_raw_parts();
+    let (source, la) = source.into_raw_parts();
+    OpDivAssignAPI::<i64, i32, IxD>::op_muta_refb(&dg, dest.raw_mut(), &lb, source.raw(), &la).rstsr_unwrap();
+    assert_eq!(host(&Tensor::new(dest, lb)), vec![i64::MIN, 3]);
+}
+
+/// Sequential type/role changes and a genuine Generic layout must not reuse the wrong expression.
+#[test]
+fn regression_div_generic_layout_and_cache() {
+    require_device!();
+    let mut dg = DeviceCuda::new(0);
+    dg.set_default_order(RowMajor);
+
+    let min32 = rt::asarray((vec![i32::MIN; 3], &dg));
+    let minus_one32 = rt::asarray((vec![-1i32; 3], &dg));
+    let min64 = rt::asarray((vec![i64::MIN; 3], &dg));
+    let minus_one64 = rt::asarray((vec![-1i64; 3], &dg));
+    assert_eq!(host(&rt::div(&min32, &minus_one32)), vec![i32::MIN; 3]);
+    assert_eq!(host(&rt::div(i64::MIN, &minus_one64)), vec![i64::MIN; 3]);
+    assert_eq!(host(&rt::div(&min32, minus_one32.clone())), vec![i32::MIN; 3]);
+    assert_eq!(host(&rt::ext_div(&min64, &minus_one64)), vec![i64::MIN; 3]);
+
+    let dividends = (0..72)
+        .map(|i| match i % 8 {
+            0 => i32::MIN,
+            1 => -1,
+            2 => 7,
+            3 => 0,
+            4 => 9,
+            5 => -7,
+            6 => 1,
+            _ => -2,
+        })
+        .collect::<Vec<_>>();
+    let divisors = (0..72)
+        .map(|i| match i % 6 {
+            0 => -1i32,
+            1 => 1,
+            2 => 0,
+            3 => 3,
+            4 => -3,
+            _ => 2,
+        })
+        .collect::<Vec<_>>();
+    let expected = (0..72)
+        .map(|i| match (dividends[i], divisors[i]) {
+            (i32::MIN, -1) => i32::MIN,
+            (_, 0) => 0,
+            (x, y) => x / y,
+        })
+        .collect::<Vec<_>>();
+    let scalar_expected = dividends.iter().map(|&x| if x == i32::MIN { x } else { -x }).collect::<Vec<_>>();
+    let shape = [2, 3, 2, 3, 2];
+    let permute = (4, 3, 2, 1, 0);
+    let a = rt::asarray((dividends, &dg)).into_shape(shape).into_permute_dims(permute);
+    let b = rt::asarray((divisors, &dg)).into_shape(shape).into_permute_dims(permute);
+    let want = rt::asarray((expected, &dg)).into_shape(shape).into_permute_dims(permute);
+    assert_eq!(host_flat!(rt::div(&a, &b)), host_flat!(want), "Generic tensor/tensor");
+
+    let scalar_want = rt::asarray((scalar_expected, &dg)).into_shape(shape).into_permute_dims(permute);
+    assert_eq!(host_flat!(rt::div(&a, -1i32)), host_flat!(scalar_want), "Generic scalar right");
+    assert_eq!(host(&rt::div(&min64, &minus_one64)), vec![i64::MIN; 3]);
+    let mut assigned = min32.clone();
+    rt::div_assign(&mut assigned, &minus_one32);
+    assert_eq!(host(&assigned), vec![i32::MIN; 3]);
+}
+
+/// Float IEEE division and finite complex division keep their existing expressions.
+#[test]
+fn regression_float_complex_div_unchanged() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    let values = rt::asarray((vec![1.0f32, -1.0, 0.0], &dg));
+    let zeros = rt::asarray((vec![0.0f32; 3], &dg));
+    let out = host(&rt::div(&values, &zeros));
+    assert_eq!(out[0], f32::INFINITY);
+    assert_eq!(out[1], f32::NEG_INFINITY);
+    assert!(out[2].is_nan());
+
+    let left = rt::asarray((vec![num::Complex::new(1.0f64, 2.0), num::Complex::new(-3.0, 0.5)], &dg));
+    let right = rt::asarray((vec![num::Complex::new(2.0f64, -1.0), num::Complex::new(1.0, 1.0)], &dg));
+    let left_c = rt::asarray((vec![num::Complex::new(1.0f64, 2.0), num::Complex::new(-3.0, 0.5)], &dc));
+    let right_c = rt::asarray((vec![num::Complex::new(2.0f64, -1.0), num::Complex::new(1.0, 1.0)], &dc));
+    assert_eq!(host(&rt::div(&left, &right)), host(&rt::div(&left_c, &right_c)));
+}
+
 /// `maximum`/`minimum`/`clip` keep the NaN payload and the CPU/NumPy tie
 /// break for signed zero; `rem` returns the canonical NaN.
 #[test]
@@ -2304,8 +2803,8 @@ fn core_consume_rem_forms() {
     assert_eq!(host(&rt::rem(og2, 3i32)), vec![1, -1, 0], "owned % scalar");
 
     // zero divisor and MIN % -1 are defined as 0 (NumPy); the CPU device
-    // would panic in a debug build, so these cells are pinned. The owned-left
-    // cells take LConsume, the owned-right cells RConsume.
+    // panics on both in debug and release, so these cells are pinned. The
+    // owned-left cells take LConsume, the owned-right cells RConsume.
     let zg = rt::asarray((vec![5i32, -5], &dg));
     let z0 = rt::asarray((vec![0i32, 0], &dg));
     assert_eq!(host(&rt::rem(zg, &z0)), vec![0, 0], "rem by zero");

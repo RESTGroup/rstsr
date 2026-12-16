@@ -35,7 +35,7 @@ where
         b: &CudaBuffer<TB>,
         lb: &Layout<D>,
     ) -> Result<()> {
-        let expr = crate::kernels::exprs::arith_bin(opchar, TC::CNAME, "a[ia]", "b[ib]");
+        let expr = crate::kernels::exprs::arith_bin(opchar, TA::CNAME, TB::CNAME, TC::CNAME, "a[ia]", "b[ib]");
         elementwise::binary_launch::<TC, TA, TB>(self, c, lc, a, la, b, lb, &expr)
     }
 
@@ -47,7 +47,7 @@ where
         la: &Layout<D>,
         b: TB,
     ) -> Result<()> {
-        let expr = crate::kernels::exprs::arith_bin(opchar, TC::CNAME, "t[it]", "v");
+        let expr = crate::kernels::exprs::arith_bin(opchar, TA::CNAME, TB::CNAME, TC::CNAME, "t[it]", "v");
         elementwise::scalar_launch::<TC, TA, TB>(self, c, lc, a, la, &b, &expr)
     }
 
@@ -59,7 +59,7 @@ where
         b: &CudaBuffer<TB>,
         lb: &Layout<D>,
     ) -> Result<()> {
-        let expr = crate::kernels::exprs::arith_bin(opchar, TC::CNAME, "v", "t[it]");
+        let expr = crate::kernels::exprs::arith_bin(opchar, TA::CNAME, TB::CNAME, TC::CNAME, "v", "t[it]");
         elementwise::scalar_launch::<TC, TB, TA>(self, c, lc, b, lb, &a, &expr)
     }
 }
