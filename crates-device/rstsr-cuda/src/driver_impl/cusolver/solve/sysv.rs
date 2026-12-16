@@ -22,6 +22,12 @@
 //! `info`, the solve's is `-i` only), so it gets its own slot, reported on
 //! `b`; and `nrhs == 0` skips the solve altogether instead of passing a dummy
 //! `B` that `?sysv` would ignore.
+//!
+//! `Xsytrs`/`Xhetrs` copy the device pivots to host through the legacy stream on entry. Since
+//! execution uses non-blocking streams, a nonempty solve drains the execution stream before entry
+//! and drains the legacy stream on every return before the pivot temporary is dropped. This is a
+//! deliberate synchronous exception to the tier's usual info policy (ADR-0013), not an info
+//! readback.
 
 use crate::cusolver_wrap::x_symbol::hermitian_solve_available;
 use crate::cusolver_wrap::CusolverScalar;
@@ -36,6 +42,14 @@ use crate::linalg::info::{InfoRule, InfoSlot};
 use crate::linalg::lapack_solve::sysv::CusolverSysvDriverAPI;
 use crate::linalg::layout::{pack_r2c, unpack_c2r};
 use crate::prelude_dev::*;
+
+/// Drain the legacy stream used by `Xsytrs`/`Xhetrs` for their pivot copy.
+fn synchronize_legacy_stream() -> Result<()> {
+    // SAFETY: the null handle is CUDA's process-lifetime legacy stream.
+    crate::error::map_driver_result(unsafe {
+        cudarc::driver::result::stream::synchronize(cudarc::driver::result::stream::null())
+    })
+}
 
 /// The factorization half of the composition: the generic entries where the
 /// library exports them (`Xhetrf` for the Hermitian complex form, `Xsytrf` for
@@ -128,8 +142,11 @@ where
             let mut packed_b = unsafe { pack_r2c(device, order, b.view_mut(), "B")? };
             // the solve's `info` is argument-only, so it has its own slot
             let solve_info = InfoSlot::new_f(device.stream(), "Lapack SYSV", InfoRule::AnyNonzero)?;
+            // The vendor entry reads pivots through the legacy stream, which is not ordered with
+            // this non-blocking execution stream.
+            crate::sync::synchronize_f(device)?;
             // SAFETY: both packed operands are the factors and the right-hand side
-            unsafe {
+            let solve_result = unsafe {
                 if HERMI && T::IS_COMPLEX {
                     hetrs_solve(
                         device,
@@ -142,7 +159,7 @@ where
                         packed_b.ptr(),
                         packed_b.ld(),
                         &solve_info,
-                    )?;
+                    )
                 } else {
                     sytrs_solve(
                         device,
@@ -155,9 +172,13 @@ where
                         packed_b.ptr(),
                         packed_b.ld(),
                         &solve_info,
-                    )?;
+                    )
                 }
-            }
+            };
+            // Always drain the legacy pivot copy before any temporary is dropped, including errors.
+            let legacy_sync = synchronize_legacy_stream();
+            solve_result?;
+            legacy_sync?;
             // Transpose the outputs in the CPU thunk's order: `A`, then `B`
             // SAFETY: `packed_a` borrows `a`, which is unchanged in layout
             unsafe { unpack_c2r(device, order, &packed_a, a.view_mut(), "A", info)? };

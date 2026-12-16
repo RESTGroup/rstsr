@@ -146,6 +146,16 @@ cuSOLVER calls block the host, so the information is there — and the
 policy is still the uniform one: a free read-back is not a reason for a
 second error contract in the tier.
 
+`sysv`/`hesv` with a right-hand side are a deliberate vendor-interface
+exception. CUDA 13.4's `Xsytrs`/`Xhetrs` copies the device `i64` pivots to host
+through the legacy default stream on entry; the tier's execution streams are
+non-blocking, so the driver drains its execution stream immediately before the
+solve and drains the legacy stream on every return before dropping the pivot
+temporary. This is synchronization for operand ordering and lifetime, not an
+`info` read-back. Factor-only calls do not pay it. Other cuSOLVER routines do
+not inherit the barriers without evidence: `Xgetrs`, in particular, consumes
+pivots in device-side kernels rather than this entry-time host copy.
+
 The other recorded divergence is the driver-name set: the CPU's `eigh`
 accepts `"ev"`/`"evd"` (standard) and `"gv"`/`"gvd"` (generalized), and its
 `svd` accepts `"gesdd"`/`"gesvd"`; CUDA binds `syevd`/`sygvd`/`gesvd`
