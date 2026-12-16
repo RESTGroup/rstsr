@@ -6,6 +6,70 @@ use rstsr::prelude::*;
 use super::CATEGORY;
 use crate::TESTCFG;
 
+fn ulp_f32_diff(actual: f32, expected: f32) -> u32 {
+    let key = |x: f32| -> i32 {
+        let bits = x.to_bits() as i32;
+        if bits < 0 {
+            (i32::MIN).wrapping_sub(bits)
+        } else {
+            bits
+        }
+    };
+    key(actual).abs_diff(key(expected))
+}
+
+fn ulp_f64_diff(actual: f64, expected: f64) -> u64 {
+    let key = |x: f64| -> i64 {
+        let bits = x.to_bits() as i64;
+        if bits < 0 {
+            (i64::MIN).wrapping_sub(bits)
+        } else {
+            bits
+        }
+    };
+    key(actual).abs_diff(key(expected))
+}
+
+fn assert_ulp_f32(actual: &[f32], expected: &[f32], cap: u32, msg: &str) {
+    assert_eq!(actual.len(), expected.len(), "{msg}: length");
+    for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
+        if e.is_nan() {
+            assert!(a.is_nan(), "{msg}[{index}]: expected NaN, got {a:e}");
+        } else if e.is_infinite() || *e == 0.0 {
+            assert_eq!(a.to_bits(), e.to_bits(), "{msg}[{index}]: special/zero bits ({a:e} vs {e:e})");
+        } else {
+            assert!(a.is_finite(), "{msg}[{index}]: expected finite near {e:e}, got {a:e}");
+            let d = ulp_f32_diff(*a, *e);
+            assert!(d <= cap, "{msg}[{index}]: ULP {d} > {cap} ({a:e} vs {e:e})");
+        }
+    }
+}
+
+fn assert_ulp_f64(actual: &[f64], expected: &[f64], cap: u64, msg: &str) {
+    assert_eq!(actual.len(), expected.len(), "{msg}: length");
+    for (index, (a, e)) in actual.iter().zip(expected).enumerate() {
+        if e.is_nan() {
+            assert!(a.is_nan(), "{msg}[{index}]: expected NaN, got {a:e}");
+        } else if e.is_infinite() || *e == 0.0 {
+            assert_eq!(a.to_bits(), e.to_bits(), "{msg}[{index}]: special/zero bits ({a:e} vs {e:e})");
+        } else {
+            assert!(a.is_finite(), "{msg}[{index}]: expected finite near {e:e}, got {a:e}");
+            let d = ulp_f64_diff(*a, *e);
+            assert!(d <= cap, "{msg}[{index}]: ULP {d} > {cap} ({a:e} vs {e:e})");
+        }
+    }
+}
+
+fn assert_bits_f32(actual: &[f32], expected: &[u32], msg: &str) {
+    let got: Vec<u32> = actual.iter().map(|x| x.to_bits()).collect();
+    assert_eq!(got, expected, "{msg}");
+}
+
+fn assert_bits_f64(actual: &[f64], expected: &[u64], msg: &str) {
+    let got: Vec<u64> = actual.iter().map(|x| x.to_bits()).collect();
+    assert_eq!(got, expected, "{msg}");
+}
+
 // NumPy's add/subtract/multiply/divide/remainder tests (test_umath.py) are heavily
 // dtype/casting/out=/FP-edge-case oriented and not cleanly transferable; these are
 // `custom_*` value tests exercising elementwise binary arithmetic + broadcasting.
@@ -465,5 +529,1149 @@ mod custom_ext_neg {
 
         let x = rt::tensor_from_nested!([1.5, -2.0, 0.0], &device);
         assert_equal(rt::ext_neg(&x), rt::tensor_from_nested!([-1.5, 2.0, 0.0], &device), None);
+    }
+}
+
+#[cfg(test)]
+mod custom_atan2 {
+    use super::*;
+    use std::f32::consts as f32c;
+    use std::f64::consts as f64c;
+    static FUNC: &str = "custom_atan2";
+
+    const THREE_PI_OVER_4_F32: f32 = f32::from_bits(0x4016_cbe4);
+    const THREE_PI_OVER_4_F64: f64 = f64::from_bits(0x4002_d97c_7f33_21d2);
+
+    #[test]
+    fn test_promotion_output_dtypes_and_scalar_widths() {
+        crate::specify_test!("test_promotion_output_dtypes_and_scalar_widths");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // Same-type float: output dtype is preserved.
+        let a = rt::asarray((vec![3.0f32, -3.0, 1.0, -1.0], &device));
+        let b = rt::asarray((vec![3.0f32, 3.0, 0.0, 0.0], &device));
+        let out: Tensor<f32, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f32(
+            &out.to_vec(),
+            &[f32c::FRAC_PI_4, -f32c::FRAC_PI_4, f32c::FRAC_PI_2, -f32c::FRAC_PI_2],
+            4,
+            "atan2 f32/f32",
+        );
+        let a = rt::asarray((vec![3.0f64, -3.0, 1.0, -1.0], &device));
+        let b = rt::asarray((vec![3.0f64, 3.0, 0.0, 0.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(
+            &out.to_vec(),
+            &[f64c::FRAC_PI_4, -f64c::FRAC_PI_4, f64c::FRAC_PI_2, -f64c::FRAC_PI_2],
+            2,
+            "atan2 f64/f64",
+        );
+
+        // Mixed f32/f64 widens to f64 in both directions.
+        let a = rt::asarray((vec![1.0f32, -1.0], &device));
+        let b = rt::asarray((vec![1.0f64, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, -f64c::FRAC_PI_4], 2, "atan2 f32/f64");
+        let out: Tensor<f64, _, _> = rt::atan2(&b, &a);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, THREE_PI_OVER_4_F64], 2, "atan2 f64/f32");
+
+        // Integer x integer widens through the promoted integer type to f64.
+        let a = rt::asarray((vec![3i16, -3, 4, -4], &device));
+        let b = rt::asarray((vec![3i32, 3, 0, 0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(
+            &out.to_vec(),
+            &[f64c::FRAC_PI_4, -f64c::FRAC_PI_4, f64c::FRAC_PI_2, -f64c::FRAC_PI_2],
+            2,
+            "atan2 i16/i32",
+        );
+        let a = rt::asarray((vec![0i32, -1, 1], &device));
+        let b = rt::asarray((vec![1u32, 0, 0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[0.0, -f64c::FRAC_PI_2, f64c::FRAC_PI_2], 2, "atan2 i32/u32");
+
+        // Mixed integer/float follows left-first promotion: f32 x i32 -> f64,
+        // f32 x i16 -> f32.
+        let a = rt::asarray((vec![1.0f32, -1.0], &device));
+        let b = rt::asarray((vec![0i32, 0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_2, -f64c::FRAC_PI_2], 2, "atan2 f32/i32");
+        let a = rt::asarray((vec![0i32, 0], &device));
+        let b = rt::asarray((vec![1.0f32, -1.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[0.0, f64c::PI], 2, "atan2 i32/f32");
+        let a = rt::asarray((vec![0.0f32, -0.0], &device));
+        let b = rt::asarray((vec![1i16, 1], &device));
+        let out: Tensor<f32, _, _> = rt::atan2(&a, &b);
+        assert_bits_f32(&out.to_vec(), &[0x0000_0000, 0x8000_0000], "atan2 f32/i16 signed zeros");
+
+        // Bool tensors widen through the promoted numeric type.
+        let a = rt::asarray((vec![true, false, true], &device));
+        let b = rt::asarray((vec![1i16, 1, -1], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, 0.0, THREE_PI_OVER_4_F64], 2, "atan2 bool/i16");
+        let a = rt::asarray((vec![true, false], &device));
+        let b = rt::asarray((vec![1.0f32, -1.0], &device));
+        let out: Tensor<f32, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f32(&out.to_vec(), &[f32c::FRAC_PI_4, f32c::PI], 4, "atan2 bool/f32");
+
+        // Platform-sized aliases.
+        let a = rt::asarray((vec![3isize, -3, 4], &device));
+        let b = rt::asarray((vec![3i64, 3, 4], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, -f64c::FRAC_PI_4, f64c::FRAC_PI_4], 2, "atan2 isize/i64");
+        let a = rt::asarray((vec![0usize, 1, 0], &device));
+        let b = rt::asarray((vec![1u64, 0, 0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[0.0, f64c::FRAC_PI_2, 0.0], 2, "atan2 usize/u64");
+
+        // >32-bit integer scalars are converted with their full width.
+        let s = 1i64 << 40;
+        let scaled = rt::asarray((vec![3.0 * s as f64, -3.0 * s as f64], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&scaled, 3i64 << 40);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, -f64c::FRAC_PI_4], 2, "atan2 f64 tensor / i64 scalar");
+        let out: Tensor<f64, _, _> = rt::atan2(3i64 << 40, &scaled);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_4, THREE_PI_OVER_4_F64], 2, "atan2 i64 scalar / f64 tensor");
+
+        let z = rt::asarray((vec![0.0f32, -0.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&z, -1i32);
+        assert_ulp_f64(&out.to_vec(), &[f64c::PI, -f64c::PI], 2, "atan2 f32 tensor / i32 scalar");
+        let x = rt::asarray((vec![-1.0f32], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(usize::MAX, &x);
+        assert_ulp_f64(&out.to_vec(), &[f64c::FRAC_PI_2], 2, "atan2 usize scalar / f32 tensor");
+        let s = (1usize << 40) + 12_345;
+        let out: Tensor<f64, _, _> = rt::atan2(&rt::asarray((vec![1.0f32], &device)), s);
+        assert_ulp_f64(&out.to_vec(), &[1.0f64 / s as f64], 2, "atan2 f32 tensor / usize scalar");
+    }
+
+    #[test]
+    fn test_special_values_and_signed_zeros() {
+        crate::specify_test!("test_special_values_and_signed_zeros");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // f32: signed zero results are exact; other special angles are within ULP.
+        let x = rt::asarray((vec![0.0f32, -0.0, 0.0, -0.0], &device));
+        let y = rt::asarray((vec![0.0f32, 0.0, 1.0, 1.0], &device));
+        let out: Tensor<f32, _, _> = rt::atan2(&x, &y);
+        assert_bits_f32(&out.to_vec(), &[0x0000_0000, 0x8000_0000, 0x0000_0000, 0x8000_0000], "atan2 f32 zero signs");
+
+        let x = rt::asarray((vec![0.0f32, -0.0, 1.0, -1.0], &device));
+        let y = rt::asarray((vec![-1.0f32, -1.0, 0.0, 0.0], &device));
+        let out: Tensor<f32, _, _> = rt::atan2(&x, &y);
+        assert_ulp_f32(
+            &out.to_vec(),
+            &[f32c::PI, -f32c::PI, f32c::FRAC_PI_2, -f32c::FRAC_PI_2],
+            4,
+            "atan2 f32 finite special angles",
+        );
+
+        let x = rt::asarray((
+            vec![f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY, 1.0, -1.0, 1.0, -1.0],
+            &device,
+        ));
+        let y = rt::asarray((
+            vec![1.0f32, 1.0, -1.0, -1.0, f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY],
+            &device,
+        ));
+        let out: Tensor<f32, _, _> = rt::atan2(&x, &y);
+        assert_ulp_f32(
+            &out.to_vec(),
+            &[f32c::FRAC_PI_2, -f32c::FRAC_PI_2, f32c::FRAC_PI_2, -f32c::FRAC_PI_2, 0.0, -0.0, f32c::PI, -f32c::PI],
+            4,
+            "atan2 f32 infinities",
+        );
+        let x = rt::asarray((vec![f32::INFINITY, f32::NEG_INFINITY, f32::INFINITY, f32::NEG_INFINITY], &device));
+        let y = rt::asarray((vec![f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], &device));
+        let out: Tensor<f32, _, _> = rt::atan2(&x, &y);
+        assert_ulp_f32(
+            &out.to_vec(),
+            &[f32c::FRAC_PI_4, -f32c::FRAC_PI_4, THREE_PI_OVER_4_F32, -THREE_PI_OVER_4_F32],
+            4,
+            "atan2 f32 inf/inf",
+        );
+
+        // NaN payloads are not part of the contract; class only.
+        let x = rt::asarray((vec![f32::NAN, 1.0, f32::INFINITY, -0.0, f32::NAN], &device));
+        let y = rt::asarray((vec![1.0f32, f32::NAN, f32::NAN, f32::NAN, -0.0], &device));
+        let out: Tensor<f32, _, _> = rt::atan2(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "atan2 f32 NaN class");
+
+        // f64: same contract.
+        let x = rt::asarray((vec![0.0f64, -0.0, 0.0, -0.0], &device));
+        let y = rt::asarray((vec![0.0f64, 0.0, 1.0, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&x, &y);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x0000_0000_0000_0000, 0x8000_0000_0000_0000],
+            "atan2 f64 zero signs",
+        );
+        let x = rt::asarray((vec![0.0f64, -0.0, 1.0, -1.0], &device));
+        let y = rt::asarray((vec![-1.0f64, -1.0, 0.0, 0.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&x, &y);
+        assert_ulp_f64(
+            &out.to_vec(),
+            &[f64c::PI, -f64c::PI, f64c::FRAC_PI_2, -f64c::FRAC_PI_2],
+            2,
+            "atan2 f64 finite special angles",
+        );
+        let x = rt::asarray((
+            vec![f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY, 1.0, -1.0, 1.0, -1.0],
+            &device,
+        ));
+        let y = rt::asarray((
+            vec![1.0f64, 1.0, -1.0, -1.0, f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY],
+            &device,
+        ));
+        let out: Tensor<f64, _, _> = rt::atan2(&x, &y);
+        assert_ulp_f64(
+            &out.to_vec(),
+            &[f64c::FRAC_PI_2, -f64c::FRAC_PI_2, f64c::FRAC_PI_2, -f64c::FRAC_PI_2, 0.0, -0.0, f64c::PI, -f64c::PI],
+            2,
+            "atan2 f64 infinities",
+        );
+        let x = rt::asarray((vec![f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY], &device));
+        let y = rt::asarray((vec![f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&x, &y);
+        assert_ulp_f64(
+            &out.to_vec(),
+            &[f64c::FRAC_PI_4, -f64c::FRAC_PI_4, THREE_PI_OVER_4_F64, -THREE_PI_OVER_4_F64],
+            2,
+            "atan2 f64 inf/inf",
+        );
+        let x = rt::asarray((vec![f64::NAN, 1.0, f64::INFINITY, -0.0, f64::NAN], &device));
+        let y = rt::asarray((vec![1.0f64, f64::NAN, f64::NAN, f64::NAN, -0.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "atan2 f64 NaN class");
+
+        // Scalar roles preserve operand order and signed zeros.
+        let z = rt::asarray((vec![0.0f64, -0.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&z, -1i32);
+        assert_ulp_f64(&out.to_vec(), &[f64c::PI, -f64c::PI], 2, "atan2 f64 tensor / i32 scalar special");
+        let y = rt::asarray((vec![1.0f32, -1.0], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(-0.0f64, &y);
+        assert_ulp_f64(&out.to_vec(), &[-0.0, -f64c::PI], 2, "atan2 f64 scalar / f32 tensor special");
+        let bools = rt::asarray((vec![false], &device));
+        let neg = rt::asarray((vec![-1i16], &device));
+        let out: Tensor<f64, _, _> = rt::atan2(&bools, &neg);
+        assert_ulp_f64(&out.to_vec(), &[f64c::PI], 2, "atan2 bool/i16 special");
+    }
+}
+
+#[cfg(test)]
+mod custom_copysign {
+    use super::*;
+    static FUNC: &str = "custom_copysign";
+
+    #[test]
+    fn test_promotion_output_dtypes_and_scalar_widths() {
+        crate::specify_test!("test_promotion_output_dtypes_and_scalar_widths");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // Same-type float: exact bits, output dtype preserved.
+        let a = rt::asarray((vec![1.0f32, -1.0, 0.0], &device));
+        let b = rt::asarray((vec![-1.0f32, 1.0, -0.0], &device));
+        let out: Tensor<f32, _, _> = rt::copysign(&a, &b);
+        assert_bits_f32(&out.to_vec(), &[0xbf80_0000, 0x3f80_0000, 0x8000_0000], "copysign f32/f32");
+        let a = rt::asarray((vec![1.0f64, -1.0, 0.0], &device));
+        let b = rt::asarray((vec![-1.0f64, 1.0, -0.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xbff0_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000],
+            "copysign f64/f64",
+        );
+
+        // Mixed f32/f64 widens to f64; finite bits are exact. Widened NaN
+        // payloads are class/sign only, while an f64 NaN magnitude keeps its
+        // payload exactly.
+        let a = rt::asarray((vec![1.0f32, -2.0], &device));
+        let b = rt::asarray((vec![-1.0f64, -1.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0xbff0_0000_0000_0000, 0xc000_0000_0000_0000], "copysign f32/f64");
+        let out: Tensor<f64, _, _> = rt::copysign(&b, &a);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000], "copysign f64/f32");
+        let a_nan = rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &device));
+        let b_signed = rt::asarray((vec![-1.0f64, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a_nan, &b_signed);
+        let vals = out.to_vec();
+        assert!(vals.iter().all(|v| v.is_nan()), "copysign f32/f64 NaN class");
+        assert!(vals[0].is_sign_negative() && vals[1].is_sign_positive(), "copysign f32/f64 NaN sign");
+        let a_signed = rt::asarray((vec![-1.0f64, 1.0], &device));
+        let b_nan = rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a_signed, &b_nan);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000], "copysign f64/f32 NaN sign");
+        let f64_nan =
+            rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc), f64::from_bits(0xfff8_abcd_ef01_2345)], &device));
+        let f32_signed = rt::asarray((vec![-1.0f32, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&f64_nan, &f32_signed);
+        assert_bits_f64(&out.to_vec(), &[0xfff8_1234_5678_9abc, 0x7ff8_abcd_ef01_2345], "copysign f64 NaN / f32 sign");
+        // Cross-width scalar roles in both directions.
+        let out: Tensor<f64, _, _> = rt::copysign(&f64_nan, -1.0f32);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xfff8_1234_5678_9abc, 0xfff8_abcd_ef01_2345],
+            "copysign f64 NaN / f32 scalar",
+        );
+        let out: Tensor<f64, _, _> = rt::copysign(-1.0f32, &f64_nan);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000],
+            "copysign f32 scalar / f64 NaN sign",
+        );
+        let out: Tensor<f64, _, _> = rt::copysign(&a_nan, -1.0f64);
+        let vals = out.to_vec();
+        assert!(vals.iter().all(|v| v.is_nan()), "copysign f32 NaN / f64 scalar NaN class");
+        assert!(vals.iter().all(|v| v.is_sign_negative()), "copysign f32 NaN / f64 scalar NaN sign");
+        let out: Tensor<f64, _, _> = rt::copysign(-1.0f64, &a_nan);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000],
+            "copysign f64 scalar / f32 NaN sign",
+        );
+
+        // Integer and bool operands widen through their promoted numeric type.
+        let a = rt::asarray((vec![-2i16, 3, -4], &device));
+        let b = rt::asarray((vec![1i32, -1, 0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x4000_0000_0000_0000, 0xc008_0000_0000_0000, 0x4010_0000_0000_0000],
+            "copysign i16/i32",
+        );
+        let a = rt::asarray((vec![-5i32, 5], &device));
+        let b = rt::asarray((vec![0u32, 0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x4014_0000_0000_0000, 0x4014_0000_0000_0000], "copysign i32/u32");
+        let a = rt::asarray((vec![1.5f32, -2.5], &device));
+        let b = rt::asarray((vec![-1i32, 0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0xbff8_0000_0000_0000, 0x4004_0000_0000_0000], "copysign f32/i32");
+        let a = rt::asarray((vec![1.5f32, -2.5], &device));
+        let b = rt::asarray((vec![-1i16, 0], &device));
+        let out: Tensor<f32, _, _> = rt::copysign(&a, &b);
+        assert_bits_f32(&out.to_vec(), &[0xbfc0_0000, 0x4020_0000], "copysign f32/i16");
+        let a = rt::asarray((vec![true, false, true], &device));
+        let b = rt::asarray((vec![-1i16, -1, 0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xbff0_0000_0000_0000, 0x8000_0000_0000_0000, 0x3ff0_0000_0000_0000],
+            "copysign bool/i16",
+        );
+        let a = rt::asarray((vec![true, false], &device));
+        let b = rt::asarray((vec![-1.0f32, -1.0], &device));
+        let out: Tensor<f32, _, _> = rt::copysign(&a, &b);
+        assert_bits_f32(&out.to_vec(), &[0xbf80_0000, 0x8000_0000], "copysign bool/f32");
+        let a = rt::asarray((vec![-7isize, 7], &device));
+        let b = rt::asarray((vec![1i64, -1], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x401c_0000_0000_0000, 0xc01c_0000_0000_0000], "copysign isize/i64");
+        let a = rt::asarray((vec![0x1_0000_0000usize, 0], &device));
+        let b = rt::asarray((vec![1u64, 0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x41f0_0000_0000_0000, 0x0000_0000_0000_0000], "copysign usize/u64");
+
+        // >32-bit scalar sign and magnitude use their full bit patterns.
+        let a = rt::asarray((vec![1.0f64, -2.0], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&a, -(1i64 << 40));
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xbff0_0000_0000_0000, 0xc000_0000_0000_0000],
+            "copysign f64 tensor / i64 scalar",
+        );
+        let out: Tensor<f64, _, _> = rt::copysign(-(1i64 << 40), &rt::asarray((vec![1.0f64, -1.0], &device)));
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x4270_0000_0000_0000, 0xc270_0000_0000_0000],
+            "copysign i64 scalar / f64 tensor",
+        );
+        let out: Tensor<f64, _, _> = rt::copysign(&a, isize::MIN);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xbff0_0000_0000_0000, 0xc000_0000_0000_0000],
+            "copysign f64 tensor / isize scalar",
+        );
+        let s = (1usize << 40) + 12_345;
+        let out: Tensor<f64, _, _> = rt::copysign(s, &rt::asarray((vec![-1.0f32, 1.0], &device)));
+        assert_bits_f64(
+            &out.to_vec(),
+            &[(-(s as f64)).to_bits(), (s as f64).to_bits()],
+            "copysign usize scalar / f32 tensor",
+        );
+
+        // Mixed promotion with a NaN magnitude: f64 payload survives identity cast.
+        let nan = rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc)], &device));
+        let neg = rt::asarray((vec![-1i16], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&nan, &neg);
+        assert_bits_f64(&out.to_vec(), &[0xfff8_1234_5678_9abc], "copysign f64 NaN / i16 sign");
+    }
+
+    #[test]
+    fn test_exact_bits_nan_payloads_and_scalar_roles() {
+        crate::specify_test!("test_exact_bits_nan_payloads_and_scalar_roles");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let table32: [(u32, u32, u32); 15] = [
+            (0x3f80_0000, 0xbf80_0000, 0xbf80_0000),
+            (0xbf80_0000, 0xbf80_0000, 0xbf80_0000),
+            (0x3f80_0000, 0x0000_0000, 0x3f80_0000),
+            (0x3f80_0000, 0x8000_0000, 0xbf80_0000),
+            (0x0000_0000, 0x8000_0000, 0x8000_0000),
+            (0x8000_0000, 0x0000_0000, 0x0000_0000),
+            (0x7f80_0000, 0xbf80_0000, 0xff80_0000),
+            (0xff80_0000, 0x3f80_0000, 0x7f80_0000),
+            (0x7fc1_2345, 0xbf80_0000, 0xffc1_2345),
+            (0xffc5_4321, 0x3f80_0000, 0x7fc5_4321),
+            (0x3f80_0000, 0xffc1_2345, 0xbf80_0000),
+            (0x3f80_0000, 0x7fc5_4321, 0x3f80_0000),
+            (0x7fc1_2345, 0x7fc5_4321, 0x7fc1_2345),
+            (0xffc1_2345, 0x7fc5_4321, 0x7fc1_2345),
+            (0x7fc1_2345, 0xffc5_4321, 0xffc1_2345),
+        ];
+        let x = rt::asarray((table32.iter().map(|&(a, _, _)| f32::from_bits(a)).collect::<Vec<_>>(), &device));
+        let y = rt::asarray((table32.iter().map(|&(_, b, _)| f32::from_bits(b)).collect::<Vec<_>>(), &device));
+        let out: Tensor<f32, _, _> = rt::copysign(&x, &y);
+        assert_bits_f32(
+            &out.to_vec(),
+            &table32.iter().map(|&(_, _, c)| c).collect::<Vec<_>>(),
+            "copysign f32 exact bits",
+        );
+
+        let table64: [(u64, u64, u64); 15] = [
+            (0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0xbff0_0000_0000_0000),
+            (0xbff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0xbff0_0000_0000_0000),
+            (0x3ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000, 0xbff0_0000_0000_0000),
+            (0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x8000_0000_0000_0000, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x7ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0xfff0_0000_0000_0000),
+            (0xfff0_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x7ff0_0000_0000_0000),
+            (0x7ff8_1234_5678_9abc, 0xbff0_0000_0000_0000, 0xfff8_1234_5678_9abc),
+            (0xfff8_abcd_ef01_2345, 0x3ff0_0000_0000_0000, 0x7ff8_abcd_ef01_2345),
+            (0x3ff0_0000_0000_0000, 0xfff8_1234_5678_9abc, 0xbff0_0000_0000_0000),
+            (0x3ff0_0000_0000_0000, 0x7ff8_abcd_ef01_2345, 0x3ff0_0000_0000_0000),
+            (0x7ff8_1234_5678_9abc, 0x7ff8_abcd_ef01_2345, 0x7ff8_1234_5678_9abc),
+            (0xfff8_1234_5678_9abc, 0x7ff8_abcd_ef01_2345, 0x7ff8_1234_5678_9abc),
+            (0x7ff8_1234_5678_9abc, 0xfff8_abcd_ef01_2345, 0xfff8_1234_5678_9abc),
+        ];
+        let x = rt::asarray((table64.iter().map(|&(a, _, _)| f64::from_bits(a)).collect::<Vec<_>>(), &device));
+        let y = rt::asarray((table64.iter().map(|&(_, b, _)| f64::from_bits(b)).collect::<Vec<_>>(), &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&x, &y);
+        assert_bits_f64(
+            &out.to_vec(),
+            &table64.iter().map(|&(_, _, c)| c).collect::<Vec<_>>(),
+            "copysign f64 exact bits",
+        );
+
+        // Scalar roles and NaN payloads.
+        let x = rt::asarray((vec![1.0f32, -1.0, 0.0, -0.0, f32::INFINITY, f32::NEG_INFINITY], &device));
+        let out: Tensor<f32, _, _> = rt::copysign(&x, -1.0f32);
+        assert_bits_f32(
+            &out.to_vec(),
+            &[0xbf80_0000, 0xbf80_0000, 0x8000_0000, 0x8000_0000, 0xff80_0000, 0xff80_0000],
+            "copysign f32 tensor / scalar",
+        );
+        let nan = f32::from_bits(0x7fc1_2345);
+        let out: Tensor<f32, _, _> = rt::copysign(nan, &rt::asarray((vec![1.0f32, -1.0, 0.0, -0.0], &device)));
+        assert_bits_f32(
+            &out.to_vec(),
+            &[0x7fc1_2345, 0xffc1_2345, 0x7fc1_2345, 0xffc1_2345],
+            "copysign f32 scalar NaN / tensor",
+        );
+        let nan = rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &device));
+        let out: Tensor<f32, _, _> = rt::copysign(&nan, -1.0f32);
+        assert_bits_f32(&out.to_vec(), &[0xffc1_2345, 0xffc5_4321], "copysign f32 tensor NaN / scalar");
+
+        let x = rt::asarray((vec![1.0f64, -1.0, 0.0, -0.0, f64::INFINITY, f64::NEG_INFINITY], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&x, -1.0f64);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[
+                0xbff0_0000_0000_0000,
+                0xbff0_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0xfff0_0000_0000_0000,
+                0xfff0_0000_0000_0000,
+            ],
+            "copysign f64 tensor / scalar",
+        );
+        let nan = f64::from_bits(0x7ff8_1234_5678_9abc);
+        let out: Tensor<f64, _, _> = rt::copysign(nan, &rt::asarray((vec![1.0f64, -1.0, 0.0, -0.0], &device)));
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x7ff8_1234_5678_9abc, 0xfff8_1234_5678_9abc, 0x7ff8_1234_5678_9abc, 0xfff8_1234_5678_9abc],
+            "copysign f64 scalar NaN / tensor",
+        );
+        let nan =
+            rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc), f64::from_bits(0xfff8_abcd_ef01_2345)], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&nan, -1.0f64);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xfff8_1234_5678_9abc, 0xfff8_abcd_ef01_2345],
+            "copysign f64 tensor NaN / scalar",
+        );
+
+        // Mixed promotion: integer sign controls an f64 NaN payload; integer
+        // magnitude with a NaN sign is finite.
+        let neg_nan = rt::asarray((vec![f64::from_bits(0xfff8_1234_5678_9abc)], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&rt::asarray((vec![3i16], &device)), &neg_nan);
+        assert_bits_f64(&out.to_vec(), &[0xc008_0000_0000_0000], "copysign i16 / f64 NaN sign");
+        let out: Tensor<f64, _, _> = rt::copysign(
+            &rt::asarray((vec![-3i16, 3], &device)),
+            &rt::asarray((vec![f64::from_bits(0x7ff8_1234_5678_9abc), f64::from_bits(0xfff8_abcd_ef01_2345)], &device)),
+        );
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x4008_0000_0000_0000, 0xc008_0000_0000_0000],
+            "copysign i16 / f64 NaN sign pairs",
+        );
+        let f32_nan = rt::asarray((vec![f32::from_bits(0x7fc1_2345), f32::from_bits(0xffc5_4321)], &device));
+        let out: Tensor<f64, _, _> = rt::copysign(&f32_nan, &rt::asarray((vec![-1i32, 1], &device)));
+        let vals = out.to_vec();
+        assert!(vals.iter().all(|v| v.is_nan()), "copysign f32 NaN / i32 -> f64 NaN class");
+        assert!(vals[0].is_sign_negative() && vals[1].is_sign_positive(), "copysign f32 NaN / i32 -> f64 sign");
+        let out: Tensor<f64, _, _> = rt::copysign(
+            &rt::asarray((vec![-3i32], &device)),
+            &rt::asarray((vec![f32::from_bits(0xffc5_4321)], &device)),
+        );
+        assert_bits_f64(&out.to_vec(), &[0xc008_0000_0000_0000], "copysign i32 / f32 NaN sign");
+    }
+}
+
+#[cfg(test)]
+mod custom_hypot {
+    use super::*;
+    static FUNC: &str = "custom_hypot";
+
+    #[test]
+    fn test_promotion_output_dtypes_and_scalar_widths() {
+        crate::specify_test!("test_promotion_output_dtypes_and_scalar_widths");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::asarray((vec![3.0f32, -3.0, 5.0, 8.0], &device));
+        let b = rt::asarray((vec![4.0f32, 4.0, 12.0, -15.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f32(&out.to_vec(), &[5.0, 5.0, 13.0, 17.0], 2, "hypot f32/f32");
+        let a = rt::asarray((vec![3.0f64, -3.0, 5.0, 8.0], &device));
+        let b = rt::asarray((vec![4.0f64, 4.0, 12.0, -15.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0, 13.0, 17.0], 4, "hypot f64/f64");
+
+        // Mixed f32/f64 widens to f64 in both directions.
+        let a = rt::asarray((vec![3.0f32, -3.0], &device));
+        let b = rt::asarray((vec![4.0f64, 4.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0], 4, "hypot f32/f64");
+        let out: Tensor<f64, _, _> = rt::hypot(&b, &a);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0], 4, "hypot f64/f32");
+
+        let a = rt::asarray((vec![3i16, 4, 5], &device));
+        let b = rt::asarray((vec![4i32, 3, 12], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0, 13.0], 4, "hypot i16/i32");
+        let a = rt::asarray((vec![3i32, -3], &device));
+        let b = rt::asarray((vec![4u32, 4], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0], 4, "hypot i32/u32");
+        let a = rt::asarray((vec![3.0f32, -3.0], &device));
+        let b = rt::asarray((vec![4i32, 4], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0], 4, "hypot f32/i32");
+        let a = rt::asarray((vec![3i32, 0], &device));
+        let b = rt::asarray((vec![4.0f32, 4.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 4.0], 4, "hypot i32/f32");
+        let a = rt::asarray((vec![3.0f32, -3.0], &device));
+        let b = rt::asarray((vec![4i16, 4], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f32(&out.to_vec(), &[5.0, 5.0], 2, "hypot f32/i16");
+        let a = rt::asarray((vec![true, false], &device));
+        let b = rt::asarray((vec![0i16, 4], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[1.0, 4.0], 4, "hypot bool/i16");
+        let a = rt::asarray((vec![true, false], &device));
+        let b = rt::asarray((vec![0.0f32, 4.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f32(&out.to_vec(), &[1.0, 4.0], 2, "hypot bool/f32");
+        let a = rt::asarray((vec![3isize, -3], &device));
+        let b = rt::asarray((vec![4i64, 4], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0], 4, "hypot isize/i64");
+        let a = rt::asarray((vec![3usize, 0], &device));
+        let b = rt::asarray((vec![4u64, 4], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, &b);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 4.0], 4, "hypot usize/u64");
+
+        // >32-bit integer scalars keep their full magnitude.
+        let scale40 = (1i64 << 40) as f64;
+        let a = rt::asarray((vec![3.0 * scale40, -3.0 * scale40], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&a, 4i64 << 40);
+        assert_ulp_f64(&out.to_vec(), &[5.0 * scale40, 5.0 * scale40], 4, "hypot f64 tensor / i64 scalar");
+        let out: Tensor<f64, _, _> = rt::hypot(4i64 << 40, &a);
+        assert_ulp_f64(&out.to_vec(), &[5.0 * scale40, 5.0 * scale40], 4, "hypot i64 scalar / f64 tensor");
+        let one = rt::asarray((vec![1.0f32], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&one, usize::MAX);
+        assert_bits_f64(&out.to_vec(), &[0x43f0_0000_0000_0000], "hypot f32 tensor / usize scalar");
+        let out: Tensor<f64, _, _> = rt::hypot(usize::MAX, &one);
+        assert_bits_f64(&out.to_vec(), &[0x43f0_0000_0000_0000], "hypot usize scalar / f32 tensor");
+        let out: Tensor<f64, _, _> = rt::hypot(&one, isize::MIN);
+        assert_bits_f64(&out.to_vec(), &[0x43e0_0000_0000_0000], "hypot f32 tensor / isize scalar");
+        let out: Tensor<f64, _, _> = rt::hypot(isize::MIN, &one);
+        assert_bits_f64(&out.to_vec(), &[0x43e0_0000_0000_0000], "hypot isize scalar / f32 tensor");
+    }
+
+    #[test]
+    fn test_special_values_scalar_roles_and_mixed_promotion() {
+        crate::specify_test!("test_special_values_scalar_roles_and_mixed_promotion");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // Signed zeros collapse to +0; zero paired with nonzero gives |x|.
+        let x = rt::asarray((vec![0.0f32, -0.0, 0.0, -0.0], &device));
+        let y = rt::asarray((vec![0.0f32, 0.0, -0.0, -0.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&x, &y);
+        assert_bits_f32(&out.to_vec(), &[0, 0, 0, 0], "hypot f32 signed zeros");
+        let x = rt::asarray((vec![0.0f32, -0.0, 1.0, -1.0], &device));
+        let y = rt::asarray((vec![1.0f32, 1.0, 0.0, -0.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&x, &y);
+        assert_ulp_f32(&out.to_vec(), &[1.0, 1.0, 1.0, 1.0], 2, "hypot f32 zero/nonzero");
+
+        // Infinity dominates NaN and finite operands.
+        let x = rt::asarray((
+            vec![
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                1.0,
+                -1.0,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NAN,
+                f32::NAN,
+            ],
+            &device,
+        ));
+        let y = rt::asarray((
+            vec![
+                0.0f32,
+                1.0,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NAN,
+                f32::NAN,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            ],
+            &device,
+        ));
+        let out: Tensor<f32, _, _> = rt::hypot(&x, &y);
+        assert_bits_f32(&out.to_vec(), &[0x7f80_0000; 10], "hypot f32 infinity domination");
+
+        let x = rt::asarray((vec![f32::NAN, 1.0, 0.0, -0.0], &device));
+        let y = rt::asarray((vec![1.0f32, f32::NAN, f32::NAN, f32::NAN], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "hypot f32 NaN class");
+        let x = rt::asarray((vec![3.0f32, -3.0, 5.0, 8.0], &device));
+        let y = rt::asarray((vec![4.0f32, 4.0, 12.0, -15.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&x, &y);
+        assert_ulp_f32(&out.to_vec(), &[5.0, 5.0, 13.0, 17.0], 2, "hypot f32 Pythagorean");
+
+        // f64: same contract.
+        let x = rt::asarray((vec![0.0f64, -0.0, 0.0, -0.0], &device));
+        let y = rt::asarray((vec![0.0f64, 0.0, -0.0, -0.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&x, &y);
+        assert_bits_f64(&out.to_vec(), &[0, 0, 0, 0], "hypot f64 signed zeros");
+        let x = rt::asarray((vec![0.0f64, -0.0, 1.0, -1.0], &device));
+        let y = rt::asarray((vec![1.0f64, 1.0, 0.0, -0.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&x, &y);
+        assert_ulp_f64(&out.to_vec(), &[1.0, 1.0, 1.0, 1.0], 4, "hypot f64 zero/nonzero");
+        let x = rt::asarray((
+            vec![
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                1.0,
+                -1.0,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NAN,
+                f64::NAN,
+            ],
+            &device,
+        ));
+        let y = rt::asarray((
+            vec![
+                0.0f64,
+                1.0,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NAN,
+                f64::NAN,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            &device,
+        ));
+        let out: Tensor<f64, _, _> = rt::hypot(&x, &y);
+        assert_bits_f64(&out.to_vec(), &[0x7ff0_0000_0000_0000; 10], "hypot f64 infinity domination");
+        let x = rt::asarray((vec![f64::NAN, 1.0, 0.0, -0.0], &device));
+        let y = rt::asarray((vec![1.0f64, f64::NAN, f64::NAN, f64::NAN], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "hypot f64 NaN class");
+        let x = rt::asarray((vec![3.0f64, -3.0, 5.0, 8.0], &device));
+        let y = rt::asarray((vec![4.0f64, 4.0, 12.0, -15.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&x, &y);
+        assert_ulp_f64(&out.to_vec(), &[5.0, 5.0, 13.0, 17.0], 4, "hypot f64 Pythagorean");
+
+        // Scalar roles preserve special-value classes.
+        let z = rt::asarray((vec![-0.0f32, 0.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&z, -0.0f32);
+        assert_bits_f32(&out.to_vec(), &[0, 0], "hypot f32 tensor / scalar zeros");
+        let ys = rt::asarray((vec![1.0f32, f32::NAN], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(f32::NEG_INFINITY, &ys);
+        assert_bits_f32(&out.to_vec(), &[0x7f80_0000, 0x7f80_0000], "hypot f32 scalar inf / tensor");
+        let xs = rt::asarray((vec![f32::INFINITY, 1.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(f32::NAN, &xs);
+        let vals = out.to_vec();
+        assert_eq!(vals[0].to_bits(), 0x7f80_0000, "hypot f32 scalar NaN / inf");
+        assert!(vals[1].is_nan(), "hypot f32 scalar NaN / finite");
+        let z = rt::asarray((vec![-0.0f64, 0.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(&z, -0.0f64);
+        assert_bits_f64(&out.to_vec(), &[0, 0], "hypot f64 tensor / scalar zeros");
+        let ys = rt::asarray((vec![1.0f64, f64::NAN], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(f64::NEG_INFINITY, &ys);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000],
+            "hypot f64 scalar inf / tensor",
+        );
+        let xs = rt::asarray((vec![f64::INFINITY, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::hypot(f64::NAN, &xs);
+        let vals = out.to_vec();
+        assert_eq!(vals[0].to_bits(), 0x7ff0_0000_0000_0000, "hypot f64 scalar NaN / inf");
+        assert!(vals[1].is_nan(), "hypot f64 scalar NaN / finite");
+
+        // Mixed promotion keeps special classes and the promoted output dtype.
+        let bools = rt::asarray((vec![false, true], &device));
+        let infs = rt::asarray((vec![f32::INFINITY, f32::INFINITY], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&bools, &infs);
+        assert_bits_f32(&out.to_vec(), &[0x7f80_0000, 0x7f80_0000], "hypot bool/f32 infinity");
+        let ints = rt::asarray((vec![0i16, -3], &device));
+        let ys = rt::asarray((vec![f32::INFINITY, 4.0], &device));
+        let out: Tensor<f32, _, _> = rt::hypot(&ints, &ys);
+        let vals = out.to_vec();
+        assert_eq!(vals[0].to_bits(), 0x7f80_0000, "hypot i16/f32 infinity");
+        assert!(ulp_f32_diff(vals[1], 5.0) <= 2, "hypot i16/f32 finite value");
+    }
+}
+
+#[cfg(test)]
+mod custom_nextafter {
+    use super::*;
+    static FUNC: &str = "custom_nextafter";
+
+    #[test]
+    fn test_promotion_output_dtypes_and_scalar_widths() {
+        crate::specify_test!("test_promotion_output_dtypes_and_scalar_widths");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::asarray((vec![1.0f32, 0.0], &device));
+        let b = rt::asarray((vec![2.0f32, 1.0], &device));
+        let out: Tensor<f32, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f32(&out.to_vec(), &[0x3f80_0001, 0x0000_0001], "nextafter f32/f32");
+        let a = rt::asarray((vec![1.0f64, 0.0], &device));
+        let b = rt::asarray((vec![2.0f64, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x0000_0000_0000_0001], "nextafter f64/f64");
+
+        // Mixed f32/f64 widens to f64 in both directions; non-NaN bits are
+        // exact and NaN inputs are class-only.
+        let a = rt::asarray((vec![1.0f32, 0.0], &device));
+        let b = rt::asarray((vec![2.0f64, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x0000_0000_0000_0001], "nextafter f32/f64");
+        let x = rt::asarray((vec![1.0f64, 0.0], &device));
+        let y = rt::asarray((vec![2.0f32, 1.0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x0000_0000_0000_0001], "nextafter f64/f32");
+        let x = rt::asarray((vec![f32::NAN, 1.0], &device));
+        let y = rt::asarray((vec![1.0f64, f64::NAN], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f32/f64 NaN class");
+        let x = rt::asarray((vec![f64::NAN, 1.0], &device));
+        let y = rt::asarray((vec![1.0f32, f32::NAN], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f64/f32 NaN class");
+
+        let a = rt::asarray((vec![1i16, 2], &device));
+        let b = rt::asarray((vec![2i32, 0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x3fff_ffff_ffff_ffff], "nextafter i16/i32");
+        let a = rt::asarray((vec![1.0f32, 2.0], &device));
+        let b = rt::asarray((vec![2i32, 0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x3fff_ffff_ffff_ffff], "nextafter f32/i32");
+        let a = rt::asarray((vec![1.0f32], &device));
+        let b = rt::asarray((vec![2i16], &device));
+        let out: Tensor<f32, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f32(&out.to_vec(), &[0x3f80_0001], "nextafter f32/i16");
+        let a = rt::asarray((vec![false, true], &device));
+        let b = rt::asarray((vec![1.0f32, 0.0], &device));
+        let out: Tensor<f32, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f32(&out.to_vec(), &[0x0000_0001, 0x3f7f_ffff], "nextafter bool/f32");
+        let a = rt::asarray((vec![false, true], &device));
+        let b = rt::asarray((vec![1i16, -1], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x0000_0000_0000_0001, 0x3fef_ffff_ffff_ffff], "nextafter bool/i16");
+        let a = rt::asarray((vec![1isize, 2], &device));
+        let b = rt::asarray((vec![2i64, 0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x3fff_ffff_ffff_ffff], "nextafter isize/i64");
+        let a = rt::asarray((vec![1usize, 2], &device));
+        let b = rt::asarray((vec![2u64, 0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&a, &b);
+        assert_bits_f64(&out.to_vec(), &[0x3ff0_0000_0000_0001, 0x3fff_ffff_ffff_ffff], "nextafter usize/u64");
+
+        // >32-bit scalars: sign and magnitude must not be truncated.
+        let s = (1i64 << 40) + (1i64 << 20);
+        let x = rt::asarray((vec![(1i64 << 40) as f64], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, s);
+        assert_bits_f64(&out.to_vec(), &[0x4270_0000_0000_0001], "nextafter f64 tensor / i64 scalar");
+        let x = rt::asarray((vec![f64::INFINITY, 0.0], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(1i64 << 40, &x);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x4270_0000_0000_0001, 0x426f_ffff_ffff_ffff],
+            "nextafter i64 scalar / f64 tensor",
+        );
+        let x = rt::asarray((vec![0.0f64], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, -(1i64 << 40));
+        assert_bits_f64(&out.to_vec(), &[0x8000_0000_0000_0001], "nextafter f64 tensor / negative i64 scalar");
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, 1usize << 40);
+        assert_bits_f64(&out.to_vec(), &[0x0000_0000_0000_0001], "nextafter f64 tensor / usize scalar");
+        let y = rt::asarray((vec![1usize << 40], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(0.0f64, &y);
+        assert_bits_f64(&out.to_vec(), &[0x0000_0000_0000_0001], "nextafter f64 scalar / usize tensor");
+        let y = rt::asarray((vec![-(1isize << 40)], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(0.0f64, &y);
+        assert_bits_f64(&out.to_vec(), &[0x8000_0000_0000_0001], "nextafter f64 scalar / isize tensor");
+    }
+
+    #[test]
+    fn test_exact_bits_ftz_and_nan_class() {
+        crate::specify_test!("test_exact_bits_ftz_and_nan_class");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let table32: [(u32, u32, u32); 42] = [
+            (0, 0, 0),
+            (0x8000_0000, 0, 0),
+            (0, 0x8000_0000, 0x8000_0000),
+            (0x8000_0000, 0x8000_0000, 0x8000_0000),
+            (0, 0x0000_0001, 0x0000_0001),
+            (0, 0x8000_0001, 0x8000_0001),
+            (0x8000_0000, 0x0000_0001, 0x0000_0001),
+            (0x8000_0000, 0x8000_0001, 0x8000_0001),
+            (0x0000_0001, 0, 0),
+            (0x0000_0001, 0x8000_0000, 0),
+            (0x8000_0001, 0, 0x8000_0000),
+            (0x8000_0001, 0x8000_0000, 0x8000_0000),
+            (0x0000_0001, 0x3f80_0000, 0x0000_0002),
+            (0x0000_0001, 0xbf80_0000, 0),
+            (0x8000_0001, 0x3f80_0000, 0x8000_0000),
+            (0x8000_0001, 0xbf80_0000, 0x8000_0002),
+            (0x007f_ffff, 0x3f80_0000, 0x0080_0000),
+            (0x007f_ffff, 0, 0x007f_fffe),
+            (0x007f_ffff, 0x8000_0000, 0x007f_fffe),
+            (0x0080_0000, 0, 0x007f_ffff),
+            (0x0080_0000, 0x3f80_0000, 0x0080_0001),
+            (0x0080_0000, 0xbf80_0000, 0x007f_ffff),
+            (0x8080_0000, 0, 0x807f_ffff),
+            (0x8080_0000, 0xbf80_0000, 0x8080_0001),
+            (0x3f80_0000, 0x4000_0000, 0x3f80_0001),
+            (0x3f80_0000, 0, 0x3f7f_ffff),
+            (0x3f80_0000, 0xbf80_0000, 0x3f7f_ffff),
+            (0x3f80_0000, 0x3f80_0000, 0x3f80_0000),
+            (0x3f80_0000, 0x8000_0000, 0x3f7f_ffff),
+            (0x7f7f_ffff, 0x7f80_0000, 0x7f80_0000),
+            (0x7f7f_ffff, 0xff80_0000, 0x7f7f_fffe),
+            (0x7f7f_ffff, 0, 0x7f7f_fffe),
+            (0xff7f_ffff, 0, 0xff7f_fffe),
+            (0xff7f_ffff, 0xff80_0000, 0xff80_0000),
+            (0x7f80_0000, 0, 0x7f7f_ffff),
+            (0x7f80_0000, 0x7f80_0000, 0x7f80_0000),
+            (0x7f80_0000, 0xff80_0000, 0x7f7f_ffff),
+            (0xff80_0000, 0, 0xff7f_ffff),
+            (0xff80_0000, 0xff80_0000, 0xff80_0000),
+            (0xff80_0000, 0x7f80_0000, 0xff7f_ffff),
+            (0x7f80_0000, 0x7f7f_ffff, 0x7f7f_ffff),
+            (0xff80_0000, 0xff7f_ffff, 0xff7f_ffff),
+        ];
+        let table64: [(u64, u64, u64); 42] = [
+            (0x0000_0000_0000_0000, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x8000_0000_0000_0000, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x0000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x8000_0000_0000_0000, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x0000_0000_0000_0000, 0x0000_0000_0000_0001, 0x0000_0000_0000_0001),
+            (0x0000_0000_0000_0000, 0x8000_0000_0000_0001, 0x8000_0000_0000_0001),
+            (0x8000_0000_0000_0000, 0x0000_0000_0000_0001, 0x0000_0000_0000_0001),
+            (0x8000_0000_0000_0000, 0x8000_0000_0000_0001, 0x8000_0000_0000_0001),
+            (0x0000_0000_0000_0001, 0x0000_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x0000_0000_0000_0001, 0x8000_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x8000_0000_0000_0001, 0x0000_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x8000_0000_0000_0001, 0x8000_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x0000_0000_0000_0001, 0x3ff0_0000_0000_0000, 0x0000_0000_0000_0002),
+            (0x0000_0000_0000_0001, 0xbff0_0000_0000_0000, 0x0000_0000_0000_0000),
+            (0x8000_0000_0000_0001, 0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000),
+            (0x8000_0000_0000_0001, 0xbff0_0000_0000_0000, 0x8000_0000_0000_0002),
+            (0x000f_ffff_ffff_ffff, 0x3ff0_0000_0000_0000, 0x0010_0000_0000_0000),
+            (0x000f_ffff_ffff_ffff, 0x0000_0000_0000_0000, 0x000f_ffff_ffff_fffe),
+            (0x000f_ffff_ffff_ffff, 0x8000_0000_0000_0000, 0x000f_ffff_ffff_fffe),
+            (0x0010_0000_0000_0000, 0x0000_0000_0000_0000, 0x000f_ffff_ffff_ffff),
+            (0x0010_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x0010_0000_0000_0001),
+            (0x0010_0000_0000_0000, 0xbff0_0000_0000_0000, 0x000f_ffff_ffff_ffff),
+            (0x8010_0000_0000_0000, 0x0000_0000_0000_0000, 0x800f_ffff_ffff_ffff),
+            (0x8010_0000_0000_0000, 0xbff0_0000_0000_0000, 0x8010_0000_0000_0001),
+            (0x3ff0_0000_0000_0000, 0x4000_0000_0000_0000, 0x3ff0_0000_0000_0001),
+            (0x3ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x3fef_ffff_ffff_ffff),
+            (0x3ff0_0000_0000_0000, 0xbff0_0000_0000_0000, 0x3fef_ffff_ffff_ffff),
+            (0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000, 0x3ff0_0000_0000_0000),
+            (0x3ff0_0000_0000_0000, 0x8000_0000_0000_0000, 0x3fef_ffff_ffff_ffff),
+            (0x7fef_ffff_ffff_ffff, 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000),
+            (0x7fef_ffff_ffff_ffff, 0xfff0_0000_0000_0000, 0x7fef_ffff_ffff_fffe),
+            (0x7fef_ffff_ffff_ffff, 0x0000_0000_0000_0000, 0x7fef_ffff_ffff_fffe),
+            (0xffef_ffff_ffff_ffff, 0x0000_0000_0000_0000, 0xffef_ffff_ffff_fffe),
+            (0xffef_ffff_ffff_ffff, 0xfff0_0000_0000_0000, 0xfff0_0000_0000_0000),
+            (0x7ff0_0000_0000_0000, 0x0000_0000_0000_0000, 0x7fef_ffff_ffff_ffff),
+            (0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0x7ff0_0000_0000_0000),
+            (0x7ff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff),
+            (0xfff0_0000_0000_0000, 0x0000_0000_0000_0000, 0xffef_ffff_ffff_ffff),
+            (0xfff0_0000_0000_0000, 0xfff0_0000_0000_0000, 0xfff0_0000_0000_0000),
+            (0xfff0_0000_0000_0000, 0x7ff0_0000_0000_0000, 0xffef_ffff_ffff_ffff),
+            (0x7ff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff, 0x7fef_ffff_ffff_ffff),
+            (0xfff0_0000_0000_0000, 0xffef_ffff_ffff_ffff, 0xffef_ffff_ffff_ffff),
+        ];
+        let xs: Vec<f32> = table32.iter().map(|&(x, _, _)| f32::from_bits(x)).collect();
+        let ys: Vec<f32> = table32.iter().map(|&(_, y, _)| f32::from_bits(y)).collect();
+        let out: Tensor<f32, _, _> = rt::nextafter(&rt::asarray((xs, &device)), &rt::asarray((ys, &device)));
+        assert_bits_f32(
+            &out.to_vec(),
+            &table32.iter().map(|&(_, _, e)| e).collect::<Vec<_>>(),
+            "nextafter f32 exact bits",
+        );
+        let xs: Vec<f64> = table64.iter().map(|&(x, _, _)| f64::from_bits(x)).collect();
+        let ys: Vec<f64> = table64.iter().map(|&(_, y, _)| f64::from_bits(y)).collect();
+        let out: Tensor<f64, _, _> = rt::nextafter(&rt::asarray((xs, &device)), &rt::asarray((ys, &device)));
+        assert_bits_f64(
+            &out.to_vec(),
+            &table64.iter().map(|&(_, _, e)| e).collect::<Vec<_>>(),
+            "nextafter f64 exact bits",
+        );
+
+        // NaN inputs only promise a NaN result.
+        let x = rt::asarray((vec![f32::NAN, 1.0, f32::INFINITY, f32::NAN], &device));
+        let y = rt::asarray((vec![1.0f32, f32::NAN, f32::NAN, f32::NAN], &device));
+        let out: Tensor<f32, _, _> = rt::nextafter(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f32 NaN class");
+        let x = rt::asarray((vec![f64::NAN, 1.0, f64::INFINITY, f64::NAN], &device));
+        let y = rt::asarray((vec![1.0f64, f64::NAN, f64::NAN, f64::NAN], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&x, &y);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f64 NaN class");
+
+        // f32 scalar roles, including FTZ-sensitive subnormal/min-normal boundaries.
+        let sr0 = rt::asarray((vec![0.0f32, -0.0, 1.0, f32::MAX, f32::INFINITY], &device));
+        let out: Tensor<f32, _, _> = rt::nextafter(&sr0, 0.0f32);
+        assert_bits_f32(
+            &out.to_vec(),
+            &[0, 0, 0x3f7f_ffff, 0x7f7f_fffe, 0x7f7f_ffff],
+            "nextafter f32 scalar-right zero",
+        );
+        let srinf = rt::asarray((
+            vec![0.0f32, -0.0, f32::from_bits(1), f32::from_bits(0x007f_ffff), f32::MIN_POSITIVE, 1.0],
+            &device,
+        ));
+        let out: Tensor<f32, _, _> = rt::nextafter(&srinf, f32::INFINITY);
+        assert_bits_f32(
+            &out.to_vec(),
+            &[1, 1, 2, 0x0080_0000, 0x0080_0001, 0x3f80_0001],
+            "nextafter f32 scalar-right inf",
+        );
+        let srninf = rt::asarray((
+            vec![
+                0.0f32,
+                -0.0,
+                1.0,
+                -1.0,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::from_bits(1),
+                f32::from_bits(0x8000_0001),
+            ],
+            &device,
+        ));
+        let out: Tensor<f32, _, _> = rt::nextafter(&srninf, f32::NEG_INFINITY);
+        assert_bits_f32(
+            &out.to_vec(),
+            &[0x8000_0001, 0x8000_0001, 0x3f7f_ffff, 0xbf80_0001, 0x7f7f_ffff, 0xff80_0000, 0, 0x8000_0002],
+            "nextafter f32 scalar-right -inf",
+        );
+        let out: Tensor<f32, _, _> = rt::nextafter(&rt::asarray((vec![0.0f32, -0.0], &device)), -0.0f32);
+        assert_bits_f32(&out.to_vec(), &[0x8000_0000, 0x8000_0000], "nextafter f32 scalar-right -0");
+
+        let y = rt::asarray((vec![0.0f32, -0.0, 1.0, -1.0, f32::INFINITY, f32::NEG_INFINITY], &device));
+        let out: Tensor<f32, _, _> = rt::nextafter(0.0f32, &y);
+        assert_bits_f32(
+            &out.to_vec(),
+            &[0, 0x8000_0000, 1, 0x8000_0001, 1, 0x8000_0001],
+            "nextafter f32 scalar-left zero",
+        );
+        let y = rt::asarray((vec![2.0f32, 0.0, 1.0, -1.0, f32::INFINITY, f32::NEG_INFINITY], &device));
+        let out: Tensor<f32, _, _> = rt::nextafter(1.0f32, &y);
+        assert_bits_f32(
+            &out.to_vec(),
+            &[0x3f80_0001, 0x3f7f_ffff, 0x3f80_0000, 0x3f7f_ffff, 0x3f80_0001, 0x3f7f_ffff],
+            "nextafter f32 scalar-left one",
+        );
+        let out: Tensor<f32, _, _> =
+            rt::nextafter(f32::INFINITY, &rt::asarray((vec![0.0f32, f32::INFINITY, f32::NEG_INFINITY], &device)));
+        assert_bits_f32(&out.to_vec(), &[0x7f7f_ffff, 0x7f80_0000, 0x7f7f_ffff], "nextafter f32 scalar-left inf");
+        let out: Tensor<f32, _, _> =
+            rt::nextafter(f32::NEG_INFINITY, &rt::asarray((vec![0.0f32, f32::NEG_INFINITY, f32::INFINITY], &device)));
+        assert_bits_f32(&out.to_vec(), &[0xff7f_ffff, 0xff80_0000, 0xff7f_ffff], "nextafter f32 scalar-left -inf");
+        let out: Tensor<f32, _, _> = rt::nextafter(f32::MAX, &rt::asarray((vec![f32::INFINITY, 0.0], &device)));
+        assert_bits_f32(&out.to_vec(), &[0x7f80_0000, 0x7f7f_fffe], "nextafter f32 scalar-left max");
+        let out: Tensor<f32, _, _> = rt::nextafter(-0.0f32, &rt::asarray((vec![0.0f32, -0.0], &device)));
+        assert_bits_f32(&out.to_vec(), &[0, 0x8000_0000], "nextafter f32 scalar-left -0");
+
+        // f64 scalar roles mirror the f32 coverage.
+        let sr0 = rt::asarray((vec![0.0f64, -0.0, 1.0, f64::MAX, f64::INFINITY], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(&sr0, 0.0f64);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0, 0, 0x3fef_ffff_ffff_ffff, 0x7fef_ffff_ffff_fffe, 0x7fef_ffff_ffff_ffff],
+            "nextafter f64 scalar-right zero",
+        );
+        let srinf = rt::asarray((
+            vec![0.0f64, -0.0, f64::from_bits(1), f64::from_bits(0x000f_ffff_ffff_ffff), f64::MIN_POSITIVE, 1.0],
+            &device,
+        ));
+        let out: Tensor<f64, _, _> = rt::nextafter(&srinf, f64::INFINITY);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[1, 1, 2, 0x0010_0000_0000_0000, 0x0010_0000_0000_0001, 0x3ff0_0000_0000_0001],
+            "nextafter f64 scalar-right inf",
+        );
+        let srninf = rt::asarray((
+            vec![
+                0.0f64,
+                -0.0,
+                1.0,
+                -1.0,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::from_bits(1),
+                f64::from_bits(0x8000_0000_0000_0001),
+            ],
+            &device,
+        ));
+        let out: Tensor<f64, _, _> = rt::nextafter(&srninf, f64::NEG_INFINITY);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[
+                0x8000_0000_0000_0001,
+                0x8000_0000_0000_0001,
+                0x3fef_ffff_ffff_ffff,
+                0xbff0_0000_0000_0001,
+                0x7fef_ffff_ffff_ffff,
+                0xfff0_0000_0000_0000,
+                0,
+                0x8000_0000_0000_0002,
+            ],
+            "nextafter f64 scalar-right -inf",
+        );
+        let out: Tensor<f64, _, _> = rt::nextafter(&rt::asarray((vec![0.0f64, -0.0], &device)), -0.0f64);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x8000_0000_0000_0000, 0x8000_0000_0000_0000],
+            "nextafter f64 scalar-right -0",
+        );
+
+        let y = rt::asarray((vec![0.0f64, -0.0, 1.0, -1.0, f64::INFINITY, f64::NEG_INFINITY], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(0.0f64, &y);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0, 0x8000_0000_0000_0000, 1, 0x8000_0000_0000_0001, 1, 0x8000_0000_0000_0001],
+            "nextafter f64 scalar-left zero",
+        );
+        let y = rt::asarray((vec![2.0f64, 0.0, 1.0, -1.0, f64::INFINITY, f64::NEG_INFINITY], &device));
+        let out: Tensor<f64, _, _> = rt::nextafter(1.0f64, &y);
+        assert_bits_f64(
+            &out.to_vec(),
+            &[
+                0x3ff0_0000_0000_0001,
+                0x3fef_ffff_ffff_ffff,
+                0x3ff0_0000_0000_0000,
+                0x3fef_ffff_ffff_ffff,
+                0x3ff0_0000_0000_0001,
+                0x3fef_ffff_ffff_ffff,
+            ],
+            "nextafter f64 scalar-left one",
+        );
+        let out: Tensor<f64, _, _> =
+            rt::nextafter(f64::INFINITY, &rt::asarray((vec![0.0f64, f64::INFINITY, f64::NEG_INFINITY], &device)));
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x7fef_ffff_ffff_ffff, 0x7ff0_0000_0000_0000, 0x7fef_ffff_ffff_ffff],
+            "nextafter f64 scalar-left inf",
+        );
+        let out: Tensor<f64, _, _> =
+            rt::nextafter(f64::NEG_INFINITY, &rt::asarray((vec![0.0f64, f64::NEG_INFINITY, f64::INFINITY], &device)));
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0xffef_ffff_ffff_ffff, 0xfff0_0000_0000_0000, 0xffef_ffff_ffff_ffff],
+            "nextafter f64 scalar-left -inf",
+        );
+        let out: Tensor<f64, _, _> = rt::nextafter(f64::MAX, &rt::asarray((vec![f64::INFINITY, 0.0], &device)));
+        assert_bits_f64(
+            &out.to_vec(),
+            &[0x7ff0_0000_0000_0000, 0x7fef_ffff_ffff_fffe],
+            "nextafter f64 scalar-left max",
+        );
+        let out: Tensor<f64, _, _> = rt::nextafter(-0.0f64, &rt::asarray((vec![0.0f64, -0.0], &device)));
+        assert_bits_f64(&out.to_vec(), &[0, 0x8000_0000_0000_0000], "nextafter f64 scalar-left -0");
+
+        let out: Tensor<f32, _, _> =
+            rt::nextafter(&rt::asarray((vec![1.0f32, f32::NAN, f32::INFINITY], &device)), f32::NAN);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f32 scalar-right NaN class");
+        let out: Tensor<f32, _, _> =
+            rt::nextafter(f32::NAN, &rt::asarray((vec![1.0f32, f32::NAN, f32::INFINITY], &device)));
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f32 scalar-left NaN class");
+        let out: Tensor<f64, _, _> =
+            rt::nextafter(&rt::asarray((vec![1.0f64, f64::NAN, f64::INFINITY], &device)), f64::NAN);
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f64 scalar-right NaN class");
+        let out: Tensor<f64, _, _> =
+            rt::nextafter(f64::NAN, &rt::asarray((vec![1.0f64, f64::NAN, f64::INFINITY], &device)));
+        assert!(out.to_vec().iter().all(|v| v.is_nan()), "nextafter f64 scalar-left NaN class");
     }
 }

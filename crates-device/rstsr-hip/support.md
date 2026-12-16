@@ -97,9 +97,24 @@ crates share one physical implementation; see ADR-0018):
   asynchronous transfers, host↔device and pinned host memory, streams and
   events; elementwise/accumulation/advanced-indexing kernels compiled at
   runtime through hipRTC into `gfx<N>` `.hsaco` code objects (never PTX; CUDA
-  architecture spellings are rejected). `maximum`, `minimum`, and
-  `floor_divide` follow CPU mixed promotion, including bool tensor × numeric
-  tensor; half/complex and bool-only outputs remain excluded. Integer
+  architecture spellings are rejected). `maximum`, `minimum`, `floor_divide`, and
+  the real special functions `atan2`/`copysign`/`hypot`/`nextafter` follow CPU
+  mixed promotion, including bool tensor × numeric tensor; `logaddexp` remains
+  same-dtype. Real special functions evaluate in the float type of the promoted
+  result (`f32 x i16 -> f32`, `f32 x i32/isize/usize -> f64`, integer-only and
+  bool/integer -> `f64`), excluding bool-only, half/bf16, complex, `i128`/`u128`,
+  `isize`/`usize` pairs, and bool public scalars (tensor-tier `Num` bound).
+  `copysign` preserves exact bits including NaN payload/sign at the same width and
+  for an f64 NaN magnitude with an f32 sign; widened f32 NaN magnitudes are
+  class/sign only. `atan2`/`hypot` match CPU finite values within small ULP caps on the agreed
+  finite domain excluding ±`f64::MAX` operands, and reproduce zero signs,
+  infinity domination, and NaN class; `nextafter` matches non-NaN IEEE bits
+  exactly (zero/subnormal/min-normal/MAX/infinity/equal and FTZ boundaries) with
+  NaN class only. `hypot(±f64::MAX, finite nonzero)` is `+inf` on CUDA libdevice,
+  while the CPU and measured HIP return `f64::MAX`; the shared `test_ops_wave`
+  device test pins the per-backend expectation.
+  Half/complex and bool-only outputs remain excluded for
+  `maximum`/`minimum`/`floor_divide`. Integer
   `floor_divide` returns zero for a zero divisor and the dividend for signed
   `MIN/-1` at the promoted output width; float outputs use `floor(x/y)`, including
   mixed integers promoted to `f64`. Ordinary integer `/` truncates toward zero

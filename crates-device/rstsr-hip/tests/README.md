@@ -20,7 +20,7 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 340 tests, including the shared
+The enabled `entry_row_hip` subset is 348 tests, including the shared
 `test_reduce_dtype` (5) and `test_cumulative_dtype` (1) bodies. Compile-time
 exclusions are described below.
 
@@ -66,20 +66,38 @@ this base (there is no view-GEMM or pack tier): under `rstsr_hip` they skip behi
 baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201` the probe fails, those
 cells skip, and they are not counted as executed.
 
-The shared `test_ops_wave` module also covers CPU-compatible mixed promotion
-for `maximum`, `minimum`, and `floor_divide`: tensor/tensor and both scalar
-roles, bool tensor × numeric tensor, NaN payloads and signed zeros, all signed
-integer widths and the `MIN/-1` guard, mixed-integer float IEEE results,
-sequential type/role cache separation, both device orders, strided/broadcast/
-empty layouts, and a non-singleton rank-five Generic layout with a planner
-unit-test assertion. It also pins ordinary division sentinels across every
-public signed width and route, unsigned zero/`MAX` controls, converted-width
-scalars, `ext_div` integer and mixed-to-float IEEE cases, direct mixed
-computation-width cases, and the existing integer remainder zero/`MIN % -1`
-guard. Signed narrowing outputs are measured CUDA and HIP values, not portable
-C++17 sentinels; unsigned destinations use modulo and float destinations use
-floating conversion rules. Half, complex, and bool-only outputs remain excluded
-where the promoted families exclude them; float/complex division is unchanged.
+The shared `test_ops_wave` module covers CPU-compatible mixed promotion for
+`maximum`, `minimum`, and `floor_divide`: tensor/tensor and both scalar roles,
+bool tensor × numeric tensor, NaN payloads and signed zeros, all signed integer
+widths and the `MIN/-1` guard, mixed-integer float IEEE results, sequential
+type/role cache separation, both device orders, strided/broadcast/empty layouts,
+and a non-singleton rank-five Generic layout with a planner unit-test assertion.
+It also pins ordinary division sentinels across every public signed width and
+route, unsigned zero/`MAX` controls, converted-width scalars, `ext_div` integer
+and mixed-to-float IEEE cases, direct mixed computation-width cases, and the
+existing integer remainder zero/`MIN % -1` guard. Signed narrowing outputs are
+measured CUDA and HIP values, not portable C++17 sentinels; unsigned
+destinations use modulo and float destinations use floating conversion rules.
+Half, complex, and bool-only outputs remain excluded where the promoted families
+exclude them; float/complex division is unchanged.
+
+The real special functions `atan2`, `copysign`, `hypot`, and `nextafter` promote
+bool/integer tensor operands to the float type of the promoted result
+(`logaddexp` remains same-dtype). Shared arithmetic rows (`custom_atan2`,
+`custom_copysign`, `custom_hypot`, `custom_nextafter`) pin promoted output dtypes,
+special values and zero signs, exact `copysign` bits including NaN payload/sign at
+the same width and for an f64 NaN magnitude with an f32 sign (widened f32 NaN
+magnitudes are class/sign only), and exact `nextafter` non-NaN IEEE bits
+(zero/subnormal/min-normal/MAX/infinity/
+equal, both scalar roles, NaN class only). The shared `test_ops_wave` device test
+keeps compile-time promoted output dtypes and direct trait launches,
+tensor/tensor and both scalar roles across widths (`usize`/`isize`, >32-bit
+payloads), sequential planned/Generic cache roles, layouts, finite ULP grids
+with the agreed caps (f32/f64: atan2 4/2, hypot 2/4; agreed finite domain
+excluding ±`f64::MAX`), a compact FTZ-sensitive `nextafter` f32/f64 exact-bit
+block, and the backend-specific `hypot` boundary: `hypot(±f64::MAX, finite
+nonzero)` is `+inf` on CUDA libdevice while CPU and measured HIP return
+`f64::MAX`.
 
 CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap`
 (cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),
