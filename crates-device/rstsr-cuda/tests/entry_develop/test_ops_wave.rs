@@ -653,7 +653,7 @@ fn regression_where_promotion_paths() {
     // Generic bool x bool and bool x int arms exercise the in-kernel casts.
     let bv1 = (0..32).map(|i| i % 2 == 0).collect::<Vec<_>>();
     let bv2 = (0..32).map(|i| i % 3 == 0).collect::<Vec<_>>();
-    let nv = (0..32).map(|i| i as i32 - 16).collect::<Vec<_>>();
+    let nv = (0..32).map(|i| i - 16).collect::<Vec<_>>();
     let gb1 = rt::asarray((bv1.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
     let gb2 = rt::asarray((bv2.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
     let gn = rt::asarray((nv.clone(), &dg)).into_shape([2, 2, 2, 2, 2]).into_permute_dims((4, 3, 2, 1, 0));
