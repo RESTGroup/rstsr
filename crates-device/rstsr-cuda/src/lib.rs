@@ -47,17 +47,20 @@
 //! - Float-to-integer casts use the C conversion rather than Rust's saturating `as` (`NaN -> 0` and
 //!   out-of-range clamping differ); integer-to-float and width changes follow the CPU.
 //! - Ordinary integer division truncates toward zero, and integer remainder takes the dividend's
-//!   sign. Division and remainder by zero yield `0`; signed `MIN / -1` yields the dividend and `MIN
-//!   % -1` yields `0`. The CPU reference devices panic on zero and on signed `MIN/-1` for both `/`
-//!   and `%` in debug and release builds. `ext_div` casts both operands to its promoted output
-//!   before evaluation, so mixed `i64`/`u64` to `f64` keeps IEEE zero/inf/NaN results. Direct
-//!   mixed-dtype device division computes in the operands' common C type: its minimum arm converts
-//!   the computation dividend to the output, and narrowing output casts are C++17
-//!   implementation-defined rather than portable output-`MIN` sentinels.
+//!   sign. Division and remainder by zero yield `0`, and `MIN % -1` yields `0`. The ordinary signed
+//!   `MIN/-1` guard yields the dividend at the operands' common computation width: `i32::MIN /
+//!   -1i64` widens to `2^31`, while uniform `i32` `MIN/-1` yields `i32::MIN`. The CPU reference
+//!   devices panic on zero and on signed `MIN/-1` for both `/` and `%` in debug and release builds.
+//!   `ext_div` casts both operands to its promoted output before evaluation, so mixed `i64`/`u64`
+//!   to `f64` keeps IEEE zero/inf/NaN results. Direct mixed-dtype device division computes in the
+//!   operands' common C type: its minimum arm converts the computation dividend to the output.
+//!   Signed narrowing output casts are C++17 implementation-defined rather than portable
+//!   output-`MIN` sentinels; unsigned destinations use modulo and float destinations use floating
+//!   conversion rules.
 //! - `floor_divide` alone floors: float outputs use `floor(x/y)` (including mixed integers promoted
-//!   to `f64`), integer zero yields `0`, and signed `MIN/-1` returns the dividend before any signed
-//!   division or remainder. Arithmetic negation (`-a`, `ext_neg`) is likewise defined at the
-//!   signed-integer minimum (wrap).
+//!   to `f64`), integer zero yields `0`, and signed `MIN/-1` at the promoted output width returns
+//!   the dividend before any signed division or remainder. Arithmetic negation (`-a`, `ext_neg`) is
+//!   likewise defined at the signed-integer minimum (wrap).
 //! - Consuming and in-place floating-point remainder (`rt::rem(a, b)` owned forms, `x % owned`,
 //!   `rem_assign`/`%=`) takes the sign of the divisor (NumPy, through the shared remainder kernel),
 //!   while the CPU routes keep Rust `%` and take the dividend's sign. Integer consuming and

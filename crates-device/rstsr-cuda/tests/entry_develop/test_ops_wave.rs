@@ -2146,7 +2146,8 @@ where
 }
 
 /// Direct mixed traits use the operands' computation width, not the output width.
-/// Narrowing casts are C++17 implementation-defined; these are the measured CUDA outputs.
+/// Signed narrowing casts are C++17 implementation-defined; unsigned destinations use modulo and
+/// float destinations use floating conversion rules. These are measured CUDA and HIP outputs.
 #[test]
 fn regression_direct_mixed_div_classifier() {
     require_device!();
@@ -2802,8 +2803,8 @@ fn core_consume_rem_forms() {
     assert_eq!(host(&rt::rem(og2, 3i32)), vec![1, -1, 0], "owned % scalar");
 
     // zero divisor and MIN % -1 are defined as 0 (NumPy); the CPU device
-    // would panic in a debug build, so these cells are pinned. The owned-left
-    // cells take LConsume, the owned-right cells RConsume.
+    // panics on both in debug and release, so these cells are pinned. The
+    // owned-left cells take LConsume, the owned-right cells RConsume.
     let zg = rt::asarray((vec![5i32, -5], &dg));
     let z0 = rt::asarray((vec![0i32, 0], &dg));
     assert_eq!(host(&rt::rem(zg, &z0)), vec![0, 0], "rem by zero");

@@ -101,17 +101,21 @@ crates share one physical implementation; see ADR-0018):
   `floor_divide` follow CPU mixed promotion, including bool tensor × numeric
   tensor; half/complex and bool-only outputs remain excluded. Integer
   `floor_divide` returns zero for a zero divisor and the dividend for signed
-  `MIN/-1`; float outputs use `floor(x/y)`, including mixed integers promoted
-  to `f64`. Ordinary integer `/` truncates toward zero and integer `%` takes
-  the dividend's sign; zero division/remainder yields `0`, signed `MIN / -1`
-  yields the dividend, and `MIN % -1` yields `0`. The CPU reference devices
-  panic on zero and signed `MIN/-1` for `/` and `%` in debug and release.
-  `ext_div` evaluates after casting to its promoted output, preserving IEEE
-  zero/inf/NaN for mixed `i64`/`u64` to `f64`. Direct mixed division uses the
-  operands' common C computation width; narrowing output casts are C++17
-  implementation-defined, not portable output-`MIN` sentinels. Consuming and
-  in-place float remainder keeps the device's sign-of-divisor rule; integer
-  consuming/in-place remainder agrees with CPU only for ordinary finite values.
+  `MIN/-1` at the promoted output width; float outputs use `floor(x/y)`, including
+  mixed integers promoted to `f64`. Ordinary integer `/` truncates toward zero
+  and integer `%` takes the dividend's sign; zero division/remainder yields `0`,
+  and `MIN % -1` yields `0`. The ordinary signed `MIN/-1` guard yields the
+  dividend at the operands' common computation width: `i32::MIN / -1i64` widens
+  to `2^31`, while uniform `i32` `MIN/-1` yields `i32::MIN`. The CPU reference
+  devices panic on zero and signed `MIN/-1` for `/` and `%` in debug and release.
+  `ext_div` evaluates after casting to its promoted output,
+  preserving IEEE zero/inf/NaN for mixed `i64`/`u64` to `f64`. Direct mixed
+  division uses the operands' common C computation width; signed narrowing
+  output casts are C++17 implementation-defined, not portable output-`MIN`
+  sentinels. Unsigned destinations use modulo and float destinations use floating conversion rules.
+  Consuming and in-place float remainder keeps the device's sign-of-divisor rule;
+  integer consuming/in-place remainder agrees with CPU only for ordinary finite
+  values.
 - **Reductions**: `sum`/`prod`/`min`/`max`/`trace` for the ten integer dtypes
   through 64 bits and `f32`/`f64`; integer `sum`/`prod` (including `trace`)
   and integer `cumsum`/`cumprod` scans, including explicit-dtype forms, wrap

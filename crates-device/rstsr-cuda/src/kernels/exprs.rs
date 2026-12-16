@@ -138,7 +138,8 @@ pub(crate) fn neg(tc: &str, x: &str) -> String {
 /// `MIN / -1`; the minimum arm converts the dividend to the output type.
 /// Signed-char/short minimum arms apply only when both operands and the output
 /// are that same type; wider outputs use C integer promotion.
-/// Direct mixed-output narrowing remains C++17 implementation-defined.
+/// Direct mixed-output signed narrowing remains C++17 implementation-defined;
+/// unsigned destinations use modulo and float destinations use floating conversion rules.
 pub(crate) fn arith_bin(op: char, tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
     if op == '/' && is_int_cname(tx) && is_int_cname(ty) {
         if tc != "float" && tc != "double" && !is_int_cname(tc) {
