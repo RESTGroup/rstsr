@@ -97,7 +97,12 @@ crates share one physical implementation; see ADR-0018):
   asynchronous transfers, host↔device and pinned host memory, streams and
   events; elementwise/accumulation/advanced-indexing kernels compiled at
   runtime through hipRTC into `gfx<N>` `.hsaco` code objects (never PTX; CUDA
-  architecture spellings are rejected).
+  architecture spellings are rejected). `maximum`, `minimum`, and
+  `floor_divide` follow CPU mixed promotion, including bool tensor × numeric
+  tensor; half/complex and bool-only outputs remain excluded. Integer
+  `floor_divide` returns zero for a zero divisor and the dividend for signed
+  `MIN/-1`; float outputs use `floor(x/y)`, including mixed integers promoted
+  to `f64`.
 - **Reductions**: `sum`/`prod`/`min`/`max`/`trace` for the ten integer dtypes
   through 64 bits and `f32`/`f64`; integer `sum`/`prod` (including `trace`)
   and integer `cumsum`/`cumprod` scans, including explicit-dtype forms, wrap

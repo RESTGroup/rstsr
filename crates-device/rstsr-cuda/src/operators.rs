@@ -280,13 +280,15 @@ fn transc_expr(t: &str, fn_base: &str, cfn: &str, compose: &str, is_recip: bool,
 }
 
 // /* #endregion */
-// /* #region promoting binaries (B4) */
+// /* #region promoting binaries */
 /// The promoting-binary traits are `OpAPI<TA, TB, D>` with associated
-/// `TOut`: only where, clip, and pow promote mixed operands on this backend.
+/// `TOut`. `where`, `clip`, `pow`, `maximum`, `minimum`, and `floor_divide`
+/// promote mixed operands; the special functions below remain same-dtype.
 /// Float-only families bound `CudaFloat`; real families bound `CudaReal`.
 ///
 /// `f_suffix` aliases the exprs helper (real-math suffix by C type).
 use crate::kernels::exprs::f as f_suffix;
+use crate::kernels::exprs::{maximum as maximum_expr, minimum as minimum_expr};
 
 /// Reject a negative scalar exponent for integer `pow` (CPU parity).
 fn check_int_pow_exponent<T: CudaDType>(v: &T) -> Result<()> {
@@ -398,21 +400,94 @@ impl_promoting_binary!(OpLogAddExpAPI, CudaFloat, |a, b, t| format!(
     s = f_suffix(t)
 ));
 
-/// `floor_divide`: float floor(a/b); ints div_floor with zero-guard.
+/// `floor_divide` on operands already cast to the promoted output type.
+/// Integer zero yields zero; signed MIN/-1 returns the dividend before any
+/// signed division or remainder is evaluated.
 fn floor_divide_expr(tc: &str, x: &str, y: &str) -> String {
     if tc == "float" || tc == "double" {
         let s = f_suffix(tc);
         format!("floor{s}(({x}) / ({y}))")
+    } else if crate::dtype::is_signed_int_cname(tc) {
+        let min = match tc {
+            "signed char" => "(-128)",
+            "short" => "(-32768)",
+            "int" => "(-2147483647 - 1)",
+            _ => "(-9223372036854775807LL - 1)",
+        };
+        format!(
+            "(({y}) == 0 ? ({tc})0 : ((({x}) == {min} && ({y}) == -1) ? ({x}) : (({tc})(({x}) / ({y}))) - ({tc})((((({x}) % ({y})) != 0) && (((({x}) < 0) != (({y}) < 0)))) ? 1 : 0)))"
+        )
     } else {
         format!(
-            "({y} == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))) - ({tc})((((({x}) % ({y})) != 0) && (((({x}) < 0) != (({y}) < 0)))) ? 1 : 0))"
+            "(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))) - ({tc})((((({x}) % ({y})) != 0) && (((({x}) < 0) != (({y}) < 0)))) ? 1 : 0))"
         )
     }
 }
 
-impl_promoting_binary!(OpFloorDivideAPI, CudaReal, |a, b, t| floor_divide_expr(t, a, b));
-impl_promoting_binary!(OpMaximumAPI, CudaReal, |a, b, t| crate::kernels::exprs::maximum(t, a, b));
-impl_promoting_binary!(OpMinimumAPI, CudaReal, |a, b, t| crate::kernels::exprs::minimum(t, a, b));
+#[duplicate_item(
+    OpAPI expr;
+    [OpFloorDivideAPI] [floor_divide_expr];
+    [OpMaximumAPI] [maximum_expr];
+    [OpMinimumAPI] [minimum_expr];
+)]
+impl<TA, TB, D> OpAPI<TA, TB, D> for DeviceCuda
+where
+    Self: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<MaybeUninit<TA::Res>, Raw = CudaBuffer<MaybeUninit<TA::Res>>>,
+    TA: CudaDType + DTypePromoteAPI<TB>,
+    TB: CudaDType,
+    TA::Res: CudaReal,
+    D: DimAPI,
+{
+    type TOut = TA::Res;
+
+    fn op_mutc_refa_refb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<Self::TOut>>,
+        lc: &Layout<D>,
+        a: &CudaBuffer<TA>,
+        la: &Layout<D>,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        let tc = <TA::Res as CudaDType>::CNAME;
+        let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "a[ia]")?;
+        let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "b[ib]")?;
+        let expr = expr(tc, &x, &y);
+        elementwise::binary_launch::<TA::Res, TA, TB>(self, c, lc, a, la, b, lb, &expr)
+    }
+
+    fn op_mutc_refa_numb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<Self::TOut>>,
+        lc: &Layout<D>,
+        a: &CudaBuffer<TA>,
+        la: &Layout<D>,
+        b: TB,
+    ) -> Result<()> {
+        let tc = <TA::Res as CudaDType>::CNAME;
+        let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "t[it]")?;
+        let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "v")?;
+        let expr = expr(tc, &x, &y);
+        elementwise::scalar_launch::<TA::Res, TA, TB>(self, c, lc, a, la, &b, &expr)
+    }
+
+    fn op_mutc_numa_refb(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<Self::TOut>>,
+        lc: &Layout<D>,
+        a: TA,
+        b: &CudaBuffer<TB>,
+        lb: &Layout<D>,
+    ) -> Result<()> {
+        let tc = <TA::Res as CudaDType>::CNAME;
+        let x = crate::kernels_ops::cast_expr_c(TA::CNAME, tc, "v")?;
+        let y = crate::kernels_ops::cast_expr_c(TB::CNAME, tc, "t[it]")?;
+        let expr = expr(tc, &x, &y);
+        elementwise::scalar_launch::<TA::Res, TB, TA>(self, c, lc, b, lb, &a, &expr)
+    }
+}
 
 /// `pow`: both operands cast to the promoted output before evaluation.
 /// Integer outputs wrap and truncate the exponent to u32; negative integer
@@ -976,3 +1051,32 @@ where
 }
 
 // /* #endregion */
+#[cfg(test)]
+mod tests {
+    use super::floor_divide_expr;
+
+    #[test]
+    fn signed_floor_divide_guard_precedes_division_and_remainder() {
+        for (tc, min) in [
+            ("signed char", "(-128)"),
+            ("short", "(-32768)"),
+            ("int", "(-2147483647 - 1)"),
+            ("long long", "(-9223372036854775807LL - 1)"),
+        ] {
+            let expr = floor_divide_expr(tc, "x", "y");
+            let expected = format!(
+                "((y) == 0 ? ({tc})0 : (((x) == {min} && (y) == -1) ? (x) : (({tc})((x) / (y))) - ({tc})(((((x) % (y)) != 0) && ((((x) < 0) != ((y) < 0)))) ? 1 : 0)))"
+            );
+            assert_eq!(expr, expected, "{tc}");
+        }
+    }
+
+    #[test]
+    fn floor_divide_dispatch_uses_promoted_type() {
+        assert_eq!(floor_divide_expr("float", "x", "y"), "floorf((x) / (y))");
+        assert_eq!(floor_divide_expr("double", "x", "y"), "floor((x) / (y))");
+        let unsigned = floor_divide_expr("unsigned long long", "x", "y");
+        assert!(!unsigned.contains("== -1"), "{unsigned}");
+        assert!(unsigned.find("((y) == 0").expect("zero guard") < unsigned.find("((x) / (y))").expect("division"));
+    }
+}

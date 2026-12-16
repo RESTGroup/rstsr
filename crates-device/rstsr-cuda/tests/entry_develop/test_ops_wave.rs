@@ -173,6 +173,291 @@ fn new_ops_promoting_binaries() {
     assert_eq!(host(&rt::floor_divide(&ig, &ig2)), host(&rt::floor_divide(&ic, &ic2)));
 }
 
+fn assert_f64_bits(actual: &[f64], expected: &[f64], message: &str) {
+    assert_eq!(actual.len(), expected.len(), "{message}");
+    for (index, (x, y)) in actual.iter().zip(expected).enumerate() {
+        assert!((x.is_nan() && y.is_nan()) || x.to_bits() == y.to_bits(), "{message}[{index}]: {x:e} vs {y:e}");
+    }
+}
+
+#[test]
+fn regression_extrema_promotion_semantics() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    let signed = rt::asarray((vec![-1i32, 2_147_483_647, -2_147_483_648], &dg));
+    let unsigned = rt::asarray((vec![1u32, 0, 2_147_483_648], &dg));
+    let maximum: Tensor<i64, _, _> = rt::maximum(&signed, &unsigned);
+    let minimum: Tensor<i64, _, _> = rt::minimum(&unsigned, &signed);
+    assert_eq!(host(&maximum), vec![1i64, 2_147_483_647, 2_147_483_648]);
+    assert_eq!(host(&minimum), vec![-1i64, 0, -2_147_483_648]);
+
+    let small = rt::asarray((vec![16_777_216.0f32, 1.5, -2.0], &dg));
+    let large = rt::asarray((vec![16_777_217i64, -3, 2], &dg));
+    let maximum: Tensor<f64, _, _> = rt::maximum(&small, &large);
+    let minimum: Tensor<f64, _, _> = rt::minimum(&large, &small);
+    assert_eq!(host(&maximum), vec![16_777_217.0, 1.5, 2.0]);
+    assert_eq!(host(&minimum), vec![16_777_216.0, -3.0, -2.0]);
+
+    macro_rules! nan_payload {
+        ($t:ty, $a:expr, $b:expr) => {{
+            let nan_a = <$t>::from_bits($a);
+            let nan_b = <$t>::from_bits($b);
+            let a = rt::asarray((vec![nan_a], &dg));
+            let b = rt::asarray((vec![nan_b], &dg));
+            let one = rt::asarray((vec![1 as $t], &dg));
+            for out in [rt::maximum(&a, &one), rt::maximum(&one, &a), rt::minimum(&a, &one), rt::minimum(&one, &a)] {
+                assert_eq!(host(&out)[0].to_bits(), nan_a.to_bits());
+            }
+            for out in [rt::maximum(&a, &b), rt::minimum(&a, &b)] {
+                assert_eq!(host(&out)[0].to_bits(), nan_a.to_bits());
+            }
+            for out in [rt::maximum(&b, &a), rt::minimum(&b, &a)] {
+                assert_eq!(host(&out)[0].to_bits(), nan_b.to_bits());
+            }
+        }};
+    }
+    nan_payload!(f32, 0x7fc1_2345, 0x7fc5_4321);
+    nan_payload!(f64, 0x7ff8_1234_5678_9abc, 0x7ff8_abcd_ef01_2345);
+
+    let widened_nan = rt::asarray((vec![f32::from_bits(0x7fc1_2345)], &dg));
+    let finite = rt::asarray((vec![2.0f64], &dg));
+    for out in [rt::maximum(&widened_nan, &finite), rt::maximum(&finite, &widened_nan)] {
+        assert!(host(&out)[0].is_nan());
+    }
+    for out in [rt::minimum(&widened_nan, &finite), rt::minimum(&finite, &widened_nan)] {
+        assert!(host(&out)[0].is_nan());
+    }
+
+    let zeros32 = rt::asarray((vec![-0.0f32, 0.0], &dg));
+    let zeros64 = rt::asarray((vec![0.0f64, -0.0], &dg));
+    for (op, expected) in [
+        (rt::maximum(&zeros32, &zeros64), vec![0.0f64.to_bits(), (-0.0f64).to_bits()]),
+        (rt::maximum(&zeros64, &zeros32), vec![(-0.0f64).to_bits(), 0.0f64.to_bits()]),
+        (rt::minimum(&zeros32, &zeros64), vec![0.0f64.to_bits(), (-0.0f64).to_bits()]),
+        (rt::minimum(&zeros64, &zeros32), vec![(-0.0f64).to_bits(), 0.0f64.to_bits()]),
+    ] {
+        let values = host(&op);
+        assert_eq!(values.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), expected);
+    }
+}
+
+#[test]
+fn regression_extrema_promotion_methods_and_cache() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    let small = rt::asarray((vec![16_777_216.0f32, 1.5, -2.0], &dg));
+    let small_c = rt::asarray((vec![16_777_216.0f32, 1.5, -2.0], &dc));
+    let large = rt::asarray((vec![16_777_217i64, -3, 2], &dg));
+    let maximum: Tensor<f64, _, _> = rt::maximum(&small, &large);
+    let minimum: Tensor<f64, _, _> = rt::minimum(&large, &small);
+    let maximum_scalar: Tensor<f64, _, _> = rt::maximum(&small, 16_777_217i64);
+    let minimum_scalar: Tensor<f64, _, _> = rt::minimum(16_777_217i64, &small);
+    assert_eq!(host(&maximum), vec![16_777_217.0, 1.5, 2.0]);
+    assert_eq!(host(&minimum), vec![16_777_216.0, -3.0, -2.0]);
+    assert_eq!(host(&maximum_scalar), host(&rt::maximum(&small_c, 16_777_217i64)));
+    assert_eq!(host(&minimum_scalar), host(&rt::minimum(16_777_217i64, &small_c)));
+
+    let dividends = rt::asarray((vec![8.0f32, 9.0, 10.0], &dg));
+    let dividends_c = rt::asarray((vec![8.0f32, 9.0, 10.0], &dc));
+    let floor: Tensor<f64, _, _> = rt::floor_divide(&dividends, 1.5f64);
+    let floor_left: Tensor<f64, _, _> = rt::floor_divide(7i64, &dividends);
+    assert_eq!(host(&floor), host(&rt::floor_divide(&dividends_c, 1.5f64)));
+    assert_eq!(host(&floor_left), host(&rt::floor_divide(7i64, &dividends_c)));
+
+    let flags = rt::asarray((vec![true, false, true], &dg));
+    let values = rt::asarray((vec![-2i16, 3, 4], &dg));
+    assert_eq!(host(&rt::maximum(&flags, &values)), vec![1i16, 3, 4]);
+    assert_eq!(host(&rt::maximum(&values, &flags)), vec![1i16, 3, 4]);
+    assert_eq!(host(&rt::minimum(&values, &flags)), vec![-2i16, 0, 1]);
+    assert_eq!(host(&rt::minimum(&flags, &values)), vec![-2i16, 0, 1]);
+    assert_eq!(host(&rt::floor_divide(&flags, &values)), vec![-1i16, 0, 0]);
+    assert_eq!(host(&rt::floor_divide(&values, &flags)), vec![-2i16, 0, 4]);
+
+    // Same output type, different input type: the second call must compile a distinct kernel.
+    let small = rt::asarray((vec![16_777_216.0f32], &dg));
+    let large = rt::asarray((vec![16_777_217.0f64], &dg));
+    let other = rt::asarray((vec![16_777_216.5f64], &dg));
+    assert_eq!(host(&rt::maximum(&small, &other)), vec![16_777_216.5]);
+    assert_eq!(host(&rt::maximum(&large, &other)), vec![16_777_217.0]);
+    assert_eq!(host(&rt::minimum(&small, &other)), vec![16_777_216.0]);
+    assert_eq!(host(&rt::minimum(&large, &other)), vec![16_777_216.5]);
+    assert_eq!(host(&rt::floor_divide(&small, 1.5f64)), vec![11_184_810.0]);
+    assert_eq!(host(&rt::floor_divide(&large, 1.5f64)), vec![11_184_811.0]);
+
+    // Scalar role reversal changes both the parameter types and noncommutative operand order.
+    let positive_zero = rt::asarray((vec![0.0f32], &dg));
+    assert_eq!(host(&rt::maximum(-0.0f64, &positive_zero))[0].to_bits(), 0.0f64.to_bits());
+    assert_eq!(host(&rt::maximum(&positive_zero, -0.0f64))[0].to_bits(), (-0.0f64).to_bits());
+    assert_eq!(host(&rt::minimum(-0.0f64, &positive_zero))[0].to_bits(), 0.0f64.to_bits());
+    assert_eq!(host(&rt::minimum(&positive_zero, -0.0f64))[0].to_bits(), (-0.0f64).to_bits());
+    let values = rt::asarray((vec![8.0f32, 9.0, 10.0], &dg));
+    assert_eq!(host(&rt::floor_divide(7i64, &values)), vec![0.0, 0.0, 0.0]);
+    assert_eq!(host(&rt::floor_divide(&values, 7i64)), vec![1.0, 1.0, 1.0]);
+}
+
+#[test]
+fn regression_floor_divide_promotion_semantics() {
+    require_device!();
+    let dg = DeviceCuda::new(0);
+
+    macro_rules! signed_min_guard {
+        ($t:ty, $min_div_3:expr, $min_div_neg_3:expr) => {{
+            let min = <$t>::MIN;
+            let dividend = rt::asarray((vec![min, min, -7, 5], &dg));
+            let minus_one = rt::asarray((vec![-1 as $t; 4], &dg));
+            let out: Tensor<$t, _, _> = rt::floor_divide(&dividend, &minus_one);
+            assert_eq!(host(&out), vec![min, min, 7, -5]);
+            let out: Tensor<$t, _, _> = rt::floor_divide(&dividend, -1 as $t);
+            assert_eq!(host(&out), vec![min, min, 7, -5]);
+            let out: Tensor<$t, _, _> = rt::floor_divide(min, &minus_one);
+            assert_eq!(host(&out), vec![min; 4]);
+
+            let zero = rt::asarray((vec![0 as $t; 4], &dg));
+            let out: Tensor<$t, _, _> = rt::floor_divide(&dividend, &zero);
+            assert_eq!(host(&out), vec![0 as $t; 4]);
+            let out: Tensor<$t, _, _> = rt::floor_divide(&dividend, 0 as $t);
+            assert_eq!(host(&out), vec![0 as $t; 4]);
+            let out: Tensor<$t, _, _> = rt::floor_divide(0 as $t, &dividend);
+            assert_eq!(host(&out), vec![0 as $t; 4]);
+
+            let divisor = rt::asarray((vec![3 as $t, -3, 2, -2], &dg));
+            let out: Tensor<$t, _, _> = rt::floor_divide(&dividend, &divisor);
+            assert_eq!(host(&out), vec![$min_div_3, $min_div_neg_3, -4, -3]);
+        }};
+    }
+    signed_min_guard!(i8, -43, 42);
+    signed_min_guard!(i16, -10_923, 10_922);
+    signed_min_guard!(i32, -715_827_883, 715_827_882);
+    signed_min_guard!(i64, -3_074_457_345_618_258_603, 3_074_457_345_618_258_602);
+
+    let min64 = rt::asarray((vec![i64::MIN, i64::MIN], &dg));
+    let minus_one8 = rt::asarray((vec![-1i8, -1], &dg));
+    let mixed: Tensor<i64, _, _> = rt::floor_divide(&min64, &minus_one8);
+    assert_eq!(host(&mixed), vec![i64::MIN; 2]);
+    let mixed: Tensor<i64, _, _> = rt::floor_divide(&min64, -1i8);
+    assert_eq!(host(&mixed), vec![i64::MIN; 2]);
+    let mixed: Tensor<i64, _, _> = rt::floor_divide(i64::MIN, &minus_one8);
+    assert_eq!(host(&mixed), vec![i64::MIN; 2]);
+    let zero8 = rt::asarray((vec![0i8, 0], &dg));
+    assert_eq!(host(&rt::floor_divide(&min64, &zero8)), vec![0i64; 2]);
+    assert_eq!(host(&rt::floor_divide(&min64, 0i8)), vec![0i64; 2]);
+    assert_eq!(host(&rt::floor_divide(0i64, &min64)), vec![0i64; 2]);
+
+    let unsigned = rt::asarray((vec![7u64, 8, 9, 10], &dg));
+    let divisor = rt::asarray((vec![2u64, 3, 2, 4], &dg));
+    assert_eq!(host(&rt::floor_divide(&unsigned, &divisor)), vec![3u64, 2, 4, 2]);
+    assert_eq!(host(&rt::floor_divide(&unsigned, 0u64)), vec![0u64; 4]);
+    let small_unsigned = rt::asarray((vec![7u8, 8, 9], &dg));
+    let wide_unsigned = rt::asarray((vec![2u16, 3, 2], &dg));
+    let promoted_unsigned: Tensor<u16, _, _> = rt::floor_divide(&small_unsigned, &wide_unsigned);
+    assert_eq!(host(&promoted_unsigned), vec![3u16, 2, 4]);
+    assert_eq!(host(&rt::floor_divide(&small_unsigned, 0u16)), vec![0u16; 3]);
+
+    let signed = rt::asarray((vec![0i64, -1, 1, 0], &dg));
+    let unsigned = rt::asarray((vec![2u64, 0, 2, 0], &dg));
+    let out: Tensor<f64, _, _> = rt::floor_divide(&signed, &unsigned);
+    assert_f64_bits(&host(&out), &[0.0, f64::NEG_INFINITY, 0.0, f64::NAN], "i64/u64 tensor");
+    let out: Tensor<f64, _, _> = rt::floor_divide(&unsigned, &signed);
+    assert_f64_bits(&host(&out), &[f64::INFINITY, -0.0, 2.0, f64::NAN], "u64/i64 tensor");
+    let out: Tensor<f64, _, _> = rt::floor_divide(&signed, 0u64);
+    assert_f64_bits(&host(&out), &[f64::NAN, f64::NEG_INFINITY, f64::INFINITY, f64::NAN], "i64/u64 scalar right");
+    let out: Tensor<f64, _, _> = rt::floor_divide(0u64, &signed);
+    assert_f64_bits(&host(&out), &[f64::NAN, -0.0, 0.0, f64::NAN], "u64/i64 scalar left");
+}
+
+#[test]
+fn regression_extrema_promotion_layout_orders() {
+    require_device!();
+    for order in [RowMajor, ColMajor] {
+        let mut dg = DeviceCuda::new(0);
+        let mut dc = DeviceCpuSerial::default();
+        dg.set_default_order(order);
+        dc.set_default_order(order);
+
+        macro_rules! check_layout {
+            ($a:expr, $b:expr, $ac:expr, $bc:expr, $name:expr) => {{
+                let maximum: Tensor<f64, _, _> = rt::maximum($a, $b);
+                let minimum: Tensor<f64, _, _> = rt::minimum($a, $b);
+                let floor: Tensor<f64, _, _> = rt::floor_divide($a, $b);
+                assert_eq!(host_flat!(maximum), host_flat!(rt::maximum($ac, $bc)), "{:?} maximum", $name);
+                assert_eq!(host_flat!(minimum), host_flat!(rt::minimum($ac, $bc)), "{:?} minimum", $name);
+                assert_eq!(host_flat!(floor), host_flat!(rt::floor_divide($ac, $bc)), "{:?} floor_divide", $name);
+            }};
+        }
+
+        let av = (0..24).map(|i| i as i64 - 12).collect::<Vec<_>>();
+        let bv = (0..24).map(|i| (i % 5) as f32 + 1.0).collect::<Vec<_>>();
+        let a = rt::asarray((av.clone(), &dg)).into_shape([4, 6]);
+        let b = rt::asarray((bv.clone(), &dg)).into_shape([4, 6]);
+        let ac = rt::asarray((av.clone(), &dc)).into_shape([4, 6]);
+        let bc = rt::asarray((bv, &dc)).into_shape([4, 6]);
+        check_layout!(&a, &b, &ac, &bc, order);
+
+        let a = a.into_permute_dims((1, 0));
+        let b = b.into_permute_dims((1, 0));
+        let ac = ac.into_permute_dims((1, 0));
+        let bc = bc.into_permute_dims((1, 0));
+        check_layout!(&a, &b, &ac, &bc, order);
+
+        let a = rt::flip(&a, 1);
+        let b = rt::flip(&b, 1);
+        let ac = rt::flip(&ac, 1);
+        let bc = rt::flip(&bc, 1);
+        check_layout!(&a, &b, &ac, &bc, order);
+
+        let a = rt::asarray((av.clone(), &dg)).into_shape([4, 6]);
+        let b = rt::asarray((vec![1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], &dg)).into_shape([1, 6]);
+        let ac = rt::asarray((av, &dc)).into_shape([4, 6]);
+        let bc = rt::asarray((vec![1.0f32, 2.0, 3.0, 4.0, 5.0, 6.0], &dc)).into_shape([1, 6]);
+        check_layout!(&a, &b, &ac, &bc, order);
+
+        let a: Tensor<i64, _, _> = rt::zeros(([0, 3], &dg));
+        let b: Tensor<f32, _, _> = rt::zeros(([0, 3], &dg));
+        let ac: Tensor<i64, _, _> = rt::zeros(([0, 3], &dc));
+        let bc: Tensor<f32, _, _> = rt::zeros(([0, 3], &dc));
+        check_layout!(&a, &b, &ac, &bc, order);
+    }
+}
+
+#[test]
+fn regression_extrema_promotion_generic_layout_and_cache() {
+    require_device!();
+    let mut dg = DeviceCuda::new(0);
+    let mut dc = DeviceCpuSerial::default();
+    dg.set_default_order(RowMajor);
+    dc.set_default_order(RowMajor);
+    let av = (0..72).map(|i| i as i8 - 36).collect::<Vec<_>>();
+    let bv = (0..72).map(|i| [1.0f32, 2.0, -2.0, 3.0, -3.0][i % 5]).collect::<Vec<_>>();
+    // The planner unit test asserts Generic for these non-singleton reversed strides.
+    let a = rt::asarray((av.clone(), &dg)).into_shape([2, 3, 2, 3, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let b = rt::asarray((bv.clone(), &dg)).into_shape([2, 3, 2, 3, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let ac = rt::asarray((av, &dc)).into_shape([2, 3, 2, 3, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let bc = rt::asarray((bv, &dc)).into_shape([2, 3, 2, 3, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    assert_eq!(host_flat!(rt::maximum(&a, &b)), host_flat!(rt::maximum(&ac, &bc)));
+    assert_eq!(host_flat!(rt::minimum(&a, &b)), host_flat!(rt::minimum(&ac, &bc)));
+    assert_eq!(host_flat!(rt::floor_divide(&a, &b)), host_flat!(rt::floor_divide(&ac, &bc)));
+    assert_eq!(host_flat!(rt::maximum(&a, 2.5f64)), host_flat!(rt::maximum(&ac, 2.5f64)));
+    assert_eq!(host_flat!(rt::minimum(2.5f64, &a)), host_flat!(rt::minimum(2.5f64, &ac)));
+    assert_eq!(host_flat!(rt::floor_divide(&a, 1.5f64)), host_flat!(rt::floor_divide(&ac, 1.5f64)));
+    assert_eq!(host_flat!(rt::floor_divide(7i64, &b)), host_flat!(rt::floor_divide(7i64, &bc)));
+
+    let small =
+        rt::asarray((vec![16_777_216.0f32; 72], &dg)).into_shape([2, 3, 2, 3, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let large =
+        rt::asarray((vec![16_777_217.0f64; 72], &dg)).into_shape([2, 3, 2, 3, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    let other =
+        rt::asarray((vec![16_777_216.5f64; 72], &dg)).into_shape([2, 3, 2, 3, 2]).into_permute_dims((4, 3, 2, 1, 0));
+    assert!(host_flat!(rt::maximum(&small, &other)).iter().all(|&x| x == 16_777_216.5));
+    assert!(host_flat!(rt::maximum(&large, &other)).iter().all(|&x| x == 16_777_217.0));
+    assert!(host_flat!(rt::floor_divide(&small, 1.5f64)).iter().all(|&x| x == 11_184_810.0));
+    assert!(host_flat!(rt::floor_divide(&large, 1.5f64)).iter().all(|&x| x == 11_184_811.0));
+    assert_eq!(host_flat!(rt::floor_divide(7i64, &small)), vec![0.0; 72]);
+    assert_eq!(host_flat!(rt::floor_divide(&small, 7i64)), vec![2_396_745.0; 72]);
+}
+
 #[test]
 fn new_ops_unary_semantics() {
     require_device!();
