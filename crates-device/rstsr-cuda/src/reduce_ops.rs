@@ -3,18 +3,18 @@
 //!
 //! | trait | op | acc | identity | note |
 //! |---|---|---|---|---|
-//! | `OpSumAPI` | `Sum` | `T` | `0` | complex accumulator for a complex `T` |
-//! | `OpProdAPI` | `Prod` | `T` | `1` | complex accumulator for a complex `T` |
+//! | `OpSumAPI` | `Sum` | `T` | `0` | integers wrap; complex accumulator for a complex `T` |
+//! | `OpProdAPI` | `Prod` | `T` | `1` | integers wrap; complex accumulator for a complex `T` |
 //! | `OpMeanAPI` | `Mean` | `T` | NaN | empty input divides 0/0, like the CPU |
 //! | `OpL2NormAPI` | `L2Norm` | `T::Real` | `0` | the squared magnitude lands in the real part |
-//! | `OpMinAPI` | `Min` | `T` | `+inf` | NaN-propagating; empty input raises |
-//! | `OpMaxAPI` | `Max` | `T` | `-inf` | NaN-propagating; empty input raises |
+//! | `OpMinAPI` | `Min` | `T` | float `+inf`, integer MAX | NaN-propagating floats; empty reduced axes raise |
+//! | `OpMaxAPI` | `Max` | `T` | float `-inf`, integer MIN | NaN-propagating floats; empty reduced axes raise |
 //! | `OpSumDtypeAPI` | `Sum` | `TOut` | `0` | `f32 → f64`, `i32 → f64` accumulate |
 //! | `OpProdDtypeAPI` | `Prod` | `TOut` | `1` | |
 //! | `OpMeanDtypeAPI` | `Mean` | `TOut` | NaN | |
 //! | `OpAllAPI` | `All` | `int` | `1` | `bool` in, `bool` out |
 //! | `OpAnyAPI` | `Any` | `int` | `0` | `bool` in, `bool` out |
-//! | `OpCountNonZeroAPI` | `CountNonZero` | `u64` | `0` | `usize` out; real dtypes |
+//! | `OpCountNonZeroAPI` | `CountNonZero` | `u64` | `0` | `usize` out; real, integer, half and complex dtypes |
 //! | `OpSumBoolAPI` | `CountNonZero` | `u64` | `0` | `bool` in, `usize` out |
 //!
 //! and the pair rows:
@@ -23,6 +23,11 @@
 //! |---|---|---|---|---|
 //! | `OpVarAPI` | `Var` | `(Σx, Σx²)` in `T` | `(0, 0)` | one-pass `Σx²/n − \|Σx/n\|²`, output `T::Real` |
 //! | `OpStdAPI` | `Std` | `(Σx, Σx²)` in `T` | `(0, 0)` | `sqrt` of the same expression |
+//!
+//! `min`/`max` are the only rows that reject an empty contraction: the whole-array forms raise
+//! when the tensor is empty, and the axes forms raise iff the **reduced** axes are empty. An axes
+//! form over an empty output with nonempty reduced axes (shape `[2, 0]` reduced over axis 0)
+//! returns an empty tensor, like the CPU devices.
 //!
 //! This is a sibling module to `operators.rs` rather than a block inside it: the nine impls, their
 //! two helpers and their generic bounds are ~350 lines of one subject, and they are the only thing
@@ -43,6 +48,33 @@
 //! - **`OpVarDtypeAPI`, `OpStdDtypeAPI`** — the two rows at the end of this file. They are the same
 //!   pair fold with `T` and `TOut` bound separately, which the kernel already supported.
 //!
+//! Integer `sum`/`prod` always wrap modulo their width. Explicit-output `sum`/`prod` (including
+//! `trace_with_dtype`) intentionally accept floating output accumulators only:
+//!
+//! ```compile_fail,E0277
+//! use rstsr::prelude::*;
+//! use rstsr_cuda::prelude_dev::*;
+//! let device = DeviceCuda::new(0);
+//! let a = rt::asarray((vec![1i32, 2], &device));
+//! rt::sum_with_dtype::<i32, i64, _, _>(&a, ());
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use rstsr::prelude::*;
+//! use rstsr_cuda::prelude_dev::*;
+//! let device = DeviceCuda::new(0);
+//! let a = rt::asarray((vec![1i32, 2], &device));
+//! rt::prod_with_dtype::<i32, i64, _, _>(&a, ());
+//! ```
+//!
+//! ```compile_fail,E0277
+//! use rstsr::prelude::*;
+//! use rstsr_cuda::prelude_dev::*;
+//! let device = DeviceCuda::new(0);
+//! let a = rt::asarray((vec![1i32, 2, 3, 4], [2, 2].c(), &device));
+//! rt::trace_with_dtype::<i32, i64, _, _>(&a, ());
+//! ```
+//!
 //! What is still absent, and why:
 //!
 //! - **`OpUnraveledArgMinAPI`, `OpUnraveledArgMaxAPI`**: the output is a tensor of index *tuples*
@@ -58,7 +90,7 @@ use core::mem::MaybeUninit;
 
 use num::{complex::ComplexFloat, Float, Zero};
 
-use crate::dtype::{is_complex_cname, CudaArith, CudaReal};
+use crate::dtype::{is_complex_cname, CudaArith, CudaEqCmp, CudaFloat, CudaReal};
 use crate::kernels::reduce_pair::{reduce_pair_launch, PairOp};
 use crate::kernels::reduce_plan::{classify_reduce_k, ReducePlanK};
 use crate::kernels::reduce_unary::{reduce_unary_launch, AccSpec, ReduceAcc, UnaryOp};
@@ -298,7 +330,7 @@ where
         + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
         + DeviceCreationAnyAPI<T>
         + DeviceToCpuAPI<T>,
-    T: CudaDType + ReduceAcc + num::Float,
+    T: CudaDType + CudaReal + ReduceAcc + num::Zero,
     D: DimAPI,
 {
     type TOut = T;
@@ -317,10 +349,12 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let la = la.to_dim::<IxD>()?;
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for min")?;
         }
-        reduce_axes_impl(self, UnaryOp::Min, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::zero())
+        reduce_axes_impl(self, UnaryOp::Min, T::SPEC, a, &la, axes, T::zero())
     }
 }
 
@@ -330,7 +364,7 @@ where
         + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
         + DeviceCreationAnyAPI<T>
         + DeviceToCpuAPI<T>,
-    T: CudaDType + ReduceAcc + num::Float,
+    T: CudaDType + CudaReal + ReduceAcc + num::Zero,
     D: DimAPI,
 {
     type TOut = T;
@@ -348,10 +382,12 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<Self::TOut>>::Raw>, Self::TOut, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let la = la.to_dim::<IxD>()?;
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for max")?;
         }
-        reduce_axes_impl(self, UnaryOp::Max, T::SPEC, a, &la.to_dim::<IxD>()?, axes, T::zero())
+        reduce_axes_impl(self, UnaryOp::Max, T::SPEC, a, &la, axes, T::zero())
     }
 }
 
@@ -362,7 +398,7 @@ where
 // never touches a value — hence no `Add`/`Mul`/`Clone` bound on `T`, and `T` need not implement
 // `ReduceAcc`: only the accumulator type does.
 //
-// `TOut` is the real accumulator here; `T` may be any CUDA scalar the kernel can read, as the
+// `TOut` is a floating accumulator here; `T` may be any CUDA scalar the kernel can read, as the
 // cast is inside the kernel. `sum_bool` has its own row.
 //
 // The cast exists in one direction only: a complex element has no real cast (the CPU has no
@@ -390,7 +426,7 @@ where
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
     T: CudaDType,
-    TOut: CudaDType + CudaReal + ReduceAcc + num::Zero,
+    TOut: CudaDType + CudaFloat + ReduceAcc + num::Zero,
     D: DimAPI,
 {
     fn sum_axes_dtype(
@@ -411,7 +447,7 @@ where
         + DeviceRawAPI<MaybeUninit<TOut>, Raw = CudaBuffer<MaybeUninit<TOut>>>
         + DeviceCreationAnyAPI<TOut>,
     T: CudaDType,
-    TOut: CudaDType + CudaReal + ReduceAcc + num::One,
+    TOut: CudaDType + CudaFloat + ReduceAcc + num::One,
     D: DimAPI,
 {
     fn prod_axes_dtype(
@@ -450,8 +486,7 @@ where
 //
 // `all`/`any` accumulate in `int` and `count_nonzero` in `unsigned long long`, so these are the
 // rows whose `AccSpec` is a constant rather than the operand's own type. The tree code is
-// unchanged: only the fold differs, and it differs by a cast that the element type does not
-// participate in.
+// unchanged: only the fold differs, using the element's dtype to build the predicate.
 
 impl<D> OpAllAPI<bool, D> for DeviceCuda
 where
@@ -508,9 +543,8 @@ where
         + DeviceRawAPI<MaybeUninit<usize>, Raw = CudaBuffer<MaybeUninit<usize>>>
         + DeviceCreationAnyAPI<usize>
         + DeviceToCpuAPI<usize>,
-    // `CudaReal` is ints and floats: the fold compares the element against zero, which a complex
-    // struct cannot do with the same expression.
-    T: CudaDType + CudaReal,
+    // Complex predicates compare components; half predicates load through float.
+    T: CudaDType + CudaEqCmp + num::Zero,
     D: DimAPI,
 {
     type TOut = usize;
