@@ -6,14 +6,17 @@ New features
 
 - `rstsr-hip`: HIP (ROCm) backend sharing the `rstsr-cuda` implementation
   through `hiprc 0.2.1`'s `import_as_cuda` layer — hipBLAS/hipBLASLt matmul,
-  hipRTC elementwise kernels, HIP streams/events, pinned host memory, the
-  hipSOLVER linalg entries, optional hipTensor contractions, and the canonical
-  HIP aliases (`DeviceHip`, `Hip*` traits/types); facade `hip` / `hiptensor`
-  features and `rt::hip`. Complex c32/c64 standard and generalized `eigh` run
+  hipRTC elementwise, reduction and cumulative-scan kernels, HIP
+  streams/events, pinned host memory, the hipSOLVER linalg entries, optional
+  hipTensor contractions, and the canonical HIP aliases (`DeviceHip`, `Hip*`
+  traits/types); facade `hip` / `hiptensor` features and `rt::hip`.
+- `rstsr-hip`: standard `eig`/`eigvals` through the runtime-probed
+  `hipsolverDnXgeev`; complex c32/c64 standard and generalized `eigh` run
   after a HIP-only Hermitian-diagonal canonicalization; unsupported policies
   and routines (`Emulated`/`Reduced`, f64/c32/c64 `solve_symmetric` with a
-  right-hand side, complex Hermitian `ldl`) refuse with named errors.
-  `rstsr-hip` requires Rust 1.88; the rest of the workspace stays at 1.82.
+  right-hand side, complex Hermitian `ldl`, left/both-sided or generalized
+  standard `eig`/`eigvals`) refuse with named errors. `rstsr-hip` requires
+  Rust 1.88; the rest of the workspace stays at 1.82.
 
 Bug Fix
 
@@ -25,10 +28,13 @@ Dev infrastructure
 
 - ADR-0018 records the shared CUDA/HIP source policy (lowest-seam
   `cfg(rstsr_hip)` arms, real-file exceptions), amends ADR-0013 and
-  `driver-translation-parity` §3/OP-5 accordingly; `tier3-hip.yml` adds
-  compile-only HIP CI (host tests, no-toolkit ABI pin, cfg/compat checks,
-  facade `hip` and `cuda+hip`, packaging, an explicit Rust 1.88 MSRV job), and
-  `clippy.yml` lints `rstsr-hip` with a named feature set.
+  `driver-translation-parity` §3/OP-5 accordingly, and updates the device-test
+  rules/skills (including serial `--test-threads=1` runs for every device-crate
+  test on every host); `rstsr-hip` ships its support statement and test-surface
+  documentation.
+- `tier3-hip.yml` adds compile-only HIP CI (host tests, no-toolkit ABI pin,
+  cfg/compat checks, facade `hip` and `cuda+hip`, packaging, an explicit Rust
+  1.88 MSRV job), and `clippy.yml` lints `rstsr-hip` with a named feature set.
 
 ## v0.11.0-alpha.1 -- 2026-12-15
 
