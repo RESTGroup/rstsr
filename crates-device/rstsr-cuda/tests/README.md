@@ -90,7 +90,7 @@ stacks.
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (284 tests)
+## Enabled subset (291 tests)
 
 | Category | Shared files |
 |---|---|
