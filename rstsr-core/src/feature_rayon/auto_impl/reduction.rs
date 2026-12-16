@@ -54,7 +54,7 @@ where
 
         let pool = self.get_current_pool();
 
-        let f_init = T::ext_max_value;
+        let f_init = T::ext_min_identity;
         let f = |acc: T, x: T| acc.ext_min(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_min(acc2);
         let f_out = |acc| acc;
@@ -68,13 +68,14 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<Vec<T>>, T, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for min")?;
         }
 
         let pool = self.get_current_pool();
 
-        let f_init = T::ext_max_value;
+        let f_init = T::ext_min_identity;
         let f = |acc: T, x: T| acc.ext_min(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_min(acc2);
         let f_out = |acc| acc;
@@ -98,7 +99,7 @@ where
 
         let pool = self.get_current_pool();
 
-        let f_init = T::ext_min_value;
+        let f_init = T::ext_max_identity;
         let f = |acc: T, x: T| acc.ext_max(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_max(acc2);
         let f_out = |acc| acc;
@@ -112,13 +113,14 @@ where
         la: &Layout<D>,
         axes: &[isize],
     ) -> Result<(Storage<DataOwned<Vec<T>>, T, Self>, Layout<IxD>)> {
-        if la.size() == 0 {
+        let (layout_axes, _) = la.dim_split_axes(axes)?;
+        if layout_axes.size() == 0 {
             rstsr_raise!(InvalidValue, "zero-size array is not supported for max")?;
         }
 
         let pool = self.get_current_pool();
 
-        let f_init = T::ext_min_value;
+        let f_init = T::ext_max_identity;
         let f = |acc: T, x: T| acc.ext_max(x);
         let f_sum = |acc1: T, acc2: T| acc1.ext_max(acc2);
         let f_out = |acc| acc;

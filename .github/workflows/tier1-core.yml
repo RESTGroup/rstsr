@@ -26,6 +26,8 @@ jobs:
         run: cargo test -p rstsr-core --lib --release
       - name: unittest (common)
         run: cargo test -p rstsr-common --lib --release
+      - name: unittest (dtype-traits, half)
+        run: cargo test -p rstsr-dtype-traits --lib --release --features="half"
 
   unittests-col-major:
     runs-on: ubuntu-latest

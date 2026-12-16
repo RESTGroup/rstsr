@@ -35,6 +35,15 @@ pub trait ExtReal: Clone {
     /// The minimum value that can be represented by this type.
     fn ext_min_value() -> Self;
 
+    /// The identity element for `ext_min`-based reductions: the value `v` with
+    /// `ext_min(v, x) == x` for every non-NaN `x`.
+    ///
+    /// Defaults to [`ExtReal::ext_max_value`]. Float types override this with
+    /// `+INFINITY`, so an all-`+inf` input reduces to `+inf` instead of `MAX`.
+    fn ext_min_identity() -> Self {
+        Self::ext_max_value()
+    }
+
     /// Returns the maximum of two numbers.
     ///
     /// # Note
@@ -48,6 +57,15 @@ pub trait ExtReal: Clone {
 
     /// The maximum value that can be represented by this type.
     fn ext_max_value() -> Self;
+
+    /// The identity element for `ext_max`-based reductions: the value `v` with
+    /// `ext_max(v, x) == x` for every non-NaN `x`.
+    ///
+    /// Defaults to [`ExtReal::ext_min_value`]. Float types override this with
+    /// `-INFINITY`, so an all-`-inf` input reduces to `-inf` instead of `MIN`.
+    fn ext_max_identity() -> Self {
+        Self::ext_min_value()
+    }
 
     /// Determines whether the sign bit is set — the array-API `signbit`.
     ///
@@ -164,6 +182,12 @@ impl ExtReal for T {
     fn ext_max_value() -> Self {
         Self::MAX
     }
+    fn ext_min_identity() -> Self {
+        Self::INFINITY
+    }
+    fn ext_max_identity() -> Self {
+        Self::NEG_INFINITY
+    }
 }
 
 #[cfg(feature = "half")]
@@ -211,5 +235,71 @@ impl ExtReal for T {
     }
     fn ext_max_value() -> Self {
         Self::MAX
+    }
+    fn ext_min_identity() -> Self {
+        Self::INFINITY
+    }
+    fn ext_max_identity() -> Self {
+        Self::NEG_INFINITY
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_float_identities_are_infinities() {
+        assert_eq!(f32::ext_min_identity(), f32::INFINITY);
+        assert_eq!(f32::ext_max_identity(), f32::NEG_INFINITY);
+        assert_eq!(f64::ext_min_identity(), f64::INFINITY);
+        assert_eq!(f64::ext_max_identity(), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn test_integer_identities_are_extrema() {
+        assert_eq!(i8::ext_min_identity(), i8::MAX);
+        assert_eq!(i8::ext_max_identity(), i8::MIN);
+        assert_eq!(i16::ext_min_identity(), i16::MAX);
+        assert_eq!(i16::ext_max_identity(), i16::MIN);
+        assert_eq!(i32::ext_min_identity(), i32::MAX);
+        assert_eq!(i32::ext_max_identity(), i32::MIN);
+        assert_eq!(i64::ext_min_identity(), i64::MAX);
+        assert_eq!(i64::ext_max_identity(), i64::MIN);
+        assert_eq!(isize::ext_min_identity(), isize::MAX);
+        assert_eq!(isize::ext_max_identity(), isize::MIN);
+        assert_eq!(u8::ext_min_identity(), u8::MAX);
+        assert_eq!(u8::ext_max_identity(), u8::MIN);
+        assert_eq!(u16::ext_min_identity(), u16::MAX);
+        assert_eq!(u16::ext_max_identity(), u16::MIN);
+        assert_eq!(u32::ext_min_identity(), u32::MAX);
+        assert_eq!(u32::ext_max_identity(), u32::MIN);
+        assert_eq!(u64::ext_min_identity(), u64::MAX);
+        assert_eq!(u64::ext_max_identity(), u64::MIN);
+        assert_eq!(usize::ext_min_identity(), usize::MAX);
+        assert_eq!(usize::ext_max_identity(), usize::MIN);
+    }
+
+    #[cfg(feature = "half")]
+    #[test]
+    fn test_half_identities_are_infinities() {
+        assert_eq!(half::f16::ext_min_identity(), half::f16::INFINITY);
+        assert_eq!(half::f16::ext_max_identity(), half::f16::NEG_INFINITY);
+        assert_eq!(half::bf16::ext_min_identity(), half::bf16::INFINITY);
+        assert_eq!(half::bf16::ext_max_identity(), half::bf16::NEG_INFINITY);
+    }
+
+    #[test]
+    fn test_identity_extremes_under_ext_min_max() {
+        // identity is neutral under the folding function for finite values
+        assert_eq!(f64::ext_min_identity().ext_min(1.0), 1.0);
+        assert_eq!(f64::ext_max_identity().ext_max(1.0), 1.0);
+        assert_eq!(i32::ext_min_identity().ext_min(-7), -7);
+        assert_eq!(i32::ext_max_identity().ext_max(9), 9);
+        // all-extreme inputs keep the identity: min([+inf]) = +inf, max([-inf]) = -inf
+        assert_eq!(f64::ext_min_identity().ext_min(f64::INFINITY), f64::INFINITY);
+        assert_eq!(f64::ext_max_identity().ext_max(f64::NEG_INFINITY), f64::NEG_INFINITY);
+        assert_eq!(f32::ext_min_identity().ext_min(f32::INFINITY), f32::INFINITY);
+        assert_eq!(f32::ext_max_identity().ext_max(f32::NEG_INFINITY), f32::NEG_INFINITY);
     }
 }
