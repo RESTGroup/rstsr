@@ -1,16 +1,20 @@
-//! `index_select`, `index_put`, `nonzero`, `mask_select` and `mask_fill` on CUDA.
+//! Indexing family on CUDA (and HIP through the shared symlink tree):
+//! `index_select`, `index_put`, `array_index`, `array_index_assign`,
+//! `nonzero`, `mask_select` and `mask_fill`.
 //!
 //! ```text
 //! index_select   c[..., k, ...] = a[..., indices[k], ...]
 //! index_put      a[..., indices[k], ...] = v[..., k, ...]
+//! array_index    c[out] = a[base + indexed offsets]        (F14 fancy gather)
+//! array_index_assign  a[base + indexed offsets] = v[out]   (F15 fancy scatter)
 //! nonzero        coordinates of every entry `!= 0`, in device default order
 //! mask_select    compact the blocks selected by a boolean mask
 //! mask_fill      store a scalar into every masked element
 //! ```
 //!
-//! Both are one kernel (the `kernels::adv_index` module) because both are "one axis addressed
-//! indirectly, everything else copied". What differs is the direction of the store and the checks
-//! this module performs before launching.
+//! `index_select`/`index_put` share the one-axis kernels in `kernels::adv_index`;
+//! fancy indexing uses the host address planner, descriptor table and separate
+//! gather/scatter kernels in `kernels::fancy_index`.
 //!
 //! # Why the checks are on the host, and why they are not optional
 //!
@@ -31,17 +35,28 @@
 //! a real cost and the reason `index_select` does not pay it.
 //!
 //! `nonzero` and the mask operations use the fixed-grid compaction kernels in
-//! `kernels::compaction`; this module performs the host validation and handles
-//! the 0-d mask shortcut. See the trait docs for the canonical output placement
-//! of `mask_select` and the capacity precondition.
+//! `kernels::compaction`; this module performs the host validation and
+//! dispatches the 0-d mask path. See the trait docs for the canonical output
+//! placement of `mask_select` and its caller-guaranteed capacity precondition
+//! (at least `count * B`; not host-validated, and a zero-count call writes
+//! nothing even with a short or empty buffer).
+//!
+//! Fancy indexing (`array_index` / `array_index_assign`) validates the
+//! structural metadata, indexer layouts and buffer bounds on the host, then
+//! uploads a descriptor table. The gather kernel runs one thread per output
+//! element; the scatter kernel runs one thread per base position and visits
+//! broadcast positions serially in device order, preserving exact
+//! last-write-wins for duplicates without atomics. Empty-broadcast calls still
+//! validate structural shapes and return before indexer buffer bounds, guards,
+//! tables or launches.
 //!
 //! # What is absent
 //!
 //! - `take_along_axis` / `put_along_axis`: the index buffer lives on the *device*, so the range
 //!   check above would need a read-back on every call. Deferred until something needs it — the same
 //!   rule that keeps `sort`/`unique` out.
-//! - `array_index` / `array_index_assign`: the multi-axis fancy-indexing family is a separate
-//!   increment (indexer tables and host-side address planning).
+//! - `index_put` duplicate winners: repeated host indices are still refused until the C3 host
+//!   winner plan lands.
 
 #![allow(clippy::type_complexity)]
 use crate::backend::BACKEND_LOWER as backend;
@@ -51,6 +66,7 @@ use core::mem::MaybeUninit;
 use crate::dtype::{CudaDType, CudaEqCmp};
 use crate::kernels::adv_index::{gather_launch, scatter_launch, upload_indices};
 use crate::kernels::compaction;
+use crate::kernels::fancy_index::{array_index_assign_launch, array_index_launch, FancyPlan, IndexerLayout};
 use crate::prelude_dev::*;
 
 /// Shapes must agree on every axis except the indirectly addressed one, or the copy would read and
@@ -105,6 +121,57 @@ fn check_buffer_bounds<T>(buf: &CudaBuffer<T>, layout: &Layout<IxD>, what: &str)
             "{backend} {what}: layout addresses up to index {upper}, but the buffer has {} elements",
             buf.len()
         )?;
+    }
+    Ok(())
+}
+
+/// Check a layout offset against a buffer length even for an empty selection.
+fn check_layout_offset(len: usize, offset: usize, what: &str, label: &str) -> Result<()> {
+    if offset > len {
+        rstsr_raise!(InvalidLayout, "{backend} {what}: {label} offset {offset} exceeds the buffer length {len}")?;
+    }
+    Ok(())
+}
+
+/// Check a non-empty layout's address range against a buffer length.
+fn check_layout_bounds<T>(buf: &CudaBuffer<T>, layout: &Layout<IxD>, what: &str, label: &str) -> Result<()> {
+    let (_, upper) = layout.bounds_index()?;
+    if upper > buf.len() {
+        rstsr_raise!(
+            InvalidLayout,
+            "{backend} {what}: {label} layout addresses up to index {upper}, but the buffer has {} elements",
+            buf.len()
+        )?;
+    }
+    Ok(())
+}
+
+/// Build the shared F14/F15 address plan from the trait metadata.
+fn build_fancy_plan(
+    la: &Layout<IxD>,
+    base_layout: &Layout<IxD>,
+    indexers: &[ArrayAuxIndexer<'_, DeviceCuda>],
+    consec: usize,
+    order: FlagOrder,
+    what: &str,
+) -> Result<FancyPlan> {
+    let metas: Vec<IndexerLayout<'_>> =
+        indexers.iter().map(|ix| IndexerLayout { src_axis: ix.src_axis, layout: &ix.layout }).collect();
+    FancyPlan::new(la, base_layout, &metas, consec, order, &format!("{backend} {what}"))
+}
+
+/// Validate that every indexer layout's address range fits its buffer.
+fn check_indexer_bounds(indexers: &[ArrayAuxIndexer<'_, DeviceCuda>], what: &str) -> Result<()> {
+    for ix in indexers {
+        let (offset, upper) = ix.layout.bounds_index()?;
+        let len = ix.indices.len();
+        if offset > len || (ix.layout.size() > 0 && upper > len) {
+            rstsr_raise!(
+                InvalidLayout,
+                "{backend} {what}: indexer on axis {} addresses up to {upper} (offset {offset}), but its buffer has {len} elements",
+                ix.src_axis
+            )?;
+        }
     }
     Ok(())
 }
@@ -234,6 +301,110 @@ where
     }
 }
 
+/// F14 fancy gather: `c[out] = a[src]` through the shared address planner and
+/// descriptor-table kernel.
+impl<T> DeviceArrayIndexAPI<T> for DeviceCuda
+where
+    Self: DeviceAPI<T>
+        + DeviceRawAPI<T, Raw = CudaBuffer<T>>
+        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
+        + DeviceRawAPI<usize, Raw = CudaBuffer<usize>>,
+    T: CudaDType,
+{
+    fn array_index(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<T>>,
+        lc: &Layout<IxD>,
+        a: &CudaBuffer<T>,
+        la: &Layout<IxD>,
+        base_layout: &Layout<IxD>,
+        indexers: &[ArrayAuxIndexer<'_, Self>],
+        consec: usize,
+        order: FlagOrder,
+    ) -> Result<()> {
+        let what = "array_index";
+        let plan = build_fancy_plan(la, base_layout, indexers, consec, order, what)?;
+        plan.check_out_shape(lc, &format!("{backend} {what}"))?;
+
+        // Write-side structural checks: non-canonical offset/permutation is
+        // allowed, overlap and broadcast-style zero strides on non-trivial
+        // axes are not.
+        lc.check_strides(false)?;
+        check_layout_offset(c.len(), lc.offset(), what, "output")?;
+        let n = plan.n_total;
+        if n > 0 {
+            check_layout_bounds(&*c, lc, what, "output")?;
+            check_layout_bounds(a, la, what, "source")?;
+            check_layout_bounds(a, base_layout, what, "source base")?;
+        }
+
+        // Empty broadcast: structural checks ran, but never touch the indexer
+        // buffers (they may be empty even when their layouts are non-empty).
+        if plan.n_bulk == 0 {
+            return Ok(());
+        }
+        check_indexer_bounds(indexers, what)?;
+        if plan.n_base == 0 || n == 0 {
+            return Ok(());
+        }
+
+        let buffers: Vec<&CudaBuffer<usize>> = indexers.iter().map(|ix| ix.indices).collect();
+        array_index_launch(self, c, lc, a, base_layout, &plan, &buffers)
+    }
+}
+
+/// F15 fancy scatter: base positions in parallel, broadcast positions serial
+/// in device order, so duplicate destinations keep exact last-write-wins
+/// semantics without atomics or a winner-ID table.
+impl<TC, TA> DeviceArrayIndexAssignAPI<TC, TA> for DeviceCuda
+where
+    Self: DeviceAPI<TC>
+        + DeviceAPI<TA>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<usize, Raw = CudaBuffer<usize>>,
+    TC: CudaDType,
+    TA: CudaDType + DTypeCastAPI<TC>,
+{
+    fn array_index_assign(
+        &self,
+        a: &mut CudaBuffer<TC>,
+        la: &Layout<IxD>,
+        base_layout: &Layout<IxD>,
+        indexers: &[ArrayAuxIndexer<'_, Self>],
+        value: &CudaBuffer<TA>,
+        lvalue: &Layout<IxD>,
+        consec: usize,
+        order: FlagOrder,
+    ) -> Result<()> {
+        let what = "array_index_assign";
+        let plan = build_fancy_plan(la, base_layout, indexers, consec, order, what)?;
+        plan.check_out_shape(lvalue, &format!("{backend} {what}"))?;
+
+        rstsr_assert!(!la.is_broadcasted(), InvalidLayout, "cannot assign to broadcasted tensor")?;
+        la.check_strides(false)?;
+        base_layout.check_strides(false)?;
+        let n = plan.n_total;
+        check_layout_offset(value.len(), lvalue.offset(), what, "value")?;
+        if n > 0 {
+            check_layout_bounds(value, lvalue, what, "value")?;
+            check_layout_bounds(&*a, la, what, "destination")?;
+            check_layout_bounds(&*a, base_layout, what, "destination base")?;
+        }
+
+        if plan.n_bulk == 0 {
+            return Ok(());
+        }
+        check_indexer_bounds(indexers, what)?;
+        if plan.n_base == 0 || n == 0 {
+            return Ok(());
+        }
+
+        let buffers: Vec<&CudaBuffer<usize>> = indexers.iter().map(|ix| ix.indices).collect();
+        array_index_assign_launch(self, a, base_layout, value, lvalue, &plan, &buffers)
+    }
+}
+
 /// `nonzero`: count and coordinate fill in the device default order. The
 /// capacity precondition is the count returned by [`Self::nonzero_count`].
 impl<T, D> OpNonzeroAPI<T, D> for DeviceCuda
@@ -286,8 +457,10 @@ where
 }
 
 /// Boolean mask indexing: elementwise `mask_fill` and canonical-placement
-/// `mask_select`. The output capacity precondition is `count * B` for
-/// `mask_select`; `mask_fill` writes `a` in place.
+/// `mask_select`. For `mask_select`, the caller guarantees the output capacity
+/// is at least `count * B`; the host does not validate it, and a zero-count
+/// call writes nothing even when `c` is shorter than `B` or empty. `mask_fill`
+/// writes `a` in place.
 impl<TA, DA, DM> DeviceMaskIndexAPI<TA, DA, DM> for DeviceCuda
 where
     DA: DimAPI,
@@ -311,14 +484,9 @@ where
         check_buffer_bounds(mask, &lm, "mask_select")?;
         let dm = lm.ndim();
         let bsize = mask_trailing_size(la.shape(), dm, "mask_select")?;
-        // Necessary capacity check: a nonempty output holds at least one block.
-        if !c.is_empty() && c.len() < bsize {
-            rstsr_raise!(
-                InvalidLayout,
-                "{backend} mask_select: output buffer has {} elements, fewer than one trailing block ({bsize})",
-                c.len()
-            )?;
-        }
+        // A zero trailing block or empty caller buffer can never be written.
+        // A nonempty `c` shorter than one block is still valid when count == 0:
+        // capacity is caller-guaranteed to be at least count * B, not checked here.
         if bsize == 0 || c.is_empty() {
             return Ok(());
         }
@@ -348,6 +516,16 @@ where
         check_buffer_bounds(mask, &lm, "mask_fill")?;
         if la.size() == 0 || lm.size() == 0 {
             return Ok(());
+        }
+        // The kernel reads `mask` while writing `a`; a same-storage bool view
+        // would race. Raw/Cow callers can build that alias even though the
+        // safe tensor API cannot; reject it before ordering or launching. The
+        // empty early return above precedes this check, so zero-size buffers
+        // (possibly both null) are never compared as aliases.
+        if core::any::TypeId::of::<TA>() == core::any::TypeId::of::<bool>()
+            && std::ptr::eq(a.device_ptr() as *const (), mask.device_ptr() as *const ())
+        {
+            rstsr_raise!(InvalidValue, "{backend} mask_fill: mask must not alias the destination tensor")?;
         }
         compaction::mask_fill_device(self, a, &la, mask, &lm, value)
     }
@@ -401,6 +579,16 @@ mod tests {
             DeviceCuda: DeviceMaskIndexAPI<T, DA, DM>,
         {
         }
+        fn fancy<T: CudaDType>()
+        where
+            DeviceCuda: DeviceArrayIndexAPI<T>,
+        {
+        }
+        fn fancy_assign<TC: CudaDType, TA: CudaDType + DTypeCastAPI<TC>>()
+        where
+            DeviceCuda: DeviceArrayIndexAssignAPI<TC, TA>,
+        {
+        }
         use num::complex::Complex;
         nonzero::<i32, IxD>();
         nonzero::<f64, Ix0>();
@@ -411,5 +599,13 @@ mod tests {
         mask::<f64, Ix0, Ix0>();
         mask::<Complex<f32>, Ix2, Ix1>();
         mask::<half::bf16, Ix3, Ix3>();
+        fancy::<f64>();
+        fancy::<bool>();
+        fancy::<half::f16>();
+        fancy::<Complex<f64>>();
+        fancy_assign::<f64, i32>();
+        fancy_assign::<f32, f64>();
+        fancy_assign::<bool, i32>();
+        fancy_assign::<Complex<f64>, Complex<f32>>();
     }
 }

@@ -116,8 +116,12 @@ where
 {
     /// Gather the blocks of `a` selected by `mask` into `c`.
     ///
-    /// `c` has capacity `count * B` (`count` = number of `true` entries in
-    /// `mask`) and is filled in the canonical contiguous device-order layout of
+    /// `c` must have capacity at least `count * B` (`count` = number of `true`
+    /// entries in `mask`). The caller guarantees this capacity; implementations
+    /// do not validate it on the host, since `count` is only known on the
+    /// device. When `count == 0` nothing is written and any caller-provided
+    /// buffer is accepted, including an empty one or one shorter than `B`.
+    /// `c` is filled in the canonical contiguous device-order layout of
     /// `(count,) + a.shape()[dm ..]` (C-contiguous under `RowMajor`,
     /// F-contiguous under `ColMajor`): the block selected by the `j`-th true
     /// mask entry occupies the logical slice `out[j, ...]`. Under `RowMajor`
@@ -137,6 +141,11 @@ where
     ///
     /// `la` must not be a broadcasted layout; the tensor level rejects a
     /// broadcasted destination, and a direct caller must not pass one.
+    ///
+    /// `mask` must not alias `a` (they must not share storage): the kernel
+    /// reads the mask while writing `a`. A direct caller passing a `bool`
+    /// destination and a mask over the same allocation is rejected with
+    /// `InvalidValue`; a no-op empty selection may still alias.
     fn mask_fill(
         &self,
         a: &mut <Self as DeviceRawAPI<TA>>::Raw,

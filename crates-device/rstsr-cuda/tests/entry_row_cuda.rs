@@ -102,6 +102,15 @@ pub mod core_func {
     pub mod indexing {
         pub static CATEGORY: &str = "indexing";
 
+        #[path = "test_array_index.rs"]
+        pub mod test_array_index;
+
+        #[path = "test_array_index_assign.rs"]
+        pub mod test_array_index_assign;
+
+        #[path = "test_indexing.rs"]
+        pub mod test_indexing;
+
         #[path = "test_mask_select.rs"]
         pub mod test_mask_select;
     }

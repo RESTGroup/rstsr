@@ -978,11 +978,12 @@ fn arch_static(arch: &str) -> &'static str {
     leaked
 }
 
-/// Flat launch geometry: one element per thread, 256-thread blocks (the
-/// kernel guards the tail). 256 divides every SM's thread capacity evenly
+/// Shared launch geometry: 256 threads per block (one element per thread for
+/// the flat launchers; compaction strides these threads over a chunk of
+/// `ceil(n / grid)` entries). 256 divides every SM's thread capacity evenly
 /// and is supported by all CUDA GPUs; per-arch tuning is deferred to the
 /// future vectorized/multi-element kernels.
-const BLOCK: u32 = 256;
+pub(crate) const BLOCK: u32 = 256;
 
 /// Grid width for a one-element-per-thread flat launch, with the `u32` guard
 /// [`FlatLaunch`] does not apply itself. Callers return before guards/scratch

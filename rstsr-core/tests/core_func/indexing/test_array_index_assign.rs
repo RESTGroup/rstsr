@@ -30,7 +30,7 @@ fn dev() -> DeviceType {
 }
 
 /// Logical row-major values of a tensor, independent of its memory layout.
-fn logical<T: Clone>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
+fn logical<T: Clone + Copy>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
     let shape = tensor.shape().clone();
     let n: usize = shape.iter().product();
     let mut out = Vec::with_capacity(n);
@@ -126,6 +126,95 @@ mod custom_array_index_assign {
         let mut b = rt::arange((6, &device)).into_shape([2, 3]);
         b.array_index_assign(1, rt::tensor_from_nested!([7, 8, 9], &device));
         assert_eq!(b.into_shape([-1]).to_vec(), vec![0, 1, 2, 7, 8, 9]);
+    }
+
+    #[test]
+    fn test_newaxis_displaced_and_consec() {
+        crate::specify_test!("test_newaxis_displaced_and_consec");
+
+        // new axis in front of a together run: selection shape (1, 2)
+        for device in [dev(), {
+            let mut device = TESTCFG.device.clone();
+            device.set_default_order(ColMajor);
+            device
+        }] {
+            let rows = rt::tensor_from_nested!([0isize, 1], &device);
+            let cols = rt::tensor_from_nested!([1isize, 2], &device);
+            let vals = rt::tensor_from_nested!([[10i32, 20]], &device);
+            let mut a: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+            a.array_index_assign((Indexer::Insert, &rows, &cols), &vals);
+            assert_eq!(
+                logical(&a),
+                vec![0, 10, 0, 0, 0, 20],
+                "newaxis placement on device order {:?}",
+                device.default_order()
+            );
+        }
+
+        // advanced indexers on axes 0 and 2 with a trailing base axis:
+        // together run in place at position 0 of the selection
+        for device in [dev(), {
+            let mut device = TESTCFG.device.clone();
+            device.set_default_order(ColMajor);
+            device
+        }] {
+            let rows = rt::tensor_from_nested!([0isize, 2], &device);
+            let cols = rt::tensor_from_nested!([1isize, 3], &device);
+            let vals = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &device);
+            let mut a: Tensor<i32, _> = rt::zeros(([2, 3, 4], &device));
+            a.array_index_assign((.., &rows, &cols), &vals);
+            let mut expected = vec![0i32; 24];
+            expected[1] = 10;
+            expected[11] = 20;
+            expected[13] = 30;
+            expected[23] = 40;
+            assert_eq!(logical(&a), expected, "consecutive run on device order {:?}", device.default_order());
+        }
+
+        // displaced run: indexers on axes 0 and 2, base axis 1 between them.
+        // Row-major selection is (2, 3) = bulk + base; column-major is
+        // (3, 2) = base + bulk, with the value matrix transposed accordingly.
+        let expected = {
+            let mut expected = vec![0i32; 27];
+            expected[1] = 1;
+            expected[4] = 2;
+            expected[7] = 3;
+            expected[18] = 4;
+            expected[21] = 5;
+            expected[24] = 6;
+            expected
+        };
+        let mut device_row = dev();
+        device_row.set_default_order(RowMajor);
+        let rows = rt::tensor_from_nested!([0isize, 2], &device_row);
+        let cols = rt::tensor_from_nested!([1isize, 0], &device_row);
+        let vals = rt::tensor_from_nested!([[1i32, 2, 3], [4, 5, 6]], &device_row);
+        let mut a_row: Tensor<i32, _> = rt::zeros(([3, 3, 3], &device_row));
+        a_row.array_index_assign((&rows, .., &cols), &vals);
+        assert_eq!(logical(&a_row), expected, "row-major displaced selection");
+
+        let mut device_col = TESTCFG.device.clone();
+        device_col.set_default_order(ColMajor);
+        let rows = rt::tensor_from_nested!([0isize, 2], &device_col);
+        let cols = rt::tensor_from_nested!([1isize, 0], &device_col);
+        let vals = rt::tensor_from_nested!([[1i32, 4], [2, 5], [3, 6]], &device_col);
+        let mut a_col: Tensor<i32, _> = rt::zeros(([3, 3, 3], &device_col));
+        a_col.array_index_assign((&rows, .., &cols), &vals);
+        assert_eq!(logical(&a_col), expected, "column-major displaced selection");
+    }
+
+    #[test]
+    fn test_empty_broadcast_skips_indexer_values() {
+        crate::specify_test!("test_empty_broadcast_skips_indexer_values");
+        let device = dev();
+        let mut a = rt::arange((24, &device)).into_shape([2, 3, 4]);
+        let before = logical(&a);
+        let empty = rt::asarray((Vec::<isize>::new(), &device));
+        let value: Tensor<i32, _> = rt::zeros(([0, 4], &device));
+        // axis 1's indexer (99) is out of range, but the broadcast is empty, so
+        // it is never read and the call must succeed without writing.
+        a.array_index_assign((&empty, [99]), &value);
+        assert_eq!(logical(&a), before);
     }
 
     #[test]

@@ -15,6 +15,7 @@ pub(crate) mod eig;
 pub(crate) mod eigh;
 pub(crate) mod elementwise;
 pub(crate) mod exprs;
+pub(crate) mod fancy_index;
 pub(crate) mod isclose;
 pub(crate) mod ops_binary_extra;
 pub(crate) mod ops_ternary;

@@ -2,17 +2,18 @@
 //!
 //! The count, block scan and emit launches are shared by F13 (`nonzero`) and
 //! F16 (`mask_select`). Every nonempty operand is split into at most
-//! [`MAX_BLOCKS`] contiguous linear chunks of [`BLOCK`] threads; each emit
-//! launch re-evaluates the same predicate over the same chunk/tile plan and
-//! consumes the block offsets written by the count and scan passes. There are
-//! no atomics, so the result order is deterministic and independent of
-//! thread scheduling.
+//! [`MAX_BLOCKS`] contiguous linear chunks (`chunk = ceil(n / grid)`, so a chunk
+//! need not be [`BLOCK`] entries long); each chunk is covered by one
+//! [`BLOCK`]-thread block striding over it. Each emit launch re-evaluates the
+//! same predicate over the same chunk/tile plan and consumes the block offsets
+//! written by the count and scan passes. There are no atomics, so the result
+//! order is deterministic and independent of thread scheduling.
 
 use core::mem::MaybeUninit;
 
 use crate::buffer::CudaBuffer;
 use crate::dtype::CudaDType;
-use crate::kernel::{assemble_source, checked_grid, make_key, order_input, order_output, FlatLaunch};
+use crate::kernel::{assemble_source, checked_grid, make_key, order_input, order_output, FlatLaunch, BLOCK};
 use crate::kernels_ops::{FlatLayout, KernelScratch, LayoutPack};
 use crate::prelude_dev::*;
 
@@ -23,8 +24,6 @@ use hiprc::import_as_cuda as cudarc;
 use super::exprs::nonzero;
 use super::reduce_unary::render;
 
-/// Threads per compaction block (one tile per loop iteration).
-pub(crate) const BLOCK: usize = 256;
 /// Largest grid used by the count and emit passes.
 pub(crate) const MAX_BLOCKS: usize = 256;
 
@@ -41,7 +40,7 @@ impl CompactionPlan {
         if n == 0 {
             return Self { n, grid: 0, chunk: 0 };
         }
-        let grid = n.div_ceil(BLOCK).min(MAX_BLOCKS);
+        let grid = n.div_ceil(BLOCK as usize).min(MAX_BLOCKS);
         let chunk = n.div_ceil(grid);
         Self { n, grid, chunk }
     }
@@ -379,7 +378,7 @@ fn count_launch<T: CudaDType>(
         .arg_usize(n)
         .arg_usize(plan.chunk)
         .arg_buf(totals)
-        .explicit_shape((plan.grid as u32, 1, 1), (BLOCK as u32, 1, 1))
+        .explicit_shape((plan.grid as u32, 1, 1), (BLOCK, 1, 1))
         .launch()?;
     Ok(())
 }
@@ -427,7 +426,7 @@ fn nonzero_emit_launch<T: CudaDType>(
         .arg_buf(offsets)
         .arg_usize(plan.n)
         .arg_usize(plan.chunk)
-        .explicit_shape((plan.grid as u32, 1, 1), (BLOCK as u32, 1, 1))
+        .explicit_shape((plan.grid as u32, 1, 1), (BLOCK, 1, 1))
         .launch()?;
     Ok(())
 }
@@ -450,7 +449,9 @@ pub(crate) fn nonzero_count_device<T: CudaDType>(
     let totals = CudaBuffer::<usize>::new_f(exec, plan.grid)?;
     count_launch(device, a, la, &totals)?;
     let host = crate::transfer::d2h_full(&totals)?;
-    Ok(host.iter().sum())
+    host.iter().try_fold(0usize, |acc, &v| {
+        acc.checked_add(v).ok_or_else(|| rstsr_error!(UnImplemented, "nonzero_count: total count overflows usize"))
+    })
 }
 
 /// Fill the coordinate buffers from the count/scan/emit pipeline. The caller
@@ -494,10 +495,11 @@ pub(crate) fn nonzero_fill_device<T: CudaDType>(
     Ok(())
 }
 
-/// Dispatch `mask_select`: the 0-d mask path is one gather launch over the
+/// Dispatches `mask_select`: the 0-d mask path is one gather launch over the
 /// trailing block; the general path runs count, scan and canonical-placement
 /// emit over the mask. The caller has validated the layouts and handled the
-/// empty/capacity cases.
+/// empty paths; it also guarantees the output capacity (at least `count * B`,
+/// not validated on the host).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn mask_select_device<T: CudaDType>(
     device: &DeviceCuda,
@@ -511,7 +513,6 @@ pub(crate) fn mask_select_device<T: CudaDType>(
     col_major: bool,
 ) -> Result<()> {
     let exec = device.stream();
-    let c_typed: &CudaBuffer<T> = unsafe { &*(c as *const CudaBuffer<MaybeUninit<T>> as *const CudaBuffer<T>) };
 
     if dm == 0 {
         let grid = checked_grid(bsize)?;
@@ -523,7 +524,7 @@ pub(crate) fn mask_select_device<T: CudaDType>(
         let la_f = FlatLayout::of(la);
         let pack = LayoutPack::new(exec, &[(&la_f, true)])?;
         FlatLaunch::new(exec, &function, bsize)
-            .arg_buf(c_typed)
+            .arg_buf(&*c)
             .arg_buf(a)
             .arg_buf(mask)
             .arg_i32(la.ndim() as i32)
@@ -533,13 +534,14 @@ pub(crate) fn mask_select_device<T: CudaDType>(
             .arg_usize(lm.offset())
             .arg_i32(col_major as i32)
             .arg_usize(bsize)
-            .explicit_shape((grid, 1, 1), (BLOCK as u32, 1, 1))
+            .explicit_shape((grid, 1, 1), (BLOCK, 1, 1))
             .launch()?;
         let _gc_out = order_output(c, exec)?;
         return Ok(());
     }
 
     let n_mask = lm.size();
+    // A zero-entry mask (count == 0) or a zero trailing block writes nothing.
     if n_mask == 0 || bsize == 0 || c.is_empty() {
         return Ok(());
     }
@@ -558,7 +560,7 @@ pub(crate) fn mask_select_device<T: CudaDType>(
     let source = assemble_source(T::INCLUDES, &mask_select_emit_body(T::CNAME));
     let function = load_kernel(device, "rstsr_mask_select_emit", &source)?;
     FlatLaunch::new(exec, &function, plan.grid)
-        .arg_buf(c_typed)
+        .arg_buf(&*c)
         .arg_buf(a)
         .arg_buf(mask)
         .arg_buf(&offsets)
@@ -575,7 +577,7 @@ pub(crate) fn mask_select_device<T: CudaDType>(
         .arg_usize(plan.chunk)
         .arg_usize(plan.grid)
         .arg_usize(bsize)
-        .explicit_shape((plan.grid as u32, 1, 1), (BLOCK as u32, 1, 1))
+        .explicit_shape((plan.grid as u32, 1, 1), (BLOCK, 1, 1))
         .launch()?;
     let _gc_out = order_output(c, exec)?;
     Ok(())
@@ -627,7 +629,7 @@ pub(crate) fn mask_fill_device<T: CudaDType>(
         .arg_i32(col_major as i32)
         .arg_bytes(&value_bytes)
         .arg_usize(n)
-        .explicit_shape((grid, 1, 1), (BLOCK as u32, 1, 1))
+        .explicit_shape((grid, 1, 1), (BLOCK, 1, 1))
         .launch()?;
     let _ga_out = order_output(a, exec)?;
     Ok(())
@@ -647,7 +649,7 @@ mod tests {
                 continue;
             }
             assert!(plan.grid >= 1 && plan.grid <= MAX_BLOCKS, "n={n}: grid={}", plan.grid);
-            assert_eq!(plan.grid, n.div_ceil(BLOCK).min(MAX_BLOCKS), "n={n}");
+            assert_eq!(plan.grid, n.div_ceil(BLOCK as usize).min(MAX_BLOCKS), "n={n}");
             let expected_chunk = n.div_ceil(plan.grid);
             assert_eq!(plan.chunk, expected_chunk, "n={n}");
             let mut next = 0;
