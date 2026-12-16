@@ -10,6 +10,9 @@ use num::Zero;
 use rstsr::prelude::*;
 use std::sync::Arc;
 
+#[allow(non_camel_case_types)]
+type c64 = Complex<f64>;
+
 /// D2H of a tensor's visible elements by layout gather (house helper).
 ///
 /// **1-D only**: it goes through `to_raw_f`, which asserts `ndim == 1`. Use [`host_nd`] for
@@ -2364,6 +2367,504 @@ fn cumulative_real_and_complex_same_process() {
             host_nd(&rt::cumulative_prod(&c64_cpu, (1, initial)))
         );
     }
+}
+
+fn cumulative_dtype_pair<TIn, TOut>(
+    a: &TensorView<'_, TIn, DeviceCpuSerial, IxD>,
+    d: &DeviceCuda,
+    prod: bool,
+    axis: isize,
+    initial: bool,
+) -> (Tensor<TOut, DeviceCpuSerial, IxD>, Tensor<TOut, DeviceCuda, IxD>)
+where
+    TIn: CudaDType + Clone + DTypeCastAPI<TOut>,
+    TOut: CudaDType + Clone,
+    DeviceCpuSerial: DeviceRawAPI<TIn, Raw = Vec<TIn>>
+        + DeviceCreationAnyAPI<TOut>
+        + OpCumSumDtypeAPI<TIn, TOut, IxD>
+        + OpCumProdDtypeAPI<TIn, TOut, IxD>,
+    DeviceCuda: DeviceRawAPI<TIn, Raw = CudaBuffer<TIn>>
+        + DeviceCreationAnyAPI<TOut>
+        + OpCumSumDtypeAPI<TIn, TOut, IxD>
+        + OpCumProdDtypeAPI<TIn, TOut, IxD>,
+{
+    let cpu = if prod {
+        rt::cumulative_prod_with_dtype(a, (axis, initial))
+    } else {
+        rt::cumulative_sum_with_dtype(a, (axis, initial))
+    };
+    let gpu_input = a.to_device(d);
+    let gpu = if prod {
+        rt::cumulative_prod_with_dtype(&gpu_input, (axis, initial))
+    } else {
+        rt::cumulative_sum_with_dtype(&gpu_input, (axis, initial))
+    };
+    (cpu, gpu)
+}
+
+fn assert_dtype_scan_parity<TOut>(
+    got: &Tensor<TOut, DeviceCuda, IxD>,
+    want: &Tensor<TOut, DeviceCpuSerial, IxD>,
+    label: &str,
+) where
+    TOut: CudaDType + Clone + PartialEq + Debug + Send + Sync + 'static,
+    DeviceCuda: DeviceRawAPI<TOut, Raw = CudaBuffer<TOut>> + DeviceCreationAnyAPI<TOut>,
+    DeviceCpuSerial: DeviceRawAPI<TOut, Raw = Vec<TOut>> + DeviceCreationAnyAPI<TOut>,
+    DeviceCuda: DeviceToCpuAPI<TOut>,
+    DeviceCpuSerial: DeviceToCpuAPI<TOut>,
+{
+    assert_eq!(got.shape(), want.shape(), "{label}: shape");
+    assert_eq!(got.stride(), want.stride(), "{label}: stride");
+    assert_eq!(got.offset(), want.offset(), "{label}: offset");
+    assert_eq!(host_nd(got), host_nd(want), "{label}: values");
+}
+
+#[test]
+fn cumulative_dtype_pair_classes_and_empty_identities() {
+    require_device!();
+    let mut d = DeviceCuda::new(0);
+    d.set_default_order(RowMajor);
+    let mut cpu = DeviceCpuSerial::default();
+    cpu.set_default_order(RowMajor);
+
+    macro_rules! check_pair {
+        ($in:ty, $out:ty, $values:expr) => {{
+            let a: Tensor<$in, DeviceCpuSerial, _> = rt::asarray(($values, &cpu)).into_shape([2, 12]);
+            for prod in [false, true] {
+                for axis in [0isize, 1] {
+                    for initial in [false, true] {
+                        let (want, got) = cumulative_dtype_pair::<$in, $out>(&a.view(), &d, prod, axis, initial);
+                        assert_dtype_scan_parity(
+                            &got,
+                            &want,
+                            &format!(
+                                "{} -> {} prod={prod} axis={axis} initial={initial}",
+                                stringify!($in),
+                                stringify!($out)
+                            ),
+                        );
+                    }
+                }
+            }
+        }};
+    }
+
+    check_pair!(bool, i32, vec![
+        true, false, true, true, false, true, false, false, true, true, false, true, true, true, true, false, true,
+        false, true, false, true, true, false, true
+    ]);
+    check_pair!(bool, f64, vec![
+        true, false, true, true, false, true, false, false, true, true, false, true, true, true, true, false, true,
+        false, true, false, true, true, false, true
+    ]);
+    check_pair!(bool, c64, vec![
+        true, false, true, true, false, true, false, false, true, true, false, true, true, true, true, false, true,
+        false, true, false, true, true, false, true
+    ]);
+    check_pair!(i32, f64, vec![
+        1i32, -2, 3, 4, -5, 6, 7, -8, 9, 10, -11, 12, 13, -14, 15, 16, -17, 18, 19, -20, 21, 22, -23, 24
+    ]);
+    check_pair!(f64, i32, vec![
+        -3.9f64, 2.1, 3.0, -4.0, 0.9, 1.9, -2.9, 4.0, 3.0, -2.0, 2.0, 1.0, 2.0, -3.0, 4.0, 3.0, -2.0, 1.0, 2.0, -1.0,
+        3.0, 4.0, -2.0, 1.0
+    ]);
+    check_pair!(f32, num::Complex<f32>, vec![
+        1.0f32, -1.0, 0.5, 2.0, 1.0, -1.0, 0.5, 2.0, 1.0, -1.0, 0.5, 2.0, 1.0, -1.0, 0.5, 2.0, 1.0, -1.0, 0.5, 2.0,
+        1.0, -1.0, 0.5, 2.0
+    ]);
+    check_pair!(
+        c64,
+        num::Complex<f32>,
+        (0..24).map(|i| c64::new((i % 7) as f64 - 3.0, (i % 5) as f64 - 2.0)).collect::<Vec<_>>()
+    );
+    check_pair!(
+        num::Complex<f32>,
+        c64,
+        (0..24).map(|i| num::Complex::new((i % 7) as f32 - 3.0, (i % 5) as f32 - 2.0)).collect::<Vec<_>>()
+    );
+
+    macro_rules! check_empty {
+        ($in:ty, $out:ty, $value:expr) => {{
+            let a: Tensor<$in, DeviceCpuSerial, _> = rt::full(([2, 0, 3], $value, &cpu)).into_dyn();
+            for prod in [false, true] {
+                for initial in [false, true] {
+                    let (want, got) = cumulative_dtype_pair::<$in, $out>(&a.view(), &d, prod, 1, initial);
+                    assert_dtype_scan_parity(
+                        &got,
+                        &want,
+                        &format!("empty {} -> {} prod={prod} initial={initial}", stringify!($in), stringify!($out)),
+                    );
+                    assert_eq!(got.shape(), if initial { &[2, 1, 3][..] } else { &[2, 0, 3][..] });
+                }
+            }
+            let no_rest: Tensor<$in, DeviceCpuSerial, _> = rt::full(([0, 4], $value, &cpu)).into_dyn();
+            for initial in [false, true] {
+                let (want, got) = cumulative_dtype_pair::<$in, $out>(&no_rest.view(), &d, false, 1, initial);
+                assert_dtype_scan_parity(&got, &want, "empty rest");
+            }
+        }};
+    }
+    check_empty!(bool, i32, false);
+    check_empty!(i64, i8, 0i64);
+    check_empty!(f64, f64, 0.0f64);
+    check_empty!(c64, num::Complex<f32>, c64::new(0.0, 0.0));
+}
+
+#[test]
+fn cumulative_dtype_layout_parity() {
+    require_device!();
+    let mut d = DeviceCuda::new(0);
+    d.set_default_order(RowMajor);
+    let mut cpu = DeviceCpuSerial::default();
+    cpu.set_default_order(RowMajor);
+
+    macro_rules! check_layout {
+        ($in:ty, $out:ty, $values:expr) => {{
+            let values: Vec<$in> = $values;
+            let a: Tensor<$in, DeviceCpuSerial, _> = rt::asarray((values.clone(), &cpu)).into_shape([2, 3, 4]);
+            let transposed = a.swapaxes(0, 1);
+            let reversed = a.flip(0);
+            let stepped = a.i((slice!(None, None, -1), slice!(1, None, 2), slice!(None, None, 2)));
+            let rest_base = a.i((slice!(0isize, 1), slice!(0isize, 3), slice!(0isize, 4)));
+            let rest = rt::broadcast_to(&rest_base, vec![2, 3, 4]);
+            let scan_base = a.i((slice!(0isize, 2), slice!(0isize, 3), slice!(0isize, 1)));
+            let scan = rt::broadcast_to(&scan_base, vec![2, 3, 4]);
+            for (label, view) in [
+                ("transposed", transposed.view()),
+                ("reversed", reversed.view()),
+                ("stepped", stepped.view()),
+                ("broadcast rest", rest.view()),
+                ("broadcast scan", scan.view()),
+            ] {
+                for prod in [false, true] {
+                    for axis in [0isize, 1, 2] {
+                        for initial in [false, true] {
+                            let (want, got) = cumulative_dtype_pair::<$in, $out>(&view, &d, prod, axis, initial);
+                            assert_dtype_scan_parity(
+                                &got,
+                                &want,
+                                &format!(
+                                    "{label} {} -> {} prod={prod} axis={axis} initial={initial}",
+                                    stringify!($in),
+                                    stringify!($out)
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+
+            let padded_values = (0..64).map(|i| values[i % values.len()]).collect::<Vec<_>>();
+            let padded: Tensor<$in, DeviceCpuSerial, _> = rt::asarray((padded_values, &cpu));
+            let layout = Layout::<IxD>::new(vec![2, 3], vec![12, 2], 7).unwrap();
+            // SAFETY: the largest addressed element is 7 + 12 + 2*2 = 23, within 64.
+            let padded = unsafe { Tensor::new_unchecked(padded.into_data(), layout) };
+            for prod in [false, true] {
+                for axis in [0isize, 1] {
+                    for initial in [false, true] {
+                        let (want, got) = cumulative_dtype_pair::<$in, $out>(&padded.view(), &d, prod, axis, initial);
+                        assert_dtype_scan_parity(
+                            &got,
+                            &want,
+                            &format!(
+                                "padded {} -> {} prod={prod} axis={axis} initial={initial}",
+                                stringify!($in),
+                                stringify!($out)
+                            ),
+                        );
+                    }
+                }
+            }
+        }};
+    }
+
+    check_layout!(i64, i32, (0..24).map(|i| (i as i64) - 12).collect::<Vec<_>>());
+    check_layout!(f64, f64, (0..24).map(|i| (i as f64) * 0.5 - 6.0).collect::<Vec<_>>());
+    check_layout!(
+        c64,
+        num::Complex<f32>,
+        (0..24).map(|i| c64::new((i % 7) as f64 - 3.0, (i % 5) as f64 - 2.0)).collect::<Vec<_>>()
+    );
+}
+
+macro_rules! integer_scan_oracle {
+    ($name:ident, $t:ty) => {
+        fn $name(values: &[$t], prod: bool, initial: bool) -> Vec<$t> {
+            let mut acc = if prod { 1 as $t } else { 0 as $t };
+            let mut out = Vec::with_capacity(values.len() + usize::from(initial));
+            if initial {
+                out.push(acc);
+            }
+            for &value in values {
+                acc = if prod { acc.wrapping_mul(value) } else { acc.wrapping_add(value) };
+                out.push(acc);
+            }
+            out
+        }
+    };
+}
+
+integer_scan_oracle!(scan_oracle_i8, i8);
+integer_scan_oracle!(scan_oracle_u8, u8);
+integer_scan_oracle!(scan_oracle_i16, i16);
+integer_scan_oracle!(scan_oracle_u16, u16);
+integer_scan_oracle!(scan_oracle_i32, i32);
+integer_scan_oracle!(scan_oracle_u32, u32);
+integer_scan_oracle!(scan_oracle_i64, i64);
+integer_scan_oracle!(scan_oracle_u64, u64);
+integer_scan_oracle!(scan_oracle_isize, isize);
+integer_scan_oracle!(scan_oracle_usize, usize);
+
+#[test]
+fn integer_scan_wrapping_at_chunk_boundaries() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let n = 600usize;
+
+    macro_rules! check_plain {
+        ($t:ty, $oracle:ident, $signed:literal) => {{
+            let mut sum = vec![1 as $t; n];
+            let mut prod = vec![1 as $t; n];
+            for &idx in &[255, 256, 511, 512] {
+                sum[idx] = <$t>::MAX;
+            }
+            if $signed {
+                prod[255] = <$t>::MIN;
+                prod[256] = (1 as $t).wrapping_neg();
+            } else {
+                prod[255] = 2;
+                prod[256] = <$t>::MAX;
+            }
+            prod[511] = 2;
+            prod[512] = <$t>::MAX;
+            let a = rt::asarray((sum.clone(), &d));
+            let p = rt::asarray((prod.clone(), &d));
+            for initial in [false, true] {
+                assert_eq!(a.cumulative_sum((0, initial)).to_vec(), $oracle(&sum, false, initial), stringify!($t));
+                assert_eq!(p.cumulative_prod((0, initial)).to_vec(), $oracle(&prod, true, initial), stringify!($t));
+            }
+        }};
+    }
+
+    macro_rules! check_dtype {
+        ($in:ty, $out:ty, $oracle:ident, $signed:literal) => {{
+            let mut sum = vec![1 as $in; n];
+            let mut prod = vec![1 as $in; n];
+            for &idx in &[255, 256, 511, 512] {
+                sum[idx] = <$out>::MAX as $in;
+            }
+            sum[513] = (<$out>::MAX as u64).wrapping_add(1) as $in;
+            if $signed {
+                prod[255] = <$out>::MIN as $in;
+                prod[256] = (1 as $in).wrapping_neg();
+            } else {
+                prod[255] = 2;
+                prod[256] = <$out>::MAX as $in;
+            }
+            prod[511] = 2;
+            prod[512] = <$out>::MAX as $in;
+            prod[513] = (<$out>::MAX as u64).wrapping_add(1) as $in;
+            let cast_sum: Vec<$out> = sum.iter().map(|&v| v as $out).collect();
+            let cast_prod: Vec<$out> = prod.iter().map(|&v| v as $out).collect();
+            let a = rt::asarray((sum, &d));
+            let p = rt::asarray((prod, &d));
+            for initial in [false, true] {
+                assert_eq!(
+                    a.cumulative_sum_with_dtype::<$out>((0, initial)).to_vec(),
+                    $oracle(&cast_sum, false, initial),
+                    "{} -> {}",
+                    stringify!($in),
+                    stringify!($out)
+                );
+                assert_eq!(
+                    p.cumulative_prod_with_dtype::<$out>((0, initial)).to_vec(),
+                    $oracle(&cast_prod, true, initial),
+                    "{} -> {}",
+                    stringify!($in),
+                    stringify!($out)
+                );
+            }
+        }};
+    }
+
+    check_plain!(i8, scan_oracle_i8, true);
+    check_plain!(i16, scan_oracle_i16, true);
+    check_plain!(i32, scan_oracle_i32, true);
+    check_plain!(i64, scan_oracle_i64, true);
+    check_plain!(isize, scan_oracle_isize, true);
+    check_plain!(u8, scan_oracle_u8, false);
+    check_plain!(u16, scan_oracle_u16, false);
+    check_plain!(u32, scan_oracle_u32, false);
+    check_plain!(u64, scan_oracle_u64, false);
+    check_plain!(usize, scan_oracle_usize, false);
+
+    check_dtype!(i16, i8, scan_oracle_i8, true);
+    check_dtype!(i32, i16, scan_oracle_i16, true);
+    check_dtype!(i64, i32, scan_oracle_i32, true);
+    check_dtype!(i64, i64, scan_oracle_i64, true);
+    check_dtype!(i64, isize, scan_oracle_isize, true);
+    check_dtype!(u16, u8, scan_oracle_u8, false);
+    check_dtype!(u32, u16, scan_oracle_u16, false);
+    check_dtype!(u64, u32, scan_oracle_u32, false);
+    check_dtype!(u64, u64, scan_oracle_u64, false);
+    check_dtype!(u64, usize, scan_oracle_usize, false);
+}
+
+#[test]
+fn cumulative_float_scan_uses_condition_scaled_tolerance() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let cpu = DeviceCpuSerial::default();
+    let mut values = vec![1.0f64; 600];
+    for (i, value) in values.iter_mut().enumerate() {
+        *value = match i % 4 {
+            0 => 1.0e16,
+            1 => 1.0,
+            2 => -1.0e16,
+            _ => -1.0,
+        };
+    }
+    let a_cpu = rt::asarray((values.clone(), &cpu));
+    let a = rt::asarray((values, &d));
+    let want = a_cpu.cumulative_sum(0).to_vec();
+    let got = a.cumulative_sum(0).to_vec();
+    assert_eq!(got.len(), want.len());
+    let mut sum_abs = 0.0;
+    for (i, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
+        sum_abs += a_cpu.i((i,)).to_scalar().abs();
+        let condition = sum_abs / w.abs().max(1.0);
+        let bound = 256.0 * f64::EPSILON * condition * w.abs().max(1.0);
+        assert!((g - w).abs() <= bound, "prefix {i}: got {g}, want {w}, condition-scaled bound {bound}");
+    }
+}
+
+unsafe extern "C" fn hold_dtype_stream(arg: *mut std::ffi::c_void) {
+    let flag = unsafe { &*(arg as *const std::sync::atomic::AtomicBool) };
+    while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+struct DtypeStreamRelease<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for DtypeStreamRelease<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn hold_dtype_stream_until_release<'a>(
+    device: &DeviceCuda,
+    flag: &'a std::sync::atomic::AtomicBool,
+) -> DtypeStreamRelease<'a> {
+    unsafe {
+        #[cfg(not(rstsr_hip))]
+        crate::backend::cudarc::driver::result::stream::launch_host_function(
+            device.stream().inner().cu_stream(),
+            hold_dtype_stream,
+            flag as *const _ as *mut std::ffi::c_void,
+        )
+        .unwrap();
+        #[cfg(rstsr_hip)]
+        hiprc::hip::sys::hipLaunchHostFunc(
+            device.stream().inner().cu_stream(),
+            Some(hold_dtype_stream),
+            flag as *const _ as *mut std::ffi::c_void,
+        )
+        .result()
+        .unwrap();
+    }
+    DtypeStreamRelease(flag)
+}
+
+#[test]
+fn mixed_reduce_dtype_orders_foreign_stream_pending_producer() {
+    require_device!();
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+
+    let warm = rt::asarray((vec![1i32, 2, 3], &d2));
+    assert_eq!(warm.sum_with_dtype::<i64>(()).to_scalar(), 6);
+    d2.synchronize();
+
+    let mut a = rt::asarray((vec![1i32, 2, 3], &d1));
+    let fresh = rt::asarray((vec![10i32, 20, 30], &d1));
+    let a_ptr = a.storage().raw().device_ptr() as u64;
+    let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
+    d1.synchronize();
+    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+    let release = hold_dtype_stream_until_release(&d1, &flag);
+    unsafe {
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(
+            a_ptr,
+            fresh_ptr,
+            12,
+            d1.stream().inner().cu_stream(),
+        )
+        .unwrap();
+    }
+
+    a.device_mut().set_stream(d2.stream().clone());
+    let result = a.sum_with_dtype::<i64>(());
+    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+    probe.record(d2.stream().inner()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let ran_before_release = probe.try_is_complete().unwrap();
+    drop(release);
+    d1.synchronize();
+    d2.synchronize();
+    assert!(!ran_before_release, "mixed reduction ran before the foreign input producer");
+    assert_eq!(result.to_scalar(), 60i64);
+}
+
+#[test]
+fn mixed_scan_dtype_orders_foreign_stream_pending_producer() {
+    require_device!();
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+
+    let warm = rt::asarray((vec![1i32, 2, 3], &d2));
+    assert_eq!(warm.cumulative_sum_with_dtype::<i64>(0).to_vec(), vec![1i64, 3, 6]);
+    d2.synchronize();
+
+    let mut a = rt::asarray((vec![1i32, 2, 3], &d1));
+    let fresh = rt::asarray((vec![10i32, 20, 30], &d1));
+    let a_ptr = a.storage().raw().device_ptr() as u64;
+    let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
+    d1.synchronize();
+    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+    let release = hold_dtype_stream_until_release(&d1, &flag);
+    unsafe {
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(
+            a_ptr,
+            fresh_ptr,
+            12,
+            d1.stream().inner().cu_stream(),
+        )
+        .unwrap();
+    }
+
+    a.device_mut().set_stream(d2.stream().clone());
+    let result = a.cumulative_sum_with_dtype::<i64>(0);
+    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+    probe.record(d2.stream().inner()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let ran_before_release = probe.try_is_complete().unwrap();
+    drop(release);
+    d1.synchronize();
+    d2.synchronize();
+    assert!(!ran_before_release, "mixed scan ran before the foreign input producer");
+    assert_eq!(result.to_vec(), vec![10i64, 30, 60]);
 }
 
 /* #endregion */

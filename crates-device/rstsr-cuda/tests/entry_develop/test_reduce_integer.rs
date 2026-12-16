@@ -345,3 +345,163 @@ fn count_complex_tiny_components() {
     ));
     assert_eq!(c64.count_nonzero(), 2);
 }
+
+macro_rules! integer_dtype_reduction_test {
+    ($name:ident, $in:ty, $out:ty, $values:expr, $signed:literal) => {
+        #[test]
+        fn $name() {
+            require_device!();
+            let dev = DeviceCuda::new(0);
+            let input: Vec<$in> = $values;
+            let cast: Vec<$out> = input.iter().map(|&v| v as $out).collect();
+            let sum = cast.iter().fold(0u64, |acc, &v| acc.wrapping_add(v as u64)) as $out;
+            let prod = cast.iter().fold(1u64, |acc, &v| acc.wrapping_mul(v as u64)) as $out;
+            let a = rt::asarray((input.clone(), &dev)).into_shape([2, 3]);
+
+            assert_eq!(a.sum_with_dtype::<$out>(()).to_scalar(), sum, "dtype sum");
+            assert_eq!(a.prod_with_dtype::<$out>(()).to_scalar(), prod, "dtype prod");
+            let sum_rows: Vec<$out> = (0..2)
+                .map(|row| cast[row * 3..row * 3 + 3].iter().fold(0u64, |acc, &v| acc.wrapping_add(v as u64)) as $out)
+                .collect();
+            let prod_rows: Vec<$out> = (0..2)
+                .map(|row| cast[row * 3..row * 3 + 3].iter().fold(1u64, |acc, &v| acc.wrapping_mul(v as u64)) as $out)
+                .collect();
+            assert_eq!(a.sum_with_dtype::<$out>(1).to_vec(), sum_rows, "dtype sum rows");
+            assert_eq!(a.prod_with_dtype::<$out>(1).to_vec(), prod_rows, "dtype prod rows");
+
+            let empty: Tensor<$in, _, _> = rt::zeros(([0, 3], &dev));
+            assert_eq!(empty.sum_with_dtype::<$out>(()).to_scalar(), 0 as $out);
+            assert_eq!(empty.prod_with_dtype::<$out>(()).to_scalar(), 1 as $out);
+            assert_eq!(empty.sum_with_dtype::<$out>(0).to_vec(), vec![0 as $out; 3]);
+            assert_eq!(empty.prod_with_dtype::<$out>(0).to_vec(), vec![1 as $out; 3]);
+
+            let max = <$out>::MAX;
+            let overflow = rt::asarray((vec![max as $in, 1 as $in], &dev));
+            assert_eq!(overflow.sum_with_dtype::<$out>(()).to_scalar(), (max as u64).wrapping_add(1) as $out);
+            let overflow = rt::asarray((vec![max as $in, 2 as $in], &dev));
+            assert_eq!(overflow.prod_with_dtype::<$out>(()).to_scalar(), (max as u64).wrapping_mul(2) as $out);
+            if $signed {
+                let min = <$out>::MIN;
+                let a = rt::asarray((vec![min as $in, (1 as $in).wrapping_neg()], &dev));
+                assert_eq!(a.prod_with_dtype::<$out>(()).to_scalar(), min, "MIN * -1 wraps");
+            } else {
+                let a = rt::asarray((vec![max as $in, max as $in], &dev));
+                assert_eq!(a.prod_with_dtype::<$out>(()).to_scalar(), 1 as $out, "MAX * MAX wraps");
+            }
+
+            let trace = rt::asarray((vec![max as $in, 0 as $in, 0 as $in, 1 as $in], [2, 2].c(), &dev));
+            assert_eq!(trace.trace_with_dtype::<$out>(()).to_scalar(), (max as u64).wrapping_add(1) as $out);
+        }
+    };
+}
+
+integer_dtype_reduction_test!(reduce_dtype_i8, i16, i8, vec![127i16, 1, -128, -1, 256, -129], true);
+integer_dtype_reduction_test!(reduce_dtype_i16, i32, i16, vec![32767i32, 1, -32768, -1, 65536, -32769], true);
+integer_dtype_reduction_test!(
+    reduce_dtype_i32,
+    i64,
+    i32,
+    vec![2147483647i64, 1, -2147483648, -1, 4294967296, -2147483649],
+    true
+);
+integer_dtype_reduction_test!(reduce_dtype_i64, i64, i64, vec![i64::MAX, 1, i64::MIN, -1, 2, 3], true);
+integer_dtype_reduction_test!(
+    reduce_dtype_isize,
+    i64,
+    isize,
+    vec![isize::MAX as i64, 1, isize::MIN as i64, -1, 2, 3],
+    true
+);
+integer_dtype_reduction_test!(reduce_dtype_u8, u16, u8, vec![255u16, 1, 0, 2, 256, 257], false);
+integer_dtype_reduction_test!(reduce_dtype_u16, u32, u16, vec![65535u32, 1, 0, 2, 65536, 65537], false);
+integer_dtype_reduction_test!(reduce_dtype_u32, u64, u32, vec![4294967295u64, 1, 0, 2, 4294967296, 4294967297], false);
+integer_dtype_reduction_test!(reduce_dtype_u64, u64, u64, vec![u64::MAX, 1, 0, 2, 3, 4], false);
+integer_dtype_reduction_test!(reduce_dtype_usize, u64, usize, vec![usize::MAX as u64, 1, 0, 2, 3, 4], false);
+
+macro_rules! integer_dtype_split_test {
+    ($name:ident, $in:ty, $out:ty, $fill:expr) => {
+        #[test]
+        fn $name() {
+            require_device!();
+            let dev = DeviceCuda::new(0);
+            let fill: $out = $fill;
+
+            let n = 2048usize;
+            let mut data = vec![fill as $in; 1024 * n];
+            data[0] = 0;
+            let a = rt::asarray((data, &dev)).into_shape([1024, n]);
+            let per_output = (n as u64).wrapping_mul(fill as u64) as $out;
+            let mut expected = vec![per_output; 1024];
+            expected[0] = per_output.wrapping_sub(fill);
+            assert_eq!(a.sum_with_dtype::<$out>(1).to_vec(), expected, "thread-combine dtype sum");
+
+            let mut data = vec![1 as $in; 1024 * n];
+            data[512] = 2;
+            let a = rt::asarray((data, &dev)).into_shape([1024, n]);
+            let mut expected = vec![1 as $out; 1024];
+            expected[0] = 2;
+            assert_eq!(a.prod_with_dtype::<$out>(1).to_vec(), expected, "thread-combine dtype prod");
+
+            let n = 131072usize;
+            let mut data = vec![fill as $in; n * 8];
+            data[0] = 0;
+            let a = rt::asarray((data, &dev)).into_shape([n, 8]);
+            let per_output = (n as u64).wrapping_mul(fill as u64) as $out;
+            let mut expected = vec![per_output; 8];
+            expected[0] = per_output.wrapping_sub(fill);
+            assert_eq!(a.sum_with_dtype::<$out>(0).to_vec(), expected, "warp-combine dtype sum");
+
+            let mut data = vec![1 as $in; n * 8];
+            data[256 * 8] = 2;
+            let a = rt::asarray((data, &dev)).into_shape([n, 8]);
+            let mut expected = vec![1 as $out; 8];
+            expected[0] = 2;
+            assert_eq!(a.prod_with_dtype::<$out>(0).to_vec(), expected, "warp-combine dtype prod");
+        }
+    };
+}
+
+integer_dtype_split_test!(reduce_dtype_i8_split, i16, i8, i8::MAX);
+integer_dtype_split_test!(reduce_dtype_u8_split, u16, u8, u8::MAX);
+integer_dtype_split_test!(reduce_dtype_i16_split, i64, i16, i16::MAX);
+integer_dtype_split_test!(reduce_dtype_u16_split, u32, u16, u16::MAX);
+
+#[test]
+fn reduce_dtype_integer_preserves_gapped_refusal() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+    let a = rt::asarray((vec![1i64; 512], &dev));
+    // SAFETY: the layout addresses exactly the 512-element allocation.
+    let a = unsafe {
+        Tensor::new_unchecked(a.into_data(), Layout::<IxD>::new(vec![4, 8, 8], vec![128, 16, 1], 0).unwrap())
+    };
+    for message in [
+        a.sum_axes_f([1, 2]).unwrap_err(),
+        a.sum_with_dtype_f::<i32>([1, 2]).unwrap_err(),
+        a.prod_axes_f([1, 2]).unwrap_err(),
+        a.prod_with_dtype_f::<i32>([1, 2]).unwrap_err(),
+    ] {
+        assert!(format!("{message}").contains("contiguous block"), "{message}");
+    }
+}
+
+#[test]
+fn reduce_dtype_float_to_integer_uses_finite_representable_values() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+
+    let a = rt::asarray((vec![-3.9f64, 2.1, 127.0], &dev));
+    let cast: Vec<i8> = vec![-3.9f64, 2.1, 127.0].into_iter().map(|v| v as i8).collect();
+    let sum = cast.iter().fold(0u64, |acc, &v| acc.wrapping_add(v as u64)) as i8;
+    let prod = cast.iter().fold(1u64, |acc, &v| acc.wrapping_mul(v as u64)) as i8;
+    assert_eq!(a.sum_with_dtype::<i8>(()).to_scalar(), sum);
+    assert_eq!(a.prod_with_dtype::<i8>(()).to_scalar(), prod);
+
+    let b = rt::asarray((vec![0.9f32, 255.0, 256.0], &dev));
+    assert_eq!(b.sum_with_dtype::<u8>(()).to_scalar(), 255u8);
+    assert_eq!(b.prod_with_dtype::<u8>(()).to_scalar(), 0u8);
+
+    let c = rt::asarray((vec![1.0e18f64, -2.0, 3.0], &dev));
+    assert_eq!(c.sum_with_dtype::<i64>(()).to_scalar(), 1.0e18f64 as i64 + 1);
+    assert_eq!(c.prod_with_dtype::<i64>(()).to_scalar(), (1.0e18f64 as i64).wrapping_mul(-2).wrapping_mul(3));
+}

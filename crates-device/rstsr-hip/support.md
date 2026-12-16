@@ -100,20 +100,24 @@ crates share one physical implementation; see ADR-0018):
   architecture spellings are rejected).
 - **Reductions**: `sum`/`prod`/`min`/`max`/`trace` for the ten integer dtypes
   through 64 bits and `f32`/`f64`; integer `sum`/`prod` (including `trace`)
-  wrap modulo their width, and integer `min`/`max` use exact extrema. The CPU
+  and integer `cumsum`/`cumprod` scans, including explicit-dtype forms, wrap
+  modulo their output width, and integer `min`/`max` use exact extrema. The CPU
   reference devices instead panic on overflow in debug builds and wrap only in
   release builds.
   `count_nonzero` accepts real, integer, half and complex operands; complex
   `sum`/`prod`/`mean`/`l2_norm`/`var`/`std`, `all`/`any`, arg/nanarg,
-  floating-output `*_with_dtype`, and same-dtype `cumsum`/`cumprod` for
-  integer, `f32`/`f64` and `c32`/`c64` operands (including `include_initial`
-  and reversed/stepped/broadcast layouts) follow the shared device surface.
+  CPU-compatible explicit-dtype `sum`/`prod` output accumulators,
+  real-float-output `mean`/`var`/`std` `*_with_dtype`, and plain plus
+  explicit-dtype `cumsum`/`cumprod` for integer, `f32`/`f64` and `c32`/`c64`
+  operands (including `include_initial` and reversed/stepped/broadcast layouts)
+  follow the shared device surface.
   Complex scan parity is claimed only for finite, in-range inputs with
   component tolerances; overflowed products, IEEE specials/payloads, signed
-  zero and integer overflow are not exact CPU/GPU parity claims. `*_with_dtype`
-  scan accumulators are not implemented. An empty reduced axis raises
-  `InvalidValue` for `min`/`max`; an empty output with nonempty reduced axes
-  returns an empty tensor.
+  zero and overflowed complex products are not exact CPU/GPU parity claims.
+  Floating scans retain grouped Hillis–Steele/warp/chunk arithmetic and use
+  tolerance-based parity; integer scans are exact modulo their output width.
+  An empty reduced axis raises `InvalidValue` for `min`/`max`; an empty output
+  with nonempty reduced axes returns an empty tensor.
 - **Matmul**: all current routes (naive/tiled kernels, typed hipBLAS,
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report
@@ -253,11 +257,11 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 ## Test surface
 
-Real entries: `entry_row_hip` (shared core conformance, including plain
-cumulative scans), `entry_linalg_hip` (shared linalg conformance, including
+Real entries: `entry_row_hip` (shared core conformance, including plain and
+explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
 standard `eig`/`eigvals`), `entry_develop` (HIP contracts: expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
-regression, standard-eig, integer-reduction and complex-scan hardware
+regression, standard-eig, integer/complex dtype-reduction and scan hardware
 contracts, GEMM workspace selection, hipTensor capability probing, and
 mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected

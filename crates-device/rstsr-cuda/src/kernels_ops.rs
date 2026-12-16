@@ -1519,3 +1519,26 @@ extern "C" __global__ void rstsr_clip_g(
     let _go = order_output(d, exec)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod cast_tests {
+    use super::cast_expr_c;
+
+    #[test]
+    fn complex_to_real_remains_a_defensive_error() {
+        for (ta, tc) in [("rstsr_c32", "float"), ("rstsr_c64", "double"), ("rstsr_c32", "int")] {
+            let err = cast_expr_c(ta, tc, "x").unwrap_err();
+            assert!(format!("{err}").contains("complex-to-real cast has no kernel"), "{ta} -> {tc}: {err}");
+        }
+    }
+
+    #[test]
+    fn primitive_and_complex_cast_expressions_are_complete() {
+        assert_eq!(cast_expr_c("bool", "int", "x").unwrap(), "((int)((x) ? 1 : 0))");
+        assert_eq!(cast_expr_c("double", "rstsr_c32", "x").unwrap(), "rstsr_make_complex((float)(x), 0.0f)");
+        assert_eq!(
+            cast_expr_c("rstsr_c64", "rstsr_c32", "x").unwrap(),
+            "rstsr_make_complex((float)(x.re), (float)(x.im))"
+        );
+    }
+}
