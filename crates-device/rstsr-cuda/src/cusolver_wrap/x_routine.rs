@@ -313,6 +313,51 @@ mod tests {
         (d, h)
     }
 
+    #[cfg(not(rstsr_hip))]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn sizes_gesvd(
+        handle: cusolverDnHandle_t,
+        params: cusolverDnParams_t,
+        jobu: core::ffi::c_schar,
+        jobvt: core::ffi::c_schar,
+        a: *const core::ffi::c_void,
+        lda: i64,
+        s: *const core::ffi::c_void,
+        u: *mut core::ffi::c_void,
+        ldu: i64,
+        vt: *mut core::ffi::c_void,
+        ldvt: i64,
+    ) -> (usize, usize) {
+        let (mut d, mut h) = (0usize, 0usize);
+        // SAFETY: the pointers are test-owned device storage (or null)
+        let status = unsafe {
+            cusolverDnXgesvd_bufferSize(
+                handle,
+                params,
+                jobu,
+                jobvt,
+                6,
+                4,
+                cudaDataType::CUDA_R_64F,
+                a,
+                lda,
+                cudaDataType::CUDA_R_64F,
+                s,
+                cudaDataType::CUDA_R_64F,
+                u,
+                ldu,
+                cudaDataType::CUDA_R_64F,
+                vt,
+                ldvt,
+                cudaDataType::CUDA_R_64F,
+                &mut d,
+                &mut h,
+            )
+        };
+        crate::cusolver_wrap::check("gesvd query", status).unwrap();
+        (d, h)
+    }
+
     // [HIP] hipSOLVER has no `Xgesvd`; the address-independence probe of its
     // workspace query stays CUDA-only (the legacy query sees only `m` and `n`).
 
@@ -365,6 +410,50 @@ mod tests {
                 sizes_syevd(handle, params, null.cast(), 4, w_ptr),
                 "syevd odd"
             );
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            // 6x4 query fixture: k = min(6, 4) singular values
+            let s = rt::asarray((vec![0.0f64; 4], [4usize].c(), &device)).into_dim::<Ix1>();
+            // full-size U covers both jobs (the query reads only the address and ldu)
+            let u = rt::asarray((vec![0.0f64; 36], [6usize, 6].c(), &device)).into_dim::<Ix2>();
+            let vt = rt::asarray((vec![0.0f64; 16], [4usize, 4].c(), &device)).into_dim::<Ix2>();
+            let s_ptr = s.view().as_ptr().cast::<core::ffi::c_void>();
+            let u_ptr = u.view().as_ptr() as *mut core::ffi::c_void;
+            let vt_ptr = vt.view().as_ptr() as *mut core::ffi::c_void;
+            let (n7, n7v) = ('N' as core::ffi::c_schar, 'N' as core::ffi::c_schar);
+            let null_mut = core::ptr::null_mut::<core::ffi::c_void>();
+            // SAFETY: every pointer names test-owned device storage (or null)
+            unsafe {
+                assert_eq!(
+                    sizes_gesvd(handle, params, n7, n7v, base.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    sizes_gesvd(handle, params, n7, n7v, null.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    "gesvd"
+                );
+                assert_eq!(
+                    sizes_gesvd(handle, params, n7, n7v, odd.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    sizes_gesvd(handle, params, n7, n7v, null.cast(), 6, s_ptr, null_mut, 1, null_mut, 1),
+                    "gesvd odd"
+                );
+                // U/VT-bearing jobs: the row-major arm queries with null on the
+                // packed-scratch operands, so the null and live pointers must size
+                // the same workspace for 'S' and 'A' as well.
+                for (jobu, jobvt, ldu, ldvt) in [
+                    ('S' as core::ffi::c_schar, 'S' as core::ffi::c_schar, 6i64, 4i64),
+                    ('A' as core::ffi::c_schar, 'A' as core::ffi::c_schar, 6i64, 4i64),
+                ] {
+                    assert_eq!(
+                        sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, u_ptr, ldu, vt_ptr, ldvt),
+                        sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, null_mut, ldu, null_mut, ldvt),
+                        "gesvd U/VT-bearing job"
+                    );
+                    assert_ne!(
+                        sizes_gesvd(handle, params, jobu, jobvt, base.cast(), 6, s_ptr, u_ptr, ldu, vt_ptr, ldvt).0,
+                        0,
+                        "gesvd U/VT-bearing job allocates a device workspace"
+                    );
+                }
+            }
         }
     }
 }

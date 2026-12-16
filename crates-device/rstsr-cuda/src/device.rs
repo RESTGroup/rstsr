@@ -610,7 +610,11 @@ pub(crate) fn build_compute_capabilities(
                         }
                     },
                     ComputeOpFamily::Cusolver => {
-                        if !cusolver_available {
+                        #[cfg(rstsr_hip)]
+                        let cusolver_present = cusolver_available;
+                        #[cfg(not(rstsr_hip))]
+                        let cusolver_present = cusolver_version.is_some();
+                        if !cusolver_present {
                             (false, crate::backend::NO_SOLVER_DEVICE)
                         } else {
                             match cusolver_controls(output, mode, flags, cusolver_rt) {
@@ -768,7 +772,8 @@ impl<T: Copy> DeviceStorageAPI<T> for DeviceCuda {
 // lives on the op-impl level (`CudaDType`).
 impl<T: Copy> DeviceAPI<T> for DeviceCuda {}
 
-/// Display prints `cuda:<ordinal>`; `Debug` is the detailed form.
+/// Display prints the backend and ordinal (`cuda:<ordinal>` or `hip:<ordinal>`); `Debug` is the
+/// detailed form.
 impl core::fmt::Display for DeviceCuda {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         #[cfg(rstsr_hip)]
@@ -820,6 +825,19 @@ mod capabilities_tests {
         cutensor: Option<usize>,
         edit: impl FnOnce(&mut CudaRuntimeFlags),
     ) -> ComputeCapabilities {
+        caps_full(cc, cublas, cublaslt, cusolver, cusolver.is_some(), cutensor, edit)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn caps_full(
+        cc: (i32, i32),
+        cublas: Option<i32>,
+        cublaslt: Option<usize>,
+        cusolver: Option<i32>,
+        cusolver_available: bool,
+        cutensor: Option<usize>,
+        edit: impl FnOnce(&mut CudaRuntimeFlags),
+    ) -> ComputeCapabilities {
         let mut flags = CudaRuntimeFlags::default();
         edit(&mut flags);
         #[cfg(rstsr_hip)]
@@ -833,7 +851,7 @@ mod capabilities_tests {
             cublas,
             cublaslt,
             cusolver,
-            cusolver.is_some(),
+            cusolver_available,
             cutensor,
             &flags,
         )
@@ -904,6 +922,37 @@ mod capabilities_tests {
             .unwrap()
             .note
             .contains(crate::backend::NO_SOLVER_DEVICE));
+    }
+
+    /// cuSOLVER availability is independent of its version query: HIP gates on device
+    /// availability, while CUDA keeps the original version predicate.
+    #[test]
+    fn cusolver_availability_is_independent_of_the_version_query() {
+        // A version without device availability: HIP refuses; CUDA keeps its version predicate.
+        let version_only = caps_full((9, 0), Some(130_000), Some(130_000), Some(12_200), false, Some(20008), |_| {});
+        assert_eq!(version_only.cusolver_version, Some(12_200));
+        assert!(!version_only.cusolver_available);
+        #[cfg(rstsr_hip)]
+        {
+            let e = version_only.entry(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Effective).unwrap();
+            assert!(!e.resolvable);
+            assert!(e.note.contains(crate::backend::NO_SOLVER_DEVICE), "{}", e.note);
+        }
+        #[cfg(not(rstsr_hip))]
+        assert!(version_only.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Effective));
+
+        // Availability without a version query: HIP supports; the old CUDA predicate does not.
+        let available_only = caps_full((9, 0), Some(130_000), Some(130_000), None, true, Some(20008), |_| {});
+        assert_eq!(available_only.cusolver_version, None);
+        assert!(available_only.cusolver_available);
+        #[cfg(rstsr_hip)]
+        assert!(available_only.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Effective));
+        #[cfg(not(rstsr_hip))]
+        {
+            let e = available_only.entry(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Effective).unwrap();
+            assert!(!e.resolvable);
+            assert!(e.note.contains(crate::backend::NO_SOLVER_DEVICE), "{}", e.note);
+        }
     }
 
     /// The driver enable set participates: only the classic entries can serve, and an empty set

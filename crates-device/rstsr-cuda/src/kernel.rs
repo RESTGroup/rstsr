@@ -331,24 +331,44 @@ fn strict_fp() -> bool {
     *F.get_or_init(|| matches!(std::env::var(crate::backend::env_name("STRICT_FP")).as_deref(), Ok("1") | Ok("true")))
 }
 
-/// Library-fixed compile options. `arch` enters separately. On HIP the
-/// defaults (`-std`, the include path, the FMA policy) move into the
-/// structured `CompileOptions` fields at compile time, so only the caller's
-/// extras travel through the cache key (the key still carries them on CUDA).
+/// Effective compile options from the resolved inputs: every include path,
+/// the FMA policy and the caller's extras all travel through the cache key.
+/// `arch` enters separately on CUDA and in the HIP option list.
+#[cfg(rstsr_hip)]
+fn compile_options_with(extra: &[&str], includes: &[String], strict: bool) -> Vec<String> {
+    let mut opts: Vec<String> = vec!["-std=c++17".into()];
+    opts.extend(includes.iter().map(|d| format!("-I{d}")));
+    opts.extend(extra.iter().map(|s| s.to_string()));
+    opts.push(if strict { "-ffp-contract=off".into() } else { "-ffp-contract=fast".into() });
+    opts
+}
+
+#[cfg(not(rstsr_hip))]
+fn compile_options_with(extra: &[&str], includes: &[String], strict: bool) -> Vec<String> {
+    let mut opts: Vec<String> = vec!["--std=c++17".into()];
+    opts.extend(includes.iter().map(|d| format!("--include-path={d}")));
+    opts.extend(extra.iter().map(|s| s.to_string()));
+    if strict {
+        opts.push("--fmad=false".into());
+    }
+    #[cfg(debug_assertions)]
+    opts.push("-lineinfo".into());
+    opts
+}
+
+/// Library-fixed compile options for this process. `arch` enters separately.
 fn compile_options(extra: &[&str]) -> Vec<String> {
-    #[cfg(rstsr_hip)]
-    return extra.iter().map(|s| s.to_string()).collect();
-    #[cfg(not(rstsr_hip))]
-    {
-        let mut opts: Vec<String> = vec!["--std=c++17".into()];
-        opts.extend(nvrtc_include_dirs().iter().map(|d| format!("--include-path={d}")));
-        opts.extend(extra.iter().map(|s| s.to_string()));
-        if strict_fp() {
-            opts.push("--fmad=false".into());
-        }
-        #[cfg(debug_assertions)]
-        opts.push("-lineinfo".into());
-        opts
+    compile_options_with(extra, nvrtc_include_dirs(), strict_fp())
+}
+
+/// HIP: the structured hipRTC options built from the key's option list. Every
+/// effective input is already in `options`; no unkeyed structured field may
+/// add an include path or an FMA policy.
+#[cfg(rstsr_hip)]
+fn hip_compile_options(options: Vec<String>, arch: &str) -> CompileOptions {
+    CompileOptions {
+        options: options.into_iter().chain([format!("--offload-arch={arch}")]).collect(),
+        ..Default::default()
     }
 }
 
@@ -361,6 +381,7 @@ enum ArchRequest {
     Sm(u32),
     Compute(u32),
     /// HIP: one exact `gfx<N>` code-object target.
+    #[cfg(rstsr_hip)]
     Gfx(u32),
 }
 
@@ -432,9 +453,10 @@ fn arch_override() -> ArchRequest {
             Some(a) => a,
             None => {
                 eprintln!(
-                    "rstsr-{}: ignoring {}={raw:?}; expected auto, cubin, ptx, sm_XY, or compute_XY; using auto",
+                    "rstsr-{}: ignoring {}={raw:?}; expected {}; using auto",
                     crate::backend::BACKEND_LOWER,
-                    crate::backend::env_name("ARCH")
+                    crate::backend::env_name("ARCH"),
+                    expected_arch_spellings()
                 );
                 DEFAULT_REQUEST
             },
@@ -455,6 +477,7 @@ fn parse_arch_override(raw: &str) -> Option<ArchRequest> {
         "cubin" => Some(ArchRequest::Cubin),
         "ptx" => Some(ArchRequest::Ptx),
         _ => {
+            #[cfg(rstsr_hip)]
             if let Some(digits) = raw.strip_prefix("gfx") {
                 return arch_digits(digits).map(ArchRequest::Gfx);
             }
@@ -466,6 +489,18 @@ fn parse_arch_override(raw: &str) -> Option<ArchRequest> {
             }
             None
         },
+    }
+}
+
+/// The accepted `ARCH` spellings, for the warning on an unparsable value.
+fn expected_arch_spellings() -> &'static str {
+    #[cfg(rstsr_hip)]
+    {
+        "auto, cubin, or gfx<N>"
+    }
+    #[cfg(not(rstsr_hip))]
+    {
+        "auto, cubin, ptx, sm_XY, or compute_XY"
     }
 }
 
@@ -549,8 +584,6 @@ fn resolve_arch(
         ArchRequest::Ptx => Ok(KernelArch::Ptx(device)),
         ArchRequest::Sm(n) => Ok(KernelArch::Cubin(n)),
         ArchRequest::Compute(n) => Ok(KernelArch::Ptx(n)),
-        // the CUDA policy has no gfx request (arch_target refuses it)
-        ArchRequest::Gfx(_) => Err("RSTSR_CUDA_ARCH=gfx<N> is the HIP spelling; this CUDA                                     build resolves auto/cubin/sm_N/compute_N/ptx".to_string()),
     }
 }
 
@@ -695,14 +728,7 @@ impl CudaOrdinalObj {
         // *current* device and a non-default ordinal gets its own arch.
         #[cfg(rstsr_hip)]
         {
-            let options: Vec<String> = options.into_iter().chain([format!("--offload-arch={arch}")]).collect();
-            let opts = CompileOptions {
-                include_paths: nvrtc_include_dirs().to_vec(),
-                // RSTSR_CUDA_STRICT_FP: forbid FMA contraction (clang spelling)
-                fmad: (!strict_fp()).then_some(true),
-                options,
-                ..Default::default()
-            };
+            let opts = hip_compile_options(options, &arch);
             let code = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts)
                 .map_err(|e| rstsr_error!(DeviceError, "hipRTC compile failed for kernel `{}`: {e}", key.name))?;
             let bytes = match code {
@@ -1251,7 +1277,10 @@ mod tests {
         assert_eq!(parse_arch_override("ptx"), Some(ArchRequest::Ptx));
         assert_eq!(parse_arch_override("sm_80"), Some(ArchRequest::Sm(80)));
         assert_eq!(parse_arch_override("compute_120"), Some(ArchRequest::Compute(120)));
+        #[cfg(rstsr_hip)]
         assert_eq!(parse_arch_override("gfx1201"), Some(ArchRequest::Gfx(1201)));
+        #[cfg(not(rstsr_hip))]
+        assert_eq!(parse_arch_override("gfx1201"), None);
         // Only the documented spellings; a typo is warned about, not silently forced.
         for bad in [
             "AUTO",
@@ -1285,6 +1314,75 @@ mod tests {
         }
         assert!(KernelArch::Ptx(86).number() > KernelArch::Ptx(80).number());
         assert!(KernelArch::Ptx(86).number() < KernelArch::Ptx(90).number());
+    }
+
+    #[test]
+    #[cfg(not(rstsr_hip))]
+    fn cuda_arch_override_rejects_gfx_like_the_baseline() {
+        for raw in ["gfx1201", "gfx", "gfx0", "gfx1201:xnack-", "gfx12o1"] {
+            assert_eq!(parse_arch_override(raw), None, "{raw:?}");
+        }
+        assert_eq!(parse_arch_override("sm_86"), Some(ArchRequest::Sm(86)));
+        assert_eq!(parse_arch_override("compute_86"), Some(ArchRequest::Compute(86)));
+        assert_eq!(parse_arch_override("ptx"), Some(ArchRequest::Ptx));
+        assert_eq!(expected_arch_spellings(), "auto, cubin, ptx, sm_XY, or compute_XY");
+    }
+
+    #[test]
+    #[cfg(rstsr_hip)]
+    fn hip_options_key_strict_fp_and_include_paths() {
+        let includes = vec!["/opt/rocm/include".to_string()];
+        let fast = compile_options_with(&[], &includes, false);
+        let strict = compile_options_with(&[], &includes, true);
+        assert!(fast.contains(&"-ffp-contract=fast".to_string()), "{fast:?}");
+        assert!(strict.contains(&"-ffp-contract=off".to_string()), "{strict:?}");
+        assert!(!fast.contains(&"-ffp-contract=off".to_string()), "{fast:?}");
+        assert!(!strict.contains(&"-ffp-contract=fast".to_string()), "{strict:?}");
+        assert_ne!(fast, strict);
+        for opts in [&fast, &strict] {
+            assert!(opts.contains(&"-I/opt/rocm/include".to_string()), "{opts:?}");
+        }
+        let other_include = compile_options_with(&[], &["/other/include".to_string()], false);
+        assert_ne!(fast, other_include);
+
+        let key = |options: &[String]| KernelKey {
+            name: "k".to_string(),
+            source: "void k() {}".to_string(),
+            arch: KernelArch::Gfx(1201),
+            options: options.join("\u{1}"),
+        };
+        assert_ne!(key(&fast).disk_hash_with("1"), key(&strict).disk_hash_with("1"));
+        assert_ne!(key(&fast).disk_hash_with("1"), key(&other_include).disk_hash_with("1"));
+    }
+
+    #[test]
+    #[cfg(rstsr_hip)]
+    fn hip_compile_options_do_not_add_unkeyed_inputs() {
+        let key_options = compile_options_with(&["--extra"], &["/opt/rocm/include".to_string()], true);
+        let opts = hip_compile_options(key_options.clone(), "gfx1201");
+        let expected = key_options.iter().cloned().chain(["--offload-arch=gfx1201".to_string()]).collect::<Vec<_>>();
+        assert_eq!(opts, CompileOptions { options: expected, ..Default::default() });
+        assert!(opts.fmad.is_none());
+        assert!(opts.include_paths.is_empty());
+        assert!(opts.ftz.is_none());
+        assert!(opts.use_fast_math.is_none());
+        assert!(opts.arch.is_none());
+    }
+
+    #[test]
+    #[cfg(not(rstsr_hip))]
+    fn cuda_options_keep_fmad_and_include_semantics() {
+        let includes = vec!["/usr/local/cuda/include".to_string()];
+        let fast = compile_options_with(&[], &includes, false);
+        let strict = compile_options_with(&[], &includes, true);
+        assert!(!fast.iter().any(|o| o.starts_with("--fmad")), "{fast:?}");
+        assert!(strict.contains(&"--fmad=false".to_string()), "{strict:?}");
+        assert!(fast.contains(&"--include-path=/usr/local/cuda/include".to_string()), "{fast:?}");
+        assert!(strict.contains(&"--std=c++17".to_string()), "{strict:?}");
+        assert_eq!(fast.iter().any(|o| o == "-lineinfo"), cfg!(debug_assertions));
+        assert_ne!(fast, strict);
+        let other = compile_options_with(&[], &["/other/include".to_string()], false);
+        assert_ne!(fast, other);
     }
 
     #[test]

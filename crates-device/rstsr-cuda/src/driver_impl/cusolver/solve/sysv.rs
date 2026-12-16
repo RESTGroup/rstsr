@@ -116,15 +116,29 @@ where
         info: &InfoSlot,
     ) -> Result<()> {
         #[cfg(rstsr_hip)]
-        if nrhs > 0
-            && (core::any::TypeId::of::<T>() == core::any::TypeId::of::<f64>()
-                || core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f64>>()
-                || core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f32>>())
-        {
-            return Err(rstsr_error!(
-                UnImplemented,
-                "HIP SYSV: hipSOLVER's sytrs solve returns silent NaN results for complex dtypes (any nrhs >= 3 with the lower triangle); refusing c64/c32 and f64 solve_symmetric with a right-hand side (f32 passes; nrhs == 0 factor-only remains supported)"
-            ));
+        if nrhs > 0 {
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<f64>() {
+                return Err(rstsr_error!(
+                    UnImplemented,
+                    "HIP SYSV: refusing the f64 solve with a right-hand side before factorization: \
+                     hipSOLVER's Xsytrs solve returns NaN with success status on the established f64 \
+                     factorization systems; f64 nrhs == 0 factor-only remains supported"
+                ));
+            }
+            if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f64>>()
+                || core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f32>>()
+            {
+                let label =
+                    if core::any::TypeId::of::<T>() == core::any::TypeId::of::<Complex<f64>>() { "c64" } else { "c32" };
+                return Err(rstsr_error!(
+                    UnImplemented,
+                    "HIP SYSV: refusing the {label} solve with a right-hand side before factorization: \
+                     hipSOLVER's Xsytrs solve returns NaN with success status for complex-symmetric \
+                     systems at the manifest-family fixture through the lower triangle once nrhs >= 3 \
+                     (nrhs 1..=2 pass; finite synthetic controls pass for all nrhs); {label} nrhs == 0 \
+                     factor-only remains supported"
+                ));
+            }
         }
         // the CPU thunk checks A's leading dimension before anything runs; B's
         // was validated by the builder's `testify_ld` before the factorization
@@ -248,9 +262,37 @@ mod tests {
             // silent-NaN case), and the Hermitian form never falls back to ?sytrf.
             let err = solve(true, None).expect_err("HIP refuses c64 symmetric solve with a right-hand side");
             assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+            let msg = format!("{err:?}");
+            assert!(msg.contains("c64") && msg.contains("manifest-family") && msg.contains("nrhs >= 3"), "{msg}");
             let err = solve(false, None).expect_err("HIP refuses the Hermitian solve before any ?sytrf fallback");
             assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
         }
+    }
+
+    /// The f64 refusal is the established direct-FFI vendor failure, not the
+    /// complex manifest-family threshold; its message must say so.
+    #[test]
+    #[cfg(rstsr_hip)]
+    fn f64_sysv_refusal_names_its_established_failure() {
+        if !crate::registry::is_available() {
+            return;
+        }
+        let device = DeviceCuda::new(0);
+        let a = rt::asarray((vec![4.0f64, 2.0, 2.0, 3.0], [2usize, 2].c(), &device)).into_dim::<Ix2>();
+        let b = rt::asarray((vec![1.0f64, 0.0], [2usize, 1].c(), &device)).into_dim::<Ix2>();
+        let err = DSYSV::default()
+            .a(a.view())
+            .b(b.view())
+            .uplo(Lower)
+            .build()
+            .rstsr_unwrap()
+            .run()
+            .err()
+            .unwrap_or_else(|| panic!("HIP must refuse the f64 solve with a right-hand side"));
+        assert!(matches!(err.inner, RSTSRError::UnImplemented(_)), "{err:?}");
+        let msg = format!("{err:?}");
+        assert!(msg.contains("f64") && msg.contains("established"), "{msg}");
+        assert!(!msg.contains("nrhs >= 3"), "the f64 message must not claim the complex threshold: {msg}");
     }
 
     /// Both arms answer the same system: the generic pair and the legacy

@@ -57,11 +57,6 @@ use GesvdAtom as GesvdBound;
 /// scalar); the real workspace `rwork` is `min(m, n)` reals.
 #[cfg(rstsr_hip)]
 pub(crate) trait GesvdAtom: CudaBlasFloat<Real: CudaDType> + CusolverScalar {
-    /// The real scalar: of the singular values and of `rwork`.
-    type RVal: Copy;
-    /// The C element type of the data pointers (the scalar itself, or the
-    /// library's complex pair).
-    type CAtom: Copy;
     #[allow(clippy::too_many_arguments)]
     unsafe fn call(
         handle: cusolverDnHandle_t,
@@ -71,32 +66,29 @@ pub(crate) trait GesvdAtom: CudaBlasFloat<Real: CudaDType> + CusolverScalar {
         n: usize,
         a: *mut Self,
         lda: usize,
-        s: *mut Self::RVal,
+        s: *mut Self::Real,
         u: *mut Self,
         ldu: usize,
         vt: *mut Self,
         ldvt: usize,
-        work: *mut Self::CAtom,
+        work: *mut Self::Atom,
         lwork: usize,
-        rwork: *mut Self::RVal,
+        rwork: *mut Self::Real,
         info: *mut i32,
-    ) -> cusolverStatus_t;
+    ) -> Result<cusolverStatus_t>;
     /// The device workspace, in elements of the scalar.
     unsafe fn query(handle: cusolverDnHandle_t, m: usize, n: usize) -> Result<usize>;
 }
 
 #[cfg(rstsr_hip)]
 #[duplicate_item(
-    T                  call_entry                     query_entry                            rval   catom;
-    [f32]              [sys::cusolverDnSgesvd]        [sys::cusolverDnSgesvd_bufferSize]     [f32]  [f32];
-    [f64]              [sys::cusolverDnDgesvd]        [sys::cusolverDnDgesvd_bufferSize]     [f64]  [f64];
-    [Complex<f32>]     [sys::cusolverDnCgesvd]        [sys::cusolverDnCgesvd_bufferSize]     [f32]  [sys::cuComplex];
-    [Complex<f64>]     [sys::cusolverDnZgesvd]        [sys::cusolverDnZgesvd_bufferSize]     [f64]  [sys::cuDoubleComplex];
+    T                  call_entry                     query_entry;
+    [f32]              [sys::cusolverDnSgesvd]        [sys::cusolverDnSgesvd_bufferSize];
+    [f64]              [sys::cusolverDnDgesvd]        [sys::cusolverDnDgesvd_bufferSize];
+    [Complex<f32>]     [sys::cusolverDnCgesvd]        [sys::cusolverDnCgesvd_bufferSize];
+    [Complex<f64>]     [sys::cusolverDnZgesvd]        [sys::cusolverDnZgesvd_bufferSize];
 )]
 impl GesvdAtom for T {
-    type RVal = rval;
-    type CAtom = catom;
-
     #[allow(clippy::too_many_arguments)]
     unsafe fn call(
         handle: cusolverDnHandle_t,
@@ -106,44 +98,44 @@ impl GesvdAtom for T {
         n: usize,
         a: *mut Self,
         lda: usize,
-        s: *mut Self::RVal,
+        s: *mut Self::Real,
         u: *mut Self,
         ldu: usize,
         vt: *mut Self,
         ldvt: usize,
-        work: *mut Self::CAtom,
+        work: *mut Self::Atom,
         lwork: usize,
-        rwork: *mut Self::RVal,
+        rwork: *mut Self::Real,
         info: *mut i32,
-    ) -> cusolverStatus_t {
-        let cvt = |x: usize| -> core::ffi::c_int { x as core::ffi::c_int };
-        unsafe {
+    ) -> Result<cusolverStatus_t> {
+        let status = unsafe {
             call_entry(
                 handle,
                 jobu as core::ffi::c_schar,
                 jobvt as core::ffi::c_schar,
-                cvt(m),
-                cvt(n),
-                a.cast::<catom>(),
-                cvt(lda),
+                i32::try_from(m)?,
+                i32::try_from(n)?,
+                a.cast::<Self::Atom>(),
+                i32::try_from(lda)?,
                 s,
-                u.cast::<catom>(),
-                cvt(ldu),
-                vt.cast::<catom>(),
-                cvt(ldvt),
+                u.cast::<Self::Atom>(),
+                i32::try_from(ldu)?,
+                vt.cast::<Self::Atom>(),
+                i32::try_from(ldvt)?,
                 work,
-                cvt(lwork),
+                i32::try_from(lwork)?,
                 rwork,
                 info,
             )
-        }
+        };
+        Ok(status)
     }
 
     unsafe fn query(handle: cusolverDnHandle_t, m: usize, n: usize) -> Result<usize> {
         let mut lwork: core::ffi::c_int = 0;
-        let status = unsafe { query_entry(handle, m as core::ffi::c_int, n as core::ffi::c_int, &mut lwork) };
+        let status = unsafe { query_entry(handle, i32::try_from(m)?, i32::try_from(n)?, &mut lwork) };
         check("gesvd buffer size", status)?;
-        Ok(lwork.max(0) as usize)
+        Ok(usize::try_from(lwork)?)
     }
 }
 
@@ -216,7 +208,7 @@ unsafe fn gesvd_ffi<T: GesvdBound>(
     n: usize,
     a: *mut T,
     lda: usize,
-    s: *mut T::RVal,
+    s: *mut T::Real,
     u: *mut T,
     ldu: usize,
     vt: *mut T,
@@ -225,10 +217,10 @@ unsafe fn gesvd_ffi<T: GesvdBound>(
     workspace: &mut XWorkspace,
     info: &InfoSlot,
 ) -> Result<cusolverStatus_t> {
-    let work = workspace.device_ptr_mut().cast::<T::CAtom>();
-    let rwork = workspace.device_ptr_mut().byte_add(lwork * core::mem::size_of::<T::CAtom>()).cast::<T::RVal>();
+    let work = workspace.device_ptr_mut().cast::<T::Atom>();
+    let rwork = workspace.device_ptr_mut().byte_add(lwork * core::mem::size_of::<T::Atom>()).cast::<T::Real>();
     // SAFETY: the caller guarantees the pointers and the workspace
-    Ok(unsafe {
+    let status = unsafe {
         T::call(
             handle,
             jobu,
@@ -247,7 +239,8 @@ unsafe fn gesvd_ffi<T: GesvdBound>(
             rwork,
             info.device_ptr().cast::<i32>(),
         )
-    })
+    }?;
+    Ok(status)
 }
 
 /// The LAPACKE `_work` tier of `gesvd`: the layout branch of the CPU thunk.
@@ -651,7 +644,7 @@ where
                 let lwork = unsafe { T::query(raw_handle, m, n)? };
                 let rwork_elems = m.min(n).max(1);
                 let work_bytes =
-                    lwork * core::mem::size_of::<T::CAtom>() + rwork_elems * core::mem::size_of::<T::RVal>();
+                    lwork * core::mem::size_of::<T::Atom>() + rwork_elems * core::mem::size_of::<T::Real>();
                 (XWorkspace::new_f(device, work_bytes, 0)?, lwork)
             };
             // reborrow the optional outputs: the closure may run per rule
