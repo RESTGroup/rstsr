@@ -220,6 +220,8 @@ where
     let exec = device.stream();
     let _ga = crate::kernel::order_input(a, exec)?;
     let _gb = crate::kernel::order_input(b, exec)?;
+    // An initialized destination may live on another stream; order it before the launch as well.
+    let _gc = crate::kernel::order_input(c, exec)?;
 
     let disc = format!("{}|L{lanes}|B{block}|conj", T::CNAME);
     let complex = crate::dtype::is_complex_cname(T::CNAME);

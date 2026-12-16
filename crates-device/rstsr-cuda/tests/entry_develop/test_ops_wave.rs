@@ -1341,7 +1341,8 @@ fn core_consume_rem_forms() {
     assert_eq!(host(&rt::rem(og2, 3i32)), vec![1, -1, 0], "owned % scalar");
 
     // zero divisor and MIN % -1 are defined as 0 (NumPy); the CPU device
-    // would panic in a debug build, so these cells are pinned
+    // would panic in a debug build, so these cells are pinned. The owned-left
+    // cells take LConsume, the owned-right cells RConsume.
     let zg = rt::asarray((vec![5i32, -5], &dg));
     let z0 = rt::asarray((vec![0i32, 0], &dg));
     assert_eq!(host(&rt::rem(zg, &z0)), vec![0, 0], "rem by zero");
@@ -1353,6 +1354,23 @@ fn core_consume_rem_forms() {
     assert_eq!(host(&rt::rem(mini8, &onei8)), vec![0], "rem i8 MIN % -1");
     let minus_one_owned = rt::asarray((vec![-1i32], &dg));
     assert_eq!(host(&(i32::MIN % minus_one_owned)), vec![0], "scalar MIN % owned -1");
+
+    // true owned-right route (`rt::rem(&a, owned_b)` -> RConsume)
+    let zg_r = rt::asarray((vec![5i32, -5], &dg));
+    let z0_r = rt::asarray((vec![0i32, 0], &dg));
+    assert_eq!(host(&rt::rem(&zg_r, z0_r)), vec![0, 0], "rem owned-right by zero");
+    let ming_r = rt::asarray((vec![i32::MIN, 5], &dg));
+    let mone_r = rt::asarray((vec![-1i32, -1], &dg));
+    assert_eq!(host(&rt::rem(&ming_r, mone_r)), vec![0, 0], "rem owned-right MIN % -1");
+    let mini8_r = rt::asarray((vec![i8::MIN], &dg));
+    let onei8_r = rt::asarray((vec![-1i8], &dg));
+    assert_eq!(host(&rt::rem(&mini8_r, onei8_r)), vec![0], "rem owned-right i8 MIN % -1");
+
+    // scalar-left route zero cases (`x % owned_b` -> OpRConsumeRemAPI::op_muta_numb)
+    let z0_scalar = rt::asarray((vec![0i32, 0], &dg));
+    assert_eq!(host(&(5i32 % z0_scalar)), vec![0, 0], "scalar % owned zero divisor");
+    let vals_scalar = rt::asarray((vec![7i32, -7], &dg));
+    assert_eq!(host(&(0i32 % vals_scalar)), vec![0, 0], "scalar zero % owned");
     // float zero divisor stays NaN (NumPy)
     let fz = rt::asarray((vec![1.5f64], &dg));
     let fz0 = rt::asarray((vec![0.0f64], &dg));

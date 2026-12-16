@@ -1,6 +1,34 @@
 use crate::prelude_dev::*;
 use core::mem::transmute;
 
+/// Fresh result layout for `vecdot` and `ext_vecdot`.
+///
+/// Keeps the binary-op layout while it is alias-free and the contraction is non-empty; an empty
+/// contraction (which still writes one value per output) or a broadcast result would otherwise
+/// underallocate and alias, so those fall back to the dense default order.
+pub(crate) fn vecdot_result_layout<D>(
+    lam_b: &Layout<D>,
+    lbm_b: &Layout<D>,
+    contracted_empty: bool,
+    default_order: FlagOrder,
+) -> Result<Layout<D>>
+where
+    D: DimDevAPI,
+{
+    let layout = match TensorIterOrder::default() {
+        TensorIterOrder::C => return Ok(lam_b.shape().c()),
+        TensorIterOrder::F => return Ok(lam_b.shape().f()),
+        _ => get_layout_for_binary_op(lam_b, lbm_b, default_order)?,
+    };
+    if contracted_empty || layout.is_broadcasted() {
+        return Ok(match default_order {
+            FlagOrder::RowMajor => lam_b.shape().c(),
+            FlagOrder::ColMajor => lam_b.shape().f(),
+        });
+    }
+    Ok(layout)
+}
+
 /// Vector dot product of two arrays.
 ///
 /// Let $\mathbf{a}$ be a vector in `a` and $\mathbf{b}$ be
@@ -294,22 +322,7 @@ where
     let default_order = a.device().default_order();
     let (lam_b, lbm_b) = broadcast_layout(&lam, &lbm, default_order)?;
     // generate output layout
-    let layout_c = match TensorIterOrder::default() {
-        TensorIterOrder::C => lam_b.shape().c(),
-        TensorIterOrder::F => lam_b.shape().f(),
-        _ => {
-            if las.size() == 0 {
-                // An empty contraction still has one zero per output. Do not inherit an
-                // underallocated zero-stride result layout from the empty broadcast parts.
-                match default_order {
-                    FlagOrder::RowMajor => lam_b.shape().c(),
-                    FlagOrder::ColMajor => lam_b.shape().f(),
-                }
-            } else {
-                get_layout_for_binary_op(&lam_b, &lbm_b, default_order)?
-            }
-        },
-    };
+    let layout_c = vecdot_result_layout(&lam_b, &lbm_b, las.size() == 0, default_order)?;
     let mut storage_c = device.uninit_impl(layout_c.bounds_index()?.1)?;
     device.vecdot(storage_c.raw_mut(), &layout_c, a.raw(), a.layout(), b.raw(), b.layout(), &axes_a, &axes_b)?;
     // SAFETY: `device.vecdot` above wrote every element of `layout_c`, covering

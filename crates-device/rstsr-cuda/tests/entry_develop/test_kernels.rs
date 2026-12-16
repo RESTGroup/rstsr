@@ -864,6 +864,80 @@ fn vecdot_empty_from_offset_strided_foreign_stream() {
     assert_eq!(host_nd(&storage), vec![7., 0., 0., 0., 7., 7., 0., 0., 0., 7.]);
 }
 
+#[test]
+fn vecdot_nonempty_from_dense_foreign_stream() {
+    require_cuda!();
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+
+    let dcpu = DeviceCpuSerial::default();
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::arange((0.0f64, 12.0, 1.0, &dcpu)).into_shape([4, 3]);
+    let b_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::arange((12.0f64, 24.0, 1.0, &dcpu)).into_shape([4, 3]);
+    let want = rt::vecdot(&a_cpu, &b_cpu, None).to_vec();
+
+    // Operands live on the execution stream; the destination is allocated on stream 1.
+    let a: Tensor<f64, _, _> = rt::arange((0.0f64, 12.0, 1.0, &d2)).into_shape([4, 3]);
+    let b: Tensor<f64, _, _> = rt::arange((12.0f64, 24.0, 1.0, &d2)).into_shape([4, 3]);
+
+    // Warm the kernel cache so the ordering probe launches immediately.
+    let mut warm: Tensor<f64, _, _> = rt::zeros(([4], &d1));
+    rt::vecdot_from(&mut warm, &a, &b, None);
+    assert_eq!(host_vec1(&warm), want, "warm-up");
+
+    let mut c: Tensor<f64, _, _> = rt::zeros(([4], &d1));
+    let stale: Tensor<f64, _, _> = rt::full(([1], -1.0f64, &d1));
+    let c_ptr = c.storage_mut().raw_mut().device_ptr_mut() as u64;
+    let stale_ptr = stale.storage().raw().device_ptr() as u64;
+    d1.synchronize();
+
+    // Keep stream 1 blocked at a host callback, with a raw destination overwrite queued behind it.
+    // Raw copies do not update the buffer's write-event bookkeeping, so only the kernel's
+    // destination ordering can make the stream-2 launch wait for that overwrite.
+    unsafe extern "C" fn hold_stream(arg: *mut std::ffi::c_void) {
+        let flag = unsafe { &*(arg as *const std::sync::atomic::AtomicBool) };
+        while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+    struct ReleaseFlag<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for ReleaseFlag<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+    unsafe {
+        cudarc::driver::result::stream::launch_host_function(
+            d1.stream().inner().cu_stream(),
+            hold_stream,
+            &*flag as *const _ as *mut std::ffi::c_void,
+        )
+        .unwrap();
+    }
+    let release = ReleaseFlag(&*flag);
+    unsafe {
+        cudarc::driver::result::memcpy_dtod_async(c_ptr, stale_ptr, 8, d1.stream().inner().cu_stream()).unwrap();
+    }
+
+    // Destination allocation belongs to stream 1; the kernel executes on stream 2.
+    c.device_mut().set_stream(d2.stream().clone());
+    rt::vecdot_from(&mut c, &a, &b, None);
+    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+    probe.record(d2.stream().inner()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let ran_before_release = probe.try_is_complete().unwrap();
+
+    drop(release);
+    let got = host_vec1(&c);
+    assert!(!ran_before_release, "vecdot ran before the destination allocation stream's pending write");
+    assert_eq!(got, want, "non-empty dense vecdot_from on a foreign stream");
+}
+
 /* #endregion */
 
 /* #region unary reductions */
