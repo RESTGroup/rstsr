@@ -1,45 +1,43 @@
-//! One-time stderr notice for mixed-dtype matmul that ran on the naive kernel.
+//! Private per-backend notice for mixed-dtype matmul that ran on the naive kernel.
 //!
-//! CUDA, HIP and the six BLAS backends all depend on this crate, so the gate lives here: a
-//! literal once-per-process notice shared by every linked backend. The first backend that runs a
-//! mixed-dtype product on its naive kernel prints its own crate name (`rstsr-cuda`, `rstsr-hip`,
-//! `rstsr-openblas`, ...); later backends and later calls stay silent. As usual for a process-wide
-//! static, multiple linked copies of this crate (for example separate dylibs or versions) each
-//! carry their own gate.
+//! CUDA and HIP share this matmul source by symlink, but each backend crate compiles its own copy
+//! and therefore its own private [`Once`] gate: a backend prints at most one line per process,
+//! labelled by its crate name (`rstsr-cuda`, `rstsr-hip`), and later calls on that backend stay
+//! silent. A process linking several backends may receive one line from each.
 //!
-//! The predicate is [`TypeId`] inequality over the full storage triple, not C
-//! type-name equality: `i64` and `isize` share one CUDA C name but are different dtypes here.
-//! Emission is tied to the actual successful naive route, never to a static "no accelerated plan"
-//! classification; resolution queries, empty outputs, invalid triples and errors stay silent.
-//! Same-dtype naive routes (for example a layout fallback or an integer product) do not warn.
+//! The predicate is [`TypeId`] inequality over the full storage triple, not C type-name equality:
+//! `i64` and `isize` share one CUDA C name but are different dtypes here. Emission is tied to the
+//! actual successful naive route, never to a static "no accelerated plan" classification;
+//! resolution queries, empty outputs, invalid triples and errors stay silent. Same-dtype naive
+//! routes (for example a layout fallback or an integer product) do not warn.
 //!
 //! The message is backend-only and deliberately omits the dtype triple, shape and operand order:
 //! a ColMajor or vector-shaped BLAS product can swap operands before the naive helper runs, and
 //! the one-time line cannot identify later calls anyway. It is unconditional and independent of
 //! route tracing. CPU serial/Faer devices do not call this helper, and bare-metal `no_std` builds
-//! exclude this std-only crate, so both stay silent. This module is additive public API and is not
-//! re-exported from the prelude.
+//! exclude this std-only source, so both stay silent. The module and its gate are private to the
+//! backend crate.
 
 use core::any::TypeId;
 use std::io::Write;
 use std::sync::Once;
 
 /// The backend-independent body of the mixed-dtype naive-matmul notice.
-const NOTICE_BODY: &str = "mixed-dtype matmul ran on the naive kernel; cast operands and output to the same supported dtype to use an accelerated path when available (this notice is printed once per process)";
+const NOTICE_BODY: &str = "mixed-dtype matmul ran on the naive kernel; cast operands and output to the same supported dtype to use an accelerated path when available (this notice is printed once per backend per process)";
 
-/// The one gate shared by every backend linked against this crate.
+/// The private gate for the backend crate compiling this source.
 static MIXED_NAIVE_MATMUL_ONCE: Once = Once::new();
 
 /// Whether `TA x TB -> TC` is a mixed storage triple.
 ///
-/// True when the full [`TypeId`] triple is not all the same type; C type-name
-/// equality is intentionally not used.
-pub fn is_mixed_dtype_triple<TA: 'static, TB: 'static, TC: 'static>() -> bool {
+/// True when the full [`TypeId`] triple is not all the same type; C type-name equality is
+/// intentionally not used.
+pub(super) fn is_mixed_dtype_triple<TA: 'static, TB: 'static, TC: 'static>() -> bool {
     !(TypeId::of::<TA>() == TypeId::of::<TB>() && TypeId::of::<TB>() == TypeId::of::<TC>())
 }
 
 /// The exact notice line for `backend` (a crate name such as `rstsr-cuda`), without a newline.
-pub fn mixed_naive_matmul_line(backend: &str) -> String {
+fn mixed_naive_matmul_line(backend: &str) -> String {
     format!("{backend}: {NOTICE_BODY}")
 }
 
@@ -49,7 +47,7 @@ pub fn mixed_naive_matmul_line(backend: &str) -> String {
 /// failure is returned as `false` and still consumes the gate, so a broken sink is not retried.
 /// Passing a fresh [`Once`] makes the gate injectable for tests; production code uses the shared
 /// module-level gate through [`warn_mixed_naive_matmul`].
-pub fn emit_mixed_naive_matmul_notice(once: &Once, sink: &mut dyn Write, backend: &str) -> bool {
+fn emit_mixed_naive_matmul_notice(once: &Once, sink: &mut dyn Write, backend: &str) -> bool {
     if once.is_completed() {
         return false;
     }
@@ -64,26 +62,23 @@ pub fn emit_mixed_naive_matmul_notice(once: &Once, sink: &mut dyn Write, backend
     emitted
 }
 
-/// Print the notice to stderr at most once per process.
-///
-/// This non-generic wrapper owns the single [`Once`] gate; backends call it through
-/// [`notify_mixed_naive_matmul`] or after their naive kernel returns successfully.
+/// Print the notice to stderr at most once per process for the backend crate compiling this source.
 #[cold]
 #[inline(never)]
-pub fn warn_mixed_naive_matmul(backend: &str) {
+fn warn_mixed_naive_matmul(backend: &str) {
     let stderr = std::io::stderr();
     let mut sink = stderr.lock();
     let _ = emit_mixed_naive_matmul_notice(&MIXED_NAIVE_MATMUL_ONCE, &mut sink, backend);
 }
 
-/// Notify once per process if `TA x TB -> TC` is mixed and the naive kernel actually served the
-/// product.
+/// Notify once per process for this backend crate if `TA x TB -> TC` is mixed and the naive kernel
+/// actually served the product.
 ///
 /// The caller invokes this after the naive route succeeds; the generic wrapper only evaluates the
 /// pure triple predicate and delegates to the non-generic once gate. `backend` is the compiling
 /// crate's label (`env!("CARGO_PKG_NAME")`).
 #[inline]
-pub fn notify_mixed_naive_matmul<TA: 'static, TB: 'static, TC: 'static>(backend: &str) {
+pub(super) fn notify_mixed_naive_matmul<TA: 'static, TB: 'static, TC: 'static>(backend: &str) {
     if is_mixed_dtype_triple::<TA, TB, TC>() {
         warn_mixed_naive_matmul(backend);
     }
@@ -92,6 +87,7 @@ pub fn notify_mixed_naive_matmul<TA: 'static, TB: 'static, TC: 'static>(backend:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use half::{bf16, f16};
     use num::Complex;
     use std::io;
     use std::sync::Barrier;
@@ -101,11 +97,11 @@ mod tests {
         assert!(!is_mixed_dtype_triple::<f32, f32, f32>());
         assert!(!is_mixed_dtype_triple::<f64, f64, f64>());
         assert!(!is_mixed_dtype_triple::<Complex<f32>, Complex<f32>, Complex<f32>>());
-        assert!(!is_mixed_dtype_triple::<half::f16, half::f16, half::f16>());
+        assert!(!is_mixed_dtype_triple::<f16, f16, f16>());
         assert!(!is_mixed_dtype_triple::<i64, i64, i64>());
         assert!(is_mixed_dtype_triple::<f32, f64, f64>());
-        assert!(is_mixed_dtype_triple::<half::f16, half::f16, f32>());
-        assert!(is_mixed_dtype_triple::<half::bf16, half::bf16, f32>());
+        assert!(is_mixed_dtype_triple::<f16, f16, f32>());
+        assert!(is_mixed_dtype_triple::<bf16, bf16, f32>());
         assert!(is_mixed_dtype_triple::<Complex<f32>, Complex<f64>, Complex<f64>>());
         assert!(is_mixed_dtype_triple::<Complex<f64>, Complex<f64>, Complex<f32>>());
         assert!(is_mixed_dtype_triple::<i8, i16, i32>());
@@ -122,12 +118,13 @@ mod tests {
         assert_eq!(
             cuda,
             "rstsr-cuda: mixed-dtype matmul ran on the naive kernel; cast operands and output to the same supported \
-             dtype to use an accelerated path when available (this notice is printed once per process)"
+             dtype to use an accelerated path when available (this notice is printed once per backend per process)"
         );
         assert_eq!(
             openblas,
             "rstsr-openblas: mixed-dtype matmul ran on the naive kernel; cast operands and output to the same \
-             supported dtype to use an accelerated path when available (this notice is printed once per process)"
+             supported dtype to use an accelerated path when available (this notice is printed once per backend per \
+             process)"
         );
         for line in [&cuda, &openblas] {
             assert!(!line.contains('@'), "notice should not show an operand order: {line}");

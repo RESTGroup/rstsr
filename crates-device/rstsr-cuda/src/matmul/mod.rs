@@ -8,6 +8,7 @@ pub(crate) mod inner;
 pub mod tensor;
 
 mod flags;
+mod notice;
 
 pub use drivers::GemmDriver;
 pub use flags::{MatMulDrivers, MatMulUseSyrk};

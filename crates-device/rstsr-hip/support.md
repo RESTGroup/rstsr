@@ -156,9 +156,10 @@ crates share one physical implementation; see ADR-0018):
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report
   (`Display` of `ComputeCapabilities` names HIP libraries and `gfx` arch). A
-  mixed-dtype product that actually completes on the naive kernel prints the
-  shared one-time backend-only stderr notice (label `rstsr-hip`, once per
-  process across CUDA/HIP/BLAS, independent of `RSTSR_HIP_LOG` and
+  mixed-dtype product that actually completes on the naive kernel prints a
+  per-backend one-time backend-only stderr notice (label `rstsr-hip`, at most
+  once per `rstsr-hip` per process; other backends linked in the same process
+  carry their own gates, and it is independent of `RSTSR_HIP_LOG` and
   `RSTSR_HIP_GATE`); resolution queries, empty outputs and errors stay silent.
 - **Indexing and searching**: `index_select`, `index_put` (duplicate
   destinations keep the last occurrence in the host `indices` list),

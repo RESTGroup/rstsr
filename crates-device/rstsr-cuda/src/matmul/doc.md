@@ -9,7 +9,7 @@ One call therefore serves `f32`/`f64`/complex/half products on the tensor cores,
 mixed dtypes on the kernels, and whatever layout cuBLAS cannot express on the kernels that can.
 Which routine ran is one flag away ([`CudaRuntimeFlags::trace_matmul`]), and which routines are
 allowed is another ([`CudaRuntimeFlags::matmul_drivers`]). A mixed-dtype product that actually
-runs on the naive kernel also prints a one-time, backend-only stderr notice (see
+runs on the naive kernel also prints a per-backend one-time, backend-only stderr notice (see
 [Mixed-dtype naive notice](#mixed-dtype-naive-notice)); route tracing remains the opt-in
 per-attempt record.
 
@@ -263,8 +263,8 @@ no `Mul` bound, and the naive kernel casts each operand to the output type (the 
 `f32` for a half output, the output type otherwise) and rounds once. The product is exact for
 integers (modulo overflow) and within one rounding of the CPU kernel for the real types; it is
 DRAM-bound, which is why the naive driver runs last. When a mixed triple actually runs on the naive
-kernel, it triggers the [one-time notice](#mixed-dtype-naive-notice); callers that keep one dtype
-throughout never see it.
+kernel, it triggers the [per-backend one-time notice](#mixed-dtype-naive-notice); callers that
+keep one dtype throughout never see it.
 
 ## Runtime dtype validity and batch rank
 
@@ -303,10 +303,10 @@ the block cap is not an error, it just routes to the fallback.
 ## Mixed-dtype naive notice
 
 A mixed-dtype product that actually runs on the naive kernel prints one backend-only stderr line
-per process once the launch and output ordering succeed:
+per backend per process once the launch and output ordering succeed:
 
 ```text
-rstsr-cuda: mixed-dtype matmul ran on the naive kernel; cast operands and output to the same supported dtype to use an accelerated path when available (this notice is printed once per process)
+rstsr-cuda: mixed-dtype matmul ran on the naive kernel; cast operands and output to the same supported dtype to use an accelerated path when available (this notice is printed once per backend per process)
 ```
 
 “Mixed” is full-triple [`TypeId`](core::any::TypeId) inequality (`!(TA == TB == TC)`), not CUDA C
@@ -322,17 +322,19 @@ Resolution stays silent (`resolve_matmul*` reports `Naive` without printing); em
 invalid dtype/layout/rule errors, and hard errors or exhaustion print nothing. Same-dtype naive
 routes (same-dtype layout fallback, integer products, same-dtype half fallback, forced naive on one
 dtype) do not warn. CPU serial and Faer devices do not call this helper, and bare-metal `no_std`
-builds exclude the std-only `rstsr-blas-traits` crate, so those users stay silent as well.
+builds exclude the std-only CUDA/HIP and BLAS crates, so those users stay silent as well.
 
-The gate is shared once-per-process state in `rstsr-blas-traits::matmul_notice`: CUDA, HIP and the
-six BLAS backends share it, so only the first backend to run a mixed naive product prints its label
-(`rstsr-cuda`, `rstsr-hip`, `rstsr-openblas`, ...); later backends and calls stay silent. A separate
-linked copy of `rstsr-blas-traits` carries its own gate. The notice is unconditional (no flag or
-environment variable) and independent of [`trace_matmul`](#trace_matmul): with tracing on, the
-per-attempt trace lines print during dispatch and the one-time notice follows; it never suppresses
-or replaces the trace. The message is backend-only and omits the triple, shape and operand order
-because the one-time line cannot identify later calls, and per-call route and triple details remain
-available from `trace_matmul`.
+The gate is private per-backend-crate state: CUDA and HIP share this source by symlink but compile
+their own copy of the `Once` gate, and each BLAS device crate compiles its own inline gate in the
+shared BLAS matmul source. Each backend prints at most one line per process with its own label
+(`rstsr-cuda`, `rstsr-hip`, `rstsr-openblas`, ...), so a process that links several backends may
+print one line from each; later calls on the same backend stay silent. A separate linked copy of a
+backend crate carries its own gate. The notice is unconditional (no flag or environment variable)
+and independent of [`trace_matmul`](#trace_matmul): with tracing on, the per-attempt trace lines
+print during dispatch and the per-backend one-time notice follows; it never suppresses or replaces
+the trace. The message is backend-only and omits the triple, shape and operand order because the
+one-time line cannot identify later calls, and per-call route and triple details remain available
+from `trace_matmul`.
 
 ## The symmetric form
 
@@ -382,8 +384,8 @@ Rules are tried in order; a rule that does not fit the triple advances silently,
 the list is an error naming the triple, the shape, the output type the rules were keyed on, every
 rule and every route's reason, and the `matmul_drivers` and `workspace_policy` knobs. Nothing was
 enqueued. This silence is about rule applicability: a fitting rule whose mixed-dtype product
-actually runs on the naive route prints the [one-time notice](#mixed-dtype-naive-notice) after
-success; errors and exhaustion are unchanged.
+actually runs on the naive route prints the [per-backend one-time notice](#mixed-dtype-naive-notice)
+after success; errors and exhaustion are unchanged.
 [`rt::matmul`] panics with it, [`rt::matmul_f`] returns it:
 
 ```text
@@ -483,7 +485,8 @@ A rule that does not fit the type triple advances **silently**: the list is a fa
 warning mechanism. The failure message reports every rule that was tried (see
 [Exhaustion](#exhaustion)); the trace reports the routes that were reached. The list is finite:
 exhausting it is an error, not a downgrade. A fitting rule whose mixed-dtype product ends on the
-naive route still prints the [one-time notice](#mixed-dtype-naive-notice) after success.
+naive route still prints the [per-backend one-time notice](#mixed-dtype-naive-notice) after
+success.
 
 [`ComputeRule::for_all`] expands one mode across all six supported output types and
 [`ComputeRule::for_types`] across an explicit list, so a user need not hand-write one row per type
@@ -837,7 +840,7 @@ when a fixed count was requested; the route (`syrk`, `cublasLt`, `cublasEx`, `cu
 
 Trace is opt-in and per attempt. The [mixed-dtype naive notice](#mixed-dtype-naive-notice) is
 separate and unconditional: it does not suppress or replace trace, and when trace is on, the
-per-attempt lines print during dispatch before the one-time notice.
+per-attempt lines print during dispatch before the per-backend one-time notice.
 
 ## Which driver serves which policy
 
@@ -957,7 +960,7 @@ streams of one ordinal never share it (see [Workspace policy](#workspace-policy)
 `libcublas` is checked once per stream and a missing `libcublasLt` once per ordinal, both cached:
 the drivers decline from then on, and the only missing-library signal is one panic message on
 stderr (a mixed product that then lands on the naive route also prints the
-[one-time notice](#mixed-dtype-naive-notice)).
+[per-backend one-time notice](#mixed-dtype-naive-notice)).
 
 # Numerics
 
@@ -970,8 +973,8 @@ stderr (a mixed product that then lands on the naive route also prints the
   to `f64` first, mixed complex widths cast both components to the output width, and a complex
   operand with a non-complex output is refused before launch. The runtime-rank fallback performs
   the same arithmetic and casts as the templated kernel. The first mixed product served by the
-  naive kernel also prints the [one-time notice](#mixed-dtype-naive-notice); it is informational
-  and changes no arithmetic.
+  naive kernel also prints the [per-backend one-time notice](#mixed-dtype-naive-notice); it is
+  informational and changes no arithmetic.
 - Integer products wrap on overflow, with C semantics, as NumPy does; the CPU reference devices
   panic in debug builds.
 - The additions of a product are not in the CPU's order, and not in the same order on every driver

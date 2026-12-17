@@ -831,7 +831,7 @@ pub(crate) type RouteAttempt = core::result::Result<RunInfo, Refusal>;
 
 /// Whether a served route should trigger the mixed-dtype naive notice.
 fn serves_mixed_naive_notice<TA: 'static, TB: 'static, TC: 'static>(route: MatMulRoute) -> bool {
-    route == MatMulRoute::Naive && rstsr_blas_traits::matmul_notice::is_mixed_dtype_triple::<TA, TB, TC>()
+    route == MatMulRoute::Naive && crate::matmul::notice::is_mixed_dtype_triple::<TA, TB, TC>()
 }
 
 /// The rule and route that served a problem.
@@ -922,7 +922,7 @@ fn walk_rules(
 /// `compute_fallback` entries for the output type; an empty list resolves to the built-in
 /// `[Effective]`. A rule that does not fit the triple advances silently; exhausting the list is an
 /// error carrying every rule's reason. When a mixed-dtype triple is served by the naive route, the
-/// shared one-time stderr notice is emitted after the route succeeds; resolution is silent.
+/// per-backend one-time stderr notice is emitted after the route succeeds; resolution is silent.
 pub(crate) fn dispatch<TA, TB, TC, TBuf>(
     p: &Problem<'_, TA, TB, TC, TBuf>,
     flags: &crate::flags::CudaRuntimeFlags,
@@ -964,7 +964,7 @@ where
     )?;
     if let Some(served) = served {
         if serves_mixed_naive_notice::<TA, TB, TC>(served.route) {
-            rstsr_blas_traits::matmul_notice::notify_mixed_naive_matmul::<TA, TB, TC>(env!("CARGO_PKG_NAME"));
+            crate::matmul::notice::notify_mixed_naive_matmul::<TA, TB, TC>(env!("CARGO_PKG_NAME"));
         }
         return Ok(());
     }

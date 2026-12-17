@@ -157,11 +157,12 @@
 //!   resolution. Direct `matmul` and `matmul_uninit` share the guard, and an error leaves the
 //!   output untouched. A mixed-dtype product (`TypeId` full-triple inequality, so `i64 @ isize ->
 //!   isize` counts even though both share one C type name) that actually completes on the naive
-//!   kernel prints one backend-only stderr notice per process; resolution, empty outputs and error
-//!   paths stay silent, same-dtype naive routes do not warn, and the notice is independent of
-//!   `trace_matmul`. The shared once gate lives in `rstsr-blas-traits`, so CUDA/HIP/BLAS backends
-//!   in one process emit at most one line (the first backend wins; a separate linked copy of the
-//!   trait crate would carry its own gate).
+//!   kernel prints one backend-only stderr notice per backend per process; resolution, empty
+//!   outputs and error paths stay silent, same-dtype naive routes do not warn, and the notice is
+//!   independent of `trace_matmul`. The gate is private to each backend crate: CUDA and HIP share
+//!   the matmul source but compile their own copy of the gate, and each BLAS device crate compiles
+//!   its own inline gate, so a process linking several backends can print one line from each while
+//!   later calls on one backend stay silent.
 //! - The naive matmul driver has no batch-rank cap. When naive is selected (forced, or after the
 //!   earlier drivers decline), raw batch rank over 16, a batch extent over `i32::MAX`, or a flat
 //!   grid above the shared block-count cap (`u32::MAX / BLOCK`, 16,777,215 blocks at `BLOCK = 256`,
