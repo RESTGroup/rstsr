@@ -494,6 +494,16 @@ where
 /// slice with `M <= N` an empty array (the SciPy rule; NumPy gives an empty
 /// array in both cases).
 ///
+/// # Device notes
+///
+/// On CUDA/HIP, `lstsq` is a normal-range composite of a thin `GESVD` and the
+/// device matmul rather than a CPU BLAS device's LAPACK `GELSD` driver, with no
+/// scaling of `a` or `b`. Each non-zero slice reads `s` to the host once (four
+/// host reads under `linalg_check_info`, including the GESVD `info` read-backs);
+/// zero-size slices and empty batches perform no GESVD or host copy. See *The
+/// `lstsq` composite route* in the `rstsr-cuda` linalg documentation for the
+/// normal-range contract, cutoff/guard rules, ownership and exclusions.
+///
 /// See also [`lstsq`], [`LstsqAPI`].
 pub struct LstsqResult<X, Res, Rank, S> {
     pub x: X,

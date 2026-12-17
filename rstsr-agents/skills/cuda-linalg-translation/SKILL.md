@@ -275,8 +275,9 @@ info.report(&device, a.view())?;
   kernels). A failed generalized slice is NaN in both outputs, and `b`
   (consumed scratch) is not reported.
 - In a stack, every entry that can report a failure (`cholesky`,
-  `cho_factor`, `eigh`, `eigvalsh`, the LU/det/slogdet/inv/qr/svd/pinv
-  family and the two solves) runs each slice's call inside
+  `cho_factor`, `eigh`, `eigvalsh`, the LU/det/slogdet/inv/qr/svd/pinv family,
+  `lstsq`, `matrix_rank` through `svdvals`, and the two solves) runs each
+  slice's call inside
   `poison::with_slice_index(i, ..)` — a thread-local, restored on drop — so
   a failure is reported by its index in the stack. (`cho_solve`,
   `solve_triangular` and `lu_solve` carry no `info`.)
@@ -447,14 +448,35 @@ info.report(&device, a.view())?;
   reference impl, twinned); the `TRSM` builder itself materializes
   `conj(Aᵀ)` for a direct `ConjTrans`, as the CPU builder does. Moving the
   rewrite into the builder would break the twin.
-- `schur`, `lstsq` and the matrix functions other than
+- `schur` and the matrix functions other than
   `matrix_power` (`sqrtm`/`logm`/`funm`/`fractional_matrix_power`) are absent
-  on CUDA (declared gaps in the crate doc); nothing hops to the host. The
+  on CUDA (declared gaps in the crate doc); there is no CPU-device computation
+  or host fallback. The
   remaining entries are translated: `eigh`/`eigvalsh`, `eig`/`eigvals`, the LU family
   (`lu`/`lu_factor`/`lu_solve`/`solve_general`), `cholesky`, `cho_factor`,
   `cho_solve`, `ldl`, `solve_symmetric`, `matrix_power`, `det`/`slogdet`/
-  `inv`, `qr`, `svd`/`svdvals`/`pinv`/`matrix_rank`, and
+  `inv`, `qr`, `svd`/`svdvals`/`pinv`/`matrix_rank`, `lstsq`, and
   `vector_norm`/`matrix_norm`.
+- **`lstsq` is a declared composite exception, not a `gelsd` translation.**
+  There is no `lapack_lstsq/gelsd.rs` builder, no `driver_impl/lapack/lstsq/gelsd.rs`
+  driver and no GELSD argument/`info` route; both files stay in path parity's
+  `UNIMPLEMENTED` list with that reason. The entry twin
+  (`func_impl/lstsq.rs`) keeps the CPU loop and the shared `GELSD_` argument
+  container, then calls `ref_impl_lstsq_f`, which composes the existing thin
+  `GESVD` seam with the device matmul for the unscaled normal-range solution
+  (`z = Uᴴ b`, `x = V_r (z_r / s_r)`, residual `b - U_n z_n`); the five
+  statement-parity exceptions are the rank/residual stack slices (vs host
+  offset iterators), `GELSD_` vs the GELSD builder, and the two stack-slice
+  writes. The contract, exclusions (no rescaling: overflow/underflow, severe
+  ill-conditioning, cancellation-bound residuals; row-major huge-`m` bridge
+  limit), cutoff/rank guard, ownership, no-rollback and host-read counts are
+  in `linalg/doc.md` (*The `lstsq` composite route*) and ADR-0013's 2026-12-17
+  amendment. Validate a change to this route with the shared `func_f64`/
+  `func_c64` `lstsq` modules (wired into both CUDA and HIP shared entries), the
+  CUDA `entry_develop/test_linalg_lstsq.rs`, the shared `test_linalg_entries.rs`
+  cells, and the policy/allocation cells in `test_linalg_policy.rs`; the
+  device file includes the discriminating default-`rcond`/truncated-`x` fixture
+  and the zero-size/k=0 nonfinite cells.
 - **Standard `eig`/`eigvals` are a declared mixed-representation exception.**
   They require CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer at run time and the
   runtime-resolved generic `Xgeev` symbols; the linked `dynamic-linking`

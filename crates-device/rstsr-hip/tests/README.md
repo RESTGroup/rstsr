@@ -194,6 +194,18 @@ supported by the generated kernel (same reason as the CUDA entry).
   asserts the actual probe result, the capability report, and, if the probe unexpectedly passes,
   runs an exact small contraction instead of hiding it.
 
+## Least squares on HIP
+
+`entry_linalg_hip` enables the shared `lstsq` modules for `f64` and `c64`;
+`entry_develop::test_linalg_entries` carries the backend-neutral `f32`/`c32`
+normal-range, ownership, zero-size and NaN-`rcond` cells. `lstsq` is the shared
+CUDA linalg source (thin `GESVD` + device matmul, no vendor `GELSD` builder or
+driver) under the normal-range contract documented in `support.md`; the HIP
+`GESVD` seam uses hipSOLVER's typed `?gesvd` entries, and hipSOLVER accepts
+`Effective` compute rules only. The tests are wired into `entry_linalg_hip` and
+`entry_develop` and share the CUDA source; the CUDA 13.4 measurements in the
+CUDA linalg docs are not a HIP accuracy claim.
+
 ## Complex eigh on HIP
 
 hipSOLVER's complex eigensolvers do not ignore the imaginary part of the diagonal of `A` the

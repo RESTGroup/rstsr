@@ -17,6 +17,13 @@ Standard `eig`/`eigvals` use `hipsolverDnXgeev` when the loaded hipSOLVER
 exports it; hipSOLVER leaves a mutable input intact, so callers must still
 treat it as scratch.
 
+`lstsq` is the shared **normal-range composite** route from the CUDA linalg
+tree (thin `GESVD` + device matmul, no vendor `GELSD` builder or driver). The
+normal-range contract, the clamped cutoff/rank rule, the guarded `S` path and
+the in-place/ownership behavior are in the CUDA linalg docs; on HIP the
+`GESVD` seam uses hipSOLVER's typed `?gesvd` entries, and hipSOLVER accepts
+`Effective` compute rules only.
+
 ```rust
 use rstsr::prelude::*;
 use rstsr::hip::prelude::*;

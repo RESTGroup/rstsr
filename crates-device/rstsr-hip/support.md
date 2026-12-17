@@ -167,7 +167,7 @@ crates share one physical implementation; see ADR-0018):
   (with `mask_assign`), `mask_select`, `mask_fill` and `nonzero` over the
   shared CUDA/HIP kernels; ordering, dtype, cost and exclusion details are in
   *Indexing and searching* below.
-- **Linalg**: the 25 current linalg entries and their solver routes, with the
+- **Linalg**: the 26 current linalg entries and their solver routes, with the
   HIP-specific policies and refusals below; `pack_tri`/`unpack_tri` over the
   shared kernels (every supported dtype; unpack is the CPU `ComplexFloat` set).
 - **Facade**: `rstsr` `hip` / `hiptensor` features, `rt::hip` prelude, and the
@@ -291,6 +291,33 @@ input is still scratch and must be treated as destroyed, and no result is
 written back. The driver adds no host finite check, host `info` read-back or
 extra synchronization by default; `linalg_check_info` opts into the shared
 poison/raise protocol. The CUDA nonfinite measurements are not a HIP claim.
+
+## Least squares (`lstsq`)
+
+`lstsq` is included from the shared CUDA linalg source through the `src/linalg`
+symlink. It is a **composite** route (there is no hipSOLVER/rocsolver `gelsd`
+builder or driver): each non-zero slice runs the thin `GESVD` seam and then the
+device matmul (`z = Uᴴ b`, `x = V_r (z_r / s_r)`, residual `b - U_n z_n`), under
+the normal-range contract documented for the CUDA linalg tier. The default
+cutoff `eps · max(M, N)` is clamped to `eps` when it reaches 1, `rcond <= 0` or
+`rcond >= 1` is clamped to `eps`, `rcond = NaN` is refused with
+`InvalidValue` before any vendor call, and the rank is the strict descending
+prefix of `s` above the effective cutoff. A tall matching-order mutable `a` is
+consumed in place by the `GESVD` call through the shared CUDA source path; a
+wide or mismatched-order `a`, an immutable operand and a broadcast input are
+copied and left untouched; `b` is only read. `compute_fallback` is resolved per
+driver call (on HIP, hipSOLVER
+accepts `Effective` only, so an `Emulated` or `Reduced` head is refused by the
+GESVD route unless rescued by `Effective`), and `WorkspacePolicy` applies only
+to the matmul; a failure after GESVD has written a tall `a` in place is not
+rolled back. Zero-size slices and empty batches perform no GESVD, matmul or
+host copy; each non-zero slice reads `S` to the host once (four host reads
+under `linalg_check_info`, including the GESVD `info` read-backs).
+
+The composite logic and its normal-range band, ownership cells, policy and
+nonfinite behavior are shared with the CUDA linalg source through the
+`src/linalg` symlink; the CUDA 13.4 measurements documented there are not a
+HIP accuracy or performance claim.
 
 ## Current refusals
 

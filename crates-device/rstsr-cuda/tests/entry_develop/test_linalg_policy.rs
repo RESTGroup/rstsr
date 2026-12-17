@@ -8,8 +8,8 @@
 //! `ComputePolicy::Effective`; `Emulated` follows the capability gate (and cuSOLVER additionally
 //! refuses it under `verify_compute`, but never under `WorkspacePolicy::None`); an exhausted
 //! rule list names every attempted rule; and appending `ComputePolicy::Effective` rescues a
-//! list whose head does not fit. Composite entries (`qr`, `pinv`, `matrix_power`) resolve the
-//! rules per driver call.
+//! list whose head does not fit. Composite entries (`qr`, `pinv`, `matrix_power`, `lstsq`) resolve
+//! the rules per driver call.
 
 use core::ops::{Add, Mul, Sub};
 
@@ -816,6 +816,352 @@ fn diag_of(w: &[f64], n: usize) -> Vec<f64> {
         d[i * n + i] = *v;
     }
     d
+}
+
+/* #endregion */
+
+/* #region E. lstsq composite (GESVD + matmul) */
+
+/// Row-major `m x n` device matrix from C-order host data, in `order`.
+fn mat_mn<T: CudaDType>(v: Vec<T>, m: usize, n: usize, order: FlagOrder, d: &DeviceCuda) -> Tensor<T, DeviceCuda, Ix2> {
+    let t = rt::asarray((v, [m, n].c(), d)).into_dim::<Ix2>();
+    match order {
+        RowMajor => t,
+        ColMajor => t.into_contig(ColMajor),
+    }
+}
+
+/// A full-rank tall system (`m >= n`) with diagonal-dominant `a` and `k` right-hand sides.
+fn tall_system(m: usize, n: usize, k: usize, seed: u64) -> (Vec<f64>, Vec<f64>) {
+    let noise = data(m * n, seed);
+    let a = (0..m * n)
+        .map(|idx| {
+            let (i, j) = (idx / n, idx % n);
+            if i == j {
+                2.5
+            } else {
+                0.2 * noise[idx]
+            }
+        })
+        .collect();
+    let b = data(m * k, seed + 1);
+    (a, b)
+}
+
+/// A padded `m x n` f64 tensor with leading dimension `ld` in `order`; the
+/// non-logical cells hold `-98765.4321`.
+fn lstsq_pad(
+    v: &[f64],
+    m: usize,
+    n: usize,
+    order: FlagOrder,
+    ld: usize,
+    d: &DeviceCuda,
+) -> Tensor<f64, DeviceCuda, Ix2> {
+    const SENTINEL: f64 = -98765.4321;
+    let (strides, len): (Vec<isize>, usize) = match order {
+        RowMajor => (vec![ld as isize, 1], (m - 1) * ld + n),
+        ColMajor => (vec![1, ld as isize], (n - 1) * ld + m),
+    };
+    let mut raw = vec![SENTINEL; len];
+    for i in 0..m {
+        for j in 0..n {
+            let off = match order {
+                RowMajor => i * ld + j,
+                ColMajor => j * ld + i,
+            };
+            raw[off] = v[i * n + j];
+        }
+    }
+    let layout = Layout::<IxD>::new(vec![m, n], strides, 0).rstsr_unwrap();
+    rt::asarray((raw, layout, d)).into_dim::<Ix2>()
+}
+
+fn raw_f64(t: &Tensor<f64, DeviceCuda, Ix2>) -> Vec<f64> {
+    DeviceToCpuAPI::<f64>::to_cpu_vec(t.storage()).rstsr_unwrap()
+}
+
+/// The padded ownership check used by the policy cells: at least one logical
+/// cell changed, every padding cell still holds the sentinel.
+fn assert_padded_destroyed(
+    raw_before: &[f64],
+    raw_after: &[f64],
+    m: usize,
+    n: usize,
+    order: FlagOrder,
+    ld: usize,
+    what: &str,
+) {
+    let mut changed = 0usize;
+    let mut logical = vec![false; raw_before.len()];
+    for i in 0..m {
+        for j in 0..n {
+            let off = match order {
+                RowMajor => i * ld + j,
+                ColMajor => j * ld + i,
+            };
+            logical[off] = true;
+            if raw_before[off] != raw_after[off] {
+                changed += 1;
+            }
+        }
+    }
+    assert!(changed > 0, "{what}: tall in-order a must be destroyed in place");
+    for (idx, ((&b, &a), &is_logical)) in raw_before.iter().zip(raw_after).zip(&logical).enumerate() {
+        if !is_logical {
+            assert_eq!(b, a, "{what}: padding cell {idx} untouched");
+        }
+    }
+}
+
+/// `lstsq` is a composite entry: `Reduced(Tf32)` is refused at the GESVD driver
+/// rule gate (after transient output and GESVD allocations, which are dropped),
+/// `[Reduced(Tf32), Effective]` serves the call; cuSOLVER's
+/// `Emulated` refusal under `verify_compute` leaves the mutable operand and `b`
+/// untouched, and `[Emulated, Effective]` rescues it. `WorkspacePolicy::None`
+/// with `MatMulDrivers::CUBLAS` fails deterministically at the second driver
+/// (matmul) after GESVD wrote in place, with no rollback; appending `Effective`
+/// rescues the whole call. The no-rollback cells require f64 `Emulated`, which
+/// CUDA 12.8.2/13.1 in the multi-toolkit gate decline; those cells print an
+/// expected-skip line and must be recorded there.
+#[test]
+fn lstsq_composite_policy_cells() {
+    require_device!();
+    let (m, n, k) = (8usize, 4usize, 2usize);
+    let (a_data, b_data) = tall_system(m, n, k, 101);
+    let caps = DeviceCuda::new(0).compute_capabilities();
+
+    // 1. Reduced(Tf32): the GESVD rule gate refuses before the vendor call; no poison is recorded
+    //    and nothing survives on return.
+    for order in [RowMajor, ColMajor] {
+        let mut d = dev(|f| f.compute_fallback = rule::<f64>(ComputePolicy::Reduced(Reduction::Tf32)));
+        d.set_default_order(order);
+        let ld = match order {
+            RowMajor => n + 4,
+            ColMajor => m + 4,
+        };
+        let mut a = lstsq_pad(&a_data, m, n, order, ld, &d);
+        let b = mat_mn(b_data.clone(), m, k, order, &d);
+        let a_before = raw_f64(&a);
+        let b_before = host2(&b);
+        let msg = err_msg(rt::linalg::lstsq_f((a.view_mut(), b.view())));
+        assert!(msg.contains("gesvd"), "Reduced refusal names GESVD: {msg}");
+        assert!(msg.contains("rule#0"), "Reduced refusal names rule#0: {msg}");
+        assert!(msg.contains("ComputePolicy::Effective"), "Reduced refusal suggests Effective: {msg}");
+        assert!(msg.contains("reduced-precision") || msg.contains("no compute rule serves"), "{msg}");
+        assert!(raw_f64(&a) == a_before, "Reduced refusal leaves a untouched ({order:?})");
+        assert_eq!(host2(&b), b_before, "Reduced refusal leaves b untouched ({order:?})");
+        assert!(crate::backend::linalg::poisoned_f(&d).rstsr_unwrap().is_none(), "Reduced refusal records no poison");
+    }
+
+    // 2. [Reduced(Tf32), Effective]: the same call succeeds; a is consumed in place.
+    for order in [RowMajor, ColMajor] {
+        let mut d = dev(|f| {
+            f.compute_fallback = rules::<f64>(ComputePolicy::Reduced(Reduction::Tf32), ComputePolicy::Effective);
+        });
+        d.set_default_order(order);
+        let ld = match order {
+            RowMajor => n + 4,
+            ColMajor => m + 4,
+        };
+        let mut a = lstsq_pad(&a_data, m, n, order, ld, &d);
+        let b = mat_mn(b_data.clone(), m, k, order, &d);
+        let a_before = raw_f64(&a);
+        let b_before = host2(&b);
+        let out = rt::linalg::lstsq_f((a.view_mut(), b.view())).rstsr_unwrap();
+        assert_eq!(crate::host_nd(&out.rank), vec![n], "rescued rank ({order:?})");
+        assert!(crate::host_nd(&out.x).iter().all(|v| v.is_finite()), "rescued x finite ({order:?})");
+        assert_eq!(crate::host_nd(&out.residuals).len(), k, "rescued residual length ({order:?})");
+        assert!(crate::host_nd(&out.residuals).iter().all(|v| v.is_finite() && *v >= 0.0));
+        assert_padded_destroyed(&a_before, &raw_f64(&a), m, n, order, ld, "reduced+effective");
+        assert_eq!(host2(&b), b_before, "rescued b unchanged ({order:?})");
+        assert!(crate::backend::linalg::poisoned_f(&d).rstsr_unwrap().is_none(), "rescued call records no poison");
+    }
+
+    // 3. Emulated under verify_compute: cuSOLVER refuses readback; operand unchanged. Appending
+    //    Effective rescues under the same verify_compute flag.
+    let emulated_f64 = caps.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Emulated);
+    for order in [RowMajor, ColMajor] {
+        let ld = match order {
+            RowMajor => n + 4,
+            ColMajor => m + 4,
+        };
+        let mut d = dev(|f| {
+            f.compute_fallback = rule::<f64>(ComputePolicy::Emulated);
+            f.verify_compute = true;
+        });
+        d.set_default_order(order);
+        let mut a = lstsq_pad(&a_data, m, n, order, ld, &d);
+        let b = mat_mn(b_data.clone(), m, k, order, &d);
+        let a_before = raw_f64(&a);
+        let b_before = host2(&b);
+        let msg = err_msg(rt::linalg::lstsq_f((a.view_mut(), b.view())));
+        assert!(msg.contains("gesvd"), "Emulated refusal names GESVD: {msg}");
+        assert!(msg.contains("rule#0"), "Emulated refusal names rule#0: {msg}");
+        assert!(msg.contains("ComputePolicy::Effective"), "Emulated refusal suggests Effective: {msg}");
+        if emulated_f64 {
+            assert!(msg.contains("verify_compute"), "Emulated refusal under verify_compute: {msg}");
+        } else {
+            assert!(msg.contains("compute capability") || msg.contains("fixed-point"), "Emulated cap refusal: {msg}");
+        }
+        assert!(raw_f64(&a) == a_before, "Emulated refusal leaves a untouched ({order:?})");
+        assert_eq!(host2(&b), b_before, "Emulated refusal leaves b untouched ({order:?})");
+        assert!(crate::backend::linalg::poisoned_f(&d).rstsr_unwrap().is_none(), "Emulated refusal records no poison");
+
+        let mut d = dev(|f| {
+            f.compute_fallback = rules::<f64>(ComputePolicy::Emulated, ComputePolicy::Effective);
+            f.verify_compute = true;
+        });
+        d.set_default_order(order);
+        let mut a = lstsq_pad(&a_data, m, n, order, ld, &d);
+        let b = mat_mn(b_data.clone(), m, k, order, &d);
+        let a_before = raw_f64(&a);
+        let b_before = host2(&b);
+        let out = rt::linalg::lstsq_f((a.view_mut(), b.view())).rstsr_unwrap();
+        assert_eq!(crate::host_nd(&out.rank), vec![n], "emulated+effective rank ({order:?})");
+        assert!(crate::host_nd(&out.x).iter().all(|v| v.is_finite()), "emulated+effective x finite ({order:?})");
+        assert_padded_destroyed(&a_before, &raw_f64(&a), m, n, order, ld, "emulated+effective");
+        assert_eq!(host2(&b), b_before, "emulated+effective b unchanged ({order:?})");
+        assert!(crate::backend::linalg::poisoned_f(&d).rstsr_unwrap().is_none());
+    }
+
+    // 4. f32 Emulated unsupported on this runtime: bare Emulated is refused, [Emulated, Effective]
+    //    rescues.
+    if !caps.supports(ComputeOpFamily::Cusolver, OutputType::F32, ComputePolicy::Emulated) {
+        let a32: Vec<f32> = a_data.iter().map(|x| *x as f32).collect();
+        let b32: Vec<f32> = b_data.iter().map(|x| *x as f32).collect();
+        let d = dev(|f| f.compute_fallback = rule::<f32>(ComputePolicy::Emulated));
+        let a = mat_mn(a32.clone(), m, n, RowMajor, &d);
+        let b = mat_mn(b32.clone(), m, k, RowMajor, &d);
+        let msg = err_msg(rt::linalg::lstsq_f((a.view(), b.view())));
+        assert!(msg.contains("gesvd"), "f32 Emulated refusal names GESVD: {msg}");
+        assert!(
+            msg.contains("compute capability") || msg.contains("fixed-point") || msg.contains("no compute rule serves"),
+            "{msg}"
+        );
+        let d = dev(|f| {
+            f.compute_fallback = rules::<f32>(ComputePolicy::Emulated, ComputePolicy::Effective);
+        });
+        let a = mat_mn(a32, m, n, RowMajor, &d);
+        let b = mat_mn(b32, m, k, RowMajor, &d);
+        let out = rt::linalg::lstsq_f((a.view(), b.view())).rstsr_unwrap();
+        assert_eq!(crate::host_nd(&out.rank), vec![n], "f32 emulated+effective rank");
+        assert!(crate::host_nd(&out.x).iter().all(|v| v.is_finite()), "f32 emulated+effective x finite");
+    } else {
+        eprintln!("skipping f32 Emulated unsupported branch: this runtime serves Cusolver f32 Emulated");
+    }
+
+    // 5. Deterministic partial failure after a successful in-place GESVD: the emulated GESVD
+    //    accepts f64 and writes a; matmul under CUBLAS + no workspace fails. No rollback: a stays
+    //    destroyed, padding untouched.
+    if !emulated_f64 {
+        eprintln!(
+            "expected skip: lstsq no-rollback cells require f64 Emulated, declined on this runtime; \
+             record this condition in the multi-toolkit gate (CUDA 12.8.2/13.1)"
+        );
+    }
+    for order in [RowMajor, ColMajor] {
+        let ld = match order {
+            RowMajor => n + 4,
+            ColMajor => m + 4,
+        };
+        if emulated_f64 {
+            let mut d = dev(|f| {
+                f.compute_fallback = rule::<f64>(ComputePolicy::Emulated);
+                f.workspace_policy = WorkspacePolicy::None;
+                f.matmul_drivers = MatMulDrivers::CUBLAS;
+            });
+            d.set_default_order(order);
+            let mut a = lstsq_pad(&a_data, m, n, order, ld, &d);
+            let b = mat_mn(b_data.clone(), m, k, order, &d);
+            let a_before = raw_f64(&a);
+            let b_before = host2(&b);
+            let msg = err_msg(rt::linalg::lstsq_f((a.view_mut(), b.view())));
+            assert!(msg.contains("cuda matmul"), "partial failure is at matmul: {msg}");
+            assert!(msg.contains("emulated policy requires a non-zero workspace"), "{msg}");
+            assert!(msg.contains("workspace_policy permits 0 bytes"), "{msg}");
+            assert!(!msg.contains("gesvd"), "GESVD did not fail: {msg}");
+            assert_padded_destroyed(&a_before, &raw_f64(&a), m, n, order, ld, "partial failure");
+            assert_eq!(host2(&b), b_before, "partial failure leaves b unchanged ({order:?})");
+            assert!(
+                crate::backend::linalg::poisoned_f(&d).rstsr_unwrap().is_none(),
+                "partial failure after info=0 GESVD records no poison"
+            );
+        }
+
+        // Appending Effective rescues under the same workspace/driver flags.
+        let mut d = dev(|f| {
+            f.compute_fallback = rules::<f64>(ComputePolicy::Emulated, ComputePolicy::Effective);
+            f.workspace_policy = WorkspacePolicy::None;
+            f.matmul_drivers = MatMulDrivers::CUBLAS;
+        });
+        d.set_default_order(order);
+        let mut a = lstsq_pad(&a_data, m, n, order, ld, &d);
+        let b = mat_mn(b_data.clone(), m, k, order, &d);
+        let a_before = raw_f64(&a);
+        let b_before = host2(&b);
+        let out = rt::linalg::lstsq_f((a.view_mut(), b.view())).rstsr_unwrap();
+        assert_eq!(crate::host_nd(&out.rank), vec![n], "partial-failure rescue rank ({order:?})");
+        assert_eq!(crate::host_nd(&out.residuals).len(), k);
+        assert_padded_destroyed(&a_before, &raw_f64(&a), m, n, order, ld, "partial-failure rescue");
+        assert_eq!(host2(&b), b_before, "partial-failure rescue b unchanged ({order:?})");
+        assert!(crate::backend::linalg::poisoned_f(&d).rstsr_unwrap().is_none());
+    }
+
+    // 6. Allocation witness for the refused driver calls and the partial failure: the witness is
+    //    the net live delta. Refusals return with net live delta 0 after transient output/GESVD
+    //    (and any input-copy) allocations are dropped; the partial failure returns with net live
+    //    delta 0 after dropping the result buffers and GESVD/matmul scratch, and no output slice is
+    //    written for the failing slice.
+    #[cfg(feature = "alloc_trace")]
+    {
+        // warm-up creates the stream poison slot
+        let d0 = dev(|_| ());
+        let mut a0 = lstsq_pad(&a_data, m, n, RowMajor, n + 4, &d0);
+        let b0 = mat_mn(b_data.clone(), m, k, RowMajor, &d0);
+        drop(rt::linalg::lstsq_f((a0.view_mut(), b0.view())).rstsr_unwrap());
+
+        let d = dev(|f| f.compute_fallback = rule::<f64>(ComputePolicy::Reduced(Reduction::Tf32)));
+        let mut a = lstsq_pad(&a_data, m, n, RowMajor, n + 4, &d);
+        let b = mat_mn(b_data.clone(), m, k, RowMajor, &d);
+        witness!(
+            0,
+            "Reduced refusal: net live delta 0 (transient outputs/GESVD buffers dropped)",
+            rt::linalg::lstsq_f((a.view_mut(), b.view())).err().unwrap()
+        );
+
+        let d = dev(|f| {
+            f.compute_fallback = rule::<f64>(ComputePolicy::Emulated);
+            f.verify_compute = true;
+        });
+        let mut a = lstsq_pad(&a_data, m, n, RowMajor, n + 4, &d);
+        let b = mat_mn(b_data.clone(), m, k, RowMajor, &d);
+        witness!(
+            0,
+            "Emulated+verify refusal: net live delta 0 (transient outputs/GESVD buffers dropped)",
+            rt::linalg::lstsq_f((a.view_mut(), b.view())).err().unwrap()
+        );
+
+        if emulated_f64 {
+            let d = dev(|f| {
+                f.compute_fallback = rule::<f64>(ComputePolicy::Emulated);
+                f.workspace_policy = WorkspacePolicy::None;
+                f.matmul_drivers = MatMulDrivers::CUBLAS;
+            });
+            let mut a = lstsq_pad(&a_data, m, n, RowMajor, n + 4, &d);
+            let b = mat_mn(b_data.clone(), m, k, RowMajor, &d);
+            witness!(
+                0,
+                "partial failure: net live delta 0 (outputs and GESVD/matmul scratch dropped)",
+                rt::linalg::lstsq_f((a.view_mut(), b.view())).err().unwrap()
+            );
+        } else {
+            eprintln!(
+                "expected skip: lstsq partial-failure allocation witness requires f64 Emulated, \
+                 declined on this runtime; record this condition in the multi-toolkit gate"
+            );
+        }
+    }
 }
 
 /* #endregion */

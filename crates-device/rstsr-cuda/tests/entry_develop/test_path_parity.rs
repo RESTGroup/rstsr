@@ -42,7 +42,11 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("src/lapack_eig/trsyl.rs", "no Sylvester driver is translated"),
     ("src/lapack_eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
     ("src/lapack_eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
-    ("src/lapack_lstsq/gelsd.rs", "not translated (general-class gap notice)"),
+    (
+        "src/lapack_lstsq/gelsd.rs",
+        "no GELSD builder or driver: the device `lstsq` entry is a composite thin-GESVD + matmul route \
+         (shared `GELSD_` argument container only), so no `gelsd` file twin exists",
+    ),
     ("src/lapack_svd/gesdd.rs", "cuSOLVER has no `gesdd`; the generic `Xgesvd` is the only SVD entry"),
     ("driver_impl/cblas/blas2/gemv.rs", "no gemv builder or entry on the device (declared gap)"),
     ("driver_impl/cblas/blas3/syhemm.rs", "no syhemm builder or entry on the device (declared gap)"),
@@ -51,7 +55,11 @@ const UNIMPLEMENTED: &[(&str, &str)] = &[
     ("driver_impl/lapack/eig/trsyl.rs", "no Sylvester driver is translated"),
     ("driver_impl/lapack/eigh/syev.rs", "the device library has no plain syev; the driver-name check refuses it"),
     ("driver_impl/lapack/eigh/sygv.rs", "the device library has no plain sygv; the driver-name check refuses it"),
-    ("driver_impl/lapack/lstsq/gelsd.rs", "not translated (general-class gap notice)"),
+    (
+        "driver_impl/lapack/lstsq/gelsd.rs",
+        "no GELSD driver: the device `lstsq` entry runs the existing thin `GESVD` driver and matmul \
+         instead of translating LAPACK `?gelsd`",
+    ),
     ("driver_impl/lapack/svd/gesdd.rs", "cuSOLVER has no `gesdd`; the generic `Xgesvd` is the only SVD entry"),
 ];
 
@@ -99,7 +107,6 @@ const ENTRY_UNIMPLEMENTED: &[(&str, &str)] = &[
     ("fractional_matrix_power.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("funm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("logm.rs", "declared absent: a matrix function, not in the device linalg surface"),
-    ("lstsq.rs", "declared absent: no SVD-based least-squares driver on the device"),
     ("schur.rs", "declared absent: no Schur decomposition on the device"),
     ("sinhm.rs", "declared absent: a matrix function, not in the device linalg surface"),
     ("sinm.rs", "declared absent: a matrix function, not in the device linalg surface"),

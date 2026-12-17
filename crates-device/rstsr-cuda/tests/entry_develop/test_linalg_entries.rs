@@ -5,6 +5,7 @@
 //! silence of the solve entries on a singular factor, and what the results own
 //! (allocation witness).
 
+use crate::backend::dtype::CudaDType;
 use crate::backend::linalg::ref_impl_blas::{ref_impl_eigh_generalized_f, ref_impl_eigh_simple_f};
 use crate::backend::prelude_dev::*;
 use num::Complex;
@@ -1643,5 +1644,426 @@ fn matrix_power_rank17_nonaffine_stack() {
     let cwant = rt::matmul(&csq, &c_cpu);
     assert_eq!(host_nd(&cgot), host_nd(&cwant), "c64 matrix_power(3), rank-17 non-affine");
 }
+
+/* #region lstsq (normal-range shared contract) */
+
+/// Analytic complex arithmetic on host `(re, im)` pairs for the shared `lstsq` fixtures.
+type LsC = (f64, f64);
+fn ls_cadd(a: LsC, b: LsC) -> LsC {
+    (a.0 + b.0, a.1 + b.1)
+}
+fn ls_cmul(a: LsC, b: LsC) -> LsC {
+    (a.0 * b.0 - a.1 * b.1, a.0 * b.1 + a.1 * b.0)
+}
+fn ls_cconj(a: LsC) -> LsC {
+    (a.0, -a.1)
+}
+fn ls_cscale(a: LsC, s: f64) -> LsC {
+    (a.0 * s, a.1 * s)
+}
+fn ls_cnorm2(a: LsC) -> f64 {
+    a.0 * a.0 + a.1 * a.1
+}
+
+/// Unnormalized `8 x 8` Hadamard entry.
+fn ls_hadamard(i: usize, j: usize) -> f64 {
+    let p = (i & j).count_ones() & 1;
+    if p == 0 {
+        1.0
+    } else {
+        -1.0
+    }
+}
+
+/// Deterministic unit phase used to make the complex fixtures genuinely complex.
+fn ls_phase(j: usize) -> LsC {
+    let angle = 0.35 + 0.61 * j as f64;
+    (angle.cos(), angle.sin())
+}
+
+/// A device upload from C-order host data under the device order: RowMajor keeps
+/// the layout, ColMajor re-lays it out; zero-size shapes become zero-filled tensors.
+fn ls_upload<T: CudaDType + num::Num>(
+    data: &[T],
+    shape: &[usize],
+    order: FlagOrder,
+    dev: &DeviceCuda,
+) -> Tensor<T, DeviceCuda, IxD> {
+    if data.is_empty() || shape.iter().product::<usize>() == 0 {
+        let t = rt::zeros_f((shape.to_vec(), dev)).rstsr_unwrap();
+        return match order {
+            RowMajor => t,
+            ColMajor => t.into_contig(ColMajor),
+        };
+    }
+    let t = rt::asarray((data.to_vec(), shape.to_vec().c(), dev)).into_dim::<IxD>();
+    match order {
+        RowMajor => t,
+        ColMajor => t.into_contig(ColMajor),
+    }
+}
+
+/// A padded `m x n` tensor with leading dimension `ld` in `order`; the non-logical
+/// cells hold `sentinel`.
+fn ls_padded<T: CudaDType>(
+    data: &[T],
+    m: usize,
+    n: usize,
+    order: FlagOrder,
+    ld: usize,
+    sentinel: T,
+    dev: &DeviceCuda,
+) -> Tensor<T, DeviceCuda, Ix2> {
+    let (strides, len): (Vec<isize>, usize) = match order {
+        RowMajor => (vec![ld as isize, 1], (m - 1) * ld + n),
+        ColMajor => (vec![1, ld as isize], (n - 1) * ld + m),
+    };
+    let mut raw = vec![sentinel; len];
+    for i in 0..m {
+        for j in 0..n {
+            let off = match order {
+                RowMajor => i * ld + j,
+                ColMajor => j * ld + i,
+            };
+            raw[off] = data[i * n + j];
+        }
+    }
+    let layout = Layout::<IxD>::new(vec![m, n], strides, 0).rstsr_unwrap();
+    rt::asarray((raw, layout, dev)).into_dim::<Ix2>()
+}
+
+/// The full raw allocation (padding included) of a device tensor.
+fn ls_raw<T: CudaDType, D: DimAPI>(t: &Tensor<T, DeviceCuda, D>) -> Vec<T> {
+    DeviceToCpuAPI::<T>::to_cpu_vec(t.storage()).rstsr_unwrap()
+}
+
+/// The device-order batch-agnostic fixture suite for one scalar type. For a real
+/// type the imaginary components are zero; for a complex type the orthonormal
+/// columns carry deterministic unit phases.
+macro_rules! shared_lstsq_cases {
+    ($fn_name:ident, $t:ty, $real:ty, $mk:expr, $ex:expr, $complex:expr, $xtol:expr, $stol:expr) => {
+        fn $fn_name() {
+            let mk = $mk;
+            let ex = $ex;
+            let nan_r: $real = <$real>::NAN;
+            let mk_r = |v: f64| mk(v, 0.0);
+            let ph = |j: usize| if $complex { ls_phase(j) } else { (1.0, 0.0) };
+
+            // ---- tall full-rank: A = Q diag(s), Q columns orthonormal (m=8, n=4) ----
+            let (m, n, k) = (8usize, 4usize, 2usize);
+            let s_tall = [1.0, 0.4, 0.1, 0.02];
+            let q_tall =
+                |i: usize, j: usize| ls_cmul(ls_cscale((ls_hadamard(i, j), 0.0), 1.0 / (m as f64).sqrt()), ph(j));
+            let a_tall: Vec<LsC> = (0..m * n)
+                .map(|idx| {
+                    let (i, j) = (idx / n, idx % n);
+                    ls_cscale(q_tall(i, j), s_tall[j])
+                })
+                .collect();
+            let b_tall: Vec<LsC> = (0..m * k)
+                .map(|idx| {
+                    let re = (((idx * 7 + 3) % 11) as f64 - 5.0) / 4.0;
+                    let im = if $complex { (((idx * 5 + 1) % 7) as f64 - 3.0) / 5.0 } else { 0.0 };
+                    (re, im)
+                })
+                .collect();
+            let ub: Vec<LsC> = (0..n * k)
+                .map(|jq| {
+                    let (j, q) = (jq / k, jq % k);
+                    let mut acc = (0.0, 0.0);
+                    for i in 0..m {
+                        acc = ls_cadd(acc, ls_cmul(ls_cconj(q_tall(i, j)), b_tall[i * k + q]));
+                    }
+                    acc
+                })
+                .collect();
+            let x_tall: Vec<LsC> = (0..n * k)
+                .map(|jq| {
+                    let (j, q) = (jq / k, jq % k);
+                    ls_cscale(ub[j * k + q], 1.0 / s_tall[j])
+                })
+                .collect();
+            let res_tall: Vec<f64> = (0..k)
+                .map(|q| {
+                    let bn: f64 = (0..m).map(|i| ls_cnorm2(b_tall[i * k + q])).sum();
+                    let un: f64 = (0..n).map(|j| ls_cnorm2(ub[j * k + q])).sum();
+                    (bn - un).max(0.0)
+                })
+                .collect();
+
+            // ---- wide full-rank: A = diag(s) Q^H, Q columns orthonormal (m=4, n=8) ----
+            let (mw, nw) = (4usize, 8usize);
+            let s_wide = [1.0, 0.5, 0.2, 0.05];
+            let q_wide =
+                |j: usize, i: usize| ls_cmul(ls_cscale((ls_hadamard(j, i), 0.0), 1.0 / (nw as f64).sqrt()), ph(i));
+            let a_wide: Vec<LsC> = (0..mw * nw)
+                .map(|idx| {
+                    let (i, j) = (idx / nw, idx % nw);
+                    ls_cscale(ls_cconj(q_wide(j, i)), s_wide[i])
+                })
+                .collect();
+            let b_wide: Vec<LsC> = (0..mw * k)
+                .map(|idx| {
+                    let re = (((idx * 3 + 5) % 9) as f64 - 4.0) / 3.0;
+                    let im = if $complex { (((idx * 7 + 2) % 5) as f64 - 2.0) / 4.0 } else { 0.0 };
+                    (re, im)
+                })
+                .collect();
+            let x_wide: Vec<LsC> = (0..nw * k)
+                .map(|jq| {
+                    let (j, q) = (jq / k, jq % k);
+                    let mut acc = (0.0, 0.0);
+                    for i in 0..mw {
+                        acc = ls_cadd(acc, ls_cmul(q_wide(j, i), ls_cscale(b_wide[i * k + q], 1.0 / s_wide[i])));
+                    }
+                    acc
+                })
+                .collect();
+
+            let rel = |got: &[LsC], want: &[LsC]| -> f64 {
+                let num: f64 = got.iter().zip(want).map(|(g, w)| ls_cnorm2((g.0 - w.0, g.1 - w.1))).sum::<f64>().sqrt();
+                let den: f64 = want.iter().map(|w| ls_cnorm2(*w)).sum::<f64>().sqrt().max(1e-300);
+                num / den
+            };
+
+            for order in [RowMajor, ColMajor] {
+                let mut dev = DeviceCuda::new(0);
+                dev.set_default_order(order);
+
+                // ---- tall matrix RHS (8x4, k=2) ----
+                let a_host: Vec<$t> = a_tall.iter().map(|v| mk(v.0, v.1)).collect();
+                let b_host: Vec<$t> = b_tall.iter().map(|v| mk(v.0, v.1)).collect();
+                let a = ls_upload::<$t>(&a_host, &[m, n], order, &dev).into_dim::<Ix2>();
+                let b = ls_upload::<$t>(&b_host, &[m, k], order, &dev).into_dim::<Ix2>();
+                let out = rt::linalg::lstsq_f((a.view(), b.view())).expect("tall lstsq");
+                assert_eq!(out.x.shape(), &[n, k], "tall x shape {order:?}");
+                assert_eq!(out.s.shape(), &[n], "tall s shape {order:?}");
+                assert_eq!(out.rank.shape(), &[] as &[usize], "tall rank shape {order:?}");
+                assert_eq!(out.residuals.shape(), &[k], "tall residual shape {order:?}");
+                assert_eq!(crate::host_nd(&out.rank), vec![n], "tall rank {order:?}");
+                let xf: Vec<LsC> = crate::host_nd(&out.x).into_iter().map(ex).collect();
+                let xr = rel(&xf, &x_tall);
+                assert!(xr <= $xtol, "tall x rel={xr:.3e} > {:.1e} {order:?}", $xtol);
+                let sf: Vec<f64> = crate::host_nd(&out.s).into_iter().map(|v| v as f64).collect();
+                let s0 = s_tall[0];
+                let sr = sf.iter().zip(&s_tall).map(|(g, w)| (g - w).abs() / s0).fold(0.0f64, f64::max);
+                assert!(sr <= $stol, "tall s rel={sr:.3e} > {:.1e} {order:?}", $stol);
+                let rf: Vec<f64> = crate::host_nd(&out.residuals).into_iter().map(|v| v as f64).collect();
+                for q in 0..k {
+                    let bn: f64 = (0..m).map(|i| ls_cnorm2(b_tall[i * k + q])).sum();
+                    let want = res_tall[q];
+                    let bound = 8.0 * (<$real>::EPSILON as f64) * (m as f64).sqrt() * bn.sqrt() * want.sqrt()
+                        + 64.0 * m as f64 * (<$real>::EPSILON as f64).powi(2) * bn;
+                    assert!(
+                        (rf[q] - want).abs() <= bound,
+                        "tall residual q={q}: got={} want={want} bound={bound} {order:?}",
+                        rf[q]
+                    );
+                }
+
+                // ---- wide matrix RHS (4x8, k=2) ----
+                let aw_host: Vec<$t> = a_wide.iter().map(|v| mk(v.0, v.1)).collect();
+                let bw_host: Vec<$t> = b_wide.iter().map(|v| mk(v.0, v.1)).collect();
+                let aw = ls_upload::<$t>(&aw_host, &[mw, nw], order, &dev).into_dim::<Ix2>();
+                let bw = ls_upload::<$t>(&bw_host, &[mw, k], order, &dev).into_dim::<Ix2>();
+                let outw = rt::linalg::lstsq_f((aw.view(), bw.view())).expect("wide lstsq");
+                assert_eq!(outw.x.shape(), &[nw, k], "wide x shape {order:?}");
+                assert_eq!(outw.s.shape(), &[mw], "wide s shape {order:?}");
+                assert_eq!(outw.rank.shape(), &[] as &[usize], "wide rank shape {order:?}");
+                assert_eq!(outw.residuals.shape(), &[0], "wide residual shape {order:?}");
+                assert_eq!(crate::host_nd(&outw.rank), vec![mw], "wide rank {order:?}");
+                let xwf: Vec<LsC> = crate::host_nd(&outw.x).into_iter().map(ex).collect();
+                let xwr = rel(&xwf, &x_wide);
+                assert!(xwr <= $xtol, "wide x rel={xwr:.3e} > {:.1e} {order:?}", $xtol);
+                let swf: Vec<f64> = crate::host_nd(&outw.s).into_iter().map(|v| v as f64).collect();
+                let swr = swf.iter().zip(&s_wide).map(|(g, w)| (g - w).abs() / s_wide[0]).fold(0.0f64, f64::max);
+                assert!(swr <= $stol, "wide s rel={swr:.3e} > {:.1e} {order:?}", $stol);
+
+                // ---- tall vector RHS: residual is a 0-D scalar tensor ----
+                let bv_host: Vec<$t> = (0..m).map(|i| mk(b_tall[i * k].0, b_tall[i * k].1)).collect();
+                let bv = ls_upload::<$t>(&bv_host, &[m], order, &dev).into_dim::<Ix1>();
+                let av = ls_upload::<$t>(&a_host, &[m, n], order, &dev).into_dim::<Ix2>();
+                let outv = rt::linalg::lstsq_f((av.view(), bv.view())).expect("vector lstsq");
+                assert_eq!(outv.x.shape(), &[n], "vector x shape {order:?}");
+                assert_eq!(outv.residuals.shape(), &[] as &[usize], "vector residual scalar {order:?}");
+                let xvf: Vec<LsC> = crate::host_nd(&outv.x).into_iter().map(ex).collect();
+                let xv_want: Vec<LsC> = (0..n).map(|j| ls_cscale(ub[j * k], 1.0 / s_tall[j])).collect();
+                let xvr = rel(&xvf, &xv_want);
+                assert!(xvr <= $xtol, "vector x rel={xvr:.3e} {order:?}");
+                let bn: f64 = (0..m).map(|i| ls_cnorm2(b_tall[i * k])).sum();
+                let un: f64 = (0..n).map(|j| ls_cnorm2(ub[j * k])).sum();
+                let want = (bn - un).max(0.0);
+                let got = crate::host_nd(&outv.residuals)[0] as f64;
+                let bound = 8.0 * (<$real>::EPSILON as f64) * (m as f64).sqrt() * bn.sqrt() * want.sqrt()
+                    + 64.0 * m as f64 * (<$real>::EPSILON as f64).powi(2) * bn;
+                assert!((got - want).abs() <= bound, "vector residual got={got} want={want} bound={bound}");
+
+                // ---- ownership: padded tall mutable a is consumed; wide/off-order/
+                // immutable inputs and b stay untouched ----
+                let sentinel = mk(-98765.4321, 12345.6789);
+                let ld = match order {
+                    RowMajor => n + 4,
+                    ColMajor => m + 4,
+                };
+                let mut ap = ls_padded(&a_host, m, n, order, ld, sentinel, &dev);
+                let raw_before = ls_raw(&ap);
+                let b_before = crate::host_nd(&b);
+                let out_p = rt::linalg::lstsq_f((ap.view_mut(), b.view())).expect("padded tall lstsq");
+                assert_eq!(crate::host_nd(&out_p.rank), vec![n], "padded rank {order:?}");
+                assert_eq!(crate::host_nd(&b), b_before, "padded b untouched {order:?}");
+                let raw_after = ls_raw(&ap);
+                let mut logical = vec![false; raw_before.len()];
+                let mut changed = 0usize;
+                for i in 0..m {
+                    for j in 0..n {
+                        let off = match order {
+                            RowMajor => i * ld + j,
+                            ColMajor => j * ld + i,
+                        };
+                        logical[off] = true;
+                        if raw_after[off] != raw_before[off] {
+                            changed += 1;
+                        }
+                    }
+                }
+                assert!(changed > 0, "tall mutable in-order a destroyed {order:?}");
+                for (idx, val) in raw_after.iter().enumerate() {
+                    if !logical[idx] {
+                        assert!(*val == sentinel, "padding cell {idx} untouched {order:?}");
+                    }
+                }
+
+                let other = match order {
+                    RowMajor => ColMajor,
+                    ColMajor => RowMajor,
+                };
+                let a_off = ls_upload::<$t>(&a_host, &[m, n], other, &dev).into_dim::<Ix2>();
+                let a_off_raw = ls_raw(&a_off);
+                let _ = rt::linalg::lstsq_f((a_off.view(), b.view())).expect("off-order lstsq");
+                assert_eq!(ls_raw(&a_off), a_off_raw, "off-order a untouched {order:?}");
+                let a_imm = ls_upload::<$t>(&a_host, &[m, n], order, &dev).into_dim::<Ix2>();
+                let a_imm_raw = ls_raw(&a_imm);
+                let _ = rt::linalg::lstsq_f((a_imm.view(), b.view())).expect("immutable lstsq");
+                assert_eq!(ls_raw(&a_imm), a_imm_raw, "immutable a untouched {order:?}");
+
+                let mut awm = ls_upload::<$t>(&aw_host, &[mw, nw], order, &dev).into_dim::<Ix2>();
+                let awm_raw = ls_raw(&awm);
+                let bw_before = crate::host_nd(&bw);
+                let out_wm = rt::linalg::lstsq_f((awm.view_mut(), bw.view())).expect("wide mutable lstsq");
+                assert_eq!(crate::host_nd(&out_wm.rank), vec![mw], "wide mutable rank {order:?}");
+                assert_eq!(ls_raw(&awm), awm_raw, "wide mutable a untouched {order:?}");
+                assert_eq!(crate::host_nd(&bw), bw_before, "wide b untouched {order:?}");
+
+                // ---- NaN rcond refusal is backend-neutral: the message names the
+                // argument and leaves both operands untouched ----
+                let mut a_nan = ls_upload::<$t>(&a_host, &[m, n], order, &dev).into_dim::<Ix2>();
+                let a_nan_before = ls_raw(&a_nan);
+                let b_nan_before = crate::host_nd(&b);
+                let msg = match rt::linalg::lstsq_f((a_nan.view_mut(), b.view(), nan_r)) {
+                    Ok(_) => panic!("NaN rcond must fail {order:?}"),
+                    Err(e) => format!("{e:?}").replace('\n', " "),
+                };
+                assert!(msg.contains("rcond must not be NaN"), "NaN rcond message: {msg}");
+                assert_eq!(ls_raw(&a_nan), a_nan_before, "NaN rcond leaves a untouched {order:?}");
+                assert_eq!(crate::host_nd(&b), b_nan_before, "NaN rcond leaves b untouched {order:?}");
+
+                // ---- zero-size and empty-batch slices ----
+                let zx: Tensor<$t, DeviceCuda, IxD> = ls_upload(&[], &[0, n], order, &dev);
+                let zb: Tensor<$t, DeviceCuda, IxD> = ls_upload(&[], &[0, k], order, &dev);
+                let zout = rt::linalg::lstsq_f((zx.view(), zb.view())).expect("m=0 lstsq");
+                assert_eq!(zout.x.shape(), &[n, k], "m=0 x shape {order:?}");
+                assert_eq!(zout.s.shape(), &[0], "m=0 s shape {order:?}");
+                assert_eq!(zout.residuals.shape(), &[0], "m=0 residual shape {order:?}");
+                assert!(crate::host_nd(&zout.x).iter().all(|v| *v == mk_r(0.0)), "m=0 x zero");
+                assert_eq!(crate::host_nd(&zout.rank), vec![0], "m=0 rank");
+
+                let zn: Tensor<$t, DeviceCuda, IxD> = ls_upload(&[], &[m, 0], order, &dev);
+                let zb2_host: Vec<LsC> = (0..m * k).map(|idx| (((idx + 1) as f64), 0.0)).collect();
+                let zb2_h: Vec<$t> = zb2_host.iter().map(|v| mk(v.0, v.1)).collect();
+                let zb2 = ls_upload::<$t>(&zb2_h, &[m, k], order, &dev).into_dim::<Ix2>();
+                let zn_out = rt::linalg::lstsq_f((zn.view(), zb2.view())).expect("n=0 lstsq");
+                assert_eq!(zn_out.x.shape(), &[0, k], "n=0 x shape {order:?}");
+                assert_eq!(zn_out.s.shape(), &[0], "n=0 s shape {order:?}");
+                assert_eq!(zn_out.residuals.shape(), &[k], "n=0 residual shape {order:?}");
+                let rn: Vec<f64> = crate::host_nd(&zn_out.residuals).into_iter().map(|v| v as f64).collect();
+                for q in 0..k {
+                    let want: f64 = (0..m).map(|i| ls_cnorm2(zb2_host[i * k + q])).sum();
+                    assert!((rn[q] - want).abs() <= 1e-3 * want, "n=0 residual q={q}: got={} want={want}", rn[q]);
+                }
+
+                let (eb_a_shape, eb_b_shape) = match order {
+                    RowMajor => (vec![0, m, n], vec![0, m, k]),
+                    ColMajor => (vec![m, n, 0], vec![m, k, 0]),
+                };
+                let eba: Tensor<$t, DeviceCuda, IxD> = ls_upload(&[], &eb_a_shape, order, &dev);
+                let ebb: Tensor<$t, DeviceCuda, IxD> = ls_upload(&[], &eb_b_shape, order, &dev);
+                let eb = rt::linalg::lstsq_f((eba.view(), ebb.view())).expect("empty batch lstsq");
+                assert!(crate::host_nd(&eb.x).is_empty(), "empty batch x {order:?}");
+                assert!(crate::host_nd(&eb.s).is_empty(), "empty batch s {order:?}");
+                assert!(crate::host_nd(&eb.rank).is_empty(), "empty batch rank {order:?}");
+                assert!(crate::host_nd(&eb.residuals).is_empty(), "empty batch residual {order:?}");
+
+                // k = 0 on a non-zero slice (GESVD runs; no RHS columns)
+                let a_k0 = ls_upload::<$t>(&a_host, &[m, n], order, &dev).into_dim::<Ix2>();
+                let b_k0: Tensor<$t, DeviceCuda, Ix2> = ls_upload(&[], &[m, 0], order, &dev).into_dim::<Ix2>();
+                let k0 = rt::linalg::lstsq_f((a_k0.view(), b_k0.view())).expect("k=0 lstsq");
+                assert_eq!(k0.x.shape(), &[n, 0], "k=0 x shape {order:?}");
+                assert_eq!(k0.s.shape(), &[n], "k=0 s shape {order:?}");
+                assert_eq!(k0.residuals.shape(), &[0], "k=0 residual shape {order:?}");
+                assert_eq!(crate::host_nd(&k0.rank), vec![n], "k=0 rank {order:?}");
+
+                // ---- rank-deficient tall: unique min-norm solution, NaN residual ----
+                let (rd_m, rd_n) = (4usize, 2usize);
+                let mut rd_a = vec![mk_r(0.0); rd_m * rd_n];
+                rd_a[0] = mk_r(1.0);
+                let rd_a = ls_upload::<$t>(&rd_a, &[rd_m, rd_n], order, &dev).into_dim::<Ix2>();
+                let rd_b_host = [2.0, 3.0, 4.0, 5.0];
+                let rd_b_host: Vec<$t> = rd_b_host.iter().map(|v| mk_r(*v)).collect();
+                let rd_b = ls_upload::<$t>(&rd_b_host, &[rd_m], order, &dev).into_dim::<Ix1>();
+                let rd = rt::linalg::lstsq_f((rd_a.view(), rd_b.view())).expect("rank-def tall lstsq");
+                assert_eq!(crate::host_nd(&rd.rank), vec![1], "rank-def rank {order:?}");
+                assert_eq!(rd.x.shape(), &[rd_n], "rank-def x shape {order:?}");
+                let rdx: Vec<LsC> = crate::host_nd(&rd.x).into_iter().map(ex).collect();
+                assert!(ls_cnorm2(rdx[0]) > 0.0, "rank-def x0 nonzero");
+                assert_eq!(rdx[1], (0.0, 0.0), "rank-def x1 zero");
+                assert!(crate::host_nd(&rd.residuals)[0].is_nan(), "rank-def residual NaN {order:?}");
+            }
+        }
+    };
+}
+
+shared_lstsq_cases!(
+    shared_lstsq_f32_cases,
+    f32,
+    f32,
+    |re: f64, _im: f64| re as f32,
+    |v: f32| (v as f64, 0.0),
+    false,
+    2e-4,
+    2e-6
+);
+shared_lstsq_cases!(
+    shared_lstsq_c32_cases,
+    Complex<f32>,
+    f32,
+    |re: f64, im: f64| Complex::new(re as f32, im as f32),
+    |v: Complex<f32>| (v.re as f64, v.im as f64),
+    true,
+    2e-4,
+    2e-6
+);
+
+/// Normal-range `f32` and `c32` `lstsq` through the shared entry contract: analytic
+/// orthonormal-column tall/wide fixtures in both device orders (matrix and vector
+/// RHS), the near-consistent residual bound, ownership and padding, NaN-`rcond`
+/// refusal, zero-size/empty-batch/k=0 shapes, and a rank-deficient minimum-norm cell.
+#[test]
+fn lstsq_normal_range_and_ownership_f32_c32() {
+    require_device!();
+    shared_lstsq_f32_cases();
+    shared_lstsq_c32_cases();
+}
+
+/* #endregion */
 
 /* #endregion */

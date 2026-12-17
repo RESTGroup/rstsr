@@ -12,14 +12,14 @@ This crate has two conformance entries, `entry_row_cuda` and
 issue-regression entry, `tests_issues`. `entry_row_cuda`
 runs the device-agnostic `core_func/` body shared with `rstsr-core`, plus
 selected shared issue regressions; `entry_linalg_cuda` runs the shared linalg
-body for the twenty-five entries that have one (see
+body for the twenty-six entries that have one (see
 [Linalg conformance body](#linalg-conformance-body)). The BLAS driver
 conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 
 | Target | Body | Notes |
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
-| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-five shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
+| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-six shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files; a backend-neutral subset is symlinked into `rstsr-hip/tests/entry_develop/`) | development/hardware tests; add new CUDA development tests here |
 | `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
@@ -135,10 +135,10 @@ compiled subset explicit in one entry file.
 ## Linalg conformance body
 
 `entry_linalg_cuda` runs the shared `rt::linalg` body (real and complex) for
-the twenty-five entries: `cholesky`, `cho_factor`, `cho_solve`,
+the twenty-six entries: `cholesky`, `cho_factor`, `cho_solve`,
 `solve_triangular`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`,
 `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
-`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
+`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `lstsq`, `vector_norm` and
 `matrix_norm`. Every test file of `linalg_func/` is a symlink to the
 shared source (`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in
 the BLAS crates: the shared body moves a result to the host as a tensor
@@ -147,7 +147,14 @@ device's default order; `host_row_major` when the values meet row-major
 fixture data), reads a buffer whole with `raw_vec` (one D2H), and
 checks a triangle with
 `rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
-directly. The symmetric eigensolver files carry no device hook: their cells
+directly. `lstsq`'s shared body (`func_f64/lstsq.rs` and `func_c64/lstsq.rs`) runs
+through the composite thin-GESVD + matmul route; its CUDA-only normal-range,
+nonfinite, policy, ownership and allocation checks live in
+`entry_develop/test_linalg_lstsq.rs` and
+`entry_develop/test_linalg_policy.rs`, and the backend-neutral subset is in
+`entry_develop/test_linalg_entries.rs` (shared with HIP).
+
+The symmetric eigensolver files carry no device hook: their cells
 are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized
 cells at 128) and the residual/orthogonality checks on 5 x 5 stacks. The
 non-symmetric `eig`/`eigvals` files use explicit capability hooks:
