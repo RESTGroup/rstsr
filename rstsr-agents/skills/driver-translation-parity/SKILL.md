@@ -388,9 +388,15 @@ The test's lists are reviewed state:
 
 - `UNIMPLEMENTED` — routines the device library does not provide, or does
   not yet translate, each with its reason (cuSOLVER has no plain `syev`
-  binding; the general-class routines that remain — `schur`, `lstsq` —
-  carry the **gap notice**: implementable, not translated; `getrf`,
-  `geqrf` and `gesvd` are translated);
+  binding; `schur` remains general-class **gap notice**: implementable, not
+  translated; `getrf`, `geqrf` and `gesvd` are translated). The two GELSD
+  files (`src/lapack_lstsq/gelsd.rs`, `driver_impl/lapack/lstsq/gelsd.rs`)
+  also remain listed, but as a **declared composite exception**: the device
+  `lstsq` entry is composed from the thin `gesvd` driver and matmul with the
+  shared `GELSD_` argument container, so no GELSD builder or driver is
+  translated (see the entry's row in `PAIRS` and its five declared statement
+  exceptions; ADR-0013, 2026-12-17 amendment). `lstsq` is no longer in
+  `ENTRY_UNIMPLEMENTED`;
 
 **Declared `geev` exception:** standard `eig`/`eigvals` now exist through
 the runtime-resolved generic `Xgeev` route (CUDA 12.6 Update 2, cuSOLVER

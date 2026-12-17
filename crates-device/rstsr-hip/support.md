@@ -188,7 +188,7 @@ crates share one physical implementation; see ADR-0018):
 - **Sorting**: `sort`/`argsort` over the 17 `CudaSortCmp` dtypes along any
   axis; ordering, layouts, validation, streams and accepted costs are in
   *Sorting* below.
-- **Linalg**: the 25 current linalg entries and their solver routes, with the
+- **Linalg**: the 26 current linalg entries and their solver routes, with the
   HIP-specific policies and refusals below; `pack_tri`/`unpack_tri` over the
   shared kernels (every supported dtype; unpack is the CPU `ComplexFloat` set).
 - **Facade**: `rstsr` `hip` / `hiptensor` features, `rt::hip` prelude, and the
@@ -394,6 +394,56 @@ written back. The driver adds no host finite check, host `info` read-back or
 extra synchronization by default; `linalg_check_info` opts into the shared
 poison/raise protocol. The CUDA nonfinite measurements are not a HIP claim.
 
+## Least squares (`lstsq`)
+
+`lstsq` is included from the shared CUDA linalg source through the `src/linalg`
+symlink. It is a **composite** route (there is no hipSOLVER/rocsolver `gelsd`
+builder or driver): each non-zero slice runs the thin `GESVD` seam and then the
+device matmul (`z = Uᴴ b`, `x = V_r (z_r / s_r)`, residual `b - U_n z_n`), under
+the normal-range contract documented for the CUDA linalg tier. The default
+cutoff `eps · max(M, N)` is clamped to `eps` when it reaches 1, `rcond <= 0` or
+`rcond >= 1` is clamped to `eps`, `rcond = NaN` is refused with
+`InvalidValue` before any vendor call, and the rank is the strict descending
+prefix of `s` above the effective cutoff. A tall matching-order mutable `a` is
+consumed in place by the `GESVD` call through the shared CUDA source path; a
+wide or mismatched-order `a`, an immutable operand and a broadcast input are
+copied and left untouched; `b` is only read. `compute_fallback` is resolved per
+driver call; hipSOLVER accepts `Effective` only, so a `Reduced`, `Emulated`,
+`Performant` or `Pedantic` head is refused at the GESVD rule gate unless
+rescued by `Effective`. `WorkspacePolicy` applies only to the matmul. The
+shared entry has no rollback path, so a failure after GESVD has written a tall
+`a` in place would not roll it back; the deterministic partial-failure cell
+requires f64 `Emulated` and is CUDA-only (hipSOLVER has no f64 `Emulated`
+trigger), so HIP makes no runtime no-rollback claim. Zero-size slices and empty
+batches perform no GESVD, matmul or host copy; each non-zero slice reads `S` to
+the host once (four host reads under `linalg_check_info`, including the GESVD
+`info` read-backs).
+
+The composite logic and its normal-range band, ownership cells, policy and
+nonfinite behavior are shared with the CUDA linalg source through the
+`src/linalg` symlink. `entry_develop::test_linalg_lstsq` wires the shared
+backend-neutral cells (12 default plus the `alloc_trace` witness: normal-range,
+scaled/near-consistent, graded and discriminating default-`rcond`/truncated-`x`,
+nonfinite `A`/`B` and `S`-guard/slice attribution, zero-size/k=0, ownership and
+NaN-`rcond`) into HIP; `entry_develop::test_linalg_lstsq_policy` is HIP-owned
+and covers default f32/f64, all four GESVD policy refusals, `Effective` rescue,
+f32 `Emulated` and `verify_compute` first-family behavior with ownership/padding
+and no-poison assertions.
+
+Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
+configuration: all 20 cases of the shared nonfinite-`A` cell take the GESVD
+`info > 0` path (`guard=0`, `info=20`), including the eight 2x2 matrix and
+vector cases that measured CUDA toolkits route through the invalid-`S` guard
+(`guard=8`, `info=12`). Every default HIP case records a `Lapack GESVD` poison
+entry (`slice = 0`, nonzero `info`), and every `linalg_check_info` call raises
+the info-style `InvalidValue`; exact per-case HIP `info` values are
+toolkit-dependent and not pinned.
+
+The CUDA-only `test_linalg_lstsq_cuda` large-`m` cell and `test_linalg_policy`
+deterministic no-rollback/policy allocation witnesses are not HIP measurements.
+The CUDA 13.4 measurements documented there are not a HIP accuracy or
+performance claim; the measured HIP nonfinite-`A` path is recorded above.
+
 ## Current refusals
 
 The backend refuses unsupported operations with named `UnImplemented` errors,
@@ -480,11 +530,12 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 Real entries: `entry_row_hip` (487 tests, including the shared sorting files'
 28 cells plus plain and explicit-dtype cumulative scans, dtype reductions and
 the shared indexing/searching files), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (384 tests; HIP contracts: expected refusals
+standard `eig`/`eigvals`), `entry_develop` (398 tests; HIP contracts: expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
 contracts, direct indexing/searching and sorting hardware coverage
 (`entry_develop::test_sorting`, 13 shared tests), GEMM workspace selection,
+the shared `lstsq` development cells and HIP-owned `lstsq` policy coverage,
 hipTensor capability probing, and
 mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected

@@ -15,8 +15,8 @@ fn test_lstsq() {
     let b_vec = get_vec::<f64>('b')[..1024 * 3].to_vec();
 
     // tall, vector b: the residual is a scalar
-    let a = rt::asarray((&a_vec[..], [1024, 512].c(), &device)).into_dim::<Ix2>();
-    let b = rt::asarray((&b_vec[..1024], [1024].c(), &device)).into_dim::<Ix1>();
+    let a = rt::asarray((a_vec[..].to_vec(), [1024, 512].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_vec[..1024].to_vec(), [1024].c(), &device)).into_dim::<Ix1>();
     let (x, residuals, rank, s) = rt::linalg::lstsq((a.view(), b.view())).into();
     assert_eq!(x.shape(), &[512]);
     assert!(residuals.shape().is_empty());
@@ -25,10 +25,10 @@ fn test_lstsq() {
     assert!((fingerprint(&x) - 0.6714195293796388).abs() < 1e-8);
     assert!((fingerprint(&s) - 33.96933907104208).abs() < 1e-8);
     assert!((fingerprint(&residuals) - 495.06381572902126).abs() < 1e-8);
-    assert_eq!(rank.raw()[0], 512);
+    assert_eq!(raw_vec(&rank)[0], 512);
 
     // tall, matrix b (K = 3)
-    let b = rt::asarray((&b_vec[..], [1024, 3].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_vec[..].to_vec(), [1024, 3].c(), &device)).into_dim::<Ix2>();
     let (x, residuals, rank, s) = rt::linalg::lstsq((a.view(), b.view())).into();
     assert_eq!(x.shape(), &[512, 3]);
     assert_eq!(residuals.shape(), &[3]);
@@ -36,56 +36,56 @@ fn test_lstsq() {
     assert!((fingerprint(&x) - -2.417996890572109).abs() < 1e-8);
     assert!((fingerprint(&s) - 33.96933907104208).abs() < 1e-8);
     assert!((fingerprint(&residuals) - 544.9834618414125).abs() < 1e-8);
-    assert_eq!(rank.raw()[0], 512);
+    assert_eq!(raw_vec(&rank)[0], 512);
 
     // wide, vector b: minimum-norm solution, empty residuals
     let a_vec = get_vec::<f64>('a')[..512 * 1024].to_vec();
-    let a = rt::asarray((&a_vec[..], [512, 1024].c(), &device)).into_dim::<Ix2>();
-    let b = rt::asarray((&b_vec[..512], [512].c(), &device)).into_dim::<Ix1>();
+    let a = rt::asarray((a_vec[..].to_vec(), [512, 1024].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_vec[..512].to_vec(), [512].c(), &device)).into_dim::<Ix1>();
     let (x, residuals, rank, s) = rt::linalg::lstsq((a.view(), b.view())).into();
     assert_eq!(x.shape(), &[1024]);
     assert_eq!(residuals.shape(), &[0]);
     assert_eq!(s.shape(), &[512]);
     assert!((fingerprint(&x) - 0.1316952775202293).abs() < 1e-8);
     assert!((fingerprint(&s) - 32.27742168207754).abs() < 1e-8);
-    assert_eq!(rank.raw()[0], 512);
+    assert_eq!(raw_vec(&rank)[0], 512);
 
     // rank-deficient: rank < n, the residual is NaN
     let mut a_data = get_vec::<f64>('a')[..1024 * 512].to_vec();
     for i in 0..1024 {
         a_data[i * 512 + 2] = a_data[i * 512] + a_data[i * 512 + 1];
     }
-    let a = rt::asarray((&a_data[..], [1024, 512].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_data[..].to_vec(), [1024, 512].c(), &device)).into_dim::<Ix2>();
     let b_vec = get_vec::<f64>('b');
-    let b = rt::asarray((&b_vec[..1024], [1024].c(), &device)).into_dim::<Ix1>();
+    let b = rt::asarray((b_vec[..1024].to_vec(), [1024].c(), &device)).into_dim::<Ix1>();
     let (x, residuals, rank, s) = rt::linalg::lstsq((a.view(), b.view())).into();
     assert_eq!(x.shape(), &[512]);
     assert!(residuals.shape().is_empty());
-    assert_eq!(rank.raw()[0], 511);
+    assert_eq!(raw_vec(&rank)[0], 511);
     assert!((fingerprint(&x) - 0.6203201140848792).abs() < 1e-8);
     assert!((fingerprint(&s) - 46.463897960241695).abs() < 1e-8);
-    assert!(residuals.raw()[0].is_nan());
+    assert!(raw_vec(&residuals)[0].is_nan());
 
     // explicit rcond: rcond >= 1 is degenerate. Reference LAPACK clamps it to eps
     // (the exact rank of this matrix is 511); oneMKL 2026.2 counts every non-zero
     // singular value instead (512). Both are defensible, so only require one of them.
-    let a = rt::asarray((&a_data[..], [1024, 512].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_data[..].to_vec(), [1024, 512].c(), &device)).into_dim::<Ix2>();
     let b_vec = get_vec::<f64>('b');
-    let b = rt::asarray((&b_vec[..1024], [1024].c(), &device)).into_dim::<Ix1>();
+    let b = rt::asarray((b_vec[..1024].to_vec(), [1024].c(), &device)).into_dim::<Ix1>();
     let (x, _residuals, rank, _s) = rt::linalg::lstsq((a.view(), b.view(), 1.0)).into();
-    assert!((511..=512).contains(&rank.raw()[0]), "rcond = 1: rank {}", rank.raw()[0]);
-    assert!(x.raw().iter().all(|x| x.is_finite()));
+    assert!((511..=512).contains(&raw_vec(&rank)[0]), "rcond = 1: rank {}", raw_vec(&rank)[0]);
+    assert!(raw_vec(&x).iter().all(|x| x.is_finite()));
 
     // matrix b with a rank-deficient a: every residual column is NaN
-    let a = rt::asarray((&a_data[..], [1024, 512].c(), &device)).into_dim::<Ix2>();
-    let b = rt::asarray((&b_vec[..1024 * 3], [1024, 3].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_data[..].to_vec(), [1024, 512].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_vec[..1024 * 3].to_vec(), [1024, 3].c(), &device)).into_dim::<Ix2>();
     let (x, residuals, rank, s) = rt::linalg::lstsq((a.view(), b.view())).into();
     assert_eq!(x.shape(), &[512, 3]);
     assert_eq!(residuals.shape(), &[3]);
-    assert_eq!(rank.raw()[0], 511);
+    assert_eq!(raw_vec(&rank)[0], 511);
     assert!((fingerprint(&x) - -2.475933070459636).abs() < 1e-8);
     assert!((fingerprint(&s) - 46.463897960241695).abs() < 1e-8);
-    assert!(residuals.raw().iter().all(|x| x.is_nan()));
+    assert!(raw_vec(&residuals).iter().all(|x| x.is_nan()));
 }
 
 #[test]
@@ -101,19 +101,19 @@ fn test_lstsq_well_conditioned() {
             a_data[i * n + j] = 0.2 * base[i * n + j] + if i == j { 1.0 } else { 0.0 };
         }
     }
-    let a = rt::asarray((&a_data[..], [m, n].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_data[..].to_vec(), [m, n].c(), &device)).into_dim::<Ix2>();
     let b_vec = get_vec::<f64>('b');
-    let b = rt::asarray((&b_vec[..m], [m].c(), &device)).into_dim::<Ix1>();
+    let b = rt::asarray((b_vec[..m].to_vec(), [m].c(), &device)).into_dim::<Ix1>();
 
     let (x, residuals, rank, s) = rt::linalg::lstsq((a.view(), b.view())).into();
     assert_eq!(x.shape(), &[n]);
     assert!(residuals.shape().is_empty());
-    assert_eq!(rank.raw()[0], n);
+    assert_eq!(raw_vec(&rank)[0], n);
     assert_eq!(s.shape(), &[n]);
     assert!((fingerprint(&x) - 5.51687243065502).abs() < 1e-8);
     assert!((fingerprint(&s) - 2.711544870405721).abs() < 1e-8);
     assert!((fingerprint(&residuals) - 350.6999231608634).abs() < 1e-8);
-    assert!(residuals.raw()[0].is_finite());
+    assert!(raw_vec(&residuals)[0].is_finite());
 }
 
 #[test]
@@ -123,8 +123,8 @@ fn test_lstsq_nd() {
     let (m, n, k) = (6, 4, 2);
     let a_data: Vec<f64> = (0..3 * m * n).map(|j| ((j * 7 + 3) % 11) as f64 - 5.0).collect();
     let b_data: Vec<f64> = (0..3 * m * k).map(|j| ((j * 5 + 1) % 7) as f64 - 3.0).collect();
-    let a = rt::asarray((&a_data[..], [3, m, n].c(), &device)).into_dim::<Ix3>();
-    let b = rt::asarray((&b_data[..], [3, m, k].c(), &device)).into_dim::<Ix3>();
+    let a = rt::asarray((a_data[..].to_vec(), [3, m, n].c(), &device)).into_dim::<Ix3>();
+    let b = rt::asarray((b_data[..].to_vec(), [3, m, k].c(), &device)).into_dim::<Ix3>();
 
     let result = rt::linalg::lstsq((a.view(), b.view()));
     assert_eq!(result.x.shape(), &[3, n, k]);
@@ -137,13 +137,13 @@ fn test_lstsq_nd() {
         let reference = rt::linalg::lstsq((a_i.view(), b_i.view()));
         assert!((fingerprint(&result.x.i((i, .., ..))) - fingerprint(&reference.x)).abs() < 1e-10);
         assert!((fingerprint(&result.s.i((i, ..))) - fingerprint(&reference.s)).abs() < 1e-10);
-        assert_eq!(result.rank.raw()[i], reference.rank.raw()[0]);
+        assert_eq!(raw_vec(&result.rank)[i], raw_vec(&reference.rank)[0]);
         assert!((fingerprint(&result.residuals.i((i, ..))) - fingerprint(&reference.residuals)).abs() < 1e-10);
     }
 
     // batched vector b: residuals are batch-shaped
     let b_vec_data: Vec<f64> = (0..3 * m).map(|j| ((j * 5 + 1) % 7) as f64 - 3.0).collect();
-    let b_vec = rt::asarray((&b_vec_data[..], [3, m].c(), &device)).into_dim::<Ix2>();
+    let b_vec = rt::asarray((b_vec_data[..].to_vec(), [3, m].c(), &device)).into_dim::<Ix2>();
     let result = rt::linalg::lstsq((a.view(), b_vec.view()));
     assert_eq!(result.x.shape(), &[3, n]);
     assert_eq!(result.residuals.shape(), &[3]);
@@ -152,21 +152,21 @@ fn test_lstsq_nd() {
         let b_i = b_vec.i((i, ..)).into_dim::<Ix1>();
         let reference = rt::linalg::lstsq((a_i.view(), b_i.view()));
         assert!((fingerprint(&result.x.i((i, ..))) - fingerprint(&reference.x)).abs() < 1e-10);
-        assert_eq!(result.rank.raw()[i], reference.rank.raw()[0]);
-        assert!((result.residuals.raw()[i] - reference.residuals.raw()[0]).abs() < 1e-10);
+        assert_eq!(raw_vec(&result.rank)[i], raw_vec(&reference.rank)[0]);
+        assert!((raw_vec(&result.residuals)[i] - raw_vec(&reference.residuals)[0]).abs() < 1e-10);
     }
 
     // owned inputs give the same result; view inputs are left untouched
-    let a_owned = rt::asarray((&a_data[..], [3, m, n].c(), &device)).into_dim::<Ix3>();
-    let b_owned = rt::asarray((&b_data[..], [3, m, k].c(), &device)).into_dim::<Ix3>();
+    let a_owned = rt::asarray((a_data[..].to_vec(), [3, m, n].c(), &device)).into_dim::<Ix3>();
+    let b_owned = rt::asarray((b_data[..].to_vec(), [3, m, k].c(), &device)).into_dim::<Ix3>();
     let owned = rt::linalg::lstsq((a_owned, b_owned));
     assert_eq!(owned.x.shape(), &[3, n, k]);
     let reference = rt::linalg::lstsq((a.view(), b.view()));
     assert!(rt::allclose(owned.x.view(), reference.x.view(), Some(1e-12)));
     assert!(rt::allclose(owned.s.view(), reference.s.view(), Some(1e-12)));
-    assert_eq!(a.raw().to_vec(), a_data);
-    assert_eq!(b.raw().to_vec(), b_data);
-    assert_eq!(b_vec.raw().to_vec(), b_vec_data);
+    assert_eq!(raw_vec(&a), a_data);
+    assert_eq!(raw_vec(&b), b_data);
+    assert_eq!(raw_vec(&b_vec), b_vec_data);
 }
 
 #[test]
@@ -182,38 +182,42 @@ fn test_lstsq_order() {
     let mut cm_device = DeviceBLAS::default();
     cm_device.set_default_order(ColMajor);
 
-    let a_rm = rt::asarray((&a_data[..], [m, n].f(), &rm_device)).into_dim::<Ix2>();
-    let b_rm = rt::asarray((&b_data[..], [m, k].f(), &rm_device)).into_dim::<Ix2>();
+    let a_rm = rt::asarray((a_data[..].to_vec(), [m, n].f(), &rm_device)).into_dim::<Ix2>();
+    let b_rm = rt::asarray((b_data[..].to_vec(), [m, k].f(), &rm_device)).into_dim::<Ix2>();
     let rm = rt::linalg::lstsq((a_rm.view(), b_rm.view()));
 
-    let a_cm = rt::asarray((&a_data[..], [m, n].f(), &cm_device)).into_dim::<Ix2>();
-    let b_cm = rt::asarray((&b_data[..], [m, k].f(), &cm_device)).into_dim::<Ix2>();
+    let a_cm = rt::asarray((a_data[..].to_vec(), [m, n].f(), &cm_device)).into_dim::<Ix2>();
+    let b_cm = rt::asarray((b_data[..].to_vec(), [m, k].f(), &cm_device)).into_dim::<Ix2>();
     let cm = rt::linalg::lstsq((a_cm.view(), b_cm.view()));
 
     assert_eq!(cm.x.shape(), &[n, k]);
     assert_eq!(cm.s.shape(), &[n]);
-    assert_eq!(cm.rank.raw()[0], rm.rank.raw()[0]);
+    assert_eq!(raw_vec(&cm.rank)[0], raw_vec(&rm.rank)[0]);
     // the two devices are distinct instances, so compare values, not tensors
+    let (cm_x, rm_x) = (host_row_major(&cm.x), host_row_major(&rm.x));
+    let (cm_s, rm_s) = (host_row_major(&cm.s), host_row_major(&rm.s));
+    let (cm_res, rm_res) = (host_row_major(&cm.residuals), host_row_major(&rm.residuals));
     for i in 0..n {
         for j in 0..k {
-            assert!((cm.x[[i, j]] - rm.x[[i, j]]).abs() < 1e-12);
+            assert!((cm_x.raw()[i * k + j] - rm_x.raw()[i * k + j]).abs() < 1e-12);
         }
-        assert!((cm.s[[i]] - rm.s[[i]]).abs() < 1e-12);
+        assert!((cm_s.raw()[i] - rm_s.raw()[i]).abs() < 1e-12);
     }
     for j in 0..k {
-        assert!((cm.residuals[[j]] - rm.residuals[[j]]).abs() < 1e-12);
+        assert!((cm_res.raw()[j] - rm_res.raw()[j]).abs() < 1e-12);
     }
 
     // a genuinely column-major buffer gives the same values
-    let a_cm_f = rt::asarray((&a_data[..], [m, n].f(), &cm_device))
+    let a_cm_f = rt::asarray((a_data[..].to_vec(), [m, n].f(), &cm_device))
         .into_contig_f(ColMajor)
         .unwrap()
         .into_owned()
         .into_dim::<Ix2>();
     let cm_f = rt::linalg::lstsq((a_cm_f.view(), b_cm.view()));
+    let cm_f_x = host_row_major(&cm_f.x);
     for i in 0..n {
         for j in 0..k {
-            assert!((cm_f.x[[i, j]] - rm.x[[i, j]]).abs() < 1e-12);
+            assert!((cm_f_x.raw()[i * k + j] - rm_x.raw()[i * k + j]).abs() < 1e-12);
         }
     }
 }
@@ -233,7 +237,7 @@ fn test_lstsq_overloads() {
         assert!(rt::allclose(result.x.view(), reference.x.view(), Some(1e-12)));
         assert!(rt::allclose(&result.s, &reference.s, Some(1e-12)));
         assert!(rt::allclose(result.residuals.view(), reference.residuals.view(), Some(1e-12)));
-        assert_eq!(result.rank.raw()[0], reference.rank.raw()[0]);
+        assert_eq!(raw_vec(&result.rank)[0], raw_vec(&reference.rank)[0]);
     };
 
     let (a, b) = make();
@@ -289,7 +293,7 @@ fn test_lstsq_overloads() {
     // b is only read; a mutable a is consumed by the factorization
     let (mut a, mut b) = make();
     rt::linalg::lstsq((a.view_mut(), b.view_mut()));
-    assert_eq!(b.raw().to_vec(), b_data);
+    assert_eq!(raw_vec(&b), b_data);
 }
 
 #[test]
@@ -329,13 +333,13 @@ fn test_lstsq_inplace() {
                 rt::allclose(result.residuals.view(), reference.residuals.view(), Some(1e-10)),
                 "residuals, {at}, {order:?}"
             );
-            assert_eq!(result.rank.raw()[0], reference.rank.raw()[0], "rank, {at}, {order:?}");
+            assert_eq!(raw_vec(&result.rank)[0], raw_vec(&reference.rank)[0], "rank, {at}, {order:?}");
         };
 
         // contiguous in the device order: consumed in place
         let mut a_mut = mk(&a_data, m, n, order);
         check(&rt::linalg::lstsq((a_mut.view_mut(), b.view())), "mutable a");
-        assert_eq!(b.raw().to_vec(), b_data);
+        assert_eq!(raw_vec(&b), b_data);
 
         // owned a
         let a_owned = mk(&a_data, m, n, order);
@@ -347,9 +351,9 @@ fn test_lstsq_inplace() {
             ColMajor => RowMajor,
         };
         let mut a_off = a.to_contig_f(other).unwrap().into_owned().into_dim::<Ix2>();
-        let a_off_data = a_off.raw().to_vec();
+        let a_off_data = raw_vec(&a_off);
         check(&rt::linalg::lstsq((a_off.view_mut(), b.view())), "off-order a");
-        assert_eq!(a_off.raw().to_vec(), a_off_data, "off-order a, {order:?}");
+        assert_eq!(raw_vec(&a_off), a_off_data, "off-order a, {order:?}");
 
         // padded rows in the device order: consumed in place with ld > n
         let mut buf = mk(&vec![0.0; (m + 4) * (n + 4)], m + 4, n + 4, order);
@@ -368,9 +372,13 @@ fn test_lstsq_inplace() {
             let b_cm = rt::asarray((fortran(&b_data, m, k), [m, k].f(), &cm_device)).into_dim::<Ix2>();
             rt::linalg::lstsq((a_cm.view_mut(), b_cm.view()));
             // distinct device instances: compare values, not tensors
+            let (a_padded_host, a_cm_host) = (host_row_major(&a_padded), host_row_major(&a_cm));
             for i in 0..m {
                 for j in 0..n {
-                    assert!((a_padded[[i, j]] - a_cm[[i, j]]).abs() < 1e-10, "destroyed a ({i}, {j})");
+                    assert!(
+                        (a_padded_host.raw()[i * n + j] - a_cm_host.raw()[i * n + j]).abs() < 1e-10,
+                        "destroyed a ({i}, {j})"
+                    );
                 }
             }
         }
@@ -397,9 +405,9 @@ fn test_lstsq_inplace() {
             assert!(rt::allclose(x_i, reference.x.view(), Some(1e-10)), "x, {at}, {order:?}");
             assert!(rt::allclose(s_i, reference.s.view(), Some(1e-10)), "s, {at}, {order:?}");
             assert!(rt::allclose(res_i, reference.residuals.view(), Some(1e-10)), "residuals, {at}, {order:?}");
-            assert_eq!(result.rank[[i]], reference.rank.raw()[0], "rank, {at}, {order:?}");
+            assert_eq!(raw_vec(&result.rank)[i], raw_vec(&reference.rank)[0], "rank, {at}, {order:?}");
         }
-        assert_eq!(a_b.raw().to_vec(), a_data, "broadcast a, {order:?}");
+        assert_eq!(raw_vec(&a_b), a_data, "broadcast a, {order:?}");
     }
 }
 
@@ -408,21 +416,21 @@ fn test_lstsq_errors() {
     let device = DeviceBLAS::default();
     let a_data: Vec<f64> = (0..24).map(|j| ((j * 7 + 3) % 11) as f64).collect();
     let b_data: Vec<f64> = (0..12).map(|j| ((j * 5 + 1) % 7) as f64).collect();
-    let a = rt::asarray((&a_data[..], [6, 4].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_data[..].to_vec(), [6, 4].c(), &device)).into_dim::<Ix2>();
 
     // a must be at least 2-D
-    let a1 = rt::asarray((&a_data[..6], [6].c(), &device)).into_dim::<Ix1>();
-    let b1 = rt::asarray((&b_data[..6], [6].c(), &device)).into_dim::<Ix1>();
+    let a1 = rt::asarray((a_data[..6].to_vec(), [6].c(), &device)).into_dim::<Ix1>();
+    let b1 = rt::asarray((b_data[..6].to_vec(), [6].c(), &device)).into_dim::<Ix1>();
     let msg = format!("{}", rt::linalg::lstsq_f((a1.view(), b1.view())).err().expect("1-D a must fail"));
     assert!(msg.contains("a must be at least 2-D"), "{msg}");
 
     // b's rows must match a's rows
-    let b_short = rt::asarray((&b_data[..5], [5].c(), &device)).into_dim::<Ix1>();
+    let b_short = rt::asarray((b_data[..5].to_vec(), [5].c(), &device)).into_dim::<Ix1>();
     let msg = format!("{}", rt::linalg::lstsq_f((a.view(), b_short.view())).err().expect("row mismatch must fail"));
     assert!(msg.contains("must match a"), "{msg}");
 
     // NaN rcond is rejected
-    let b = rt::asarray((&b_data[..], [6, 2].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_data[..].to_vec(), [6, 2].c(), &device)).into_dim::<Ix2>();
     let msg = format!("{}", rt::linalg::lstsq_f((a.view(), b.view(), f64::NAN)).err().expect("NaN rcond must fail"));
     assert!(msg.contains("rcond must not be NaN"), "{msg}");
 
@@ -456,21 +464,22 @@ fn test_lstsq_rcond() {
     let (m, n) = (8usize, 5usize);
     let a_data: Vec<f64> = (0..m * n).map(|j| if j % n == j / n { scales[j % n] } else { 0.0 }).collect();
     let b_data: Vec<f64> = (0..m * 2).map(|j| (((j * 7 + 3) % 11) as f64 - 5.0) / 3.0).collect();
-    let a = rt::asarray((&a_data[..], [m, n].c(), &device)).into_dim::<Ix2>();
-    let b = rt::asarray((&b_data[..], [m, 2].c(), &device)).into_dim::<Ix2>();
+    let a = rt::asarray((a_data[..].to_vec(), [m, n].c(), &device)).into_dim::<Ix2>();
+    let b = rt::asarray((b_data[..].to_vec(), [m, 2].c(), &device)).into_dim::<Ix2>();
 
-    // reference LAPACK clamps rcond <= 0 and rcond >= 1 to machine epsilon; on this
-    // graded matrix both that clamp and a zero cutoff give the same rank, so the
-    // expectation below does not depend on which convention the backend uses
+    // reference LAPACK clamps rcond <= 0 and rcond >= 1 to machine epsilon:
+    // rcond 1.0 and 2.0 give rank 5 only under that clamp (a literal cutoff
+    // >= s_0 would count nothing), while 0.0 and -1.0 give rank 5 under either
+    // the clamp or a zero cutoff; the expectations below follow the clamped value
     let default = rt::linalg::lstsq((a.view(), b.view()));
-    assert_eq!(default.rank.raw()[0], 5);
+    assert_eq!(raw_vec(&default.rank)[0], 5);
     for rcond in [1e-6, 3e-2, 1e-1, 0.0, -1.0, 1.0, 2.0, f64::EPSILON * m as f64] {
         let result = rt::linalg::lstsq((a.view(), b.view(), rcond));
         let clamped = if rcond <= 0.0 || rcond >= 1.0 { f64::EPSILON } else { rcond };
         let expected = scales.iter().filter(|s| **s > clamped * scales[0]).count();
-        assert_eq!(result.rank.raw()[0], expected, "rcond {rcond}");
+        assert_eq!(raw_vec(&result.rank)[0], expected, "rcond {rcond}");
         // the residual is NaN on every column of a rank-deficient system
-        let all_nan = result.residuals.raw().iter().all(|v| v.is_nan());
+        let all_nan = raw_vec(&result.residuals).iter().all(|v| v.is_nan());
         assert_eq!(all_nan, expected < n, "rcond {rcond}");
         assert_eq!(result.residuals.shape(), &[2]);
     }
@@ -492,15 +501,15 @@ fn test_lstsq_zero_size() {
         assert_eq!(result.x.shape(), &[5]);
         assert_eq!(result.s.shape(), &[0]);
         assert!(result.rank.shape().is_empty());
-        assert_eq!(result.rank.raw()[0], 0);
+        assert_eq!(raw_vec(&result.rank)[0], 0);
         assert_eq!(result.residuals.shape(), &[0]);
-        assert!(result.x.raw().iter().all(|v| *v == 0.0));
+        assert!(raw_vec(&result.x).iter().all(|v| *v == 0.0));
 
         let b: Tensor<f64, DeviceBLAS, Ix2> = rt::zeros_f(([0usize, 3], &device)).unwrap().into_dim::<Ix2>();
         let result = rt::linalg::lstsq((a.view(), b.view()));
         assert_eq!(result.x.shape(), &[5, 3]);
         assert_eq!(result.residuals.shape(), &[0]);
-        assert!(result.x.raw().iter().all(|v| *v == 0.0));
+        assert!(raw_vec(&result.x).iter().all(|v| *v == 0.0));
 
         // n == 0: the residuals of the right-hand sides are synthesized
         let a: Tensor<f64, DeviceBLAS, Ix2> = rt::zeros_f(([5usize, 0], &device)).unwrap().into_dim::<Ix2>();
@@ -510,8 +519,8 @@ fn test_lstsq_zero_size() {
         assert_eq!(result.x.shape(), &[0]);
         assert_eq!(result.s.shape(), &[0]);
         assert!(result.residuals.shape().is_empty());
-        assert_eq!(result.rank.raw()[0], 0);
-        assert_eq!(result.residuals.raw()[0], 55.0);
+        assert_eq!(raw_vec(&result.rank)[0], 0);
+        assert_eq!(raw_vec(&result.residuals)[0], 55.0);
 
         let b: Tensor<f64, DeviceBLAS, Ix2> =
             rt::asarray(((1..=10).map(|v| v as f64).collect::<Vec<_>>(), [5usize, 2].c(), &device)).into_dim::<Ix2>();
@@ -519,7 +528,7 @@ fn test_lstsq_zero_size() {
         assert_eq!(result.x.shape(), &[0, 2]);
         assert_eq!(result.residuals.shape(), &[2]);
         // column sums of squares of the C-ordered 1..10 right-hand side
-        assert_eq!(result.residuals.raw(), &[165.0, 220.0]);
+        assert_eq!(raw_vec(&result.residuals), [165.0, 220.0]);
 
         // n == 0 with k == 0: no residual column to synthesize
         let b: Tensor<f64, DeviceBLAS, Ix2> = rt::zeros_f(([5usize, 0], &device)).unwrap().into_dim::<Ix2>();
@@ -533,7 +542,7 @@ fn test_lstsq_zero_size() {
         let result = rt::linalg::lstsq((a.view(), b.view()));
         assert_eq!(result.x.shape(), &[0, 3]);
         assert_eq!(result.s.shape(), &[0]);
-        assert_eq!(result.rank.raw()[0], 0);
+        assert_eq!(raw_vec(&result.rank)[0], 0);
         assert_eq!(result.residuals.shape(), &[0]);
         let b: Tensor<f64, DeviceBLAS, Ix1> = rt::zeros_f(([0usize], &device)).unwrap().into_dim::<Ix1>();
         let result = rt::linalg::lstsq((a.view(), b.view()));
@@ -549,7 +558,7 @@ fn test_lstsq_zero_size() {
         assert_eq!(result.x.shape(), &[4, 0]);
         assert_eq!(result.s.shape(), &[4]);
         assert_eq!(result.residuals.shape(), &[0]);
-        assert_eq!(result.rank.raw()[0], 4);
+        assert_eq!(raw_vec(&result.rank)[0], 4);
 
         // batched shapes: (batch, M, N) under RowMajor, (M, N, batch) under ColMajor
         let a_shape = |batch: &[usize], rows: usize, cols: usize| -> Vec<usize> {
@@ -580,7 +589,7 @@ fn test_lstsq_zero_size() {
         let result = rt::linalg::lstsq((a.view(), b.view()));
         assert_eq!(result.x.shape(), out_shape(&[3], &[5, 2]).as_slice());
         assert_eq!(result.rank.shape(), &[3]);
-        assert!(result.rank.raw().iter().all(|r| *r == 0));
+        assert!(raw_vec(&result.rank).iter().all(|r| *r == 0));
         assert_eq!(result.residuals.shape(), out_shape(&[3], &[0]).as_slice());
 
         // a batch of empty-column systems: one synthesized residual per slice
@@ -589,7 +598,7 @@ fn test_lstsq_zero_size() {
         let result = rt::linalg::lstsq((a.view(), b.view()));
         assert_eq!(result.x.shape(), out_shape(&[3], &[0, 1]).as_slice());
         assert_eq!(result.residuals.shape(), out_shape(&[3], &[1]).as_slice());
-        assert!(result.residuals.raw().iter().all(|v| *v == 5.0));
+        assert!(raw_vec(&result.residuals).iter().all(|v| *v == 5.0));
     }
 }
 
@@ -642,6 +651,7 @@ fn test_lstsq_batch_ranks() {
         assert_eq!(result.s.shape(), stack(&[n]).as_slice());
         assert_eq!(result.rank.shape(), &[2, 2]);
         assert_eq!(result.residuals.shape(), &[2, 2]);
+        let (result_rank, result_res) = (host_row_major(&result.rank), host_row_major(&result.residuals));
         for j0 in 0..2 {
             for j1 in 0..2 {
                 let (a_i, b_i, x_i, s_i) = match order {
@@ -660,15 +670,15 @@ fn test_lstsq_batch_ranks() {
                 };
                 let reference = rt::linalg::lstsq((a_i.view(), b_i.view()));
                 let at = format!("{order:?} slice ({j0}, {j1})");
-                assert_eq!(result.rank[[j0, j1]], reference.rank.raw()[0], "rank, {at}");
+                assert_eq!(result_rank.raw()[j0 * 2 + j1], raw_vec(&reference.rank)[0], "rank, {at}");
                 assert!(rt::allclose(x_i, reference.x.view(), Some(1e-10)), "x, {at}");
                 assert!(rt::allclose(s_i, reference.s.view(), Some(1e-10)), "s, {at}");
-                let res = result.residuals[[j0, j1]];
-                let res_ref = reference.residuals.raw()[0];
+                let res = result_res.raw()[j0 * 2 + j1];
+                let res_ref = raw_vec(&reference.residuals)[0];
                 assert!((res.is_nan() && res_ref.is_nan()) || (res - res_ref).abs() < 1e-10, "residual, {at}");
             }
         }
-        assert_eq!(result.rank[[1, 0]], n - 1, "{order:?}");
+        assert_eq!(result_rank.raw()[2], n - 1, "{order:?}");
 
         // the batch of b broadcasts against the batch of a: batch (2, 3) of a,
         // batch (1, 3) of b (b carries a batch axis of size 1)

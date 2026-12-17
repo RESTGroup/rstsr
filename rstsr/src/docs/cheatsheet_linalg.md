@@ -87,17 +87,24 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
 
 ## `DeviceFaer` backend notes
 
-- **`lstsq`** is **BLAS-only** (LAPACK `GELSD`): there is no `DeviceFaer`
-  least-squares entry. `lstsq((&a, &b))` uses `rcond = eps·max(M, N)`;
-  `lstsq((&a, &b, rcond))` sets it explicitly (`rcond <= 0` or `>= 1` is
-  clamped to machine epsilon, where SciPy rejects negatives). The result is
-  `LstsqResult { x, residuals, rank, s }` (destructurable as a 4-tuple):
-  `x` is `(..., N, K)` (or `(..., N)` for a vector `b`), `rank` holds one
-  value per matrix slice, and `residuals` is real — `(..., K)` for a tall
-  full-rank slice, `NaN` where `rank < N`, empty where `M <= N` (the SciPy
-  convention). `b` is never modified; an owned or mutable `a` whose batch
-  needs no broadcast and whose layout is the call order is consumed in place
-  and destroyed by the factorization (use `a.view()` to keep it).
+- **`lstsq`** has no `DeviceFaer` entry: it is implemented by the BLAS-backed
+  devices. The CPU BLAS devices call LAPACK `GELSD`; CUDA and HIP use a
+  **normal-range composite** of a thin `GESVD` and the device matmul (no
+  vendor `GELSD` driver, no rescaling: overflow/underflow and severe
+  ill-conditioning are outside its contract; near-consistent residuals are
+  cancellation-limited and obey the absolute bound in the CUDA linalg docs,
+  with no relative-accuracy guarantee). `lstsq((&a, &b))` uses
+  `rcond = eps·max(M, N)`; `lstsq((&a, &b, rcond))` sets it explicitly
+  (`rcond <= 0` or `>= 1` is clamped to machine epsilon, where SciPy rejects
+  negatives). The result is `LstsqResult { x, residuals, rank, s }`
+  (destructurable as a 4-tuple): `x` is `(..., N, K)` (or `(..., N)` for a
+  vector `b`), `rank` holds one value per matrix slice, and `residuals` is
+  real — `(..., K)` for a tall full-rank slice, `NaN` where `rank < N`, empty
+  where `M <= N` (the SciPy convention). `b` is never modified; an owned or
+  mutable `a` whose batch needs no broadcast and whose layout is the call
+  order is consumed in place and destroyed by the factorization (use `a.view()`
+  to keep it; on CUDA/HIP a wide or mismatched-order `a` is copied and left
+  untouched).
 - **`solve_symmetric`** has **no `DeviceFaer` implementation** (it is
   BLAS-only). Use `solve_general`, or an eigensolver-based approach.
 - **`lu` / `lu_factor` / `lu_solve`** (SciPy-style LU, LAPACK `GETRF`) are

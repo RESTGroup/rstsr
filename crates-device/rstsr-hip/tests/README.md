@@ -17,7 +17,7 @@ issue-regression entry:
 |---|---|---|
 | `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_cumulative`, `test_tri` and the indexing/searching files |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
-| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
+| `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, `lstsq` policy coverage, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
 The enabled `entry_row_hip` subset is 487 tests, including the shared
@@ -57,13 +57,13 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --doc -- --test-threads=1
 
 ### Shared development modules
 
-Seventeen backend-neutral development tests are symlinked one file at a time
+Eighteen backend-neutral development tests are symlinked one file at a time
 from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclose`,
 `test_device_basic`, `test_host_read`, `test_indexing`, `test_kernels`,
 `test_linalg_builders`, `test_linalg_entries`, `test_linalg_eig`,
-`test_matmul_forms`, `test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`,
-`test_pinned`, `test_reduce_complex`, `test_reduce_integer`, `test_sorting` and
-`test_tri`. They reference
+`test_linalg_lstsq`, `test_matmul_forms`, `test_matmul_naive`,
+`test_matmul_tiled`, `test_ops_wave`, `test_pinned`, `test_reduce_complex`,
+`test_reduce_integer`, `test_sorting` and `test_tri`. They reference
 their own crate only through the seams each entry's `main.rs` provides
 (`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
 `crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
@@ -111,17 +111,22 @@ CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap
 (cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),
 `test_einsum` (entirely behind the failing baseline probe on this device: every
 cell would skip, adding no executed coverage), `test_kernel_public_api` (raw
-driver launch API), `test_linalg_policy`, `test_matmul_policy`,
-`test_matmul_capabilities` (their expected compute-policy gates, capability text
-and emulation machinery are CUDA-specific: HIP refuses Reduced/Emulated and
-Pedantic on hipSOLVER), `test_matmul_workspace` (route-specific workspace sizing;
-this crate has `test_gemm_workspace`), and `test_path_parity` /
-`test_statement_parity` (CUDA-only CPU path/statement parity).
+driver launch API), `test_linalg_lstsq_cuda` (large-`m` resource/toolkit cell),
+`test_linalg_policy`, `test_matmul_policy`, `test_matmul_capabilities` (their
+expected compute-policy gates, capability text and emulation machinery are
+CUDA-specific: HIP refuses Reduced/Emulated/Performant/Pedantic on hipSOLVER),
+`test_matmul_workspace` (route-specific workspace sizing; this crate has
+`test_gemm_workspace`), and `test_path_parity` / `test_statement_parity`
+(CUDA-only CPU path/statement parity). For `lstsq`, the deterministic
+second-family no-rollback partial failure and policy allocation witnesses stay
+CUDA-only in `test_linalg_policy` (f64 `Emulated` + workspace trigger; hipSOLVER
+has no f64 `Emulated` trigger), while this crate owns
+`test_linalg_lstsq_policy` for default/refusal/`Effective`-rescue coverage.
 
 HIP-owned development files: `test_eigh_manifest`, `test_gemm_workspace`,
-`test_hiptensor`, `test_multi_device`, `test_linalg_refusals`,
-`test_linalg_nonfinite`, `test_linalg_symmetric_coverage` and
-`test_symmetric_solve_f32_c32`.
+`test_hiptensor`, `test_multi_device`, `test_linalg_nonfinite`,
+`test_linalg_refusals`, `test_linalg_lstsq_policy`,
+`test_linalg_symmetric_coverage` and `test_symmetric_solve_f32_c32`.
 
 ## Runtime skips
 
@@ -202,6 +207,47 @@ C-contiguous 3-D tensor are outside the HIP reduce planner's one-contiguous-bloc
   `ComputeOpFamily::Cutensor` row is non-resolvable when it fails. `entry_develop::test_hiptensor`
   asserts the actual probe result, the capability report, and, if the probe unexpectedly passes,
   runs an exact small contraction instead of hiding it.
+
+## Least squares on HIP
+
+`entry_linalg_hip` enables the shared `lstsq` modules for `f64` and `c64`;
+`entry_develop::test_linalg_entries` carries the backend-neutral `f32`/`c32`
+normal-range, ownership, zero-size and NaN-`rcond` cells. `lstsq` is the shared
+CUDA linalg source (thin `GESVD` + device matmul, no vendor `GELSD` builder or
+driver) under the normal-range contract documented in `support.md`; the HIP
+`GESVD` seam uses hipSOLVER's typed `?gesvd` entries, and hipSOLVER accepts
+`Effective` compute rules only.
+
+`entry_develop::test_linalg_lstsq` is the shared backend-neutral development
+module (12 default cells plus the `alloc_trace` witness): f32/c32/f64/c64
+normal-range matrix and vector forms in both orders, max-finite and scaled
+inputs, near-consistent residuals, graded and discriminating default-`rcond`/
+truncated-`x`, nonfinite `A`/`B` and `S`-guard/slice attribution, zero-size/k=0
+and empty batches, ownership/in-place routes, and NaN-`rcond` refusal before
+GESVD. `entry_develop::test_linalg_lstsq_policy` is HIP-owned: default policy
+on f32/f64, GESVD rule-gate refusals for `Reduced(Tf32)`, `Emulated`,
+`Performant` and `Pedantic`, `Effective` rescue of each refused head, f32
+`Emulated` and `verify_compute` first-family refusals, with ownership/padding
+and no-poison assertions. Refusals are named `UnImplemented` errors before any
+vendor call. At this head `entry_develop` lists 398 tests (409 with
+`alloc_trace`), covering the shared cells and the HIP-owned policy test.
+
+Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
+configuration: all 20 cases of the shared nonfinite-`A` cell take the GESVD
+`info > 0` path (`guard=0`, `info=20`), including the eight 2x2 matrix and
+vector cases that measured CUDA toolkits route through the invalid-`S` guard
+(`guard=8`, `info=12`); default HIP calls record `Lapack GESVD` poison and
+`linalg_check_info` raises the info-style error for all 20. Exact per-case HIP
+`info` values are toolkit-dependent and not pinned; nonfinite-`B` behavior is
+unchanged.
+
+`test_linalg_lstsq_cuda` (the `2^23 + 1`-row default-clamp cell) and
+`test_linalg_policy` (the deterministic second-family no-rollback partial
+failure and policy allocation witnesses) remain CUDA-only. hipSOLVER has no
+f64 `Emulated` trigger, so HIP makes no execution claim for those cells and no
+expected-skip line stands in for them. The CUDA 13.4 measurements in the CUDA
+linalg docs are not a HIP accuracy claim; the measured HIP nonfinite-`A` path
+is recorded above.
 
 ## Complex eigh on HIP
 

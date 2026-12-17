@@ -478,22 +478,25 @@ stack and the `info` value.
 
 ## Entries (`func_impl/`)
 
-The twenty-five entries `cholesky`, `cho_factor`, `cho_solve`,
+The twenty-six entries `cholesky`, `cho_factor`, `cho_solve`,
 `solve_triangular`, `eigh`, `eigvalsh`, `lu`, `lu_factor`, `lu_solve`,
 `eig`, `eigvals`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
-`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
+`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `lstsq`, `vector_norm` and
 `matrix_norm` are line-for-line twins of
 `rstsr_linalg_traits::blas_impl` (the API traits are in
 `rstsr_linalg_traits::traits_def`; `rt::linalg` is
 `rstsr_linalg_traits::prelude::rstsr_funcs`; the function names keep the CPU
 `blas_impl_*_f`); the impls sit here because `DeviceCuda` is local to this
-crate. The substitution table is the builders'
+crate. `lstsq` is the declared **composite exception**: it has no translated
+`gelsd` builder or driver and is composed from the thin `gesvd` seam and the
+device matmul under a normal-range contract (see *The `lstsq` composite route*
+below). The substitution table is the builders'
 plus `R: DataAPI<Data = Vec<T>>` → `R: DataAPI<Data = CudaBuffer<T>>`, and no
 `LapackDriverAPI` bound (the `potrf` scalar bound is on the reference impl).
 The stack loop is the shared one (`rstsr_linalg_traits::stack`), and each
 slice's call runs inside `with_slice_index(i, ..)` in every entry that can
 report a failure (`cholesky`, `cho_factor`, `eigh`, `eigvalsh`, `eig`, `eigvals`, the LU/det/
-slogdet/inv/qr/svd/pinv family and the two solves): a
+slogdet/inv/qr/svd/pinv family, `lstsq` and the two solves): a
 thread-local the poison kernel and the check read as the base slice index,
 so a failure in a stack is reported by its position in the stack. It is a thread-local because the shared stack
 helpers take a closure that knows nothing of the entry; the guard resets it
@@ -558,6 +561,82 @@ The entries carry the deviations their routines force:
   shared `norm` corpus body lands for both dtypes. A strided operand is
   materialized first: the reduce kernel contracts one contiguous block, where
   the CPU reduces in place.
+
+### The `lstsq` composite route
+
+`lstsq` has no vendor `GELSD` translation. Each non-zero slice runs the thin
+`GESVD` builder (`full_matrices = false`, `compute_uv = true`) and then the
+device matmul for the unscaled least-squares composition (`z = Uᴴ b`,
+`x = V_r (z_r / s_r)`, residual `b - U_n z_n` using the unscaled `z`); it reuses
+the shared `GELSD_` argument container from `rstsr-blas-traits` instead of a
+builder/driver pair. `GELSD`-named paths and files remain declared absent in the
+path-parity ratchet. The source is the CUDA linalg tree, which HIP also
+includes through its `src/linalg` symlink.
+
+**Normal-range contract.** The route is intended for finite inputs whose
+entries, singular values, projections, solution and squared residual sums stay
+in the normal range (or are zero) of the real storage type, with the rank
+decision separated from the cutoff and accepted singular values well above
+working precision. In that band the tested tolerances hold against the
+exact-input problem: `x` relative error within `2e-4` (f32/c32) or `2e-11`
+(f64/c64), and `s` relative to `s_0` within `2e-6` / `2e-12`; tall full-rank
+residuals obey the absolute bound below. Measured cells cover `8x4` and `4x8`
+at scale `1`, `1e±15` (f32/c32) and `1e±150` (f64/c64), independent `A`/`B`
+scales (`1e-5`/`1e5` and `1e-50`/`1e50` pairs), and `A = B = MAX·I` (rank 2,
+`x ~ I`). There is no vendor row scaling or equilibration and no CPU-device
+computation or host fallback; the only host read is `S`, once per non-zero
+slice. Overflow/underflow rescaling, severely ill-conditioned problems, and residual
+or solution vectors outside the working or representable range are outside the
+contract. Near-consistent residuals are cancellation-limited and obey the
+absolute bound
+`|res_got - res_true| <= 8·eps·sqrt(m)·||b_j||·sqrt(res_true) + 64·m·eps²·||b_j||²`
+(test alphas `0, 1e-4, 1e-2` in f32 and `0, 1e-8, 1e-4, 1e-2` in f64). A
+row-major GESVD operand taller than the existing `relayout2d` bridge limit
+(`65535 · 32 = 2_097_120` rows) is refused with `InvalidLayout`; the large-`m`
+default-cutoff clamp cell therefore runs on a column-major device.
+
+**Cutoff, rank and singular-value guard.** The default tolerance is
+`eps · max(M, N)`, clamped to `eps` when it reaches `1` (so the `f32`
+`M = 2²³ + 1` default is `eps`, not `1.0`). An explicit `rcond <= 0` or
+`rcond >= 1` is likewise clamped to `eps`; `rcond = NaN` is rejected with
+`InvalidValue` (`lstsq: rcond must not be NaN`) before any conversion, GESVD
+call or allocation. The rank is the strict descending prefix of `s` with
+`s_i > effective_rcond · s_0`. A returned `S` that is non-finite, negative or
+not non-increasing is guarded: under the default policy the slice returns safe
+`NaN` outputs with `rank = 0` and no poison record; under `linalg_check_info`
+it raises `InvalidValue` naming `Lapack GESVD`, the enclosing stack's slice
+index and `info = 0` (the measured 2x2 nonfinite-`A` path on CUDA 13.4). Other
+nonfinite-`A` sizes take the library `info > 0` path (measured `info = 4` at
+`8x4`/`4x8`), which records the `Lapack GESVD` poison entry by default and
+raises the same routine/slice message under the check flag. Nonfinite `b`
+propagates through the arithmetic without an error and is not guarded. Each
+entry slice runs inside `with_slice_index(i, ..)`, so a failed slice is
+attributed to its batch index.
+
+**Ownership and failure.** A tall matching-order mutable `a` (including a
+padded operand: logical cells only) is consumed in place by GESVD; a wide or
+mismatched-order `a`, an immutable operand and a broadcast input are copied and
+left untouched; `b` is only read. A non-zero `M, N` slice with `K = 0` still
+runs GESVD; zero-size slices and empty batches perform no GESVD, matmul or host
+copy. Each non-zero slice reads `S` to the host once (a stack of `batch`
+non-zero slices: `batch` copies); under `linalg_check_info` the GESVD `info`
+read-backs add three more per slice (four host reads in total). The composite
+does not roll back: if GESVD succeeds and writes `a` in place and the following
+matmul fails, the call returns the matmul error with `a` already destroyed and
+no poison recorded. `compute_fallback` is resolved per driver call, and
+`WorkspacePolicy` applies only to the matmul (GESVD's workspace is
+cuSOLVER-owned): for example, `Emulated` + `WorkspacePolicy::None` +
+`MatMulDrivers::CUBLAS` fails deterministically at the matmul
+(`emulated policy requires a non-zero workspace; workspace_policy permits 0
+bytes`), and appending `ComputePolicy::Effective` rescues it. A normal call
+returns exactly the four result buffers (`x`, `s`, `rank`, `residuals`; empty
+residual tensors are zero-size buffers) and releases every scratch and input
+copy. A refused or failed slice returns with no live result or scratch buffers
+(net live delta 0): the four result buffers, GESVD factor buffers, and any
+input or wide-path copy may be allocated transiently before the policy gate;
+no output slice is written for the failing slice, and the allocated outputs and
+GESVD factors are dropped. Only a NaN `rcond` is rejected before any
+allocation.
 
 ## Drivers
 

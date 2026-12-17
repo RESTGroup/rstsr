@@ -21,6 +21,7 @@ use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
 use crate::driver_impl::cusolver::qr::orgqr::CusolverOrgqrScalar;
 use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
 use crate::dtype::{CudaArith, CudaDType};
+use crate::kernels::reduce_unary::ReduceAcc;
 use crate::linalg::blas3::trsm::TRSM;
 use crate::linalg::lapack_eig::geev::GEEV;
 use crate::linalg::lapack_eigh::syevd::SYEVD;
@@ -38,6 +39,7 @@ use crate::linalg::pivots::{ldl_split, lu_permutation, lu_pl_into, permute_rows,
 use crate::linalg::poison::with_slice_index;
 use crate::prelude_dev::*;
 use num::{Complex, Float, FromPrimitive, Zero};
+use rstsr_blas_traits::lapack_lstsq::GELSD_;
 use rstsr_linalg_traits::prelude_dev::EighArgs_;
 use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{EigSide, PinvResult, QrMode, SVDArgs_};
@@ -885,3 +887,285 @@ where
 }
 
 /* #endregion */
+
+/* #region lstsq */
+
+/// Reference LAPACK `DLALSD` clamp: degenerate cutoffs (`<= 0` or `>= 1`) use eps.
+fn lstsq_rcond_effective<R: num::Float>(rcond: R) -> R {
+    if rcond <= R::zero() || rcond >= R::one() {
+        R::epsilon()
+    } else {
+        rcond
+    }
+}
+
+/// Strict descending-prefix rank from GESVD's singular values.
+///
+/// `None` means the `S` contract is violated (non-finite, negative or increasing)
+/// or `rcond` is NaN; the caller maps it to the safe NaN result or the checked error.
+fn lstsq_rank_from_s<R: num::Float>(s: &[R], rcond: R) -> Option<usize> {
+    if rcond.is_nan() {
+        return None;
+    }
+    if s.is_empty() {
+        return Some(0);
+    }
+    if s.iter().any(|v| !v.is_finite() || *v < R::zero()) {
+        return None;
+    }
+    if s.windows(2).any(|w| w[0] < w[1]) {
+        return None;
+    }
+    let cutoff = lstsq_rcond_effective(rcond) * s[0];
+    Some(s.iter().take_while(|v| **v > cutoff).count())
+}
+
+/// Column sums of `|x|^2` in `T::Real`, materializing an operand that is
+/// contiguous in neither order before the device reduction.
+fn lstsq_residual_sums<T>(
+    x: TensorView<'_, T, DeviceCuda, Ix2>,
+    device: &DeviceCuda,
+) -> Result<Tensor<T::Real, DeviceCuda, Ix1>>
+where
+    T: CudaBlasFloat<Real: CudaDType>,
+    T::Real: CudaBlasFloat + ReduceAcc + num::Float,
+{
+    // norm.rs precedent: the reduce kernel contracts one contiguous block
+    let owned;
+    let x = if x.layout().c_contig() || x.layout().f_contig() {
+        x
+    } else {
+        owned = to_contig_f(&x, device.default_order())?.into_owned();
+        owned.view()
+    };
+    let abs = abs_f(&x)?;
+    let sq = mul_f(&abs, &abs)?;
+    let sums = sum_with_args_f(&sq, (0, false))?;
+    Ok(sums.into_dim::<Ix1>())
+}
+
+/// Single-slice least squares composed from thin GESVD and the device matmul:
+/// `z = U^H b`, `x = V_r (z_r / s_r)`, and the projection residual
+/// `b - U_n z_raw[..n]` for a tall full-rank slice.
+///
+/// A twin of the CPU flow except for the declared device differences: GESVD is
+/// called directly from the `TensorReference` (mutable `a` stays mutable), the
+/// rank fold reads `S` on the host, and the residual is the projection residual.
+/// `s` is returned unchanged; an invalid `S` gives NaN `x`, rank 0 and no
+/// residual by default, and raises under `linalg_check_info`.
+///
+/// Crate-internal: the `ReduceAcc` bound names the kernel's accumulator trait.
+#[allow(clippy::type_complexity)]
+pub(crate) fn ref_impl_lstsq_f<'a, T>(
+    lstsq_args: GELSD_<'a, DeviceCuda, T>,
+) -> Result<(
+    Tensor<T, DeviceCuda, Ix2>,
+    Tensor<T::Real, DeviceCuda, Ix1>,
+    usize,
+    Option<Tensor<T::Real, DeviceCuda, Ix1>>,
+)>
+where
+    T: CudaBlasFloat<Real: CudaDType>,
+    T::Real: FromPrimitive + CudaBlasFloat + ReduceAcc + num::Float,
+    DeviceCuda: CusolverGesvdDriverAPI<T>,
+{
+    let GELSD_ { a, b, rcond } = lstsq_args;
+    let device = a.device().clone();
+    let [m, n] = *a.shape();
+    let [b_rows, k] = *b.shape();
+    rstsr_assert_eq!(
+        b_rows,
+        m,
+        InvalidLayout,
+        "lstsq: b must have the same number of rows as a, got {} vs {m}",
+        b_rows
+    )?;
+    if num::Float::is_nan(rcond) {
+        return Err(rstsr_error!(InvalidValue, "lstsq: rcond must not be NaN"));
+    }
+
+    // zero-size: synthesize without GESVD, matching the CPU GELSD builder
+    if m == 0 || n == 0 {
+        let x: Tensor<T, DeviceCuda, Ix2> = zeros_f(([n, k], &device))?.into_dim::<Ix2>();
+        let s: Tensor<T::Real, DeviceCuda, Ix1> = zeros_f(([0], &device))?.into_dim::<Ix1>();
+        let residuals = if n == 0 && m > 0 {
+            if k == 0 {
+                Some(zeros_f(([0], &device))?.into_dim::<Ix1>())
+            } else {
+                Some(lstsq_residual_sums(b.view(), &device)?)
+            }
+        } else {
+            None
+        };
+        return Ok((x, s, 0, residuals));
+    }
+
+    // direct thin GESVD from the TensorReference: a tall in-order mutable `a`
+    // is consumed in place; the wide path copies to scratch and leaves `a`
+    let (s, u, vt, _superb) = GESVD::default().a(a).full_matrices(false).compute_uv(true).build()?.run()?;
+    let u = u.expect("thin GESVD must return U");
+    let vt = vt.expect("thin GESVD must return VT");
+
+    // one host read of S: rank fold and S contract validation
+    let s_host: Vec<T::Real> = crate::transfer::d2h_full(s.view().raw())?;
+    let rank = match lstsq_rank_from_s(&s_host, rcond) {
+        Some(rank) => rank,
+        None => {
+            if device.flags().linalg_check_info {
+                rstsr_raise!(
+                    InvalidValue,
+                    "{} linalg: Lapack GESVD returned invalid singular values at slice {} (info = 0)",
+                    crate::backend::BACKEND_LOWER,
+                    crate::linalg::poison::slice_index()
+                )?;
+            }
+            // default: safe NaN, no new poison record
+            let mut x: Tensor<T, DeviceCuda, Ix2> = zeros_f(([n, k], &device))?.into_dim::<Ix2>();
+            if n * k > 0 {
+                let nan_t: T = <T as num::NumCast>::from(f64::NAN)
+                    .ok_or_else(|| rstsr_error!(InvalidValue, "lstsq: cannot represent NaN"))?;
+                x.fill_f(nan_t)?;
+            }
+            return Ok((x, s, 0, None));
+        },
+    };
+
+    if k == 0 {
+        let x: Tensor<T, DeviceCuda, Ix2> = zeros_f(([n, 0], &device))?.into_dim::<Ix2>();
+        let residuals = if m > n && rank == n { Some(zeros_f(([0], &device))?.into_dim::<Ix1>()) } else { None };
+        return Ok((x, s, rank, residuals));
+    }
+    if rank == 0 {
+        let x: Tensor<T, DeviceCuda, Ix2> = zeros_f(([n, k], &device))?.into_dim::<Ix2>();
+        return Ok((x, s, rank, None));
+    }
+
+    // z_raw = U^H b; z_scaled = z_raw[:rank] / s[:rank]; x = V_r z_scaled
+    let z_raw = matmul_f(u.view().into_reverse_axes().conj(), b.view())?;
+    let z_scaled = z_raw.view().i((..rank, ..)) / s.view().i((..rank, None));
+    let x = matmul_f(vt.view().i((..rank, ..)).into_reverse_axes().conj(), z_scaled)?.into_dim::<Ix2>();
+
+    // the projection residual uses the unscaled projection z_raw, not z_scaled
+    let residuals = if m > n && rank == n {
+        let u_view = u.view();
+        let un = u_view.i((.., ..rank));
+        let r = b.view() - matmul_f(un, z_raw.view().i((..rank, ..)))?;
+        Some(lstsq_residual_sums(r.view().into_dim::<Ix2>(), &device)?)
+    } else {
+        None
+    };
+    Ok((x, s, rank, residuals))
+}
+
+/* #endregion */
+
+#[cfg(test)]
+mod tests {
+    use super::{lstsq_rank_from_s, lstsq_rcond_effective};
+
+    /// Reference LAPACK `DLALSD` clamp: `<= 0` and `>= 1` both become eps,
+    /// while the largest value below 1 is kept and `±inf`/`-0.0` clamp.
+    #[test]
+    fn lstsq_rcond_clamps_degenerate_cutoffs() {
+        assert_eq!(lstsq_rcond_effective(0.0_f64), f64::EPSILON);
+        assert_eq!(lstsq_rcond_effective(-0.0_f64), f64::EPSILON);
+        assert_eq!(lstsq_rcond_effective(-1.0_f64), f64::EPSILON);
+        assert_eq!(lstsq_rcond_effective(1.0_f64), f64::EPSILON);
+        assert_eq!(lstsq_rcond_effective(2.0_f64), f64::EPSILON);
+        assert_eq!(lstsq_rcond_effective(f64::INFINITY), f64::EPSILON);
+        assert_eq!(lstsq_rcond_effective(f64::NEG_INFINITY), f64::EPSILON);
+        let below_one_f64 = f64::from_bits(1.0_f64.to_bits() - 1);
+        assert!(below_one_f64 < 1.0 && below_one_f64 > 0.0);
+        assert_eq!(lstsq_rcond_effective(below_one_f64), below_one_f64);
+        assert_eq!(lstsq_rcond_effective(0.25_f64), 0.25);
+        assert_eq!(lstsq_rcond_effective(0.0_f32), f32::EPSILON);
+        assert_eq!(lstsq_rcond_effective(-0.0_f32), f32::EPSILON);
+        assert_eq!(lstsq_rcond_effective(1.0_f32), f32::EPSILON);
+        assert_eq!(lstsq_rcond_effective(f32::INFINITY), f32::EPSILON);
+        assert_eq!(lstsq_rcond_effective(f32::NEG_INFINITY), f32::EPSILON);
+        let below_one_f32 = f32::from_bits(1.0_f32.to_bits() - 1);
+        assert!(below_one_f32 < 1.0 && below_one_f32 > 0.0);
+        assert_eq!(lstsq_rcond_effective(below_one_f32), below_one_f32);
+        assert_eq!(lstsq_rcond_effective(1e-3_f32), 1e-3);
+    }
+
+    /// The rank is the strict descending prefix and each exact graded boundary
+    /// (`rcond = s_i / s_0`) excludes that singular value.
+    #[test]
+    fn lstsq_rank_is_the_strict_descending_prefix() {
+        let s = [1.0_f64, 0.5, 0.25, 0.1, 1e-4];
+        assert_eq!(lstsq_rank_from_s(&s, 1e-2), Some(4));
+        assert_eq!(lstsq_rank_from_s(&[1.0, 0.5, 0.25, 0.1], 0.1), Some(3));
+        assert_eq!(lstsq_rank_from_s(&s, 1e-4), Some(4));
+        assert_eq!(lstsq_rank_from_s(&s, 1e-5), Some(5));
+        let graded = [1.0_f64, 0.1, 0.01, 0.001, 0.0001];
+        assert_eq!(lstsq_rank_from_s(&graded, 0.1), Some(1));
+        assert_eq!(lstsq_rank_from_s(&graded, 0.01), Some(2));
+        assert_eq!(lstsq_rank_from_s(&graded, 0.001), Some(3));
+        assert_eq!(lstsq_rank_from_s(&graded, 0.0001), Some(4));
+        assert_eq!(lstsq_rank_from_s(&graded, 1e-5), Some(5));
+        let below_one_f64 = f64::from_bits(1.0_f64.to_bits() - 1);
+        assert_eq!(lstsq_rank_from_s(&graded, below_one_f64), Some(1));
+        let below_one_f32 = f32::from_bits(1.0_f32.to_bits() - 1);
+        assert_eq!(lstsq_rank_from_s(&[1.0_f32, 0.5, 0.25], below_one_f32), Some(1));
+        assert_eq!(lstsq_rank_from_s::<f64>(&[], 1e-10), Some(0));
+        // equal values are non-increasing and count
+        assert_eq!(lstsq_rank_from_s(&[2.0_f32, 2.0, 2.0], 0.5), Some(3));
+    }
+
+    /// Degenerate cutoffs clamp to eps; the strict prefix then counts the band above eps.
+    #[test]
+    fn lstsq_rank_clamps_degenerate_cutoffs() {
+        let s = [1.0_f64, 0.5, 1e-8, 1e-18];
+        for rcond in [0.0, -1.0, 1.0, 2.0] {
+            assert_eq!(lstsq_rank_from_s(&s, rcond), Some(3), "rcond {rcond}");
+        }
+        let s32 = [1.0_f32, 0.5, 1e-8, 1e-10];
+        for rcond in [0.0_f32, -1.0, 1.0, 2.0] {
+            assert_eq!(lstsq_rank_from_s(&s32, rcond), Some(2), "rcond {rcond}");
+        }
+    }
+
+    /// An invalid `S` or NaN `rcond` yields `None` (the safe-NaN / checked error path).
+    #[test]
+    fn lstsq_rank_rejects_invalid_s_and_rcond() {
+        assert_eq!(lstsq_rank_from_s(&[1.0_f64, f64::NAN], 1e-10), None);
+        assert_eq!(lstsq_rank_from_s(&[f64::INFINITY, 1.0], 1e-10), None);
+        assert_eq!(lstsq_rank_from_s(&[1.0_f64, -0.5], 1e-10), None);
+        assert_eq!(lstsq_rank_from_s(&[0.5_f64, 1.0], 1e-10), None);
+        assert_eq!(lstsq_rank_from_s(&[1.0_f64, 0.5], f64::NAN), None);
+        assert_eq!(lstsq_rank_from_s(&[0.0_f64], 1e-10), Some(0));
+    }
+
+    /// A huge-dimension default `eps * max(m, n)` reaches 1 in f32/f64 and is clamped:
+    /// without the clamp a naive `s > 1.0 * s_max` prefix would be empty.
+    #[test]
+    fn lstsq_rank_default_cutoff_above_one_is_clamped() {
+        let default_f32 = f32::EPSILON * 8_388_609usize as f32;
+        assert_eq!(default_f32, 1.0 + f32::EPSILON);
+        assert_eq!(lstsq_rank_from_s(&[1.0_f32, 0.5], default_f32), Some(2));
+        let default_f64 = f64::EPSILON * 9_007_199_254_740_993usize as f64;
+        assert_eq!(default_f64, 2.0);
+        assert_eq!(lstsq_rank_from_s(&[1.0_f64, 0.5], default_f64), Some(2));
+    }
+
+    /// The discriminating 8x5 spectrum: default `eps * max(m, n)` and explicit
+    /// `eps` give different ranks from the measured/ideal singular values.
+    #[test]
+    fn lstsq_default_cutoff_discriminates_from_eps() {
+        let scales_f64 = [1.0, 4.0 * f64::EPSILON, 0.25 * f64::EPSILON, 0.05 * f64::EPSILON, 0.01 * f64::EPSILON];
+        let default_f64 = f64::EPSILON * 8.0;
+        assert!(scales_f64[0] > default_f64);
+        assert!(scales_f64[1] < default_f64 && scales_f64[1] > f64::EPSILON);
+        assert!(scales_f64[2] < f64::EPSILON);
+        assert_eq!(lstsq_rank_from_s(&scales_f64, default_f64), Some(1));
+        assert_eq!(lstsq_rank_from_s(&scales_f64, f64::EPSILON), Some(2));
+
+        let scales_f32 = [1.0_f32, 4.0 * f32::EPSILON, 0.25 * f32::EPSILON, 0.05 * f32::EPSILON, 0.01 * f32::EPSILON];
+        let default_f32 = f32::EPSILON * 8.0;
+        assert!(scales_f32[1] < default_f32 && scales_f32[1] > f32::EPSILON);
+        assert!(scales_f32[2] < f32::EPSILON);
+        assert_eq!(lstsq_rank_from_s(&scales_f32, default_f32), Some(1));
+        assert_eq!(lstsq_rank_from_s(&scales_f32, f32::EPSILON), Some(2));
+    }
+}

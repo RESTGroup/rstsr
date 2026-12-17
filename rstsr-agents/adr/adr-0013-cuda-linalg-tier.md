@@ -23,6 +23,14 @@ seam, memory discipline and CPU-to-CUDA parity rules are unchanged.*
 `Xsytrs`/`Xhetrs` pivot-ordering exception. The default `info` reporting
 contract is unchanged; see the dated amendment.*
 
+*Amended 2026-12-17: `lstsq` lands as a composite thin-`GESVD` + matmul entry
+without a `gelsd` builder or driver, under a normal-range contract. As a
+declared exception to the tier's default no-readback policy, each non-zero
+`lstsq` slice reads `S` to the host once (four host reads under
+`linalg_check_info`, including the three GESVD `info` read-backs). The
+historical absence statements in §§4 and 6 are annotated; see the dated
+amendment.*
+
 ## Context
 
 The BLAS devices serve `rt::linalg` through four layers: the LAPACKE
@@ -165,7 +173,9 @@ cuSOLVER has no divide-and-conquer SVD, so that refusal is a declared
 absence, not a pending translation (skill `driver-translation-parity` §7
 owns the class, and `tests/entry_develop/test_linalg_entries.rs` tests it).
 `eig`/`eigvals` have no driver set on either side: they are absent from the
-device.
+device. *Superseded 2026-12-17: standard `eig`/`eigvals` are now implemented
+through the runtime-resolved generic `Xgeev` route; the historical sentence is
+kept here and corrected by the 2026-12-17 amendment.*
 
 ### 5. Machine layer
 
@@ -208,15 +218,22 @@ unverified shared linalg bodies (`eigh`, `eigvalsh`, the c64
 `entry_develop` body is 230 at rstsr `961dd914`). No batched library
 entry in either wave (the per-slice loop, as on the CPU; the owner put
 small-matrix stacks out of scope for now, 2026-12-07). `eig`, `eigvals`,
-`schur`, the matrix functions and `lstsq` are declared absent on CUDA,
-with no hop to the host.
+`schur`, the matrix functions and `lstsq` were declared absent on CUDA at
+that point, with no hop to the host (later waves add `eig`/`eigvals`; the
+2026-12-17 amendment adds `lstsq`; `schur` and the matrix functions other
+than `matrix_power` remain declared absent).
 The general-class wave (2026-12-09) adds the routines `getrf`, `getri`,
 `gesv`, `sytrf`, `sysv`, `geqrf`, `orgqr` and `gesvd` and the entries
 `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`,
 `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`,
-`matrix_rank`, `vector_norm` and `matrix_norm`; the shared linalg body is
-206 tests over the twenty-three entries, and the `entry_develop` body
-carries the default failure policy, the pivot kit and the source ratchets.
+`matrix_rank`, `vector_norm` and `matrix_norm`; that wave's shared linalg
+body was 206 tests over the twenty-three entries, and the `entry_develop`
+body carries the default failure policy, the pivot kit and the source
+ratchets. Later waves add `eig`/`eigvals` and the 2026-12-17 amendment adds
+`lstsq`: `entry_linalg_cuda` now lists 256 tests over the twenty-six entries
+and `--lib` lists 381, while `entry_develop` lists 473 (483 with `alloc_trace`;
+default features, measured 2026-12-17; includes the F17/F18 take/put additions;
+the `--lib` helper suite adds the `rcond`/rank-boundary tests).
 
 ## Considered
 
@@ -340,3 +357,115 @@ calling thread's current device context and may wait for unrelated work on
 that context's legacy stream; it is not a cross-context ordering guarantee.
 Other cuSOLVER routines do not inherit the barriers without evidence:
 `Xgetrs` consumes pivots in device-side kernels rather than this host copy.
+
+## Amendment - 2026-12-17
+
+`lstsq` lands on CUDA (and on HIP through the shared `src/linalg` symlink)
+as a **composite entry**, not a `gelsd` translation. There is no
+`src/lapack_lstsq/gelsd.rs` builder, no `driver_impl/lapack/lstsq/gelsd.rs`
+driver, and no GELSD-specific argument or `info` mapping; LAPACK's GELSD
+sizing/query and its `info` conventions are not translated. The CPU entry
+`rstsr-linalg-traits/src/blas_impl/lstsq.rs` still owns the stack loop, the
+argument overloads and the broadcast plan (`lstsq_plan`), and the device entry
+`src/linalg/func_impl/lstsq.rs` is its line-for-line twin with five declared
+statement-parity exceptions: the rank stack slice vs the CPU's host offset
+iterator, the residual stack slice vs the CPU's offset iterator, the shared
+`GELSD_` argument container passed directly instead of `GELSD::default()...build()`,
+the scalar rank write through its stack slice, and the vector-residual write
+through a stack slice. `ref_impl_lstsq_f` (the single-slice reference impl in
+`ref_impl_blas.rs`) composes the existing thin `GESVD` builder with the device
+matmul; it is added to the statement-parity name-only ratchet. The path-parity
+`UNIMPLEMENTED` rows for the two `gelsd` files remain and now record the
+composite exception as their reason, while the old "no SVD-based least-squares
+driver" entry row is removed, so `lstsq` is a regular entry in
+`ENTRY_UNIMPLEMENTED`'s complement. This amendment also records the stale-§4
+correction: the historical sentence stating that `eig`/`eigvals` are absent is
+superseded by the runtime-resolved generic `Xgeev` route and is annotated in
+place above rather than silently rewritten. The `GESVD` builder/driver and the
+CPU `blas_impl/lstsq.rs` logic are unchanged by this amendment.
+
+**Contract of the composite.** The route is for finite inputs in the normal
+floating-point range: the tolerances were measured on `8x4` and `4x8` cells at
+scale `1`, `1e±15` (f32/c32) and `1e±150` (f64/c64), independent `A`/`B`
+scales (`1e-5`/`1e5` and `1e-50`/`1e50` pairs), and `A = B = MAX·I` (rank 2).
+No vendor scaling or equilibration is applied (`A` and `b` are unscaled); a
+nonfinite `b` propagates without an error, and overflow/underflow rescaling,
+severe ill-conditioning, and residual or solution vectors outside the working
+or representable range are outside the contract. Near-consistent residuals
+are cancellation-limited: the projection uses the unscaled `z` and the
+residual bound is
+`|res_got - res_true| <= 8·eps·sqrt(m)·||b_j||·sqrt(res_true) + 64·m·eps²·||b_j||²`
+(f32 weights `m` and `eps` with f64 test arithmetic). In the tested cells the
+solution relative error is within `2e-4` (f32/c32) or `2e-11` (f64/c64), and
+`s` relative to `s_0` within `2e-6`/`2e-12`. A row-major operand above the
+existing `relayout2d` bridge limit (`65535 · 32 = 2_097_120` rows) is refused
+by the SVD bridge with `InvalidLayout`; the large-`m` default-cutoff clamp cell
+runs on a column-major device.
+
+**Cutoff, rank and guards.** The default tolerance `eps · max(M, N)` is
+clamped to `eps` when it reaches `1` (the f32 `M = 2²³ + 1` cell observes the
+clamped cutoff, not `1.0`); explicit `rcond <= 0` or `rcond >= 1` is clamped
+to `eps`, and `rcond = NaN` is rejected before conversions, GESVD or
+allocation. The rank is the strict descending prefix of `s` with
+`s_i > effective_rcond · s_0`. A returned `S` that is nonfinite, negative or
+not non-increasing is treated as a GESVD guard failure: default policy fills
+safe `NaN` outputs with `rank = 0` and no poison record; `linalg_check_info`
+raises `InvalidValue` naming `Lapack GESVD`, the stack slice index and
+`info = 0`. Other nonfinite-`A` inputs reach the library `info > 0` path
+(measured `info = 4` at `8x4`/`4x8`; the 2x2 guard cell measured `info = 0` on
+CUDA 13.4), which records the normal `Lapack GESVD` poison entry and raises by
+slice under the check flag. Across the measured CUDA toolkits the shared
+nonfinite-`A` cell reports `guard=8`/`info=12` (the eight 2x2 matrix and vector
+cases use the guard); other toolkit versions may differ. On the tested HIP
+configuration (gfx1201, HIP 7.17.26434), all 20 nonfinite-`A` cases take the
+GESVD `info > 0` path (`guard=0`/`info=20`), including the 2x2 matrix and
+vector cases: default calls record `Lapack GESVD` poison and
+`linalg_check_info` raises the info-style error for every case. Exact per-case
+HIP `info` values are toolkit-dependent and not pinned; the shared test pins
+this measured device-label split while keeping the per-case output, poison and
+error assertions. The CUDA 13.4 measurements are not a HIP claim.
+
+**Ordering, ownership and failures.** Each non-zero slice runs GESVD and then
+the matmul; zero-size slices and empty batches perform no GESVD, matmul or
+host copy, while a non-zero `M, N` slice with `K = 0` still runs GESVD. Each
+non-zero slice copies `S` to the host once (one read per slice; four reads per
+slice under `linalg_check_info` including the three GESVD `info` read-backs).
+A tall matching-order mutable `a` is consumed in place by the SVD pack/write-back
+including a padded operand's logical cells (padding untouched); a wide or
+mismatched-order `a`, an immutable `a`, and `b` are copied/read and left
+untouched. There is no rollback: when GESVD succeeds on a tall mutable `a` and
+the subsequent matmul fails (e.g. `Emulated` + `WorkspacePolicy::None` +
+`MatMulDrivers::CUBLAS` resolved per driver call), the error is returned with
+`a` already destroyed and no poison recorded, and an `Effective` compute-policy
+rescue succeeds. `WorkspacePolicy` applies only to the matmul; GESVD's
+workspace is cuSOLVER-owned. A normal call witnesses the four result buffers
+and releases scratch/input copies. A refused or failed slice returns with no
+live result or scratch buffers (net live delta 0): the four result buffers, the
+GESVD factor buffers, and any input or wide-path copy may be allocated
+transiently before the policy gate; no output slice is written for the failing
+slice, and the allocated outputs and GESVD factors are dropped. Only a NaN
+`rcond` is rejected before any allocation.
+
+**Validation boundary.** The composite was measured on the tested CUDA 13.4
+route, and the shared nonfinite-`A` cell additionally on HIP 7.17.26434 /
+gfx1201 (see the guard paragraph above): 12 shared `lstsq` conformance tests
+(f64/c64) from `entry_linalg_cuda`, the CUDA `f32`/`c32` shared contract in
+`entry_develop/test_linalg_entries.rs`, the normal-range/nonfinite/ownership/
+slice-attribution cells, the discriminating default-`rcond`/truncated-`x`
+fixture and the zero-size/k=0/nonfinite-`B` cells in
+`entry_develop/test_linalg_lstsq.rs` (shared by the CUDA and HIP entries, 12
+default cells plus the `alloc_trace` witness), and the policy/no-rollback/
+allocation cells in `entry_develop/test_linalg_policy.rs` (CUDA-only f64
+`Emulated` trigger). The CUDA-only large-`m` default-clamp cell is in
+`entry_develop/test_linalg_lstsq_cuda.rs`. The HIP entry compiles the shared
+`test_linalg_lstsq` cells and the shared conformance modules, and owns
+`rstsr-hip/tests/entry_develop/test_linalg_lstsq_policy.rs` for default
+f32/f64, GESVD rule-gate refusals (`Reduced`, `Emulated`, `Performant`,
+`Pedantic`), `Effective` rescue, f32 `Emulated` and `verify_compute`
+first-family behavior; its `entry_develop` list is 385 (395 with
+`alloc_trace`). The deterministic no-rollback partial-failure and policy
+allocation-witness cells remain CUDA-only because hipSOLVER is `Effective`-only
+and has no f64 `Emulated` trigger; no HIP no-rollback claim is made. Together
+with the parity ratchets, the remaining CUDA 13.4 measurements above are not a
+HIP accuracy or performance claim; the measured HIP nonfinite-`A` path is
+recorded above.

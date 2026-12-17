@@ -30,6 +30,7 @@ mod eigvals;
 mod eigvalsh;
 mod inv;
 mod ldl;
+mod lstsq;
 mod lu;
 mod lu_factor;
 mod lu_solve;
