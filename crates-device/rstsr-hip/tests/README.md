@@ -20,12 +20,12 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 437 tests, including the shared
+The enabled `entry_row_hip` subset is 459 tests, including the shared
 `test_reduce_dtype` (5), `test_reduce_args` (9) and `test_unraveled_arg` (6)
 bodies, plus the shared
 indexing/searching files (`test_array_index`, `test_array_index_assign`,
-`test_indexing`, `test_index_put_mask_assign`, `test_mask_select` and
-`test_nonzero`). The CPU-general `test_unraveled_arg_cpu` file stays
+`test_indexing`, `test_index_put_mask_assign`, `test_mask_select`,
+`test_nonzero`, `test_put_along_axis` and `test_take_along_axis`). The CPU-general `test_unraveled_arg_cpu` file stays
 CPU-only because its unsorted/gapped/transposed layouts are outside the shared
 caller-order gate; compile-time exclusions are described below.
 
@@ -180,10 +180,11 @@ C-contiguous 3-D tensor are outside the HIP reduce planner's one-contiguous-bloc
 - **left/both-sided and generalized `eig`/`eigvals`**: only standard right
   eigenvectors and the standard spectrum are implemented; these requests are
   refused with `UnImplemented` before any vendor call.
-- **Indexing/searching compile-time absences**: `take_along_axis`/`put_along_axis`,
-  `searchsorted`, the sort/argsort kernels and the unique/isin family have no
-  HIP trait implementation; their shared files are unselected rather than
-  rejected at runtime. Custom `ExtZero` `nonzero` predicates and `i128`/`u128`
+- **Indexing/searching compile-time absences**: `searchsorted`, the sort/argsort
+  kernels and the unique/isin family have no HIP trait implementation; their
+  shared files are unselected rather than rejected at runtime (the sort-dependent
+  take cases live in `test_take_along_axis_sort`, which is CPU/Faer-only).
+  Custom `ExtZero` `nonzero` predicates and `i128`/`u128`
   are outside the HIP dtype set. See *Indexing and searching* above for the
   implemented surface.
 - hipTensor is optional (off by default). The ordinal slot performs one cached baseline probe:
@@ -279,19 +280,21 @@ use tolerance-based parity rather than a fixed left-to-right order.
 
 `entry_row_hip` enables the shared `test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select` and
-`test_nonzero` files; `entry_develop::test_indexing` is the same shared source
+`test_nonzero` files, plus `test_put_along_axis` and `test_take_along_axis`;
+`entry_develop::test_indexing` is the same shared source
 as CUDA. Together they cover `index_select`, `index_put`, `array_index` (integer
 and boolean-mask indexers), `array_index_assign` (with `mask_assign`),
-`mask_select`, `mask_fill` and `nonzero` on the shared CUDA/HIP kernels, including
+`take_along_axis`, `put_along_axis`, `mask_select`, `mask_fill` and `nonzero` on
+the shared CUDA/HIP kernels, including
 both device orders, noncanonical indexer layouts, foreign streams, alloc-trace
-witnesses (with the `alloc_trace` feature) and exact-bit same-dtype copies.
+witnesses (with the `alloc_trace` feature), arbitrary injective direct layouts
+and exact-bit same-dtype copies.
 
-`test_put_along_axis`/`test_take_along_axis` are compile-time unselected: those
-ops take a device index buffer, so a range check would need a read-back on every
-call and no core caller needs them. `test_nonzero_custom` is unselected because
+`test_take_along_axis_sort` is compile-time unselected because the sort/argsort
+kernels are absent; `test_nonzero_custom` is unselected because
 custom `ExtZero` predicates (and `i128`/`u128`) are outside the HIP dtype set;
-`test_searchsorted`, the sort/argsort kernels and the unique/isin family remain
-unimplemented and their files are unselected.
+`test_searchsorted` and the unique/isin family remain unimplemented and their
+files are unselected.
 
 Ordering and shape rules match CUDA (one shared implementation): `nonzero`
 coordinates follow the device default order; `mask_select` follows that order
@@ -301,9 +304,14 @@ device default order, while `array_index_assign`/`mask_assign` keep the
 device-order last-write-wins rule. Array-valued assignment and `index_put`
 require the post-broadcast value shape to equal the selection shape; `mask_fill`
 rejects a broadcasted destination, and array-valued `mask_assign` declines a 0-d
-mask. `test_index_put_mask_assign` covers these tensor-level rules and no-write
-behavior; `test_kernels` pins `index_select`/`index_put` duplicate last-wins
-against CPU; `test_indexing` covers direct calls and error/canary paths.
+mask. `take_along_axis` broadcasts non-axis extents (0-vs-1 -> 0) and is
+order-independent in shape and values. `put_along_axis` requires indices to
+match the destination exactly outside `axis`; duplicate targets keep the last
+occurrence along the indexed axis in both device orders; lower-rank values align
+trailing under `RowMajor` and leading under `ColMajor`. `test_index_put_mask_assign`
+covers these tensor-level rules and no-write behavior; `test_kernels` pins
+`index_select`/`index_put` duplicate last-wins against CPU; `test_indexing`
+covers direct calls (including both along-axis ops) and error/canary paths.
 
 Dtypes and casts: `nonzero` covers `CudaDType + CudaEqCmp` (bool, integer, float,
 half/bfloat16 and complex); mask, gather and scatter cover `CudaDType`, with
@@ -315,17 +323,25 @@ hardware evidence, not a portable FTZ guarantee; mixed-cast parity beyond the
 tested finite in-range set is not claimed.
 
 Accepted costs (no performance claims): device index tensors are resolved
-element by element through device storage; boolean masks run the `nonzero`
-count/fill path and a borrowed array-valued mask is materialized once.
-`nonzero`/`mask_select` pay a count read-back plus count/scan/emit launches
+through device storage (`take_along_axis`/`put_along_axis` read the whole index
+buffer back once; `array_index` resolves element by element); boolean masks run
+the `nonzero` count/fill path and a borrowed array-valued mask is materialized
+once. `nonzero`/`mask_select` pay a count read-back plus count/scan/emit launches
 (tensor-level `mask_select` repeats the count, and `nonzero`'s fill reruns the
 count); `mask_select` emits each selected trailing block's elements serially;
 `array_index_assign` runs base positions in parallel but visits broadcast
 positions serially; `index_put` pays an `O(n log n)` host winner plan and
 pair-table upload per nonempty call; `index_select` uploads its host index
-vector. No indexing kernel uses atomics: compaction uses deterministic
+vector; `take_along_axis` runs one thread per output element and `put_along_axis`
+one thread per rest position with a serial axis loop, both after a whole-index
+readback plus resolved upload. No indexing kernel uses atomics: compaction uses deterministic
 count/scan/emit launches, and duplicate scatter writes are settled by the serial per-base
-visit order or the host winner plan. Stream ordering uses the shared guards:
+visit order or the host winner plan; `put_along_axis` keeps last-along-axis
+winners by its serial axis loop. The along-axis readback runs on the index
+storage's allocation stream and synchronizes it; the original index buffer is
+not ordered to the execution stream, so a raw foreign-stream producer must order
+it before the call (direct kernels order their supplied buffers and record
+outputs themselves). Stream ordering uses the shared guards:
 foreign-stream inputs
 are ordered before launch, output ownership is recorded, and scratch/pair tables
 remain alive through enqueue. The shared `test_indexing` hardware run covers
