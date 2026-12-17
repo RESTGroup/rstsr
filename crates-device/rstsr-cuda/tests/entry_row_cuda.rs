@@ -279,6 +279,15 @@ pub mod core_func {
         #[path = "test_nonzero.rs"]
         pub mod test_nonzero;
     }
+    pub mod sorting {
+        pub static CATEGORY: &str = "sorting";
+
+        #[path = "test_argsort.rs"]
+        pub mod test_argsort;
+
+        #[path = "test_sort.rs"]
+        pub mod test_sort;
+    }
 }
 
 pub mod test_issues {

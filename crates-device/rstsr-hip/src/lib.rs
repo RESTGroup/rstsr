@@ -63,6 +63,7 @@ pub mod operators;
 pub mod reduce_ops;
 pub mod registry;
 pub mod scan_ops;
+pub mod sort_ops;
 pub mod stream;
 pub mod sync;
 pub mod transfer;

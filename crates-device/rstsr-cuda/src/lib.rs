@@ -191,6 +191,7 @@
 //! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel with a runtime-rank fallback for arbitrary batch rank; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, `pack_tri`/`unpack_tri` (every supported dtype; unpack is the CPU `ComplexFloat` set), and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
 //! | indexing | `index_select`, `index_put` (the last occurrence in a host `indices` list wins on duplicates), `take_along_axis`, `put_along_axis`, `array_index` (integer and boolean-mask indexers), `array_index_assign` (including `mask_assign`), `mask_select`, `mask_fill` and `nonzero`; see *Indexing and searching* for order, dtype and accepted-cost details |
+//! | sorting | `sort`/`argsort` along any axis for the 17 `CudaSortCmp` dtypes (bool, ten integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`); see *Sorting* for ordering, layouts, validation, streams and accepted costs |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, compute policies from the `compute_fallback` rules, and the `trace_einsum` flag; no fallback engine, so both entries decline by name without `libcutensor` |
 //!
@@ -211,8 +212,12 @@
 //!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
-//! - `sort`, `argsort`, `unique`, `searchsorted`, `isin`: no caller. A GPU sort is a bitonic or
-//!   radix kernel family, not an afternoon.
+//! - `unique`, `searchsorted`, `isin`: future tracked work (F27–F29), not blocked on sort.
+//! - `sort_custom`/`argsort_custom` (`OpSortCustomAPI`): a host closure cannot cross into a kernel,
+//!   so the custom-comparator overloads are compile-time absent on CUDA/HIP (the CPU devices keep
+//!   them as the complex/user-defined escape hatch). The built-in `sort`/`argsort` device traits
+//!   sort complex directly with the CPU `ExtSortCmp` rules, while the public wrappers keep
+//!   declining complex dtypes.
 //! - `nonzero` with custom `ExtZero` predicates, and `i128`/`u128` indexing: outside the CUDA dtype
 //!   set; `nonzero` covers `CudaDType + CudaEqCmp`.
 //! - the `rt::linalg` surface beyond the twenty-five entries above (`schur`, `lstsq`, the matrix
@@ -381,6 +386,95 @@
 //! synchronizes it; the original index buffer is not ordered to the execution stream, so a raw
 //! foreign-stream producer must order it before the call.
 //!
+//! # Sorting
+//!
+//! `sort` and `argsort` run along any axis for the 17 `CudaSortCmp` dtypes: `bool`, the ten signed
+//! and unsigned integer types through 64 bits (`i8`/`i16`/`i32`/`i64`/`isize`,
+//! `u8`/`u16`/`u32`/`u64`/`usize`), `f32`/`f64`, `f16`/`bf16`, and `Complex<f32>`/`Complex<f64>`.
+//! `i128`/`u128` and user types are compile-time absent (not a runtime refusal); `i64`/`isize` and
+//! `u64`/`usize` share their C names and produce identical keys and values.
+//!
+//! **Ordering.** A line is sorted as `(value, logical_axis_position)` pairs in the CPU pair order.
+//! Ascending compares values by the exact CPU `ExtSortCmp::ext_total_cmp` order and breaks ties by
+//! logical axis position ascending; descending treats `ext_is_nan` values as a class after every
+//! non-NaN value (NaN-vs-NaN ties by position) and flips the value comparator only for non-NaN
+//! pairs. Compared with NumPy, the whole order is the CPU `ExtSortCmp` order (NaN last in both
+//! directions), and equal values (`-0.0`/`0.0`, duplicate integers, NaN pairs) keep the input
+//! (logical) order and raw bits, independent of input strides. Infinities and subnormals are
+//! ordinary values. Half/bfloat16 compare via exact float promotion and the raw input bits are
+//! copied; no canonicalization or flush is applied. `argsort` returns `usize` axis-local positions
+//! (a permutation of `0..axis_size`); gathering the input along `axis` with them reproduces
+//! `sort`. The sort is always stable; `stable = false` is accepted and ignored.
+//!
+//! The public `sort`/`argsort` wrappers keep declining complex dtypes with `UnImplemented`, as on
+//! the CPU. Direct device-trait calls (`OpSortAPI`/`OpArgSortAPI`) do sort complex values, using
+//! the exact CPU `ExtSortCmp` branches (part-wise lexicographic, NaN components after finite ones,
+//! every NaN-bearing value after every finite value) and the same descending/pair rules; ties keep
+//! input order. On the measured hardware, both qNaN and signaling-NaN payloads and signs survive
+//! the sort bit-for-bit (`entry_develop::test_sorting` probes them); that is measured behavior,
+//! not a portable guarantee against a future toolkit's FTZ/canonicalization.
+//!
+//! **Input, output and empty.** Any valid rank >= 1 layout is accepted: C/F order, transposed,
+//! negative-stride, nonzero-offset, gapped, and stride-0 broadcast (including along the sorted
+//! axis), with no host copy or contiguity precondition. The output is a fresh buffer of the input
+//! shape with layout `shape.new_contig(None, device.default_order())` and offset 0, for both
+//! `sort` and `argsort`, independent of input strides; every output element is written exactly
+//! once. A zero-size shape allocates one zero-length output buffer in that layout (all-zero
+//! strides) and launches nothing: no scratch, no guards, no kernel. `argsort` on an empty input
+//! returns a zero-length `usize` buffer.
+//!
+//! **Validation (direct calls).** The order is:
+//!
+//! 1. `axis` as an unsigned index without signed wrapping (`AxisError`; an `axis` above
+//!    `isize::MAX` is reported as `isize::MAX` in the error payload rather than folded to the last
+//!    axis).
+//! 2. shape/stride length equality and shape size: any zero dimension gives size 0; otherwise the
+//!    checked product must fit `isize::MAX` (`InvalidLayout`). Only for nonempty inputs,
+//!    `check_strides(true)` then rejects overlapping strides and non-representable extents
+//!    (`InvalidLayout`; broadcast strides are accepted).
+//! 3. input offset: `offset > buffer.len()` is `InvalidLayout`, always (including empty inputs).
+//! 4. empty inputs return after allocating the zero-length output.
+//! 5. nonempty bounds: a checked `i128` address range rejects a negative minimum
+//!    (`ValueOutOfRange`), an extent outside `isize`, and `upper > buffer.len()` (`InvalidLayout`).
+//! 6. geometry and long-tier scratch size; 7. output and scratch allocation; 8. input ordering and
+//!    launch.
+//!
+//! The zero-dim/checked-product checks precede `check_strides` because `Layout::size()` is an
+//! unchecked product and would wrap for shapes such as `[usize::MAX, 2, 0]`; a direct call accepts
+//! such a shape as empty without panic and skips `check_strides` and bounds checks.
+//! Backend-originated messages are prefixed `"{backend} {op}: ..."`; `AxisError`, the shared
+//! `ValueOutOfRange` pattern and `check_strides` keep their shared shapes. The wrapper additionally
+//! validates the signed axis and declines complex before the device call.
+//!
+//! **Kernel and accepted costs.** One block handles one line; `grid = min(n_lines, 65535)` and
+//! lines beyond the grid stride by `gridDim.x`; the block is 256 threads. The short tier
+//! (`axis_size <= 512`) pads to the next power of two in a static shared-memory tile (<= 512
+//! `(key, position)` pairs; zero keys and sentinel position `axis_size` for padding) and runs a
+//! bitonic sort with no warp-shuffle or 32-lane assumptions. The long tier (axis size > 512)
+//! bitonic-sorts <= 512-element chunks, writes them to device scratch, and merges adjacent runs
+//! with `O(n log n)` merge-path passes over `w = 512, 1024, ...`; its scratch is `2 * n_total`
+//! keys (input dtype) plus `2 * n_total` `u64` positions, `2 * n_total * (size_of::<T>() + 8)`
+//! bytes, allocated only for the long tier. Both tiers do `O(axis_size log^2 axis_size)`
+//! comparison work per line and write each output element once. The long tier is correctness-first,
+//! not a throughput claim. No kernel uses atomics, CUB/Thrust, dynamic shared memory, PTX or a
+//! host fallback; no operand data is copied and no host synchronization is issued (only the packed
+//! rest-layout metadata — shape, strides and offsets — is uploaded as kernel arguments).
+//! Output/scratch allocations and the launch are issued on the execution stream; a foreign-stream
+//! input is ordered through the shared input guard and the output is recorded. Scratch lives
+//! through enqueue and is released stream-ordered. With `alloc_trace`, the live-buffer delta is 1
+//! after a short, long or empty call returns and 0 after a validation error; a long call holds
+//! output plus two scratch buffers during the launch.
+//!
+//! **Tests.** The shared row enables `test_sort` and `test_argsort` (28 cells; `test_sort_custom`
+//! stays CPU/Faer-only because custom comparators are host closures, and
+//! `test_take_along_axis_sort` stays CPU/Faer-only because it uses `mapv`, with GPU enablement
+//! deferred). `--lib` has 13 sort unit tests (comparator/is_nan builders, rendered-source tokens,
+//! dtype aliases, geometry thresholds and validation helpers) in the measured 388-test lib run;
+//! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/sNaN,
+//! signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride, arbitrary
+//! raw layouts and empty shapes, host validation order/error kinds, direct complex parity,
+//! foreign streams with a pending producer, alloc-trace witnesses and the public wrapper surface.
+//!
 //! # Linalg: failure reporting
 //!
 //! Linalg entries normally return after enqueueing their work. The cuSOLVER eigensolver calls
@@ -530,6 +624,7 @@ pub mod operators;
 pub mod reduce_ops;
 pub mod registry;
 pub mod scan_ops;
+pub mod sort_ops;
 pub mod stream;
 pub mod sync;
 pub mod transfer;

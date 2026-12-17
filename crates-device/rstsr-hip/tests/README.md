@@ -20,12 +20,13 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 459 tests, including the shared
+The enabled `entry_row_hip` subset is 487 tests, including the shared
 `test_reduce_dtype` (5), `test_reduce_args` (9) and `test_unraveled_arg` (6)
 bodies, plus the shared
 indexing/searching files (`test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`,
-`test_nonzero`, `test_put_along_axis` and `test_take_along_axis`). The CPU-general `test_unraveled_arg_cpu` file stays
+`test_nonzero`, `test_put_along_axis` and `test_take_along_axis`) and the
+sorting files (`test_argsort`, `test_sort`). The CPU-general `test_unraveled_arg_cpu` file stays
 CPU-only because its unsorted/gapped/transposed layouts are outside the shared
 caller-order gate; compile-time exclusions are described below.
 
@@ -56,12 +57,13 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --doc -- --test-threads=1
 
 ### Shared development modules
 
-Sixteen backend-neutral development tests are symlinked one file at a time
+Seventeen backend-neutral development tests are symlinked one file at a time
 from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclose`,
 `test_device_basic`, `test_host_read`, `test_indexing`, `test_kernels`,
 `test_linalg_builders`, `test_linalg_entries`, `test_linalg_eig`,
 `test_matmul_forms`, `test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`,
-`test_pinned`, `test_reduce_complex`, `test_reduce_integer` and `test_tri`. They reference
+`test_pinned`, `test_reduce_complex`, `test_reduce_integer`, `test_sorting` and
+`test_tri`. They reference
 their own crate only through the seams each entry's `main.rs` provides
 (`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
 `crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
@@ -180,13 +182,14 @@ C-contiguous 3-D tensor are outside the HIP reduce planner's one-contiguous-bloc
 - **left/both-sided and generalized `eig`/`eigvals`**: only standard right
   eigenvectors and the standard spectrum are implemented; these requests are
   refused with `UnImplemented` before any vendor call.
-- **Indexing/searching compile-time absences**: `searchsorted`, the sort/argsort
-  kernels and the unique/isin family have no HIP trait implementation; their
-  shared files are unselected rather than rejected at runtime (the sort-dependent
-  take cases live in `test_take_along_axis_sort`, which is CPU/Faer-only).
-  Custom `ExtZero` `nonzero` predicates and `i128`/`u128`
-  are outside the HIP dtype set. See *Indexing and searching* above for the
-  implemented surface.
+- **Indexing/searching compile-time absences**: `searchsorted`, the unique/isin
+  family and the host-closure `sort_custom`/`argsort_custom` overloads have no
+  HIP trait implementation; their shared files are unselected rather than
+  rejected at runtime (the sort-dependent take cases live in
+  `test_take_along_axis_sort`, which stays CPU/Faer-only because it uses host
+  `mapv`; GPU enablement is deferred). Custom `ExtZero` `nonzero` predicates and
+  `i128`/`u128` are outside the HIP dtype set. See *Indexing and searching* and
+  *Sorting* above for the implemented surface.
 - hipTensor is optional (off by default). The ordinal slot performs one cached baseline probe:
   real descriptors for a minimal f32 1x1 contraction, a plan preference and a workspace-free plan,
   with no device buffer or launch. A descriptor, preference or plan failure (`ARCH_MISMATCH`,
@@ -290,11 +293,12 @@ both device orders, noncanonical indexer layouts, foreign streams, alloc-trace
 witnesses (with the `alloc_trace` feature), arbitrary injective direct layouts
 and exact-bit same-dtype copies.
 
-`test_take_along_axis_sort` is compile-time unselected because the sort/argsort
-kernels are absent; `test_nonzero_custom` is unselected because
-custom `ExtZero` predicates (and `i128`/`u128`) are outside the HIP dtype set;
-`test_searchsorted` and the unique/isin family remain unimplemented and their
-files are unselected.
+`test_take_along_axis_sort` is compile-time unselected because its tests use
+host `mapv`; GPU enablement is deferred even though `sort`/`argsort` are now
+implemented. `test_nonzero_custom` is unselected because custom `ExtZero`
+predicates (and `i128`/`u128`) are outside the HIP dtype set; `test_searchsorted`,
+the unique/isin family and the host-closure custom sort overloads remain
+unimplemented and their files are unselected.
 
 Ordering and shape rules match CUDA (one shared implementation): `nonzero`
 coordinates follow the device default order; `mask_select` follows that order
@@ -346,6 +350,34 @@ foreign-stream inputs
 are ordered before launch, output ownership is recorded, and scratch/pair tables
 remain alive through enqueue. The shared `test_indexing` hardware run covers
 foreign-stream execution in both directions.
+
+## Sorting
+
+`entry_row_hip` enables the shared `test_argsort` and `test_sort` files (28
+cells), and `entry_develop::test_sorting` is the same shared source as CUDA.
+`sort`/`argsort` run over the 17 `CudaSortCmp` dtypes (bool, ten integer types
+through 64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`) along any axis; the
+public wrappers still decline complex with `UnImplemented`, while direct
+device-trait calls sort complex with the CPU `ExtSortCmp` branches. Ordering
+is the CPU pair order `(value, logical axis position)`: NaN last in both
+directions, ties (including NaN pairs and `-0.0`/`0.0`) in logical input order,
+raw bits copied without canonicalization, and always stable (`stable = false`
+ignored). On the CUDA host the local hardware probe preserves qNaN and sNaN
+payload/sign bits (AMD hardware evidence pending); that is measured behavior,
+not a portable FTZ guarantee. Outputs use a fresh
+default-order contiguous layout; zero-size inputs allocate one zero-length
+buffer and launch nothing. Short lines (<= 512) use a static-shared bitonic
+tile; longer lines chunk-sort and merge with `O(n log n)` merge-path passes,
+using `2*n_total` keys plus `2*n_total` positions of scratch only in the long
+tier. There are no atomics, CUB/Thrust, PTX or host fallback, and no throughput
+claim. `test_sort_custom` stays CPU/Faer-only because custom comparators are
+host closures. The shared develop source covers the dtype sweep, special
+values and sNaN probe, both tiers and grid-stride, transposed/negative-stride/
+broadcast layouts, empty/huge-empty shapes, direct validation order and errors,
+complex parity, foreign streams with a pending producer, alloc-trace witnesses
+and the public wrapper surface. Stream ordering uses the shared guards:
+foreign-stream inputs are ordered before launch, output ownership is recorded,
+and long-tier scratch stays alive through enqueue.
 
 ## GEMM workspace selection
 

@@ -92,6 +92,7 @@ mod test_ops_wave;
 mod test_pinned;
 mod test_reduce_complex;
 mod test_reduce_integer;
+mod test_sorting;
 mod test_tri;
 
 // HIP-owned modules

@@ -185,6 +185,9 @@ crates share one physical implementation; see ADR-0018):
   `mask_fill` and `nonzero` over the
   shared CUDA/HIP kernels; ordering, dtype, cost and exclusion details are in
   *Indexing and searching* below.
+- **Sorting**: `sort`/`argsort` over the 17 `CudaSortCmp` dtypes along any
+  axis; ordering, layouts, validation, streams and accepted costs are in
+  *Sorting* below.
 - **Linalg**: the 25 current linalg entries and their solver routes, with the
   HIP-specific policies and refusals below; `pack_tri`/`unpack_tri` over the
   shared kernels (every supported dtype; unpack is the CPU `ComplexFloat` set).
@@ -269,10 +272,77 @@ the `alloc_trace` feature) cover device-allocation ownership of the tensor-level
 entries, including take/put along-axis (whole-buffer readback, transient resolved
 upload, zero-length empty output, and direct-call scratch release).
 
-**Absences.** `searchsorted`, the sort/argsort kernels
-and the unique/isin family are not implemented, and custom `ExtZero` `nonzero`
-predicates plus `i128`/`u128` are outside the HIP dtype set. Their shared tests
-are compile-time unselected rather than rejected at runtime.
+**Absences.** `searchsorted`, the unique/isin family and the host-closure
+`sort_custom`/`argsort_custom` overloads are not implemented, and custom
+`ExtZero` `nonzero` predicates plus `i128`/`u128` are outside the HIP dtype set.
+Their shared tests are compile-time unselected rather than rejected at runtime.
+
+## Sorting
+
+`sort`/`argsort` use the shared CUDA/HIP implementation (`kernels/sort.rs` and
+`sort_ops.rs`, the latter symlinked from `rstsr-cuda`), so the ordering,
+geometry, costs and errors below are identical on both backends; HIP has no
+separate sort kernel route.
+
+The supported dtypes are the 17 `CudaSortCmp` types (`CudaSortCmp` is also
+exported as the HIP alias `HipSortCmp`): `bool`, the ten signed and unsigned
+integer types through 64 bits (`i8`/`i16`/`i32`/`i64`/`isize`,
+`u8`/`u16`/`u32`/`u64`/`usize`), `f32`/`f64`, `f16`/`bf16`, and
+`Complex<f32>`/`Complex<f64>`. `i128`/`u128`, custom types and the host-closure
+`sort_custom`/`argsort_custom` overloads are compile-time absent. The public
+wrappers decline complex with `UnImplemented`, as on CPU; direct device-trait
+calls (`OpSortAPI`/`OpArgSortAPI`) sort complex with the exact CPU `ExtSortCmp`
+branches (part-wise lexicographic, every NaN-bearing value after every finite
+value).
+
+**Ordering and output.** A line is sorted as `(value, logical axis position)`
+pairs: the CPU `ExtSortCmp` order, NaN last in both directions, ties (including
+NaN pairs and `-0.0`/`0.0`) in logical input order, and raw input bits copied
+with no canonicalization; half/bfloat16 compare through exact float promotion.
+`argsort` returns `usize` axis-local positions and gathering with them
+reproduces `sort`. Sorting is always stable (`stable = false` is ignored). The
+output is a fresh buffer with layout `shape.new_contig(None,
+device.default_order())` and offset 0, independent of input strides. Any valid
+rank >= 1 layout is accepted (C/F order, transposed, negative stride,
+nonzero offset, gapped, and stride-0 broadcast including along the sorted
+axis). A zero-size shape allocates one zero-length output buffer (all-zero
+strides) and launches nothing: no scratch, guards or kernel.
+
+**Validation and errors.** Direct calls validate in this order: unsigned `axis`
+(no signed wrapping; an axis above `isize::MAX` is reported as `isize::MAX` in
+the `AxisError` payload); shape/stride length and checked shape size (any zero
+dimension means empty; otherwise the product must fit `isize::MAX`); for
+nonempty inputs `check_strides(true)`; input offset against buffer length
+(always, including empty); empty return; nonempty `i128` bounds; then geometry,
+scratch and allocations. The zero-dim/checked-product checks precede
+`check_strides` so direct calls accept huge empty shapes such as
+`[usize::MAX, 2, 0]` without panic. Backend-originated messages are prefixed `"{backend} {op}: ..."`;
+`AxisError`, shared `ValueOutOfRange` and `check_strides` keep their shared
+shapes.
+
+**Kernel and accepted costs.** One block of 256 threads handles one line, with
+`grid = min(n_lines, 65535)` and grid-stride over lines. Lines of length <= 512
+use a static-shared bitonic tile with sentinel padding; longer lines sort
+<= 512-element chunks in shared memory and merge them with `O(n log n)`
+merge-path passes, using device scratch of `2 * n_total` keys plus
+`2 * n_total` `u64` positions only for the long tier. Both tiers do
+`O(axis_size log^2 axis_size)` comparison work per line and write each output
+once; this is correctness-first, not a throughput claim. No kernel uses atomics,
+CUB/Thrust, dynamic shared memory, PTX or a host fallback; no operand data is
+copied and no host synchronization is issued (only packed rest-layout metadata
+is uploaded as kernel arguments). Allocations and the launch are issued on the execution stream;
+foreign-stream inputs are ordered through the shared guard, outputs are
+recorded, and scratch stays alive through enqueue. With `alloc_trace`, the
+live-buffer delta is 1 after a short, long or empty call returns and 0 after a
+validation error. The shared `test_sorting` hardware probe preserves qNaN and
+sNaN payload/sign bits on the CUDA host; that is measured evidence, not a
+portable FTZ/canonicalization guarantee.
+
+**Tests.** `entry_row_hip` enables the shared `test_argsort` and `test_sort`
+files (28 cells) and `entry_develop::test_sorting` (the same shared source as
+CUDA). `test_sort_custom` stays CPU/Faer-only because custom comparators are
+host closures; `test_take_along_axis_sort` stays CPU/Faer-only because it uses
+host `mapv` (GPU enablement deferred).
 
 ## Compute policies on HIP
 
@@ -375,8 +445,8 @@ These are library limitations of the tested hipSOLVER/rocSOLVER versions, not
 permanent API decisions; they are re-examined when the vendor ships the
 missing or corrected routines.
 
-The indexing/searching compile-time absences listed under *Indexing and
-searching* (take/put-along-axis, `searchsorted`, sort/unique/isin, and custom
+The indexing/searching and sorting compile-time absences (`searchsorted`,
+unique/isin, host-closure `sort_custom`/`argsort_custom`, and custom
 `ExtZero`/`i128`/`u128` `nonzero`) have no HIP trait implementation, so no
 runtime refusal is reached; they are not vendor-library limitations.
 
@@ -407,13 +477,14 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 ## Test surface
 
-Real entries: `entry_row_hip` (shared core conformance, including plain and
-explicit-dtype cumulative scans, dtype reductions and the shared
-indexing/searching files), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (HIP contracts: expected refusals
+Real entries: `entry_row_hip` (487 tests, including the shared sorting files'
+28 cells plus plain and explicit-dtype cumulative scans, dtype reductions and
+the shared indexing/searching files), `entry_linalg_hip` (shared linalg conformance, including
+standard `eig`/`eigvals`), `entry_develop` (384 tests; HIP contracts: expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
-contracts, direct indexing/searching hardware coverage, GEMM workspace selection,
+contracts, direct indexing/searching and sorting hardware coverage
+(`entry_develop::test_sorting`, 13 shared tests), GEMM workspace selection,
 hipTensor capability probing, and
 mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected

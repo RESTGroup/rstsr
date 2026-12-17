@@ -108,6 +108,27 @@ pub trait CudaCmp: CudaDType {}
 )]
 impl CudaCmp for T {}
 
+/// Dtypes supported by the generated sorting kernels (`sort`/`argsort`) and
+/// intended for reuse by comparator-based search kernels.
+///
+/// This is the `ExtSortCmp` set restricted to device-representable dtypes:
+/// `bool`, the ten signed/unsigned integer types through 64 bits, `f32`/`f64`,
+/// `f16`/`bf16`, and `Complex<f32>`/`Complex<f64>`. `i128`/`u128` have no
+/// `CudaDType` impl and are absent here too (compile-time absence, not a
+/// runtime refusal). The trait is a marker; comparator code is generated from
+/// the C name and dtype class in `kernels::sort`, mirroring CPU
+/// `ExtSortCmp`/`ext_is_nan` rules.
+pub trait CudaSortCmp: CudaDType {}
+#[duplicate_item(
+    T;
+    [bool]; [i8]; [i16]; [i32]; [i64]; [isize];
+    [u8]; [u16]; [u32]; [u64]; [usize];
+    [f32]; [f64]; [f16]; [bf16];
+)]
+impl CudaSortCmp for T {}
+impl CudaSortCmp for Complex<f32> {}
+impl CudaSortCmp for Complex<f64> {}
+
 /// Types with NaN/Inf query kernels: the float widths (half through float)
 /// and the complex pairs, matching the CPU `ComplexFloat` bound.
 pub trait CudaQuery: CudaDType {}

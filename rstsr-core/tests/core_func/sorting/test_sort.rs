@@ -196,11 +196,33 @@ mod custom_sort {
         // descending: value comparison flips, ties still input order
         let expected = rt::tensor_from_nested!([0_usize, 1, 2, 3], &device);
         assert_equal(rt::argsort(&a, (0, true)), &expected, None);
+
+        // float NaN payloads and ties keep first-seen order and exact bits in
+        // both directions: 1.0 first, then the NaNs in input-position order.
+        let nan_pos = f64::from_bits(0x7ff8_0000_0000_0001);
+        let nan_neg = f64::from_bits(0xfff8_0000_0000_0002);
+        let f = rt::asarray((vec![nan_pos, 1.0_f64, nan_neg, f64::NAN], &device));
+        assert_eq!(rt::argsort(&f, (0, false)).to_vec(), vec![1, 0, 2, 3]);
+        assert_eq!(rt::argsort(&f, (0, true)).to_vec(), vec![1, 0, 2, 3]);
+        let bits_of = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits_of(&rt::sort(&f, (0, false)).to_vec()), vec![
+            1.0_f64.to_bits(),
+            nan_pos.to_bits(),
+            nan_neg.to_bits(),
+            f64::NAN.to_bits(),
+        ]);
+        assert_eq!(bits_of(&rt::sort(&f, (0, true)).to_vec()), vec![
+            1.0_f64.to_bits(),
+            nan_pos.to_bits(),
+            nan_neg.to_bits(),
+            f64::NAN.to_bits(),
+        ]);
     }
 
     #[test]
     fn test_signed_zero_equal() {
-        // -0.0 == 0.0 in the sort order (both between -1 and 1)
+        // -0.0 == 0.0 in the sort order; first-seen order and signed bits are
+        // preserved in both directions.
         crate::specify_test!("test_signed_zero_equal");
 
         let mut device = TESTCFG.device.clone();
@@ -209,16 +231,23 @@ mod custom_sort {
         let a = rt::tensor_from_nested!([1.0_f64, -0.0, -1.0, 0.0], &device);
         let out = a.sort(());
         let v = out.to_vec();
-        assert_eq!(v[0], -1.0);
-        assert_eq!(v[3], 1.0);
-        // middle two are ±0 in some order; both compare equal to 0.0
-        assert_eq!(v[1], 0.0);
-        assert_eq!(v[2], 0.0);
+        assert_eq!(v, [-1.0, -0.0, 0.0, 1.0]);
+        assert_eq!(v[1].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(v[2].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(a.argsort(()).to_vec(), vec![2, 1, 3, 0]);
+
+        let out_d = a.sort((0, true));
+        let vd = out_d.to_vec();
+        assert_eq!(vd, [1.0, -0.0, 0.0, -1.0]);
+        assert_eq!(vd[1].to_bits(), (-0.0_f64).to_bits());
+        assert_eq!(vd[2].to_bits(), 0.0_f64.to_bits());
+        assert_eq!(a.argsort((0, true)).to_vec(), vec![0, 1, 3, 2]);
     }
 
     #[test]
     fn test_strided_input() {
-        // sorting a transposed (strided) view along its last axis
+        // transposed, negative-stride and broadcast views keep logical
+        // positions for ties and argsort.
         crate::specify_test!("test_strided_input");
 
         let mut device = TESTCFG.device.clone();
@@ -228,6 +257,27 @@ mod custom_sort {
         let at = a.t(); // shape [3, 2], rows are [0, 3], [1, 4], [2, 5]
         let expected = rt::tensor_from_nested!([[0, 3], [1, 4], [2, 5]], &device);
         assert_equal(rt::sort(&at, ()), &expected, None);
+
+        // negative stride along the sorted axis
+        let b = rt::tensor_from_nested!([[5_i32, 2, 4], [1, 3, 0]], &device);
+        let flipped = rt::flip(&b, 1); // [[4, 2, 5], [0, 3, 1]]
+        let expected_flip = rt::tensor_from_nested!([[2, 4, 5], [0, 1, 3]], &device);
+        let expected_flip_idx = rt::tensor_from_nested!([[1, 0, 2], [0, 2, 1]], &device);
+        assert_equal(rt::sort(&flipped, 1), &expected_flip, None);
+        assert_equal(rt::argsort(&flipped, 1), &expected_flip_idx, None);
+
+        // stride-0 broadcast along the sorted axis and along the rest axes
+        let row = rt::tensor_from_nested!([3_i32, 1, 2], &device);
+        let bc = rt::broadcast_to(&row, vec![2, 3]);
+        let expected_bc = rt::tensor_from_nested!([[1, 2, 3], [1, 2, 3]], &device);
+        let expected_bc_idx = rt::tensor_from_nested!([[0, 0, 0], [1, 1, 1]], &device);
+        assert_equal(rt::sort(&bc, 1), &expected_bc, None);
+        assert_equal(rt::argsort(&bc, 0), &expected_bc_idx, None);
+
+        let col = rt::tensor_from_nested!([[3_i32], [1], [2]], &device);
+        let bc_col = rt::broadcast_to(&col, vec![3, 2]);
+        let expected_col = rt::tensor_from_nested!([[1, 1], [2, 2], [3, 3]], &device);
+        assert_equal(rt::sort(&bc_col, 0), &expected_col, None);
     }
 
     #[test]
@@ -256,12 +306,14 @@ mod custom_sort {
         let a = rt::arange((6, &device)).into_shape([2, 3]);
         let out = a.sort(1);
         assert!(out.c_contig());
+        assert!(a.argsort(1).c_contig());
 
         let mut device_f = TESTCFG.device.clone();
         device_f.set_default_order(ColMajor);
         let a_f = rt::arange((6, &device_f)).into_shape([2, 3]);
         let out_f = a_f.sort(1);
         assert!(out_f.f_contig());
+        assert!(a_f.argsort(1).f_contig());
     }
 
     #[test]
@@ -339,63 +391,6 @@ mod custom_sort {
 }
 
 #[cfg(test)]
-mod custom_sort_custom {
-    use super::*;
-    use core::cmp::Ordering;
-    use num::Complex;
-    static FUNC: &str = "custom_sort_custom";
-
-    #[test]
-    fn test_complex_by_norm() {
-        // documented escape hatch: complex sorted by squared magnitude
-        crate::specify_test!("test_complex_by_norm");
-
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        let a =
-            rt::asarray((vec![Complex::new(3.0_f64, 0.0), Complex::new(1.0, 1.0), Complex::new(0.0, 2.0)], &device));
-        let by_norm = |x: &Complex<f64>, y: &Complex<f64>| {
-            let n1 = x.re * x.re + x.im * x.im;
-            let n2 = y.re * y.re + y.im * y.im;
-            n1.partial_cmp(&n2).unwrap_or(Ordering::Equal)
-        };
-        let out = a.sort_custom(-1, by_norm);
-        let v = out.to_vec();
-        // |1+1i|^2 = 2 < |2i|^2 = 4 < |3|^2 = 9
-        assert_eq!(v[0], Complex::new(1.0, 1.0));
-        assert_eq!(v[1], Complex::new(0.0, 2.0));
-        assert_eq!(v[2], Complex::new(3.0, 0.0));
-    }
-
-    #[test]
-    fn test_argsort_custom_matches_sort_custom() {
-        crate::specify_test!("test_argsort_custom_matches_sort_custom");
-
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        // sort by residue mod 4; the rows are scrambled so the comparator (not
-        // the input order) determines the result, and argsort's permutation must
-        // reproduce the sorted values when applied through basic indexing.
-        let raw = vec![3_i32, 1, 2, 0, 7, 5, 4, 6, 11, 9, 8, 10];
-        let a = rt::asarray((raw, [3, 4], &device));
-        let by_mod4 = |x: &i32, y: &i32| (x % 4).cmp(&(y % 4));
-        let sorted = a.sort_custom(1, by_mod4);
-        let idx = a.argsort_custom(1, by_mod4);
-        for i in 0..3 {
-            let row: Vec<i32> = (0..4).map(|j| sorted.i((i, j)).to_scalar()).collect();
-            assert_eq!(row.iter().map(|x| x % 4).collect::<Vec<_>>(), vec![0, 1, 2, 3]);
-            for j in 0..4 {
-                let vi = sorted.i((i, j)).to_scalar();
-                let orig = a.i((i, idx.i((i, j)).to_scalar())).to_scalar();
-                assert_eq!(vi, orig);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
 mod arg_overloads {
     use super::*;
     static FUNC: &str = "arg_overloads";
@@ -420,10 +415,9 @@ mod arg_overloads {
         assert_eq!(a.sort(None).to_vec(), ascending);
         assert_eq!(rt::sort(&a, ()).to_vec(), ascending);
         assert_eq!(rt::sort_f(&a, (0, true)).unwrap().to_vec(), descending);
-        // custom comparator shares the same argument overloads
-        let cmp = |x: &i32, y: &i32| y.cmp(x);
-        assert_eq!(a.sort_custom((0, false), cmp).to_vec(), descending);
-        assert_eq!(a.sort_custom(None, cmp).to_vec(), descending);
+        // custom-comparator overload assertions live in the CPU-only
+        // `test_sort_custom.rs` file; plain argsort overloads stay shared.
+        assert_eq!(a.argsort((0, false, false)).to_vec(), vec![1, 2, 0]);
         assert_eq!(a.argsort(None).to_vec(), vec![1, 2, 0]);
     }
 }
