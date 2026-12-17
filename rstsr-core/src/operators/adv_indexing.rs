@@ -26,10 +26,26 @@ where
 /// Gather along one axis with an index TENSOR (see
 /// [`take_along_axis`]).
 ///
-/// `idx` must have the same rank as `a`; every non-axis dimension must match
-/// `a`'s shape; entries must be within `0..a.shape()[axis]` (all validated
-/// at the tensor level). `layout_c` is a contiguous layout of the output
-/// shape (input shape with the axis length replaced by `idx`'s).
+/// `idx` is already-resolved device indices (nonnegative and within
+/// `0..a.shape()[axis]`); the implementation does not read back or range-check
+/// them, so direct callers supplying out-of-range values may read outside device
+/// buffers. `idx` must have the same rank as `a`, and every non-axis dimension
+/// broadcasts with `a` under the 0-vs-1 -> 0 rule. `layout_c` is any injective
+/// layout of the broadcast output shape (the axis length comes from `idx`); for
+/// non-empty selections `c` must not alias `a` or `idx`. Direct callers own the
+/// buffer live range and cross-stream ordering: the implementation orders `a`,
+/// `idx` and `c` on its execution stream, records `c` after the launch, and
+/// writes only logical output positions (gaps in a gapped `layout_c` stay
+/// untouched). CPU reference implementations require a canonical positive
+/// contiguous `layout_c` with offset 0 (they use the strides' magnitudes and
+/// ignore the offset); CUDA/HIP accept any injective layout.
+///
+/// CUDA/HIP direct callers validate structural/output-offset errors even for an
+/// empty output, but skip source/index bounds and device work when the output
+/// has no elements; CPU reference implementations perform no direct
+/// shape/injectivity/offset validation (`layout_c` is a canonical-layout
+/// precondition). The tensor level resolves and validates the host index tensor
+/// once before calling this method.
 pub trait DeviceTakeAlongAxisAPI<T, DA, DI>
 where
     DA: DimAPI,
@@ -51,12 +67,29 @@ where
 
 /// Scatter along one axis with an index TENSOR (see [`put_along_axis`]).
 ///
-/// The inverse of [`DeviceTakeAlongAxisAPI::take_along_axis`]: at every
+/// The inverse of [`DeviceTakeAlongAxisAPI::take_along_axis`]: at every rest
 /// position, the value read from `values` is written into `a` at `idx` along
-/// `axis`. `idx` has the same rank as `a`, and the `values` layout is broadcast
-/// to the indices' shape. Duplicate index targets write the same destination
-/// more than once; the visit order decides the winner (last write wins), so
-/// this op is not parallelized. The value dtype `TA` is cast to `TC`.
+/// `axis`. `idx` is already-resolved device indices; the implementation does not
+/// read back or range-check them. `lidx`/`lvalues` have the same strict shape
+/// (values must arrive already broadcast), and their non-axis extents match `a`.
+/// Duplicate targets in a rest line visit `axis` in ascending order, so the last
+/// occurrence along `axis` wins, independent of the device default order. `a`
+/// must be a non-broadcasted, injective destination layout and must not alias
+/// `idx` or `values` for non-empty selections. The value dtype `TA` is cast to
+/// `TC`.
+///
+/// Direct callers own cross-stream ordering and keep the buffers live; the
+/// implementation orders `a`, `idx` and `values` on its execution stream and
+/// records `a` after the launch. CPU reference implementations do not validate
+/// destination injectivity and retain their legacy direct-call shape leniency
+/// (including no structural or empty-path validation), so the strict contract
+/// above is what CUDA/HIP enforce.
+///
+/// CUDA/HIP direct callers validate structural errors and the value offset even
+/// for an empty selection, but return without device work when nothing is
+/// selected. The tensor level resolves/validates the host index tensor,
+/// broadcasts `values` to the indices' shape (device-order alignment), and
+/// rejects a broadcast result that does not equal the indices' shape.
 pub trait DevicePutAlongAxisAPI<TC, DA, DI, TA = TC>
 where
     DA: DimAPI,

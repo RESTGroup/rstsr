@@ -53,6 +53,15 @@ together. Their shape and values are order-independent. Only the arrangement of
 a newly allocated result, and anything that flattens it (`to_vec()`, `iter()`),
 follows the device default order.
 
+[`put_along_axis`] is a scatter rather than a gather, and its order dependence is
+in the *values* broadcast, not in the destination: a lower-rank `values` tensor
+aligns from the trailing axes under [`RowMajor`] and from the leading axes under
+[`ColMajor`] before it is broadcast to the indices' shape. Equal-rank values (or
+values already equal to the indices' shape) write the same logical positions in
+both orders. When a rest slice repeats an index, the visit order along the
+indexed axis is ascending in either device order, so the last occurrence along
+that axis wins; the write itself does not follow the device traversal order.
+
 [`array_index`] becomes *shape*-dependent on the order when its advanced
 indexers are apart. Its placement rule is measured in the device's access order,
 so a displaced run of index arrays goes to the front under [`RowMajor`] and to

@@ -39,10 +39,19 @@ where
     // rest axes (ascending order); the walk covers the broadcast rest shape:
     // a dim-1 rest axis of a tensor keeps its single slice (index 0)
     let rest_slots: Vec<usize> = (0..ndim).filter(|&i| i != axis).collect();
-    let rest_shape: Vec<usize> = rest_slots.iter().map(|&s| la.shape()[s].max(lidx.shape()[s])).collect();
+    let rest_shape: Vec<usize> = rest_slots
+        .iter()
+        .map(|&s| match (la.shape()[s], lidx.shape()[s]) {
+            (0, 1) | (1, 0) => 0,
+            (d1, d2) => d1.max(d2),
+        })
+        .collect();
     let stride_ref_a: &[isize] = la.stride().as_ref();
     let stride_ref_i: &[isize] = lidx.stride().as_ref();
     let total: usize = rest_shape.iter().product();
+    if total == 0 || axis_size_idx == 0 {
+        return Ok(());
+    }
 
     for rest_index in 0..total {
         // unravel the rest position (row-major)
@@ -163,4 +172,62 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 0-vs-1 rest extent broadcasts to an empty output: the serial gather
+    /// must return before reading `a`, `idx` or `c`.
+    #[test]
+    fn take_along_axis_zero_vs_one_rest_extent_is_empty() {
+        // a (0, 3), idx (1, 2), axis 1 -> (0, 2)
+        let a: Vec<i32> = Vec::new();
+        let la = Layout::<IxD>::new(vec![0, 3], vec![3, 1], 0).unwrap();
+        let idx = vec![0_usize, 1];
+        let lidx = Layout::<IxD>::new(vec![1, 2], vec![2, 1], 0).unwrap();
+        let mut c: Vec<MaybeUninit<i32>> = Vec::new();
+        take_along_axis_cpu_serial(&mut c, &[2, 1], &a, &la, &idx, &lidx, 1).unwrap();
+        assert!(c.is_empty());
+
+        // a (2, 0), idx (1, 1), axis 0 -> (1, 0)
+        let a: Vec<i32> = Vec::new();
+        let la = Layout::<IxD>::new(vec![2, 0], vec![0, 1], 0).unwrap();
+        let idx = vec![0_usize];
+        let lidx = Layout::<IxD>::new(vec![1, 1], vec![1, 1], 0).unwrap();
+        let mut c: Vec<MaybeUninit<i32>> = Vec::new();
+        take_along_axis_cpu_serial(&mut c, &[0, 1], &a, &la, &idx, &lidx, 0).unwrap();
+        assert!(c.is_empty());
+
+        // Opposite orientation: a (1, 3), idx (0, 2), axis 1 -> (0, 2).
+        let a = vec![1_i32, 2, 3];
+        let la = Layout::<IxD>::new(vec![1, 3], vec![3, 1], 0).unwrap();
+        let idx: Vec<usize> = Vec::new();
+        let lidx = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 0).unwrap();
+        let mut c: Vec<MaybeUninit<i32>> = Vec::new();
+        take_along_axis_cpu_serial(&mut c, &[2, 1], &a, &la, &idx, &lidx, 1).unwrap();
+        assert!(c.is_empty());
+
+        // 3-D non-axis variant: a (1, 2, 3), idx (0, 2, 2), axis 2 -> (0, 2, 2).
+        let a = vec![1_i32, 2, 3, 4, 5, 6];
+        let la = Layout::<IxD>::new(vec![1, 2, 3], vec![6, 3, 1], 0).unwrap();
+        let idx: Vec<usize> = Vec::new();
+        let lidx = Layout::<IxD>::new(vec![0, 2, 2], vec![4, 2, 1], 0).unwrap();
+        let mut c: Vec<MaybeUninit<i32>> = Vec::new();
+        take_along_axis_cpu_serial(&mut c, &[4, 2, 1], &a, &la, &idx, &lidx, 2).unwrap();
+        assert!(c.is_empty());
+    }
+
+    #[test]
+    fn take_along_axis_nonempty_rest_extent_still_gathers() {
+        let a = vec![1_i32, 2, 3, 4, 5, 6];
+        let la = Layout::<IxD>::new(vec![2, 3], vec![3, 1], 0).unwrap();
+        let idx = vec![2_usize, 0, 1, 1];
+        let lidx = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut c: Vec<MaybeUninit<i32>> = vec![MaybeUninit::uninit(); 4];
+        take_along_axis_cpu_serial(&mut c, &[2, 1], &a, &la, &idx, &lidx, 1).unwrap();
+        let c: Vec<i32> = c.into_iter().map(|v| unsafe { v.assume_init() }).collect();
+        assert_eq!(c, vec![3, 1, 5, 5]);
+    }
 }

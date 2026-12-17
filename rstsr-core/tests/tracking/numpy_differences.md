@@ -468,11 +468,12 @@ default order — exactly NumPy's C-order last-write-wins under `RowMajor`, but 
 under `ColMajor` (the visit order is the device's, registered under `col-major-transfer`). The
 last write wins is part of the operator semantics, not an implementation detail: the serial CPU
 devices execute the scatter in visit order, and a parallel implementation must preserve the same
-winner for duplicate destinations. The derived setters (`put_along_axis`, `index_put`, array-valued
-`mask_assign`) follow the same rule. For `index_put`, a value accepted under both orders writes the
-same selection slices and the same values (the last occurrence in `indices` wins under either
-device order); broadcast acceptance is order-specific under the strict array-valued shape rule, so
-`index_put` is not unconditionally order-independent.
+winner for duplicate destinations. The derived setters `index_put` and array-valued `mask_assign`
+follow the same rule; `put_along_axis` is registered separately below (its duplicate winner is the
+last occurrence along the indexed axis, independent of order). For `index_put`, a value accepted
+under both orders writes the same selection slices and the same values (the last occurrence in
+`indices` wins under either device order); broadcast acceptance is order-specific under the strict
+array-valued shape rule, so `index_put` is not unconditionally order-independent.
 
 For **array-valued indexing** (an indexer containing at least one array indexer or boolean mask),
 the value shape rule matches NumPy: the value broadcasts against the selection shape and, after
@@ -486,6 +487,40 @@ row-major (order-specific broadcasting). An array-valued `mask_assign` with a ma
 more also carries the mask's `nonzero` visit order on its count axis, so its value mapping can
 differ under `ColMajor`; the both-order tests cover 2-D broadcast duplicate winners and the
 `mask_assign` value mapping.
+
+## `put_along_axis` requires indices to match the tensor outside `axis`
+
+- **numpy:** `numpy.put_along_axis` docs: indices dimensions `Ni`/`Nk` may be 1 to broadcast against `arr`.
+- **rstsr:** entry_row_cpu::core_func::indexing::test_put_along_axis and
+  entry_row_cuda::core_func::indexing::test_put_along_axis (direct suite: `entry_develop` `put_along_axis_direct_*`)
+- **tag:** intentional
+- **status:** open
+
+`rt::put_along_axis` requires `indices.shape()` to equal `tensor.shape()` on every axis other than
+`axis` exactly; size-1 `indices` dimensions outside `axis` are rejected rather than broadcast
+against the destination. Values are broadcast to the indices shape and must then match it exactly.
+Because rest lines are exact, duplicates can occur only along the indexed axis within one rest
+line; the write order along that axis is ascending under both device default orders, so the last
+occurrence along the axis wins in both orders (matching NumPy's last-along-axis winner under
+row-major iteration, and independent of the device order). The destination must not be a
+broadcasted view. NumPy 2.4.6 probes agree on RSTSR's strict values rule: values shapes `(2, 2)`
+and `(2, 0)` against indices `(2, 1)` are errors while `(2, 1)`, `(1,)` and `()` are accepted. The
+remaining value-side difference is the order-specific lower-rank alignment registered below.
+
+## `put_along_axis`: lower-rank values align by device order
+
+- **numpy:** `numpy.put_along_axis` broadcasts `values` to the indices shape in C order (trailing alignment).
+- **rstsr:** entry_row_cpu::core_func::indexing::test_put_along_axis::custom_scatter::test_both_orders_values_broadcast
+  and `test_empty_selection_values_and_order_alignment` (also in the CUDA/HIP rows);
+  CUDA/HIP direct `put_along_axis_direct_layouts_and_duplicates`
+- **tag:** col-major-transfer
+- **status:** open
+
+Under `RowMajor`, lower-rank `values` align from the trailing axis and match NumPy. Under
+`ColMajor`, they align from the leading axis, so the same call can write different positions (and
+some lower-rank shapes accepted under one order are rejected under the other; for an empty
+selection of indices shape `[2, 0]`, values of shape `[2]` are accepted only under `ColMajor`).
+Equal-rank values behave identically in both orders.
 
 ## Array indexing: no zero-dimensional boolean indexers
 

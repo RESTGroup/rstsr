@@ -6,5 +6,6 @@ pub mod test_indexing;
 pub mod test_mask_select;
 pub mod test_put_along_axis;
 pub mod test_take_along_axis;
+pub mod test_take_along_axis_sort;
 
 pub static CATEGORY: &str = "indexing";

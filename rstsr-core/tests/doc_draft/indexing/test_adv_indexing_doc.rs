@@ -147,6 +147,22 @@ mod doc_take_along_axis {
         // [[ 40 20 30]
         //  [ 10 50 60]]
         assert_eq!(format!("{}", rt::take_along_axis(&a, &idx0, 0)), "[[ 40 20 30]\n [ 10 50 60]]");
+
+        // 0-vs-1 outside-axis broadcasting produces a zero-size output; indices
+        // are still validated.
+        let empty: Tensor<i32, _> = rt::zeros(([0, 3], &device));
+        let empty_idx = rt::tensor_from_nested!([[2isize, 0]], &device);
+        let out = rt::take_along_axis(&empty, &empty_idx, 1);
+        assert_eq!(out.shape().to_vec(), vec![0, 2]);
+        assert!(rt::take_along_axis_f(&empty, &rt::tensor_from_nested!([[3isize, 0]], &device), 1).is_err());
+
+        // Opposite 0-vs-1 orientation and a 3-D non-axis variant.
+        let one: Tensor<i32, _> = rt::zeros(([1, 3], &device));
+        let idx_zero: Tensor<isize, _> = rt::zeros(([0, 2], &device));
+        assert_eq!(rt::take_along_axis(&one, &idx_zero, 1).shape().to_vec(), vec![0, 2]);
+        let three: Tensor<i32, _> = rt::zeros(([1, 2, 3], &device));
+        let idx_three: Tensor<isize, _> = rt::zeros(([0, 2, 2], &device));
+        assert_eq!(rt::take_along_axis(&three, &idx_three, 2).shape().to_vec(), vec![0, 2, 2]);
     }
 }
 
@@ -243,6 +259,44 @@ mod doc_put_along_axis {
         let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
         rt::put_along_axis(&mut c, &idx, &vals, 1);
         assert_eq!(format!("{c}"), "[[ 10 0 30]\n [ 0 50 0]]");
+
+        // Lower-rank values align from the trailing side under RowMajor: length 3
+        // broadcasts against indices of shape [2, 4].
+        let idx_low = rt::tensor_from_nested!([[0isize, 1, 2], [1, 2, 3]], &device);
+        let vals_low = rt::tensor_from_nested!([10, 20, 30], &device);
+        let mut d: Tensor<i32, _> = rt::zeros(([2, 4], &device));
+        rt::put_along_axis(&mut d, &idx_low, &vals_low, 1);
+        println!("{d}");
+        // [[ 10 20 30 0]
+        //  [ 0 10 20 30]]
+        assert_eq!(format!("{d}"), "[[ 10 20 30 0]\n [ 0 10 20 30]]");
+
+        // Under ColMajor they align from the leading side: the same length-3
+        // values cannot broadcast to [2, 4] and nothing is written.
+        device.set_default_order(ColMajor);
+        let idx_low = rt::tensor_from_nested!([[0isize, 1, 2], [1, 2, 3]], &device);
+        let bad = rt::tensor_from_nested!([10, 20, 30], &device);
+        let mut unchanged: Tensor<i32, _> = rt::zeros(([2, 4], &device));
+        assert!(rt::put_along_axis_f(&mut unchanged, &idx_low, &bad, 1).is_err());
+        assert_eq!(format!("{unchanged}"), "[[ 0 0 0 0]\n [ 0 0 0 0]]");
+
+        // Length-2 values align to the leading axis (2) and broadcast to [2, 4].
+        let vals_low = rt::tensor_from_nested!([10, 20], &device);
+        let mut e: Tensor<i32, _> = rt::zeros(([2, 4], &device));
+        rt::put_along_axis(&mut e, &idx_low, &vals_low, 1);
+        println!("{e}");
+        // [[ 10 10 10 0]
+        //  [ 0 20 20 20]]
+        assert_eq!(format!("{e}"), "[[ 10 10 10 0]\n [ 0 20 20 20]]");
+
+        // Duplicate targets keep the last value along the indexed axis in either order.
+        let dup_idx = rt::tensor_from_nested!([[2isize, 0, 2]], &device);
+        let dup_vals = rt::tensor_from_nested!([[10, 20, 30]], &device);
+        let mut f: Tensor<i32, _> = rt::zeros(([1, 4], &device));
+        rt::put_along_axis(&mut f, &dup_idx, &dup_vals, 1);
+        println!("{f}");
+        // [[ 20 0 30 0]]
+        assert_eq!(format!("{f}"), "[[ 20 0 30 0]]");
     }
 }
 

@@ -505,10 +505,12 @@ where
     DI: DimAPI,
     T: Clone,
     B: DeviceAPI<T>
-        + DeviceAPI<usize, Raw = Vec<usize>>
-        + DeviceAPI<isize, Raw = Vec<isize>>
+        + DeviceAPI<usize>
+        + DeviceAPI<isize>
+        + DeviceToCpuAPI<isize>
         + DeviceRawAPI<MaybeUninit<T>>
         + DeviceCreationAnyAPI<T>
+        + DeviceCreationAnyAPI<usize>
         + DeviceTakeAlongAxisAPI<T, DA, DI>,
 {
     let (tensor, indices) = (tensor.view(), indices.view());
@@ -559,33 +561,45 @@ where
         }
     }
     // validate + resolve index entries in logical row-major order (the index
-    // tensor may be strided, offset, or broadcast — never read the raw
-    // buffer): negatives count from the back (array-api/NumPy semantics; the
-    // suite draws ~half negative indices)
+    // tensor may be strided, offset, or broadcast; it is read back once):
+    // negatives count from the back (array-api/NumPy semantics; the suite draws
+    // ~half negative indices)
     let axis_size = la.shape()[axis];
+    let lidx_ixd = lidx.to_dim::<IxD>()?;
     let mut resolved: Vec<usize> = Vec::with_capacity(indices.size());
-    let iter: IndexedIterLayout<IxD> = IndexedIterLayout::new(&lidx.to_dim()?, RowMajor)?;
-    for (_, off) in iter {
-        let v = indices.raw()[off];
-        let v = if v < 0 { v + axis_size as isize } else { v };
-        rstsr_pattern!(
-            v,
-            0..axis_size as isize,
-            IndexError,
-            "take_along_axis index out of range along axis {}.",
-            axis
-        )?;
-        resolved.push(v as usize);
-    }
+    resolve_host_index_buffer_into(
+        indices.storage(),
+        &lidx_ixd,
+        RowMajor,
+        axis_size,
+        axis,
+        "take_along_axis",
+        &mut resolved,
+    )?;
     // output shape: broadcast outside the axis, indices' length along it
     out_shape[axis] = lidx.shape()[axis];
     let layout_c = out_shape.new_contig(None, device.default_order());
     let (_, idx_max) = layout_c.bounds_index()?;
     let mut storage = device.uninit_impl(idx_max)?;
+    if layout_c.size() == 0 {
+        // All index entries were validated; an empty result needs no upload or
+        // device work.
+        let storage = unsafe { <B as DeviceCreationAnyAPI<T>>::assume_init_impl(storage)? };
+        return Tensor::new_f(storage, layout_c);
+    }
     // a fresh C-contig layout over the (unchanged) index shape addresses the
     // resolved index vector
     let lidx_resolved: Layout<DI> = lidx.shape().as_ref().to_vec().new_c_contig(None).to_dim()?;
-    device.take_along_axis(storage.raw_mut(), &layout_c, tensor.raw(), la, &resolved, &lidx_resolved, axis)?;
+    let resolved_storage = device.outof_cpu_vec(resolved)?;
+    device.take_along_axis(
+        storage.raw_mut(),
+        &layout_c,
+        tensor.raw(),
+        la,
+        resolved_storage.raw(),
+        &lidx_resolved,
+        axis,
+    )?;
     // SAFETY: `take_along_axis` above wrote every element of the fresh
     // storage exactly once (each (rest, j) position is filled from one
     // indexed source element).
@@ -659,13 +673,23 @@ where
 /// - RSTSR: `rt::take_along_axis(tensor, indices, axis)`
 ///
 /// Shapes outside `axis` must be broadcast-compatible: a size-1 dimension on
-/// either side broadcasts against the other (array-api 2025.12 and NumPy
-/// parity — the output shape follows that broadcast).
+/// either side broadcasts against the other, and an extent of 0 broadcasts with
+/// 1 or 0 to yield 0 (0 against a larger extent is incompatible). The output
+/// shape follows that broadcast, with `indices`' length along `axis`. Every index
+/// entry is validated before an empty output is returned; a 0-vs-1 pair
+/// therefore still produces a zero-size output of the broadcast shape.
+///
+/// Device backends read the index tensor back once per call (whole-buffer
+/// read-back, synchronizing its allocation stream) to resolve negatives and
+/// validate range before uploading resolved indices. The original index buffer
+/// is not ordered to the execution stream, so a raw foreign-stream writer must
+/// order it before the call; standard device producers are ordered by their
+/// allocation-stream events.
 ///
 /// # Panics
 ///
 /// - Panics if `axis` is out of range, shapes mismatch outside `axis`, an index is out of range, or
-///   the devices differ.
+///   the devices differ, or if the index read-back or device execution fails.
 ///
 /// For a fallible version, use [`take_along_axis_f`].
 ///
@@ -694,10 +718,12 @@ where
     DI: DimAPI,
     T: Clone,
     B: DeviceAPI<T>
-        + DeviceAPI<usize, Raw = Vec<usize>>
-        + DeviceAPI<isize, Raw = Vec<isize>>
+        + DeviceAPI<usize>
+        + DeviceAPI<isize>
+        + DeviceToCpuAPI<isize>
         + DeviceRawAPI<MaybeUninit<T>>
         + DeviceCreationAnyAPI<T>
+        + DeviceCreationAnyAPI<usize>
         + DeviceTakeAlongAxisAPI<T, DA, DI>,
 {
     take_along_axis_f(tensor, indices, axis).rstsr_unwrap()
@@ -709,10 +735,12 @@ where
     DA: DimAPI,
     T: Clone,
     B: DeviceAPI<T>
-        + DeviceAPI<usize, Raw = Vec<usize>>
-        + DeviceAPI<isize, Raw = Vec<isize>>
+        + DeviceAPI<usize>
+        + DeviceAPI<isize>
+        + DeviceToCpuAPI<isize>
         + DeviceRawAPI<MaybeUninit<T>>
-        + DeviceCreationAnyAPI<T>,
+        + DeviceCreationAnyAPI<T>
+        + DeviceCreationAnyAPI<usize>,
 {
     /// Gather values along an axis using an index tensor.
     ///
@@ -726,10 +754,12 @@ where
         DI: DimAPI,
         AArg: TryInto<AxisIndex<isize>, Error: Into<Error>>,
         B: DeviceAPI<T>
-            + DeviceAPI<usize, Raw = Vec<usize>>
-            + DeviceAPI<isize, Raw = Vec<isize>>
+            + DeviceAPI<usize>
+            + DeviceAPI<isize>
+            + DeviceToCpuAPI<isize>
             + DeviceRawAPI<MaybeUninit<T>>
             + DeviceCreationAnyAPI<T>
+            + DeviceCreationAnyAPI<usize>
             + DeviceTakeAlongAxisAPI<T, DA, DI>,
     {
         take_along_axis_f(self, indices, axis)
@@ -747,10 +777,12 @@ where
         DI: DimAPI,
         AArg: TryInto<AxisIndex<isize>, Error: Into<Error>>,
         B: DeviceAPI<T>
-            + DeviceAPI<usize, Raw = Vec<usize>>
-            + DeviceAPI<isize, Raw = Vec<isize>>
+            + DeviceAPI<usize>
+            + DeviceAPI<isize>
+            + DeviceToCpuAPI<isize>
             + DeviceRawAPI<MaybeUninit<T>>
             + DeviceCreationAnyAPI<T>
+            + DeviceCreationAnyAPI<usize>
             + DeviceTakeAlongAxisAPI<T, DA, DI>,
     {
         take_along_axis_f(self, indices, axis).rstsr_unwrap()
@@ -1152,9 +1184,11 @@ where
     V: TensorViewAPI<Type = U, Backend = B>,
     U: Clone + DTypeCastAPI<T>,
     B: DeviceAPI<T>
-        + DeviceAPI<usize, Raw = Vec<usize>>
-        + DeviceAPI<isize, Raw = Vec<isize>>
+        + DeviceAPI<usize>
+        + DeviceAPI<isize>
+        + DeviceToCpuAPI<isize>
         + DeviceAPI<U>
+        + DeviceCreationAnyAPI<usize>
         + DevicePutAlongAxisAPI<T, DA, DI, U>,
 {
     let indices = indices.view();
@@ -1186,40 +1220,88 @@ where
         }
     }
     // resolve the index entries (logical row-major order; strided/broadcast
-    // index tensors are read through their layout, negatives count from the back)
+    // index tensors are read back once, negatives count from the back)
     let axis_size = la.shape()[axis];
+    let lidx_ixd = lidx.to_dim::<IxD>()?;
     let mut resolved: Vec<usize> = Vec::with_capacity(indices.size());
-    let iter: IndexedIterLayout<IxD> = IndexedIterLayout::new(&lidx.to_dim()?, RowMajor)?;
-    for (_, off) in iter {
-        let v = indices.raw()[off];
-        let v = if v < 0 { v + axis_size as isize } else { v };
-        rstsr_pattern!(v, 0..axis_size as isize, IndexError, "put_along_axis index out of range along axis {}.", axis)?;
-        resolved.push(v as usize);
-    }
+    resolve_host_index_buffer_into(
+        indices.storage(),
+        &lidx_ixd,
+        RowMajor,
+        axis_size,
+        axis,
+        "put_along_axis",
+        &mut resolved,
+    )?;
     let lidx_resolved: Layout<DI> = lidx.shape().as_ref().to_vec().new_c_contig(None).to_dim()?;
     // broadcast the values to the indices' shape
     let value = values.view();
     rstsr_assert!(device.same_device(value.device()), DeviceMismatch)?;
-    let lidx_ixd = lidx.to_dim::<IxD>()?;
     let lvalue0 = value.layout().to_dim::<IxD>()?;
     let (_, lvalues) = broadcast_layout_to_first(&lidx_ixd, &lvalue0, device.default_order())?;
     let lvalues = lvalues.to_dim::<DI>()?;
-    device.put_along_axis(tensor.raw_mut(), &la, &resolved, &lidx_resolved, value.raw(), &lvalues, axis)
+    rstsr_assert!(
+        lvalues.shape().as_ref() == lidx.shape().as_ref(),
+        InvalidLayout,
+        "value cannot broadcast to the indices' shape (broadcast value shape {:?}, indices shape {:?})",
+        lvalues.shape(),
+        lidx.shape()
+    )?;
+    if lidx.size() == 0 {
+        return Ok(());
+    }
+    let resolved_storage = device.outof_cpu_vec(resolved)?;
+    device.put_along_axis(tensor.raw_mut(), &la, resolved_storage.raw(), &lidx_resolved, value.raw(), &lvalues, axis)
 }
 
 /// Writes values along one axis at the positions an index tensor gives: at every
 /// position outside `axis`, `x[i_0, ..., indices[i_0, ..., j, ..., i_n], ..., i_n]
 /// = values[i_0, ..., j, ..., i_n]`. The inverse of [`take_along_axis`].
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders.
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// </div>
+///
+/// `indices` must have the same rank as `tensor` and the same extent as `tensor`
+/// on every axis other than `axis`; unlike NumPy, a size-1 entry outside `axis`
+/// is not broadcast against `tensor`. Every index entry is validated, including
+/// when the selection is empty; negative entries count from the back.
+///
+/// `values` is broadcast to the shape of `indices` and then cast to the dtype of
+/// `tensor` (with the same conversion rules as [`astype`]). A lower-rank `values`
+/// aligns from the trailing side under [`RowMajor`] and from the leading side
+/// under [`ColMajor`], so the same call can write different positions in the two
+/// orders; the broadcast result must equal `indices.shape()` exactly, and a
+/// value that would broadcast to a different shape is rejected. When a rest
+/// slice repeats an index, writes visit `axis` in ascending order and the last
+/// occurrence along `axis` wins; this winner rule is independent of the device
+/// default order. The destination must not be a broadcasted view; its existing
+/// layout (strided, offset, transposed, or negative-stride) is honored. Direct
+/// CUDA/HIP calls also reject non-injective (overlapping) destination layouts;
+/// the safe tensor API cannot construct them.
+///
+/// An empty selection still validates the destination, rank, exact rest shapes,
+/// values broadcast/equality and any index entries present, then returns without
+/// device work. Device backends read the index tensor back once per call
+/// (whole-buffer read-back, synchronizing its allocation stream) to resolve
+/// negatives and validate range; the original index buffer is not ordered to the
+/// execution stream, so a raw foreign-stream writer must order it before the
+/// call.
+///
+/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&mut TensorAny<R, T, B, DA>`](TensorAny): the destination tensor.
+/// - `tensor`: [`&mut TensorAny<R, T, B, DA>`](TensorAny): the destination tensor; must not be a
+///   broadcasted view.
 /// - `indices`: integer indices along `axis`; same rank as `tensor` and the same shape outside
 ///   `axis`. Negative entries count from the back.
-/// - `values`: the values to write, broadcast to the shape of `indices` and cast to `T`.
+/// - `values`: the values to write; broadcast to the shape of `indices` (with the order-specific
+///   lower-rank alignment described above), then cast to `T`.
 /// - `axis`: TryInto [`AxisIndex<isize>`]: the axis to write along.
 ///
 /// # Examples
@@ -1236,6 +1318,55 @@ where
 /// // [[ 10 0 30]
 /// //  [ 0 50 0]]
 /// # assert_eq!(a.reshape([-1]).to_vec(), vec![10, 0, 30, 0, 50, 0]);
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// With indices of shape `[2, 4]`, a rank-1 value tensor of length 3 aligns to
+/// the trailing axis under [`RowMajor`] and writes both rows; under [`ColMajor`]
+/// it aligns to the leading axis and cannot broadcast to the indices' shape. A
+/// rank-1 value tensor of length 2 is the reverse: rejected under [`RowMajor`],
+/// accepted under [`ColMajor`].
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let idx = rt::tensor_from_nested!([[0isize, 1, 2], [1, 2, 3]], &device);
+/// let vals = rt::tensor_from_nested!([10, 20, 30], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 4], &device));
+/// rt::put_along_axis(&mut a, &idx, &vals, 1);
+/// println!("{a}");
+/// // [[ 10 20 30 0]
+/// //  [ 0 10 20 30]]
+/// # assert_eq!(format!("{a}"), "[[ 10 20 30 0]\n [ 0 10 20 30]]");
+///
+/// device.set_default_order(ColMajor);
+/// let idx = rt::tensor_from_nested!([[0isize, 1, 2], [1, 2, 3]], &device);
+/// let bad = rt::tensor_from_nested!([10, 20, 30], &device);
+/// let mut unchanged: Tensor<i32, _> = rt::zeros(([2, 4], &device));
+/// assert!(rt::put_along_axis_f(&mut unchanged, &idx, &bad, 1).is_err());
+/// let vals = rt::tensor_from_nested!([10, 20], &device);
+/// let mut b: Tensor<i32, _> = rt::zeros(([2, 4], &device));
+/// rt::put_along_axis(&mut b, &idx, &vals, 1);
+/// println!("{b}");
+/// // [[ 10 10 10 0]
+/// //  [ 0 20 20 20]]
+/// # assert_eq!(format!("{b}"), "[[ 10 10 10 0]\n [ 0 20 20 20]]");
+/// ```
+///
+/// Duplicate targets follow the last occurrence along the indexed axis, whichever
+/// device order is active:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let idx = rt::tensor_from_nested!([[2isize, 0, 2]], &device);
+/// let vals = rt::tensor_from_nested!([[10, 20, 30]], &device);
+/// let mut a: Tensor<i32, _> = rt::zeros(([1, 4], &device));
+/// rt::put_along_axis(&mut a, &idx, &vals, 1);
+/// assert_eq!(format!("{a}"), "[[ 20 0 30 0]]");
 /// ```
 ///
 /// # Overload List
@@ -1265,11 +1396,18 @@ where
 /// - NumPy: `numpy.put_along_axis(arr, indices, values, axis)`
 /// - RSTSR: `rt::put_along_axis(&mut x, indices, values, axis)`
 ///
+/// NumPy broadcasts size-1 dimensions of `indices` against `arr` outside `axis`
+/// and always aligns lower-rank `values` from the trailing axis (C order); RSTSR
+/// requires `indices` to match `arr` exactly outside `axis`, and aligns
+/// lower-rank `values` according to the device default order. The last-occurrence
+/// winner for duplicate indices along the indexed axis matches NumPy in both
+/// orders.
+///
 /// # Panics
 ///
 /// - Panics if `axis` is out of range, the shapes mismatch outside `axis`, an index is out of
-///   range, the values cannot broadcast to the indices' shape, the devices differ, or the
-///   destination is a broadcasted view.
+///   range, the broadcast values shape does not equal the indices' shape, the devices differ, or
+///   the destination is a broadcasted view, or if the index read-back or device execution fails.
 ///
 /// For a fallible version, use [`put_along_axis_f`].
 ///
@@ -1302,9 +1440,11 @@ pub fn put_along_axis<RA, T, B, DA, DI, U, V>(
     V: TensorViewAPI<Type = U, Backend = B>,
     U: Clone + DTypeCastAPI<T>,
     B: DeviceAPI<T>
-        + DeviceAPI<usize, Raw = Vec<usize>>
-        + DeviceAPI<isize, Raw = Vec<isize>>
+        + DeviceAPI<usize>
+        + DeviceAPI<isize>
+        + DeviceToCpuAPI<isize>
         + DeviceAPI<U>
+        + DeviceCreationAnyAPI<usize>
         + DevicePutAlongAxisAPI<T, DA, DI, U>,
 {
     put_along_axis_f(tensor, indices, values, axis).rstsr_unwrap()
@@ -1732,9 +1872,11 @@ where
         V: TensorViewAPI<Type = U, Backend = B>,
         U: Clone + DTypeCastAPI<T>,
         B: DeviceAPI<T>
-            + DeviceAPI<usize, Raw = Vec<usize>>
-            + DeviceAPI<isize, Raw = Vec<isize>>
+            + DeviceAPI<usize>
+            + DeviceAPI<isize>
+            + DeviceToCpuAPI<isize>
             + DeviceAPI<U>
+            + DeviceCreationAnyAPI<usize>
             + DevicePutAlongAxisAPI<T, DA, DI, U>,
     {
         put_along_axis_f(self, indices, values, axis)
@@ -1753,9 +1895,11 @@ where
         V: TensorViewAPI<Type = U, Backend = B>,
         U: Clone + DTypeCastAPI<T>,
         B: DeviceAPI<T>
-            + DeviceAPI<usize, Raw = Vec<usize>>
-            + DeviceAPI<isize, Raw = Vec<isize>>
+            + DeviceAPI<usize>
+            + DeviceAPI<isize>
+            + DeviceToCpuAPI<isize>
             + DeviceAPI<U>
+            + DeviceCreationAnyAPI<usize>
             + DevicePutAlongAxisAPI<T, DA, DI, U>,
     {
         put_along_axis(self, indices, values, axis)

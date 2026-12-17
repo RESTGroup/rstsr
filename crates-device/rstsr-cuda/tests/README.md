@@ -76,8 +76,10 @@ last-wins and range/shape error no-write cells. `test_indexing` is the shared di
 indexing suite: `nonzero` count/fill and coordinate order,
 `mask_select`/`mask_fill`, fancy gather/scatter, duplicate last-write-wins,
 in-range mixed casts and exact-bit same-dtype stores, foreign-stream ordering,
-alloc-trace witnesses, capacity canaries and error/no-write cases; the HIP
-entry links the same source.
+alloc-trace witnesses, capacity canaries and error/no-write cases, plus
+`take_along_axis`/`put_along_axis` direct calls with arbitrary injective
+output/destination layouts, 0-vs-1 empty selections, duplicate axis winners,
+casts/exact bits and guard ordering; the HIP entry links the same source.
 
 `test_kernels` also covers the unraveled argmin/argmax hardware contract against
 the CPU authority: the common accepted matrix (`_all`, `_axes` k = 1 and k > 1,
@@ -213,14 +215,14 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (437 tests)
+## Enabled subset (459 tests)
 
 | Category | Shared files |
 |---|---|
 | `creation` | `test_arange`, `test_eye`, `test_full`, `test_from_scalar`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
-| `indexing` | `test_array_index`, `test_array_index_assign`, `test_indexing`, `test_index_put_mask_assign`, `test_mask_select` |
+| `indexing` | `test_array_index`, `test_array_index_assign`, `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`, `test_put_along_axis`, `test_take_along_axis` |
 | `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
@@ -252,7 +254,7 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
 | `reduction` | `test_reduce_stride0` | whole-array and mixed-axis contractions combining stride-1 and stride-0 axes are refused as not one contiguous block; the complete file is 2/4 on CUDA hardware |
 | `reduction` | `test_unraveled_arg_cpu` | CPU-general layouts (unsorted/gapped caller axes, transposed full reductions, multi-axis negative strides) are outside the CUDA caller-order gate; the enabled `test_unraveled_arg` file covers the common accepted matrix and the hardware suite covers refusals |
-| `indexing` | `test_put_along_axis`, `test_take_along_axis` | device index buffers would need a range read-back on every call, and no core caller needs them; host/array indices and masks are enabled |
+| `indexing` | `test_take_along_axis_sort` | sort/argsort kernels are not implemented; the sort-dependent take tests are split into this CPU/Faer-only file so the rest of `test_take_along_axis` is enabled |
 | `searching` | `test_nonzero_custom`, `test_searchsorted` | custom `ExtZero` predicates and `i128`/`u128` are outside the CUDA dtype set; `searchsorted` is not implemented |
 | `set` | all files | `unique_*` and `isin` are not implemented |
 | `sorting` | all files | `sort`/`argsort` kernels are not implemented |
@@ -385,12 +387,12 @@ the caller to `to_contig` where that helps.
   other pointers from the same storage; they do not dereference it.
 - Indexing and searching use the shared `adv_index_ops` module:
   `test_array_index`, `test_array_index_assign`, `test_indexing`,
-  `test_index_put_mask_assign`, `test_mask_select` and `test_nonzero` are
-  enabled. `test_put_along_axis`/`test_take_along_axis` remain excluded because
-  device index buffers would need a per-call range read-back; `test_nonzero_custom`
-  is excluded because custom `ExtZero` predicates (and `i128`/`u128`) are outside
-  the CUDA dtype set; `searchsorted`, sort/argsort and unique/isin remain
-  unimplemented. `nonzero` returns coordinates in the device default order;
+  `test_index_put_mask_assign`, `test_mask_select`, `test_nonzero`,
+  `test_put_along_axis` and `test_take_along_axis` are enabled.
+  `test_take_along_axis_sort` stays CPU/Faer-only for the sort-dependent cases;
+  `test_nonzero_custom` is excluded because custom `ExtZero` predicates (and
+  `i128`/`u128`) are outside the CUDA dtype set; `searchsorted`, sort/argsort
+  and unique/isin remain unimplemented. `nonzero` returns coordinates in the device default order;
   `mask_select` follows that order and writes canonical device-order placement.
 - `index_put` allows repeated indices and keeps the last occurrence in the host
   `indices` list, independent of the device default order; `array_index_assign`
@@ -401,17 +403,36 @@ the caller to `to_contig` where that helps.
   covers these tensor-level rules and no-write behavior; `test_indexing` covers
   direct calls, capacity canaries, noncanonical indexers, foreign streams,
   alloc-trace witnesses, exact-bit same-dtype stores and in-range mixed casts.
+- `take_along_axis` broadcasts non-axis extents of the tensor and indices
+  (0-vs-1 -> 0) and is order-independent in shape and values. `put_along_axis`
+  requires indices to match the destination exactly outside `axis`. Both resolve
+  the device index tensor once (whole-buffer readback, one allocation-stream
+  sync), validate range on the host, and upload the resolved indices for a
+  nonempty selection; empty selections still validate structure and offsets.
+  Duplicate targets in `put_along_axis` keep the last occurrence along the
+  indexed axis in both device orders; lower-rank values align trailing under
+  `RowMajor` and leading under `ColMajor` (tensor-level notice).
+  The readback runs on the index storage's allocation stream and synchronizes it; the original
+  index buffer is not ordered to the execution stream, so a raw foreign-stream producer must order
+  it before the call. Direct kernels order their supplied input/output buffers and record outputs
+  themselves.
 - Accepted indexing costs are host staging, not throughput claims: device index
-  tensors are resolved element by element through device storage; boolean masks
-  run the `nonzero` count/fill path, and a borrowed array-valued mask is
-  materialized once. `nonzero` and `mask_select` pay a count read-back and
-  count/scan/emit launches (tensor-level `mask_select` repeats the count, and
+  tensors are resolved through device storage (`take_along_axis`/`put_along_axis`
+  read the whole index buffer back once; `array_index` resolves element by
+  element); boolean masks run the `nonzero` count/fill path, and a borrowed
+  array-valued mask is materialized once. `nonzero` and `mask_select` pay a
+  count read-back and count/scan/emit launches (tensor-level `mask_select`
+  repeats the count, and
   `nonzero`'s fill reruns the count); `mask_select` emits each selected trailing
   block's elements serially; `array_index_assign` runs base positions in parallel
   but visits broadcast positions serially; `index_put` pays an `O(n log n)` host
-  winner plan and pair-table upload per nonempty call. No indexing kernel uses
-  atomics: compaction uses deterministic count/scan/emit launches, and duplicate scatter
-  writes are settled by the serial per-base visit order or the host winner plan.
+  winner plan and pair-table upload per nonempty call; `take_along_axis` runs one
+  thread per output element and `put_along_axis` one thread per rest position with
+  a serial axis loop, both after a whole-index readback plus resolved upload.
+  No indexing kernel uses atomics: compaction uses deterministic count/scan/emit
+  launches, duplicate scatter writes are settled by the serial per-base visit
+  order or the host winner plan, and `put_along_axis` keeps last-along-axis
+  winners by its serial axis loop.
   Half/bfloat16 `nonzero` subnormal and mixed-cast behavior are measured by the
   hardware suite rather than a portable FTZ or cast-parity guarantee;
   complex-to-real casts remain absent.

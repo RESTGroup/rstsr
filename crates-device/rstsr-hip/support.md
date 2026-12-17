@@ -180,8 +180,9 @@ crates share one physical implementation; see ADR-0018):
   `RSTSR_HIP_GATE`); resolution queries, empty outputs and errors stay silent.
 - **Indexing and searching**: `index_select`, `index_put` (duplicate
   destinations keep the last occurrence in the host `indices` list),
-  `array_index` (integer and boolean-mask indexers), `array_index_assign`
-  (with `mask_assign`), `mask_select`, `mask_fill` and `nonzero` over the
+  `take_along_axis`, `put_along_axis`, `array_index` (integer and boolean-mask
+  indexers), `array_index_assign` (with `mask_assign`), `mask_select`,
+  `mask_fill` and `nonzero` over the
   shared CUDA/HIP kernels; ordering, dtype, cost and exclusion details are in
   *Indexing and searching* below.
 - **Linalg**: the 26 current linalg entries and their solver routes, with the
@@ -197,9 +198,9 @@ crates share one physical implementation; see ADR-0018):
 These families use the shared CUDA/HIP implementation (`adv_index_ops`), so the
 semantics and costs below are identical on both backends; there is no separate
 HIP kernel route. Implemented operations are `index_select`, `index_put`,
-`array_index` (integer and boolean-mask indexers), `array_index_assign`
-(including array-valued `mask_assign`), `mask_select`, `mask_fill` and
-`nonzero`.
+`take_along_axis`, `put_along_axis`, `array_index` (integer and boolean-mask
+indexers), `array_index_assign` (including array-valued `mask_assign`),
+`mask_select`, `mask_fill` and `nonzero`.
 
 **Ordering and shape rules.** `nonzero` returns one coordinate tensor per
 dimension in the device default order; `mask_select` visits the mask in that
@@ -211,14 +212,19 @@ are order-independent and only the arrangement follows the default order.
 destinations (parallel over base positions, serial over broadcast positions per
 base), and `mask_assign` inherits the mask's `nonzero` visit order. `index_put`
 allows repeated indices and keeps the **last occurrence in the host `indices`
-list**, independent of the device default order. Array-valued assignment and
+list**, independent of the device default order. `take_along_axis` broadcasts
+non-axis extents (0-vs-1 -> 0) and is order-independent in shape and values.
+`put_along_axis` requires indices to match the destination exactly outside
+`axis`; duplicate targets keep the **last occurrence along the indexed axis** in
+both device orders, while lower-rank `values` align trailing under `RowMajor`
+and leading under `ColMajor`. Array-valued assignment and
 `index_put` require the post-broadcast value shape to equal the selection shape;
 `mask_fill` rejects a broadcasted destination, and array-valued `mask_assign`
 declines a 0-d mask (`UnImplemented`).
 
 **Dtypes and copies.** `nonzero` covers `CudaDType + CudaEqCmp` (bool, integer,
 float, half/bfloat16 and complex); `index_select`, the mask family and fancy
-gather cover `CudaDType`, and `index_put`/`array_index_assign` additionally
+gather cover `CudaDType`, and `index_put`/`put_along_axis`/`array_index_assign` additionally
 require `DTypeCastAPI<TC>` for the value. Same-dtype stores are raw and preserve
 exact bits (NaN payloads, signed zero, subnormals). Mixed-dtype stores use the C
 conversion path, which differs from Rust's saturating `as` for NaN and
@@ -229,7 +235,9 @@ the hardware suites as measured evidence, not a portable FTZ guarantee; cast
 parity beyond the tested finite in-range set is not claimed.
 
 **Accepted costs (no performance claims).** Device index tensors are resolved
-element by element through device storage before the launch; host index lists
+through device storage before the launch (`take_along_axis`/`put_along_axis` read
+the whole index buffer back once, then upload the resolved vector for a nonempty
+selection; `array_index` resolves element by element); host index lists
 skip that read-back. Boolean index masks run the `nonzero` count/fill path, and a
 borrowed mask passed to array-valued assignment is materialized once. `nonzero`
 pays one count read-back and count/scan/emit launches (its fill reruns the
@@ -239,22 +247,29 @@ element; `array_index_assign` runs one thread per base position and visits
 broadcast positions serially; `mask_select` emits each selected trailing block's
 elements serially (`dm < da`, `B > 1`). `index_put` pays an `O(n log n)` host
 winner plan and pair-table upload per nonempty call; `index_select` uploads its
-host index vector. These are correctness-first choices, not throughput claims.
+host index vector; `take_along_axis` runs one thread per output element and
+`put_along_axis` one thread per rest position with a serial axis loop, both after
+a whole-index readback plus resolved upload. These are correctness-first
+choices, not throughput claims.
 No indexing kernel uses atomics: compaction uses deterministic count/scan/emit launches,
 `array_index_assign` resolves duplicate destinations by serial per-base visit
-order, and `index_put` resolves them in the host winner table before launch.
+order, `index_put` resolves them in the host winner table before launch, and
+`put_along_axis` keeps last-along-axis winners by its serial axis loop.
 
 **Streams and allocation.** The shared execution guards order foreign-stream
 inputs before the launch, record output ownership, and keep scratch and pair
 tables alive through enqueue; empty-broadcast paths return before indexer tables,
-guards or launches. The shared `test_indexing` hardware suite exercises both
+guards or launches. The along-axis tensor readback runs on the index storage's
+allocation stream and synchronizes it; the original index buffer is not ordered
+to the execution stream, so a raw foreign-stream producer must order it before
+the call, while direct kernels order their supplied buffers and record outputs
+themselves. The shared `test_indexing` hardware suite exercises both
 foreign-stream directions on each ordinal, and its alloc-trace witnesses (with
 the `alloc_trace` feature) cover device-allocation ownership of the tensor-level
-entries.
+entries, including take/put along-axis (whole-buffer readback, transient resolved
+upload, zero-length empty output, and direct-call scratch release).
 
-**Absences.** `take_along_axis`/`put_along_axis` are not compiled because their
-index buffer lives on the device and range validation would need a read-back on
-every call (no core caller needs them). `searchsorted`, the sort/argsort kernels
+**Absences.** `searchsorted`, the sort/argsort kernels
 and the unique/isin family are not implemented, and custom `ExtZero` `nonzero`
 predicates plus `i128`/`u128` are outside the HIP dtype set. Their shared tests
 are compile-time unselected rather than rejected at runtime.
