@@ -847,9 +847,10 @@ where
         return reduce_axes_unraveled_arg_cmp_cpu_serial(a, la, axes, cmp);
     }
 
-    // split the layout into axes (to be summed) and the rest
+    // split the layout into axes and the rest; keep the reduced layout in caller order
+    // with its original offset/strides (greedy reordering swaps columns, tie traversal
+    // order, and re-bases negative-stride offsets)
     let (layout_axes, layout_rest) = la.dim_split_axes(axes)?;
-    let layout_axes = translate_to_col_major_unary(&layout_axes, TensorIterOrder::default())?;
 
     // generate layout for result (from layout_rest)
     let layout_out = layout_for_array_copy(&layout_rest, TensorIterOrder::default())?;
@@ -894,9 +895,9 @@ where
     // SAFETY: all elements written above.
     let out = unsafe { transmute::<Vec<MaybeUninit<IxD>>, Vec<IxD>>(out) };
     // returns (indices, layout_axes, layout_out): each index in `out` is an
-    // unraveled position within `layout_axes` (the reduced-axes space, possibly
-    // greedy-reordered by `translate_to_col_major_unary`), *not* within
-    // `layout_out`. Callers that ravel the indices must use `layout_axes.shape()`.
+    // unraveled position within `layout_axes` (the caller-order reduced-axes space,
+    // with its original offset and strides), *not* within `layout_out`. Callers
+    // that ravel the indices must use `layout_axes.shape()`.
     Ok((out, layout_axes, layout_out))
 }
 
@@ -937,8 +938,8 @@ where
     D: DimAPI,
 {
     let (idx, layout_axes, layout) = reduce_axes_unraveled_arg_cmp_cpu_rayon(a, la, axes, cmp, pool)?;
-    // each index in `idx` is an unraveled position within the reduced-axes space
-    // (`layout_axes`), so the raveling pseudo-layout must use `layout_axes.shape()`,
+    // each index in `idx` is an unraveled position within the caller-order reduced-axes
+    // space (`layout_axes`), so the raveling pseudo-layout must use `layout_axes.shape()`,
     // not the output layout's shape. Using the output shape indexed out of bounds
     // for ndim >= 3 (the reduced space has rank 1 but the output has rank ndim - 1).
     let pseudo_shape = layout_axes.shape();
@@ -1005,9 +1006,10 @@ where
         return reduce_axes_unraveled_arg_cpu_serial(a, la, axes, f_comp, f_eq);
     }
 
-    // split the layout into axes (to be summed) and the rest
+    // split the layout into axes and the rest; keep the reduced layout in caller order
+    // with its original offset/strides (greedy reordering would swap columns, tie
+    // traversal order, and re-base negative-stride offsets)
     let (layout_axes, layout_rest) = la.dim_split_axes(axes)?;
-    let layout_axes = translate_to_col_major_unary(&layout_axes, TensorIterOrder::default())?;
 
     // generate layout for result (from layout_rest)
     let layout_out = layout_for_array_copy(&layout_rest, TensorIterOrder::default())?;
@@ -1052,9 +1054,9 @@ where
     // SAFETY: all elements written above.
     let out = unsafe { transmute::<Vec<MaybeUninit<IxD>>, Vec<IxD>>(out) };
     // returns (indices, layout_axes, layout_out): each index in `out` is an
-    // unraveled position within `layout_axes` (the reduced-axes space, possibly
-    // greedy-reordered by `translate_to_col_major_unary`), *not* within
-    // `layout_out`. Callers that ravel the indices must use `layout_axes.shape()`.
+    // unraveled position within `layout_axes` (the caller-order reduced-axes space,
+    // with its original offset and strides), *not* within `layout_out`. Callers
+    // that ravel the indices must use `layout_axes.shape()`.
     Ok((out, layout_axes, layout_out))
 }
 
@@ -1101,8 +1103,8 @@ where
     Feq: Fn(Option<T>, T) -> Option<bool> + Send + Sync,
 {
     let (idx, layout_axes, layout) = reduce_axes_unraveled_arg_cpu_rayon(a, la, axes, f_comp, f_eq, pool)?;
-    // each index in `idx` is an unraveled position within the reduced-axes space
-    // (`layout_axes`), so the raveling pseudo-layout must use `layout_axes.shape()`,
+    // each index in `idx` is an unraveled position within the caller-order reduced-axes
+    // space (`layout_axes`), so the raveling pseudo-layout must use `layout_axes.shape()`,
     // not the output layout's shape. Using the output shape here indexed out of bounds
     // for ndim >= 3 (the reduced space has rank 1 but the output has rank ndim - 1).
     let pseudo_shape = layout_axes.shape();

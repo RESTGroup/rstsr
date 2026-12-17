@@ -139,7 +139,9 @@ crates share one physical implementation; see ADR-0018):
   reference devices instead panic on overflow in debug builds and wrap only in
   release builds.
   `count_nonzero` accepts real, integer, half and complex operands; complex
-  `sum`/`prod`/`mean`/`l2_norm`/`var`/`std`, `all`/`any`, arg/nanarg,
+  `sum`/`prod`/`mean`/`l2_norm`/`var`/`std`, `all`/`any`, arg/nanarg and
+  unraveled `unraveled_argmin`/`unraveled_argmax` (all + axes, one `usize`
+  coordinate tensor per reduced caller axis),
   CPU-compatible explicit-dtype `sum`/`prod` output accumulators,
   real-float-output `mean`/`var`/`std` `*_with_dtype`, and plain plus
   explicit-dtype `cumsum`/`cumprod` for integer, `f32`/`f64` and `c32`/`c64`
@@ -150,8 +152,23 @@ crates share one physical implementation; see ADR-0018):
   zero and overflowed complex products are not exact CPU/GPU parity claims.
   Floating scans retain grouped Hillis–Steele/warp/chunk arithmetic and use
   tolerance-based parity; integer scans are exact modulo their output width.
-  An empty reduced axis raises `InvalidValue` for `min`/`max`; an empty output
+  An empty reduced axis raises `InvalidValue` for `min`/`max` and
+  `InvalidLayout` (with the CPU reason phrase) for the arg rows; an empty output
   with nonempty reduced axes returns an empty tensor.
+  The arg rows share the CUDA caller-order contract: a single reduced axis is
+  accepted for any stride, while a multi-axis contraction must be one
+  contiguous C-order block in the caller's axis order; unsorted or gapped
+  multi-axis contractions and F-order full reductions are refused
+  (`UnImplemented`) rather than sorted internally, and `to_contig` helps only
+  where the caller axes are already in C-order. Ties and plain NaN handling
+  follow the CPU caller-order convention; there is no unraveled `nanarg*` row.
+  `k = 0` returns an empty `Vec` before any device call, a 0-D `_all` returns
+  the empty coordinate, and `keepdims` follows the raveled output layout.
+  `_all` keeps one scalar read-back; `k = 1` reuses the raveled index buffer,
+  while `k > 1` launches a coordinate-decomposition kernel with a tiny
+  pointer-table/shape upload and no output-sized D2H read-back. Foreign-stream
+  inputs are ordered before the launch and scratch tables stay alive through
+  enqueue (the shared source is the CUDA implementation).
 - **Matmul**: all current routes (naive/tiled kernels, typed hipBLAS,
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report

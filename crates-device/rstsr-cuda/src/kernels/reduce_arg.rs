@@ -59,6 +59,14 @@
 //! returning indices that are raveled over the wrong order. The plan's own `step` is compared
 //! against the layout's innermost stride as a second, independent guard: two derivations of the
 //! same number, so a mismatch is a bug in one of them and not a silently wrong index.
+//!
+//! # Unraveled coordinates
+//!
+//! The unraveled rows reuse the raveled index buffer: one reduced axis returns it directly, and
+//! several axes run [`reduce_arg_coords_launch`], one thread per output, to decompose each index in
+//! caller-order C-order and scatter the coordinates into one buffer per axis. The decomposition is
+//! dtype-free and reads the same caller-order block the raveled kernel enumerated, so it adds no
+//! new acceptance and no output-sized host read-back.
 
 use super::reduce_plan::{ReducePlanK, KEEP_MAP_STRUCT};
 use super::reduce_unary::{
@@ -66,6 +74,7 @@ use super::reduce_unary::{
 };
 use crate::backend::BACKEND_LOWER as backend;
 use crate::dtype::CudaDType;
+use crate::kernels_ops::{FlatLayout, KernelScratch, LayoutPack};
 use crate::prelude_dev::*;
 
 /// One of the four arg policies.
@@ -287,6 +296,26 @@ extern "C" __global__ void @NAME@(
 }
 "#;
 
+/// Coordinate-decomposition entry for the unraveled arg reductions: one thread per output.
+const ARG_COORDS_ENTRY: &str = r#"
+extern "C" __global__ void rstsr_arg_coords(
+    const rstsr_usz* __restrict__ out_ptrs,
+    const rstsr_usz* __restrict__ idx,
+    int rank,
+    const rstsr_usz* __restrict__ shape,
+    rstsr_usz n_out)
+{
+    const rstsr_usz j = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
+    if (j >= n_out) return;
+    rstsr_usz rem = idx[j];
+    for (int d = rank - 1; d >= 0; --d) {
+        const rstsr_usz coord = rem % shape[d];
+        rem /= shape[d];
+        reinterpret_cast<rstsr_usz*>(out_ptrs[d])[j] = coord;
+    }
+}
+"#;
+
 /// Is the contracted part contiguous in **logical** C-order, and therefore enumerable by one
 /// arithmetic step?
 ///
@@ -460,6 +489,68 @@ where
     Ok(())
 }
 
+/// Launch the coordinate-decomposition kernel for a raveled index buffer.
+///
+/// `idx` holds one caller-order C-order raveled index per output; `las` is the reduced layout in
+/// the caller's axis order; `out[d]` receives coordinate `d`. The caller allocates `out` and skips
+/// this function when `n_out == 0`.
+pub(crate) fn reduce_arg_coords_launch(
+    device: &DeviceCuda,
+    idx: &CudaBuffer<usize>,
+    las: &Layout<IxD>,
+    out: &mut [&mut CudaBuffer<usize>],
+) -> Result<()> {
+    let n_out = idx.len();
+    if n_out == 0 || out.is_empty() {
+        return Ok(());
+    }
+    rstsr_assert_eq!(
+        out.len(),
+        las.ndim(),
+        InvalidValue,
+        "{backend} unraveled arg: expected {} coordinate buffers, got {}",
+        las.ndim(),
+        out.len()
+    )?;
+    let exec = device.stream();
+    let function =
+        reduce_unary_function(device, "rstsr_arg_coords", "arg_coords", &[], || ARG_COORDS_ENTRY.to_string())?;
+
+    let mut order_in = Vec::with_capacity(out.len());
+    let mut ptrs = Vec::with_capacity(out.len());
+    for buf in out.iter() {
+        let buf: &CudaBuffer<usize> = buf;
+        order_in.push(crate::kernel::order_input(buf, exec)?);
+        ptrs.push(buf.device_ptr_on(exec) as u64);
+    }
+    let mut bytes = Vec::with_capacity(ptrs.len() * 8);
+    for ptr in ptrs {
+        bytes.extend_from_slice(&ptr.to_ne_bytes());
+    }
+    let table = KernelScratch::new(exec, &bytes)?;
+
+    let las_f = FlatLayout::of(las);
+    let pack = LayoutPack::new(exec, &[(&las_f, true)])?;
+    let grid = crate::kernel::checked_grid(n_out)?;
+    crate::kernel::FlatLaunch::new(exec, &function, n_out)
+        .arg_u64(table.ptr_at(0))
+        .arg_buf(idx)
+        .arg_i32(las.ndim() as i32)
+        .arg_u64(pack.shapes[0])
+        .arg_usize(n_out)
+        .explicit_shape((grid, 1, 1), (crate::kernel::BLOCK, 1, 1))
+        .launch()?;
+
+    let mut order_out = Vec::with_capacity(out.len());
+    for buf in out.iter() {
+        let buf: &CudaBuffer<usize> = buf;
+        order_out.push(crate::kernel::order_output(buf, exec)?);
+    }
+    drop(order_out);
+    drop(order_in);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,6 +576,20 @@ mod tests {
         assert_eq!(contracted_is_logical(&layout(&[3, 2], &[1, 3])), None);
         // a gap between the contracted axes (the tensordot refusal case)
         assert_eq!(contracted_is_logical(&layout(&[2, 4], &[12, 1])), None);
+    }
+
+    /// The coordinate kernel is static source: it must name the entry and keep the caller-order
+    /// decomposition loop, with no unsubstituted template tokens.
+    #[test]
+    fn arg_coords_source_is_complete() {
+        let src = render_for(ARG_COORDS_ENTRY, &[]);
+        assert!(!src.contains('@'), "unsubstituted token in coordinate kernel");
+        assert!(src.contains("void rstsr_arg_coords("));
+        assert!(src.contains("const rstsr_usz* __restrict__ out_ptrs"));
+        assert!(src.contains("const rstsr_usz* __restrict__ idx"));
+        assert!(src.contains("rstsr_usz rem = idx[j];"));
+        assert!(src.contains("for (int d = rank - 1; d >= 0; --d)"));
+        assert!(src.contains("reinterpret_cast<rstsr_usz*>(out_ptrs[d])[j] = coord;"));
     }
 
     /// Each policy's comparison and guard must be the pair that matches the CPU, not a plausible

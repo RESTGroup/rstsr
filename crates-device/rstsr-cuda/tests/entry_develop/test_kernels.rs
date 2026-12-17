@@ -1954,6 +1954,501 @@ fn arg_refuses_a_contraction_not_in_logical_order() {
     assert_eq!(rt::argmax(&contig), rt::argmax(&t_cpu), "to_contig should make it answerable");
 }
 
+/// Logical values of one CUDA coordinate tensor, including 0-D and empty outputs.
+fn coord_values_cuda(t: &Tensor<usize, DeviceCuda, IxD>) -> Vec<usize> {
+    if t.ndim() == 0 {
+        vec![t.to_scalar()]
+    } else {
+        host_nd(t)
+    }
+}
+
+/// Logical values of one CPU coordinate tensor, including 0-D and empty outputs.
+fn coord_values_cpu(t: &Tensor<usize, DeviceCpuSerial, IxD>) -> Vec<usize> {
+    if t.ndim() == 0 {
+        vec![t.to_scalar()]
+    } else {
+        host_nd(t)
+    }
+}
+
+fn assert_unraveled_matches_cpu(
+    got: &[Tensor<usize, DeviceCuda, IxD>],
+    want: &[Tensor<usize, DeviceCpuSerial, IxD>],
+    label: &str,
+) {
+    assert_eq!(got.len(), want.len(), "{label}: coordinate tensor count");
+    for (d, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        assert_eq!(g.shape(), w.shape(), "{label}: axis {d} shape");
+        assert_eq!(coord_values_cuda(g), coord_values_cpu(w), "{label}: axis {d} values");
+    }
+}
+
+fn assert_unraveled_layout_matches(
+    got: &[Tensor<usize, DeviceCuda, IxD>],
+    arg: &Tensor<usize, DeviceCuda, IxD>,
+    label: &str,
+) {
+    for (d, g) in got.iter().enumerate() {
+        assert_eq!(g.shape(), arg.shape(), "{label}: axis {d} shape vs raveled arg");
+        assert_eq!(g.layout().stride(), arg.layout().stride(), "{label}: axis {d} stride vs raveled arg");
+        assert_eq!(g.layout().offset(), arg.layout().offset(), "{label}: axis {d} offset vs raveled arg");
+    }
+}
+
+/// Compare `_axes` for argmin and argmax against CPU, and each coordinate tensor's layout against
+/// the raveled `arg*_axes` output (accepted caller-order cases only).
+macro_rules! assert_unraveled_pair {
+    ($dev:expr, $cpu:expr, $axes:expr, $lbl:expr) => {{
+        let dev = $dev;
+        let cpu = $cpu;
+        let axes = $axes;
+        let lbl = $lbl;
+        let m = rt::unraveled_argmin_axes(dev, axes);
+        let w = rt::unraveled_argmin_axes(cpu, axes);
+        assert_unraveled_matches_cpu(&m, &w, &format!("{lbl} argmin"));
+        assert_unraveled_layout_matches(&m, &rt::argmin_axes(dev, axes), &format!("{lbl} argmin"));
+        let m = rt::unraveled_argmax_axes(dev, axes);
+        let w = rt::unraveled_argmax_axes(cpu, axes);
+        assert_unraveled_matches_cpu(&m, &w, &format!("{lbl} argmax"));
+        assert_unraveled_layout_matches(&m, &rt::argmax_axes(dev, axes), &format!("{lbl} argmax"));
+    }};
+}
+
+/// Unraveled argmin/argmax on CUDA against the CPU authority: `_all`, `_axes` (k = 1 and k > 1),
+/// `_with_args`/keepdims and `None` forms, the layout rule, ties, the plain NaN policy, and the
+/// complete CUDA comparison-dtype matrix (bool, every signed/unsigned width, f32/f64).
+#[test]
+fn unraveled_arg_reductions_vs_cpu() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+
+    // 2-D C-contiguous: k=1, k=2, negative axis, layout parity with the raveled rows.
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(8 * 12, 151), &dcpu)).into_shape([8, 12]);
+    let a = a_cpu.to_device(&d);
+    assert_unraveled_pair!(&a, &a_cpu, 0, "2-D axis 0");
+    assert_unraveled_pair!(&a, &a_cpu, 1, "2-D axis 1");
+    assert_unraveled_pair!(&a, &a_cpu, -1, "2-D axis -1");
+    assert_unraveled_pair!(&a, &a_cpu, [0, 1], "2-D axes [0, 1]");
+
+    assert_eq!(rt::unraveled_argmin(&a), rt::unraveled_argmin(&a_cpu), "2-D argmin all");
+    assert_eq!(rt::unraveled_argmax(&a), rt::unraveled_argmax(&a_cpu), "2-D argmax all");
+    let m = rt::unraveled_argmin_axes(&a, None);
+    let w = rt::unraveled_argmin_axes(&a_cpu, None);
+    assert_unraveled_matches_cpu(&m, &w, "2-D argmin None");
+    let m = rt::unraveled_argmax_with_args(&a, ([0, 1], true));
+    let w = rt::unraveled_argmax_with_args(&a_cpu, ([0, 1], true));
+    assert_unraveled_matches_cpu(&m, &w, "2-D argmax keepdims multi");
+    assert_unraveled_layout_matches(&m, &rt::argmax_with_args(&a, ([0, 1], true)), "2-D argmax keepdims multi");
+    let m = rt::unraveled_argmin_with_args(&a, (1, true));
+    let w = rt::unraveled_argmin_with_args(&a_cpu, (1, true));
+    assert_unraveled_matches_cpu(&m, &w, "2-D argmin keepdims axis 1");
+    assert_unraveled_layout_matches(&m, &rt::argmin_with_args(&a, (1, true)), "2-D argmin keepdims axis 1");
+    let m = rt::unraveled_argmin_with_args(&a, true);
+    let w = rt::unraveled_argmin_with_args(&a_cpu, true);
+    assert_unraveled_matches_cpu(&m, &w, "2-D argmin keepdims all");
+    let m = rt::unraveled_argmax_with_args(&a, ());
+    let w = rt::unraveled_argmax_with_args(&a_cpu, ());
+    assert_unraveled_matches_cpu(&m, &w, "2-D argmax with_args default");
+
+    // 3-D C-contiguous: k=2, k=3 (all axes), middle axis, keepdims; ascending caller axes.
+    let b_cpu: Tensor<i64, DeviceCpuSerial, _> = rt::arange((24, &dcpu)).into_shape([2, 3, 4]);
+    let b = b_cpu.to_device(&d);
+    assert_unraveled_pair!(&b, &b_cpu, [1, 2], "3-D axes [1, 2]");
+    assert_unraveled_pair!(&b, &b_cpu, [0, 1], "3-D axes [0, 1]");
+    assert_unraveled_pair!(&b, &b_cpu, [0, 1, 2], "3-D all axes explicit");
+    assert_unraveled_pair!(&b, &b_cpu, 1, "3-D axis 1");
+    assert_eq!(rt::unraveled_argmin(&b), rt::unraveled_argmin(&b_cpu), "3-D argmin all");
+    assert_eq!(rt::unraveled_argmax(&b), rt::unraveled_argmax(&b_cpu), "3-D argmax all");
+    let m = rt::unraveled_argmax_with_args(&b, ([1, 2], true));
+    let w = rt::unraveled_argmax_with_args(&b_cpu, ([1, 2], true));
+    assert_unraveled_matches_cpu(&m, &w, "3-D argmax keepdims [1, 2]");
+    assert_unraveled_layout_matches(&m, &rt::argmax_with_args(&b, ([1, 2], true)), "3-D argmax keepdims [1, 2]");
+    let m = rt::unraveled_argmin_axes(&b, None);
+    let w = rt::unraveled_argmin_axes(&b_cpu, None);
+    assert_unraveled_matches_cpu(&m, &w, "3-D argmin None");
+
+    // Ties: first occurrence in caller-order row-major traversal, across k=1 and k=2.
+    let tie_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([[2.0, 1.0, 2.0], [1.0, 2.0, 2.0]], &dcpu);
+    let tie = tie_cpu.to_device(&d);
+    assert_eq!(rt::unraveled_argmin(&tie), rt::unraveled_argmin(&tie_cpu), "tie argmin all");
+    assert_eq!(rt::unraveled_argmax(&tie), rt::unraveled_argmax(&tie_cpu), "tie argmax all");
+    assert_unraveled_pair!(&tie, &tie_cpu, 0, "tie axis 0");
+    assert_unraveled_pair!(&tie, &tie_cpu, 1, "tie axis 1");
+    assert_unraveled_pair!(&tie, &tie_cpu, [0, 1], "tie axes [0, 1]");
+    let all_ties_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::tensor_from_nested!([[5.0, 5.0, 5.0], [5.0, 5.0, 5.0]], &dcpu);
+    let all_ties = all_ties_cpu.to_device(&d);
+    assert_unraveled_pair!(&all_ties, &all_ties_cpu, [0, 1], "all-ties axes [0, 1]");
+    assert_unraveled_pair!(&all_ties, &all_ties_cpu, 1, "all-ties axis 1");
+
+    // Plain NaN policy: leading NaN wins, later NaN is ignored, all-NaN yields 0.
+    let nan_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::tensor_from_nested!([[1.0, f64::NAN, 3.0], [4.0, 5.0, f64::NAN]], &dcpu);
+    let nan = nan_cpu.to_device(&d);
+    assert_eq!(rt::unraveled_argmin(&nan), rt::unraveled_argmin(&nan_cpu), "NaN argmin all");
+    assert_eq!(rt::unraveled_argmax(&nan), rt::unraveled_argmax(&nan_cpu), "NaN argmax all");
+    assert_unraveled_pair!(&nan, &nan_cpu, 0, "NaN axis 0");
+    assert_unraveled_pair!(&nan, &nan_cpu, 1, "NaN axis 1");
+    assert_unraveled_pair!(&nan, &nan_cpu, [0, 1], "NaN axes [0, 1]");
+    let leading_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([f64::NAN, 5.0, 1.0], &dcpu);
+    let leading = leading_cpu.to_device(&d);
+    assert_eq!(rt::unraveled_argmin(&leading), rt::unraveled_argmin(&leading_cpu), "leading NaN argmin");
+    assert_eq!(rt::unraveled_argmax(&leading), rt::unraveled_argmax(&leading_cpu), "leading NaN argmax");
+    let later_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([5.0, f64::NAN, 1.0], &dcpu);
+    let later = later_cpu.to_device(&d);
+    assert_eq!(rt::unraveled_argmin(&later), rt::unraveled_argmin(&later_cpu), "later NaN argmin");
+    assert_eq!(rt::unraveled_argmax(&later), rt::unraveled_argmax(&later_cpu), "later NaN argmax");
+    let all_nan_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([f64::NAN, f64::NAN], &dcpu);
+    let all_nan = all_nan_cpu.to_device(&d);
+    assert_eq!(rt::unraveled_argmin(&all_nan), rt::unraveled_argmin(&all_nan_cpu), "all-NaN argmin");
+    assert_eq!(rt::unraveled_argmax(&all_nan), rt::unraveled_argmax(&all_nan_cpu), "all-NaN argmax");
+    assert_unraveled_pair!(&all_nan, &all_nan_cpu, 0, "all-NaN axis 0");
+    let m = rt::unraveled_argmin_axes(&all_nan, None);
+    let w = rt::unraveled_argmin_axes(&all_nan_cpu, None);
+    assert_unraveled_matches_cpu(&m, &w, "all-NaN None");
+
+    // Dtype matrix: every ordered CUDA dtype. bool has its own fixture; numeric widths share one.
+    macro_rules! check_dtype_hw {
+        ($ty:ty) => {{
+            let data: Vec<$ty> = [3, 1, 4, 1, 5, 9].into_iter().map(|v| v as $ty).collect();
+            let cpu: Tensor<$ty, DeviceCpuSerial, _> = rt::asarray((data.clone(), &dcpu)).into_shape([2, 3]);
+            let dev: Tensor<$ty, DeviceCuda, _> = rt::asarray((data, &d)).into_shape([2, 3]);
+            assert_eq!(rt::unraveled_argmin(&dev), rt::unraveled_argmin(&cpu), "dtype argmin all");
+            assert_eq!(rt::unraveled_argmax(&dev), rt::unraveled_argmax(&cpu), "dtype argmax all");
+            let m = rt::unraveled_argmin_axes(&dev, 1);
+            let w = rt::unraveled_argmin_axes(&cpu, 1);
+            assert_unraveled_matches_cpu(&m, &w, "dtype argmin axis 1");
+            let m = rt::unraveled_argmax_axes(&dev, 0);
+            let w = rt::unraveled_argmax_axes(&cpu, 0);
+            assert_unraveled_matches_cpu(&m, &w, "dtype argmax axis 0");
+        }};
+    }
+    check_dtype_hw!(i8);
+    check_dtype_hw!(i16);
+    check_dtype_hw!(i32);
+    check_dtype_hw!(i64);
+    check_dtype_hw!(isize);
+    check_dtype_hw!(u8);
+    check_dtype_hw!(u16);
+    check_dtype_hw!(u32);
+    check_dtype_hw!(u64);
+    check_dtype_hw!(usize);
+    check_dtype_hw!(f32);
+    check_dtype_hw!(f64);
+    let bool_data = vec![true, false, true, false, true, false];
+    let bool_cpu: Tensor<bool, DeviceCpuSerial, _> = rt::asarray((bool_data.clone(), &dcpu)).into_shape([2, 3]);
+    let bool_dev: Tensor<bool, DeviceCuda, _> = rt::asarray((bool_data, &d)).into_shape([2, 3]);
+    assert_unraveled_pair!(&bool_dev, &bool_cpu, 0, "bool axis 0");
+    assert_unraveled_pair!(&bool_dev, &bool_cpu, 1, "bool axis 1");
+    assert_unraveled_pair!(&bool_dev, &bool_cpu, [0, 1], "bool axes [0, 1]");
+}
+
+/// Edge shapes and accepted general layouts: 0-D, k=0, empty outputs, static dims, F-order caller
+/// axes, stepped/offset views and negative single-axis strides.
+#[test]
+fn unraveled_arg_edges_and_layouts_vs_cpu() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+
+    // 0-D static and dynamic: _all yields an empty coordinate; tensor forms are the empty Vec.
+    let z_cpu: Tensor<i32, DeviceCpuSerial, _> =
+        rt::asarray((vec![3i32], &dcpu)).into_shape([] as [usize; 0]).into_dim::<[usize; 0]>();
+    let z: Tensor<i32, DeviceCuda, _> =
+        rt::asarray((vec![3i32], &d)).into_shape([] as [usize; 0]).into_dim::<[usize; 0]>();
+    let all: [usize; 0] = rt::unraveled_argmin(&z);
+    let want: [usize; 0] = rt::unraveled_argmin(&z_cpu);
+    assert_eq!(all, want, "0-D argmin all");
+    let all: [usize; 0] = rt::unraveled_argmax(&z);
+    let want: [usize; 0] = rt::unraveled_argmax(&z_cpu);
+    assert_eq!(all, want, "0-D argmax all");
+    assert!(rt::unraveled_argmin_axes(&z, None).is_empty(), "0-D _axes(None)");
+    assert!(rt::unraveled_argmin_axes(&z, ()).is_empty(), "0-D _axes(())");
+    assert!(rt::unraveled_argmin_with_args(&z, ()).is_empty(), "0-D _with_args(())");
+    assert!(rt::unraveled_argmax_with_args(&z, true).is_empty(), "0-D _with_args(true)");
+    let zd = rt::asarray((vec![3i32], &d)).into_shape([] as [usize; 0]);
+    let all_d: Vec<usize> = rt::unraveled_argmin(&zd);
+    assert!(all_d.is_empty(), "dynamic 0-D _all");
+
+    // k=0 on a non-0-D tensor: the empty Vec, independent of shape.
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(8 * 12, 152), &dcpu)).into_shape([8, 12]);
+    let a = a_cpu.to_device(&d);
+    assert!(rt::unraveled_argmin_axes(&a, ()).is_empty(), "k=0 _axes(())");
+    assert!(rt::unraveled_argmin_axes(&a, [] as [isize; 0]).is_empty(), "k=0 _axes([])");
+    assert!(rt::unraveled_argmax_with_args(&a, ([] as [isize; 0], true)).is_empty(), "k=0 _with_args keepdims");
+
+    // Static 2-D input: _all keeps the static D, _axes still returns dynamic coordinate tensors.
+    let s_cpu: Tensor<i32, DeviceCpuSerial, _> =
+        rt::asarray((vec![3i32, 1, 4, 1, 5, 9], &dcpu)).into_shape([2, 3]).into_dim::<[usize; 2]>();
+    let s: Tensor<i32, DeviceCuda, _> =
+        rt::asarray((vec![3i32, 1, 4, 1, 5, 9], &d)).into_shape([2, 3]).into_dim::<[usize; 2]>();
+    let all: [usize; 2] = rt::unraveled_argmin(&s);
+    let want: [usize; 2] = rt::unraveled_argmin(&s_cpu);
+    assert_eq!(all, want, "static 2-D argmin all");
+    assert_unraveled_pair!(&s, &s_cpu, 0, "static 2-D axis 0");
+    assert_unraveled_pair!(&s, &s_cpu, [0, 1], "static 2-D axes [0, 1]");
+
+    // Empty outputs: [2, 0] axis 0 (k=1) and [0, 2, 3] axes [1, 2] (k=2) are legal and empty.
+    let e_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::zeros(([2, 0], &dcpu));
+    let e: Tensor<f64, _> = rt::zeros(([2, 0], &d));
+    assert_unraveled_pair!(&e, &e_cpu, 0, "empty output [2, 0] axis 0");
+    let m = rt::unraveled_argmax_with_args(&e, (0, true));
+    let w = rt::unraveled_argmax_with_args(&e_cpu, (0, true));
+    assert_unraveled_matches_cpu(&m, &w, "empty output keepdims");
+    assert_eq!(m[0].shape(), &[1, 0]);
+    let e3_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::zeros(([0, 2, 3], &dcpu));
+    let e3: Tensor<f64, _> = rt::zeros(([0, 2, 3], &d));
+    let m = rt::unraveled_argmin_axes(&e3, [1, 2]);
+    let w = rt::unraveled_argmin_axes(&e3_cpu, [1, 2]);
+    assert_unraveled_matches_cpu(&m, &w, "empty output [0, 2, 3] axes [1, 2]");
+    assert_eq!(m.len(), 2, "k=2 empty output still returns two tensors");
+    assert_eq!(m[0].shape(), &[0]);
+    assert_eq!(m[1].shape(), &[0]);
+    let m = rt::unraveled_argmax_with_args(&e3, ([1, 2], true));
+    assert_eq!(m.len(), 2);
+    assert_eq!(m[0].shape(), &[0, 1, 1]);
+    assert_eq!(m[1].shape(), &[0, 1, 1]);
+
+    // F-order [2, 3] with caller axes [1, 0]: accepted because the caller-order block is C-order
+    // in memory. Single-axis forms on the same view are accepted for any stride.
+    let base_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::tensor_from_nested!([[3.0, 1.0], [4.0, 1.0], [5.0, 9.0]], &dcpu);
+    let base = base_cpu.to_device(&d);
+    let (f_cpu, f) = (base_cpu.t(), base.t());
+    assert_unraveled_pair!(&f, &f_cpu, [1, 0], "F-order axes [1, 0]");
+    assert_unraveled_pair!(&f, &f_cpu, 0, "F-order axis 0");
+    assert_unraveled_pair!(&f, &f_cpu, 1, "F-order axis 1");
+    let m = rt::unraveled_argmax_with_args(&f, ([1, 0], true));
+    let w = rt::unraveled_argmax_with_args(&f_cpu, ([1, 0], true));
+    assert_unraveled_matches_cpu(&m, &w, "F-order keepdims [1, 0]");
+    assert_unraveled_layout_matches(&m, &rt::argmax_with_args(&f, ([1, 0], true)), "F-order keepdims [1, 0]");
+
+    // Stepped C-logical block: base [2, 6] columns 0, 2, 4 -> shape [2, 3], strides [6, 2].
+    let base2_cpu: Tensor<i64, DeviceCpuSerial, _> = rt::arange((12, &dcpu)).into_shape([2, 6]);
+    let base2 = base2_cpu.to_device(&d);
+    let (step_cpu, step) = (base2_cpu.i((.., slice!(0, None, 2))), base2.i((.., slice!(0, None, 2))));
+    assert_eq!(rt::unraveled_argmin(&step), rt::unraveled_argmin(&step_cpu), "stepped argmin all");
+    assert_eq!(rt::unraveled_argmax(&step), rt::unraveled_argmax(&step_cpu), "stepped argmax all");
+    assert_unraveled_pair!(&step, &step_cpu, [0, 1], "stepped axes [0, 1]");
+    assert_unraveled_pair!(&step, &step_cpu, 1, "stepped axis 1");
+
+    // Offset row slice: base [3, 4] rows 1..3 -> shape [2, 4], strides [4, 1], offset 4.
+    let base3_cpu: Tensor<i64, DeviceCpuSerial, _> = rt::arange((12, &dcpu)).into_shape([3, 4]);
+    let base3 = base3_cpu.to_device(&d);
+    let (off_cpu, off) = (base3_cpu.i((slice!(1, 3), ..)), base3.i((slice!(1, 3), ..)));
+    assert_eq!(off.layout().offset(), 4);
+    assert_eq!(rt::unraveled_argmin(&off), rt::unraveled_argmin(&off_cpu), "offset argmin all");
+    assert_eq!(rt::unraveled_argmax(&off), rt::unraveled_argmax(&off_cpu), "offset argmax all");
+    assert_unraveled_pair!(&off, &off_cpu, [0, 1], "offset axes [0, 1]");
+    assert_unraveled_pair!(&off, &off_cpu, 1, "offset axis 1");
+
+    // Negative stride on a single reduced axis.
+    let base4_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &dcpu);
+    let base4 = base4_cpu.to_device(&d);
+    let (rev_cpu, rev) = (base4_cpu.i((.., slice!(None, None, -1))), base4.i((.., slice!(None, None, -1))));
+    assert_unraveled_pair!(&rev, &rev_cpu, 1, "negative stride axis 1");
+    assert_unraveled_pair!(&rev, &rev_cpu, 0, "negative stride axis 0");
+}
+
+/// CUDA/HIP refusals and error contract for the caller-order gate: unsorted C-order axes,
+/// F-order full reductions, gapped blocks, multi-axis negative strides; empty contraction becomes
+/// `InvalidLayout` with the CPU reason phrase; invalid axes stay structured.
+#[test]
+fn unraveled_arg_refusals_and_errors() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+
+    macro_rules! assert_refused {
+        ($res:expr, $needle:expr, $lbl:expr) => {{
+            match $res {
+                Ok(_) => panic!("{}: expected refusal, got Ok", $lbl),
+                Err(e) => {
+                    let msg = format!("{e}");
+                    assert!(msg.contains($needle), "{}: expected {:?} in {msg}", $lbl, $needle);
+                },
+            }
+        }};
+    }
+    macro_rules! assert_invalid_layout {
+        ($res:expr, $lbl:expr) => {{
+            match $res {
+                Ok(_) => panic!("{}: expected InvalidLayout, got Ok", $lbl),
+                Err(e) => match e.inner {
+                    rstsr_core::prelude_dev::RSTSRError::InvalidLayout(msg) => {
+                        assert!(
+                            msg.contains("empty sequence is not allowed for reduce_arg."),
+                            "{}: unexpected message: {msg}",
+                            $lbl
+                        );
+                    },
+                    other => panic!("{}: expected InvalidLayout, got {other:?}", $lbl),
+                },
+            }
+        }};
+    }
+
+    // C-contiguous [2, 3]: sorted axes accepted; unsorted [1, 0] refused, to_contig does not help.
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([[9.0, 5.0, 9.0], [5.0, 9.0, 9.0]], &dcpu);
+    let a = a_cpu.to_device(&d);
+    assert_unraveled_pair!(&a, &a_cpu, [0, 1], "C-contiguous sorted axes");
+    assert_eq!(rt::unraveled_argmin(&a), rt::unraveled_argmin(&a_cpu), "C-contiguous argmin all");
+    for (lbl, res) in [
+        ("unsorted argmin", rt::unraveled_argmin_axes_f(&a, [1, 0]).map(|_| ())),
+        ("unsorted argmax", rt::unraveled_argmax_axes_f(&a, [1, 0]).map(|_| ())),
+        ("unsorted with_args", rt::unraveled_argmin_with_args_f(&a, ([1, 0], false)).map(|_| ())),
+        ("unsorted after to_contig", rt::unraveled_argmin_axes_f(a.to_contig(RowMajor), [1, 0]).map(|_| ())),
+    ] {
+        assert_refused!(res, "not contiguous in C-order", lbl);
+    }
+    // The raveled row has the same caller-order gate.
+    assert_refused!(rt::argmax_f(a.t()), "not contiguous in C-order", "raveled F-order all");
+
+    // F-order [2, 3]: caller axes [1, 0] accepted; sorted [0, 1], None and full _all refused.
+    let base_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::tensor_from_nested!([[3.0, 1.0], [4.0, 1.0], [5.0, 9.0]], &dcpu);
+    let base = base_cpu.to_device(&d);
+    let (f_cpu, f) = (base_cpu.t(), base.t());
+    assert_unraveled_pair!(&f, &f_cpu, [1, 0], "F-order caller axes [1, 0]");
+    for (lbl, res) in [
+        ("F-order full _all", rt::unraveled_argmin_all_f(&f).map(|_| ())),
+        ("F-order _axes(None)", rt::unraveled_argmin_axes_f(&f, None).map(|_| ())),
+        ("F-order sorted axes", rt::unraveled_argmax_axes_f(&f, [0, 1]).map(|_| ())),
+        ("F-order with_args None", rt::unraveled_argmin_with_args_f(&f, ()).map(|_| ())),
+    ] {
+        assert_refused!(res, "not contiguous in C-order", lbl);
+    }
+    let f_contig = f.to_contig(RowMajor);
+    assert_eq!(
+        rt::unraveled_argmin(&f_contig),
+        rt::unraveled_argmin(&f_cpu),
+        "to_contig makes the F-order full reduction answerable"
+    );
+    assert_unraveled_pair!(&f_contig, &f_cpu, [0, 1], "to_contig sorted axes");
+    assert_refused!(
+        rt::unraveled_argmin_axes_f(&f_contig, [1, 0]).map(|_| ()),
+        "not contiguous in C-order",
+        "to_contig is row-major, so unsorted caller axes stay refused"
+    );
+
+    // Gapped reduced axes [0, 2] on C-contiguous [2, 3, 4]: CPU answers, CUDA/HIP refuse.
+    let g_cpu: Tensor<i64, DeviceCpuSerial, _> = rt::arange((24, &dcpu)).into_shape([2, 3, 4]);
+    let g = g_cpu.to_device(&d);
+    assert_eq!(rt::unraveled_argmin_axes(&g_cpu, [0, 2]).len(), 2, "CPU accepts gapped axes");
+    for (lbl, res) in [
+        ("gapped argmin axes", rt::unraveled_argmin_axes_f(&g, [0, 2]).map(|_| ())),
+        ("gapped argmax axes", rt::unraveled_argmax_axes_f(&g, [0, 2]).map(|_| ())),
+        ("gapped keepdims", rt::unraveled_argmax_with_args_f(&g, ([0, 2], true)).map(|_| ())),
+    ] {
+        assert_refused!(res, "not one contiguous block", lbl);
+    }
+    assert_unraveled_pair!(&g, &g_cpu, [0, 1], "C-contiguous [2, 3, 4] axes [0, 1]");
+    assert_eq!(rt::unraveled_argmin(&g), rt::unraveled_argmin(&g_cpu), "gapped tensor full _all accepted");
+
+    // Negative strides on both reduced axes: single axis accepted, multi-axis refused.
+    let rev_base_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &dcpu);
+    let rev_base = rev_base_cpu.to_device(&d);
+    let (rev_cpu, rev) = (rev_base_cpu.i((.., slice!(None, None, -1))), rev_base.i((.., slice!(None, None, -1))));
+    assert_eq!(rt::unraveled_argmax(&rev_cpu), vec![1, 0], "CPU handles negative-stride full reduction");
+    assert_refused!(rt::unraveled_argmax_all_f(&rev), "contiguous", "negative-stride full reduction");
+    assert_refused!(rt::unraveled_argmax_axes_f(&rev, [1, 0]), "contiguous", "negative-stride multi-axis");
+    assert_unraveled_pair!(&rev, &rev_cpu, 1, "negative-stride single axis accepted");
+
+    // Empty contraction: InvalidLayout with the CPU reason phrase, for raveled and unraveled rows.
+    let empty_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::zeros(([0, 3], &dcpu));
+    let empty: Tensor<f64, _> = rt::zeros(([0, 3], &d));
+    assert_invalid_layout!(rt::unraveled_argmin_all_f(&empty), "unraveled all empty");
+    assert_invalid_layout!(rt::unraveled_argmax_axes_f(&empty, 0), "unraveled axes empty");
+    assert_invalid_layout!(rt::unraveled_argmin_axes_f(&empty, None), "unraveled None empty");
+    assert_invalid_layout!(rt::argmax_axes_f(&empty, 0), "raveled axes empty");
+    assert_invalid_layout!(
+        rt::argmin_with_args_f(&empty, ReduceArgs { axes: AxesIndex::Val(0), keepdims: false }),
+        "raveled with_args empty"
+    );
+    assert!(rt::unraveled_argmin_axes(&empty, [] as [isize; 0]).is_empty(), "empty tensor k=0 accepted");
+    assert_unraveled_pair!(&empty, &empty_cpu, 1, "empty tensor axis 1 keeps the empty output");
+
+    // Structured axis errors and duplicates are raised before any kernel, on both devices.
+    let a2: Tensor<i32, _> = rt::tensor_from_nested!([[1, 2], [3, 4]], &d);
+    match rt::unraveled_argmin_axes_f(&a2, 2).unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::AxisError { axis, ndim } => assert_eq!((axis, ndim), (2, 2)),
+        other => panic!("expected AxisError, got {other:?}"),
+    }
+    match rt::unraveled_argmax_axes_f(&a2, -3).unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::AxisError { axis, ndim } => assert_eq!((axis, ndim), (-3, 2)),
+        other => panic!("expected AxisError, got {other:?}"),
+    }
+    match rt::unraveled_argmin_axes_f(&a2, [0, 0]).unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::InvalidValue(msg) => {
+            assert!(msg.contains("Duplicate axes"), "unexpected message: {msg}");
+        },
+        other => panic!("expected InvalidValue, got {other:?}"),
+    }
+    let z: Tensor<i32, _> = rt::asarray((vec![3i32], &d)).into_shape([] as [usize; 0]);
+    match rt::unraveled_argmin_axes_f(&z, 0).unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::AxisError { axis, ndim } => assert_eq!((axis, ndim), (0, 0)),
+        other => panic!("expected AxisError, got {other:?}"),
+    }
+}
+
+/// The multi-axis unraveled path's coordinate decomposition must respect a pending producer on a
+/// foreign stream: input ordering comes from the raveled launch, output/table ordering from the
+/// decomposition launch. A missing input guard would read zeros and complete before release.
+#[test]
+fn unraveled_arg_foreign_stream_pending_producer() {
+    require_device!();
+    let d1 = DeviceCuda::new(0);
+    let s2 = d1.ordinal_obj().context().new_stream().unwrap();
+    let mut d2 = d1.clone();
+    d2.set_stream(Arc::new(CudaStreamObj::wrap(d1.ordinal(), s2)));
+
+    // Warm the raveled and coordinate kernels so the ordering probe launches immediately.
+    let warm = rt::asarray((vec![3.0f64, 1.0, 4.0, 1.0, 5.0, 9.0], &d2)).into_shape([2, 3]);
+    let warm_m = rt::unraveled_argmin_axes(&warm, [0, 1]);
+    assert_eq!(warm_m.len(), 2);
+    assert_eq!(coord_values_cuda(&warm_m[0]), vec![0]);
+    assert_eq!(coord_values_cuda(&warm_m[1]), vec![1]);
+    d2.synchronize();
+
+    let mut a: Tensor<f64, _, _> = rt::zeros(([2, 3], &d1));
+    let fresh = rt::asarray((vec![3.0f64, 1.0, 4.0, 1.0, 5.0, 9.0], &d1)).into_shape([2, 3]);
+    let a_ptr = a.storage().raw().device_ptr() as u64;
+    let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
+    d1.synchronize();
+
+    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+    let release = hold_dtype_stream_until_release(&d1, &flag);
+    unsafe {
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(
+            a_ptr,
+            fresh_ptr,
+            std::mem::size_of::<f64>() * 6,
+            d1.stream().inner().cu_stream(),
+        )
+        .unwrap();
+    }
+
+    a.device_mut().set_stream(d2.stream().clone());
+    let result = rt::unraveled_argmin_axes(&a, [0, 1]);
+    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+    probe.record(d2.stream().inner()).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let ran_before_release = probe.try_is_complete().unwrap();
+    drop(release);
+    d1.synchronize();
+    d2.synchronize();
+    assert!(!ran_before_release, "unraveled arg ran before the foreign input producer");
+    assert_eq!(result.len(), 2);
+    assert_eq!(coord_values_cuda(&result[0]), vec![0], "axis 0 coordinate after pending producer");
+    assert_eq!(coord_values_cuda(&result[1]), vec![1], "axis 1 coordinate after pending producer");
+}
+
 /// `cumulative_sum`/`cumulative_prod` against the CPU, over the shapes that exercise each part of
 /// the kernel:
 ///
