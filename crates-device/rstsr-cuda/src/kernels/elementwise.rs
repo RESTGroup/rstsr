@@ -15,6 +15,7 @@
 //! argument-lean `_f` entry.
 
 use super::plan::{plan_operand, OperandPlan};
+#[cfg(feature = "launch_trace")]
 use crate::backend::BACKEND_LOWER as backend;
 use crate::buffer::CudaBuffer;
 use crate::dtype::CudaDType;
@@ -134,7 +135,7 @@ extern "C" __global__ void rstsr_binary_f(
 }
 "#;
 
-/// Cross product over one size-3 axis: four reads, three writes per visited slot.
+/// Cross product over one size-3 axis: six reads, three writes per visited slot.
 ///
 /// Its own entry rather than a `binary_launch` expression because the body is not one value per
 /// operand — it reads `a` and `b` at the axis offsets +1 and +2 and writes all three output
@@ -513,11 +514,13 @@ fn collapse_axis<D: DimAPI>(l: &Layout<D>, axis: usize) -> Result<Layout<D>> {
     Layout::new(shape, stride, l.offset())
 }
 
-/// Planned cross-product launch over one size-3 `axis`.
+/// Cross-product launch over one size-3 `axis`.
 ///
-/// Refuses the rank-generic plan walk for now: that path needs a four-input, three-output generic
-/// kernel of its own, and the shapes that reach it (very high rank or offsets past 32 bits) are not
-/// what `cross` is used for. A named error beats a silently wrong answer.
+/// Operands whose collapsed layout needs more than four walk levels (the fifth unsquashable axis,
+/// or an all-unit operand with `n != 1`) take the dedicated rank-generic fallback; widths past the
+/// 32-bit plan stay on the planned `Wide` path. A direct-device caller must supply an output that
+/// does not alias either operand and has a nonzero stride on the size-3 `axis` (a zero stride would
+/// overwrite earlier components); tensor-level entries always pass a fresh dense output.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn cross_launch<TOUT, TA, TB>(
     device: &DeviceCuda,
@@ -550,10 +553,7 @@ where
     let pa = plan_operand(&lac, order, n);
     let pb = plan_operand(&lbc, order, n);
     if po.is_generic() || pa.is_generic() || pb.is_generic() {
-        rstsr_raise!(
-            UnImplemented,
-            "{backend} cross: an operand needs the rank-generic plan walk, which this kernel does not have"
-        )?;
+        return crate::kernels_ops::cross_generic::<TOUT, TA, TB>(device, c, &lcc, a, &lac, b, &lbc, sa, sb, sc);
     }
 
     let exec = device.stream();

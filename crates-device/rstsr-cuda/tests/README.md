@@ -79,6 +79,13 @@ in-range mixed casts and exact-bit same-dtype stores, foreign-stream ordering,
 alloc-trace witnesses, capacity canaries and error/no-write cases; the HIP
 entry links the same source.
 
+`test_kernels` also carries the shared cross-parity cells for the rank-generic
+fallback: rank-6 permuted/flipped operands in both orders for `f64`, `f32`,
+`i32` and `c64`, a multi-block launch, a planned negative-stride rank-5 case
+beside a rank-6 offset Generic case, a broadcast batch axis, and
+direct-device/empty cases. The cross cells do not call the tensor-contraction
+engine, so they run on either backend without the library probe.
+
 CUDA-only files, with the reason:
 
 | File | Reason |
@@ -284,6 +291,26 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   results, and tensor `%` tensor matmul versus scalar `%` remainder. Shared
   arithmetic tests add only non-edge sign/role cases, so CPU panic cells stay in
   this device-only module.
+- The `OpRem` family's runtime dtype guard is covered in this module:
+  direct `OpRemAPI` (tensor-tensor and both scalar roles), `OpRemAssignAPI` and
+  the left/right-consume entries refuse a complex operand with a non-complex
+  output and mixed integer/float operands with `InvalidValue`, exact messages
+  and untouched output canaries, including on empty input. Valid mixed routes
+  (complex widths in both directions and narrowing, real/int→complex, assign
+  and consume forms) are compared against host num-complex `Rem` semantics and
+  the CPU floored real remainder.
+- Matmul dtype validity and the rank fallback are covered in
+  `entry_develop::test_matmul_naive`: direct raw-buffer `matmul`/`matmul_uninit`
+  invalid triples with exact messages and output-untouched canaries, error
+  precedence (geometry → dtype → empty → rules → drivers), resolution
+  `Err(InvalidValue)` for invalid/bool triples (including on empty inputs), valid mixed
+  complex-width/real→complex/half→complex triples, and rank-17 singleton and
+  non-affine batches (i32/f64/c64/mixed/f16/bf16, `k == 0`, `beta == 0`, empty,
+  direct `matmul_uninit`, `rt::matmul_f`). `test_linalg_entries` adds rank-17
+  non-affine f64/c64 `matrix_power` stacks. The rank-17 runtime-rank fallback
+  is also exercised with negative batch and matrix strides, a lower-rank
+  unbatched broadcast operand (leading-unit padding), a noncontiguous output view and a
+  non-affine column-major batch.
 - The real special-function contract is split between shared rows and this module:
   shared `test_arithmetic` rows (`custom_atan2`, `custom_copysign`, `custom_hypot`,
   `custom_nextafter`) pin promoted output dtypes, special values/zero signs, exact
@@ -295,10 +322,31 @@ The kernel rejects a non-C-contiguous contracted operand and asks the caller to
   direct trait launches, tensor/tensor and both scalar roles across widths
   (`usize`/`isize`, >32-bit payloads), sequential planned/Generic cache roles,
   layouts, finite ULP grids with the agreed caps (f32/f64: atan2 4/2, hypot 2/4;
-  agreed finite domain excluding ±`f64::MAX`), a compact FTZ-sensitive `nextafter`
-  f32/f64 exact-bit block, and the backend-specific boundary:
-  `hypot(±f64::MAX, finite nonzero)` returns `+inf` on CUDA libdevice while CPU and
-  measured HIP return `f64::MAX`; the finite parity grids exclude ±MAX operands.
+  agreed finite domain excluding ±`f64::MAX`), a compact FTZ-sensitive
+  `nextafter` f32/f64 exact-bit block, and the backend-specific boundary pin:
+  for small finite nonzero partners (`±1`, `±2`), `hypot(±f64::MAX, y)` returns
+  `+inf` on CUDA libdevice while CPU and measured HIP return `f64::MAX`; larger
+  CUDA partners behave as measured below. The finite parity grids exclude ±MAX
+  operands. `hypot`/`hypotf` use vendor libdevice evaluation, not a custom
+  algorithm. On this host NumPy 2.4.6 delegates real `hypot` to the system C
+  library; NumPy, Rust `std` and glibc 2.43 matched bit-for-bit on the probe
+  set, while a `num-traits/libm`-only CPU build uses pure-Rust `libm`, which
+  differs from glibc by up to 1 ULP and shifts the overflow threshold and is
+  not the NumPy-matched branch. Measured against the glibc/NumPy path, last-ULP
+  flips and overflow-threshold shifts occur in both directions for f64
+  (`(MAX, 1)` and `(MAX, 1e300)` give `+inf` on device vs `f64::MAX` on
+  glibc/NumPy; `(MAX, 2e300)` gives `f64::MAX` on device vs `+inf` on
+  glibc/NumPy) and at the f32 threshold (for `FLT_MAX`, first overflowing `y` is
+  `0x799cc471` on device vs `0x79800000` on glibc/NumPy, so the device stays
+  `FLT_MAX` where the glibc/NumPy path returns `+inf`). Complex `abs` and the
+  helpers built on `rstsr_rhypot` use the same vendor functions, so those
+  differences carry over; NumPy complex `abs` on contiguous arrays instead uses
+  a SIMD scaled formula and can differ from both. Complex `sign` matches the
+  authoritative CPU `ExtNum::ext_sign` (componentwise `z/|z|`, zero magnitude
+  -> `(+0,+0)`, no special infinity branches), tested by
+  `regression_csign_componentwise_and_zero` for c64/c32 independently of hypot;
+  NumPy `sign` adds special infinity branches and canonical NaN payloads, so
+  NumPy is not the complex-sign oracle.
 - Elementwise `maximum`/`minimum`/`clip` return the second operand on equal
   values (including `+0.0`/`-0.0`), matching the CPU `ExtReal` house rule;
   `minimum`/`maximum` reductions stay order-independent on the device.

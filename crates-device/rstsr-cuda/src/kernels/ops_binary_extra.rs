@@ -32,7 +32,7 @@ where
         b: &CudaBuffer<TB>,
         lb: &Layout<D>,
     ) -> Result<()> {
-        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TC::CNAME, "a[ia]", "b[ib]");
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TC::CNAME, "a[ia]", "b[ib]")?;
         elementwise::binary_launch::<TC, TA, TB>(self, c, lc, a, la, b, lb, &expr)
     }
 
@@ -44,7 +44,7 @@ where
         la: &Layout<D>,
         b: TB,
     ) -> Result<()> {
-        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TC::CNAME, "t[it]", "v");
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TC::CNAME, "t[it]", "v")?;
         elementwise::scalar_launch::<TC, TA, TB>(self, c, lc, a, la, &b, &expr)
     }
 
@@ -56,7 +56,7 @@ where
         b: &CudaBuffer<TB>,
         lb: &Layout<D>,
     ) -> Result<()> {
-        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TC::CNAME, "v", "t[it]");
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TC::CNAME, "v", "t[it]")?;
         elementwise::scalar_launch::<TC, TB, TA>(self, c, lc, b, lb, &a, &expr)
     }
 }
@@ -259,12 +259,12 @@ where
     D: DimAPI,
 {
     fn op_muta_refb(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>, b: &CudaBuffer<TB>, lb: &Layout<D>) -> Result<()> {
-        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "b[ib]");
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "b[ib]")?;
         elementwise::binary_assign_launch::<TA, TB>(self, a, la, b, lb, &expr)
     }
 
     fn op_muta_numb(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>, b: TB) -> Result<()> {
-        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "v");
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "v")?;
         elementwise::scalar_assign_launch::<TA, TB>(self, a, la, &b, &expr)
     }
 }
@@ -670,12 +670,12 @@ macro_rules! impl_lconsume_rem_cuda {
                 b: &CudaBuffer<TB>,
                 lb: &Layout<D>,
             ) -> Result<()> {
-                let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "b[ib]");
+                let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "b[ib]")?;
                 elementwise::binary_assign_launch::<TA, TB>(self, a, la, b, lb, &expr)
             }
 
             fn op_muta_numb(&self, a: &mut CudaBuffer<TA>, la: &Layout<D>, b: TB) -> Result<()> {
-                let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "v");
+                let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TA::CNAME, "t[it]", "v")?;
                 elementwise::scalar_assign_launch::<TA, TB>(self, a, la, &b, &expr)
             }
         }
@@ -695,12 +695,12 @@ where
     D: DimAPI,
 {
     fn op_muta_refb(&self, b: &mut CudaBuffer<TB>, lb: &Layout<D>, a: &CudaBuffer<TA>, la: &Layout<D>) -> Result<()> {
-        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TB::CNAME, "b[ib]", "t[it]");
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TB::CNAME, "b[ib]", "t[it]")?;
         elementwise::binary_assign_launch::<TB, TA>(self, b, lb, a, la, &expr)
     }
 
     fn op_muta_numb(&self, b: &mut CudaBuffer<TB>, lb: &Layout<D>, a: TA) -> Result<()> {
-        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TB::CNAME, "v", "t[it]");
+        let expr = crate::kernels::exprs::rem(TA::CNAME, TB::CNAME, TB::CNAME, "v", "t[it]")?;
         elementwise::scalar_assign_launch::<TB, TA>(self, b, lb, &a, &expr)
     }
 }

@@ -1360,9 +1360,10 @@ fn outer_vs_cpu() {
     assert_eq!(host_nd(&c), host_nd(&c_cpu), "outer_from");
 }
 
-/// `cross` has its own kernel (four reads, three writes per slot). The four cases pin the parts
+/// `cross` has its own kernel (six reads, three writes per slot). The four cases pin the parts
 /// that a one-value-per-operand template could not have handled: the cyclic component order, a
-/// broadcast operand (stride 0 along the size-3 axis), a non-last axis, and a negative `axis`.
+/// broadcast operand (stride 0 on a batch axis; both operands still have extent 3 on the cross
+/// axis), a non-last axis, and a negative `axis`.
 #[test]
 fn cross_vs_cpu() {
     require_device!();
@@ -1382,7 +1383,7 @@ fn cross_vs_cpu() {
     let z = host_nd(&rt::cross(&a, &a, 1));
     assert!(z.iter().all(|v| *v == 0.0), "a × a must vanish, got {z:?}");
 
-    // broadcast: a single vector against a stack — stride 0 along the cross axis for `b`
+    // broadcast: a single vector against a stack — stride 0 along the batch axis for `b`
     let v: Tensor<f64, _, _> = rt::arange((1., 4., 1., &d));
     let v_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::arange((1., 4., 1., &dcpu));
     assert_eq!(host_nd(&rt::cross(&a, &v, 1)), host_nd(&rt::cross(&a_cpu, &v_cpu, 1)), "broadcast operand");
@@ -3203,6 +3204,272 @@ fn reduce_korder_split_and_layout_vs_cpu() {
     assert_eq!(host_nd(&g), host_nd(&w), "sum over a stride-2 contracted axis");
     assert_eq!(g.layout().stride(), w.layout().stride(), "stride-2 output stride");
     assert_close(&host_nd(&rt::var_axes(&v, 1)), &host_nd(&rt::var_axes(&v_cpu, 1)), "var over a stride-2 axis");
+}
+
+/* #endregion */
+
+/* #region generic cross parity */
+
+fn ordered_devices(order: FlagOrder) -> (DeviceCuda, DeviceCpuSerial) {
+    let mut d = DeviceCuda::new(0);
+    d.set_default_order(order);
+    let mut dcpu = DeviceCpuSerial::default();
+    dcpu.set_default_order(order);
+    (d, dcpu)
+}
+
+fn raw_mut_uninit<T: CudaDType>(t: &mut Tensor<T, DeviceCuda, IxD>) -> &mut CudaBuffer<MaybeUninit<T>> {
+    // SAFETY: layout-identical MaybeUninit transmute (crate invariant)
+    unsafe { &mut *(t.raw_mut() as *mut CudaBuffer<T> as *mut CudaBuffer<MaybeUninit<T>>) }
+}
+
+fn cross_ramp_f64(n: usize, shift: f64) -> Vec<f64> {
+    (0..n).map(|i| ((i % 7) as f64) - 3.0 + shift).collect()
+}
+fn cross_ramp_f32(n: usize, shift: f32) -> Vec<f32> {
+    (0..n).map(|i| ((i % 7) as f32) - 3.0 + shift).collect()
+}
+fn cross_ramp_i32(n: usize, shift: i32) -> Vec<i32> {
+    (0..n).map(|i| ((i % 7) as i32) - 3 + shift).collect()
+}
+fn cross_ramp_c64(n: usize, shift: f64) -> Vec<c64> {
+    (0..n).map(|i| Complex::new(((i % 5) as f64) - 2.0 + shift, ((i % 3) as f64) - 1.0)).collect()
+}
+
+macro_rules! cross_generic_dtype {
+    ($order:expr, $ty:ty, $a:expr, $b:expr, $label:expr) => {{
+        let (d, dcpu) = ordered_devices($order);
+        let ad: Vec<$ty> = $a;
+        let bd: Vec<$ty> = $b;
+        let a_base = rt::asarray((ad.clone(), &d)).into_shape([2, 2, 2, 2, 2, 3]);
+        let b_base = rt::asarray((bd.clone(), &d)).into_shape([2, 2, 2, 2, 2, 3]);
+        let a_perm = a_base.transpose([1, 0, 3, 2, 5, 4]);
+        let b_perm = b_base.transpose([1, 0, 3, 2, 5, 4]);
+        let a_neg = a_perm.flip([0, 4]);
+        let b_neg = b_perm.flip([1, 4]);
+        let a_base_c = rt::asarray((ad, &dcpu)).into_shape([2, 2, 2, 2, 2, 3]);
+        let b_base_c = rt::asarray((bd, &dcpu)).into_shape([2, 2, 2, 2, 2, 3]);
+        let a_perm_c = a_base_c.transpose([1, 0, 3, 2, 5, 4]);
+        let b_perm_c = b_base_c.transpose([1, 0, 3, 2, 5, 4]);
+        let a_neg_c = a_perm_c.flip([0, 4]);
+        let b_neg_c = b_perm_c.flip([1, 4]);
+        assert_eq!(a_neg.shape(), &[2, 2, 2, 2, 3, 2], "{}: probe shape", $label);
+        assert_eq!(a_neg.layout().stride(), a_neg_c.layout().stride(), "{}: probe strides parity", $label);
+        assert!(a_neg.layout().stride().iter().any(|&s| s < 0), "{}: probe has a negative axis", $label);
+        assert_eq!(
+            host_nd(&rt::cross(&a_perm, &b_perm, 4)),
+            host_nd(&rt::cross(&a_perm_c, &b_perm_c, 4)),
+            "{} permuted",
+            $label
+        );
+        assert_eq!(
+            host_nd(&rt::cross(&a_neg, &b_neg, 4)),
+            host_nd(&rt::cross(&a_neg_c, &b_neg_c, 4)),
+            "{} flipped",
+            $label
+        );
+    }};
+}
+
+/// Generic cross: the rank-6 permuted/flipped probes take the dedicated
+/// rank-generic fallback for `f64`, `f32`, `i32` and `c64` in both orders.
+#[test]
+fn cross_generic_rank6_vs_cpu() {
+    require_device!();
+    for order in [RowMajor, ColMajor] {
+        cross_generic_dtype!(order, f64, cross_ramp_f64(96, 0.0), cross_ramp_f64(96, 0.5), "f64");
+        cross_generic_dtype!(order, f32, cross_ramp_f32(96, 0.0), cross_ramp_f32(96, 0.25), "f32");
+        cross_generic_dtype!(order, i32, cross_ramp_i32(96, 0), cross_ramp_i32(96, 1), "i32");
+        cross_generic_dtype!(order, c64, cross_ramp_c64(96, 0.0), cross_ramp_c64(96, 0.5), "c64");
+    }
+}
+
+/// The rank-generic cross path on a genuine multi-block launch: base
+/// `[18, 2, 2, 2, 2, 3]` (864 elements) permuted and flipped gives output
+/// `[2, 18, 2, 2, 3, 2]`; collapsing the size-3 cross axis leaves `n = 288`,
+/// so the launch uses `ceil(288 / 256) = 2` blocks.
+#[test]
+fn cross_generic_multi_block_vs_cpu() {
+    require_device!();
+    for order in [RowMajor, ColMajor] {
+        let (d, dcpu) = ordered_devices(order);
+        let base_shape = [18usize, 2, 2, 2, 2, 3];
+        let a_base: Tensor<f64, _, _> = rt::asarray((cross_ramp_f64(864, 3.0), &d)).into_shape(base_shape.to_vec());
+        let b_base: Tensor<f64, _, _> = rt::asarray((cross_ramp_f64(864, 5.0), &d)).into_shape(base_shape.to_vec());
+        let a_base_c: Tensor<f64, DeviceCpuSerial, _> =
+            rt::asarray((cross_ramp_f64(864, 3.0), &dcpu)).into_shape(base_shape.to_vec());
+        let b_base_c: Tensor<f64, DeviceCpuSerial, _> =
+            rt::asarray((cross_ramp_f64(864, 5.0), &dcpu)).into_shape(base_shape.to_vec());
+
+        let a_v = a_base.view();
+        let a_t = a_v.transpose([1, 0, 3, 2, 5, 4]);
+        let a = a_t.flip([0, 4]);
+        let b_v = b_base.view();
+        let b_t = b_v.transpose([1, 0, 3, 2, 5, 4]);
+        let b = b_t.flip([0, 4]);
+        let a_cv = a_base_c.view();
+        let a_ct = a_cv.transpose([1, 0, 3, 2, 5, 4]);
+        let a_c = a_ct.flip([0, 4]);
+        let b_cv = b_base_c.view();
+        let b_ct = b_cv.transpose([1, 0, 3, 2, 5, 4]);
+        let b_c = b_ct.flip([0, 4]);
+        assert_eq!(a.shape(), &[2, 18, 2, 2, 3, 2], "multi-block fixture shape");
+        assert!(a.layout().stride().iter().any(|&s| s < 0), "multi-block fixture is flipped");
+
+        let got = host_nd(&rt::cross(&a, &b, 4));
+        let want = host_nd(&rt::cross(&a_c, &b_c, 4));
+        assert_eq!(got, want, "rank-6 generic cross multi-block ({order:?})");
+    }
+}
+
+/// Negative-stride planned coverage plus an offset rank-6 Generic case:
+/// after collapsing the size-3 cross axis, a rank-5 layout has four levels and
+/// stays on the planned kernel, while the rank-6 offset layout needs five.
+#[test]
+fn cross_planned_negative_and_generic_offset_vs_cpu() {
+    require_device!();
+    for order in [RowMajor, ColMajor] {
+        let (d, dcpu) = ordered_devices(order);
+
+        // Rank-5 planned: slice axis 0 (offset > 0), permute, flip batch axis 0 and cross axis 2.
+        let av = cross_ramp_f64(96, 0.0);
+        let bv = cross_ramp_f64(96, 0.5);
+        let a_base = rt::asarray((av.clone(), &d)).into_shape([2, 2, 2, 2, 2, 3]);
+        let b_base = rt::asarray((bv.clone(), &d)).into_shape([2, 2, 2, 2, 2, 3]);
+        let a_slice = a_base.i(1);
+        let b_slice = b_base.i(1);
+        let a_perm = a_slice.transpose([3, 1, 4, 0, 2]);
+        let b_perm = b_slice.transpose([3, 1, 4, 0, 2]);
+        let a_neg = a_perm.flip([0, 2]);
+        let b_neg = b_perm.flip([1, 2]);
+        let a_base_c = rt::asarray((av, &dcpu)).into_shape([2, 2, 2, 2, 2, 3]);
+        let b_base_c = rt::asarray((bv, &dcpu)).into_shape([2, 2, 2, 2, 2, 3]);
+        let a_slice_c = a_base_c.i(1);
+        let b_slice_c = b_base_c.i(1);
+        let a_perm_c = a_slice_c.transpose([3, 1, 4, 0, 2]);
+        let b_perm_c = b_slice_c.transpose([3, 1, 4, 0, 2]);
+        let a_neg_c = a_perm_c.flip([0, 2]);
+        let b_neg_c = b_perm_c.flip([1, 2]);
+        assert_eq!(a_neg.shape(), &[2, 2, 3, 2, 2], "rank-5 planned fixture shape");
+        assert_eq!(a_neg.layout().stride(), a_neg_c.layout().stride(), "rank-5 planned fixture strides parity");
+        assert!(a_neg.layout().stride().iter().any(|&s| s < 0), "rank-5 planned fixture has a negative axis");
+        assert_eq!(a_neg.layout().offset(), a_neg_c.layout().offset(), "rank-5 planned fixture offset parity");
+        assert!(a_neg.layout().offset() > 0, "rank-5 planned fixture carries an offset");
+        assert_eq!(
+            host_nd(&rt::cross(&a_neg, &b_neg, 2)),
+            host_nd(&rt::cross(&a_neg_c, &b_neg_c, 2)),
+            "rank-5 planned negative-stride cross ({order:?})"
+        );
+
+        // Rank-6 offset Generic: slice axis 0 (offset > 0), permute, flip batch and cross axes.
+        let av6 = cross_ramp_f64(288, 0.0);
+        let bv6 = cross_ramp_f64(288, 0.25);
+        let a6_base = rt::asarray((av6.clone(), &d)).into_shape([3, 2, 2, 2, 2, 2, 3]);
+        let b6_base = rt::asarray((bv6.clone(), &d)).into_shape([3, 2, 2, 2, 2, 2, 3]);
+        let a6_slice = a6_base.i(1);
+        let b6_slice = b6_base.i(1);
+        let a6 = a6_slice.transpose([1, 0, 3, 2, 5, 4]);
+        let b6 = b6_slice.transpose([1, 0, 3, 2, 5, 4]);
+        let a6_neg = a6.flip([0, 4]);
+        let b6_neg = b6.flip([1, 4]);
+        let a6_base_c = rt::asarray((av6, &dcpu)).into_shape([3, 2, 2, 2, 2, 2, 3]);
+        let b6_base_c = rt::asarray((bv6, &dcpu)).into_shape([3, 2, 2, 2, 2, 2, 3]);
+        let a6_slice_c = a6_base_c.i(1);
+        let b6_slice_c = b6_base_c.i(1);
+        let a6_c = a6_slice_c.transpose([1, 0, 3, 2, 5, 4]);
+        let b6_c = b6_slice_c.transpose([1, 0, 3, 2, 5, 4]);
+        let a6_neg_c = a6_c.flip([0, 4]);
+        let b6_neg_c = b6_c.flip([1, 4]);
+        assert_eq!(a6_neg.layout().stride(), a6_neg_c.layout().stride(), "rank-6 offset fixture strides parity");
+        assert_eq!(a6_neg.layout().offset(), a6_neg_c.layout().offset(), "rank-6 offset fixture offset parity");
+        assert!(a6_neg.layout().offset() > 0, "rank-6 offset fixture carries an offset");
+        assert_eq!(
+            host_nd(&rt::cross(&a6_neg, &b6_neg, 4)),
+            host_nd(&rt::cross(&a6_neg_c, &b6_neg_c, 4)),
+            "rank-6 offset Generic cross ({order:?})"
+        );
+    }
+}
+
+/// Generic cross with a broadcast batch axis (extent-1 base expanded to the
+/// output shape) and flipped batch/cross axes.
+#[test]
+fn cross_generic_broadcast_batch_vs_cpu() {
+    require_device!();
+    for order in [RowMajor, ColMajor] {
+        let (d, dcpu) = ordered_devices(order);
+        let av = cross_ramp_f64(96, 0.0);
+        let bv = cross_ramp_f64(48, 0.25);
+        let a_base = rt::asarray((av.clone(), &d)).into_shape([2, 2, 2, 2, 2, 3]);
+        let b_base = rt::asarray((bv.clone(), &d)).into_shape([1, 2, 2, 2, 2, 3]);
+        let a_perm = a_base.transpose([1, 0, 3, 2, 5, 4]);
+        let b_perm = b_base.transpose([1, 0, 3, 2, 5, 4]);
+        let a_neg = a_perm.flip([0, 4]);
+        let b_neg = b_perm.flip([0, 4]);
+        let a_base_c = rt::asarray((av, &dcpu)).into_shape([2, 2, 2, 2, 2, 3]);
+        let b_base_c = rt::asarray((bv, &dcpu)).into_shape([1, 2, 2, 2, 2, 3]);
+        let a_perm_c = a_base_c.transpose([1, 0, 3, 2, 5, 4]);
+        let b_perm_c = b_base_c.transpose([1, 0, 3, 2, 5, 4]);
+        let a_neg_c = a_perm_c.flip([0, 4]);
+        let b_neg_c = b_perm_c.flip([0, 4]);
+        assert_eq!(b_neg.shape(), &[2, 1, 2, 2, 3, 2], "broadcast rank-6 fixture shape");
+        assert_eq!(
+            host_nd(&rt::cross(&a_neg, &b_neg, 4)),
+            host_nd(&rt::cross(&a_neg_c, &b_neg_c, 4)),
+            "broadcast batch Generic cross ({order:?})"
+        );
+    }
+}
+
+/// Direct `DeviceCrossAPI` call with a Generic operand (fresh output) and the
+/// empty case (no launch).
+#[test]
+fn cross_generic_direct_device_and_empty() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+
+    let av = cross_ramp_f64(96, 0.0);
+    let bv = cross_ramp_f64(96, 0.5);
+    let a_base = rt::asarray((av.clone(), &d)).into_shape([2, 2, 2, 2, 2, 3]);
+    let b_base = rt::asarray((bv.clone(), &d)).into_shape([2, 2, 2, 2, 2, 3]);
+    let a_perm = a_base.transpose([1, 0, 3, 2, 5, 4]);
+    let b_perm = b_base.transpose([1, 0, 3, 2, 5, 4]);
+    let a = a_perm.flip([0, 4]);
+    let b = b_perm.flip([1, 4]);
+    let a_base_c = rt::asarray((av, &dcpu)).into_shape([2, 2, 2, 2, 2, 3]);
+    let b_base_c = rt::asarray((bv, &dcpu)).into_shape([2, 2, 2, 2, 2, 3]);
+    let a_perm_c = a_base_c.transpose([1, 0, 3, 2, 5, 4]);
+    let b_perm_c = b_base_c.transpose([1, 0, 3, 2, 5, 4]);
+    let a_c = a_perm_c.flip([0, 4]);
+    let b_c = b_perm_c.flip([1, 4]);
+    let want = host_nd(&rt::cross(&a_c, &b_c, 4));
+
+    let shape = a.shape().to_vec();
+    let mut out: Tensor<f64, DeviceCuda, IxD> = rt::zeros((shape.clone(), &d));
+    let lc = out.layout().clone();
+    d.cross(raw_mut_uninit(&mut out), &lc, a.raw(), a.layout(), b.raw(), b.layout(), 4)
+        .expect("direct-device generic cross");
+    assert_eq!(host_nd(&out), want, "direct-device Generic cross matches CPU");
+
+    let a_empty: Tensor<f64, DeviceCuda, IxD> = rt::zeros(([0, 3], &d));
+    let b_empty: Tensor<f64, DeviceCuda, IxD> = rt::zeros(([0, 3], &d));
+    let mut out_empty: Tensor<f64, DeviceCuda, IxD> = rt::zeros(([0, 3], &d));
+    let lc_empty = out_empty.layout().clone();
+    d.cross(
+        raw_mut_uninit(&mut out_empty),
+        &lc_empty,
+        a_empty.raw(),
+        a_empty.layout(),
+        b_empty.raw(),
+        b_empty.layout(),
+        1,
+    )
+    .expect("empty direct-device cross");
+    assert!(host_nd(&out_empty).is_empty(), "empty direct-device cross writes nothing");
+    let got = rt::cross_f(&a_empty, &b_empty, 1).expect("empty high-level cross");
+    assert_eq!(got.shape(), &[0, 3], "empty cross keeps the output shape");
+    assert!(host_nd(&got).is_empty());
 }
 
 /* #endregion */

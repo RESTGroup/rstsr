@@ -40,13 +40,34 @@
 //!   shift count is masked to the element width.
 //! - Real special-function numerics: `copysign` preserves exact bits, including NaN payload and
 //!   sign at the same width and for an f64 NaN magnitude with an f32 sign; a widened f32 NaN
-//!   magnitude is checked for class/sign only. `atan2` and `hypot` match CPU finite results within
-//!   small ULP caps on the agreed finite domain excluding ±`f64::MAX` operands, and reproduce zero
-//!   signs, infinity domination, and NaN class. `hypot(±f64::MAX, finite nonzero)` returns `+inf`
-//!   on CUDA libdevice while the CPU reference and measured HIP return `f64::MAX`; the shared
-//!   `test_ops_wave` device test pins the per-backend expectation. `nextafter` matches non-NaN IEEE
-//!   bits exactly, including zero/subnormal/min-normal/MAX/infinity/equal and FTZ boundaries, in
-//!   tensor and both scalar roles; NaN inputs are class-only.
+//!   magnitude is checked for class/sign only. `atan2` matches CPU finite results within the small
+//!   ULP caps on the agreed finite domain (which excludes ±`f64::MAX` operands), and reproduces
+//!   zero signs, infinity domination, and NaN class. `hypot`/`hypotf` are evaluated by the vendor
+//!   libdevice functions, not by a custom algorithm, so the vendor's last-ULP and
+//!   overflow-threshold behavior is what the device returns (CUDA documents `hypot` at up to 2 ULP
+//!   (f64) and `hypotf` at up to 3 ULP (f32) over the full range). On this host NumPy 2.4.6
+//!   delegates real `hypot` to the system C library: NumPy, Rust `std` and glibc 2.43 matched
+//!   bit-for-bit on the probe set, while a `num-traits/libm`-only CPU build uses pure-Rust `libm`,
+//!   which differs from glibc by up to 1 ULP and shifts the overflow threshold. Measured on CUDA
+//!   13.4 / RTX 5070 Laptop against that glibc/NumPy path, the vendor `hypot` differs at the top
+//!   binade in both directions: `hypot(MAX, 1)` and `hypot(MAX, 1e300)` return `+inf` on device
+//!   where glibc/NumPy return `f64::MAX`, while `hypot(MAX, 2e300)` returns `f64::MAX` on device
+//!   where glibc/NumPy return `+inf`. The vendor `hypotf` overflows later than glibc/NumPy: for `x
+//!   = FLT_MAX`, the first overflowing `y` is `0x799cc471` on device versus `0x79800000` on
+//!   glibc/NumPy (`0x79ef7750` versus `0x79ddb3d7` for `FLT_MAX - 1`, `0x7a1617e3` versus
+//!   `0x7a0f1bbd` for `FLT_MAX - 2`), so device rows that the glibc/NumPy path classifies as
+//!   infinite stay `FLT_MAX`. These are vendor behaviors, not parity claims; the pure-Rust `libm`
+//!   CPU branch also differs from glibc and is not the NumPy-matched branch. Complex magnitudes
+//!   (`rstsr_cabs`, `rstsr_rhypot`) and the complex helpers built on them call the same vendor
+//!   functions, so those differences apply there too; NumPy complex `abs` on contiguous arrays
+//!   instead uses its own SIMD scaled formula and can differ from both the CPU `hypot` path and the
+//!   device. Complex `sign` follows the authoritative CPU `ExtNum::ext_sign` semantics
+//!   (componentwise `z / |z|`, zero magnitude -> `(+0, +0)`, finite component over infinite
+//!   magnitude -> signed zero, infinite component -> NaN), matching the CPU for whatever magnitude
+//!   `abs` returns; it does not imitate NumPy's special infinity branches or canonical NaN
+//!   payloads. `nextafter` matches non-NaN IEEE bits exactly, including
+//!   zero/subnormal/min-normal/MAX/infinity/equal and FTZ boundaries, in tensor and both scalar
+//!   roles; NaN inputs are class-only.
 //! - Integer `pow` outputs truncate the exponent to `u32` and wrap on overflow, matching the CPU
 //!   `ext_pow` truncation (CPU debug builds panic on overflow). A signed integer tensor exponent
 //!   costs one gathered D2H scan and one synchronization, O(broadcast-exponent numel), before the
@@ -80,6 +101,12 @@
 //!   while the CPU routes keep Rust `%` and take the dividend's sign. Integer consuming and
 //!   in-place remainders agree only for ordinary finite values; zero and `MIN % -1` use the device
 //!   sentinels above while the CPU panics.
+//! - The `OpRem` family (`OpRemAPI`, assign, left/right-consume) refuses, with `InvalidValue`
+//!   before any launch and even on an empty output, a complex operand with a non-complex output
+//!   ("complex-to-real cast has no kernel") and mixed integer/float operands for every output
+//!   ("mixed integer/float operands have no kernel"). A complex output accepts mixed complex widths
+//!   and real/integer operands through component/widening casts. The error precedes the empty
+//!   short-circuit, and an error leaves the output untouched.
 //! - `vecdot`/`vecdot_from` (same dtype) run on a planned reduction kernel that checks its layouts
 //!   up front. It refuses a destination that is not a dense row-major run in shape order
 //!   (`InvalidLayout`; rank 0 is accepted), a contracted part that is not one
@@ -92,6 +119,24 @@
 //!   `UnImplemented` as well.
 //! - Only same-dtype `vecdot`/`vecdot_from` are implemented; the dtype-promoting `ext_vecdot` is
 //!   not.
+//! - `cross`/`cross_f` accept operands of any rank and arbitrary layouts (including transposed,
+//!   offset, broadcast and negative-stride views) and allocate a fresh dense output. When an
+//!   operand's collapsed layout needs more than four planned walk levels (the fifth unsquashable
+//!   axis, or an all-unit operand with `n != 1`), the launch takes a dedicated rank-generic
+//!   fallback kernel; the planned path for four levels is unchanged. The direct-device
+//!   `DeviceCrossAPI::cross` entry assumes a non-aliasing output with a nonzero stride on the
+//!   size-3 `axis`.
+//! - `tensordot`/`einsum` serve non-negative operand and output strides, offsets, transposed and
+//!   strided views, and extent-1 broadcast views as is. Rust layouts can carry negative strides
+//!   (flipped or stepped views, and a diagonal's summed stride may be negative); the entries add no
+//!   dedicated materialization for them. When a step runs, the descriptor's `InvalidValue` (`tensor
+//!   descriptor: negative stride ...`) is recorded as a rule decline, so the entries normally
+//!   return `UnImplemented` (`no serving compute rule`, with that refusal among the reasons); only
+//!   the low-level `cutensor_wrap` API returns the descriptor's `InvalidValue` directly. Incidental
+//!   copies: the stride-0 broadcast retry can copy all operands on a decline and accept a negative
+//!   operand (the output is never copied), and mixed-dtype `ext_tensordot` can copy a
+//!   differing-dtype operand through its cast; zero-extent short-circuits run before descriptors.
+//!   The alias rule is unchanged (operands may not be the output; overlap is not checked).
 //! - Half and bfloat16 are served by `neg` and by `vecdot` (which accumulates in the output type),
 //!   but `ext_neg` and the remainder family (`rem`, consuming forms) keep the `CudaArith` bound,
 //!   which excludes half; half `ext_neg`/remainder support is deferred.
@@ -103,7 +148,30 @@
 //! - `fill`/`ones`/`zeros` take the kernel path for every supported dtype (complex included).
 //! - `matmul` of operands with different dtypes (`matmul_from`/`matmul_with_output`, which have no
 //!   `Mul` bound) casts each operand to the output type in the naive kernel: no copy, and no cuBLAS
-//!   driver. Same-dtype `f32`, `f64`, complex and half products run on cuBLAS.
+//!   driver. Mixed complex widths (`c32 @ c64 -> c64`, `c64 @ c64 -> c32`) and real/int/half
+//!   operands into a complex or half output are likewise valid and cast in the naive kernel;
+//!   same-dtype `f32`, `f64`, complex and half products run on cuBLAS. A complex operand with a
+//!   non-complex output is refused at run time (`InvalidValue`, "cuda matmul: no kernel for triple
+//!   ...") before the empty short-circuit and before rule validation; resolution returns the same
+//!   `Err(InvalidValue)`. bool triples are absent from execution at compile time and refused by
+//!   resolution. Direct `matmul` and `matmul_uninit` share the guard, and an error leaves the
+//!   output untouched. A mixed-dtype product (`TypeId` full-triple inequality, so `i64 @ isize ->
+//!   isize` counts even though both share one C type name) that actually completes on the naive
+//!   kernel prints one backend-only stderr notice per backend per process; resolution, empty
+//!   outputs and error paths stay silent, same-dtype naive routes do not warn, and the notice is
+//!   independent of `trace_matmul`. The gate is private to each backend crate: CUDA and HIP share
+//!   the matmul source but compile their own copy of the gate, and each BLAS device crate compiles
+//!   its own inline gate, so a process linking several backends can print one line from each while
+//!   later calls on one backend stay silent.
+//! - The naive matmul driver has no batch-rank cap. When naive is selected (forced, or after the
+//!   earlier drivers decline), raw batch rank over 16, a batch extent over `i32::MAX`, or a flat
+//!   grid above the shared block-count cap (`u32::MAX / BLOCK`, 16,777,215 blocks at `BLOCK = 256`,
+//!   valid on CUDA and HIP) runs on the runtime-rank grid-stride fallback with `u64` shape/stride
+//!   arrays and a capped grid; the templated fast path covers raw batch rank at most 16 within that
+//!   cap. Under the default chain cuBLAS may serve an affine or all-singleton rank-17 batch first;
+//!   non-affine rank-17 batches, forced naive and rank-17 stacked `matrix_power` use the fallback.
+//!   `resolve` accepts every rank and reports naive `Ran` with zero workspace for the fallback;
+//!   only batch-shape or element-count overflow is an `InvalidLayout` error.
 //!
 //! # What is implemented
 //!
@@ -113,7 +181,7 @@
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow`/`maximum`/`minimum`/`floor_divide` with family-specific dtype bounds (`maximum`/`minimum`/`floor_divide` have real outputs and exclude half/complex/bool-only), promoting `atan2`/`copysign`/`hypot`/`nextafter` with real float outputs and bool/integer tensor widening (same-dtype `logaddexp` unchanged), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
 //! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; explicit-dtype `sum`/`prod` accept CPU-compatible integer/float/complex output accumulators, while `mean`/`var`/`std` keep real-float outputs; `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), and plain plus explicit-dtype `cumsum`/`cumprod` |
-//! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, `pack_tri`/`unpack_tri` (every supported dtype; unpack is the CPU `ComplexFloat` set), and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
+//! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel with a runtime-rank fallback for arbitrary batch rank; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, `pack_tri`/`unpack_tri` (every supported dtype; unpack is the CPU `ComplexFloat` set), and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
 //! | indexing | `index_select`, `index_put` (the last occurrence in a host `indices` list wins on duplicates), `array_index` (integer and boolean-mask indexers), `array_index_assign` (including `mask_assign`), `mask_select`, `mask_fill` and `nonzero`; see *Indexing and searching* for order, dtype and accepted-cost details |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |

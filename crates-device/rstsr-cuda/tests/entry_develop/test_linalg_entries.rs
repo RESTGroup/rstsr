@@ -1595,4 +1595,53 @@ fn empty_systems_take_the_early_returns() {
     assert!(crate::rt_backend::linalg::poisoned_f(&dev).unwrap().is_none(), "empty systems leave no failure record");
 }
 
+/// `matrix_power` over a non-affine rank-17 stack reaches the runtime-rank naive fallback and
+/// matches CPU exponentiation-by-squaring for f64 and c64.
+#[test]
+fn matrix_power_rank17_nonaffine_stack() {
+    require_device!();
+    let mut dev = DeviceCuda::new(0);
+    dev.set_default_order(RowMajor);
+    let dcpu = DeviceCpuSerial::default();
+    let (m, batch) = (2usize, 16usize);
+    // 17 batch axes `[2, 2, 1×13, 2, 2]`; swapping the first two batch axes makes the batch
+    // strides non-affine, so the accelerated matmul drivers decline and the naive fallback serves.
+    let mut shape = vec![2usize, 2];
+    shape.extend(std::iter::repeat_n(1usize, 13));
+    shape.extend([2usize, 2]);
+    shape.extend([m, m]);
+    let mut perm: Vec<isize> = (0..shape.len() as isize).collect();
+    perm.swap(0, 1);
+
+    // Exact integer-valued entries: every product and sum is exact, so equality is bit-for-bit.
+    let ints = |count: usize, seed: usize| -> Vec<f64> {
+        (0..count).map(|i| (((i * 7 + seed * 5 + 3) % 5) as f64) - 2.0).collect()
+    };
+    let fbase: Tensor<f64, DeviceCpuSerial, IxD> =
+        rt::asarray((ints(batch * m * m, 1), &dcpu)).into_shape(shape.clone());
+    let a_cpu = fbase.transpose(perm.clone());
+    let a_gpu = a_cpu.to_device(&dev);
+    let got = rt::linalg::matrix_power_f((a_gpu.view(), 3)).expect("matrix_power rank-17 non-affine f64");
+    let sq = rt::matmul(&a_cpu, &a_cpu);
+    let want = rt::matmul(&sq, &a_cpu);
+    assert_eq!(host_nd(&got), host_nd(&want), "f64 matrix_power(3), rank-17 non-affine");
+    let got2 = rt::linalg::matrix_power_f((a_gpu.view(), 2)).expect("matrix_power(2) rank-17 f64");
+    assert_eq!(host_nd(&got2), host_nd(&sq), "f64 matrix_power(2), rank-17 non-affine");
+
+    let cdata: Vec<Complex<f64>> = (0..batch * m * m)
+        .map(|i| {
+            let re = (((i * 3 + 1) % 5) as f64) - 2.0;
+            let im = (((i * 5 + 2) % 5) as f64) - 2.0;
+            Complex::new(re, im)
+        })
+        .collect();
+    let cbase: Tensor<Complex<f64>, DeviceCpuSerial, IxD> = rt::asarray((cdata, &dcpu)).into_shape(shape);
+    let c_cpu = cbase.transpose(perm);
+    let c_gpu = c_cpu.to_device(&dev);
+    let cgot = rt::linalg::matrix_power_f((c_gpu.view(), 3)).expect("matrix_power rank-17 non-affine c64");
+    let csq = rt::matmul(&c_cpu, &c_cpu);
+    let cwant = rt::matmul(&csq, &c_cpu);
+    assert_eq!(host_nd(&cgot), host_nd(&cwant), "c64 matrix_power(3), rank-17 non-affine");
+}
+
 /* #endregion */

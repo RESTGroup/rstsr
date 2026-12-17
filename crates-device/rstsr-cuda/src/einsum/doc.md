@@ -75,7 +75,9 @@ let d = rt::tensordot(&a, &b, 1); // the rstsr-core entry, the same engine
 
 Everything is the **overwrite form**: the output is written by the final step, never
 accumulated into, and the previous contents are never read (`NaN`s do not leak). A user output
-may be a strided view, as long as it is not a broadcast view and its shape is the contraction's:
+may be a strided view, as long as it is not a broadcast view, its shape is the contraction's, and
+its strides are non-negative: a negative-stride output is refused when a step runs (see [Layouts
+and the default order](#layouts-and-the-default-order)).
 
 ```rust
 # use rstsr::prelude::*;
@@ -107,8 +109,9 @@ or when `libcutensor` is not loadable.
 
 With the path optimizer, three or more operands are contracted as a chain of pairwise steps, in
 the order `opt-einsum-path` chooses; the intermediates are fresh contiguous tensors and the last
-step writes the output directly, at any strides. (`optimize = false` instead runs three operands as
-one cuTENSOR trinary contraction, see [the contraction path](#the-contraction-path).)
+step writes the output directly, at any non-negative strides. (`optimize = false` instead runs
+three operands as one cuTENSOR trinary contraction, see [the contraction
+path](#the-contraction-path).)
 
 ```rust
 # use rstsr::prelude::*;
@@ -164,6 +167,12 @@ operands are **prepared**, not by a different kernel:
 | every label kept, reordered (`"ij->ji"`, `"ij->ij"`) | a **permutation** step (an identity permutation is a copy) |
 | zero extents | short-circuited before any step: an empty output needs no write; a summed label of extent 0 fills the output with zeros |
 
+Rust layouts may carry negative strides (flipped or stepped views), and a diagonal's summed
+stride may be negative; the engine adds no dedicated materialization for them. When a step runs,
+the descriptor's `tensor descriptor: negative stride ...` refusal is recorded as a decline and
+surfaces as `UnImplemented` (`no serving compute rule`) unless an incidental copy applies; see
+[Layouts and the default order](#layouts-and-the-default-order).
+
 A label that appears in the output but in no input (`"i->ij"`, NumPy's broadcast-up) is **refused**
 as a malformed subscript: `opt-einsum-path`'s parser rejects it, as tblis does. An operand whose
 term has a different number of labels than the operand has dimensions is refused, as is a
@@ -184,9 +193,10 @@ one-shots of their own family; nothing is routed to the matmul chain.
 One or two operands give one step. Three or more give a chain of **pairwise** steps, each
 contracting two operands of the shrinking list into a fresh contiguous intermediate, whose
 subscript is the two inputs' labels minus the summed ones; the last step's output is the user's
-subscript, written into the output directly (allocated or given, at any strides). Intermediates
-are of the operand dtype and contiguous in the device default order. The path decides the
-*order* only; how each step runs is the engine's.
+subscript, written into the output directly (allocated or given, at any non-negative strides; a
+negative-stride output is refused when a step runs — see [Layouts and the default
+order](#layouts-and-the-default-order)). Intermediates are of the operand dtype and contiguous in
+the device default order. The path decides the *order* only; how each step runs is the engine's.
 
 `optimize = false` is `opt-einsum-path`'s `NoOptimize`: one step holding every operand, no
 intermediate. Two operands run as a contraction and three as one cuTENSOR **trinary contraction**
@@ -279,12 +289,13 @@ is not built; the precedence, when it is, is per-call over device flags over the
 A descriptor is a symbol of the loaded `libcutensor`, and which symbols exist depends on its
 version (`9X16BF` from 2.2, `8XINT8` from 2.4, `4X16F` from 2.5, ...). A rule whose descriptor
 symbol the library lacks does not fit: the rule list advances, naming the missing symbol — there
-is no silent downgrade to the strict descriptor. Likewise, a step whose plan cuTENSOR declines
-under the rule's descriptor makes the rule not fit and the list advances; the one retry inside a
-rule is the stride-0 materialization of a broadcast operand (a layout retry, the descriptor
-stays the rule's own). Only when every rule is exhausted is an error raised, naming the step,
-the output type and every attempted rule with its reason, and suggesting
-`ComputePolicy::Effective`. Each attempt is visible in [the trace](#trace_einsum):
+is no silent downgrade to the strict descriptor. Likewise, a step whose descriptor or plan
+cuTENSOR declines under the rule's descriptor makes the rule not fit and the list advances; the
+one retry inside a rule is the stride-0 layout retry: after a decline, when any operand plan has a
+stride-0 broadcast axis, all operands are materialized into contiguous temporaries (the descriptor
+stays the rule's own). Only when every rule is exhausted is an error raised, naming the step, the
+output type and every attempted rule with its reason, and suggesting `ComputePolicy::Effective`.
+Each attempt is visible in [the trace](#trace_einsum):
 
 ```text
 cuda einsum: rule#0 (Emulated) does not fit: 8XINT8 FP64 emulation requires compute capability 9.0 or newer (Hopper; the vendor's documented requirement, no runtime query exists)
@@ -323,15 +334,24 @@ is the overwrite form, `alpha = 1`, `beta = 0`, and cuTENSOR's `C` is the output
 
 For each operand, the engine builds the layout cuTENSOR sees from the operand's layout and the
 term: a diagonal (summed strides), a broadcast (stride 0 on the extent-1 axis, widened to the
-larger extent), otherwise the operand's own strides, which may be anything non-negative —
-transposed, strided, offset views are served as is, and no operand is copied to make it
-contiguous. The output of the final step is written at the output view's strides, whatever they
-are. An operand may not be the output (`einsum_from` documents it; overlap is not checked).
+larger extent), otherwise the operand's own strides. Non-negative strides — transposed, strided,
+offset views — are served as is, and no operand is copied to make it contiguous. A prepared layout
+may carry negative strides (a flipped or stepped view, or a diagonal whose summed stride is
+negative); the engine adds no dedicated materialization for it: the descriptor raises
+`InvalidValue` (`tensor descriptor: negative stride ...`), the rule walk records that as a
+decline, and an exhausted list raises `UnImplemented` (`no serving compute rule`). The output of
+the final step is written at the output view's non-negative strides; a negative-stride output is
+refused the same way and is never materialized. The stride-0 retry and the mixed-dtype
+`ext_tensordot` cast can copy operand data incidentally (see [Layouts and the default
+order](#layouts-and-the-default-order)). An operand may not be the output (`einsum_from`
+documents it; overlap is not checked).
 
 The [decline ladder](#resolution-and-fallback) is the only retry: the resolved descriptor, then
-the strict one, then — on a cuTENSOR older than 2.6.0, which declines stride-0 inputs — a copy
-of the broadcast operands into contiguous temporaries and one more attempt. A decline enqueues
-nothing, so a retried step computes the same answer; an error after the ladder names the step.
+the strict one, then a layout retry after any decline when at least one prepared operand plan has
+a stride-0 broadcast axis. That retry copies **all** operands into contiguous temporaries (not
+only the broadcast ones) and attempts the rule once more, so a flipped co-operand can be
+materialized and accepted; the output is never copied. A decline enqueues nothing, so a retried
+step computes the same answer; an error after the ladder names the step.
 
 # The plan cache
 
@@ -360,8 +380,10 @@ compile; an integer contraction on this device is `rt::matmul`'s naive kernel or
 
 [`rt::ext_tensordot`] is the mixed-dtype entry: each operand is cast to the promoted type with
 `astype` first (`f32 × f64 → f64`, `i32 × f64 → f64`, ...; no copy when an operand already has
-the promoted type), and the same-dtype step runs. The two native cuTENSOR mixed-storage
-contractions are not used. [`DeviceExtTensordotAPI`] is the trait behind it.
+the promoted type), and the same-dtype step runs. Because the cast of a differing-dtype operand
+allocates a dense copy, its negative strides can disappear before the descriptor sees them; an
+operand already in the promoted type is borrowed and keeps its strides. The two native cuTENSOR
+mixed-storage contractions are not used. [`DeviceExtTensordotAPI`] is the trait behind it.
 
 # Conjugation
 
@@ -381,14 +403,28 @@ the one-shots, and the refusals named before any cuTENSOR call. Its module page 
 
 # Layouts and the default order
 
-Input operands may have any strides the engine can express as a cuTENSOR tensor descriptor:
-non-negative strides of any pattern, an offset, an extent-1 axis with stride 0. A reversed view
-(a negative stride) cannot exist on this crate (`Layout::new` refuses negative strides), and the
-wrapper refuses one at descriptor creation as well. The output may be any non-broadcast mutable
-view of the contraction's shape. The subscripts name the axes, not their storage order, so an
+Input operands may have any layout the tensor descriptor accepts: non-negative strides of any
+pattern, an offset, an extent-1 axis with stride 0, or a broadcast view with a stride-0 axis of
+extent over 1. Rust layouts do carry negative strides — a flipped or stepped view, and a diagonal
+whose summed stride may be negative. The entries add no dedicated negative-stride materialization
+and never materialize the output: when the library is loaded and a non-empty step carries a
+negative stride into descriptor creation, that descriptor raises `InvalidValue` (`tensor
+descriptor: negative stride ...`), the rule walk records it as a decline, and an exhausted list
+surfaces `UnImplemented` (`... has no serving compute rule (attempted: ...)`) with the descriptor
+refusal among its reasons. Only the low-level [`cutensor_wrap`](crate::cutensor_wrap) API surfaces
+that descriptor `InvalidValue` directly. Two existing materializations can incidentally copy a
+negative input: after a decline on a step where any prepared operand plan has a stride-0 broadcast
+axis, the layout retry copies **all** operands into contiguous temporaries (a flipped co-operand
+can be accepted; the output is never copied, so a flipped output is still refused); and
+mixed-dtype [`rt::ext_tensordot`] casts an operand whose dtype differs from the promoted type into
+a dense copy, losing its negative strides, while an operand already in the promoted type is
+borrowed and follows the normal refusal. The zero-extent short-circuits noted above run before any
+descriptor, so an empty output or a zero-extent summed label returns without that refusal. The
+output may be any non-broadcast mutable view of the contraction's shape with non-negative strides
+unless a short-circuit returns first. The subscripts name the axes, not their storage order, so an
 operand or a given output may be in any order. An allocating entry follows the device default
-order for its fresh output and intermediates; a view in another order is a strided output like
-any other.
+order for its fresh output and intermediates; a view in another order is a strided output like any
+other.
 
 # Resources and thread safety
 

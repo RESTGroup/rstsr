@@ -110,9 +110,10 @@ crates share one physical implementation; see ADR-0018):
   finite domain excluding ±`f64::MAX` operands, and reproduce zero signs,
   infinity domination, and NaN class; `nextafter` matches non-NaN IEEE bits
   exactly (zero/subnormal/min-normal/MAX/infinity/equal and FTZ boundaries) with
-  NaN class only. `hypot(±f64::MAX, finite nonzero)` is `+inf` on CUDA libdevice,
-  while the CPU and measured HIP return `f64::MAX`; the shared `test_ops_wave`
-  device test pins the per-backend expectation.
+  NaN class only. For small finite nonzero partners (`±1`, `±2`),
+  `hypot(±f64::MAX, y)` is `+inf` on CUDA libdevice, while the CPU and measured
+  HIP return `f64::MAX`; the shared `test_ops_wave` device test pins those rows
+  and the per-backend expectation.
   Half/complex and bool-only outputs remain excluded for
   `maximum`/`minimum`/`floor_divide`. Integer
   `floor_divide` returns zero for a zero divisor and the dividend for signed
@@ -154,7 +155,12 @@ crates share one physical implementation; see ADR-0018):
 - **Matmul**: all current routes (naive/tiled kernels, typed hipBLAS,
   `GemmEx`, hipBLASLt, and the special SYRK form) with the
   shared compute-policy vocabulary, route resolution and capability report
-  (`Display` of `ComputeCapabilities` names HIP libraries and `gfx` arch).
+  (`Display` of `ComputeCapabilities` names HIP libraries and `gfx` arch). A
+  mixed-dtype product that actually completes on the naive kernel prints a
+  per-backend one-time backend-only stderr notice (label `rstsr-hip`, at most
+  once per `rstsr-hip` per process; other backends linked in the same process
+  carry their own gates, and it is independent of `RSTSR_HIP_LOG` and
+  `RSTSR_HIP_GATE`); resolution queries, empty outputs and errors stay silent.
 - **Indexing and searching**: `index_select`, `index_put` (duplicate
   destinations keep the last occurrence in the host `indices` list),
   `array_index` (integer and boolean-mask indexers), `array_index_assign`

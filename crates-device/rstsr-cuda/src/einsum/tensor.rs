@@ -8,6 +8,17 @@
 //! `libcutensor` must be loadable — the entries decline by name otherwise,
 //! with no fallback engine.
 //!
+//! Rust layouts may carry negative strides (flipped or stepped views, and a
+//! diagonal's summed stride), and the entries add no dedicated materialization
+//! for them. A negative-stride operand or output reaches the tensor descriptor:
+//! its `tensor descriptor: negative stride ...` refusal is recorded as a rule
+//! decline, so the entry normally returns `UnImplemented` (`no serving compute
+//! rule`) with that refusal among the reasons; only the low-level
+//! [`cutensor_wrap`] API returns that `InvalidValue`
+//! directly. The pre-existing stride-0 broadcast retry can copy all operands on
+//! a decline and accept a negative operand; a negative output is never
+//! materialized. Zero-extent short-circuits run before descriptors.
+//!
 //! Conjugation is not a parameter: it is a `cutensor_wrap`
 //! one-shot with `CUTENSOR_OP_CONJ` (advanced usage; see the module doc of
 //! `einsum`).
@@ -49,7 +60,7 @@ where
     let problem = parse::parse(subscripts, &shapes)?;
     let out_shape = problem.output_shape();
 
-    // A user output: any strides, not a broadcast view, of the contraction's shape.
+    // A user output: non-negative strides (negative ones are refused), not a broadcast view.
     if let Some(out) = output.as_ref() {
         rstsr_assert!(
             !out.layout().is_broadcasted(),
@@ -128,6 +139,14 @@ where
 /// three, refused for four or more) and `memory_limit` bounds the largest
 /// intermediate it may plan (`None` for no bound).
 ///
+/// Operands may use any non-negative strides, offsets and transposed or
+/// strided views, or extent-1 broadcast views. A negative-stride operand reaches
+/// the tensor descriptor, whose `tensor descriptor: negative stride ...` refusal
+/// is normally reported as `UnImplemented` (`no serving compute rule`) with that
+/// refusal among the reasons; the module page covers the stride-0 broadcast
+/// retry that can copy operands on a decline and accept one. The entries add no
+/// dedicated negative-stride materialization.
+///
 /// This entry needs `libcutensor` (dlopened at first use) and declines by
 /// name when it is not loadable. Conjugation is not a parameter; it is a
 /// `cutensor_wrap` one-shot with `CUTENSOR_OP_CONJ`.
@@ -184,8 +203,11 @@ where
 }
 
 /// Perform an einsum contraction, writing the result into `output`
-/// (overwritten, any strides; not a broadcast view). The output's shape must
-/// match the contraction.
+/// (overwritten, any non-broadcast, non-negative strides; a negative-stride
+/// output is refused when a step runs — normally as `UnImplemented`, `no
+/// serving compute rule`, with the descriptor's `tensor descriptor: negative
+/// stride ...` refusal among the reasons). The output's shape must match the
+/// contraction.
 pub fn einsum_with_output<T, D>(
     subscripts: &str,
     operands: impl TensorViewListAPI<T, DeviceCuda>,
@@ -219,7 +241,10 @@ where
 
 /// Perform an einsum contraction in place: `self` is the output and is
 /// overwritten (the `rt::tblis` `einsum_from` shape). `self` may not appear
-/// among the operands.
+/// among the operands. `self` may be a strided view with non-negative strides;
+/// a negative-stride output is refused when a step runs — normally as
+/// `UnImplemented`, `no serving compute rule`, with the descriptor's
+/// `tensor descriptor: negative stride ...` refusal among the reasons.
 pub trait TensorCudaEinsumFromAPI<T>
 where
     T: CutensorDType,

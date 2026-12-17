@@ -97,9 +97,10 @@ tensor/tensor and both scalar roles across widths (`usize`/`isize`, >32-bit
 payloads), sequential planned/Generic cache roles, layouts, finite ULP grids
 with the agreed caps (f32/f64: atan2 4/2, hypot 2/4; agreed finite domain
 excluding ±`f64::MAX`), a compact FTZ-sensitive `nextafter` f32/f64 exact-bit
-block, and the backend-specific `hypot` boundary: `hypot(±f64::MAX, finite
-nonzero)` is `+inf` on CUDA libdevice while CPU and measured HIP return
-`f64::MAX`.
+block, and the backend-specific `hypot` boundary: for small finite nonzero
+partners (`±1`, `±2`), `hypot(±f64::MAX, y)` is `+inf` on CUDA libdevice while
+CPU and measured HIP return `f64::MAX` (the measured CUDA divergence at larger
+partners is recorded in the CUDA tests README).
 
 CUDA development files that stay CUDA-only, with the reason: `test_cutensor_wrap`
 (cuTENSOR API surface; this crate covers its wrapper in `test_hiptensor`),

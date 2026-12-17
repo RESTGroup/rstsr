@@ -395,10 +395,12 @@ macro_rules! impl_promoting_binary {
 /// Float output type of a promoting real special function.
 type SpecialFloat<TA, TB> = <<TA as DTypePromoteAPI<TB>>::Res as DTypeIntoFloatAPI>::FloatType;
 
-/// Cast both operands to the output float type and call the libdevice function at that width.
-/// `copysign` composes magnitude/sign bits directly: CUDA lowers the mixed-width libdevice
-/// call to arithmetic `±|x|`, which preserves a NaN magnitude's original sign. The f64
-/// half-word form is deliberate; a 64-bit `&` mask folds back into that arithmetic.
+/// Cast both operands to the output float type and call the libdevice function at that width
+/// (`hypot`/`hypotf` are the vendor functions; see the crate page for measured CPU/NumPy
+/// last-ULP/overflow-threshold differences and the complex `abs`/`sign` contract). `copysign`
+/// composes magnitude/sign bits directly: CUDA lowers the mixed-width libdevice call to arithmetic
+/// `±|x|`, which preserves a NaN magnitude's original sign. The f64 half-word form is deliberate; a
+/// 64-bit `&` mask folds back into that arithmetic.
 fn special_float_expr(fn_base: &str, tc: &str, ta: &str, tb: &str, x: &str, y: &str) -> Result<String> {
     let x = crate::kernels_ops::cast_expr_c(ta, tc, x)?;
     let y = crate::kernels_ops::cast_expr_c(tb, tc, y)?;
@@ -874,7 +876,8 @@ where
     }
 }
 
-/// `sign`: -1/0/1 (NaN->NaN floats; z/|z| complex).
+/// `sign`: -1/0/1 (NaN->NaN floats); complex follows CPU `ExtNum::ext_sign` (componentwise
+/// `z/|z|`, zero magnitude -> `+0`; magnitude follows the vendor `hypot`).
 impl<T, D> OpSignAPI<T, D> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>> + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>,

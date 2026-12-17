@@ -829,6 +829,11 @@ fn exhaustion_message(
 /// What one route attempt answered: the launch path enqueues and the resolve path queries.
 pub(crate) type RouteAttempt = core::result::Result<RunInfo, Refusal>;
 
+/// Whether a served route should trigger the mixed-dtype naive notice.
+fn serves_mixed_naive_notice<TA: 'static, TB: 'static, TC: 'static>(route: MatMulRoute) -> bool {
+    route == MatMulRoute::Naive && crate::matmul::notice::is_mixed_dtype_triple::<TA, TB, TC>()
+}
+
 /// The rule and route that served a problem.
 struct ServedRoute {
     rule: ResolvedRule,
@@ -916,7 +921,8 @@ fn walk_rules(
 /// The rule list is the per-call list when `override_modes` is `Some`, else the device's
 /// `compute_fallback` entries for the output type; an empty list resolves to the built-in
 /// `[Effective]`. A rule that does not fit the triple advances silently; exhausting the list is an
-/// error carrying every rule's reason.
+/// error carrying every rule's reason. When a mixed-dtype triple is served by the naive route, the
+/// per-backend one-time stderr notice is emitted after the route succeeds; resolution is silent.
 pub(crate) fn dispatch<TA, TB, TC, TBuf>(
     p: &Problem<'_, TA, TB, TC, TBuf>,
     flags: &crate::flags::CudaRuntimeFlags,
@@ -956,7 +962,10 @@ where
         // trace
         |attempt| trace_attempt(p, flags, attempt),
     )?;
-    if served.is_some() {
+    if let Some(served) = served {
+        if serves_mixed_naive_notice::<TA, TB, TC>(served.route) {
+            crate::matmul::notice::notify_mixed_naive_matmul::<TA, TB, TC>(env!("CARGO_PKG_NAME"));
+        }
         return Ok(());
     }
     let message = exhaustion_message(&p.geom, &triple_name::<TA, TB, TC>(), output_name, &attempts, flags);
@@ -1013,6 +1022,9 @@ where
     TB: CudaDType,
     TC: CudaDType,
 {
+    // Dtype validity mirrors execution: an invalid triple is an `InvalidValue` request error, not a
+    // resolution decline.
+    naive::validate_triple(TA::CNAME, TB::CNAME, TC::CNAME)?;
     let output = OutputType::of_type::<TC>();
     let output_name = dtype_name::<TC>();
     let triple = triple_name::<TA, TB, TC>();
@@ -1492,5 +1504,24 @@ mod tests {
         assert_eq!(core::mem::align_of::<num::Complex<f64>>(), 8);
         assert_eq!(core::mem::align_of_val(&a), 16);
         assert_eq!(&a.0 as *const _ as usize, &a as *const _ as usize);
+    }
+
+    /// Only a mixed triple served by the naive route triggers the one-time notice.
+    #[test]
+    fn mixed_naive_notice_route_gate() {
+        let routes = [
+            MatMulRoute::Syrk,
+            MatMulRoute::CublasLt,
+            MatMulRoute::CublasEx,
+            MatMulRoute::Cublas,
+            MatMulRoute::Tiled,
+            MatMulRoute::Naive,
+        ];
+        for route in routes {
+            assert_eq!(serves_mixed_naive_notice::<f32, f64, f64>(route), route == MatMulRoute::Naive);
+            assert_eq!(serves_mixed_naive_notice::<half::f16, half::f16, f32>(route), route == MatMulRoute::Naive);
+            assert!(!serves_mixed_naive_notice::<f64, f64, f64>(route));
+            assert!(!serves_mixed_naive_notice::<half::f16, half::f16, half::f16>(route));
+        }
     }
 }
