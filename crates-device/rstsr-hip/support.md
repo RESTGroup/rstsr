@@ -323,17 +323,29 @@ prefix of `s` above the effective cutoff. A tall matching-order mutable `a` is
 consumed in place by the `GESVD` call through the shared CUDA source path; a
 wide or mismatched-order `a`, an immutable operand and a broadcast input are
 copied and left untouched; `b` is only read. `compute_fallback` is resolved per
-driver call (on HIP, hipSOLVER
-accepts `Effective` only, so an `Emulated` or `Reduced` head is refused by the
-GESVD route unless rescued by `Effective`), and `WorkspacePolicy` applies only
-to the matmul; a failure after GESVD has written a tall `a` in place is not
-rolled back. Zero-size slices and empty batches perform no GESVD, matmul or
-host copy; each non-zero slice reads `S` to the host once (four host reads
-under `linalg_check_info`, including the GESVD `info` read-backs).
+driver call; hipSOLVER accepts `Effective` only, so a `Reduced`, `Emulated`,
+`Performant` or `Pedantic` head is refused at the GESVD rule gate unless
+rescued by `Effective`. `WorkspacePolicy` applies only to the matmul. The
+shared entry has no rollback path, so a failure after GESVD has written a tall
+`a` in place would not roll it back; the deterministic partial-failure cell
+requires f64 `Emulated` and is CUDA-only (hipSOLVER has no f64 `Emulated`
+trigger), so HIP makes no runtime no-rollback claim. Zero-size slices and empty
+batches perform no GESVD, matmul or host copy; each non-zero slice reads `S` to
+the host once (four host reads under `linalg_check_info`, including the GESVD
+`info` read-backs).
 
 The composite logic and its normal-range band, ownership cells, policy and
 nonfinite behavior are shared with the CUDA linalg source through the
-`src/linalg` symlink; the CUDA 13.4 measurements documented there are not a
+`src/linalg` symlink. `entry_develop::test_linalg_lstsq` wires the shared
+backend-neutral cells (12 default plus the `alloc_trace` witness: normal-range,
+scaled/near-consistent, graded and discriminating default-`rcond`/truncated-`x`,
+nonfinite `A`/`B` and `S`-guard/slice attribution, zero-size/k=0, ownership and
+NaN-`rcond`) into HIP; `entry_develop::test_linalg_lstsq_policy` is HIP-owned
+and covers default f32/f64, all four GESVD policy refusals, `Effective` rescue,
+f32 `Emulated` and `verify_compute` first-family behavior with ownership/padding
+and no-poison assertions. The CUDA-only `test_linalg_lstsq_cuda` large-`m` cell
+and `test_linalg_policy` deterministic no-rollback/policy allocation witnesses
+are not HIP measurements. The CUDA 13.4 measurements documented there are not a
 HIP accuracy or performance claim.
 
 ## Current refusals
@@ -426,6 +438,7 @@ standard `eig`/`eigvals`), `entry_develop` (HIP contracts: expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
 contracts, direct indexing/searching hardware coverage, GEMM workspace selection,
+the shared `lstsq` development cells and HIP-owned `lstsq` policy coverage,
 hipTensor capability probing, and
 mandatory two-GPU coverage),
 `tests_issues` (backend regressions). Commands, exclusions and expected

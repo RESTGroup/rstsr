@@ -22,7 +22,13 @@ tree (thin `GESVD` + device matmul, no vendor `GELSD` builder or driver). The
 normal-range contract, the clamped cutoff/rank rule, the guarded `S` path and
 the in-place/ownership behavior are in the CUDA linalg docs; on HIP the
 `GESVD` seam uses hipSOLVER's typed `?gesvd` entries, and hipSOLVER accepts
-`Effective` compute rules only.
+`Effective` compute rules only. The shared development cells cover the
+normal-range, ownership, nonfinite and `rcond` contracts on both entries; the
+HIP-owned policy test covers default f32/f64, GESVD rule-gate refusals
+(`Reduced`, `Emulated`, `Performant`, `Pedantic`) and `Effective` rescue. The
+deterministic no-rollback partial-failure and policy allocation-witness cells
+remain CUDA-only because hipSOLVER is `Effective`-only, so no HIP no-rollback
+runtime claim is made.
 
 ```rust
 use rstsr::prelude::*;

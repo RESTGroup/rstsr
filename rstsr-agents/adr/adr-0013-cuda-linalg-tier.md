@@ -231,8 +231,9 @@ body was 206 tests over the twenty-three entries, and the `entry_develop`
 body carries the default failure policy, the pivot kit and the source
 ratchets. Later waves add `eig`/`eigvals` and the 2026-12-17 amendment adds
 `lstsq`: `entry_linalg_cuda` now lists 256 tests over the twenty-six entries
-and `entry_develop` lists 463 (default features, measured 2026-12-17; the
-`--lib` helper suite adds the `rcond`/rank-boundary tests).
+and `--lib` lists 378, while `entry_develop` lists 467 (477 with
+`alloc_trace`; default features, measured 2026-12-17; the `--lib` helper suite
+adds the `rcond`/rank-boundary tests).
 
 ## Considered
 
@@ -440,10 +441,19 @@ slice, and the allocated outputs and GESVD factors are dropped. Only a NaN
 route only: 12 shared `lstsq` conformance tests (f64/c64) from
 `entry_linalg_cuda`, the CUDA `f32`/`c32` shared contract in
 `entry_develop/test_linalg_entries.rs`, the normal-range/nonfinite/ownership/
-slice-attribution/policy/allocation cells, the discriminating default-`rcond`/
-truncated-`x` fixture and the zero-size/k=0/nonfinite-`B` cells in
-`entry_develop/test_linalg_lstsq.rs` and `test_linalg_policy.rs` (including
-the `alloc_trace` witness), and the parity ratchets. The source is compiled
-for HIP through the existing symlinks and its shared conformance cells are
-wired into `entry_linalg_hip`; the measurements above are CUDA 13.4 results and
-do not constitute a HIP accuracy, performance or nonfinite claim.
+slice-attribution cells, the discriminating default-`rcond`/truncated-`x`
+fixture and the zero-size/k=0/nonfinite-`B` cells in
+`entry_develop/test_linalg_lstsq.rs` (shared by the CUDA and HIP entries, 12
+default cells plus the `alloc_trace` witness), and the policy/no-rollback/
+allocation cells in `entry_develop/test_linalg_policy.rs` (CUDA-only f64
+`Emulated` trigger). The CUDA-only large-`m` default-clamp cell is in
+`entry_develop/test_linalg_lstsq_cuda.rs`. The HIP entry compiles the shared
+`test_linalg_lstsq` cells and the shared conformance modules, and owns
+`rstsr-hip/tests/entry_develop/test_linalg_lstsq_policy.rs` for default
+f32/f64, GESVD rule-gate refusals (`Reduced`, `Emulated`, `Performant`,
+`Pedantic`), `Effective` rescue, f32 `Emulated` and `verify_compute`
+first-family behavior. The deterministic no-rollback partial-failure and policy
+allocation-witness cells remain CUDA-only because hipSOLVER is `Effective`-only
+and has no f64 `Emulated` trigger; no HIP no-rollback claim is made. Together
+with the parity ratchets, the CUDA 13.4 measurements above are not a HIP
+accuracy, performance or nonfinite claim.

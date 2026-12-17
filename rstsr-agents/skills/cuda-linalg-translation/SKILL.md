@@ -473,10 +473,15 @@ info.report(&device, a.view())?;
   in `linalg/doc.md` (*The `lstsq` composite route*) and ADR-0013's 2026-12-17
   amendment. Validate a change to this route with the shared `func_f64`/
   `func_c64` `lstsq` modules (wired into both CUDA and HIP shared entries), the
-  CUDA `entry_develop/test_linalg_lstsq.rs`, the shared `test_linalg_entries.rs`
-  cells, and the policy/allocation cells in `test_linalg_policy.rs`; the
-  device file includes the discriminating default-`rcond`/truncated-`x` fixture
-  and the zero-size/k=0 nonfinite cells.
+  shared `entry_develop/test_linalg_lstsq.rs` (12 default cells plus the
+  `alloc_trace` witness, symlinked into HIP), the shared `test_linalg_entries.rs`
+  cells, the CUDA-only `test_linalg_lstsq_cuda.rs` large-`m` cell, the CUDA-only
+  policy/no-rollback/allocation cells in `test_linalg_policy.rs`, and the
+  HIP-owned `test_linalg_lstsq_policy.rs` default/refusal/`Effective`-rescue
+  coverage. The deterministic no-rollback failure and policy allocation
+  witnesses require CUDA's f64 `Emulated` trigger and stay CUDA-only; the shared
+  file includes the discriminating default-`rcond`/truncated-`x` fixture and the
+  zero-size/k=0 nonfinite cells.
 - **Standard `eig`/`eigvals` are a declared mixed-representation exception.**
   They require CUDA 12.6 Update 2 (cuSOLVER 11.7) or newer at run time and the
   runtime-resolved generic `Xgeev` symbols; the linked `dynamic-linking`

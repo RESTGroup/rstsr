@@ -85,6 +85,7 @@ mod test_kernels;
 mod test_linalg_builders;
 mod test_linalg_eig;
 mod test_linalg_entries;
+mod test_linalg_lstsq;
 mod test_matmul_forms;
 mod test_matmul_naive;
 mod test_matmul_tiled;
@@ -99,6 +100,7 @@ mod test_eigh_manifest;
 mod test_gemm_workspace;
 #[cfg(feature = "hiptensor")]
 mod test_hiptensor;
+mod test_linalg_lstsq_policy;
 mod test_linalg_nonfinite;
 mod test_linalg_refusals;
 mod test_linalg_symmetric_coverage;

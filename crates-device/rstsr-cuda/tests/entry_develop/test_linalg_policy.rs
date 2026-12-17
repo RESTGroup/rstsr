@@ -918,7 +918,9 @@ fn assert_padded_destroyed(
 /// rule gate (after transient output and GESVD allocations, which are dropped),
 /// `[Reduced(Tf32), Effective]` serves the call; cuSOLVER's
 /// `Emulated` refusal under `verify_compute` leaves the mutable operand and `b`
-/// untouched, and `[Emulated, Effective]` rescues it. `WorkspacePolicy::None`
+/// untouched (the generic no-emulation-verification refusal when f64 emulation
+/// is unavailable on CUDA 12.8.2/13.1), and `[Emulated, Effective]` rescues it.
+/// `WorkspacePolicy::None`
 /// with `MatMulDrivers::CUBLAS` fails deterministically at the second driver
 /// (matmul) after GESVD wrote in place, with no rollback; appending `Effective`
 /// rescues the whole call. The no-rollback cells require f64 `Emulated`, which
@@ -978,8 +980,9 @@ fn lstsq_composite_policy_cells() {
         assert!(crate::backend::linalg::poisoned_f(&d).rstsr_unwrap().is_none(), "rescued call records no poison");
     }
 
-    // 3. Emulated under verify_compute: cuSOLVER refuses readback; operand unchanged. Appending
-    //    Effective rescues under the same verify_compute flag.
+    // 3. Emulated under verify_compute: the gate refuses (generic no-emulation-verification refusal
+    //    when f64 emulation is unavailable); operand unchanged. Appending Effective rescues under
+    //    the same verify_compute flag.
     let emulated_f64 = caps.supports(ComputeOpFamily::Cusolver, OutputType::F64, ComputePolicy::Emulated);
     for order in [RowMajor, ColMajor] {
         let ld = match order {
@@ -1002,7 +1005,10 @@ fn lstsq_composite_policy_cells() {
         if emulated_f64 {
             assert!(msg.contains("verify_compute"), "Emulated refusal under verify_compute: {msg}");
         } else {
-            assert!(msg.contains("compute capability") || msg.contains("fixed-point"), "Emulated cap refusal: {msg}");
+            assert!(
+                msg.contains("no emulation verification readback or capability bit"),
+                "Emulated cap refusal: {msg}"
+            );
         }
         assert!(raw_f64(&a) == a_before, "Emulated refusal leaves a untouched ({order:?})");
         assert_eq!(host2(&b), b_before, "Emulated refusal leaves b untouched ({order:?})");
