@@ -79,6 +79,15 @@ in-range mixed casts and exact-bit same-dtype stores, foreign-stream ordering,
 alloc-trace witnesses, capacity canaries and error/no-write cases; the HIP
 entry links the same source.
 
+`test_kernels` also covers the unraveled argmin/argmax hardware contract against
+the CPU authority: the common accepted matrix (`_all`, `_axes` k = 1 and k > 1,
+`_with_args`/keepdims, `None`), layout parity with the raveled `arg*_axes` rows,
+ties and plain NaN handling, the ordered dtype matrix, F-order `[1, 0]`
+acceptance, stepped/offset/negative-stride single-axis layouts, 0-D/k = 0/empty
+outputs, caller-order/gapped/transposed refusals, `to_contig` nuance,
+empty-contraction `InvalidLayout` parity, structured axis errors, and the
+multi-axis coordinate-decomposition foreign-stream guard.
+
 `test_kernels` also carries the shared cross-parity cells for the rank-generic
 fallback: rank-6 permuted/flipped operands in both orders for `f64`, `f32`,
 `i32` and `c64`, a multi-block launch, a planned negative-stride rank-5 case
@@ -185,7 +194,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (422 tests)
+## Enabled subset (437 tests)
 
 | Category | Shared files |
 |---|---|
@@ -197,7 +206,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
-| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_dtype`, `test_std`, `test_sum`, `test_var` |
+| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_args`, `test_reduce_dtype`, `test_std`, `test_sum`, `test_unraveled_arg`, `test_var` |
 | `searching` | `test_nonzero` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
@@ -222,8 +231,8 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
 | `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
-| `reduction` | `test_reduce_args` | the unraveled-arg reduction (index-tuple output) is deferred by name; the file names no host closures |
 | `reduction` | `test_reduce_stride0` | whole-array and mixed-axis contractions combining stride-1 and stride-0 axes are refused as not one contiguous block; the complete file is 2/4 on CUDA hardware |
+| `reduction` | `test_unraveled_arg_cpu` | CPU-general layouts (unsorted/gapped caller axes, transposed full reductions, multi-axis negative strides) are outside the CUDA caller-order gate; the enabled `test_unraveled_arg` file covers the common accepted matrix and the hardware suite covers refusals |
 | `indexing` | `test_put_along_axis`, `test_take_along_axis` | device index buffers would need a range read-back on every call, and no core caller needs them; host/array indices and masks are enabled |
 | `searching` | `test_nonzero_custom`, `test_searchsorted` | custom `ExtZero` predicates and `i128`/`u128` are outside the CUDA dtype set; `searchsorted` is not implemented |
 | `set` | all files | `unique_*` and `isin` are not implemented |
@@ -232,14 +241,17 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 
 ## Runtime skips
 
-`TESTCFG` skips two tests whose *result* belongs to an implemented function but
-whose layout is not accepted by the CUDA arg-reduction kernel:
+`TESTCFG` skips three tests whose *result* belongs to an implemented function but
+whose layout is not accepted by the CUDA reduce/arg-reduction planner:
 
 - `reduction::custom_argmax_nan::test_nan_skipped`
 - `reduction::custom_argmin_nan::test_nan_skipped`
+- `reduction::custom_with_args::test_sum_keepdims_3d_gapped`
 
-The kernel rejects a non-C-contiguous contracted operand and asks the caller to
-`to_contig` first; the core test intentionally exercises the strided case.
+The two arg tests exercise a non-C-contiguous contracted operand, and the sum
+test reduces gapped axes `[0, 2]` of a C-contiguous 3-D tensor; the kernel
+requires one contiguous block (or caller-order C-order for arg rows) and asks
+the caller to `to_contig` where that helps.
 
 ## Notes
 

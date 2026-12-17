@@ -38,10 +38,12 @@
 //! This module is only the *fold-shaped* rows. The others are implemented, but in modules of their
 //! own, because each needs something this one does not have:
 //!
-//! - **`OpArgMinAPI`, `OpArgMaxAPI`, `OpNanArgMinAPI`, `OpNanArgMaxAPI`** — [`crate::arg_ops`] on
-//!   top of `kernels::reduce_arg`. The accumulator is a `(value, index)` pair that must move
-//!   together, the empty state is not an identity value, and the index has to be raveled in the
-//!   *logical* order, which is a precondition this module never has to state.
+//! - **`OpArgMinAPI`, `OpArgMaxAPI`, `OpNanArgMinAPI`, `OpNanArgMaxAPI`**, and the unraveled
+//!   **`OpUnraveledArgMinAPI`, `OpUnraveledArgMaxAPI`** rows — [`crate::arg_ops`] on top of
+//!   `kernels::reduce_arg`. The accumulator is a `(value, index)` pair that must move together, the
+//!   empty state is not an identity value, and the index has to be raveled in the *logical* order,
+//!   which is a precondition this module never has to state. The unraveled rows share that raveled
+//!   pass and split/decompose coordinates in caller order.
 //! - **`OpCumSumAPI`, `OpCumProdAPI`, `OpCumSumDtypeAPI`, `OpCumProdDtypeAPI`** —
 //!   [`crate::scan_ops`] on top of `kernels::scan`. A scan is not a reduction: every prefix is an
 //!   output, so there is no reduction plan; the grouped Hillis–Steele/warp/chunk arithmetic remains
@@ -139,9 +141,6 @@
 //!
 //! What is still absent, and why:
 //!
-//! - **`OpUnraveledArgMinAPI`, `OpUnraveledArgMaxAPI`**: the output is a tensor of index *tuples*
-//!   with its own layout rule, and nothing in REST calls them. Deferred by name rather than
-//!   half-implemented.
 //! - **`OpAllCloseAPI::allclose_axes`**: `unimplemented!()` on the CPU too, so the CUDA impl
 //!   mirrors that and only provides `allclose_all`. The all-element form is the fused isclose
 //!   kernel (kernels/isclose.rs): the promoted `isclose` predicate is evaluated elementwise over

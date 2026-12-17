@@ -20,11 +20,14 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 422 tests, including the shared
-`test_reduce_dtype` (5) and `test_cumulative_dtype` (1) bodies, plus the shared
+The enabled `entry_row_hip` subset is 437 tests, including the shared
+`test_reduce_dtype` (5), `test_reduce_args` (9) and `test_unraveled_arg` (6)
+bodies, plus the shared
 indexing/searching files (`test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select` and
-`test_nonzero`). Compile-time exclusions are described below.
+`test_nonzero`). The CPU-general `test_unraveled_arg_cpu` file stays
+CPU-only because its unsorted/gapped/transposed layouts are outside the shared
+caller-order gate; compile-time exclusions are described below.
 
 The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
 only compiled through the explicit selection in the entry; a missing trait implementation is a
@@ -128,7 +131,9 @@ link for unrelated shared-symbol reasons (see `support.md`).
 
 `entry_row_hip` skips `reduction::custom_argmax_nan::test_nan_skipped` and
 `reduction::custom_argmin_nan::test_nan_skipped`: their strided arg-reduction layout is not
-supported by the generated kernel (same reason as the CUDA entry).
+supported by the generated kernel (same reason as the CUDA entry). It also skips
+`reduction::custom_with_args::test_sum_keepdims_3d_gapped`: gapped axes `[0, 2]` of a
+C-contiguous 3-D tensor are outside the HIP reduce planner's one-contiguous-block contract.
 
 ## Expected HIP refusals
 
@@ -237,9 +242,20 @@ casts, and the half `count_nonzero` predicate. Complex and tiny-component
 `sum`/`prod` (including `trace`) and integer scans wrap modulo their output
 width on HIP, where the CPU reference devices panic in debug builds. The other
 shared reduction files remain unselected as on CUDA: host-closure custom
-reductions, unraveled-arg tuples, and `test_reduce_stride0` (whole-array and
-mixed-axis stride-1/stride-0 contractions are refused as not one contiguous
-block; CUDA hardware passes only 2/4 tests in that file).
+reductions and `test_reduce_stride0` (whole-array and mixed-axis
+stride-1/stride-0 contractions are refused as not one contiguous block; CUDA
+hardware passes only 2/4 tests in that file). Unraveled-arg tuple output is
+selected through `test_unraveled_arg` / `test_reduce_args`; the CPU-general
+`test_unraveled_arg_cpu` file is not compiled into the device entries.
+
+`test_reduce_args` and `test_unraveled_arg` cover `ReduceArgs`/keepdims across
+the reduction families and the common accepted unraveled-arg matrix (caller-order
+layouts, k = 1 and k > 1, ties/plain NaN, dtype matrix, 0-D/k = 0/empty outputs,
+layout parity with the raveled rows). `entry_develop::test_kernels` adds the HIP
+hardware contract for unraveled argmin/argmax: caller-order refusals, F-order
+`[1, 0]` acceptance, gapped/transposed refusals, `to_contig` nuance,
+empty-contraction `InvalidLayout` parity and the multi-axis
+coordinate-decomposition foreign-stream guard.
 
 ## Cumulative scans
 

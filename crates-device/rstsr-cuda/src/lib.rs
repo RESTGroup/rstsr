@@ -119,6 +119,13 @@
 //!   `UnImplemented` as well.
 //! - Only same-dtype `vecdot`/`vecdot_from` are implemented; the dtype-promoting `ext_vecdot` is
 //!   not.
+//! - `argmin`/`argmax` (raveled and unraveled) keep the CPU's caller-order contract: a multi-axis
+//!   contraction whose axes are unsorted or gapped is refused (`UnImplemented`, "not contiguous in
+//!   C-order" / "not one contiguous block") rather than answered with a sorted traversal, and a
+//!   single reduced axis is accepted for any stride. `to_contig` makes an F-order *full* reduction
+//!   answerable, but it does not sort caller axes. Empty contractions raise `InvalidLayout` with
+//!   the CPU reason phrase ("empty sequence is not allowed for reduce_arg."); an empty output with
+//!   nonempty reduced axes is legal. See *Unraveled arg reductions* below.
 //! - `cross`/`cross_f` accept operands of any rank and arbitrary layouts (including transposed,
 //!   offset, broadcast and negative-stride views) and allocate a fresh dense output. When an
 //!   operand's collapsed layout needs more than four planned walk levels (the fifth unsquashable
@@ -180,7 +187,7 @@
 //! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow`/`maximum`/`minimum`/`floor_divide` with family-specific dtype bounds (`maximum`/`minimum`/`floor_divide` have real outputs and exclude half/complex/bool-only), promoting `atan2`/`copysign`/`hypot`/`nextafter` with real float outputs and bool/integer tensor widening (same-dtype `logaddexp` unchanged), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
-//! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; explicit-dtype `sum`/`prod` accept CPU-compatible integer/float/complex output accumulators, while `mean`/`var`/`std` keep real-float outputs; `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), and plain plus explicit-dtype `cumsum`/`cumprod` |
+//! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; explicit-dtype `sum`/`prod` accept CPU-compatible integer/float/complex output accumulators, while `mean`/`var`/`std` keep real-float outputs; `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), unraveled `unraveled_argmin`/`unraveled_argmax` (all + axes; one `usize` tensor per reduced caller axis), and plain plus explicit-dtype `cumsum`/`cumprod` |
 //! | linalg | `outer`, `cross`, `vecdot` (same-dtype; layout rules under Divergences), `matmul`/`matmul_uninit` (driver chain: cuBLASLt, `cublasGemmEx`, classic cuBLAS, tiled kernel, naive kernel with a runtime-rank fallback for arbitrary batch rank; `f32`/`f64`/`c32`/`c64`/`f16`/`bf16` on the cuBLAS drivers, everything else on the naive kernel; compute policies as per-output rules in the flags or per call through `TensorCudaMatMulAPI`), `tensordot` (view-only tier), `tril`/`triu`, `pack_tri`/`unpack_tri` (every supported dtype; unpack is the CPU `ComplexFloat` set), and the `rt::linalg` entries `solve_triangular`, `cholesky`, `cho_factor`, `cho_solve`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`, `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`, `inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm`, `matrix_norm` (`f32`/`f64`/`c32`/`c64`; cuBLAS `trsm`, cuSOLVER `potrf`/`syevd`/`sygvd`/`geev`/`getrf`/`getri`/`gesv`/`sytrf`/`sysv`/`geqrf`/`orgqr`/`gesvd`, every driver call resolving the same `compute_fallback` rules as matmul; failure policy below; the norms take a real part) |
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
 //! | indexing | `index_select`, `index_put` (the last occurrence in a host `indices` list wins on duplicates), `array_index` (integer and boolean-mask indexers), `array_index_assign` (including `mask_assign`), `mask_select`, `mask_fill` and `nonzero`; see *Indexing and searching* for order, dtype and accepted-cost details |
@@ -211,7 +218,6 @@
 //!   radix kernel family, not an afternoon.
 //! - `nonzero` with custom `ExtZero` predicates, and `i128`/`u128` indexing: outside the CUDA dtype
 //!   set; `nonzero` covers `CudaDType + CudaEqCmp`.
-//! - `unraveled_arg*`: small, unimplemented, no caller.
 //! - the `rt::linalg` surface beyond the twenty-five entries above (`schur`, `lstsq`, the matrix
 //!   functions): not translated yet. Most have a cuSOLVER routine (generalized `ggev` remains
 //!   absent); cuSOLVER has no Schur form and no rank-revealing least squares (`gelsd`), which need
@@ -272,6 +278,38 @@
 //! bitwise `==`. Most tests use `assert_close` (`ATOL 1e-9`); a few integer/bit-pattern tests are
 //! exact by construction. Reproducibility *across runs* is guaranteed; identity *with the CPU* is
 //! not, and buying it would cost the kernel.
+//!
+//! # Unraveled arg reductions
+//!
+//! `unraveled_argmin`/`unraveled_argmax` return coordinates instead of a flat index. Their
+//! `_all`/all-element forms return the host coordinate `D` in ascending input-axis order (one
+//! scalar read-back). Their `_axes`/`_with_args` forms return `Vec<Tensor<usize, B, IxD>>` — one
+//! dense `usize` coordinate tensor per normalized reduced axis in **caller order**, all sharing
+//! the raveled `arg*_axes` output layout (shape/stride/offset, with `keepdims` applied by the
+//! wrapper). No axis sorting is performed, so ties and NaN handling stay in the CPU's caller-order
+//! convention.
+//!
+//! - **Accepted layouts.** The raveled caller-order gate applies unchanged: a single reduced axis
+//!   is accepted for any stride/offset, while several reduced axes must form one contiguous C-order
+//!   block in the caller's axis order. F-order `[2, 3]` with axes `[1, 0]` is accepted; sorted `[0,
+//!   1]`, `_all`, `_axes(None)` and gapped blocks are refused (`UnImplemented`). `to_contig`
+//!   produces a row-major C-order operand (making full reductions answerable) but never sorts
+//!   caller axes.
+//! - **Ties and NaN.** Ties resolve to the first occurrence in caller-order row-major traversal;
+//!   NaN handling is the plain policy (a leading NaN wins, a later NaN is ignored, all-NaN yields
+//!   0). There is no unraveled `nanargmin`/`nanargmax` row.
+//! - **Edges.** `None` and `_with_args(())` reduce all axes; explicit empty axes (`_axes([])`,
+//!   `_axes(())`, `_with_args(([], _))`) reduce nothing and return an empty `Vec` (the result shape
+//!   is not represented). A 0-D input returns the empty coordinate `D` from `_all` and an empty
+//!   `Vec` from all-axes tensor forms; an explicit axis on 0-D is `AxisError`. Empty kept axes with
+//!   nonempty reduced axes return one empty tensor per reduced axis; an empty reduced axis raises
+//!   `InvalidLayout` with the CPU reason phrase.
+//! - **Accepted costs (no performance claims).** `k = 1` reuses the raveled index buffer directly
+//!   (no extra kernel). `k > 1` allocates the `k` output buffers and launches one
+//!   coordinate-decomposition kernel (one thread per output, with a tiny pointer-table and shape
+//!   upload); there is no output-sized D2H read-back and no host synchronization on the result.
+//!   `_all` keeps one scalar read-back. Scratch tables stay alive through enqueue and
+//!   foreign-stream inputs are ordered before the launch.
 //!
 //! # Indexing and searching
 //!

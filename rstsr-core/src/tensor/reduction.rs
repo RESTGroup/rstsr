@@ -34,6 +34,30 @@
 //! the all-element forms return the flat (linear) index, and the `_axes`
 //! forms return index tensors.
 //!
+//! The unraveled families (`unraveled_argmin`, `unraveled_argmax`) return **coordinates**
+//! instead of a flat index. Their `_all`/all-element forms return the host coordinate `D` in
+//! ascending input-axis order. Their `_axes`/`_with_args` forms return
+//! `Vec<Tensor<usize, B, IxD>>`: one dense `usize` coordinate tensor per normalized reduced axis
+//! in **caller order**, all sharing one output layout (the raveled `arg*_axes` shape/stride rule,
+//! including `keepdims`). `None` and the default `_with_args(())` reduce all axes; explicit empty
+//! axes (`_axes([])`, `_axes(())`, `_with_args(([], _))`) reduce nothing and return an empty
+//! `Vec`, because an empty coordinate list cannot carry the result shape. A 0-D input gives the
+//! empty coordinate `D` from `_all` and an empty `Vec` from all-axes tensor forms; an explicit axis
+//! on a 0-D input is `AxisError`. Empty kept axes with nonempty reduced axes return one empty
+//! coordinate tensor per reduced axis; an empty reduced axis raises `InvalidLayout`.
+//!
+//! Unraveled calls inherit the raveled family's conventions: ties go to the first occurrence in
+//! the row-major traversal (of the caller's reduced axes for `_axes`), and plain NaN handling is
+//! used (a leading NaN wins, a later NaN is ignored, all-NaN yields 0); there is no NaN-skipping
+//! unraveled variant. On CPU devices general strided/offset layouts are accepted. On CUDA/HIP
+//! the raveled caller-order gate applies: a single reduced axis is accepted for any stride, and
+//! several reduced axes must form one contiguous C-order block in the caller's axis order (so an
+//! F-order operand accepts axes `[1, 0]` but refuses sorted `[0, 1]`, `_all` and `_axes(None)`);
+//! `to_contig` makes a full reduction answerable but does not sort caller axes. `_all` pays one
+//! scalar read-back on devices; `_axes` pays no output read-back — one reduced axis reuses the
+//! raveled index buffer, and several axes decompose coordinates on device (with a tiny pointer
+//! table/shape upload).
+//!
 //! <div class="warning">
 //!
 //! **Row/Column Major Notice**
@@ -49,8 +73,9 @@
 //! [`RowMajor`], F-contiguous under [`ColMajor`]). The values themselves do not
 //! depend on the order: value aggregations (`sum`, `mean`, `max`, ...) are
 //! identical, and the arg* families are order-independent (ties resolve to the
-//! first occurrence in row-major order, and the all-element forms return a
-//! row-major flat index even on a [`ColMajor`] device). Reductions over
+//! first occurrence in row-major traversal of the tensor, or of the caller's reduced
+//! axes for unraveled `_axes`; the raveled all-element forms return a row-major flat
+//! index even on a [`ColMajor`] device). Reductions over
 //! `axis = None` (the whole-array forms) visit the elements in the flattened
 //! order of the input. The `nanargmin`/`nanargmax` families follow NumPy's
 //! `nanarg*`: NaN elements are skipped wherever they appear, and an all-NaN
@@ -2055,27 +2080,24 @@ macro_rules! trait_reduction_arg {
         pub fn $fn_axes_f<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
-        ) -> Result<Tensor<IxD, B, IxD>>
+        ) -> Result<Vec<Tensor<usize, B, IxD>>>
         where
             D: DimAPI,
-            B: $OpReduceAPI<T, D> + DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+            B: $OpReduceAPI<T, D> + DeviceAPI<usize>,
         {
             let axes = axes.try_into().map_err(Into::into)?;
             let tensor = tensor.view();
-
-            match axes {
-                AxesIndex::None => {
-                    // special case for reducing all axes
-                    let arg = tensor.device().$fn_all(tensor.raw(), tensor.layout())?;
-                    let storage = tensor.device().outof_cpu_vec(vec![arg.into()])?;
-                    let layout = Layout::new(vec![], vec![], 0)?;
-                    Tensor::new_f(storage, layout)
-                },
-                _ => {
-                    let (storage, layout) = tensor.device().$fn_axes(tensor.raw(), tensor.layout(), axes.as_ref())?;
-                    Tensor::new_f(storage, layout)
-                },
+            let ndim = tensor.layout().ndim();
+            let axes_norm = match axes {
+                AxesIndex::None => (0..ndim as isize).collect::<Vec<_>>(),
+                axes => normalize_axes_index(axes, ndim, false, false)?,
+            };
+            if axes_norm.is_empty() {
+                return Ok(Vec::new());
             }
+            let (storages, layout) =
+                tensor.device().$fn_axes(tensor.raw(), tensor.layout(), &axes_norm)?;
+            storages.into_iter().map(|storage| Tensor::new_f(storage, layout.clone())).collect()
         }
 
         pub fn $fn_all<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> D
@@ -2089,10 +2111,10 @@ macro_rules! trait_reduction_arg {
         pub fn $fn_axes<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
-        ) -> Tensor<IxD, B, IxD>
+        ) -> Vec<Tensor<usize, B, IxD>>
         where
             D: DimAPI,
-            B: $OpReduceAPI<T, D> + DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+            B: $OpReduceAPI<T, D> + DeviceAPI<usize>,
         {
             $fn_axes_f(tensor, axes).rstsr_unwrap()
         }
@@ -2132,16 +2154,16 @@ macro_rules! trait_reduction_arg {
             pub fn $fn_axes_f(
                 &self,
                 axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
-            ) -> Result<Tensor<IxD, B, IxD>>
+            ) -> Result<Vec<Tensor<usize, B, IxD>>>
             where
-                B: DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+                B: DeviceAPI<usize>,
             {
                 $fn_axes_f(self, axes)
             }
 
-            pub fn $fn_axes(&self, axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>) -> Tensor<IxD, B, IxD>
+            pub fn $fn_axes(&self, axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>) -> Vec<Tensor<usize, B, IxD>>
             where
-                B: DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+                B: DeviceAPI<usize>,
             {
                 $fn_axes(self, axes)
             }
@@ -2159,19 +2181,19 @@ macro_rules! trait_reduction_arg {
     };
 }
 
-/// Methods `<fam>_with_args[_f]` for the unraveled-arg families (IxD output).
+/// Methods `<fam>_with_args[_f]` for the unraveled-arg families.
 macro_rules! trait_reduction_arg_with_args_methods {
     ([$_with_args: ident] $fn_with_args_f: ident, $fn_with_args: ident) => {
-        pub fn $fn_with_args_f(&self, args: impl Into<ReduceArgs>) -> Result<Tensor<IxD, B, IxD>>
+        pub fn $fn_with_args_f(&self, args: impl Into<ReduceArgs>) -> Result<Vec<Tensor<usize, B, IxD>>>
         where
-            B: DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+            B: DeviceAPI<usize>,
         {
             $fn_with_args_f(self, args)
         }
 
-        pub fn $fn_with_args(&self, args: impl Into<ReduceArgs>) -> Tensor<IxD, B, IxD>
+        pub fn $fn_with_args(&self, args: impl Into<ReduceArgs>) -> Vec<Tensor<usize, B, IxD>>
         where
-            B: DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+            B: DeviceAPI<usize>,
         {
             $fn_with_args(self, args)
         }
@@ -2185,40 +2207,33 @@ macro_rules! trait_reduction_arg_with_args {
         pub fn $fn_with_args_f<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
-        ) -> Result<Tensor<IxD, B, IxD>>
+        ) -> Result<Vec<Tensor<usize, B, IxD>>>
         where
             D: DimAPI,
-            B: $OpReduceAPI<T, D> + DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+            B: $OpReduceAPI<T, D> + DeviceAPI<usize>,
         {
             let ReduceArgs { axes, keepdims } = args.into();
             let tensor = tensor.view();
-
-            {
-                // unraveled all-form returns a dim; wrap into the 0-D/keepdims tensor
-                match axes {
-                    AxesIndex::None => {
-                        let arg = tensor.device().$fn_all(tensor.raw(), tensor.layout())?;
-                        let storage = tensor.device().outof_cpu_vec(vec![arg.into()])?;
-                        let out_layout = reduce_layout_whole(tensor.layout().ndim(), keepdims)?;
-                        Tensor::new_f(storage, out_layout)
-                    },
-                    axes => {
-                        let (storage, out_layout) =
-                            tensor.device().$fn_axes(tensor.raw(), tensor.layout(), axes.as_ref())?;
-                        let out_layout = reduce_layout_keepdims(out_layout, &axes, tensor.layout().ndim(), keepdims)?;
-                        Tensor::new_f(storage, out_layout)
-                    },
-                }
+            let ndim = tensor.layout().ndim();
+            let axes_norm = match axes {
+                AxesIndex::None => (0..ndim as isize).collect::<Vec<_>>(),
+                axes => normalize_axes_index(axes, ndim, false, false)?,
+            };
+            if axes_norm.is_empty() {
+                return Ok(Vec::new());
             }
+            let (storages, out_layout) = tensor.device().$fn_axes(tensor.raw(), tensor.layout(), &axes_norm)?;
+            let out_layout = reduce_layout_keepdims(out_layout, &AxesIndex::Vec(axes_norm), ndim, keepdims)?;
+            storages.into_iter().map(|storage| Tensor::new_f(storage, out_layout.clone())).collect()
         }
 
         pub fn $fn_with_args<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
-        ) -> Tensor<IxD, B, IxD>
+        ) -> Vec<Tensor<usize, B, IxD>>
         where
             D: DimAPI,
-            B: $OpReduceAPI<T, D> + DeviceAPI<IxD> + DeviceCreationAnyAPI<IxD>,
+            B: $OpReduceAPI<T, D> + DeviceAPI<usize>,
         {
             $fn_with_args_f(tensor, args).rstsr_unwrap()
         }
@@ -3155,13 +3170,15 @@ mod test {
 
         let m = a.unraveled_argmin_axes(-1);
         println!("{m:?}");
-        let m_vec = m.raw();
-        assert_eq!(m_vec, &vec![vec![2], vec![2], vec![1], vec![2]]);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].shape(), &[4]);
+        assert_eq!(m[0].raw(), &vec![2, 2, 1, 2]);
 
         let m = a.unraveled_argmin_axes(0);
         println!("{m:?}");
-        let m_vec = m.raw();
-        assert_eq!(m_vec, &vec![vec![2], vec![2], vec![1]]);
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].shape(), &[3]);
+        assert_eq!(m[0].raw(), &vec![2, 2, 1]);
     }
 
     #[test]
