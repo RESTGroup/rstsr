@@ -7,27 +7,20 @@ use rstsr::prelude::*;
 use super::CATEGORY;
 use crate::TESTCFG;
 
+/// `true` when the error is an `IndexError` (out-of-range index).
+fn is_index_error(err: &rt::Error) -> bool {
+    matches!(err.inner, rstsr_core::prelude_dev::RSTSRError::IndexError(_))
+}
+
+/// `true` when the error is an `InvalidLayout` (shape/broadcast mismatch).
+fn is_layout_error(err: &rt::Error) -> bool {
+    matches!(err.inner, rstsr_core::prelude_dev::RSTSRError::InvalidLayout(_))
+}
+
 #[cfg(test)]
 mod numpy_take_along_axis {
     use super::*;
     static FUNC: &str = "numpy_take_along_axis";
-
-    #[test]
-    fn test_argequivalent() {
-        // numpy: v2.5.2 | lib/tests/test_shape_base.py::TestTakeAlongAxis::test_argequivalent (L41)
-        // take_along_axis(a, argsort(a, axis), axis) == sort(a, axis) for every axis.
-        crate::specify_test!("test_argequivalent");
-
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        let a = (rt::arange((60, &device)) * 7).mapv(|x| x % 13).into_shape([3, 4, 5]);
-        for axis in 0..a.ndim() {
-            let idx = a.argsort(axis as isize).mapv(|v| v as isize);
-            let gathered = a.take_along_axis(&idx, axis as isize);
-            assert_equal(gathered, rt::sort(&a, axis as isize), None);
-        }
-    }
 
     #[test]
     fn test_invalid() {
@@ -114,21 +107,6 @@ mod custom_take_along_axis {
         let out = rt::take_along_axis(&a, &idx, 0);
         assert_eq!(out.shape(), &[1, 3]);
         assert_eq!(out.reshape([-1]).to_vec(), vec![40, 20, 60]);
-    }
-
-    #[test]
-    fn test_argsort_roundtrip() {
-        // take_along_axis(a, argsort(a, axis), axis) == sort(a, axis)
-        crate::specify_test!("test_argsort_roundtrip");
-
-        let mut device = TESTCFG.device.clone();
-        device.set_default_order(RowMajor);
-
-        let a = (rt::arange((20, &device)) * 7).mapv(|x| x % 11).into_shape([4, 5]);
-        let idx = a.argsort(1).mapv(|v| v as isize);
-        let gathered = a.take_along_axis(&idx, 1);
-        let sorted = a.sort(1);
-        assert_equal(gathered, &sorted, None);
     }
 
     #[test]
@@ -225,7 +203,7 @@ mod custom_take_along_axis {
         assert_eq!(out.reshape([-1]).to_vec(), vec![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
         // broadcast (stride-0) index view: (1,2) -> (3,2)
         let idx_b = rt::tensor_from_nested!([[3_isize, 0]], &device);
-        let idx_bc: TensorView<isize, _, Vec<usize>> = idx_b.broadcast_to(vec![3, 2]);
+        let idx_bc = idx_b.broadcast_to(vec![3, 2]);
         let out = rt::take_along_axis(&a, &idx_bc, -1);
         assert_eq!(out.shape(), &[3, 2]);
         assert_eq!(out.reshape([-1]).to_vec(), vec![3, 0, 7, 4, 11, 8]);
@@ -251,6 +229,80 @@ mod custom_take_along_axis {
         let idx: Tensor<isize, _> = rt::zeros(([2, 0], &device));
         let out = rt::take_along_axis(&a, &idx, -1);
         assert_eq!(out.shape(), &[2, 0]);
+    }
+
+    #[test]
+    fn test_zero_vs_one_non_axis_broadcast() {
+        // A 0-vs-1 pair outside the axis broadcasts to 0, producing an empty
+        // output (NumPy/Array-API rules), in either orientation.
+        crate::specify_test!("test_zero_vs_one_non_axis_broadcast");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // a (0, 3), idx (1, 2), axis 1 -> (0, 2)
+        let a: Tensor<f64, _> = rt::zeros(([0, 3], &device));
+        let idx = rt::tensor_from_nested!([[2_isize, 0]], &device);
+        let out = rt::take_along_axis(&a, &idx, 1);
+        assert_eq!(out.shape(), &[0, 2]);
+
+        // a (2, 0), idx (1, 1), axis 0 -> (1, 0)
+        let a0: Tensor<f64, _> = rt::zeros(([2, 0], &device));
+        let idx0 = rt::tensor_from_nested!([[0_isize]], &device);
+        let out0 = rt::take_along_axis(&a0, &idx0, 0);
+        assert_eq!(out0.shape(), &[1, 0]);
+
+        // a (0, 4), idx (1, 2), axis 1 -> (0, 2)
+        let a1: Tensor<f64, _> = rt::zeros(([0, 4], &device));
+        let idx1 = rt::tensor_from_nested!([[3_isize, 0]], &device);
+        assert_eq!(rt::take_along_axis(&a1, &idx1, 1).shape(), &[0, 2]);
+
+        // a (2, 1, 3), idx (2, 0, 2), axis 2 -> (2, 0, 2); the index layout is
+        // empty, so no index entry is read.
+        let a2: Tensor<f64, _> = rt::zeros(([2, 1, 3], &device));
+        let idx2: Tensor<isize, _> = rt::zeros(([2, 0, 2], &device));
+        assert_eq!(rt::take_along_axis(&a2, &idx2, 2).shape(), &[2, 0, 2]);
+
+        // Opposite orientation: a (1, 3), idx (0, 2), axis 1 -> (0, 2).
+        let a3: Tensor<f64, _> = rt::zeros(([1, 3], &device));
+        let idx3: Tensor<isize, _> = rt::zeros(([0, 2], &device));
+        assert_eq!(rt::take_along_axis(&a3, &idx3, 1).shape(), &[0, 2]);
+
+        // 3-D non-axis variants in both orientations.
+        let a4: Tensor<f64, _> = rt::zeros(([1, 2, 3], &device));
+        let idx4: Tensor<isize, _> = rt::zeros(([0, 2, 2], &device));
+        assert_eq!(rt::take_along_axis(&a4, &idx4, 2).shape(), &[0, 2, 2]);
+
+        let a5: Tensor<f64, _> = rt::zeros(([2, 0, 3], &device));
+        let idx5 = rt::tensor_from_nested!([[[1isize, 0]], [[2, 0]]], &device);
+        assert_eq!(rt::take_along_axis(&a5, &idx5, 2).shape(), &[2, 0, 2]);
+    }
+
+    #[test]
+    fn test_zero_vs_one_validates_indices_and_compatibility() {
+        crate::specify_test!("test_zero_vs_one_validates_indices_and_compatibility");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // The result is empty, but the non-empty index tensor still has entries
+        // that must be range-checked.
+        let a: Tensor<f64, _> = rt::zeros(([0, 3], &device));
+        let bad_idx = rt::tensor_from_nested!([[3_isize, 0]], &device);
+        let err = rt::take_along_axis_f(&a, &bad_idx, 1).unwrap_err();
+        assert!(is_index_error(&err), "out-of-range index on an empty result: expected IndexError, got {err}");
+
+        // 0 vs a non-singleton dim is not broadcast-compatible.
+        let bad_shape = rt::tensor_from_nested!([[0_isize, 0], [0, 0]], &device);
+        let err = rt::take_along_axis_f(&a, &bad_shape, 1).unwrap_err();
+        assert!(is_layout_error(&err), "0-vs-2 rest dim: expected InvalidLayout, got {err}");
+
+        // A non-empty index tensor is validated even when a non-axis 0-vs-1
+        // extent makes the result empty.
+        let a_opp: Tensor<f64, _> = rt::zeros(([2, 0, 3], &device));
+        let bad_opp = rt::tensor_from_nested!([[[3_isize, 0]], [[0, 1]]], &device);
+        let err = rt::take_along_axis_f(&a_opp, &bad_opp, 2).unwrap_err();
+        assert!(is_index_error(&err), "out-of-range index on an empty 3-D result: expected IndexError, got {err}");
     }
 }
 

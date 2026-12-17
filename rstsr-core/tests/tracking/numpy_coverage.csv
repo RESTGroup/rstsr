@@ -272,7 +272,7 @@ lib/tests/test_arraysetops.py,TestSetOps,test_isin,v2.5.2,partial,core_func/set/
 lib/tests/test_arraysetops.py,TestSetOps,test_isin_invert,v2.5.2,transferred,core_func/set/test_set.rs::numpy_isin::test_isin_invert,dc9ec81df7e3,invert == not isin
 lib/tests/test_arraysetops.py,TestSetOps,test_isin_boolean,v2.5.2,transferred,core_func/set/test_set.rs::numpy_isin::test_isin_boolean,638193bd0989,bool membership
 lib/tests/test_arraysetops.py,TestSetOps,test_isin_errors,v2.5.2,partial,core_func/set/test_set.rs::numpy_isin::test_isin_errors,f16ea738eb90,kind= errors N/A; overflow case kept
-lib/tests/test_shape_base.py,TestTakeAlongAxis,test_argequivalent,v2.5.2,transferred,core_func/indexing/test_take_along_axis.rs::numpy_take_along_axis::test_argequivalent,81dd863cbe4e,gather(argsort)==sort per axis
+lib/tests/test_shape_base.py,TestTakeAlongAxis,test_argequivalent,v2.5.2,transferred,core_func/indexing/test_take_along_axis_sort.rs::numpy_take_along_axis::test_argequivalent,81dd863cbe4e,gather(argsort)==sort per axis
 lib/tests/test_shape_base.py,TestTakeAlongAxis,test_invalid,v2.5.2,partial,core_func/indexing/test_take_along_axis.rs::numpy_take_along_axis::test_invalid,9c4b0954ea06,bool/float idx + axis=None N/A
 lib/tests/test_shape_base.py,TestTakeAlongAxis,test_empty,v2.5.2,transferred,core_func/indexing/test_take_along_axis.rs::numpy_take_along_axis::test_empty,005880ceeb2d,empty middle axis
 lib/tests/test_shape_base.py,TestTakeAlongAxis,test_broadcast,v2.5.2,transferred,core_func/indexing/test_take_along_axis.rs::numpy_take_along_axis::test_broadcast,700bde40cccf,tensor-side dim-1 broadcast

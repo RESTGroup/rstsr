@@ -1,10 +1,12 @@
 //! Indexing family on CUDA (and HIP through the shared symlink tree):
-//! `index_select`, `index_put`, `array_index`, `array_index_assign`,
-//! `nonzero`, `mask_select` and `mask_fill`.
+//! `index_select`, `index_put`, `take_along_axis`, `put_along_axis`, `array_index`,
+//! `array_index_assign`, `nonzero`, `mask_select` and `mask_fill`.
 //!
 //! ```text
 //! index_select   c[..., k, ...] = a[..., indices[k], ...]
 //! index_put      a[..., indices[k], ...] = v[..., k, ...]
+//! take_along_axis  c[out] = a[..., idx[out], ...]          (broadcast output shape)
+//! put_along_axis   a[..., idx[out], ...] = cast(v[out])     (last along axis wins)
 //! array_index    c[out] = a[base + indexed offsets]        (fancy gather)
 //! array_index_assign  a[base + indexed offsets] = v[out]   (fancy scatter)
 //! nonzero        coordinates of every entry `!= 0`, in device default order
@@ -34,6 +36,17 @@
 //! The winner plan costs one hash pass and a sort over distinct destinations, `O(n log n)` on the
 //! host, once per put. This is an accepted host-staging cost; `index_select` does not pay it.
 //!
+//! `take_along_axis` / `put_along_axis` receive resolved device indices: the tensor layer reads the
+//! index tensor back once, validates and resolves negatives on the host, and uploads the resolved
+//! vector for a nonempty selection. Direct callers own the resolved-index range precondition. The
+//! direct validators still check the broadcast output shape (0-vs-1 -> 0, never `max`), arbitrary
+//! injective output/destination layouts, strict already-broadcast value shapes for put, offsets and
+//! bounds; empty selections run structural/offset checks and return before guards or launches.
+//! The tensor read-back runs on the index storage's allocation stream and synchronizes it; the
+//! original index buffer is never ordered to the execution stream, so a raw foreign-stream
+//! producer must order it before the call. Direct kernels order their supplied input/output
+//! buffers on the execution stream and record outputs after the launch.
+//!
 //! `nonzero` and the mask operations use the fixed-grid compaction kernels in
 //! `kernels::compaction`; this module performs the host validation and
 //! dispatches the 0-d mask path. See the trait docs for the canonical output
@@ -52,9 +65,7 @@
 //!
 //! # What is absent
 //!
-//! - `take_along_axis` / `put_along_axis`: the index buffer lives on the *device*, so the range
-//!   check above would need a read-back on every call. Deferred until something needs it — the same
-//!   rule that keeps `sort`/`unique` out.
+//! - `sort` / `argsort`, `unique` and `searchsorted`: still outside this module.
 
 #![allow(clippy::type_complexity)]
 use crate::backend::BACKEND_LOWER as backend;
@@ -62,7 +73,9 @@ use crate::backend::BACKEND_LOWER as backend;
 use core::mem::MaybeUninit;
 
 use crate::dtype::{CudaDType, CudaEqCmp};
-use crate::kernels::adv_index::{gather_launch, scatter_launch, upload_indices};
+use crate::kernels::adv_index::{
+    gather_launch, put_along_axis_launch, scatter_launch, take_along_axis_launch, upload_indices,
+};
 use crate::kernels::compaction;
 use crate::kernels::fancy_index::{array_index_assign_launch, array_index_launch, FancyPlan, IndexerLayout};
 use crate::prelude_dev::*;
@@ -247,6 +260,50 @@ fn index_put_rest_size(shape: &[usize], axis: usize, what: &str) -> Result<usize
     Ok(n_rest)
 }
 
+/// Expected `take_along_axis` output shape: the axis extent comes from the
+/// indices; other axes broadcast with the 0-vs-1 -> 0 rule (equal or size-1
+/// extents otherwise; never `max` of 0 and 1).
+fn take_along_axis_expected_shape(la: &Layout<IxD>, lidx: &Layout<IxD>, axis: usize, what: &str) -> Result<Vec<usize>> {
+    if la.ndim() != lidx.ndim() {
+        rstsr_raise!(InvalidLayout, "{backend} {what}: rank mismatch {} vs {}", la.ndim(), lidx.ndim())?;
+    }
+    let mut expected = Vec::with_capacity(la.ndim());
+    for ax in 0..la.ndim() {
+        let d1 = la.shape()[ax];
+        let d2 = lidx.shape()[ax];
+        let extent = if ax == axis {
+            d2
+        } else if d1 == d2 {
+            d1
+        } else if d1 == 1 {
+            d2
+        } else if d2 == 1 {
+            d1
+        } else {
+            rstsr_raise!(
+                InvalidLayout,
+                "{backend} {what}: shapes {d1} and {d2} along axis {ax} are not broadcast-compatible"
+            )?;
+            unreachable!()
+        };
+        expected.push(extent);
+    }
+    Ok(expected)
+}
+
+/// Checked product of expected extents (reported as a layout error, not a
+/// debug panic, when it overflows).
+fn checked_shape_size(shape: &[usize], what: &str, label: &str) -> Result<usize> {
+    let mut n = 1_usize;
+    for &extent in shape {
+        n = match n.checked_mul(extent) {
+            Some(v) => v,
+            None => return rstsr_raise!(InvalidLayout, "{backend} {what}: {label} overflows usize"),
+        };
+    }
+    Ok(n)
+}
+
 /// Host last-occurrence winner plan: `[dest_0, src_k_0, dest_1, src_k_1, ...]`
 /// sorted by destination, keeping only the last `k` for each destination.
 fn index_put_winner_pairs(indices: &[usize]) -> Vec<usize> {
@@ -338,6 +395,128 @@ where
             return Ok(());
         }
         scatter_launch(self, a, la, axis, &pairs, n_rest, value, lvalue, n_out)
+    }
+}
+
+/// `take_along_axis`: broadcast-shaped output with an arbitrary injective
+/// output layout; one thread per logical output, addressed through the output
+/// strides and the (possibly clamped) source/index rest shapes.
+impl<T, DA, DI> DeviceTakeAlongAxisAPI<T, DA, DI> for DeviceCuda
+where
+    DA: DimAPI,
+    DI: DimAPI,
+    Self: DeviceAPI<T>
+        + DeviceAPI<usize>
+        + DeviceRawAPI<T, Raw = CudaBuffer<T>>
+        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
+        + DeviceRawAPI<usize, Raw = CudaBuffer<usize>>,
+    T: CudaDType,
+{
+    fn take_along_axis(
+        &self,
+        c: &mut CudaBuffer<MaybeUninit<T>>,
+        layout_c: &Layout<IxD>,
+        a: &CudaBuffer<T>,
+        la: &Layout<DA>,
+        idx: &CudaBuffer<usize>,
+        lidx: &Layout<DI>,
+        axis: usize,
+    ) -> Result<()> {
+        let axis = rstsr_check_axis!(axis as isize, la.ndim())?;
+        let la = la.to_dim::<IxD>()?;
+        let lidx = lidx.to_dim::<IxD>()?;
+
+        // Structural validation precedes bounds/guards; an empty output still
+        // runs every structural and output-offset check below.
+        let expected = take_along_axis_expected_shape(&la, &lidx, axis, "take_along_axis")?;
+        let n = checked_shape_size(&expected, "take_along_axis", "output size")?;
+        let got_shape: &[usize] = layout_c.shape().as_ref();
+        if got_shape != expected.as_slice() {
+            rstsr_raise!(
+                InvalidLayout,
+                "{backend} take_along_axis: output layout shape {:?} does not match the broadcast output shape {:?}",
+                layout_c.shape(),
+                expected
+            )?;
+        }
+        layout_c.check_strides(false)?;
+        check_layout_offset(c.len(), layout_c.offset(), "take_along_axis", "output")?;
+        if n == 0 {
+            return Ok(());
+        }
+        check_layout_bounds(&*c, layout_c, "take_along_axis", "output")?;
+        check_layout_bounds(a, &la, "take_along_axis", "tensor")?;
+        check_layout_bounds(idx, &lidx, "take_along_axis", "indices")?;
+        crate::kernel::checked_grid(n)?;
+
+        take_along_axis_launch(self, c, layout_c, a, &la, idx, &lidx, axis, n)
+    }
+}
+
+/// `put_along_axis`: broadcasted destination writes with an arbitrary injective
+/// destination layout; rest lines run in parallel and the axis is visited
+/// serially in ascending order, so duplicate targets keep the last value.
+impl<TC, TA, DA, DI> DevicePutAlongAxisAPI<TC, DA, DI, TA> for DeviceCuda
+where
+    DA: DimAPI,
+    DI: DimAPI,
+    Self: DeviceAPI<TC>
+        + DeviceAPI<TA>
+        + DeviceAPI<usize>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<usize, Raw = CudaBuffer<usize>>,
+    TC: CudaDType,
+    TA: CudaDType + DTypeCastAPI<TC>,
+{
+    fn put_along_axis(
+        &self,
+        a: &mut CudaBuffer<TC>,
+        la: &Layout<DA>,
+        idx: &CudaBuffer<usize>,
+        lidx: &Layout<DI>,
+        values: &CudaBuffer<TA>,
+        lvalues: &Layout<DI>,
+        axis: usize,
+    ) -> Result<()> {
+        let axis = rstsr_check_axis!(axis as isize, la.ndim())?;
+        let la = la.to_dim::<IxD>()?;
+        let lidx = lidx.to_dim::<IxD>()?;
+        let lvalues = lvalues.to_dim::<IxD>()?;
+
+        // Writes require an injective, non-broadcasted destination; these checks
+        // also run for an empty selection.
+        rstsr_assert!(!la.is_broadcasted(), InvalidLayout, "cannot assign to broadcasted tensor")?;
+        la.check_strides(false)?;
+        let what = format!("{backend} put_along_axis");
+        check_rest_shapes(lidx.shape(), la.shape(), axis, &what)?;
+        let got_values_shape: &[usize] = lvalues.shape().as_ref();
+        let want_shape: &[usize] = lidx.shape().as_ref();
+        if got_values_shape != want_shape {
+            rstsr_raise!(
+                InvalidLayout,
+                "{backend} put_along_axis: values shape {:?} does not match the indices shape {:?} (values must be already broadcast)",
+                lvalues.shape(),
+                lidx.shape()
+            )?;
+        }
+        let n_rest = index_put_rest_size(lidx.shape(), axis, &what)?;
+        let n_axis = lidx.shape()[axis];
+        let n_sel = match n_rest.checked_mul(n_axis) {
+            Some(n) => n,
+            None => return rstsr_raise!(InvalidLayout, "{backend} put_along_axis: selection size overflows usize"),
+        };
+        check_layout_offset(values.len(), lvalues.offset(), "put_along_axis", "value")?;
+        if n_sel == 0 {
+            return Ok(());
+        }
+        check_layout_bounds(values, &lvalues, "put_along_axis", "value")?;
+        check_layout_bounds(&*a, &la, "put_along_axis", "destination")?;
+        check_layout_bounds(idx, &lidx, "put_along_axis", "indices")?;
+        crate::kernel::checked_grid(n_rest)?;
+        let cast = crate::kernels_ops::cast_expr_c(TA::CNAME, TC::CNAME, "v[ovj]")?;
+
+        put_along_axis_launch(self, a, &la, idx, &lidx, values, &lvalues, axis, n_rest, &cast)
     }
 }
 
@@ -627,6 +806,38 @@ mod tests {
     }
 
     #[test]
+    fn take_along_axis_expected_shape_uses_broadcast_not_max() {
+        let la = |shape: &[usize]| -> Layout<IxD> { shape.to_vec().new_contig(None, RowMajor) };
+        let lidx = |shape: &[usize]| -> Layout<IxD> { shape.to_vec().new_contig(None, RowMajor) };
+
+        // Axis extent always comes from indices, even if the tensor differs there.
+        assert_eq!(take_along_axis_expected_shape(&la(&[2, 3]), &lidx(&[2, 5]), 1, "t").unwrap(), vec![2, 5]);
+        // Non-axis: 0 with 1 broadcasts to 0 in either orientation; size 1 collapses.
+        assert_eq!(take_along_axis_expected_shape(&la(&[0, 3]), &lidx(&[1, 2]), 1, "t").unwrap(), vec![0, 2]);
+        assert_eq!(take_along_axis_expected_shape(&la(&[1, 3]), &lidx(&[0, 2]), 1, "t").unwrap(), vec![0, 2]);
+        assert_eq!(take_along_axis_expected_shape(&la(&[2, 1, 3]), &lidx(&[2, 4, 1]), 2, "t").unwrap(), vec![2, 4, 1]);
+        assert_eq!(take_along_axis_expected_shape(&la(&[2, 3]), &lidx(&[2, 1]), 1, "t").unwrap(), vec![2, 1]);
+        assert_eq!(take_along_axis_expected_shape(&la(&[2, 3]), &lidx(&[1, 2]), 1, "t").unwrap(), vec![2, 2]);
+        // 0 is not broadcast-compatible with a non-1 extent.
+        let err = take_along_axis_expected_shape(&la(&[0, 3]), &lidx(&[2, 2]), 1, "take_along_axis").unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert!(err.to_string().contains("shapes 0 and 2 along axis 0"), "got {err}");
+        // The axis extent is always the indices extent, even when the tensor axis is empty.
+        assert_eq!(take_along_axis_expected_shape(&la(&[2, 0]), &lidx(&[2, 2]), 1, "t").unwrap(), vec![2, 2]);
+        // Rank mismatch.
+        let err = take_along_axis_expected_shape(&la(&[2, 3]), &lidx(&[2, 3, 1]), 1, "take_along_axis").unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::InvalidLayout(_)), "got {err}");
+        assert!(err.to_string().contains("rank mismatch 2 vs 3"), "got {err}");
+
+        assert_eq!(checked_shape_size(&[2, 3, 4], "take_along_axis", "output size").unwrap(), 24);
+        assert_eq!(checked_shape_size(&[], "take_along_axis", "output size").unwrap(), 1);
+        assert_eq!(checked_shape_size(&[0, usize::MAX], "take_along_axis", "output size").unwrap(), 0);
+        let over = checked_shape_size(&[usize::MAX, 2], "take_along_axis", "output size").unwrap_err();
+        assert!(matches!(over.inner, RSTSRError::InvalidLayout(_)), "got {over}");
+        assert!(over.to_string().contains("output size overflows usize"), "got {over}");
+    }
+
+    #[test]
     fn trait_impls_cover_generic_dims() {
         fn put<TC: CudaDType, TA: CudaDType + DTypeCastAPI<TC>>()
         where
@@ -653,6 +864,16 @@ mod tests {
             DeviceCuda: DeviceArrayIndexAssignAPI<TC, TA>,
         {
         }
+        fn take_along<T: CudaDType, DA: DimAPI, DI: DimAPI>()
+        where
+            DeviceCuda: DeviceTakeAlongAxisAPI<T, DA, DI>,
+        {
+        }
+        fn put_along<TC: CudaDType, TA: CudaDType + DTypeCastAPI<TC>, DA: DimAPI, DI: DimAPI>()
+        where
+            DeviceCuda: DevicePutAlongAxisAPI<TC, DA, DI, TA>,
+        {
+        }
         use num::complex::Complex;
         nonzero::<i32, IxD>();
         nonzero::<f64, Ix0>();
@@ -676,5 +897,14 @@ mod tests {
         put::<bool, i32>();
         put::<i32, bool>();
         put::<Complex<f64>, Complex<f32>>();
+        take_along::<f64, IxD, IxD>();
+        take_along::<f32, Ix0, Ix0>();
+        take_along::<bool, Ix2, Ix2>();
+        take_along::<half::f16, IxD, IxD>();
+        take_along::<Complex<f64>, Ix0, IxD>();
+        put_along::<f64, i32, Ix0, Ix0>();
+        put_along::<bool, i32, Ix2, Ix2>();
+        put_along::<half::bf16, bool, IxD, IxD>();
+        put_along::<Complex<f64>, Complex<f32>, Ix0, IxD>();
     }
 }

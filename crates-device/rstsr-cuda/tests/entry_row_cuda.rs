@@ -120,8 +120,14 @@ pub mod core_func {
         #[path = "test_index_put_mask_assign.rs"]
         pub mod test_index_put_mask_assign;
 
+        #[path = "test_put_along_axis.rs"]
+        pub mod test_put_along_axis;
+
         #[path = "test_mask_select.rs"]
         pub mod test_mask_select;
+
+        #[path = "test_take_along_axis.rs"]
+        pub mod test_take_along_axis;
     }
     pub mod linalg {
         pub static CATEGORY: &str = "linalg";

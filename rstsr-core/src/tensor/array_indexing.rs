@@ -73,15 +73,14 @@ where
             Self::Host(values) => {
                 resolved.reserve(values.len());
                 for &value in values.iter() {
-                    resolved.push(resolve_one(value, axis_size_isize, src_axis)?);
+                    resolved.push(resolve_one_what(value, axis_size_isize, src_axis, "Array")?);
                 }
             },
             Self::Device(index) => {
                 resolved.reserve(index.size());
-                for (_, offset) in IndexedIterLayout::<IxD>::new(layout, order)? {
-                    let value = index.storage().get_index(offset);
-                    resolved.push(resolve_one(value, axis_size_isize, src_axis)?);
-                }
+                resolve_entries_into(layout, order, axis_size, src_axis, "Array", resolved, |offset| {
+                    index.storage().get_index(offset)
+                })?;
             },
             Self::Coords(index) => {
                 resolved.reserve(index.size());
@@ -103,10 +102,59 @@ where
 }
 
 /// Resolve one raw index entry (negatives count from the back) and check it.
-fn resolve_one(value: isize, axis_size: isize, src_axis: usize) -> Result<usize> {
+fn resolve_one_what(value: isize, axis_size: isize, src_axis: usize, what: &str) -> Result<usize> {
     let value = if value < 0 { value + axis_size } else { value };
-    rstsr_pattern!(value, 0..axis_size, IndexError, "Array index out of range along axis {}.", src_axis)?;
+    rstsr_pattern!(value, 0..axis_size, IndexError, "{} index out of range along axis {}.", what, src_axis)?;
     Ok(value as usize)
+}
+
+/// Resolve entries visited through `layout` in `order` (negative entries count
+/// from the back) using an offset lookup, appending the resolved values to
+/// `resolved`.
+fn resolve_entries_into<F>(
+    layout: &Layout<IxD>,
+    order: FlagOrder,
+    axis_size: usize,
+    src_axis: usize,
+    what: &str,
+    resolved: &mut Vec<usize>,
+    mut lookup: F,
+) -> Result<()>
+where
+    F: FnMut(usize) -> isize,
+{
+    let axis_size = axis_size as isize;
+    for (_, offset) in IndexedIterLayout::<IxD>::new(layout, order)? {
+        let value = lookup(offset);
+        resolved.push(resolve_one_what(value, axis_size, src_axis, what)?);
+    }
+    Ok(())
+}
+
+/// Resolve and bounds-check a host-visible index tensor in one read-back.
+///
+/// The whole base buffer is copied to the host once (a zero-size index layout
+/// skips the copy), then logical entries are visited in `order`. The tensor
+/// layer owns the stream-ordering responsibility for the read-back; see the
+/// `take_along_axis`/`put_along_axis` docs.
+pub(crate) fn resolve_host_index_buffer_into<R, B>(
+    storage: &Storage<R, isize, B>,
+    layout: &Layout<IxD>,
+    order: FlagOrder,
+    axis_size: usize,
+    src_axis: usize,
+    what: &str,
+    resolved: &mut Vec<usize>,
+) -> Result<()>
+where
+    B: DeviceToCpuAPI<isize>,
+    R: DataAPI<Data = <B as DeviceRawAPI<isize>>::Raw>,
+{
+    if layout.size() == 0 {
+        return Ok(());
+    }
+    let host = storage.to_cpu_vec()?;
+    resolve_entries_into(layout, order, axis_size, src_axis, what, resolved, |offset| host[offset])
 }
 
 /// The parsed and resolved form of one array index, shared by the gather

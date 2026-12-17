@@ -1,6 +1,6 @@
 //! Direct development tests for the indexing family: compaction plans,
 //! caller-guaranteed capacity and canary contracts, non-canonical layouts,
-//! 0-d paths, dtypes/bits,
+//! take/put along-axis direct calls, 0-d paths, dtypes/bits,
 //! foreign streams and alloc_trace witnesses. Shared with HIP by symlink.
 
 use crate::backend::dtype::{CudaDType, CudaEqCmp};
@@ -226,6 +226,50 @@ where
         DeviceIndexPutAPI<TC, TA> + DeviceRawAPI<TC, Raw = CudaBuffer<TC>> + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>,
 {
     dev.index_put(a.raw_mut(), la, axis, indices, value.raw(), lvalue)
+}
+
+/// Direct `take_along_axis` call with explicit layouts and resolved indices.
+#[allow(clippy::too_many_arguments)]
+fn direct_take<T: CudaDType>(
+    dev: &DeviceCuda,
+    out_storage: &mut Tensor<T, DeviceCuda, IxD>,
+    layout_c: &Layout<IxD>,
+    a: &Tensor<T, DeviceCuda, IxD>,
+    la: &Layout<IxD>,
+    idx: &Tensor<usize, DeviceCuda, IxD>,
+    lidx: &Layout<IxD>,
+    axis: usize,
+) -> Result<()>
+where
+    DeviceCuda: DeviceTakeAlongAxisAPI<T, IxD, IxD>
+        + DeviceRawAPI<T, Raw = CudaBuffer<T>>
+        + DeviceRawAPI<MaybeUninit<T>, Raw = CudaBuffer<MaybeUninit<T>>>
+        + DeviceRawAPI<usize, Raw = CudaBuffer<usize>>,
+{
+    dev.take_along_axis(raw_mut_uninit(out_storage), layout_c, a.raw(), la, idx.raw(), lidx, axis)
+}
+
+/// Direct `put_along_axis` call with explicit layouts and resolved indices.
+#[allow(clippy::too_many_arguments)]
+fn direct_put_axis<TC, TA>(
+    dev: &DeviceCuda,
+    a: &mut Tensor<TC, DeviceCuda, IxD>,
+    la: &Layout<IxD>,
+    idx: &Tensor<usize, DeviceCuda, IxD>,
+    lidx: &Layout<IxD>,
+    values: &Tensor<TA, DeviceCuda, IxD>,
+    lvalues: &Layout<IxD>,
+    axis: usize,
+) -> Result<()>
+where
+    TC: CudaDType,
+    TA: CudaDType + DTypeCastAPI<TC>,
+    DeviceCuda: DevicePutAlongAxisAPI<TC, IxD, IxD, TA>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<usize, Raw = CudaBuffer<usize>>,
+{
+    dev.put_along_axis(a.raw_mut(), la, idx.raw(), lidx, values.raw(), lvalues, axis)
 }
 
 fn check_nonzero_1d<T: CudaDType + CudaEqCmp>(dev: &DeviceCuda, values: Vec<T>, expected: Vec<usize>) {
@@ -2723,6 +2767,913 @@ fn index_put_direct_empty_and_errors() {
 }
 
 #[test]
+fn take_along_axis_direct_layouts() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+
+    // Transposed output layout on axis 1.
+    {
+        let a = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &dev);
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![1, 2], 0).unwrap();
+        let mut out = rt::asarray((vec![-99i32; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), memory_with_layout(&[30, 10, 50, 50], &[2, 2], &[1, 2], 0, 4, -99));
+    }
+
+    // Gapped output with a negative stride and an offset; canaries stay untouched.
+    {
+        let a = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &dev);
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![3, -1], 4).unwrap();
+        let mut out = rt::asarray((vec![-99i32; 8], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), memory_with_layout(&[30, 10, 50, 50], &[2, 2], &[3, -1], 4, 8, -99));
+    }
+
+    // Arbitrary read layouts: transposed source and indices, both with offsets.
+    {
+        let a = tensor_with_layout(&dev, &[10i32, 20, 30, 40, 50, 60], &[2, 3], &[1, 2], 1);
+        let la = Layout::<IxD>::new(vec![2, 3], vec![1, 2], 1).unwrap();
+        let idx = tensor_with_layout(&dev, &[2usize, 0, 1, 1], &[2, 2], &[1, 2], 1);
+        let lidx = Layout::<IxD>::new(vec![2, 2], vec![1, 2], 1).unwrap();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-99i32; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), vec![30, 10, 50, 50]);
+    }
+
+    // Negative-stride source and index read layouts with offsets.
+    {
+        let a = tensor_with_layout(&dev, &[10i32, 20, 30, 40, 50, 60], &[2, 3], &[-3, -1], 5);
+        let la = Layout::<IxD>::new(vec![2, 3], vec![-3, -1], 5).unwrap();
+        let idx = tensor_with_layout(&dev, &[2usize, 0, 1, 1], &[2, 2], &[-2, -1], 3);
+        let lidx = Layout::<IxD>::new(vec![2, 2], vec![-2, -1], 3).unwrap();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-99i32; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), vec![30, 10, 50, 50]);
+    }
+
+    // Broadcast read layouts: size-1 source rest axis (stride 0) and size-1
+    // index rest axis (stride 0) both clamp to coordinate 0.
+    {
+        let a = tensor_with_layout(&dev, &[10i32, 20, 30], &[1, 3], &[0, 1], 0);
+        let la = Layout::<IxD>::new(vec![1, 3], vec![0, 1], 0).unwrap();
+        let idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-99i32; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), vec![30, 10, 20, 20]);
+    }
+    {
+        let a = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &dev);
+        let la = a.layout().clone();
+        let idx = tensor_with_layout(&dev, &[2usize, 0], &[1, 2], &[0, 1], 0);
+        let lidx = Layout::<IxD>::new(vec![1, 2], vec![0, 1], 0).unwrap();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-99i32; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), vec![30, 10, 60, 40]);
+    }
+
+    // Rank-3 axis 0.
+    {
+        let a = rt::arange((12i32, &dev)).into_shape([2, 2, 3]);
+        let la = a.layout().clone();
+        let mut idx_vals = vec![0usize; 12];
+        for j in 0..2 {
+            for k in 0..3 {
+                let t = (j + k) % 2;
+                idx_vals[j * 3 + k] = t;
+                idx_vals[6 + j * 3 + k] = 1 - t;
+            }
+        }
+        let idx = rt::asarray((idx_vals, [2, 2, 3], &dev));
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![2, 2, 3], vec![6, 3, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-1i32; 12], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        let mut expected = vec![0i32; 12];
+        for j in 0..2 {
+            for k in 0..3 {
+                let t = (j + k) % 2;
+                expected[j * 3 + k] = (t * 6 + j * 3 + k) as i32;
+                expected[6 + j * 3 + k] = ((1 - t) * 6 + j * 3 + k) as i32;
+            }
+        }
+        assert_eq!(host_logical(&out), expected);
+    }
+}
+
+#[test]
+fn take_along_axis_direct_empty_and_errors() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+
+    // 0-vs-1 empty output in both orientations: no launch and no writes.
+    {
+        let a: Tensor<i32, _, IxD> = rt::zeros(([0, 3], &dev));
+        let idx = rt::tensor_from_nested!([[2usize, 0]], &dev);
+        let la = a.layout().clone();
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-7i32; 3], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), vec![-7, -7, -7]);
+    }
+    {
+        let a: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+        let idx = rt::tensor_from_nested!([[0usize]], &dev);
+        let la = a.layout().clone();
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![1, 0], vec![0, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-8i32; 2], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        assert_eq!(host_logical(&out), vec![-8, -8]);
+    }
+    {
+        // Opposite orientation: a (1, 3), idx (0, 2), axis 1 -> (0, 2).
+        let a = rt::tensor_from_nested!([[10i32, 20, 30]], &dev);
+        let la = a.layout().clone();
+        let idx: Tensor<usize, _, IxD> = rt::zeros(([0, 2], &dev));
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-9i32; 2], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), vec![-9, -9]);
+    }
+    {
+        // 3-D non-axis 0-vs-1: a (2, 0, 3), idx (2, 1, 2), axis 2 -> (2, 0, 2).
+        let a: Tensor<i32, _, IxD> = rt::zeros(([2, 0, 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::asarray((vec![1usize, 0, 2, 1], [2, 1, 2], &dev));
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![2, 0, 2], vec![0, 2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-10i32; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 2).unwrap();
+        assert_eq!(host_logical(&out), vec![-10, -10, -10, -10]);
+    }
+
+    // Empty outputs skip source/index bounds checks entirely.
+    {
+        let a = rt::asarray((vec![1i32], &dev));
+        let idx = rt::asarray((vec![0usize; 2], &dev));
+        let la = Layout::<IxD>::new(vec![0, 3], vec![3, 1], 100).unwrap();
+        let lidx = Layout::<IxD>::new(vec![1, 2], vec![2, 1], 50).unwrap();
+        let lc = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 0).unwrap();
+        let mut out = rt::asarray((vec![-9i32; 2], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out), vec![-9, -9]);
+    }
+
+    // Structural and output-offset errors, with the caller buffer untouched.
+    let a_ok = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &dev);
+    let la_ok = a_ok.layout().clone();
+    let idx_ok = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+    let lidx_ok = idx_ok.layout().clone();
+    let lc_ok = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+    let mut canary = rt::asarray((vec![-77i32; 6], &dev));
+
+    let bad_rank = rt::tensor_from_nested!([[[0usize, 1]]], &dev);
+    let lidx_bad_rank = bad_rank.layout().clone();
+    let err = direct_take(&dev, &mut canary, &lc_ok, &a_ok, &la_ok, &bad_rank, &lidx_bad_rank, 1).unwrap_err();
+    assert!(is_layout_error(&err), "rank mismatch: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let a_empty: Tensor<i32, _, IxD> = rt::zeros(([0, 3], &dev));
+    let la_empty = a_empty.layout().clone();
+    let idx_conflict = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+    let lidx_conflict = idx_conflict.layout().clone();
+    let lc_empty = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 0).unwrap();
+    let err =
+        direct_take(&dev, &mut canary, &lc_empty, &a_empty, &la_empty, &idx_conflict, &lidx_conflict, 1).unwrap_err();
+    assert!(is_layout_error(&err), "broadcast conflict: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let idx_empty_ok = rt::tensor_from_nested!([[2usize, 0]], &dev);
+    let lidx_empty_ok = idx_empty_ok.layout().clone();
+    let lc_bad_shape = Layout::<IxD>::new(vec![0, 3], vec![3, 1], 0).unwrap();
+    let err = direct_take(&dev, &mut canary, &lc_bad_shape, &a_empty, &la_empty, &idx_empty_ok, &lidx_empty_ok, 1)
+        .unwrap_err();
+    assert!(is_layout_error(&err), "output shape mismatch: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let lc_overlap = unsafe { Layout::<IxD>::new_unchecked(vec![2, 2], vec![1, 1], 0) };
+    let err = direct_take(&dev, &mut canary, &lc_overlap, &a_ok, &la_ok, &idx_ok, &lidx_ok, 1).unwrap_err();
+    assert!(is_layout_error(&err), "overlapping output: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let lc_zero_stride = Layout::<IxD>::new(vec![2, 2], vec![0, 1], 0).unwrap();
+    let err = direct_take(&dev, &mut canary, &lc_zero_stride, &a_ok, &la_ok, &idx_ok, &lidx_ok, 1).unwrap_err();
+    assert!(is_layout_error(&err), "stride-0 output: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let err = direct_take(&dev, &mut canary, &lc_ok, &a_ok, &la_ok, &idx_ok, &lidx_ok, 5).unwrap_err();
+    assert!(is_axis_error(&err), "axis out of range: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let lc_off = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 7).unwrap();
+    let err = direct_take(&dev, &mut canary, &lc_off, &a_ok, &la_ok, &idx_ok, &lidx_ok, 1).unwrap_err();
+    assert!(is_layout_error(&err), "output offset: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let lc_eoff = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 7).unwrap();
+    let err =
+        direct_take(&dev, &mut canary, &lc_eoff, &a_empty, &la_empty, &idx_empty_ok, &lidx_empty_ok, 1).unwrap_err();
+    assert!(is_layout_error(&err), "empty output offset: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    // Bounds errors only apply to non-empty outputs.
+    let a_short = rt::asarray((vec![1i32; 3], &dev));
+    let la_bad = Layout::<IxD>::new(vec![2, 3], vec![3, 1], 4).unwrap();
+    let err = direct_take(&dev, &mut canary, &lc_ok, &a_short, &la_bad, &idx_ok, &lidx_ok, 1).unwrap_err();
+    assert!(is_layout_error(&err), "source bounds: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let idx_short = rt::asarray((vec![0usize; 2], &dev));
+    let lidx_bad = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 1).unwrap();
+    let err = direct_take(&dev, &mut canary, &lc_ok, &a_ok, &la_ok, &idx_short, &lidx_bad, 1).unwrap_err();
+    assert!(is_layout_error(&err), "index bounds: {err}");
+    assert_eq!(host_logical(&canary), vec![-77; 6]);
+
+    let mut out_short = rt::asarray((vec![-1i32; 3], &dev));
+    let err = direct_take(&dev, &mut out_short, &lc_ok, &a_ok, &la_ok, &idx_ok, &lidx_ok, 1).unwrap_err();
+    assert!(is_layout_error(&err), "short output: {err}");
+    assert_eq!(host_logical(&out_short), vec![-1, -1, -1]);
+}
+
+#[test]
+fn take_along_axis_direct_dtypes_and_bits() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+
+    // Bool.
+    {
+        let a = rt::tensor_from_nested!([true, false, true, false], &dev);
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 1, 0, 2], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![4], vec![1], 0).unwrap();
+        let mut out = rt::asarray((vec![false; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        assert_eq!(host_logical(&out), vec![false, false, true, true]);
+    }
+
+    // f64: NaN payload, signed zero and subnormal bits are copied verbatim.
+    {
+        let nan0 = f64::from_bits(0x7ff8_0000_0000_0001);
+        let nan1 = f64::from_bits(0x7ff8_0000_0000_abcd);
+        let neg0 = f64::from_bits(0x8000_0000_0000_0000);
+        let sub = f64::from_bits(1);
+        let a = rt::asarray((vec![nan0, neg0, sub, nan1], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 1, 0, 2], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![4], vec![1], 0).unwrap();
+        let mut out = rt::asarray((vec![0.0f64; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        let got = host_logical(&out);
+        assert_eq!(got[0].to_bits(), nan1.to_bits());
+        assert_eq!(got[1].to_bits(), neg0.to_bits());
+        assert_eq!(got[2].to_bits(), nan0.to_bits());
+        assert_eq!(got[3].to_bits(), sub.to_bits());
+    }
+
+    // f32: NaN payload, signed zero and subnormal bits.
+    {
+        let nan = f32::from_bits(0x7fc0_0001);
+        let neg0 = f32::from_bits(0x8000_0000);
+        let sub = f32::from_bits(1);
+        let a = rt::asarray((vec![nan, neg0, sub, 3.0f32], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 1, 0, 2], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![4], vec![1], 0).unwrap();
+        let mut out = rt::asarray((vec![0.0f32; 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        let got = host_logical(&out);
+        assert_eq!(got[0].to_bits(), 3.0f32.to_bits());
+        assert_eq!(got[1].to_bits(), neg0.to_bits());
+        assert_eq!(got[2].to_bits(), nan.to_bits());
+        assert_eq!(got[3].to_bits(), sub.to_bits());
+    }
+
+    // f16 / bf16: raw 16-bit patterns.
+    {
+        let raw = [f16::from_bits(0x0001), f16::from_bits(0x8000), f16::from_bits(0x7c00), f16::from_bits(0x3c00)];
+        let a: Tensor<f16, _, IxD> = rt::asarray((raw.to_vec(), &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 1, 0, 2], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![4], vec![1], 0).unwrap();
+        let mut out: Tensor<f16, _, IxD> = rt::asarray((vec![f16::from_bits(0x7e55); 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        let got = host_logical(&out);
+        assert_eq!(got[0].to_bits(), raw[3].to_bits());
+        assert_eq!(got[1].to_bits(), raw[1].to_bits());
+        assert_eq!(got[2].to_bits(), raw[0].to_bits());
+        assert_eq!(got[3].to_bits(), raw[2].to_bits());
+    }
+    {
+        let raw = [bf16::from_bits(0x0001), bf16::from_bits(0x8000), bf16::from_bits(0x7f80), bf16::from_bits(0x3f80)];
+        let a: Tensor<bf16, _, IxD> = rt::asarray((raw.to_vec(), &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 1, 0, 2], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![4], vec![1], 0).unwrap();
+        let mut out: Tensor<bf16, _, IxD> = rt::asarray((vec![bf16::from_bits(0x7fc5); 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        let got = host_logical(&out);
+        assert_eq!(got[0].to_bits(), raw[3].to_bits());
+        assert_eq!(got[1].to_bits(), raw[1].to_bits());
+        assert_eq!(got[2].to_bits(), raw[0].to_bits());
+        assert_eq!(got[3].to_bits(), raw[2].to_bits());
+    }
+
+    // Complex bits.
+    {
+        let nan = f64::from_bits(0x7ff8_0000_0000_1234);
+        let neg0 = f64::from_bits(0x8000_0000_0000_0000);
+        let sub = f64::from_bits(1);
+        let a = rt::asarray((
+            vec![c64::new(nan, neg0), c64::new(sub, -sub), c64::new(1.0, -2.0), c64::new(0.0, 0.0)],
+            &dev,
+        ));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 1, 0, 2], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![4], vec![1], 0).unwrap();
+        let mut out = rt::asarray((vec![c64::new(9.0, 9.0); 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        let got = host_logical(&out);
+        assert_eq!(got[0].re.to_bits(), 0.0f64.to_bits());
+        assert_eq!(got[0].im.to_bits(), 0.0f64.to_bits());
+        assert_eq!(got[1].re.to_bits(), sub.to_bits());
+        assert_eq!(got[1].im.to_bits(), (-sub).to_bits());
+        assert_eq!(got[2].re.to_bits(), nan.to_bits());
+        assert_eq!(got[2].im.to_bits(), neg0.to_bits());
+        assert_eq!(got[3].re.to_bits(), 1.0f64.to_bits());
+        assert_eq!(got[3].im.to_bits(), (-2.0f64).to_bits());
+    }
+    // c32 bits: NaN payloads, signed zero and subnormal components.
+    {
+        let nan = f32::from_bits(0x7fc0_1234);
+        let neg0 = f32::from_bits(0x8000_0000);
+        let sub = f32::from_bits(1);
+        let raw = [c32::new(nan, neg0), c32::new(sub, -sub), c32::new(1.0, -2.0), c32::new(0.0, 0.0)];
+        let a: Tensor<c32, _, IxD> = rt::asarray((raw.to_vec(), &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 1, 0, 2], &dev);
+        let lidx = idx.layout().clone();
+        let lc = Layout::<IxD>::new(vec![4], vec![1], 0).unwrap();
+        let mut out: Tensor<c32, _, IxD> = rt::asarray((vec![c32::new(9.0, 9.0); 4], &dev));
+        direct_take(&dev, &mut out, &lc, &a, &la, &idx, &lidx, 0).unwrap();
+        let got = host_logical(&out);
+        assert_eq!(got[0].re.to_bits(), 0.0f32.to_bits());
+        assert_eq!(got[0].im.to_bits(), 0.0f32.to_bits());
+        assert_eq!(got[1].re.to_bits(), sub.to_bits());
+        assert_eq!(got[1].im.to_bits(), (-sub).to_bits());
+        assert_eq!(got[2].re.to_bits(), nan.to_bits());
+        assert_eq!(got[2].im.to_bits(), neg0.to_bits());
+        assert_eq!(got[3].re.to_bits(), 1.0f32.to_bits());
+        assert_eq!(got[3].im.to_bits(), (-2.0f32).to_bits());
+    }
+}
+
+#[test]
+fn put_along_axis_direct_layouts_and_duplicates() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+
+    // Canonical axis 1: duplicates keep the last axis occurrence per rest line.
+    {
+        let mut a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([[2usize, 0, 2], [1, 1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a), vec![20, 1, 30, 3, 60, 5]);
+    }
+
+    // Gapped, negative-stride destination layout; canaries stay untouched.
+    {
+        let la = Layout::<IxD>::new(vec![2, 3], vec![5, -1], 6).unwrap();
+        let mut a = rt::asarray((vec![-7i32; 12], &dev));
+        let idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        let mut expected = vec![-7i32; 12];
+        expected[4] = 10;
+        expected[6] = 20;
+        expected[10] = 40;
+        assert_eq!(host_logical(&a), expected);
+    }
+
+    // Rank-3 axis 0 with distinct targets per rest line and last-axis winner.
+    {
+        let mut a = rt::arange((12i32, &dev)).into_shape([2, 2, 3]);
+        let la = a.layout().clone();
+        let mut idx_vals = vec![0usize; 12];
+        let mut val_vals = vec![0i32; 12];
+        for j in 0..2 {
+            for k in 0..3 {
+                let t = (j + k) % 2;
+                idx_vals[j * 3 + k] = t;
+                idx_vals[6 + j * 3 + k] = 1 - t;
+                val_vals[j * 3 + k] = (100 + j * 3 + k) as i32;
+                val_vals[6 + j * 3 + k] = (106 + j * 3 + k) as i32;
+            }
+        }
+        let idx = rt::asarray((idx_vals, [2, 2, 3], &dev));
+        let lidx = idx.layout().clone();
+        let v = rt::asarray((val_vals, [2, 2, 3], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        let mut expected = vec![0i32; 12];
+        for j in 0..2 {
+            for k in 0..3 {
+                let t = (j + k) % 2;
+                expected[t * 6 + j * 3 + k] = (100 + j * 3 + k) as i32;
+                expected[(1 - t) * 6 + j * 3 + k] = (106 + j * 3 + k) as i32;
+            }
+        }
+        assert_eq!(host_logical(&a), expected);
+    }
+
+    // Broadcast values read layout: rows share the same two values.
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let lv = Layout::<IxD>::new(vec![2, 2], vec![0, 1], 0).unwrap();
+        let v = rt::asarray((vec![10i32, 20], lv.clone(), &dev));
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a), vec![20, 0, 10, 0, 20, 0]);
+    }
+
+    // Arbitrary transposed read layouts with offsets for both indices and values.
+    {
+        let mut a = rt::tensor_from_nested!([[0i32, 0, 0, 0], [0, 0, 0, 0]], &dev);
+        let la = a.layout().clone();
+        let idx = tensor_with_layout(&dev, &[3usize, 1, 0, 2], &[2, 2], &[1, 2], 1);
+        let lidx = Layout::<IxD>::new(vec![2, 2], vec![1, 2], 1).unwrap();
+        let v = tensor_with_layout(&dev, &[10i32, 20, 30, 40], &[2, 2], &[1, 2], 1);
+        let lv = Layout::<IxD>::new(vec![2, 2], vec![1, 2], 1).unwrap();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a), vec![0, 20, 0, 10, 30, 0, 40, 0]);
+    }
+
+    // Negative-stride index and value read layouts with offsets.
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 4], &dev));
+        let la = a.layout().clone();
+        let idx = tensor_with_layout(&dev, &[3usize, 1, 0, 2], &[2, 2], &[-2, -1], 3);
+        let lidx = Layout::<IxD>::new(vec![2, 2], vec![-2, -1], 3).unwrap();
+        let v = tensor_with_layout(&dev, &[10i32, 20, 30, 40], &[2, 2], &[-2, -1], 3);
+        let lv = Layout::<IxD>::new(vec![2, 2], vec![-2, -1], 3).unwrap();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a), vec![0, 20, 0, 10, 30, 0, 40, 0]);
+    }
+
+    // Broadcast index read layout: stride 0 on the rest axis.
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let idx = tensor_with_layout(&dev, &[0usize, 1, 0, 1], &[2, 2], &[0, 1], 0);
+        let lidx = Layout::<IxD>::new(vec![2, 2], vec![0, 1], 0).unwrap();
+        let v = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a), vec![10, 20, 0, 30, 40, 0]);
+    }
+
+    // Negative rest-axis destination stride with gaps and canaries.
+    {
+        let la = Layout::<IxD>::new(vec![2, 3], vec![-5, 2], 11).unwrap();
+        let mut a = rt::asarray((vec![-7i32; 16], &dev));
+        let idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        let mut expected = vec![-7i32; 16];
+        expected[8] = 40;
+        expected[11] = 20;
+        expected[15] = 10;
+        assert_eq!(host_logical(&a), expected);
+    }
+}
+
+#[test]
+fn put_along_axis_direct_casts_and_bits() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+
+    // Mixed-dtype casts along the indexed axis; duplicates use the last value.
+    {
+        let mut a: Tensor<f64, _, IxD> = rt::full(([2, 3], 9.0f64, &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([[1i32, 2], [3, 4]], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a), vec![2.0, 9.0, 1.0, 9.0, 4.0, 9.0]);
+    }
+    {
+        let mut a: Tensor<f32, _, IxD> = rt::asarray((vec![9.0f32; 4], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([1usize, 3], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([1.5f64, 2.5], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![9.0f32, 1.5, 9.0, 2.5]);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::asarray((vec![9i32; 4], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([1usize, 1, 3], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([3.7f64, -2.9, 5.1], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![9, -2, 9, 5]);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::asarray((vec![9i32; 4], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([0usize, 2, 0], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([true, false, true], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![1, 9, 0, 9]);
+    }
+    {
+        let mut a: Tensor<bool, _, IxD> = rt::asarray((vec![true; 4], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([0usize, 1, 2, 0], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([0i32, 2, 5, 0], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![false, true, true, true]);
+    }
+    {
+        let mut a: Tensor<c64, _, IxD> = rt::asarray((vec![c64::new(9.0, 9.0); 4], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([1usize, 0, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([c32::new(1.0, 2.0), c32::new(3.0, 4.0), c32::new(5.0, 6.0)], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![
+            c64::new(3.0, 4.0),
+            c64::new(5.0, 6.0),
+            c64::new(9.0, 9.0),
+            c64::new(9.0, 9.0)
+        ]);
+    }
+    {
+        let mut a: Tensor<c32, _, IxD> = rt::asarray((vec![c32::new(9.0, 9.0); 4], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([2usize, 2], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([c64::new(1.0, 2.0), c64::new(3.0, 4.0)], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![
+            c32::new(9.0, 9.0),
+            c32::new(9.0, 9.0),
+            c32::new(3.0, 4.0),
+            c32::new(9.0, 9.0)
+        ]);
+    }
+
+    // Same-dtype assignments preserve exact bits.
+    {
+        let sentinel = f64::from_bits(0x4000_0000_0000_0000);
+        let nan0 = f64::from_bits(0x7ff8_0000_0000_0001);
+        let nan1 = f64::from_bits(0x7ff8_0000_0000_abcd);
+        let neg0 = f64::from_bits(0x8000_0000_0000_0000);
+        let sub = f64::from_bits(1);
+        let mut a = rt::asarray((vec![sentinel; 4], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([3usize, 0, 3, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::asarray((vec![nan0, neg0, sub, nan1], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        let got = host_logical(&a);
+        assert_eq!(got[0].to_bits(), neg0.to_bits());
+        assert_eq!(got[1].to_bits(), nan1.to_bits());
+        assert_eq!(got[2].to_bits(), sentinel.to_bits());
+        assert_eq!(got[3].to_bits(), sub.to_bits());
+    }
+    {
+        let sentinel = f16::from_bits(0x7e55);
+        let raw0 = f16::from_bits(0x0001);
+        let raw1 = f16::from_bits(0x8000);
+        let mut a: Tensor<f16, _, IxD> = rt::asarray((vec![sentinel; 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([1usize, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v: Tensor<f16, _, IxD> = rt::asarray((vec![raw0, raw1], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        let got = host_logical(&a);
+        assert_eq!(got[1].to_bits(), raw1.to_bits());
+        assert_eq!(got[0].to_bits(), sentinel.to_bits());
+        assert_eq!(got[2].to_bits(), sentinel.to_bits());
+    }
+    {
+        let sentinel = bf16::from_bits(0x7fc5);
+        let raw = bf16::from_bits(0x8000);
+        let mut a: Tensor<bf16, _, IxD> = rt::asarray((vec![sentinel; 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([2usize], &dev);
+        let lidx = idx.layout().clone();
+        let v: Tensor<bf16, _, IxD> = rt::asarray((vec![raw], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        let got = host_logical(&a);
+        assert_eq!(got[2].to_bits(), raw.to_bits());
+        assert_eq!(got[0].to_bits(), sentinel.to_bits());
+        assert_eq!(got[1].to_bits(), sentinel.to_bits());
+    }
+    {
+        let sentinel = c64::new(f64::from_bits(0x4000_0000_0000_0000), 2.0);
+        let nan = f64::from_bits(0x7ff8_0000_0000_1234);
+        let neg0 = f64::from_bits(0x8000_0000_0000_0000);
+        let sub = f64::from_bits(1);
+        let mut a = rt::asarray((vec![sentinel; 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([2usize, 2], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::asarray((vec![c64::new(nan, neg0), c64::new(sub, -sub)], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        let got = host_logical(&a);
+        assert_eq!(got[2].re.to_bits(), sub.to_bits());
+        assert_eq!(got[2].im.to_bits(), (-sub).to_bits());
+        assert_eq!(got[0].re.to_bits(), sentinel.re.to_bits());
+        assert_eq!(got[1].im.to_bits(), sentinel.im.to_bits());
+    }
+
+    // Mixed f16/bf16 casts: bool <-> half are the available `DTypeCastAPI` pairs.
+    {
+        let mut a: Tensor<f16, _, IxD> = rt::asarray((vec![f16::from_f32(-2.0); 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([0usize, 2], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([true, false], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![f16::from_f32(1.0), f16::from_f32(-2.0), f16::from_f32(0.0)]);
+    }
+    {
+        let mut a: Tensor<bool, _, IxD> = rt::asarray((vec![true, false, true], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([0usize, 2, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v: Tensor<f16, _, IxD> =
+            rt::asarray((vec![f16::from_f32(0.0), f16::from_f32(1.5), f16::from_f32(-2.0)], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![false, true, true]);
+    }
+    {
+        let mut a: Tensor<bf16, _, IxD> = rt::asarray((vec![bf16::from_f32(-2.0); 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([1usize, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([false, true], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![bf16::from_f32(-2.0), bf16::from_f32(1.0), bf16::from_f32(-2.0)]);
+    }
+    {
+        let mut a: Tensor<bool, _, IxD> = rt::asarray((vec![true, true, true], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([0usize, 2, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v: Tensor<bf16, _, IxD> =
+            rt::asarray((vec![bf16::from_f32(-0.0), bf16::from_f32(2.5), bf16::from_f32(0.0)], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![false, false, true]);
+    }
+    // Primitive -> complex.
+    {
+        let mut a: Tensor<c64, _, IxD> = rt::asarray((vec![c64::new(9.0, 9.0); 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([1usize, 0, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::tensor_from_nested!([1i32, 2, 3], &dev);
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![c64::new(2.0, 0.0), c64::new(3.0, 0.0), c64::new(9.0, 9.0)]);
+    }
+    // Complex -> bool: nonzero test, including zero and imaginary-only values.
+    {
+        let mut a: Tensor<bool, _, IxD> = rt::asarray((vec![false; 3], &dev));
+        let la = a.layout().clone();
+        let idx = rt::tensor_from_nested!([0usize, 2, 1], &dev);
+        let lidx = idx.layout().clone();
+        let v = rt::asarray((vec![c64::new(2.0, -3.0), c64::new(0.0, 0.0), c64::new(0.0, 4.0)], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![true, true, false]);
+    }
+}
+
+#[test]
+fn put_along_axis_direct_empty_and_errors() {
+    require_device!();
+    let dev = DeviceCuda::new(0);
+
+    // Empty selection along the axis: valid calls do not launch or write.
+    {
+        let mut a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let idx: Tensor<usize, _, IxD> = rt::zeros(([2, 0], &dev));
+        let lidx = idx.layout().clone();
+        let v: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a), before);
+    }
+    {
+        let la = Layout::<IxD>::new(vec![2, 3], vec![5, -1], 6).unwrap();
+        let mut a = rt::asarray((vec![-3i32; 12], &dev));
+        let idx: Tensor<usize, _, IxD> = rt::zeros(([0, 3], &dev));
+        let lidx = idx.layout().clone();
+        let v: Tensor<i32, _, IxD> = rt::zeros(([0, 3], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 0).unwrap();
+        assert_eq!(host_logical(&a), vec![-3; 12]);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+        let la = a.layout().clone();
+        let idx: Tensor<usize, _, IxD> = rt::zeros(([2, 0], &dev));
+        let lidx = idx.layout().clone();
+        let v: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+        let lv = v.layout().clone();
+        direct_put_axis(&dev, &mut a, &la, &idx, &lidx, &v, &lv, 1).unwrap();
+    }
+
+    // Structural errors run even for empty selections and leave the destination untouched.
+    let la_b = Layout::<IxD>::new(vec![2, 2], vec![0, 1], 0).unwrap();
+    let idx_e: Tensor<usize, _, IxD> = rt::zeros(([2, 0], &dev));
+    let lidx_e = idx_e.layout().clone();
+    let v_e: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+    let lv_e = v_e.layout().clone();
+    {
+        let mut a = rt::asarray((vec![-4i32; 2], &dev));
+        let err = direct_put_axis(&dev, &mut a, &la_b, &idx_e, &lidx_e, &v_e, &lv_e, 1).unwrap_err();
+        assert!(is_layout_error(&err), "broadcast destination: {err}");
+        assert!(err.to_string().contains("cannot assign to broadcasted tensor"), "got {err}");
+        assert_eq!(host_logical(&a), vec![-4, -4]);
+    }
+    let la_o = unsafe { Layout::<IxD>::new_unchecked(vec![2, 2], vec![1, 1], 0) };
+    {
+        let mut a = rt::asarray((vec![-5i32; 3], &dev));
+        let err = direct_put_axis(&dev, &mut a, &la_o, &idx_e, &lidx_e, &v_e, &lv_e, 1).unwrap_err();
+        assert!(is_layout_error(&err), "overlapping destination: {err}");
+        assert_eq!(host_logical(&a), vec![-5, -5, -5]);
+    }
+    {
+        let mut a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let idx_bad_rest: Tensor<usize, _, IxD> = rt::zeros(([1, 0], &dev));
+        let lidx_bad_rest = idx_bad_rest.layout().clone();
+        let v_bad_rest: Tensor<i32, _, IxD> = rt::zeros(([1, 0], &dev));
+        let lv_bad_rest = v_bad_rest.layout().clone();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_bad_rest, &lidx_bad_rest, &v_bad_rest, &lv_bad_rest, 1)
+            .unwrap_err();
+        assert!(is_layout_error(&err), "rest mismatch: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let v_bad_shape = rt::tensor_from_nested!([[7i32], [8]], &dev);
+        let lv_bad_shape = v_bad_shape.layout().clone();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_e, &lidx_e, &v_bad_shape, &lv_bad_shape, 1).unwrap_err();
+        assert!(is_layout_error(&err), "values shape mismatch: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let v_one = rt::asarray((vec![0i32; 1], &dev));
+        let lv_bad_off = Layout::<IxD>::new(vec![2, 0], vec![0, 1], 5).unwrap();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_e, &lidx_e, &v_one, &lv_bad_off, 1).unwrap_err();
+        assert!(is_layout_error(&err), "empty selection value offset: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let idx_rank: Tensor<usize, _, IxD> = rt::zeros(([2], &dev));
+        let lidx_rank = idx_rank.layout().clone();
+        let v_rank: Tensor<i32, _, IxD> = rt::zeros(([2], &dev));
+        let lv_rank = v_rank.layout().clone();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_rank, &lidx_rank, &v_rank, &lv_rank, 0).unwrap_err();
+        assert!(is_layout_error(&err), "rank mismatch: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_e, &lidx_e, &v_e, &lv_e, 5).unwrap_err();
+        assert!(matches!(err.inner, RSTSRError::AxisError { .. }), "axis out of range: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+
+    // Non-empty bounds and offsets.
+    let idx_ok = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+    let lidx_ok = idx_ok.layout().clone();
+    let v_ok = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &dev);
+    let lv_ok = v_ok.layout().clone();
+
+    // Non-empty selection with empty or oversized values is rejected by the
+    // strict already-broadcast shape rule, before any write.
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let v_empty: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+        let lv_empty = v_empty.layout().clone();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_ok, &lidx_ok, &v_empty, &lv_empty, 1).unwrap_err();
+        assert!(is_layout_error(&err), "non-empty selection empty values: {err}");
+        assert_eq!(host_logical(&a), before);
+        let v_over = rt::full(([2, 3], 1i32, &dev));
+        let lv_over = v_over.layout().clone();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_ok, &lidx_ok, &v_over, &lv_over, 1).unwrap_err();
+        assert!(is_layout_error(&err), "non-empty selection oversized values: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+
+    {
+        let la_short = Layout::<IxD>::new(vec![2, 3], vec![3, 1], 0).unwrap();
+        let mut a = rt::asarray((vec![-6i32; 2], &dev));
+        let err = direct_put_axis(&dev, &mut a, &la_short, &idx_ok, &lidx_ok, &v_ok, &lv_ok, 1).unwrap_err();
+        assert!(is_layout_error(&err), "destination bounds: {err}");
+        assert_eq!(host_logical(&a), vec![-6, -6]);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let idx_short = rt::asarray((vec![0usize; 2], &dev));
+        let lidx_bad = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 1).unwrap();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_short, &lidx_bad, &v_ok, &lv_ok, 1).unwrap_err();
+        assert!(is_layout_error(&err), "index bounds: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let v_short = rt::asarray((vec![0i32; 2], &dev));
+        let lv_bad = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 1).unwrap();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_ok, &lidx_ok, &v_short, &lv_bad, 1).unwrap_err();
+        assert!(is_layout_error(&err), "value bounds: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+    {
+        let mut a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let la = a.layout().clone();
+        let before = host_logical(&a);
+        let v_short = rt::asarray((vec![0i32; 2], &dev));
+        let lv_bad_off = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 3).unwrap();
+        let err = direct_put_axis(&dev, &mut a, &la, &idx_ok, &lidx_ok, &v_short, &lv_bad_off, 1).unwrap_err();
+        assert!(is_layout_error(&err), "value offset: {err}");
+        assert_eq!(host_logical(&a), before);
+    }
+}
+
+#[test]
 fn indexing_foreign_stream_ordering() {
     require_device!();
     let d1 = DeviceCuda::new(0);
@@ -2901,6 +3852,54 @@ fn indexing_foreign_stream_ordering() {
         assert_eq!(host_logical(&a1), vec![20, 21, 2, 3, 30, 31], "foreign index_put (d1 -> d2)");
     }
 
+    // take_along_axis: inputs and output on d2, executed on d1.
+    {
+        let a2 = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &d2);
+        let idx2 = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &d2);
+        let la = a2.layout().clone();
+        let lidx = idx2.layout().clone();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut out2 = rt::asarray((vec![-7i32; 4], &d2));
+        direct_take(&d1, &mut out2, &lc, &a2, &la, &idx2, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out2), vec![30, 10, 50, 50], "foreign take_along_axis (d2 -> d1)");
+    }
+
+    // take_along_axis: inputs and output on d1, executed on d2.
+    {
+        let a1 = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &d1);
+        let idx1 = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &d1);
+        let la = a1.layout().clone();
+        let lidx = idx1.layout().clone();
+        let lc = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut out1 = rt::asarray((vec![-8i32; 4], &d1));
+        direct_take(&d2, &mut out1, &lc, &a1, &la, &idx1, &lidx, 1).unwrap();
+        assert_eq!(host_logical(&out1), vec![30, 10, 50, 50], "foreign take_along_axis (d1 -> d2)");
+    }
+
+    // put_along_axis: destination, indices and values on d2, executed on d1.
+    {
+        let mut a2 = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &d2);
+        let idx2 = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &d2);
+        let v2 = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &d2);
+        let la = a2.layout().clone();
+        let lidx = idx2.layout().clone();
+        let lv = v2.layout().clone();
+        direct_put_axis(&d1, &mut a2, &la, &idx2, &lidx, &v2, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a2), vec![20, 1, 10, 3, 40, 5], "foreign put_along_axis (d2 -> d1)");
+    }
+
+    // put_along_axis: destination, indices and values on d1, executed on d2.
+    {
+        let mut a1 = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &d1);
+        let idx1 = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &d1);
+        let v1 = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &d1);
+        let la = a1.layout().clone();
+        let lidx = idx1.layout().clone();
+        let lv = v1.layout().clone();
+        direct_put_axis(&d2, &mut a1, &la, &idx1, &lidx, &v1, &lv, 1).unwrap();
+        assert_eq!(host_logical(&a1), vec![20, 1, 10, 3, 40, 5], "foreign put_along_axis (d1 -> d2)");
+    }
+
     // Churn: fresh tensors allocated on d2 while d1 consumes them; cached
     // allocations are reused across iterations after ordered completion.
     for iter in 0..8i32 {
@@ -2952,6 +3951,34 @@ fn indexing_foreign_stream_ordering() {
             vec![iter + 20, iter + 21, iter + 30, iter + 31],
             "index_put churn iter {iter}"
         );
+
+        // take_along_axis fresh d2 tensors consumed by d1.
+        let take_src = rt::tensor_from_nested!([[iter, iter + 1, iter + 2], [iter + 3, iter + 4, iter + 5]], &d2);
+        let take_idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &d2);
+        let la_take = take_src.layout().clone();
+        let lidx_take = take_idx.layout().clone();
+        let lc_take = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut out_take = rt::asarray((vec![-1i32; 4], &d2));
+        direct_take(&d1, &mut out_take, &lc_take, &take_src, &la_take, &take_idx, &lidx_take, 1).unwrap();
+        assert_eq!(
+            host_logical(&out_take),
+            vec![iter + 2, iter, iter + 4, iter + 4],
+            "take_along_axis churn iter {iter}"
+        );
+
+        // put_along_axis fresh d2 tensors with duplicate targets consumed by d1.
+        let mut put_axis_target = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &d2);
+        let put_axis_idx = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &d2);
+        let put_axis_val = rt::tensor_from_nested!([[iter + 10i32, iter + 20], [iter + 30, iter + 40]], &d2);
+        let la_pa = put_axis_target.layout().clone();
+        let lidx_pa = put_axis_idx.layout().clone();
+        let lv_pa = put_axis_val.layout().clone();
+        direct_put_axis(&d1, &mut put_axis_target, &la_pa, &put_axis_idx, &lidx_pa, &put_axis_val, &lv_pa, 1).unwrap();
+        assert_eq!(
+            host_logical(&put_axis_target),
+            vec![iter + 20, 1, iter + 10, 3, iter + 40, 5],
+            "put_along_axis churn iter {iter}"
+        );
     }
     d2.synchronize();
     d1.synchronize();
@@ -2992,6 +4019,15 @@ fn indexing_alloc_trace_witnesses() {
         let lv = warm_put_val.layout().clone();
         direct_put(&dev, &mut warm_put, &la, 0, &[2, 0, 2, 1], &warm_put_val, &lv).unwrap();
     }
+
+    // Warm the take/put along-axis kernels.
+    let warm_take_a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+    let warm_take_idx = rt::tensor_from_nested!([[2isize, 0], [1, 1]], &dev);
+    drop(warm_take_a.take_along_axis(&warm_take_idx, 1));
+    let mut warm_put_a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+    let warm_put_idx = rt::tensor_from_nested!([[2isize, 0], [1, 1]], &dev);
+    let warm_put_vals = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &dev);
+    warm_put_a.put_along_axis(&warm_put_idx, &warm_put_vals, 1);
 
     // tensor-level nonzero: one live buffer per dimension, scratch released.
     witness!(2, "nonzero output count equals ndim", rt::nonzero(&a));
@@ -3172,6 +4208,119 @@ fn indexing_alloc_trace_witnesses() {
         let lv_short = val_short.layout().clone();
         witness!(0, "index_put bounds error allocates nothing", {
             direct_put(&dev, &mut short_target, &la_short, 0, &[0, 1], &val_short, &lv_short).unwrap_err()
+        });
+    }
+
+    // take_along_axis / put_along_axis: the whole index readback is host memory;
+    // the resolved upload is transient, and empty/error paths allocate no device
+    // buffer. The tensor-level take result owns exactly one output buffer.
+    {
+        let take_a = rt::tensor_from_nested!([[10i32, 20, 30], [40, 50, 60]], &dev);
+        let take_idx = rt::tensor_from_nested!([[2isize, 0], [1, 1]], &dev);
+        witness!(1, "take_along_axis tensor-level keeps one output buffer", take_a.take_along_axis(&take_idx, 1));
+
+        let empty_take_a: Tensor<i32, _, IxD> = rt::zeros(([0, 3], &dev));
+        let empty_take_idx = rt::tensor_from_nested!([[1isize, 0]], &dev);
+        witness!(
+            1,
+            "take_along_axis empty output is one zero-length buffer",
+            empty_take_a.take_along_axis(&empty_take_idx, 1)
+        );
+        let bad_take_idx = rt::tensor_from_nested!([[3isize, 0]], &dev);
+        witness!(0, "take_along_axis index error allocates no device buffer", {
+            empty_take_a.take_along_axis_f(&bad_take_idx, 1).unwrap_err()
+        });
+
+        let mut put_a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+        let put_idx = rt::tensor_from_nested!([[2isize, 0], [1, 1]], &dev);
+        let put_vals = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &dev);
+        witness!(0, "put_along_axis tensor-level allocates nothing", { put_a.put_along_axis(&put_idx, &put_vals, 1) });
+        let mut empty_put_a: Tensor<i32, _, IxD> = rt::zeros(([2, 3], &dev));
+        let empty_put_idx: Tensor<isize, _, IxD> = rt::zeros(([2, 0], &dev));
+        let empty_put_vals: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+        witness!(0, "put_along_axis empty selection allocates nothing", {
+            empty_put_a.put_along_axis(&empty_put_idx, &empty_put_vals, 1)
+        });
+        let put_bad_vals = rt::full(([2, 3], 1i32, &dev));
+        witness!(0, "put_along_axis values error allocates nothing", {
+            put_a.put_along_axis_f(&put_idx, &put_bad_vals, 1).unwrap_err()
+        });
+
+        let la_take = take_a.layout().clone();
+        let lidx_take = take_idx.layout().clone();
+        let take_resolved = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lc_take = Layout::<IxD>::new(vec![2, 2], vec![2, 1], 0).unwrap();
+        let mut take_out = rt::asarray((vec![-1i32; 4], &dev));
+        witness!(0, "take_along_axis direct releases all scratch", {
+            direct_take(&dev, &mut take_out, &lc_take, &take_a, &la_take, &take_resolved, &lidx_take, 1).unwrap()
+        });
+        assert_eq!(host_logical(&take_out), vec![30, 10, 50, 50]);
+        let lc_bad = Layout::<IxD>::new(vec![2, 3], vec![3, 1], 0).unwrap();
+        witness!(0, "take_along_axis direct shape error allocates nothing", {
+            direct_take(&dev, &mut take_out, &lc_bad, &take_a, &la_take, &take_resolved, &lidx_take, 1).unwrap_err()
+        });
+        let empty_take_resolved = rt::tensor_from_nested!([[1usize, 0]], &dev);
+        let la_empty_take = empty_take_a.layout().clone();
+        let lidx_empty_take = empty_take_resolved.layout().clone();
+        let lc_empty_take = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 0).unwrap();
+        let mut empty_take_out = rt::asarray((vec![-2i32; 2], &dev));
+        witness!(0, "take_along_axis direct empty output allocates nothing", {
+            direct_take(
+                &dev,
+                &mut empty_take_out,
+                &lc_empty_take,
+                &empty_take_a,
+                &la_empty_take,
+                &empty_take_resolved,
+                &lidx_empty_take,
+                1,
+            )
+            .unwrap()
+        });
+        assert_eq!(host_logical(&empty_take_out), vec![-2, -2]);
+
+        let mut direct_put_a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+        let la_pa = direct_put_a.layout().clone();
+        let idx_pa = rt::tensor_from_nested!([[2usize, 0], [1, 1]], &dev);
+        let lidx_pa = idx_pa.layout().clone();
+        let val_pa = rt::tensor_from_nested!([[10i32, 20], [30, 40]], &dev);
+        let lv_pa = val_pa.layout().clone();
+        witness!(0, "put_along_axis direct releases all scratch", {
+            direct_put_axis(&dev, &mut direct_put_a, &la_pa, &idx_pa, &lidx_pa, &val_pa, &lv_pa, 1).unwrap()
+        });
+        assert_eq!(host_logical(&direct_put_a), vec![20, 1, 10, 3, 40, 5]);
+        let mut empty_direct_a = rt::tensor_from_nested!([[0i32, 1, 2], [3, 4, 5]], &dev);
+        let empty_direct_idx: Tensor<usize, _, IxD> = rt::zeros(([2, 0], &dev));
+        let empty_direct_vals: Tensor<i32, _, IxD> = rt::zeros(([2, 0], &dev));
+        let la_ea = empty_direct_a.layout().clone();
+        let lidx_ea = empty_direct_idx.layout().clone();
+        let lv_ea = empty_direct_vals.layout().clone();
+        witness!(0, "put_along_axis direct empty selection allocates nothing", {
+            direct_put_axis(
+                &dev,
+                &mut empty_direct_a,
+                &la_ea,
+                &empty_direct_idx,
+                &lidx_ea,
+                &empty_direct_vals,
+                &lv_ea,
+                1,
+            )
+            .unwrap()
+        });
+        let bad_direct_la = Layout::<IxD>::new(vec![2, 2], vec![0, 1], 0).unwrap();
+        witness!(0, "put_along_axis direct destination error allocates nothing", {
+            direct_put_axis(
+                &dev,
+                &mut empty_direct_a,
+                &bad_direct_la,
+                &empty_direct_idx,
+                &lidx_ea,
+                &empty_direct_vals,
+                &lv_ea,
+                1,
+            )
+            .unwrap_err()
         });
     }
 

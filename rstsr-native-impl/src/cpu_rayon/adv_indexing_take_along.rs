@@ -44,10 +44,19 @@ where
     // rest axes (ascending order); the walk covers the broadcast rest shape:
     // a dim-1 rest axis of a tensor keeps its single slice (index 0)
     let rest_slots: Vec<usize> = (0..ndim).filter(|&i| i != axis).collect();
-    let rest_shape: Vec<usize> = rest_slots.iter().map(|&s| la.shape()[s].max(lidx.shape()[s])).collect();
+    let rest_shape: Vec<usize> = rest_slots
+        .iter()
+        .map(|&s| match (la.shape()[s], lidx.shape()[s]) {
+            (0, 1) | (1, 0) => 0,
+            (d1, d2) => d1.max(d2),
+        })
+        .collect();
     let stride_ref_a: &[isize] = la.stride().as_ref();
     let stride_ref_i: &[isize] = lidx.stride().as_ref();
     let total: usize = rest_shape.iter().product();
+    if total == 0 || axis_size_idx == 0 {
+        return Ok(());
+    }
 
     // Per-rest tables: input offset, index offset, and the output block base.
     let mut a_base = vec![0_isize; total];
@@ -121,4 +130,41 @@ where
     };
     pool.expect("pool checked Some above").install(task);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A large caller buffer enters the rayon branch, but a 0-vs-1 rest
+    /// extent still yields an empty output and returns before reading `a` or
+    /// `idx` (the precomputed-table path is skipped).
+    #[test]
+    fn take_along_axis_rayon_zero_vs_one_rest_extent_is_empty() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(2).build().unwrap();
+
+        // a (0, 3), idx (1, 2), axis 1 -> (0, 2)
+        let mut c: Vec<MaybeUninit<i32>> = vec![MaybeUninit::uninit(); PARALLEL_SWITCH];
+        let a: Vec<i32> = Vec::new();
+        let la = Layout::<IxD>::new(vec![0, 3], vec![3, 1], 0).unwrap();
+        let idx = vec![0_usize, 1];
+        let lidx = Layout::<IxD>::new(vec![1, 2], vec![2, 1], 0).unwrap();
+        take_along_axis_cpu_rayon(&mut c, &[2, 1], &a, &la, &idx, &lidx, 1, Some(&pool)).unwrap();
+
+        // a (2, 0), idx (1, 1), axis 0 -> (1, 0)
+        let mut c: Vec<MaybeUninit<i32>> = vec![MaybeUninit::uninit(); PARALLEL_SWITCH];
+        let a: Vec<i32> = Vec::new();
+        let la = Layout::<IxD>::new(vec![2, 0], vec![0, 1], 0).unwrap();
+        let idx = vec![0_usize];
+        let lidx = Layout::<IxD>::new(vec![1, 1], vec![1, 1], 0).unwrap();
+        take_along_axis_cpu_rayon(&mut c, &[0, 1], &a, &la, &idx, &lidx, 0, Some(&pool)).unwrap();
+
+        // Opposite orientation: a (1, 3), idx (0, 2), axis 1 -> (0, 2).
+        let mut c: Vec<MaybeUninit<i32>> = vec![MaybeUninit::uninit(); PARALLEL_SWITCH];
+        let a = vec![1_i32, 2, 3];
+        let la = Layout::<IxD>::new(vec![1, 3], vec![3, 1], 0).unwrap();
+        let idx: Vec<usize> = Vec::new();
+        let lidx = Layout::<IxD>::new(vec![0, 2], vec![2, 1], 0).unwrap();
+        take_along_axis_cpu_rayon(&mut c, &[2, 1], &a, &la, &idx, &lidx, 1, Some(&pool)).unwrap();
+    }
 }
