@@ -172,10 +172,13 @@ partial-failure and policy allocation witnesses are in
 HIP's `Effective`-only hipSOLVER; HIP has its own
 `test_linalg_lstsq_policy` for default/refusal/`Effective`-rescue coverage).
 The backend-neutral f32/c32 normal-range and ownership cells are also in
-`entry_develop/test_linalg_entries.rs` (shared with HIP). At the integrated
-head `entry_develop` lists 467 tests (477 with `alloc_trace`),
-`entry_linalg_cuda` lists 256 and `--lib` lists 378; the split leaves those
-CUDA totals unchanged.
+`entry_develop/test_linalg_entries.rs` (shared with HIP). The shared
+nonfinite-`A` cell pins the measured path split by device label: measured CUDA
+toolkits route the eight 2x2 matrix and vector cases through the invalid-`S`
+guard (`guard=8`, `info=12`), while measured HIP sends all 20 cases through
+GESVD `info > 0` (`guard=0`, `info=20`); per-case output, poison and error
+assertions stay strict. At the integrated head `entry_develop` lists 473 tests
+(483 with `alloc_trace`), `entry_linalg_cuda` lists 256 and `--lib` lists 381.
 
 The symmetric eigensolver files carry no device hook: their cells
 are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized

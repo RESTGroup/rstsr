@@ -231,9 +231,9 @@ body was 206 tests over the twenty-three entries, and the `entry_develop`
 body carries the default failure policy, the pivot kit and the source
 ratchets. Later waves add `eig`/`eigvals` and the 2026-12-17 amendment adds
 `lstsq`: `entry_linalg_cuda` now lists 256 tests over the twenty-six entries
-and `--lib` lists 378, while `entry_develop` lists 467 (477 with
-`alloc_trace`; default features, measured 2026-12-17; the `--lib` helper suite
-adds the `rcond`/rank-boundary tests).
+and `--lib` lists 381, while `entry_develop` lists 473 (483 with `alloc_trace`;
+default features, measured 2026-12-17; includes the F17/F18 take/put additions;
+the `--lib` helper suite adds the `rcond`/rank-boundary tests).
 
 ## Considered
 
@@ -414,7 +414,16 @@ raises `InvalidValue` naming `Lapack GESVD`, the stack slice index and
 `info = 0`. Other nonfinite-`A` inputs reach the library `info > 0` path
 (measured `info = 4` at `8x4`/`4x8`; the 2x2 guard cell measured `info = 0` on
 CUDA 13.4), which records the normal `Lapack GESVD` poison entry and raises by
-slice under the check flag. These CUDA 13.4 measurements are not a HIP claim.
+slice under the check flag. Across the measured CUDA toolkits the shared
+nonfinite-`A` cell reports `guard=8`/`info=12` (the eight 2x2 matrix and vector
+cases use the guard); other toolkit versions may differ. On the tested HIP
+configuration (gfx1201, HIP 7.17.26434), all 20 nonfinite-`A` cases take the
+GESVD `info > 0` path (`guard=0`/`info=20`), including the 2x2 matrix and
+vector cases: default calls record `Lapack GESVD` poison and
+`linalg_check_info` raises the info-style error for every case. Exact per-case
+HIP `info` values are toolkit-dependent and not pinned; the shared test pins
+this measured device-label split while keeping the per-case output, poison and
+error assertions. The CUDA 13.4 measurements are not a HIP claim.
 
 **Ordering, ownership and failures.** Each non-zero slice runs GESVD and then
 the matmul; zero-size slices and empty batches perform no GESVD, matmul or
@@ -438,8 +447,9 @@ slice, and the allocated outputs and GESVD factors are dropped. Only a NaN
 `rcond` is rejected before any allocation.
 
 **Validation boundary.** The composite was measured on the tested CUDA 13.4
-route only: 12 shared `lstsq` conformance tests (f64/c64) from
-`entry_linalg_cuda`, the CUDA `f32`/`c32` shared contract in
+route, and the shared nonfinite-`A` cell additionally on HIP 7.17.26434 /
+gfx1201 (see the guard paragraph above): 12 shared `lstsq` conformance tests
+(f64/c64) from `entry_linalg_cuda`, the CUDA `f32`/`c32` shared contract in
 `entry_develop/test_linalg_entries.rs`, the normal-range/nonfinite/ownership/
 slice-attribution cells, the discriminating default-`rcond`/truncated-`x`
 fixture and the zero-size/k=0/nonfinite-`B` cells in
@@ -452,8 +462,10 @@ allocation cells in `entry_develop/test_linalg_policy.rs` (CUDA-only f64
 `rstsr-hip/tests/entry_develop/test_linalg_lstsq_policy.rs` for default
 f32/f64, GESVD rule-gate refusals (`Reduced`, `Emulated`, `Performant`,
 `Pedantic`), `Effective` rescue, f32 `Emulated` and `verify_compute`
-first-family behavior. The deterministic no-rollback partial-failure and policy
+first-family behavior; its `entry_develop` list is 385 (395 with
+`alloc_trace`). The deterministic no-rollback partial-failure and policy
 allocation-witness cells remain CUDA-only because hipSOLVER is `Effective`-only
 and has no f64 `Emulated` trigger; no HIP no-rollback claim is made. Together
-with the parity ratchets, the CUDA 13.4 measurements above are not a HIP
-accuracy, performance or nonfinite claim.
+with the parity ratchets, the remaining CUDA 13.4 measurements above are not a
+HIP accuracy or performance claim; the measured HIP nonfinite-`A` path is
+recorded above.

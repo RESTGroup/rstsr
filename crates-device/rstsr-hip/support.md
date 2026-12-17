@@ -358,10 +358,21 @@ nonfinite `A`/`B` and `S`-guard/slice attribution, zero-size/k=0, ownership and
 NaN-`rcond`) into HIP; `entry_develop::test_linalg_lstsq_policy` is HIP-owned
 and covers default f32/f64, all four GESVD policy refusals, `Effective` rescue,
 f32 `Emulated` and `verify_compute` first-family behavior with ownership/padding
-and no-poison assertions. The CUDA-only `test_linalg_lstsq_cuda` large-`m` cell
-and `test_linalg_policy` deterministic no-rollback/policy allocation witnesses
-are not HIP measurements. The CUDA 13.4 measurements documented there are not a
-HIP accuracy or performance claim.
+and no-poison assertions.
+
+Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
+configuration: all 20 cases of the shared nonfinite-`A` cell take the GESVD
+`info > 0` path (`guard=0`, `info=20`), including the eight 2x2 matrix and
+vector cases that measured CUDA toolkits route through the invalid-`S` guard
+(`guard=8`, `info=12`). Every default HIP case records a `Lapack GESVD` poison
+entry (`slice = 0`, nonzero `info`), and every `linalg_check_info` call raises
+the info-style `InvalidValue`; exact per-case HIP `info` values are
+toolkit-dependent and not pinned.
+
+The CUDA-only `test_linalg_lstsq_cuda` large-`m` cell and `test_linalg_policy`
+deterministic no-rollback/policy allocation witnesses are not HIP measurements.
+The CUDA 13.4 measurements documented there are not a HIP accuracy or
+performance claim; the measured HIP nonfinite-`A` path is recorded above.
 
 ## Current refusals
 

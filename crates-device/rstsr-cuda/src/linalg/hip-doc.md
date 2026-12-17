@@ -26,9 +26,15 @@ the in-place/ownership behavior are in the CUDA linalg docs; on HIP the
 normal-range, ownership, nonfinite and `rcond` contracts on both entries; the
 HIP-owned policy test covers default f32/f64, GESVD rule-gate refusals
 (`Reduced`, `Emulated`, `Performant`, `Pedantic`) and `Effective` rescue. The
-deterministic no-rollback partial-failure and policy allocation-witness cells
-remain CUDA-only because hipSOLVER is `Effective`-only, so no HIP no-rollback
-runtime claim is made.
+shared nonfinite-`A` cell was measured on the tested gfx1201 / HIP 7.17.26434
+configuration: all 20 cases take the GESVD `info > 0` path (`guard=0`,
+`info=20`), including the eight 2x2 matrix and vector cases that measured CUDA
+toolkits route through the invalid-`S` guard (`guard=8`, `info=12`); default
+HIP calls record `Lapack GESVD` poison and `linalg_check_info` raises the
+info-style error for every case. Exact per-case HIP `info` values are
+toolkit-dependent and not pinned. The deterministic no-rollback partial-failure
+and policy allocation-witness cells remain CUDA-only because hipSOLVER is
+`Effective`-only, so no HIP no-rollback runtime claim is made.
 
 ```rust
 use rstsr::prelude::*;

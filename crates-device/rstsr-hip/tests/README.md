@@ -227,15 +227,25 @@ on f32/f64, GESVD rule-gate refusals for `Reduced(Tf32)`, `Emulated`,
 `Performant` and `Pedantic`, `Effective` rescue of each refused head, f32
 `Emulated` and `verify_compute` first-family refusals, with ownership/padding
 and no-poison assertions. Refusals are named `UnImplemented` errors before any
-vendor call. At this head `entry_develop` lists 379 tests (389 with
+vendor call. At this head `entry_develop` lists 385 tests (395 with
 `alloc_trace`), covering the shared cells and the HIP-owned policy test.
+
+Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
+configuration: all 20 cases of the shared nonfinite-`A` cell take the GESVD
+`info > 0` path (`guard=0`, `info=20`), including the eight 2x2 matrix and
+vector cases that measured CUDA toolkits route through the invalid-`S` guard
+(`guard=8`, `info=12`); default HIP calls record `Lapack GESVD` poison and
+`linalg_check_info` raises the info-style error for all 20. Exact per-case HIP
+`info` values are toolkit-dependent and not pinned; nonfinite-`B` behavior is
+unchanged.
 
 `test_linalg_lstsq_cuda` (the `2^23 + 1`-row default-clamp cell) and
 `test_linalg_policy` (the deterministic second-family no-rollback partial
 failure and policy allocation witnesses) remain CUDA-only. hipSOLVER has no
 f64 `Emulated` trigger, so HIP makes no execution claim for those cells and no
 expected-skip line stands in for them. The CUDA 13.4 measurements in the CUDA
-linalg docs are not a HIP accuracy claim.
+linalg docs are not a HIP accuracy claim; the measured HIP nonfinite-`A` path
+is recorded above.
 
 ## Complex eigh on HIP
 
