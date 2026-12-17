@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # Installation and Prelude Import
@@ -12,9 +12,11 @@ rstsr_meta:
 If you just want to try out the RSTSR library and perform some simple operations, add the following line to your project's `Cargo.toml` file:
 
 ```toml
-# The version number of RSTSR may update; this value may not be the latest version.
-rstsr = { version = "0.3" }
+# This version may not be the latest version.
+rstsr = { version = "0.11.0-alpha.1" }
 ```
+
+Version 0.11 is currently published as a pre-release. Cargo only resolves a pre-release when the requirement names one explicitly, so the pre-release version is written out in full here.
 
 Then, include the following line in your program to import the library:
 
@@ -93,26 +95,34 @@ Design-wise, `rstsr-core` aims to implement most of the Python Array API standar
 Extension libraries supplement the functionalities of the core library `rstsr-core`. Current extension libraries include:
 - `rstsr-linalg-traits`: Linear algebra interfaces similar to NumPy or SciPy, along with partial implementations of BLAS backends.
 - `rstsr-blas-traits`: BLAS backend interfaces and partial implementations.
+- `rstsr-sci-traits`: Scientific computing interfaces in the style of SciPy, currently covering distance and integration routines.
 
 ### Backend Libraries
 
 Backend libraries implement the interfaces of the core library `rstsr-core` and extension libraries. Current backend libraries include:
-- `rstsr-openblas`: Implements the OpenBLAS backend, which is the primary backend under development for RSTSR.
-- `rstsr-hdf5`: Currently not fully implemented; this backend will only support read/write functionalities, not computations.
+- `rstsr-openblas`, `rstsr-mkl`, `rstsr-blis`, `rstsr-aocl`, `rstsr-kml`, `rstsr-accelerate`: CPU backends that call the corresponding BLAS/LAPACK libraries.
+- `rstsr-cuda`: CUDA GPU backend.
+- `rstsr-hip`: HIP/ROCm GPU backend.
+
+The device type of each backend and the cargo feature that enables it are listed in the [device table in the repository README](https://github.com/RESTGroup/rstsr#features).
 
 ### Other Support Libraries
 
 The above four categories are the main classifications of RSTSR. Other libraries within the RSTSR framework include:
+- `rstsr-common`: Errors, dimension types, layout definitions, and other utilities shared by the libraries above.
 - `rstsr-dtype-traits`: For handling data type interfaces that the [num](https://docs.rs/num/latest/num/) crate cannot or struggles to handle.
-- `rstsr-openblas-ffi`: FFI required for the OpenBLAS backend.
+- `rstsr-native-impl`: Reference CPU implementations (serial and Rayon-parallel) of core operations, shared by the backend libraries.
+- `rstsr-tblis`: Plugin that provides `einsum` through the TBLIS library.
+- `rstsr-cpu-dlpack`: DLPack interchange for CPU tensors.
+- `rstsr-openblas-ffi`: FFI required for the OpenBLAS backend (published from the separate [`rstsr-ffi`](https://github.com/RESTGroup/rstsr-ffi) repository).
 
 ## Cargo.toml and build.rs Configuration Guide
 
 :::info Configuration Methods May Change in the Future
 
 Currently, the Cargo.toml configuration for RSTSR is still being refined. This includes:
-- Not all sub-library features are fully integrated into the `rstsr` library's features.
-- The OpenBLAS backend is not yet integrated into the `rstsr` library's prelude.
+- A few device-crate features (for example `openmp` and `lapacke` of `rstsr-openblas`) are not exposed as features of the `rstsr` library; enable them through a direct dependency on the device crate.
+- The device types of the enabled CPU backends are re-exported by `rstsr::prelude` (for example `DeviceOpenBLAS` with the `openblas` feature), while the CUDA and HIP APIs live in the `rt::cuda` and `rt::hip` modules.
 
 As RSTSR evolves, we will further improve its features, which may affect how users write their Cargo.toml and build.rs files.
 
@@ -131,6 +141,8 @@ The integration library `rstsr` and the core library `rstsr-core` share the foll
 Features exclusive to the integration library `rstsr` include:
 
 - `linalg`: Whether to compile `rstsr-linalg-traits` to enable linear algebra functionalities in `rt::linalg`.
+
+The list above is representative. `rstsr` also exposes features for the device backends (`openblas`, `mkl`, `blis`, `aocl`, `kml`, `accelerate`, `cuda`, `hip`, and the CUDA toolkit pins `cuda-XXXXX`), for the extension libraries (`sci`, `tblis`, `dlpack`, besides `linalg`), for the default layout (`row_major`, `col_major`), and for BLAS configuration (`ilp64`, `dynamic_loading`). The full and current list is in [`rstsr`'s Cargo.toml](https://github.com/RESTGroup/rstsr/blob/main/rstsr/Cargo.toml) and on [docs.rs](https://docs.rs/rstsr).
 
 The default backends supported by `rstsr-core` are implemented purely in Rust, so no special build.rs setup is required.
 
@@ -160,7 +172,7 @@ Alternatively, include these libraries in the `RUSTFLAGS` environment variable.
 If your OpenBLAS is built with pthread and you do not want to link any OpenMP runtime, disable the default features:
 
 ```toml
-rstsr-openblas = { version = "0.8", default-features = false, features = ["linalg"] }
+rstsr-openblas = { version = "0.11.0-alpha.1", default-features = false, features = ["linalg"] }
 ```
 
 Note that cargo feature unification is graph-global: if any other crate in your build enables `rstsr-openblas` default features, `openmp` is enabled for the whole build. For the full compatibility matrix (OpenBLAS build × feature × link setup, verified against OpenBLAS 0.3.34 built both ways), see the readme of [`rstsr-openblas`](https://docs.rs/rstsr-openblas).

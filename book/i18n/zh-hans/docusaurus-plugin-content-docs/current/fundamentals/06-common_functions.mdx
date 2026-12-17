@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -144,11 +144,14 @@ RSTSR 目前支持一部分归约运算。这包括求和、最大值、标准�
 
 :::info 不同后端的线性代数功能有少许差异
 
-目前 RSTSR 着力开发的后端是 `DeviceOpenBLAS` 与 `DeviceFaer`，且以前者为主。`DeviceOpenBLAS` 通常所实现的功能更多，这包括但不限于
-- 广义本征值问题 `rt::linalg::eigh(&a, &b)`；
-- 三角矩阵求解 `rt::linalg::solve_triangular(&a, &b)`；
-- 通过可变引用复用内存空间，求解本征值问题 `rt::linalg::eigh(a.view_mut())` (类似于 SciPy 对应函数的 `overwrite_a` 选项)。
+`rt::linalg::*` 函数需要 `linalg` cargo feature。它们在基于 BLAS/LAPACK 的 CPU 设备 (`DeviceOpenBLAS`、`DeviceMKL`、`DeviceBLIS`、`DeviceAOCL`、`DeviceKML`、`DeviceAccelerate`)、`DeviceFaer` 以及 CUDA/HIP 设备 (`DeviceCuda`、`DeviceHip`) 上有实现；串行 CPU 设备 `DeviceCpuSerial` 不提供这些函数。
 
-尽管 `DeviceFaer` 目前还有一些功能没有实现，但它作为纯 Rust 后端，相对于 `DeviceOpenBLAS` 具有更大的可迁移性。
+基于 BLAS/LAPACK 的设备所实现的功能最多，这包括但不限于
+- 广义本征值问题 `rt::linalg::eigh((&a, &b))` (`DeviceFaer` 与 CUDA/HIP 设备同样支持)；
+- 三角矩阵求解 `rt::linalg::solve_triangular((&a, &b, Lower))` (`DeviceFaer` 与 CUDA/HIP 设备同样支持)；
+- 通过可变引用复用内存空间，求解本征值问题 `rt::linalg::eigh(a.view_mut())` (类似于 SciPy 对应函数的 `overwrite_a` 选项；`DeviceFaer` 不支持)；
+- `rt::linalg::expm`、`rt::linalg::logm`、`rt::linalg::sqrtm` 等矩阵函数，仅在基于 BLAS/LAPACK 的设备上实现。
+
+尽管 `DeviceFaer` 目前还有一些功能没有实现，但它作为纯 Rust 后端，相对于基于 BLAS/LAPACK 的设备具有更大的可迁移性。
 
 :::

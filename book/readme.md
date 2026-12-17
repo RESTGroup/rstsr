@@ -4,7 +4,7 @@ This is the user document for [RSTSR](https://github.com/RESTGroup/rstsr) projec
 
 The book lives in the `book/` directory of the `rstsr` repository and is published at <https://restgroup.github.io/rstsr/>. It is a separate Cargo workspace from the root `rstsr` workspace: the listings compile against released `rstsr` crates.
 
-The current user document corresponds to RSTSR v0.3.5.
+The current user document corresponds to RSTSR v0.11.0-alpha.1 (pre-release).
 
 This book is also in early development. Frequent changes will occur.
 
@@ -17,4 +17,4 @@ This document uses [docusaurus](https://github.com/facebook/docusaurus) toolchai
 
 This project uses some js code and svg resources from [The Rust Programming Language](https://github.com/rust-lang/book).
 
-Most documents of English version, and some of simplified Chinese version, are AI translated with assist of DeepSeek. Some of them have not been double-checked for correctness.
+Documents in this book are produced with AI assistance, including translation between the English and simplified Chinese versions. Per-page provenance is not tracked, and no page should be assumed to have been human-reviewed.

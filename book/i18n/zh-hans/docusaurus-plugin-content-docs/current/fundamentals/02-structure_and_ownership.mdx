@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # 张量结构与所有权
@@ -40,7 +40,7 @@ let a: Tensor<f64> = rt::zeros([3, 4]);
 
 [^1]: RSTSR 在结构构造上与 ndarray 不同。虽然 ndarray 直接在 `ArrayBase` 中存储 shape 和 stride，但在 RSTSR 中，shape、stride 和 offset 存储在 `Layout<D>` 中。张量的 layout 是张量的元数据，它可以与张量的数据分离。
 
-[^2]: 这是 RSTSR 与 ndarray 的区别之一。我们希望 RSTSR 在未来成为一个多后端的框架。目前，我们已经实现了串行 CPU 设备 (`DeviceCpuSerial`) 和带有 Faer 矩阵乘法的并行 CPU 设备 (`DeviceFaer`)，展示了在 RSTSR 框架内进行更复杂的异构编程的可能性。
+[^2]: 这是 RSTSR 与 ndarray 的区别之一。RSTSR 是一个多后端框架：除串行 CPU 设备 (`DeviceCpuSerial`) 和带有 Faer 矩阵乘法的并行 CPU 设备 (`DeviceFaer`) 外，还提供基于 BLAS/LAPACK 的 CPU 设备 (`DeviceOpenBLAS`、`DeviceMKL`、`DeviceBLIS`、`DeviceAOCL`、`DeviceKML`、`DeviceAccelerate`) 与 GPU 设备 (`DeviceCuda`、`DeviceHip`)，分别由相应的 crate feature 启用。
 
 [^3]: 在 RSTSR 中，数据以变量或其引用的形式存储，符合 Rust 的安全规则。这与 ndarray 不同，后者存储指针 (带有 offset) 和内存数据 (如果拥有) 或虚拟生命周期注解 (如果引用) 。
 
@@ -77,7 +77,7 @@ let a: Tensor<f64> = rt::zeros([3, 4]);
 
 ### 张量与 `Vec<T>` 的转换
 
-我们已经在 [上一节](tensor_creation#2-将-rust-切片转换为-rstsr-tensorview) 中介绍了一些通过数组创建函数的方法。这里我们将进一步讨论这个话题。
+我们已经在 [上一节](01-tensor_creation.mdx#2-将-rust-切片转换为-rstsr-tensorview) 中介绍了一些通过数组创建函数的方法。这里我们将进一步讨论这个话题。
 
 在以下情况下，张量与 `Vec<T>` 或 `&[T]` 之间的转换可能很有用：
 - 将数据传输到其他对象 (如 candle、ndarray、nalgebra)；
@@ -92,7 +92,12 @@ let a: Tensor<f64> = rt::zeros([3, 4]);
 
 :::info 
 
-请注意，上述提到的实用程序仅在 CPU 上有效。对于其他设备 (将在未来实现)，您可能希望首先将张量转换为 CPU，然后执行张量到 `Vec<T>` 的转换。
+上述主机转换与原始缓冲区实用程序并不局限于 CPU 设备。
+- `to_vec()` 与 `into_vec()` 适用于任何能够将缓冲区复制到主机内存的设备 (所有 CPU 设备，以及元素类型为 plain-old-data 时的 CUDA/HIP 设备)，它们会将张量的元素收集 (gather) 到主机的 `Vec<T>` 中。
+  这两个函数都只接受 1-D 张量 (否则会 panic)；对于更高维的张量，请先通过 `into_shape(-1)` 展平。
+- `as_ptr()` 与 `as_mut_ptr()` 对所有设备都可用，但在设备内存后端上，它们返回的是设备地址，不能在主机上解引用。
+- 如果您需要的是后端自身的原始缓冲区而非主机的 `Vec<T>`，请使用 `to_raw()` (将 1-D 张量复制到原始缓冲区，CPU 设备下即 `Vec<T>`) 或 `into_raw()` (当 layout 覆盖整个存储时移动缓冲区，否则压缩可见元素)。
+- 对于张量到张量的设备迁移 (包括主机到设备与设备到主机)，请使用 `to_device`、`into_device` 或 `change_device`。这些方法保持张量形状与元素类型不变；返回结果的所有权以及是否复制数据，取决于源设备与目标设备。
 
 :::
 

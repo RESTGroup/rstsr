@@ -30,13 +30,13 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 - % (remainder) as matrix multiplication (you can `&a % &b` to perform `a.matmul(&b)`).
 - Allow different devices in framework.
     - CUDA (`rstsr/cuda`) and HIP/ROCm (`rstsr/hip`) GPU backends are available; see [GPU backends](#gpu-backends).
-- Full support of n-dimensional, broadcasting, basic slicing, reshape, fancy indexing.
+- Support for n-dimensional tensors, broadcasting, basic slicing, reshape, and fancy (advanced) indexing; see the [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for detailed indexing constraints.
 - Fast on multi-threading CPU.
     - Matmul and linalg operations are provided by backends (such as [faer](https://github.com/sarah-quinones/faer-rs/) or [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS/)).
     - Other cases (summation, element-wise operations) are on-par or even much faster than NumPy (by fast layout iterators and [rayon](https://github.com/rayon-rs/rayon/) threading).
     - Einsum is supported by tblis plugin ([rt::tblis::einsum](https://docs.rs/rstsr/latest/rstsr/prelude/rstsr_funcs/tblis/fn.einsum.html)).
 - Either row-major or column-major is supported (controled by cargo feature). Dynamic row/col-major control can also be performed by device setting.
-- Full support of [Python array API standard](https://data-apis.org/array-api/latest/) (in native rust, and python binding with thin wrapper [rstsr-faer-py](https://pypi.org/project/rstsr-faer-py/)).
+- Near-full coverage of the [Python array API standard](https://data-apis.org/array-api/latest/) in native Rust, with only a few remaining differences, including cases that do not map naturally to Rust's language and type system. The thin Python binding [rstsr-faer-py](https://pypi.org/project/rstsr-faer-py/) is used for Array API conformance. See the [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for details.
 
 | Supported devices (backends) | Device type name | Crate | Cargo feature |
 |--|--|--|--|
@@ -47,6 +47,7 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 | BLIS/FLAME | `DeviceBLIS` | rstsr-blis | `rstsr/blis` |
 | AOCL | `DeviceAOCL` | rstsr-aocl | `rstsr/aocl` |
 | KML | `DeviceKML` | rstsr-kml | `rstsr/kml` |
+| Apple Accelerate | `DeviceAccelerate` | rstsr-accelerate | `rstsr/accelerate` |
 | CUDA GPU | `DeviceCuda` | rstsr-cuda | `rstsr/cuda` |
 | HIP/ROCm GPU | `DeviceHip` | rstsr-hip | `rstsr/hip` |
 
@@ -60,14 +61,14 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 CUDA and HIP/ROCm are available as optional GPU backends:
 
 - **CUDA** (`rstsr/cuda`, optional `rstsr/cutensor`): `rstsr-cuda` provides
-  `DeviceCuda` and the `rt::cuda` API — cuBLAS/cuBLASLt matmul, NVRTC
+  `DeviceCuda` and the `rt::cuda` API: cuBLAS/cuBLASLt matmul, NVRTC
   elementwise kernels, CUDA streams/events, pinned host memory, cuSOLVER
   linalg and optional cuTENSOR contractions. It needs a CUDA driver/toolkit
   supported by `cudarc` (CUDA 12.x or 13.x) and `nvcc`, or
   `CUDARC_CUDA_VERSION` set to the target ABI. See
   [`crates-device/rstsr-cuda`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-cuda).
 - **HIP/ROCm** (`rstsr/hip`, optional `rstsr/hiptensor`): `rstsr-hip` provides
-  `DeviceHip` and the `rt::hip` API — hipBLAS/hipBLASLt matmul, hipRTC
+  `DeviceHip` and the `rt::hip` API: hipBLAS/hipBLASLt matmul, hipRTC
   elementwise, reduction and cumulative-scan kernels, HIP streams/events,
   pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
   shares the `rstsr-cuda` implementation through `hiprc 0.2.1` and requires
@@ -144,9 +145,9 @@ This crate gets inspire from [NumPy](https://github.com/data-apis/array-api/), [
 
 > **What is supposed to be supported in near future?**
 
-- Plugins: FFT, HDF5
-- `rstsr-sci-traits`: Optimization, ODE, special functions
-- `rstsr-linalg-traits`: More linear algebra functions
+- Plugins: FFT, HDF5 (the plugins that exist today are `rstsr-tblis` for einsum and `rstsr-cpu-dlpack` for DLPack interop)
+- `rstsr-sci-traits`: Optimization, ODE, special functions (today: distance and integration)
+- `rstsr-linalg-traits`: functions beyond the implemented array API linear algebra extension, and wider device coverage for the ones that are BLAS-only today
 
 > **What's RSTSR meaning?**
 
@@ -171,7 +172,7 @@ We do not support autodiff and lazy-evaluation in far future. In this mean time,
 
 ## Acknowledge
 
-This is a subproject of [REST](https://gitee.com/restgroup/rest), a rust-based electronic structure toolkit. REST is supported by 
+This is a subproject of [REST](https://gitee.com/restgroup/rest), a rust-based electronic structure toolkit. REST is supported by
 - NSFC (National Natural Science Foundation of China): 22125301, 22393911, 22393912, 22321003, 22233002;
 - Innovation Program for Quantum Science and Technology: 2021ZD0303305;
 - robotic AI-Scientist platform of Chinese Academy of Science.
@@ -182,7 +183,7 @@ Additionally, RSTSR is also funded by
 ## Miscellaneous
 
 Current MSRV (minimal supported rust version) is
-- 1.88.0: with HIP/ROCm backend (`rstsr/hip`, `rstsr/hiptensor`);
+- 1.88.0: with HIP/ROCm backend (`rstsr/hip`, `rstsr/hiptensor`) or with `rstsr-cpu-dlpack`;
 - 1.84.1: with crate faer built;
 - 1.82.0: other cases (due to crate `half` and rust language usage of `unsafe extern "C"`).
 
@@ -193,4 +194,3 @@ You are welcomed to raise problems or suggestions in github repo issues or discu
 Shared coding-agent instructions (instructions entry, skills, rules, ADRs) live in [`rstsr-agents/`](rstsr-agents/) in this repository and are consumed through symlinks (`.claude`, `.agents`, `CLAUDE.md`, `AGENTS.md`). The directory was formerly the standalone [RESTGroup/rstsr-agents](https://github.com/RESTGroup/rstsr-agents) repository; its history was imported with `git subtree` and the old repository is archived. Local agent state and per-developer configurations are gitignored (the `*.local` convention); setup is documented in [`rstsr-agents/README.md`](rstsr-agents/README.md).
 
 The symlinks are not git-tracked. From this checkout, run `rstsr-agents/skills/agent-setup/scripts/link.sh` (the `agent-setup` skill). From `book/`, run `../rstsr-agents/skills/agent-setup/scripts/link.sh`; from a sibling repository (e.g. `rstsr-ffi`), the target is `../rstsr/rstsr-agents`, so that checkout needs `rstsr` beside it. The script auto-detects these layouts; standalone checkouts are covered by the same README.
-

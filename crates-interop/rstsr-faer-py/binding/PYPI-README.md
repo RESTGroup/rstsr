@@ -1,5 +1,5 @@
 <!-- PyPI long description for the rstsr-faer-py wheel. Everything below the rule
-     is a verbatim copy of the repository readme.md (../../../readme.md), minus
+     is a verbatim copy of the repository readme.md (../../../rstsr/readme.md), minus
      its trailing "For AI Code Agents" section; re-copy it when that file
      changes. -->
 
@@ -48,7 +48,7 @@ Welcome to RSTSR, an n-dimensional tensor toolkit library, in native rust.
 
 This crate will be a building block for scientific computation in native Rust, similar to NumPy of Python.
 
-For users comes from NumPy, the [NumPy-RSTSR Cheatsheet](https://restgroup.github.io/rstsr/docs/numpy-cheatsheet) ([简体中文](https://restgroup.github.io/rstsr/zh-hans/docs/numpy-cheatsheet)) will let you quickly be familiar with RSTSR.
+For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html) will let you quickly be familiar with RSTSR.
 
 **This project is still in early stage, and radical code factorization could occur; dev-documentation can still be greatly improved.**
 
@@ -57,12 +57,14 @@ For users comes from NumPy, the [NumPy-RSTSR Cheatsheet](https://restgroup.githu
 - Simple syntex (looks like NumPy, and some core concepts from rust crate [ndarray](https://github.com/rust-ndarray/ndarray/)).
 - % (remainder) as matrix multiplication (you can `&a % &b` to perform `a.matmul(&b)`).
 - Allow different devices in framework.
-    - We will try to support CUDA and HIP in near future.
-- Full support of n-dimensional, broadcasting, basic slicing, reshape.
+    - CUDA (`rstsr/cuda`) and HIP/ROCm (`rstsr/hip`) GPU backends are available; see [GPU backends](#gpu-backends).
+- Support for n-dimensional tensors, broadcasting, basic slicing, reshape, and fancy (advanced) indexing; see the [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for detailed indexing constraints.
 - Fast on multi-threading CPU.
-    - Matmul is provided by backends (such as [faer](https://github.com/sarah-quinones/faer-rs/) or [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS/)).
+    - Matmul and linalg operations are provided by backends (such as [faer](https://github.com/sarah-quinones/faer-rs/) or [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS/)).
     - Other cases (summation, element-wise operations) are on-par or even much faster than NumPy (by fast layout iterators and [rayon](https://github.com/rayon-rs/rayon/) threading).
+    - Einsum is supported by tblis plugin ([rt::tblis::einsum](https://docs.rs/rstsr/latest/rstsr/prelude/rstsr_funcs/tblis/fn.einsum.html)).
 - Either row-major or column-major is supported (controled by cargo feature). Dynamic row/col-major control can also be performed by device setting.
+- Near-full coverage of the [Python array API standard](https://data-apis.org/array-api/latest/) in native Rust, with only a few remaining differences, including cases that do not map naturally to Rust's language and type system. The thin Python binding [rstsr-faer-py](https://pypi.org/project/rstsr-faer-py/) is used for Array API conformance. See the [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for details.
 
 | Supported devices (backends) | Device type name | Crate | Cargo feature |
 |--|--|--|--|
@@ -73,6 +75,42 @@ For users comes from NumPy, the [NumPy-RSTSR Cheatsheet](https://restgroup.githu
 | BLIS/FLAME | `DeviceBLIS` | rstsr-blis | `rstsr/blis` |
 | AOCL | `DeviceAOCL` | rstsr-aocl | `rstsr/aocl` |
 | KML | `DeviceKML` | rstsr-kml | `rstsr/kml` |
+| Apple Accelerate | `DeviceAccelerate` | rstsr-accelerate | `rstsr/accelerate` |
+| CUDA GPU | `DeviceCuda` | rstsr-cuda | `rstsr/cuda` |
+| HIP/ROCm GPU | `DeviceHip` | rstsr-hip | `rstsr/hip` |
+
+> The CUDA toolkit version follows `nvcc` when the default features are on; pin
+> it with `rstsr/cuda-XXXXX` (for example `rstsr/cuda-12060`) or
+> `CUDARC_CUDA_VERSION`. With `default-features = false`, choose one of
+> `cuda-XXXXX` or `cuda-version-from-build-system` explicitly.
+
+## GPU backends
+
+CUDA and HIP/ROCm are available as optional GPU backends:
+
+- **CUDA** (`rstsr/cuda`, optional `rstsr/cutensor`): `rstsr-cuda` provides
+  `DeviceCuda` and the `rt::cuda` API: cuBLAS/cuBLASLt matmul, NVRTC
+  elementwise kernels, CUDA streams/events, pinned host memory, cuSOLVER
+  linalg and optional cuTENSOR contractions. It needs a CUDA driver/toolkit
+  supported by `cudarc` (CUDA 12.x or 13.x) and `nvcc`, or
+  `CUDARC_CUDA_VERSION` set to the target ABI. See
+  [`crates-device/rstsr-cuda`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-cuda).
+- **HIP/ROCm** (`rstsr/hip`, optional `rstsr/hiptensor`): `rstsr-hip` provides
+  `DeviceHip` and the `rt::hip` API: hipBLAS/hipBLASLt matmul, hipRTC
+  elementwise, reduction and cumulative-scan kernels, HIP streams/events,
+  pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
+  shares the `rstsr-cuda` implementation through `hiprc 0.2.1` and requires
+  Rust 1.88 (the rest of the workspace stays at 1.82); running needs the HIP
+  runtime libraries on the loader path. The tested configuration is two AMD
+  Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP 7.17. See
+  [`crates-device/rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)
+  and its
+  [support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).
+
+The `cuda` and `hip` features can be enabled together; their device types live
+in separate namespaces (`rt::cuda::*` and `rt::hip::*`). Unsupported HIP compute
+policies and routines refuse with named errors rather than falling back to the
+host; the support statement lists them.
 
 ## Illustrative Example
 
@@ -122,10 +160,11 @@ We need a numeric library that supports
 - a framework that supports different backends
 - fast, at least efficient on server CPU
 - supports parallel by threading (specifically rayon)
-- large dynamic dimension tensor and its reshape
-- functionality can be extended by other crates
+- large dynamic dimension tensor and its reshape, broadcasting, slicing
+- functionality and devices can be extended by crates implementation
 
 And further more,
+- looks like, and writes like NumPy
 - the framework may not overwhelm chemist scientists
 
 Many crates in native rust done well in some aspects but not all.
@@ -134,12 +173,9 @@ This crate gets inspire from [NumPy](https://github.com/data-apis/array-api/), [
 
 > **What is supposed to be supported in near future?**
 
-- Plugins: Einstein summation, FFT
-- GPU devices: CUDA and HIP device support
-- `rstsr-sci-traits`: Optimization, ODE, special functions
-- `rstsr-core`: Full support of [Python array API standard](https://data-apis.org/array-api/latest/) (in native rust instead of python binding)
-    - searching functions
-    - manipulation functions (tile, roll, moveaxis)
+- Plugins: FFT, HDF5 (the plugins that exist today are `rstsr-tblis` for einsum and `rstsr-cpu-dlpack` for DLPack interop)
+- `rstsr-sci-traits`: Optimization, ODE, special functions (today: distance and integration)
+- `rstsr-linalg-traits`: functions beyond the implemented array API linear algebra extension, and wider device coverage for the ones that are BLAS-only today
 
 > **What's RSTSR meaning?**
 
@@ -150,6 +186,8 @@ RSTSR either refers to
 This crate was originally trying to developed a more dev-friendly experience for chemist programmer from numpy/scipy/pytorch. However, scientists and engineers from any discipline are welcomed to try this tensor toolkit.
 
 > **Is there an illustrative project for using RSTSR in real-world project?**
+
+We have applied RSTSR in [REST](https://gitee.com/restgroup/rest), a quantum chemistry program, to achieve state-of-the-art performance on high precision thermochemistry and spectrum simulation.
 
 We refer a project that developed before rstsr v0.1: [showcase of RI-CCSD](https://github.com/ajz34/showcase_rust_riccsd).
 File [riccsd.rs](https://github.com/ajz34/showcase_rust_riccsd/blob/master/src/riccsd.rs) is a demonstration of code style to use RSTSR.
@@ -162,7 +200,7 @@ We do not support autodiff and lazy-evaluation in far future. In this mean time,
 
 ## Acknowledge
 
-This is a subproject of [REST](https://gitee.com/restgroup/rest). REST is supported by 
+This is a subproject of [REST](https://gitee.com/restgroup/rest), a rust-based electronic structure toolkit. REST is supported by
 - NSFC (National Natural Science Foundation of China): 22125301, 22393911, 22393912, 22321003, 22233002;
 - Innovation Program for Quantum Science and Technology: 2021ZD0303305;
 - robotic AI-Scientist platform of Chinese Academy of Science.
@@ -173,6 +211,7 @@ Additionally, RSTSR is also funded by
 ## Miscellaneous
 
 Current MSRV (minimal supported rust version) is
+- 1.88.0: with HIP/ROCm backend (`rstsr/hip`, `rstsr/hiptensor`) or with `rstsr-cpu-dlpack`;
 - 1.84.1: with crate faer built;
 - 1.82.0: other cases (due to crate `half` and rust language usage of `unsafe extern "C"`).
 

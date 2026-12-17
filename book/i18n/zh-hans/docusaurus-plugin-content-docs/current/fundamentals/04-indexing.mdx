@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -31,7 +31,17 @@ RSTSR 提供了 NumPy 中称为“基础索引”(basic indexing) 的大部分�
 
 :::
 
-请注意，我们尚未实现高级索引。高级索引主要是通过整数张量、布尔张量或索引列表进行索引。这些功能在 NumPy 中得到了很好的支持，但在 RSTSR 中实现起来较为困难。在大多数情况下，高级索引需要 (或更高效时) 显式的内存拷贝。我们将在未来努力实现一些高级索引功能。
+RSTSR 也实现了高级索引 (数组索引)：`rt::array_index` (收集 gather) 与 `rt::array_index_assign` (散射 scatter)。
+
+- **支持的输入：**索引数组按被索引的轴给出，可以是主机列表或整数张量；它们之间相互广播 (从最后一轴对齐)，可以与基础索引 (整数、range、`slice!`、`None`/`NewAxis`、`Ellipsis`) 混用。
+    - `array_index` 支持布尔掩码：掩码消耗与其自身秩相同数量的轴，并贡献一个长度为 `true` 个数的维度。
+    - 布尔掩码辅助函数为 `rt::mask_select` / `rt::mask_fill` 与 `rt::bool_select`。
+    - 整数索引辅助函数 `rt::index_select`、`rt::take` 与 `rt::take_along_axis` 沿一个轴操作。
+- **限制：**与仅移动 layout 的基础 slice 相反，高级索引需要收集元素：它需要显式的内存拷贝，并返回拥有数据的张量 (仅当索引中不含索引数组时，才返回视图)。
+  分组 (加括号的) 索引元组与 0 维布尔索引不受支持 (请改用 1-D 掩码、`mask_select` 或 `bool_select`)。
+  `rt::take` 必须给定 axis；NumPy 中 `axis = None` (对展平后的数组作索引) 的行为尚未实现。
+- **结果顺序：**在 `RowMajor` 下，广播维度遵循 NumPy 的放置规则。在 `ColMajor` 下，若一段连续的整数索引数组被基础索引分隔，则这段索引数组会放在末尾而非开头，因此结果形状可能不同。
+  结果中元素与块的顺序遵循设备的默认顺序 (device default order)；对于布尔索引数组，这一点有意不同于 Python Array API 所规定的 row-major 规则。相关讨论见 [行/列优先问题](../order-issue) 一节；索引函数的支持状态见 crate 的 [Array API 标准支持情况页面](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html)。
 
 :::warning RSTSR 中的 slice 总是生成动态维度
 

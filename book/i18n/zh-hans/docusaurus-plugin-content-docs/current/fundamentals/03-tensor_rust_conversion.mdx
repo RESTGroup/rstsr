@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -13,13 +13,16 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 
 用户在使用张量库时，很多时候需要与其他类型 (包括 `Vec<T>`, `&[T]` 或 Faer 等其他线性代数库) 作交互。这一节从程序使用的角度，尽可能系统阐述 RSTSR 张量与其他 Rust 类型的相互转换可以怎样实现。
 
-该文档仅针对 CPU 后端成立。目前尚未实现其他类型后端；对于未来的 RSTSR，下述文档不一定适用于其他类型后端。
+该文档主要针对 CPU 后端成立，其底层原始存储类型为 `Vec<T>`。其他类型的后端是存在的 (例如 CUDA/HIP 设备)，但下述转换要么仅对 CPU 成立、要么在其他设备上受到限制：
+
+- **仅对 CPU 成立的操作：**围绕 `Vec<T>` 的手动构建与逐步解构，以及返回 `&Vec<T>` 的 `raw`/`raw_mut`，都仅对 CPU 成立，因为在其他设备上原始缓冲区的类型由后端自身决定。
+- **在支持复制到主机内存时可用的操作：**`into_vec` 与 `to_vec` 在任何能够将缓冲区复制到主机内存的设备上，都会将 1-D 张量收集 (gather) 为主机的 `Vec<T>`。
 
 ## 与 `Vec<T>` 的相互转换
 
 ### From `Vec<T>`：asarray
 
-RSTSR 的张量 `Tensor<T, B, D>` 可以通过 `rt::asarray` 函数，读入向量原始数据、维度、设备等信息给出。`rt::asarray` 函数具有多种重载，我们未来会在 API 文档中作详细说明。
+RSTSR 的张量 `Tensor<T, B, D>` 可以通过 `rt::asarray` 函数，读入向量原始数据、维度、设备等信息给出。`rt::asarray` 函数具有多种重载；标识符汇总见 crate 的 [API 说明](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) 页面，常用的调用形式见 [速查表](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html)。
 
 下述程序可以将原始数据储存为 (2, 3) 维度的、在 16 核并行的 OpenBLAS 设备下的张量；需要注意，该程序在 row-major 与 col-major 下有不同的行为：
 ```rust file=tensor_rust_conversion anchor=example_from_vec_by_asarray
@@ -35,7 +38,7 @@ RSTSR 的张量 `Tensor<T, B, D>` 可以通过 `rt::asarray` 函数，读入向�
 
 ### Into `Vec<T>`：into_vec 函数
 
-对于 CPU 后端，该函数可以将 1-D 张量存储为 `Vec<T>` 向量。
+对于任何能够将缓冲区复制到主机内存的设备 (所有 CPU 后端，以及元素类型为 plain-old-data 时的 CUDA/HIP 设备)，该函数可以将 1-D 张量存储为主机的 `Vec<T>` 向量。
 
 请留意，该函数有如下**副作用**：
 

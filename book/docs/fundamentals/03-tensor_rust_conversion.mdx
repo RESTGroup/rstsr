@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # Type Conversion between Tensor and Other Rust Types
@@ -15,13 +15,16 @@ Part of this documentation has been covered in the previous two sections ([Tenso
 
 When using tensor libraries, users often need to interact with other Rust types (including `Vec<T>`, `&[T]`, or other linear algebra libraries like Faer). This section systematically explains how to implement conversions between RSTSR tensors and other Rust types from a practical usage perspective.
 
-This documentation only applies to CPU backends. Currently, other backend types have not been implemented. For future versions of RSTSR, this documentation may not apply to other backend types.
+This documentation mainly applies to CPU backends, whose raw storage type is `Vec<T>`. Other backends do exist (for example the CUDA/HIP devices), but the conversions described here are either CPU-specific or limited there:
+
+- **CPU-specific operations:** Manual construction and top-down deconstruction around `Vec<T>`, and `raw`/`raw_mut` returning `&Vec<T>`, are CPU-specific, since on other devices the raw buffer type is the backend's own.
+- **Operations available where host copying is supported:** `into_vec` and `to_vec` gather a 1-D tensor into a host `Vec<T>` on any device that can copy its buffer to host memory.
 
 ## Conversions with `Vec<T>`
 
 ### From `Vec<T>`: asarray
 
-RSTSR's tensor `Tensor<T, B, D>` can be created from raw vector data, dimensions, and device information using the `rt::asarray` function. The `rt::asarray` function has multiple overloads, which will be detailed in future API documentation.
+RSTSR's tensor `Tensor<T, B, D>` can be created from raw vector data, dimensions, and device information using the `rt::asarray` function. The `rt::asarray` function has multiple overloads; see the crate's [API specification](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) page for the identifier summary, and the [cheat sheet](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html) for the common call shapes.
 
 The following program stores raw data as a (2, 3)-dimensional tensor on a 16-core parallel OpenBLAS device. Note that this program behaves differently under row-major and column-major layouts:
 ```rust file=tensor_rust_conversion anchor=example_from_vec_by_asarray
@@ -37,7 +40,7 @@ The following program demonstrates how RSTSR step-by-step constructs a complete 
 
 ### Into `Vec<T>`: into_vec Function
 
-For CPU backends, this function can convert a 1-D tensor into a `Vec<T>` vector.
+For any device that can copy its buffer to host memory (all CPU backends, and the CUDA/HIP devices for plain-old-data element types), this function can convert a 1-D tensor into a host `Vec<T>` vector.
 
 Please note the following **side effects**:
 

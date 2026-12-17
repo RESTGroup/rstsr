@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # Tensor Structure and Ownership
@@ -47,9 +47,9 @@ let a: Tensor<f64> = rt::zeros([3, 4]);
       Layout of tensor is meta data of tensor, and it can be detached from data of tensor.
 
 [^2]: This distinguishes RSTSR and ndarray.
-      We hope that RSTSR will become multi-backend framework in future.
-      Currently, we have implemented serial CPU device (`DeviceCpuSerial`) and parallel CPU device with Faer matmul (`DeviceFaer`),
-      showing the possiblity of more demanding heterogeneous programming within framework of RSTSR.
+      RSTSR is a multi-backend framework: besides the serial CPU device (`DeviceCpuSerial`) and the parallel CPU device with Faer matmul (`DeviceFaer`),
+      it provides BLAS/LAPACK-backed CPU devices (`DeviceOpenBLAS`, `DeviceMKL`, `DeviceBLIS`, `DeviceAOCL`, `DeviceKML`, `DeviceAccelerate`) and GPU devices (`DeviceCuda`, `DeviceHip`),
+      each enabled by the corresponding crate feature.
 
 [^3]: In RSTSR, data is stored as variable or its reference, in safe rust.
       This is different to ndarray, which stores pointer (with offset) and memory data (if owned) or phantom lifetime annotation (if referenced).
@@ -92,7 +92,7 @@ An example for tensor ownership conversion follows:
 
 ### Tensor and `Vec<T>` conversion
 
-We have already touched some array creation functions in [previous section](tensor_creation#2-converting-rust-slices-to-rstsr-tensorview). 
+We have already touched some array creation functions in [previous section](01-tensor_creation.mdx#2-converting-rust-slices-to-rstsr-tensorview).
 Here we will cover more on this topic.
 
 Converting between Tensor and `Vec<T>` or `&[T]` can be useful if
@@ -109,8 +109,12 @@ However, we provide function `as_ptr()` and `as_mut_ptr()`, giving the pointer o
 
 :::info
 
-Please note the above mentioned utilities only works in CPU.
-For other devices (will implemented in future), you may wish to first convert tensor into CPU, then perform Tensor to `Vec<T>` conversion.
+The host-conversion and raw-buffer utilities mentioned above are not restricted to CPU devices.
+- `to_vec()` and `into_vec()` work on any device that can copy its buffer to host memory (all CPU devices, and the CUDA/HIP devices for plain-old-data element types), gathering the elements of the tensor into a host `Vec<T>`.
+  Both functions only accept 1-D tensors (they panic otherwise); for a higher-dimensional tensor, please flatten it first with `into_shape(-1)`.
+- `as_ptr()` and `as_mut_ptr()` are also available for every device, but on device-memory backends they return a device address, which must not be dereferenced on the host.
+- If you need the backend's own raw buffer instead of a host `Vec<T>`, use `to_raw()` (copies a 1-D tensor into a raw buffer, which is `Vec<T>` for CPU devices) or `into_raw()` (moves the buffer when the layout spans the whole storage, otherwise compacts the visible elements).
+- For tensor-to-tensor device moves, including host-to-device and device-to-host transfers, use `to_device`, `into_device`, or `change_device`. These methods preserve shape and element type; their return ownership and whether they copy data depend on the source and target devices.
 
 :::
 

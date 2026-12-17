@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -13,9 +13,9 @@ As a tensor toolkit, many basic arithmetics are available in RSTSR.
 
 We will touch arithmetics only in this section, and will mention computations based on mapping in next section.
 
-:::warning This section only works in row-major convention
+:::warning Broadcasting depends on device order
 
-This section involves tensor broadcast. For this topic, row-major and col-major behaves completely different.
+Broadcasting behavior differs between row-major and column-major. The examples in this section assume a row-major device default; results may differ under column-major.
 
 For more discussion on this problem, refer to section [Row/Column Major Order Issues](../order-issue).
 

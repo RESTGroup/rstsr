@@ -2,8 +2,8 @@
 sidebar_label: 为何选择 RSTSR
 sidebar_position: 1
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # 为何选择 RSTSR
@@ -62,7 +62,7 @@ let d = &b * &a; // elementwise multiplication (依元素数乘)
 
 ### 多后端设备支持
 
-我们目前支持单线程 CPU 后端 (`DeviceCpuSerial`，基本运算与矩阵乘法)，Faer CPU 后端 (`DeviceFaer`，基本运算、矩阵乘法与线性代数)、OpenBLAS CPU 后端 (`DeviceOpenBLAS`，基本运算、矩阵乘法与线性代数)。从设计上，我们尽量留出了给其他后端的接口，从而在未来我们有希望在统一的框架下，实现 GPU 后端、硬盘存读后端等。
+我们目前提供单线程 CPU 后端 (`DeviceCpuSerial`) 与 Faer CPU 后端 (`DeviceFaer`)，二者都在 `rstsr-core` 中；BLAS/LAPACK CPU 后端 `DeviceOpenBLAS`、`DeviceMKL`、`DeviceBLIS`、`DeviceAOCL`、`DeviceKML` 与 `DeviceAccelerate`；以及 GPU 后端 `DeviceCuda` (CUDA) 与 `DeviceHip` (HIP/ROCm)。各后端对 `rstsr-core` 与拓展库设备接口的实现程度有所不同；每个后端对应的 crate 与 cargo feature 见 [仓库 README 的设备表格](https://github.com/RESTGroup/rstsr#features)。从设计上，后端接口定义在 `rstsr-core` 与拓展库中，因此更多后端可以在同一框架下、由独立的外部 crate 实现。
 
 ### 并行调用矩阵乘法或 BLAS
 
@@ -87,9 +87,9 @@ RSTSR 中，关于 reshape 与 broadcast 规则，
 - Row-major 参考 NumPy；
 - Col-major 参考 Julia。
 
-这会导致，对于相同的代码，row-major 与 col-major 的执行结果不仅在输出张量的排列上不同，**在结果上也可能不同**。我们以后将在用户文档中表明这一点。**用户需要对混用 row-major 与 col-major 的情况格外注意**。
+这会导致，对于相同的代码，row-major 与 col-major 的执行结果不仅在输出张量的排列上不同，**在结果上也可能不同**。**用户需要对混用 row-major 与 col-major 的情况格外注意**。
 
-同时参考 [行/列优先问题](./order-issue)。
+这些差异见 [行/列优先问题](./order-issue)。
 
 :::
 

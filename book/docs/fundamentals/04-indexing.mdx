@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -35,11 +35,17 @@ Clashed naming of these functions may be terrible, but it actually binds to some
 
 :::
 
-Note that we have not implemented advanced indexing.
-Advanced indexing is mainly about indexing by integer tensor, by boolean tensor, or by index list.
-These are well covered in numpy, but will be difficult for RSTSR.
-In most cases, advanced indexing requires (or more efficient when there is) explicitly memory copy.
-We will persuit to realize some of advanced indexing features in future.
+RSTSR also implements advanced indexing (array indexing), by `rt::array_index` (gather) and `rt::array_index_assign` (scatter).
+
+- **Supported inputs:** Index arrays are given per indexed axis, as host lists or integer tensors; they broadcast against each other (aligning from the last axis) and may be mixed with basic indexers (integers, ranges, `slice!`, `None`/`NewAxis`, `Ellipsis`).
+    - Boolean masks are supported inside `array_index`: a mask consumes as many axes as its own rank and contributes one dimension holding the number of `true` entries.
+    - Boolean-mask helpers are `rt::mask_select` / `rt::mask_fill` and `rt::bool_select`.
+    - Integer-index helpers `rt::index_select`, `rt::take` and `rt::take_along_axis` operate along one axis.
+- **Limitations:** Contrary to basic slicing, which only moves the layout, advanced indexing gathers elements: it requires an explicit memory copy and returns an owned tensor (a view is returned only when the index contains no index array at all).
+  Grouped ("parenthesized") index tuples and zero-dimensional boolean indices are not supported (use a 1-D mask, `mask_select` or `bool_select` instead).
+  `rt::take` requires an axis; NumPy's `axis = None` (indexing the flattened array) is not implemented.
+- **Result order:** On `RowMajor`, the broadcast dimensions follow NumPy's placement rule. On `ColMajor`, a run of integer index arrays separated by a basic indexer is placed at the back instead of the front, so the result shape may differ.
+  The element and block order of the result follows the device default order, which for boolean index arrays deliberately differs from the row-major rule the Python Array API prescribes; see the [Row/Column Major Order Issues](../order-issue) section, and the crate's [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for the indexing-function status.
 
 :::warning Slicing in RSTSR always generate dynamic dimension
 

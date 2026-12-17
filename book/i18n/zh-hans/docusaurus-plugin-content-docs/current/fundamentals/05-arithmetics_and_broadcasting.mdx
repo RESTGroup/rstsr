@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -13,9 +13,9 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 
 本节我们仅讨论算术运算，下一节将介绍基于映射的计算。
 
-:::warning 本文档仅处理 row-major 情形
+:::warning 广播行为取决于设备默认顺序
 
-本文档涉及到张量的 broadcast；该问题 row-major 与 col-major 有完全不同的行为。
+广播行为在 row-major 与 col-major 下不同。本节示例假设设备默认顺序为 row-major；在 col-major 下，结果可能不同。
 
 更具体的讨论，参考 [行/列优先问题](../order-issue) 一节。
 

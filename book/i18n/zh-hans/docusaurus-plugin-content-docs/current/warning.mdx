@@ -2,13 +2,13 @@
 sidebar_label: 为什么不使用 RSTSR
 sidebar_position: 2
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # 为什么不使用 RSTSR
 
-我们现在还在发展早期，但有信心在半年到一年左右的时间内 (2026 年前)，达到在功能上达到可以覆盖 ndarray 的程度 (现在已经实现了 ndarray 的大多数功能，并且有所超越)；在未来实现多后端 (GPU、硬盘交互等)，为当代与下一代高性能计算作准备。
+我们现在还在发展早期，但正朝着在功能上覆盖 [ndarray](https://github.com/rust-ndarray/ndarray/)、并在部分方面有所超越的方向努力；我们不对何时完成给出带日期的承诺。目前已经提供多种后端 (CPU 串行、Faer、BLAS/LAPACK 库，以及 CUDA 与 HIP GPU 后端)，更多后端可以在独立的外部 crate 中扩展。
 
 但我们也认为，不使用 RSTSR 的理由也有很多。您如果有幸发现了 RSTSR 库，并认为它的功能可以令您满意，这对我们是莫大的鼓励；但在您上手使用前，我们建议您问一下自己，RSTSR 是否真的满足您的需求？是否就没有其他库可以替代？
 
@@ -19,7 +19,7 @@ RSTSR 库许多功能没有稳定下来。这包括
 - 可能会更改的高级 API (对用户体验有影响)；
 - 可能会重构的底层 API (对开发体验有影响)；
 - 在安装方式与 Rust features 上会有较大改动；
-- 以 OpenBLAS 为代表的 BLAS 后端目前积极发展，其他后端的优先级较低。
+- 各 BLAS 后端的代码非常相似，且都在积极开发中。按维护者自身的评估，OpenBLAS 在 CI 中的测试最为持续稳定；Accelerate、MKL 与 AOCL 也有较好的测试；BLIS 与 KML 应当可用，但维护层级较低。
 
 同时，RSTSR 尽管实现了若干重要的算子，但已经实现的功能也比较有限。尽管从设计上，RSTSR 原则上可以实现机器学习推理；但**机器学习算子目前并非首要的支持功能**。RSTSR 的重心将更偏向于线性代数与数值代数。
 

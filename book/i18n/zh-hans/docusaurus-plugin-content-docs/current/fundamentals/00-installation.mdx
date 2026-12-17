@@ -1,8 +1,8 @@
 ---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # 安装与库导入
@@ -12,8 +12,10 @@ rstsr_meta:
 如果您仅仅是想尝试 RSTSR 库，并实现一些简单的运算，那么在您的项目中，向 `Cargo.toml` 文件加一行：
 
 ```toml
-rstsr = { version = "0.3" }  # RSTSR 版本号更新会更新，该数值未必是最新版本
+rstsr = { version = "0.11.0-alpha.1" }  # 该版本未必是最新版本
 ```
+
+0.11 目前以预发布版本发布。Cargo 只有在依赖要求中明确写出预发布版本时才会解析到它，因此这里完整写出了预发布版本号。
 
 随后在程序中，引入一行库导入：
 
@@ -65,7 +67,7 @@ RSTSR 框架由许多子库构成。
 
 ### 整合库 rstsr
 
-rstsr 库作为整合其他子库的项目，它的代码仅仅是 `prelude.rs`。该库提供了一些 cargo features，以在 rstsr 中也可以设置一些子库 (如 rstsr-core、rstsr-openblas 等) 的编译选项。
+rstsr 库作为整合其他子库的项目，它的代码主要在 `prelude.rs`。该库提供了一些 cargo features，以在 rstsr 中也可以设置一些子库 (如 rstsr-core、rstsr-openblas 等) 的编译选项。
 
 由于 rstsr 库本身没有实际的代码，因此通过整合库 rstsr 调用代码与从子库 rstsr-core、rstsr-linalg-traits 调用代码是等价的。譬如
 
@@ -92,26 +94,34 @@ rstsr-core 从设计上，预期需要实现 Python array API standard 中大部
 拓展库是在核心库 rstsr-core 的基础上，进行功能的补充。目前的拓展库包括
 - rstsr-linalg-traits：接近于 NumPy 或 SciPy 风格的线性代数接口、以及对 BLAS 后端的部分实现；
 - rstsr-blas-traits：BLAS 后端接口与部分实现。
+- rstsr-sci-traits：接近于 SciPy 风格的科学计算接口，目前覆盖距离与积分相关功能。
 
 ### 后端库
 
 后端库具体实现了核心库 rstsr-core 与拓展库接口。目前的后端库包括
-- rstsr-openblas：实现 OpenBLAS 后端，该后端将是 RSTSR 现在主要发展的后端；
-- rstsr-hdf5：目前尚未完成实现；该后端将仅支持读写功能，不支持运算。
+- rstsr-openblas、rstsr-mkl、rstsr-blis、rstsr-aocl、rstsr-kml、rstsr-accelerate：调用相应 BLAS/LAPACK 库的 CPU 后端；
+- rstsr-cuda：CUDA GPU 后端；
+- rstsr-hip：HIP/ROCm GPU 后端。
+
+各后端的设备类型与开启它所需的 cargo feature 见 [仓库 README 的设备表格](https://github.com/RESTGroup/rstsr#features)。
 
 ### 其他支持库
 
 上述四类是 RSTSR 主要的分类。其余在 RSTSR 框架下的库包括
+- rstsr-common：错误、维度类型、layout 定义等各库共用的基础功能；
 - rstsr-dtype-traits：用于 [num](https://docs.rs/num/latest/num/) crate 无法或难以处理的数据类型接口。
-- rstsr-openblas-ffi：OpenBLAS 后端所需要的 FFI。
+- rstsr-native-impl：核心运算在 CPU 上的参考实现 (串行与 Rayon 并行)，由各后端库共用。
+- rstsr-tblis：通过 TBLIS 库提供 `einsum` 的插件。
+- rstsr-cpu-dlpack：CPU 张量的 DLPack 交换。
+- rstsr-openblas-ffi：OpenBLAS 后端所需要的 FFI (由独立的 [`rstsr-ffi`](https://github.com/RESTGroup/rstsr-ffi) 仓库发布)。
 
 ## Cargo.toml 与 build.rs 设置指南
 
 :::info 设置方式可能在未来会有改动
 
 目前 RSTSR 的 Cargo.toml 设置还有待完善。这包括
-- 目前没有将所有子库的 feature 完全整合到 rstsr 库的 feature；
-- OpenBLAS 后端目前没有整合到 rstsr 库的 prelude。
+- 少数设备库的 feature (例如 rstsr-openblas 的 `openmp` 与 `lapacke`) 没有暴露为 rstsr 库的 feature；需要时可以通过直接依赖相应的设备库来开启；
+- 已启用的 CPU 后端，其设备类型会由 `rstsr::prelude` 重新导出 (例如开启 `openblas` feature 时的 `DeviceOpenBLAS`)；CUDA 与 HIP 的 API 则位于 `rt::cuda` 与 `rt::hip` 模块。
 
 随着 RSTSR 版本迭代，我们会更深入地对 RSTSR 的 feature 作改进。这也可能会影响用户如何编写 Cargo.toml 和 build.rs 文件。
 
@@ -130,6 +140,8 @@ rstsr-core 从设计上，预期需要实现 Python array API standard 中大部
 仅整合库 rstsr 具有的 feature 包括
 
 - `linalg`：是否编译 `rstsr-linalg-traits` 以开启 `rt::linalg` 的线性代数功能。
+
+上面的列表是代表性的。rstsr 还提供各设备后端的 feature (`openblas`、`mkl`、`blis`、`aocl`、`kml`、`accelerate`、`cuda`、`hip`，以及指定 CUDA 工具链版本的 `cuda-XXXXX`)、拓展库的 feature (除 `linalg` 外还有 `sci`、`tblis`、`dlpack`)、默认排列方式的 feature (`row_major`、`col_major`)，以及 BLAS 配置的 feature (`ilp64`、`dynamic_loading`)。完整且最新的列表见 [rstsr 的 Cargo.toml](https://github.com/RESTGroup/rstsr/blob/main/rstsr/Cargo.toml) 与 [docs.rs](https://docs.rs/rstsr)。
 
 rstsr-core 默认支持的后端，都是以纯 Rust 实现；这种情况下不需要特别设置 build.rs。
 
@@ -157,7 +169,7 @@ println!("cargo:rustc-link-lib=gomp");
 如果用户链接的 OpenBLAS 以 pthread 编译、且不希望链接任何 OpenMP 运行时，可以关闭默认 feature：
 
 ```toml
-rstsr-openblas = { version = "0.8", default-features = false, features = ["linalg"] }
+rstsr-openblas = { version = "0.11.0-alpha.1", default-features = false, features = ["linalg"] }
 ```
 
 需要注意，cargo 的 feature 统一是全局性的：只要构建图中任一 crate 开启了 `rstsr-openblas` 的默认 feature，整个构建就会启用 `openmp`。完整的兼容性矩阵（OpenBLAS 编译方式 × feature × 链接配置，已针对两种方式编译的 OpenBLAS 0.3.34 验证）见 [`rstsr-openblas` 的文档](https://docs.rs/rstsr-openblas)。

@@ -2,8 +2,8 @@
 sidebar_label: Why RSTSR
 sidebar_position: 1
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # Why RSTSR
@@ -61,7 +61,7 @@ The double parentheses notation might confuse both Rust users and those coming f
 
 ### Multi-Backend Device Support
 
-We currently support a single-threaded CPU backend (`DeviceCpuSerial`, basic operations and matrix multiplication), a Faer CPU backend (`DeviceFaer`, basic operations, matrix multiplication, and linear algebra), and an OpenBLAS CPU backend (`DeviceOpenBLAS`, basic operations, matrix multiplication, and linear algebra). Design-wise, we have left interfaces for other backends, hoping to implement GPU backends, disk read/write backends, etc., under a unified framework in the future.
+We currently provide the single-threaded CPU backend (`DeviceCpuSerial`) and the Faer CPU backend (`DeviceFaer`), both in `rstsr-core`; the BLAS/LAPACK CPU backends `DeviceOpenBLAS`, `DeviceMKL`, `DeviceBLIS`, `DeviceAOCL`, `DeviceKML` and `DeviceAccelerate`; and the GPU backends `DeviceCuda` (CUDA) and `DeviceHip` (HIP/ROCm). Each backend implements the device interfaces of `rstsr-core` and the extension libraries to a different extent; the [device table in the repository README](https://github.com/RESTGroup/rstsr#features) lists the crate and cargo feature of each backend. Design-wise, the backend interfaces are defined in `rstsr-core` and the extension libraries, so further backends can be implemented in independent external crates under the same framework.
 
 ### Parallel Invocation of Matrix Multiplication or BLAS
 
@@ -86,9 +86,9 @@ In RSTSR, the rules for **reshape** and **broadcast** differ between layouts:
 - **Row-major** follows **NumPy** conventions.  
 - **Column-major** follows **Julia** conventions.  
 
-This means that the same code may produce **different results** under row-major and column-major layouts—not just in terms of memory arrangement but also in computational output. We will document these differences in detail in future user guides. **Users must exercise caution when mixing row-major and column-major operations.**
+This means that the same code may produce **different results** under row-major and column-major layouts, not just in terms of memory arrangement but also in computational output. **Users must exercise caution when mixing row-major and column-major operations.**
 
-Also refers to [Row/Column Major Order Issues](./order-issue)。
+These differences are described in [Row/Column Major Order Issues](./order-issue).
 
 :::
 

@@ -1,8 +1,8 @@
----  
+---
 description: ""
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
@@ -144,11 +144,14 @@ Currently, RSTSR supports some linear algebra functionality from NumPy and SciPy
 
 :::info Slight differences in linear algebra capabilities across backends
 
-Currently, RSTSR primarily develops for the `DeviceOpenBLAS` and `DeviceFaer` backends, with focus on the former. `DeviceOpenBLAS` typically implements more functionality, including but not limited to:
-- Generalized eigenvalue problems `rt::linalg::eigh(&a, &b)`;
-- Triangular matrix solving `rt::linalg::solve_triangular(&a, &b)`;
-- Solving eigenvalue problems by reusing memory through mutable references `rt::linalg::eigh(a.view_mut())` (similar to SciPy's `overwrite_a` option).
+The `rt::linalg::*` functions require the `linalg` cargo feature. They are implemented for the BLAS/LAPACK-backed CPU devices (`DeviceOpenBLAS`, `DeviceMKL`, `DeviceBLIS`, `DeviceAOCL`, `DeviceKML`, `DeviceAccelerate`), for `DeviceFaer`, and for the CUDA/HIP devices (`DeviceCuda`, `DeviceHip`); the serial CPU device `DeviceCpuSerial` does not provide them.
 
-Although `DeviceFaer` currently lacks some features, as a pure Rust backend, it offers greater portability compared to `DeviceOpenBLAS`.
+The BLAS/LAPACK-backed devices implement the largest set of functions, including but not limited to:
+- Generalized eigenvalue problems `rt::linalg::eigh((&a, &b))` (also available on `DeviceFaer` and on the CUDA/HIP devices);
+- Triangular matrix solving `rt::linalg::solve_triangular((&a, &b, Lower))` (also available on `DeviceFaer` and on the CUDA/HIP devices);
+- Solving eigenvalue problems by reusing memory through mutable references `rt::linalg::eigh(a.view_mut())` (similar to SciPy's `overwrite_a` option; not available on `DeviceFaer`);
+- Matrix functions such as `rt::linalg::expm`, `rt::linalg::logm` and `rt::linalg::sqrtm`, which are implemented by the BLAS/LAPACK-backed devices only.
+
+Although `DeviceFaer` currently lacks some features, as a pure Rust backend, it offers greater portability compared to the BLAS/LAPACK-backed devices.
 
 :::

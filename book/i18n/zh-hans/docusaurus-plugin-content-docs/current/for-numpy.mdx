@@ -2,8 +2,8 @@
 sidebar_label: 面向 NumPy 用户的 RSTSR
 sidebar_position: 6
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 # 面向 NumPy 用户的 RSTSR
@@ -34,11 +34,11 @@ RSTSR 与 NumPy 在很多方面是相似的：
 |--|--|--|
 | REPL | Python 是交互式语言，便于调试。 | Rust 是编译语言，调试较困难，但性能较好。 |
 | 生命周期 | NumPy 为了用户使用方便，在高级 API 上一般不暴露生命周期。<br/>但在底层 API 上，attribute `np.ndarray.flags` 包含了该张量是否拥有数据、是否可写等信息。<br/>这不严格等同，但目的上与生命周期类似。 | RSTSR 的张量都是 `TensorBase` (或其类型别名 `TensorAny`) 的实例。<br/>但具体使用时，RSTSR 需要通过多种类型明确张量的生命周期与借用规则：<ul><li>`Tensor` 作为占有数据的张量</li><li>`TensorView` 作为张量视窗 (引用其他张量的数据，但占有张量的维度、连续性的 layout 信息)</li><li>`TensorMut` 作为可变张量视窗</li><li>`TensorCow` 作为占有或视窗类型 (常出现于 reshape 函数)</li></ul>该使用方法与 Rust 库 ndarray 几乎一致。 |
-| 后端设备 | NumPy 不支持多种设备 (但通过 conda 安装时，可以调整为 MKL、OpenBLAS 或 Accelarate)。 | RSTSR 允许多种设备，有限度地允许设备间转换。<br/>目前实现的设备包括 `DeviceFaer` 与 `DeviceOpenBLAS` (以及作为参考的 `DeviceCpuSerial`)。<br/>不同后端具有不同的矩阵乘法、线性代数与并行实现。 |
+| 后端设备 | NumPy 不支持多种设备 (但通过 conda 安装时，可以调整为 MKL、OpenBLAS 或 Accelarate)。 | RSTSR 允许多种设备，有限度地允许设备间转换。<br/>目前实现的设备包括 `rstsr-core` 中的 `DeviceCpuSerial` 与 `DeviceFaer`，BLAS/LAPACK 后端 `DeviceOpenBLAS`、`DeviceMKL`、`DeviceBLIS`、`DeviceAOCL`、`DeviceKML` 与 `DeviceAccelerate`，以及 GPU 后端 `DeviceCuda` 与 `DeviceHip`。<br/>不同后端具有不同的矩阵乘法、线性代数与并行实现；每个后端对应的 crate 与 cargo feature 见 [仓库 README 的设备表格](https://github.com/RESTGroup/rstsr#features)。 |
 | 动态维度 | NumPy 的所有张量总是动态维度。 | RSTSR 支持静态维度 (与库 ndarray 一样)，但推荐使用动态维度。<br/>RSTSR 在处理基础索引时，总是会返回动态维度张量。<br/>用户若对静态维度有需求，请考虑使用 `into_dim` 函数。<br/>用户若看中静态维度在运算中较高的迭代性能，请考虑开启 cargo feature `dispatch_dim_layout_iter`。 |
 | 语法糖 | NumPy 允许用 `@` 符号作矩阵乘法。 | RSTSR 允许用 `%` 符号作矩阵乘法。<br/>对于需要取余的情形，请考虑使用 `rt::rem` 函数。 |
 | 重载 | Python 允许基于参数名的重载。<br/>以 `scipy.linalg.eigh` 为例，<ul><li>`eigh(a)` 是普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$</li><li>`eigh(a, b)` 是广义对角化 $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$</li><li>`eigh(a, lower=False)` 明确 $\mathbf{A}$ 取上三角</li><li>`eigh(a, overwrite_a=True)` 将本征向量写回 `a`</li></ul> | Rust 允许基于 Trait 的重载。<br/>以 `rt::linalg::eigh` 为例，<ul><li>`eigh(&a)` 是普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$</li><li>`eigh((&a, &b))` 是广义对角化 $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$[^1]</li><li>`eigh((&a, Upper))` 明确 $\mathbf{A}$ 取上三角</li><li>`eigh(a.view_mut())` 将本征向量写回 `a`[^2]</li></ul> |
 | 行/列优先 | NumPy 是行优先的。 | 不作任何设置时，RSTSR 默认是行优先。<br/>可以通过 cargo features 调整默认的行或列优先。<br/>RSTSR 也支持通过对 device 的修改，动态改变张量的行或列优先。 |
 
-[^1]: 目前 RSTSR 仅针对 BLAS 设备实现了广义对角化。Faer 设备 (`DeviceFaer`) 目前不支持广义对角化 $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$，但普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$ 是仍然可行的。
-[^2]: 目前 RSTSR 仅针对 BLAS 设备实现了本征向量写回输入矩阵。但也需要留意，这未必真的就降低了对角化过程所需要的内存量，因为默认的分治法对角化下 LAPACK 需要较大缓存空间；转置为 f-prefer 也可能产生临时内存。
+[^1]: 广义对角化 $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ (`eigh((&a, &b))`) 在 BLAS 设备、Faer 设备 (`DeviceFaer`) 与 CUDA 设备 (`DeviceCuda`，HIP 设备 `DeviceHip` 共用其实现) 上均已实现。`EighArgs` 构建器形式在 BLAS 设备与 CUDA/HIP 上可用，在 Faer 上不可用；普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$ 在上述设备上均可用。
+[^2]: 将本征向量写回输入矩阵 (`eigh(a.view_mut())`) 在 BLAS 设备与 CUDA 设备 (HIP 共用) 上受支持，在 Faer 设备上不受支持。但也需要留意，这未必真的就降低了对角化过程所需要的内存量，因为默认的分治法 (CPU 后端为 LAPACK) 需要较大缓存空间；转置为 f-prefer 也可能产生临时内存。
