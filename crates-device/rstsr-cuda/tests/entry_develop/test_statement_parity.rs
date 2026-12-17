@@ -46,7 +46,7 @@ const ABSENT_FUNCTIONS: &[(&str, &str, &str)] = &[];
 /// functions must be exactly [`REF_IMPL_FNS`], and each must have a namesake in
 /// the paired CPU file unless it is a declared device-only row. (The CPU file
 /// also carries the routines the device declares absent — the matrix
-/// functions, the generalized `eig` arms, `schur`, `lstsq` — so the device set
+/// functions, the generalized `eig` arms, `schur` — so the device set
 /// is the implemented intersection, not an equality with the CPU surface.)
 const NAME_ONLY: &[&str] = &["src/linalg/ref_impl_blas.rs"];
 
@@ -65,6 +65,7 @@ const REF_IMPL_FNS: &[&str] = &[
     "ref_impl_eig_simple_with_info_f",
     "ref_impl_inv_f",
     "ref_impl_ldl_into_f",
+    "ref_impl_lstsq_f",
     "ref_impl_lu_factor_f",
     "ref_impl_lu_into_f",
     "ref_impl_lu_solve_f",
@@ -626,6 +627,59 @@ const PAIRS: &[Pair] = &[
                     "info.report(&device, w.view())?;",
                 ],
                 reason: "rows M and P: the info is the slot, and both outputs report it",
+            },
+        ],
+    },
+    Pair {
+        cpu: "rstsr-linalg-traits/src/blas_impl/lstsq.rs",
+        dev: "src/linalg/func_impl/lstsq.rs",
+        exceptions: &[
+            Exception {
+                cpu: &["let mut rank_offsets = IterLayout::new(rank.layout(), TensorIterOrder::C)?;"],
+                dev: &["let rank_stack = StackLayout::new(rank.layout(), 0, order)?;"],
+                reason: "the device writes the per-slice rank through a stack slice (the stack's layout order); \
+                    the CPU's host offset iterator is its equivalent",
+            },
+            Exception {
+                cpu: &["let mut res_offsets = IterLayout::new(residuals.layout(), TensorIterOrder::C)?;"],
+                dev: &[],
+                reason: "the device writes residuals through stack slices, so it needs no host offset iterator",
+            },
+            Exception {
+                cpu: &[
+                    "let lstsq_args =",
+                    "GELSD::default().a(TensorReference::from(a_i)).b(TensorReference::from(b_i)).rcond(rcond).build()?;",
+                ],
+                dev: &[
+                    "let lstsq_args = GELSD_ { a: TensorReference::from(a_i), b: TensorReference::from(b_i), rcond };",
+                ],
+                reason: "there is no device GELSD builder or driver: the shared `GELSD_` argument container is passed \
+                    directly to the thin-GESVD reference impl",
+            },
+            Exception {
+                cpu: &["rank.raw_mut()[rank_offsets.next().unwrap_or(i)] = rank_i;"],
+                dev: &[
+                    "let mut rank_slice = stack_slice_at_mut(rank.view_mut(), &rank_stack, i)?;",
+                    "rank_slice.fill_f(rank_i)?;",
+                ],
+                reason: "the device writes the scalar rank through its stack slice; the CPU writes the host buffer \
+                    at the iterator offset",
+            },
+            Exception {
+                cpu: &[
+                    "let offset = res_offsets.next().unwrap_or(i);",
+                    "residuals.raw_mut()[offset] = match res_i {",
+                    "Some(res_i) => res_i.raw()[0],",
+                    "None => T::Real::nan(),",
+                ],
+                dev: &[
+                    "let mut res_slice = stack_slice_at_mut(residuals.view_mut(), &res_stack, i)?;",
+                    "match res_i {",
+                    "Some(res_i) => res_slice.assign_f(res_i.i(0))?,",
+                    "None => res_slice.fill_f(T::Real::nan())?,",
+                ],
+                reason: "the device writes the 0-D residual through a stack slice (`i(0)` indexes the scalar); the CPU \
+                    writes the host buffer at the iterator offset",
             },
         ],
     },

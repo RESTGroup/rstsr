@@ -45,7 +45,8 @@
   are available on the BLAS devices only.
 - `rt::linalg::lstsq` (NumPy/SciPy least squares, returning `(x, residuals, rank, s)`)
   is an RSTSR extension outside the standard; it is implemented by the BLAS
-  devices only.
+  devices (on CUDA and HIP as a normal-range thin-`GESVD` + matmul composite,
+  not a vendor `GELSD` driver; see the CUDA linalg docs for its contract).
 - `rt::linalg::lu` (SciPy `lu` with `p_indices=True`, `A = L[P] @ U`) and the
   factor-reuse pair `rt::linalg::lu_factor` / `rt::linalg::lu_solve` (SciPy
   `lu_factor` / `lu_solve`) are RSTSR extensions beyond the Array API and

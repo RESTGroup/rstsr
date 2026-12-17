@@ -12,14 +12,14 @@ This crate has two conformance entries, `entry_row_cuda` and
 issue-regression entry, `tests_issues`. `entry_row_cuda`
 runs the device-agnostic `core_func/` body shared with `rstsr-core`, plus
 selected shared issue regressions; `entry_linalg_cuda` runs the shared linalg
-body for the twenty-five entries that have one (see
+body for the twenty-six entries that have one (see
 [Linalg conformance body](#linalg-conformance-body)). The BLAS driver
 conformance body does not apply: CUDA calls vendor libraries, not LAPACK.
 
 | Target | Body | Notes |
 |---|---|---|
 | `entry_row_cuda` | `core_func/` + `test_issues/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; `entry_row_cuda.rs` selects the compiled subset |
-| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-five shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
+| `entry_linalg_cuda` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the twenty-six shared-body entries; see [Linalg conformance body](#linalg-conformance-body) |
 | `entry_develop` | `entry_develop/` (real files; a backend-neutral subset is symlinked into `rstsr-hip/tests/entry_develop/`) | development/hardware tests; add new CUDA development tests here |
 | `tests_issues` | `issues/` (real files) | backend regressions, one file per issue; see [Issue regressions](#issue-regressions) |
 
@@ -49,9 +49,9 @@ A shared file references its own crate only through the seams each entry's
 `crate::witness_live`.
 Shared files: `test_allclose`, `test_device_basic`, `test_host_read`,
 `test_indexing`, `test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
-`test_linalg_eig`, `test_matmul_forms`, `test_matmul_naive`,
-`test_matmul_tiled`, `test_ops_wave`, `test_pinned`, `test_reduce_complex`,
-`test_reduce_integer`, `test_tri`. The three `test_kernels` tensordot cells run
+`test_linalg_eig`, `test_linalg_lstsq`, `test_matmul_forms`,
+`test_matmul_naive`, `test_matmul_tiled`, `test_ops_wave`, `test_pinned`,
+`test_reduce_complex`, `test_reduce_integer`, `test_tri`. The three `test_kernels` tensordot cells run
 on the tensor-contraction engine, so on CUDA they fail hard when `libcutensor`
 is absent; only the HIP build (`rstsr_hip`) compiles in the baseline-probe skip
 for devices whose hipTensor probe declines.
@@ -104,7 +104,8 @@ CUDA-only files, with the reason:
 | `test_cutensor_wrap` | cuTENSOR descriptor/plan API surface; HIP covers its wrapper through its own `test_hiptensor` |
 | `test_einsum` | entirely behind the tensor-library baseline probe: on a declining device every cell skips, so sharing would add no executed coverage |
 | `test_kernel_public_api` | raw `cudarc::driver` launch API and NVRTC-adjacent cells |
-| `test_linalg_policy` | expected compute-policy gates (Reduced/Pedantic accepted on cuBLAS/cuSOLVER) are CUDA-specific |
+| `test_linalg_lstsq_cuda` | CUDA-only large-`m` resource/toolkit cell (`m = 2^23 + 1` f32 default-`rcond` clamp); the shared `test_linalg_lstsq` cells run on both entries |
+| `test_linalg_policy` | expected compute-policy gates (Reduced/Pedantic accepted on cuBLAS/cuSOLVER) and `lstsq`'s deterministic no-rollback/policy allocation witnesses (f64 `Emulated` trigger) are CUDA-specific; HIP has its own `test_linalg_lstsq_policy` |
 | `test_matmul_policy` | every Reduced/Emulated success/resolution cell is CUDA-specific (HIP refuses those policies) |
 | `test_matmul_capabilities` | emulation machinery, `sm_X.Y` capability text and driver-resolution gates |
 | `test_matmul_workspace` | exact GemmEx two-tier workspace sizing is route-specific (HIP has its own `test_gemm_workspace`) |
@@ -146,10 +147,10 @@ compiled subset explicit in one entry file.
 ## Linalg conformance body
 
 `entry_linalg_cuda` runs the shared `rt::linalg` body (real and complex) for
-the twenty-five entries: `cholesky`, `cho_factor`, `cho_solve`,
+the twenty-six entries: `cholesky`, `cho_factor`, `cho_solve`,
 `solve_triangular`, `eigh`, `eigvalsh`, `eig`, `eigvals`, `lu`, `lu_factor`, `lu_solve`,
 `solve_general`, `solve_symmetric`, `ldl`, `matrix_power`, `det`, `slogdet`,
-`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `vector_norm` and
+`inv`, `qr`, `svd`, `svdvals`, `pinv`, `matrix_rank`, `lstsq`, `vector_norm` and
 `matrix_norm`. Every test file of `linalg_func/` is a symlink to the
 shared source (`rstsr-blas-traits/src/blas_tests_impl/linalg_func/`), as in
 the BLAS crates: the shared body moves a result to the host as a tensor
@@ -158,7 +159,28 @@ device's default order; `host_row_major` when the values meet row-major
 fixture data), reads a buffer whole with `raw_vec` (one D2H), and
 checks a triangle with
 `rt::tril`/`rt::triu` on it, so a change to a shared file reaches CUDA
-directly. The symmetric eigensolver files carry no device hook: their cells
+directly. `lstsq`'s shared body (`func_f64/lstsq.rs` and `func_c64/lstsq.rs`) runs
+through the composite thin-GESVD + matmul route. Its backend-neutral development
+cells (normal-range, max-finite/scaled, near-consistent residual, graded and
+discriminating default-`rcond`/truncated-`x`, nonfinite `A`/`B` and `S`-guard
+slice attribution, zero-size/k=0, ownership/in-place and the `alloc_trace`
+witness) live in `entry_develop/test_linalg_lstsq.rs` (12 default cells plus
+the witness; shared with HIP). The CUDA-only large-`m` default-clamp cell is in
+`entry_develop/test_linalg_lstsq_cuda.rs`; the deterministic no-rollback
+partial-failure and policy allocation witnesses are in
+`entry_develop/test_linalg_policy.rs` (f64 `Emulated` trigger, unavailable on
+HIP's `Effective`-only hipSOLVER; HIP has its own
+`test_linalg_lstsq_policy` for default/refusal/`Effective`-rescue coverage).
+The backend-neutral f32/c32 normal-range and ownership cells are also in
+`entry_develop/test_linalg_entries.rs` (shared with HIP). The shared
+nonfinite-`A` cell pins the measured path split by device label: measured CUDA
+toolkits route the eight 2x2 matrix and vector cases through the invalid-`S`
+guard (`guard=8`, `info=12`), while measured HIP sends all 20 cases through
+GESVD `info > 0` (`guard=0`, `info=20`); per-case output, poison and error
+assertions stay strict. At the integrated head `entry_develop` lists 473 tests
+(483 with `alloc_trace`), `entry_linalg_cuda` lists 256 and `--lib` lists 381.
+
+The symmetric eigensolver files carry no device hook: their cells
 are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized
 cells at 128) and the residual/orthogonality checks on 5 x 5 stacks. The
 non-symmetric `eig`/`eigvals` files use explicit capability hooks:

@@ -89,6 +89,8 @@ mod test_kernels;
 mod test_linalg_builders;
 mod test_linalg_eig;
 mod test_linalg_entries;
+mod test_linalg_lstsq;
+mod test_linalg_lstsq_cuda;
 mod test_linalg_policy;
 mod test_matmul_capabilities;
 mod test_matmul_forms;
