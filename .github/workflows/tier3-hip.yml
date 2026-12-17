@@ -15,9 +15,15 @@
 #   5. compiles and runs the facade (`rstsr`) with `hip`, and with `cuda+hip`
 #      together, so `rt::hip` wiring and CUDA/HIP coexistence cannot rot;
 #   6. re-runs the unit tests under `--features alloc_trace`;
-#   7. packages `rstsr-hip` and verifies the tarball contains dereferenced
-#      sources (the shared sources are relative symlinks; a published crate
-#      must carry their content, not dangling links).
+#   7. packages `rstsr-dtype-traits` (ordinary verification), `rstsr-core` and
+#      `rstsr-hip` (with `--no-verify`, since a feature branch can be ahead of
+#      the published registry crates it depends on), checks that all three
+#      tarballs contain dereferenced sources (the shared sources are relative
+#      symlinks; a published crate must carry their content, not dangling
+#      links), and builds the extracted `rstsr-hip` against the extracted
+#      current `rstsr-core` and `rstsr-dtype-traits` via explicit
+#      `[patch.crates-io]` paths; `cargo tree` proves those two local packages
+#      are used while the other `rstsr` dependencies stay registry-resolved.
 #
 # Every test command below, like every device-crate test run on CI or a GPU
 # host (CPU BLAS included), passes `--test-threads=1`; parallel threads race
@@ -85,25 +91,95 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - name: package rstsr-hip
-        run: cargo package -p rstsr-hip --features docs --allow-dirty
-      - name: the packaged crate carries dereferenced sources, not symlinks
+      - name: package rstsr-dtype-traits (ordinary verification)
+        run: cargo package -p rstsr-dtype-traits --allow-dirty
+      - name: package rstsr-core without registry verification
+        run: cargo package -p rstsr-core --allow-dirty --no-verify
+      - name: package rstsr-hip without registry verification
+        run: cargo package -p rstsr-hip --features docs --allow-dirty --no-verify
+      - name: the packaged crates carry dereferenced sources, not symlinks
         run: |
-          file=$(ls target/package/rstsr-hip-*.crate | head -1)
-          tar -tzf "$file" | grep -E '\->' && { echo "symlink found in package"; exit 1; } || true
-          dir=target/package/extracted
-          mkdir -p "$dir"
-          tar -xzf "$file" -C "$dir"
-          links=$(find "$dir" -type l | head)
-          if [ -n "$links" ]; then echo "symlinks remain after extraction:"; echo "$links"; exit 1; fi
-      - name: the extracted package compiles standalone
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          extracted=$(realpath -m target/package/extracted)
+          if [ "$extracted" != "$(pwd -P)/target/package/extracted" ]; then
+            echo "refusing to clear unexpected extraction target: $extracted"
+            exit 1
+          fi
+          rm -rf -- "$extracted"
+          mkdir -p "$extracted"
+          for crate in rstsr-dtype-traits rstsr-core rstsr-hip; do
+            file="target/package/${crate}-${version}.crate"
+            test -f "$file"
+            if tar -tvzf "$file" | grep -qE '^l'; then
+              echo "symlink entry found in $file"
+              exit 1
+            fi
+            tar -xzf "$file" -C "$extracted"
+          done
+          links=$(find "$extracted" -type l | head)
+          if [ -n "$links" ]; then
+            echo "symlinks remain after extraction:"
+            echo "$links"
+            exit 1
+          fi
+      - name: the extracted HIP compiles against the packaged current core
         env:
           CARGO_TARGET_DIR: target/package-target
         run: |
-          # the extraction sits inside the workspace directory; detach it so cargo
-          # resolves the packaged (materialized) manifest on its own
-          echo '[workspace]' >> target/package/extracted/rstsr-hip-*/Cargo.toml
-          cargo check -p rstsr-hip --features docs --manifest-path target/package/extracted/rstsr-hip-*/Cargo.toml
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          extracted=target/package/extracted
+          core_dir="$extracted/rstsr-core-${version}"
+          dtype_dir="$extracted/rstsr-dtype-traits-${version}"
+          hip_dir="$extracted/rstsr-hip-${version}"
+          test -d "$core_dir"
+          test -d "$dtype_dir"
+          test -d "$hip_dir"
+          core_abs=$(realpath "$core_dir")
+          dtype_abs=$(realpath "$dtype_dir")
+          hip_manifest=$(realpath "$hip_dir/Cargo.toml")
+          # detach from the workspace; build against the packaged current crates
+          # instead of the stale registry copies
+          cat >> "$hip_manifest" <<EOF
+
+          [workspace]
+
+          [patch.crates-io]
+          rstsr-core = { path = "$core_abs" }
+          rstsr-dtype-traits = { path = "$dtype_abs" }
+          EOF
+          cargo build --manifest-path "$hip_manifest" --features docs
+      - name: cargo tree uses the packaged core and dtype-traits, registry for other rstsr crates
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          extracted=target/package/extracted
+          core_dir="$extracted/rstsr-core-${version}"
+          dtype_dir="$extracted/rstsr-dtype-traits-${version}"
+          hip_manifest=$(realpath "$extracted/rstsr-hip-${version}/Cargo.toml")
+          core_abs=$(realpath "$core_dir")
+          dtype_abs=$(realpath "$dtype_dir")
+          tree=$(cargo tree --manifest-path "$hip_manifest" --features docs --edges normal --no-dedupe --prefix none)
+          printf '%s\n' "$tree"
+          expected_local=$(printf 'rstsr-core v%s (%s)\nrstsr-dtype-traits v%s (%s)\n' \
+            "$version" "$core_abs" "$version" "$dtype_abs" | sort)
+          actual_local=$(grep -E '^rstsr-[^ ]+ v[^ ]+ \(' <<<"$tree" | grep -v '^rstsr-hip ' | sort -u || true)
+          if [ "$actual_local" != "$expected_local" ]; then
+            echo "unexpected local rstsr packages; expected only core and dtype-traits"
+            echo "$actual_local"
+            exit 1
+          fi
+          for dep in rstsr-core rstsr-dtype-traits; do
+            if grep -Eq "^${dep} v[^ ]+$" <<<"$tree"; then
+              echo "$dep also resolves from the registry"
+              exit 1
+            fi
+          done
+          for dep in rstsr-common rstsr-native-impl rstsr-blas-traits rstsr-linalg-traits rstsr-cblas-base; do
+            if ! grep -Eq "^${dep} v[^ ]+$" <<<"$tree"; then
+              echo "$dep is not registry-resolved"
+              exit 1
+            fi
+          done
+          echo "cargo tree dependency assertions passed"
 
   msrv:
     runs-on: ubuntu-latest
