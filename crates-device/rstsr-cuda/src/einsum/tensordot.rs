@@ -6,6 +6,20 @@
 //! view-GEMM or packed tier on CUDA and no fallback engine: `libcutensor`
 //! must be loadable, or the call declines by name.
 //!
+//! Operand and output views may use any non-negative strides, offsets and
+//! transposed or strided layouts, or extent-1 broadcast views. Rust layouts may
+//! carry negative strides (flipped or stepped views), and the entries add no
+//! dedicated materialization for them. When a step runs, the descriptor's
+//! `InvalidValue` (`tensor descriptor: negative stride ...`) is recorded as a
+//! rule decline; an exhausted list normally returns `UnImplemented` (`no
+//! serving compute rule`) with that refusal among the reasons, while only the
+//! low-level [`cutensor_wrap`] API surfaces that
+//! `InvalidValue` directly. Incidental copies: the stride-0 broadcast retry can
+//! copy all operands on a decline and accept a negative operand (the output is
+//! never copied); mixed-dtype `ext_tensordot` casts a differing-dtype operand to a
+//! dense copy, losing its negative strides, while an operand already in the
+//! promoted type is borrowed. Zero-extent short-circuits run before descriptors.
+//!
 //! The core [`DeviceTensordotAPI`] impl (same dtype,
 //! uninitialized output) replaces the former view-GEMM impl of `crate::linalg`;
 //! [`DeviceExtTensordotAPI`] casts each operand to the promoted type first
@@ -31,8 +45,8 @@ pub(crate) fn tensordot_problem<T>(
 }
 
 /// Run the parsed two-operand contraction into `out` (overwritten, any
-/// strides; a broadcast output is refused). The engine of [`tensordot_f`],
-/// [`tensordot_with_output_f`] and the device impls.
+/// non-negative strides; a broadcast output is refused). The engine of
+/// [`tensordot_f`], [`tensordot_with_output_f`] and the device impls.
 pub(crate) fn tensordot_into<T>(
     dev: &DeviceCuda,
     problem: &Problem,
@@ -154,6 +168,16 @@ where
 /// `n = 2`, or an explicit pair. The result holds the non-contracted axes of
 /// `a` (in order) then those of `b` (in order).
 ///
+/// Operand and output views may use any non-negative strides, offsets and
+/// transposed or strided layouts, or extent-1 broadcast views. A negative-stride
+/// operand or output is normally reported as `UnImplemented` (`no serving
+/// compute rule`) with the descriptor's `tensor descriptor: negative stride ...`
+/// refusal among the reasons; the stride-0 broadcast retry can copy all operands
+/// on a decline and accept a negative operand, and mixed-dtype `ext_tensordot`
+/// can copy a differing-dtype operand through its cast. The entries add no
+/// dedicated negative-stride materialization and never materialize the output.
+/// Zero-extent short-circuits run before descriptors.
+///
 /// This entry needs `libcutensor` (dlopened at first use) and declines by
 /// name when it is not loadable — CUDA has no fallback contraction engine.
 /// The served dtypes are the cuTENSOR ones: `f32`, `f64`, `Complex<f32>`,
@@ -212,8 +236,10 @@ where
 }
 
 /// Perform tensordot, writing the result into `output` (overwritten, any
-/// strides; not a broadcast view). The output's shape must match the
-/// contraction.
+/// non-broadcast, non-negative strides; a negative-stride output is refused
+/// when a step runs — normally as `UnImplemented`, `no serving compute rule`,
+/// with the descriptor's `tensor descriptor: negative stride ...` refusal among
+/// the reasons). The output's shape must match the contraction.
 pub fn tensordot_with_output<T, DA, DB, DC>(
     a: impl TensorViewAPI<Type = T, Backend = DeviceCuda, Dim = DA>,
     b: impl TensorViewAPI<Type = T, Backend = DeviceCuda, Dim = DB>,

@@ -169,7 +169,8 @@ pub(crate) struct OperandPlan {
     /// The cuTENSOR mode label of each layout axis.
     pub(crate) modes: Vec<i32>,
     /// Whether any axis is a stride-0 broadcast (an old cuTENSOR declines
-    /// those; the executor materializes and retries).
+    /// those; on any decline the executor materializes all operands and
+    /// retries).
     pub(crate) has_stride0: bool,
 }
 
@@ -182,9 +183,12 @@ pub(crate) struct OperandPlan {
 ///   broadcast view; the *output* never gets one — the output's plan comes from the step, whose
 ///   labels are all present).
 ///
-/// rstsr layouts never carry a negative stride (`Layout::new` validates
-/// them non-negative), so no operand can arrive needing a flip; the wrap
-/// refuses one anyway as defense in depth.
+/// Rust layouts may carry negative strides (flipped or stepped views), and a
+/// repeated label's summed diagonal stride may be negative as well. The
+/// prepared layout preserves the stride without checking or normalizing it, so
+/// the tensor descriptor raises `InvalidValue` (`tensor descriptor: negative
+/// stride ...`) when the step reaches it; the step engine's stride-0 retry is
+/// its only operand copy and is not specific to negative strides.
 pub(crate) fn plan_operand(term: &str, lay: &Layout<IxD>, problem: &Problem) -> Result<OperandPlan> {
     let shape: &[usize] = lay.shape().as_ref();
     let strides: &[isize] = lay.stride().as_ref();
