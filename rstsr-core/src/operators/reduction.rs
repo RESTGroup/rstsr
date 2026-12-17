@@ -131,6 +131,15 @@ where
    [OpUnraveledArgMinAPI] [unraveled_argmin_axes] [unraveled_argmin_all];
    [OpUnraveledArgMaxAPI] [unraveled_argmax_axes] [unraveled_argmax_all];
 )]
+/// Device contract for the unraveled argmin/argmax families.
+///
+/// `_all` returns the host coordinate in ascending input-axis order; `_axes` returns one dense
+/// `usize` storage per normalized reduced axis in caller order, all sharing one output layout.
+/// Only `_axes` needs the device to own `usize` storage (`Self: DeviceAPI<usize>`), so a backend
+/// can implement `_all` without that bound. A direct `_axes` call with `axes == []` returns
+/// `(Vec::new(), Layout::new(vec![], vec![], 0)?)` and its placeholder layout is ignored; for
+/// nonempty axes, each of the `k = axes.len()` storages shares the returned layout and has length
+/// `layout.size()`.
 pub trait OpReduceAPI<T, D>
 where
     D: DimAPI,
@@ -142,9 +151,9 @@ where
         a: &<Self as DeviceRawAPI<T>>::Raw,
         la: &Layout<D>,
         axes: &[isize],
-    ) -> Result<(Storage<DataOwned<<Self as DeviceRawAPI<IxD>>::Raw>, IxD, Self>, Layout<IxD>)>
+    ) -> Result<(Vec<Storage<DataOwned<<Self as DeviceRawAPI<usize>>::Raw>, usize, Self>>, Layout<IxD>)>
     where
-        Self: DeviceAPI<IxD>;
+        Self: DeviceAPI<usize>;
 }
 
 #[allow(clippy::type_complexity)]

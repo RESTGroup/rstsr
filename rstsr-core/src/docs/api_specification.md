@@ -373,7 +373,7 @@ Aliases: [`equal_than`], [`greater_than`], [`less_than`], [`greater_equal_to`], 
 
 [`max`]/[`max_axes`], [`mean`]/[`mean_axes`], [`min`]/[`min_axes`], [`prod`]/[`prod_axes`], [`std`](std())/[`std_axes`], [`sum`]/[`sum_axes`], [`var`]/[`var_axes`], [`l2_norm`]/[`l2_norm_axes`]
 
-Args/dtype variants: all of the above (plus [`all`], [`any`], argmin/argmax families, [`count_nonzero`], [`unraveled_argmin`]/[`unraveled_argmax`]) also have `_with_args` forms taking [`ReduceArgs`] (axes + keepdims); var/std take [`VarArgs`] (adds array-api `correction`); sum/prod/mean/var/std additionally have `_with_dtype` forms with an explicit output dtype.
+Args/dtype variants: all of the above (plus [`all`], [`any`], argmin/argmax families, [`count_nonzero`], [`unraveled_argmin`]/[`unraveled_argmax`]) also have `_with_args` forms taking [`ReduceArgs`] (axes + keepdims); for the unraveled families `_with_args` follows the `_axes` return (one coordinate tensor per reduced caller axis), while their `_all`/all-element forms return the host coordinate. var/std take [`VarArgs`] (adds array-api `correction`); sum/prod/mean/var/std additionally have `_with_dtype` forms with an explicit output dtype.
 
 Closeness testing: [`allclose`](allclose()) (explicit all-element form [`allclose_all`]), or macro [`allclose!`].
 
@@ -385,7 +385,7 @@ Custom user reduction (expert-level): [`reduce_all`], [`reduce_axes`], [`reduce_
 
 ### Sorting, searching and counting functions
 
-[`argmin`]/[`argmin_axes`], [`argmax`]/[`argmax_axes`], [`count_nonzero`]/[`count_nonzero_axes`], [`unraveled_argmin`]/[`unraveled_argmin_axes`], [`unraveled_argmax`]/[`unraveled_argmax_axes`], each with `_with_args` forms; NaN-skipping [`nanargmin`]/[`nanargmin_axes`], [`nanargmax`]/[`nanargmax_axes`] (NumPy semantics). Select function [`where`] (boolean condition, NumPy three-argument form); and clip function [`clip`] (`(lo, hi)` bounds, each optional)
+[`argmin`]/[`argmin_axes`], [`argmax`]/[`argmax_axes`], [`count_nonzero`]/[`count_nonzero_axes`], [`unraveled_argmin`]/[`unraveled_argmin_axes`], [`unraveled_argmax`]/[`unraveled_argmax_axes`], each with `_with_args` forms; the unraveled `_axes`/`_with_args` forms return one dense `usize` coordinate tensor per normalized reduced axis in caller order (all sharing the raveled output layout, with `keepdims` applied), while `unraveled_argmin`/`unraveled_argmax` and their `_all` forms return host coordinates in ascending input-axis order. NaN-skipping [`nanargmin`]/[`nanargmin_axes`], [`nanargmax`]/[`nanargmax_axes`] (NumPy semantics). Select function [`where`] (boolean condition, NumPy three-argument form); and clip function [`clip`] (`(lo, hi)` bounds, each optional)
 
 Sorting family: [`sort`], [`argsort`] with [`SortArgs`] (`axis` + `descending` + `stable`), plus expert comparator variants [`sort_custom`]/[`argsort_custom`]. Searching: [`searchsorted`] with [`SearchSortedArgs`]; [`nonzero`]. Gathering: [`take_along_axis`]. Discrete differences: [`diff`] (`axis` + `n` + optional `prepend`/`append`).
 
@@ -418,4 +418,3 @@ The above listings of API specifications are mostly for either user usage, or cl
 However, there still leaves many public APIs not fully documented or not listed above. Some of them are exposed as developer interfaces.
 
 This part of documentation is under construction.
-

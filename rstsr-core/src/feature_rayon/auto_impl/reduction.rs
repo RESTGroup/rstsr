@@ -756,11 +756,23 @@ where
         a: &Vec<T>,
         la: &Layout<D>,
         axes: &[isize],
-    ) -> Result<(Storage<DataOwned<Vec<IxD>>, IxD, Self>, Layout<IxD>)> {
+    ) -> Result<(Vec<Storage<DataOwned<Vec<usize>>, usize, Self>>, Layout<IxD>)> {
+        if axes.is_empty() {
+            return Ok((Vec::new(), Layout::new(vec![], vec![], 0)?));
+        }
         let pool = self.get_current_pool();
 
-        let (out, _layout_axes, layout_out) = reduce_axes_unraveled_arg_cmp_cpu_rayon(a, la, axes, ArgCmp::Min, pool)?;
-        Ok((Storage::new(out.into(), self.clone()), layout_out))
+        let (out, layout_axes, layout_out) = reduce_axes_unraveled_arg_cmp_cpu_rayon(a, la, axes, ArgCmp::Min, pool)?;
+        let n_cols = layout_axes.ndim();
+        let mut cols: Vec<Vec<usize>> = (0..n_cols).map(|_| Vec::with_capacity(out.len())).collect();
+        for idx in out {
+            debug_assert_eq!(idx.len(), n_cols);
+            for (d, &v) in idx.iter().enumerate() {
+                cols[d].push(v);
+            }
+        }
+        let storages = cols.into_iter().map(|col| Storage::new(col.into(), self.clone())).collect();
+        Ok((storages, layout_out))
     }
 
     fn unraveled_argmin_all(&self, a: &<Self as DeviceRawAPI<T>>::Raw, la: &Layout<D>) -> Result<D> {
@@ -781,11 +793,23 @@ where
         a: &Vec<T>,
         la: &Layout<D>,
         axes: &[isize],
-    ) -> Result<(Storage<DataOwned<Vec<IxD>>, IxD, Self>, Layout<IxD>)> {
+    ) -> Result<(Vec<Storage<DataOwned<Vec<usize>>, usize, Self>>, Layout<IxD>)> {
+        if axes.is_empty() {
+            return Ok((Vec::new(), Layout::new(vec![], vec![], 0)?));
+        }
         let pool = self.get_current_pool();
 
-        let (out, _layout_axes, layout_out) = reduce_axes_unraveled_arg_cmp_cpu_rayon(a, la, axes, ArgCmp::Max, pool)?;
-        Ok((Storage::new(out.into(), self.clone()), layout_out))
+        let (out, layout_axes, layout_out) = reduce_axes_unraveled_arg_cmp_cpu_rayon(a, la, axes, ArgCmp::Max, pool)?;
+        let n_cols = layout_axes.ndim();
+        let mut cols: Vec<Vec<usize>> = (0..n_cols).map(|_| Vec::with_capacity(out.len())).collect();
+        for idx in out {
+            debug_assert_eq!(idx.len(), n_cols);
+            for (d, &v) in idx.iter().enumerate() {
+                cols[d].push(v);
+            }
+        }
+        let storages = cols.into_iter().map(|col| Storage::new(col.into(), self.clone())).collect();
+        Ok((storages, layout_out))
     }
 
     fn unraveled_argmax_all(&self, a: &<Self as DeviceRawAPI<T>>::Raw, la: &Layout<D>) -> Result<D> {
