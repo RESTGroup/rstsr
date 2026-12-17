@@ -2,8 +2,8 @@
 sidebar_label: NumPy-RSTSR 对照表
 sidebar_position: 7
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import CodeBlock from '@theme/CodeBlock';
@@ -22,7 +22,7 @@ use rstsr::prelude::*;
 同时，我们假设用户在 Cargo.toml 文件中，开启了一些必要的 cargo features。
 
 ```toml
-rstsr = { version = "0.3", features = ["linalg", "faer", "openblas"] }
+rstsr = { version = "0.11.0-alpha.1", features = ["linalg", "faer", "openblas"] }
 ```
 
 :::info 基于 Trait 的 Rust 重载与其他语言有编写风格差异
@@ -66,7 +66,7 @@ RSTSR 提供异常处理功能。
 |--|--|--|
 | `a.shape` | `a.shape()` | 形状信息 |
 | `a.strides` | `a.stride()` | 每个维度对应的步幅[^2] |
-| 无对应 | `a.offset()` | 张量第一个元素与底层数据第一个元素的位差 |
+| 无对应 | `a.offset()` | 张量第一个元素与底层数据第一个元素之间相差的元素个数 |
 | `a.ctypes.data` | `a.raw().as_ptr().add(a.offset())` | 第一个元素所在内存的指针[^3] |
 | `a.ndim` | `a.ndim()` | 维度大小 |
 | `a.flags.c_contiguous` | `a.c_contig()` | 是否 row-major 下连续的 |
@@ -252,7 +252,7 @@ let a: Tensor<f64, _> = rt::zeros(([2, 3], &device))
 
 :::
 
-目前 RSTSR 没有实现对高级索引的完整支持；但我们支持 `index_select` 函数，即在其中一个维度上对列表作索引。
+RSTSR 通过 `rt::array_index` (gather) 与 `rt::array_index_assign` (scatter) 实现高级索引 (array indexing)。按维度给出的索引数组可以是主机列表或整数张量，能够相互广播，并可与基础索引组合使用。高级索引支持布尔掩码，并提供 `rt::mask_select`、`rt::mask_fill` 与 `rt::bool_select` 等掩码辅助函数；`rt::index_select`、`rt::take` 与 `rt::take_along_axis` 提供单轴整数索引。有关支持形式与约束的详细说明及结果顺序规则，见 [基础索引与逐元素索引](./fundamentals/04-indexing.mdx)；覆盖范围详见 crate 的 [Array API 实现状态页面](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html)。
 
 | NumPy | RSTSR | 说明 |
 |--|--|--|
@@ -338,9 +338,7 @@ RSTSR 在处理张量形状调整时，`reshape` 函数、`to_` 与 `change_` �
 
 :::info
 
-产生新张量的张量操纵，包括 `stack`, `concate`, `repeat`, `roll` 等函数。
-
-目前这些函数尚未在 RSTSR 中实现，但有计划在未来实现。
+产生新张量的张量操纵在 RSTSR 中已经实现，包括 `concat` (也可写作 `concatenate`)、`stack`、`hstack`、`vstack`、`unstack`、`repeat` 与 `roll`。
 
 :::
 
@@ -431,7 +429,7 @@ RSTSR 对部分常用函数，包括 `sin`, `exp`, `abs`, `floor`, `sign` 等函
 
 请留意 RSTSR 与 NumPy 的在使用上有少许差异。RSTSR 的 `sum`, `mean` 等函数是对所有元素作归约的；若仅对部分维度作归约，则需要使用后缀为 `_axes` 的函数。下表展示了归约运算的总体使用方法。
 
-目前 RSTSR 实现的归约方法包括 `sum`, `min`, `max`, `prod`, `mean`, `var`, `std`, `argmin`, `argmax`, `l2_norm`。
+目前 RSTSR 实现的归约方法包括 `sum`, `min`, `max`, `prod`, `mean`, `var`, `std`, `l2_norm`, `argmin`, `argmax`, `nanargmin`, `nanargmax`, `unraveled_argmin`, `unraveled_argmax`, `count_nonzero`, `all`, `any`，以及累积 (cumulative) 家族 `cumulative_sum` 与 `cumulative_prod`。各归约家族的 `_axes` 与 `_with_args` 等变体见 crate 的 [API 规格页面](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
 
 | NumPy | RSTSR | 说明 |
 |--|--|--|
@@ -453,7 +451,7 @@ RSTSR 对部分常用函数，包括 `sin`, `exp`, `abs`, `floor`, `sign` 等函
 
 并非所有后端实现了线性代数功能；每个后端所实现的线性代数功能也未必相同。
 
-目前，BLAS 后端实现了更多的 linalg 功能、以及更多的参数重载。Faer 后端也有实现一些重要的 linalg 功能，但目前尚不能处理 $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ 等广义对角化问题，可重载的参数较少。
+目前，BLAS 后端实现了更多的 linalg 功能、以及更多的参数重载。Faer 后端也实现了一些重要的 linalg 功能，可重载的参数较少。$\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ 等广义对角化问题，在 BLAS 设备、Faer 设备 (`DeviceFaer`) 与 CUDA 设备 (`DeviceCuda`，HIP 设备 `DeviceHip` 共用其实现) 上均已实现；`EighArgs` 构建器形式在 BLAS 设备与 CUDA/HIP 上可用。
 
 :::
 
@@ -510,12 +508,15 @@ RSTSR 对部分常用函数，包括 `sin`, `exp`, `abs`, `floor`, `sign` 等函
 | `np.linalg.det(a)`<br/>`scipy.linalg.det(a)` | `rt::linalg::det(&a)` | 行列式计算 |
 | `np.linalg.slogdet(a)` | `rt::linalg::slogdet(&a)` | 行列式计算<br/>返回 $\mathrm{det} = s \mathrm{e}^x$ 的 $(s, x)$ |
 
-## RSTSR 尚未实现的重要操作
+## 操作覆盖与当前能力
 
-由于 RSTSR 程序刚刚起步，目前还有一些重要的操作尚未实现。这包括
-- Einstein summation 与 `tensordot`；
-- 高级索引 (advanced indexing)；
-- 排序操作；
-- 张量拼接 (`concate`, `stack` 等)；
+除上述表格中列出的操作外，RSTSR 还实现了以下操作家族：
 
-等等。除此之外，RSTSR 确实实现了诸如本征分解、SVD 等重要的线性代数 (linalg) 功能，但还有包括矩阵函数 (如 `expm`, `logm`) 在内的运算尚未实现。
+- Einstein summation，通过 `rt::tblis::einsum` (需要开启 `tblis` cargo feature)，以及 `rt::tensordot`。
+- 高级索引 (`rt::array_index`、`rt::array_index_assign`，以及掩码与索引相关的辅助函数)。
+- 排序与查找 (`rt::sort`、`rt::argsort`、`rt::searchsorted`)。
+- 张量拼接与堆叠 (`rt::concat`，也可写作 `rt::concatenate`，以及 `rt::stack`、`rt::hstack`、`rt::vstack`、`rt::unstack`)。
+
+矩阵函数 `rt::linalg::expm` 与 `rt::linalg::logm` 在基于 BLAS/LAPACK 的 CPU 设备上可用。
+
+不同后端所覆盖的操作并不相同，并非所有操作都能在所有设备上运行。crate 的 [API 规格页面](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) 列出了已实现的函数，[Array API 实现状态页面](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) 给出了各函数相对于 Python Array API 标准的实现状态。

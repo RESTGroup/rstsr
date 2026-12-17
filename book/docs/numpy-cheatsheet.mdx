@@ -2,8 +2,8 @@
 sidebar_label: NumPy-RSTSR Cheatsheet
 sidebar_position: 7
 rstsr_meta:
-  rstsr_version: "0.3.5"
-  ai_generated: false
+  date: 2026-12-17
+  rstsr_version: "0.11.0-alpha.1"
 ---
 
 import CodeBlock from '@theme/CodeBlock';
@@ -22,7 +22,7 @@ The `rt` module contains most structs and functions of RSTSR. The above statemen
 We also assume users have enabled necessary cargo features in their Cargo.toml file:
 
 ```toml
-rstsr = { version = "0.3", features = ["linalg", "faer", "openblas"] }
+rstsr = { version = "0.11.0-alpha.1", features = ["linalg", "faer", "openblas"] }
 ```
 
 :::info Trait-based Rust Overloading Differs from Other Languages
@@ -66,7 +66,7 @@ These are operations frequently needed by users.
 |--|--|--|
 | `a.shape` | `a.shape()` | Shape information |
 | `a.strides` | `a.stride()` | Stride for each dimension[^2] |
-| No equivalent | `a.offset()` | Byte offset between first tensor element and underlying data |
+| No equivalent | `a.offset()` | Number of elements between the start of the underlying data and the first tensor element |
 | `a.ctypes.data` | `a.raw().as_ptr().add(a.offset())` | Pointer to first element in memory[^3] |
 | `a.ndim` | `a.ndim()` | Dimensionality |
 | `a.flags.c_contiguous` | `a.c_contig()` | Whether row-major contiguous |
@@ -249,7 +249,7 @@ Advanced indexing differs from basic indexing by typically returning owned tenso
 
 :::
 
-RSTSR currently lacks full advanced indexing support but provides `index_select` for list-based indexing along one dimension.
+RSTSR implements advanced indexing (array indexing) through `rt::array_index` (gather) and `rt::array_index_assign` (scatter). Per-axis index arrays can be host lists or integer tensors, broadcast against each other, and combine with basic indexing. Boolean masks are supported, with `rt::mask_select`, `rt::mask_fill`, and `rt::bool_select` as mask helpers; `rt::index_select`, `rt::take`, and `rt::take_along_axis` provide single-axis integer indexing. See [Basic Indexing and Elementwise Indexing](./fundamentals/04-indexing.mdx) for details on supported forms, constraints, and result-order rules, and the crate's [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for coverage details.
 
 | NumPy | RSTSR | Description |
 |--|--|--|
@@ -335,9 +335,7 @@ This prefix behavior differs from reshaping. Here `into_` is more similar to res
 
 :::info
 
-Data-creating manipulations include `stack`, `concate`, `repeat`, `roll` etc.
-
-These aren't yet implemented in RSTSR but planned for future.
+Data-creating manipulations are implemented in RSTSR, including `concat` (also available as `concatenate`), `stack`, `hstack`, `vstack`, `unstack`, `repeat` and `roll`.
 
 :::
 
@@ -428,7 +426,7 @@ For computations not natively implemented in RSTSR, you can often use functions 
 
 Note there are slight differences between RSTSR and NumPy usage. RSTSR's `sum`, `mean` etc. perform reduction over all elements by default. For reduction along specific dimensions, use functions with the `_axes` suffix. The table below shows general usage of reduction operations.
 
-Currently implemented reduction methods include `sum`, `min`, `max`, `prod`, `mean`, `var`, `std`, `argmin`, `argmax`, `l2_norm`.
+Currently implemented reduction methods include `sum`, `min`, `max`, `prod`, `mean`, `var`, `std`, `l2_norm`, `argmin`, `argmax`, `nanargmin`, `nanargmax`, `unraveled_argmin`, `unraveled_argmax`, `count_nonzero`, `all`, `any`, plus the cumulative families `cumulative_sum` and `cumulative_prod`. See the crate's [API specification](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) page for the `_axes` and `_with_args` variants of each reduction family.
 
 | NumPy | RSTSR | Description |
 |--|--|--|
@@ -450,7 +448,7 @@ The `rstsr-blas-traits` crate provides BLAS function interfaces for RSTSR tensor
 
 Not all backends implement linear algebra functionality, and implementations may vary between backends.
 
-Currently, the BLAS backend implements more linalg features with more parameter overloading. The Faer backend implements some key linalg features but cannot yet handle generalized eigenvalue problems like $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ and has fewer parameter overloads.
+Currently, the BLAS backend implements more linalg features with more parameter overloading. The Faer backend implements some key linalg features with fewer parameter overloads. Generalized eigenvalue problems like $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ are implemented for BLAS devices, for Faer devices (`DeviceFaer`), and for the CUDA device (`DeviceCuda`), whose implementation the HIP device (`DeviceHip`) shares; the `EighArgs` builder form is available on BLAS devices and on CUDA/HIP.
 
 :::
 
@@ -507,12 +505,15 @@ Currently RSTSR hasn't unified different matrix solving methods under one functi
 | `np.linalg.det(a)`<br/>`scipy.linalg.det(a)` | `rt::linalg::det(&a)` | Determinant calculation |
 | `np.linalg.slogdet(a)` | `rt::linalg::slogdet(&a)` | Determinant calculation<br/>Returns $(s, x)$ where $\mathrm{det} = s \mathrm{e}^x$ |
 
-## Unimplemented Important Operations in RSTSR
+## Operation Coverage and Current Capabilities
 
-As RSTSR is in early development, some important operations are not yet implemented, including:
-- Einstein summation and `tensordot`
-- Advanced indexing
-- Sorting operations
-- Tensor concatenation (`concate`, `stack`, etc.)
+Beyond the operations shown in the tables above, RSTSR also implements the following operation families:
 
-Additionally, while RSTSR has implemented key linear algebra (linalg) functionality like eigenvalue decomposition and SVD, operations like matrix functions (`expm`, `logm`) remain unimplemented.
+- Einstein summation through `rt::tblis::einsum` (requires the `tblis` cargo feature), and `rt::tensordot`.
+- Advanced indexing (`rt::array_index`, `rt::array_index_assign`, and the mask and index helpers).
+- Sorting and searching (`rt::sort`, `rt::argsort`, `rt::searchsorted`).
+- Tensor concatenation and stacking (`rt::concat`, also available as `rt::concatenate`, `rt::stack`, `rt::hstack`, `rt::vstack`, `rt::unstack`).
+
+The matrix functions `rt::linalg::expm` and `rt::linalg::logm` are available on BLAS/LAPACK-backed CPU devices.
+
+Device coverage differs between backends, so not every operation runs on every device. The crate's [API specification](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) page lists the implemented functions, and the [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) gives the per-function status against the Python Array API standard.
