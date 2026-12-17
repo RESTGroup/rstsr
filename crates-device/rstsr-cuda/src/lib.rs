@@ -119,6 +119,24 @@
 //!   `UnImplemented` as well.
 //! - Only same-dtype `vecdot`/`vecdot_from` are implemented; the dtype-promoting `ext_vecdot` is
 //!   not.
+//! - `cross`/`cross_f` accept operands of any rank and arbitrary layouts (including transposed,
+//!   offset, broadcast and negative-stride views) and allocate a fresh dense output. When an
+//!   operand's collapsed layout needs more than four planned walk levels (the fifth unsquashable
+//!   axis, or an all-unit operand with `n != 1`), the launch takes a dedicated rank-generic
+//!   fallback kernel; the planned path for four levels is unchanged. The direct-device
+//!   `DeviceCrossAPI::cross` entry assumes a non-aliasing output with a nonzero stride on the
+//!   size-3 `axis`.
+//! - `tensordot`/`einsum` serve non-negative operand and output strides, offsets, transposed and
+//!   strided views, and extent-1 broadcast views as is. Rust layouts can carry negative strides
+//!   (flipped or stepped views, and a diagonal's summed stride may be negative); the entries add no
+//!   dedicated materialization for them. When a step runs, the descriptor's `InvalidValue` (`tensor
+//!   descriptor: negative stride ...`) is recorded as a rule decline, so the entries normally
+//!   return `UnImplemented` (`no serving compute rule`, with that refusal among the reasons); only
+//!   the low-level `cutensor_wrap` API returns the descriptor's `InvalidValue` directly. Incidental
+//!   copies: the stride-0 broadcast retry can copy all operands on a decline and accept a negative
+//!   operand (the output is never copied), and mixed-dtype `ext_tensordot` can copy a
+//!   differing-dtype operand through its cast; zero-extent short-circuits run before descriptors.
+//!   The alias rule is unchanged (operands may not be the output; overlap is not checked).
 //! - Half and bfloat16 are served by `neg` and by `vecdot` (which accumulates in the output type),
 //!   but `ext_neg` and the remainder family (`rem`, consuming forms) keep the `CudaArith` bound,
 //!   which excludes half; half `ext_neg`/remainder support is deferred.

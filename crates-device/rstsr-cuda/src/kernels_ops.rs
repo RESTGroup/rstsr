@@ -17,7 +17,7 @@ unsafe fn transmute_ref_cross_mut<TA, TC>(b: &mut CudaBuffer<TA>) -> &mut CudaBu
     &mut *(b as *mut CudaBuffer<TA> as *mut CudaBuffer<TC>)
 }
 use crate::error::map_driver_result;
-use crate::kernel::{assemble_source, make_key, order_input, order_output, FlatLaunch};
+use crate::kernel::{assemble_source, make_key, order_input, order_output, FlatLaunch, BLOCK};
 use crate::prelude_dev::*;
 use std::sync::{Arc, OnceLock};
 
@@ -1359,6 +1359,103 @@ extern "C" __global__ void rstsr_where_sc_g(
         .arg_usize(ld.size());
     launch.launch()?;
     let _go = order_output(d, exec)?;
+    Ok(())
+}
+
+/// Grid cap for the rank-generic cross kernel; the kernel strides over `n`
+/// beyond it instead of truncating a `u32` grid.
+const CROSS_GENERIC_MAX_BLOCKS: usize = 1 << 20;
+
+/// Generic cross-product source: six reads, three writes per visited slot,
+/// rank-generic index decomposition over the collapsed output shape. Rendered
+/// only on the Generic path so the planned `CROSS_ENTRIES` cache is unchanged.
+const CROSS_GENERIC_SOURCE: &str = r#"
+__device__ __forceinline__ void rstsr_cross3_g(
+    @TO@* cv, const @TA@* av, const @TB@* bv,
+    rstsr_isz sa, rstsr_isz sb, rstsr_isz sc)
+{
+    cv[0 * sc] = (av[1 * sa] * bv[2 * sb]) - (av[2 * sa] * bv[1 * sb]);
+    cv[1 * sc] = (av[2 * sa] * bv[0 * sb]) - (av[0 * sa] * bv[2 * sb]);
+    cv[2 * sc] = (av[0 * sa] * bv[1 * sb]) - (av[1 * sa] * bv[0 * sb]);
+}
+
+extern "C" __global__ void rstsr_cross_g(
+    @TO@* out, int rank, const rstsr_usz* shape,
+    const rstsr_usz* ostrides, rstsr_usz ooff,
+    const @TA@* a, const rstsr_usz* astrides, rstsr_usz aoff,
+    const @TB@* b, const rstsr_usz* bstrides, rstsr_usz boff,
+    rstsr_usz n, rstsr_isz sa, rstsr_isz sb, rstsr_isz sc)
+{
+    rstsr_usz g = (rstsr_usz)blockIdx.x * (rstsr_usz)blockDim.x + (rstsr_usz)threadIdx.x;
+    rstsr_usz w = (rstsr_usz)gridDim.x * (rstsr_usz)blockDim.x;
+    for (rstsr_usz lin = g; lin < n; lin += w) {
+        rstsr_usz oo = rstsr_index_to_offset(lin, rank, shape, ostrides, ooff);
+        rstsr_usz ia = rstsr_index_to_offset(lin, rank, shape, astrides, aoff);
+        rstsr_usz ib = rstsr_index_to_offset(lin, rank, shape, bstrides, boff);
+        rstsr_cross3_g(out + (rstsr_isz)oo, a + (rstsr_isz)ia, b + (rstsr_isz)ib, sa, sb, sc);
+    }
+}
+"#;
+
+/// Rank-generic cross floor over the collapsed output shape: one shape array
+/// and three stride/offset sets, with the size-3 axis strides passed separately.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn cross_generic<TOUT, TA, TB>(
+    device: &DeviceCuda,
+    c: &mut CudaBuffer<MaybeUninit<TOUT>>,
+    lc: &Layout<impl DimAPI>,
+    a: &CudaBuffer<TA>,
+    la: &Layout<impl DimAPI>,
+    b: &CudaBuffer<TB>,
+    lb: &Layout<impl DimAPI>,
+    sa: isize,
+    sb: isize,
+    sc: isize,
+) -> Result<()>
+where
+    TOUT: CudaDType,
+    TA: CudaDType,
+    TB: CudaDType,
+{
+    let n = lc.size();
+    if n == 0 {
+        return Ok(());
+    }
+    let src = CROSS_GENERIC_SOURCE.replace("@TO@", TOUT::CNAME).replace("@TA@", TA::CNAME).replace("@TB@", TB::CNAME);
+    let exec = device.stream();
+    let _ga = order_input(a, exec)?;
+    let _gb = order_input(b, exec)?;
+    let includes = [TA::INCLUDES, TB::INCLUDES, TOUT::INCLUDES].concat();
+    let key = make_key(device.ordinal_obj(), "rstsr_cross_g", &assemble_source(&includes, &src), &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    let lo = FlatLayout::of(lc);
+    let la = FlatLayout::of(la);
+    let lb = FlatLayout::of(lb);
+    let pack = LayoutPack::new(exec, &[(&lo, true), (&la, false), (&lb, false)])?;
+    let grid = n.div_ceil(BLOCK as usize).min(CROSS_GENERIC_MAX_BLOCKS) as u32;
+    // SAFETY: `MaybeUninit<TOUT>` and `TOUT` are layout-identical; the kernel
+    // writes all three components of every visited slot.
+    let c_typed: &mut CudaBuffer<TOUT> =
+        unsafe { &mut *(c as *mut CudaBuffer<MaybeUninit<TOUT>> as *mut CudaBuffer<TOUT>) };
+    let launch = FlatLaunch::new(exec, &f, n)
+        .explicit_shape((grid, 1, 1), (BLOCK, 1, 1))
+        .arg_buf(c_typed)
+        .arg_i32(lo.shape.len() as i32)
+        .arg_u64(pack.shapes[0])
+        .arg_u64(pack.strides[0])
+        .arg_usize(lo.offset)
+        .arg_buf(a)
+        .arg_u64(pack.strides[1])
+        .arg_usize(la.offset)
+        .arg_buf(b)
+        .arg_u64(pack.strides[2])
+        .arg_usize(lb.offset)
+        .arg_usize(n)
+        .arg_bytes(&sa.to_ne_bytes())
+        .arg_bytes(&sb.to_ne_bytes())
+        .arg_bytes(&sc.to_ne_bytes());
+    launch.launch()?;
+    let _go = order_output(c, exec)?;
     Ok(())
 }
 

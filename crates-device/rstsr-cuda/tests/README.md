@@ -79,6 +79,13 @@ in-range mixed casts and exact-bit same-dtype stores, foreign-stream ordering,
 alloc-trace witnesses, capacity canaries and error/no-write cases; the HIP
 entry links the same source.
 
+`test_kernels` also carries the shared cross-parity cells for the rank-generic
+fallback: rank-6 permuted/flipped operands in both orders for `f64`, `f32`,
+`i32` and `c64`, a multi-block launch, a planned negative-stride rank-5 case
+beside a rank-6 offset Generic case, a broadcast batch axis, and
+direct-device/empty cases. The cross cells do not call the tensor-contraction
+engine, so they run on either backend without the library probe.
+
 CUDA-only files, with the reason:
 
 | File | Reason |
