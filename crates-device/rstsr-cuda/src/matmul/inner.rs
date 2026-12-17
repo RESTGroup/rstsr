@@ -33,6 +33,8 @@ where
     TBuf: 'static,
 {
     let geom = resolve_geom(device.default_order(), &lc.to_dim::<IxD>()?, &la.to_dim::<IxD>()?, &lb.to_dim::<IxD>()?)?;
+    // Dtype validity precedes the empty short-circuit and rule resolution (error precedence).
+    drivers::naive::validate_triple(TA::CNAME, TB::CNAME, TC::CNAME)?;
     if geom.m == 0 || geom.n == 0 || geom.n_batch == 0 {
         return Ok(());
     }
@@ -59,8 +61,9 @@ where
         + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
         + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
         + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>,
-    // Every triple is accepted: the accelerated drivers serve the ones they can, the naive driver
-    // takes the rest (integers, operands of different dtypes).
+    // Every triple that passes the shared validator is accepted: the accelerated drivers serve the
+    // ones they can, the naive driver takes the rest (integers, mixed dtypes, mixed complex
+    // widths). bool triples and complex operands with non-complex output are refused at call time.
     TA: NaiveScalar,
     TB: NaiveScalar,
     TC: NaiveScalar,

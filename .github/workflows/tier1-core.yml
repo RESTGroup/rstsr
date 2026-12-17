@@ -28,6 +28,8 @@ jobs:
         run: cargo test -p rstsr-common --lib --release
       - name: unittest (dtype-traits, half)
         run: cargo test -p rstsr-dtype-traits --lib --release --features="half"
+      - name: unittest (blas-traits matmul notice)
+        run: cargo test -p rstsr-blas-traits --lib matmul_notice --release -- --test-threads=1
 
   unittests-col-major:
     runs-on: ubuntu-latest

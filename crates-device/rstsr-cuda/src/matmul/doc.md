@@ -8,7 +8,10 @@ entries, a tiled SIMT kernel and a naive kernel, tried in that order until one t
 One call therefore serves `f32`/`f64`/complex/half products on the tensor cores, integers and
 mixed dtypes on the kernels, and whatever layout cuBLAS cannot express on the kernels that can.
 Which routine ran is one flag away ([`CudaRuntimeFlags::trace_matmul`]), and which routines are
-allowed is another ([`CudaRuntimeFlags::matmul_drivers`]).
+allowed is another ([`CudaRuntimeFlags::matmul_drivers`]). A mixed-dtype product that actually
+runs on the naive kernel also prints a one-time, backend-only stderr notice (see
+[Mixed-dtype naive notice](#mixed-dtype-naive-notice)); route tracing remains the opt-in
+per-attempt record.
 
 The page opens with the entries most programs need, then describes the chain and the type triples
 it serves, how to choose the routine and the compute policy, how to overlap uploads with products on
@@ -183,10 +186,15 @@ flow takes 142 ms; the rules behind it, and what breaks the overlap, are in
 | [`TensorCudaMatMulAPI::matmul_with_policies`]`(a, b, policies)`.[`out::<TC>()`](MatMulWithPolicy::out) | the list form, into a fresh `TC` output | `Tensor<TC, DeviceCuda, IxD>` | [`out_f`](MatMulWithPolicy::out_f) |
 
 [`rt::matmul_from`] and [`rt::matmul_with_output`] carry no `Mul` bound: the operands may have
-other dtypes than the output (`f32 @ f64 -> f64`, `f16 @ f16 -> f32`), and the naive kernel casts
-each operand to the output type. [`rt::matmul`] and `%` infer the output from `Mul`, so a product
-of `f16` operands gives an `f16` output; name an `f32` one with `matmul_with_output`, with
-`matmul_from_policy`, or with [`MatMulWithPolicy::out`].
+other dtypes than the output (`f32 @ f64 -> f64`, `f16 @ f16 -> f32`, `c32 @ c64 -> c64`,
+`c64 @ c64 -> c32`, `f32 @ c64 -> c64`), and the naive kernel casts each operand to the output
+type (complex widths through component casts, real/integer/half operands widened to complex).
+[`rt::matmul`] and `%` infer the output from `Mul`, so a product of `f16` operands gives an `f16`
+output; name an `f32` one with `matmul_with_output`, with `matmul_from_policy`, or with
+[`MatMulWithPolicy::out`]. A mixed-dtype call prints the
+[one-time naive notice](#mixed-dtype-naive-notice) only when the naive kernel actually serves it:
+for example `f16 @ f16 -> f32` is silent when cuBLASLt or `cublasGemmEx` takes it and warns only
+in the fallback.
 
 Related entries: [`rt::tensordot`] is a scheduler over this module (every contraction it plans
 runs on the chain); [`rt::vecdot`], [`rt::outer`] and [`rt::trace`] are their own kernels and do
@@ -212,10 +220,11 @@ fall-through cannot change the answer, and an error is returned only when nothin
 | `CUBLAS_EX` | `cublasGemmEx` / `cublasGemmStridedBatchedEx`, the compute type as an argument | every cuBLAS triple below; the FP64 fixed-point and FP32 BF16x9 emulations when the loaded library provides them | as above, `libcublas`; an emulation the loaded library has no compute type for |
 | `CUBLAS` | the typed entries `cublasSgemm`/`Dgemm`/`Cgemm`/`Zgemm` (and strided-batched), the policy as a handle math mode; `cublasSsyrk`/`Dsyrk`/`Csyrk`/`Zsyrk` for [the symmetric form](#the-symmetric-form) | `f32`, `f64`, `c32`, `c64` | as above; a policy with no handle math mode (`Reduced(Bf16)`; every policy but `Effective` when the loaded library exports no `cublasSetMathMode`) |
 | `TILED` | the tiled SIMT kernel (`drivers/tiled.rs`, `64 x 64` tiles of the output) | `f32` and `f64`, one dtype throughout; the output strides are free (a transposed output), and an operand needs a unit-stride or extent-1 axis (a reversed operand whose other axis is contiguous) | a batch that is not one linear run; an operand with no unit-stride axis; more than 65535 row tiles or batch slices |
-| `NAIVE` | one thread per output element (`drivers/naive.rs`), full layout addressing | every type triple and every layout the rule table admits | a batch of rank over 16 |
+| `NAIVE` | grid-stride runtime-rank kernel for arbitrary batch rank (a templated rank≤16 fast path covers the common geometry), full layout addressing (`drivers/naive.rs`) | every valid type triple and every layout the rule table admits, at any batch rank | never |
 
-The naive driver accepts everything, so the chain is total for the triples of the rule table. The
-tiled and naive kernels are policy-agnostic: they compute in the output precision or better, which
+The naive driver accepts everything, so the chain is total for the valid triples of the rule
+table. The tiled and naive kernels are policy-agnostic: they compute in the output precision or
+better, which
 `Effective`, `Pedantic`, `Reduced(..)` and `Performant` allow (a `Performant` rule may answer
 without emulation), so a rule with one of those policies can use them. They cannot emulate, so an
 `Emulated` rule has the cuBLAS drivers only.
@@ -239,7 +248,7 @@ told: the storage type of the three matrices and the compute type (the `_PEDANTI
 | `Complex<f32> -> Complex<f32>`, `Complex<f64> -> Complex<f64>` | `CUDA_C_32F` / `CUDA_C_64F` | `Effective`/`Pedantic`/`Performant`: cuBLASLt, `cublasEx`, cuBLAS, naive; `Emulated`: cuBLASLt, `cublasEx`, cuBLAS |
 | `f16 -> f16`, `bf16 -> bf16` | `CUDA_R_16F` / `CUDA_R_16BF`, `f32` scales (`f16` scales under `Reduced(Acc16F)`) | `Effective`/`Pedantic`/`Performant`/`Reduced(Acc16F)`: cuBLASLt, `cublasEx`, naive |
 | `f16 -> f32`, `bf16 -> f32` | half storage, `CUDA_R_32F` output, `f32` scales | `Effective`/`Pedantic`/`Performant`: cuBLASLt, `cublasEx`, naive |
-| integers (`i8` to `i64`, `u8` to `u64`, `isize`, `usize`); operands of different dtypes (`f32 @ f64 -> f64`, `f16 @ bf16 -> f32`, `f32 @ Complex<f64> -> Complex<f64>`, ...) | no cuBLAS problem | naive |
+| integers (`i8` to `i64`, `u8` to `u64`, `isize`, `usize`); operands of different dtypes (`f32 @ f64 -> f64`, `f16 @ bf16 -> f32`, `f32 @ Complex<f64> -> Complex<f64>`, `c32 @ c64 -> c64`, `c64 @ c64 -> c32`, ...) | no cuBLAS problem | naive |
 
 `Emulated` is the narrowest policy: it serves `f32 -> f32` on BF16x9 hardware, `f64 -> f64` and
 `Complex<f64>` throughout, and never half or mixed storage. `Reduced(Tf32 | Fp16 | Bf16)` applies to
@@ -253,7 +262,77 @@ A mixed triple needs no entry of its own: [`rt::matmul_from`] and [`rt::matmul_w
 no `Mul` bound, and the naive kernel casts each operand to the output type (the accumulator is
 `f32` for a half output, the output type otherwise) and rounds once. The product is exact for
 integers (modulo overflow) and within one rounding of the CPU kernel for the real types; it is
-DRAM-bound, which is why the naive driver runs last.
+DRAM-bound, which is why the naive driver runs last. When a mixed triple actually runs on the naive
+kernel, it triggers the [one-time notice](#mixed-dtype-naive-notice); callers that keep one dtype
+throughout never see it.
+
+## Runtime dtype validity and batch rank
+
+Dtype validity is checked at run time from the C type names, on the same code path for execution
+and resolution:
+
+- a complex operand with a non-complex output (including a half output) is refused with
+  `InvalidValue`: `cuda matmul: no kernel for triple <ta> x <tb> -> <tc> (<role>: <t> -> <tacc>:
+  complex-to-real cast has no kernel)`, where `<tacc>` is `float` for a half output and `<tc>`
+  otherwise;
+- bool in any role is absent from execution at compile time (`NaiveScalar = CudaDType + Zero` has
+  no bool impl); resolution refuses bool triples with `InvalidValue` naming the role;
+- real/int/half operands into any output, and mixed complex widths, are valid. The naive kernel
+  performs the casts; no copy is materialized.
+
+The guard runs **before** the empty short-circuit, before rule validation and before driver
+dispatch, and applies to both `matmul` and `matmul_uninit` (direct raw-buffer calls included). An
+`InvalidValue` leaves the output buffer untouched. Error precedence is therefore: geometry/layout
+error (`InvalidLayout`) → dtype validity (`InvalidValue`) → empty output (success, rules and
+drivers skipped) → malformed compute rule (`InvalidValue`) → driver exhaustion
+(`UnImplemented`). Resolution follows the same order and reports invalid requests as
+`Err(InvalidValue)` rather than a declined verdict; empty valid requests resolve normally (a route
+may report `Ran`).
+
+There is no batch-rank cap. When the naive driver is selected (forced, or after the earlier drivers
+decline), raw batch rank over 16, a batch extent over `i32::MAX`, or a flat grid above the shared
+block-count cap (`u32::MAX / BLOCK`, 16,777,215 blocks at `BLOCK = 256`, valid on both CUDA and
+HIP) takes the runtime-rank grid-stride fallback in the same driver, which shares the validation,
+cast and epilogue builders; the templated kernel covers the rest. Under the default chain cuBLAS
+can serve an affine or all-singleton rank-17 batch first; non-affine rank-17 batches, forced naive
+and rank-17 stacked `matrix_power` use the fallback. `resolve` accepts every rank and reports
+naive `Ran` with zero workspace for the fallback. Products whose output batch product or element
+count overflows `usize` are `InvalidLayout` errors; a batch extent above `i32::MAX` or a grid above
+the block cap is not an error, it just routes to the fallback.
+
+## Mixed-dtype naive notice
+
+A mixed-dtype product that actually runs on the naive kernel prints one backend-only stderr line
+per process once the launch and output ordering succeed:
+
+```text
+rstsr-cuda: mixed-dtype matmul ran on the naive kernel; cast operands and output to the same supported dtype to use an accelerated path when available (this notice is printed once per process)
+```
+
+“Mixed” is full-triple [`TypeId`](core::any::TypeId) inequality (`!(TA == TB == TC)`), not CUDA C
+name equality: `i64 @ isize -> isize` is mixed even though both map to `long long`. The notice is
+tied to the actual successful `Naive` route, so it covers inherently unaccelerated mixed triples
+(`f32 @ f64 -> f64`, `f16 @ bf16 -> f32`, `c32 @ c64 -> c64`, `i64 @ isize -> isize`, ...),
+`f16 @ f16 -> f32` and `bf16 @ bf16 -> f32` only when cuBLASLt/`cublasGemmEx` are unavailable,
+disabled or decline the layout and naive serves, forced `MatMulDrivers::NAIVE`, layout-fallback
+problems that end on naive, nonempty `k == 0` products, and zero-length 1-D dots (lifted to a
+`1 x 0 @ 0 x 1` GEMM). It covers `matmul` and `matmul_uninit` through every entry: `rt::matmul`,
+`matmul_from`, `matmul_with_output`, `%`, the policy entries, and direct `DeviceMatMulAPI` calls.
+Resolution stays silent (`resolve_matmul*` reports `Naive` without printing); empty outputs,
+invalid dtype/layout/rule errors, and hard errors or exhaustion print nothing. Same-dtype naive
+routes (same-dtype layout fallback, integer products, same-dtype half fallback, forced naive on one
+dtype) do not warn. CPU serial and Faer devices do not call this helper, and bare-metal `no_std`
+builds exclude the std-only `rstsr-blas-traits` crate, so those users stay silent as well.
+
+The gate is shared once-per-process state in `rstsr-blas-traits::matmul_notice`: CUDA, HIP and the
+six BLAS backends share it, so only the first backend to run a mixed naive product prints its label
+(`rstsr-cuda`, `rstsr-hip`, `rstsr-openblas`, ...); later backends and calls stay silent. A separate
+linked copy of `rstsr-blas-traits` carries its own gate. The notice is unconditional (no flag or
+environment variable) and independent of [`trace_matmul`](#trace_matmul): with tracing on, the
+per-attempt trace lines print during dispatch and the one-time notice follows; it never suppresses
+or replaces the trace. The message is backend-only and omits the triple, shape and operand order
+because the one-time line cannot identify later calls, and per-call route and triple details remain
+available from `trace_matmul`.
 
 ## The symmetric form
 
@@ -302,7 +381,9 @@ unit stride on either axis) or a non-affine batch therefore runs on the naive ke
 Rules are tried in order; a rule that does not fit the triple advances silently, and exhausting
 the list is an error naming the triple, the shape, the output type the rules were keyed on, every
 rule and every route's reason, and the `matmul_drivers` and `workspace_policy` knobs. Nothing was
-enqueued.
+enqueued. This silence is about rule applicability: a fitting rule whose mixed-dtype product
+actually runs on the naive route prints the [one-time notice](#mixed-dtype-naive-notice) after
+success; errors and exhaustion are unchanged.
 [`rt::matmul`] panics with it, [`rt::matmul_f`] returns it:
 
 ```text
@@ -401,7 +482,8 @@ For one call:
 A rule that does not fit the type triple advances **silently**: the list is a fallback chain, not a
 warning mechanism. The failure message reports every rule that was tried (see
 [Exhaustion](#exhaustion)); the trace reports the routes that were reached. The list is finite:
-exhausting it is an error, not a downgrade.
+exhausting it is an error, not a downgrade. A fitting rule whose mixed-dtype product ends on the
+naive route still prints the [one-time notice](#mixed-dtype-naive-notice) after success.
 
 [`ComputeRule::for_all`] expands one mode across all six supported output types and
 [`ComputeRule::for_types`] across an explicit list, so a user need not hand-write one row per type
@@ -666,6 +748,12 @@ To learn the count the vendor actually retained, set `verify_compute` and read `
 
 ## Resolving, verifying, and tracing
 
+Invalid requests (geometry, dtype triple, bool triple, malformed rules, invalid output shape) are
+`Err(InvalidValue)`/`Err(InvalidLayout)` from the resolution entries as from execution; only a
+capability decline (disabled or exhausted route, missing library/policy/capability) is recorded as
+`Declined(message)` in the resolution and becomes `UnImplemented` in execution (and from
+`gemm_workspace_requirement_f`).
+
 The same policy vocabulary serves the typed BLAS-3 entry (`trsm`) and the cuSOLVER linalg drivers,
 with a per-family control surface; see the [linalg compute policy](crate::linalg#compute-policy)
 and the [cuTENSOR contractions](crate::einsum#compute-modes).
@@ -746,6 +834,10 @@ The pieces are: the triple; `m x k x n` and the batch; `rule#i` or `built-in`; t
 when a fixed count was requested; the route (`syrk`, `cublasLt`, `cublasEx`, `cublas`, `tiled`,
 `naive`); `ran (ws …, sizing)` with the workspace and its sizing tier, or `declined (reason)`; and
 `verified=<bits>` only under `verify_compute` when the route could read the count back.
+
+Trace is opt-in and per attempt. The [mixed-dtype naive notice](#mixed-dtype-naive-notice) is
+separate and unconditional: it does not suppress or replace trace, and when trace is on, the
+per-attempt lines print during dispatch before the one-time notice.
 
 ## Which driver serves which policy
 
@@ -828,8 +920,10 @@ plus the first upload). With 8 chunks the same run gives 86 ms against 272 ms.
 # Layouts and the default order
 
 Every layout the rule table admits is served: strided and negative strides, broadcast and
-non-affine batches, either default order; which driver takes it is [the chain's](#which-cuda-routine-runs)
-business. A zero stride is served on an extent-1 axis; a broadcast along a matmul axis has no
+non-affine batches, arbitrary batch rank (no cap: when naive is selected, raw batch rank above 16
+runs on its runtime-rank fallback; affine or all-singleton rank-17 batches may be served by cuBLAS
+first under the default chain), either default order; which driver takes it is
+[the chain's](#which-cuda-routine-runs) business. A zero stride is served on an extent-1 axis; a broadcast along a matmul axis has no
 cuBLAS expression and runs on the tiled or the naive driver. The inner dot (`[k] @ [k]`) is served as the
 `1 x k @ k x 1` GEMM it is, which cuBLAS runs at memory bandwidth.
 
@@ -861,7 +955,9 @@ full), and one grow-only GEMM workspace per stream, sized by the device's worksp
 allocated on the first matmul that stream runs through it: the kernels' scratch memory, so two
 streams of one ordinal never share it (see [Workspace policy](#workspace-policy)). A missing
 `libcublas` is checked once per stream and a missing `libcublasLt` once per ordinal, both cached:
-the drivers decline from then on, and the only signal is one panic message on stderr.
+the drivers decline from then on, and the only missing-library signal is one panic message on
+stderr (a mixed product that then lands on the naive route also prints the
+[one-time notice](#mixed-dtype-naive-notice)).
 
 # Numerics
 
@@ -871,7 +967,11 @@ the drivers decline from then on, and the only signal is one panic message on st
   rounding of the CPU serial kernel for the real types.
 - Operands of different dtypes are cast to the output type in the naive kernel (no copy, no
   cuBLAS): `f16 @ f16 -> f32` accumulates in `f32`, `f32 @ f64 -> f64` rounds the `f32` operand
-  to `f64` first.
+  to `f64` first, mixed complex widths cast both components to the output width, and a complex
+  operand with a non-complex output is refused before launch. The runtime-rank fallback performs
+  the same arithmetic and casts as the templated kernel. The first mixed product served by the
+  naive kernel also prints the [one-time notice](#mixed-dtype-naive-notice); it is informational
+  and changes no arithmetic.
 - Integer products wrap on overflow, with C semantics, as NumPy does; the CPU reference devices
   panic in debug builds.
 - The additions of a product are not in the CPU's order, and not in the same order on every driver

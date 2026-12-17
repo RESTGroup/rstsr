@@ -731,7 +731,13 @@ impl fmt::Display for MatMulRoute {
 ///
 /// A resolution query does not launch: [`ResolutionVerdict::Ran`] there means the selected rule
 /// and route can serve the problem (the driver would take it), and the record's
-/// `workspace_bytes` is the workspace the route would ask for.
+/// `workspace_bytes` is the workspace the route would ask for. Invalid requests (geometry or dtype
+/// triple, malformed rules) are `Err(InvalidValue)`/`Err(InvalidLayout)` from the fallible
+/// resolution and workspace entries, not `Declined`; `Declined` records only a capability decline
+/// (disabled or exhausted route, missing library, policy or capability), which execution reports as
+/// `UnImplemented` and
+/// [`DeviceCuda::gemm_workspace_requirement_f`](crate::device::DeviceCuda::gemm_workspace_requirement_f)
+/// returns as `Err(UnImplemented)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ResolutionVerdict {
     /// The route ran, or was selected as able to serve the problem.
@@ -746,7 +752,10 @@ pub enum ResolutionVerdict {
 /// Returned by [`DeviceCuda::resolve_matmul`](crate::device::DeviceCuda::resolve_matmul) and its
 /// `_as`/`_with_policies`/`_shapes` variants. Resolution allocates no GPU memory and enqueues no
 /// work, so it is the way to ask about a product (its workspace, its route, whether the policy
-/// fits) before launching it.
+/// fits) before launching it. The tensor-taking entries cover arbitrary batch rank;
+/// [`DeviceCuda::resolve_matmul_shapes`](crate::device::DeviceCuda::resolve_matmul_shapes) encodes
+/// only at most one leading batch axis (`[batch, m, k]` / `[m, k]`), so a higher-rank problem must
+/// use the tensor-taking entries.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MatMulResolution {

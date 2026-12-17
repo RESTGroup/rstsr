@@ -62,37 +62,51 @@ pub(crate) fn f(compute: &str) -> &'static str {
 
 /* #region remainder */
 
-/// Widen a non-complex operand expression to the complex C type `tc`.
-fn to_complex(tc: &str, t: &str, x: &str) -> String {
-    if is_complex_cname(t) {
-        x.to_string()
-    } else {
-        let r = t_real(tc);
-        format!("rstsr_make_complex(({r})({}), ({r})0.0)", load(t, x))
-    }
+/// Whether a C type name is a floating-point type (half included).
+fn is_float_cname(t: &str) -> bool {
+    matches!(t, "float" | "double") || is_half_cname(t)
+}
+
+/// Widen or cast an operand expression to the complex C type `tc` (mixed complex widths go through
+/// the component cast in [`cast_expr_c`]).
+fn to_complex(tc: &str, t: &str, x: &str) -> Result<String> {
+    cast_expr_c(t, tc, x)
 }
 
 /// `rem` element expression on operands `x` (dividend) and `y` (divisor)
 /// of C types `tx`/`ty`, output type `tc`.
 ///
-/// - complex output (any operand complex): Gaussian-integer remainder (num-complex `Rem`), the real
-///   side widened to complex;
+/// Refused with `InvalidValue` (before any launch or allocation):
+/// - a complex operand with a non-complex output (complex-to-real);
+/// - mixed integer/float operands, for every output type.
+///
+/// Supported routes:
+/// - complex output (any operand complex): Gaussian-integer remainder (num-complex `Rem`), complex
+///   operands of mixed widths cast componentwise, and the real side widened to complex;
 /// - ints: dividend-sign `%` with zero and signed `MIN % -1` mapped to 0 (a plain `%` traps/UBs);
 /// - floats: CPU `ExtReal::ext_rem` = fmod then sign-fix toward the divisor (`rstsr_frem` device
 ///   helper below);
 /// - half: round-trips through f32 (CPU does the same).
-pub(crate) fn rem(tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
-    if is_complex_cname(tc) {
-        return format!("rstsr_crem({}, {})", to_complex(tc, tx, x), to_complex(tc, ty, y));
+pub(crate) fn rem(tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> Result<String> {
+    let backend = crate::backend::BACKEND_LOWER;
+    if (is_complex_cname(tx) || is_complex_cname(ty)) && !is_complex_cname(tc) {
+        return rstsr_raise!(
+            InvalidValue,
+            "{backend} rem: no kernel for {tx} % {ty} -> {tc} (complex-to-real cast has no kernel)"
+        );
     }
-    if is_complex_cname(tx) || is_complex_cname(ty) {
-        // a real output with a complex operand has no CPU promotion; emit
-        // an expression NVRTC rejects rather than a silent component drop
-        return format!("rstsr_crem({x}, {y})");
+    if (is_int_cname(tx) && is_float_cname(ty)) || (is_float_cname(tx) && is_int_cname(ty)) {
+        return rstsr_raise!(
+            InvalidValue,
+            "{backend} rem: no kernel for {tx} % {ty} -> {tc} (mixed integer/float operands have no kernel)"
+        );
+    }
+    if is_complex_cname(tc) {
+        return Ok(format!("rstsr_crem({}, {})", to_complex(tc, tx, x)?, to_complex(tc, ty, y)?));
     }
     if is_half_cname(tx) || is_half_cname(ty) {
         let (lx, ly) = (load(tx, x), load(ty, y));
-        return store(tc, &format!("rstsr_fremf({lx}, {ly})"));
+        return Ok(store(tc, &format!("rstsr_fremf({lx}, {ly})")));
     }
     if is_int_cname(tx) || is_int_cname(ty) {
         // `MIN % -1` is UB in C; the result is 0 for every signed pair, so
@@ -101,10 +115,10 @@ pub(crate) fn rem(tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
         // in that case)
         let sign_guard =
             if is_signed_int_cname(tx) && is_signed_int_cname(ty) { format!(" || ({y}) == -1") } else { String::new() };
-        return format!("(({y} == 0{sign_guard}) ? ({tc})0 : ({tc})(({x}) % ({y})))");
+        return Ok(format!("(({y} == 0{sign_guard}) ? ({tc})0 : ({tc})(({x}) % ({y})))"));
     }
     let s = f(&compute_type(tc));
-    format!("rstsr_frem{s}({x}, {y})")
+    Ok(format!("rstsr_frem{s}({x}, {y})"))
 }
 
 /// Negation expression: complex routes through the C++ unary operator (the
@@ -266,8 +280,8 @@ pub(crate) fn round_even(tc: &str, x: &str) -> String {
     format!("rint{}({})", f(tc), x)
 }
 
-/// `sign` (CPU `ExtNum::ext_sign`): NaN->NaN, ±1, 0->0; complex is
-/// z/|z| with 0->0 (the rstsr_csign helpers in the complex header).
+/// `sign` (CPU `ExtNum::ext_sign`): NaN->NaN, ±1, 0->0; complex is componentwise
+/// z/|z| with zero magnitude -> +0 (the rstsr_csign helper in the complex header).
 pub(crate) fn sign(tc: &str, x: &str) -> String {
     if is_complex_cname(tc) {
         return format!("rstsr_csign({x})");
@@ -661,18 +675,78 @@ mod arithmetic_tests {
             ("short", "short", "int", "t[it]", "b[ib]", " || (b[ib]) == -1"),
             ("int", "unsigned int", "int", "a[ia]", "b[ib]", ""),
             ("unsigned long long", "long long", "unsigned long long", "v", "t[it]", ""),
-            ("float", "int", "int", "t[it]", "v", ""),
         ] {
             assert_eq!(
-                rem(tx, ty, tc, x, y),
+                rem(tx, ty, tc, x, y).unwrap(),
                 format!("(({y} == 0{sign_guard}) ? ({tc})0 : ({tc})(({x}) % ({y})))"),
                 "{tx}%{ty}->{tc}"
             );
         }
-        assert_eq!(rem("double", "double", "double", "x", "y"), "rstsr_frem(x, y)");
+        assert_eq!(rem("double", "double", "double", "x", "y").unwrap(), "rstsr_frem(x, y)");
+        assert_eq!(rem("float", "double", "float", "x", "y").unwrap(), "rstsr_fremf(x, y)");
+        assert_eq!(rem("float", "float", "double", "x", "y").unwrap(), "rstsr_frem(x, y)");
         assert_eq!(
-            rem("rstsr_c64", "double", "rstsr_c64", "x", "y"),
-            "rstsr_crem(x, rstsr_make_complex((double)(y), (double)0.0))"
+            rem("rstsr_c64", "double", "rstsr_c64", "x", "y").unwrap(),
+            "rstsr_crem(x, rstsr_make_complex((double)(y), 0.0))"
         );
+    }
+
+    /// Runtime refusal matrix: complex-to-real and mixed integer/float operands are errors for
+    /// every output; mixed complex widths go through component casts.
+    #[test]
+    fn remainder_refusal_matrix_and_complex_routes() {
+        let err = |tx, ty, tc| -> String {
+            match rem(tx, ty, tc, "x", "y") {
+                Ok(e) => panic!("expected Err for {tx} % {ty} -> {tc}, got {e}"),
+                Err(e) => format!("{:?}", e.inner),
+            }
+        };
+        for (tx, ty, tc) in [
+            ("rstsr_c32", "rstsr_c32", "float"),
+            ("rstsr_c64", "double", "double"),
+            ("rstsr_c32", "int", "int"),
+            ("rstsr_c32", "rstsr_c32", "bool"),
+            ("int", "rstsr_c64", "double"),
+        ] {
+            let msg = err(tx, ty, tc);
+            assert!(msg.contains("rem: no kernel for") && msg.contains("complex-to-real cast has no kernel"), "{msg}");
+        }
+        for (tx, ty, tc) in [
+            ("float", "int", "int"),
+            ("int", "double", "double"),
+            ("float", "int", "rstsr_c64"),
+            ("int", "__half", "__half"),
+        ] {
+            let msg = err(tx, ty, tc);
+            assert!(msg.contains("mixed integer/float operands have no kernel"), "{msg}");
+        }
+        // Complex routes: mixed widths via component casts, real widening, same width identity.
+        assert_eq!(
+            rem("rstsr_c32", "rstsr_c64", "rstsr_c64", "x", "y").unwrap(),
+            "rstsr_crem(rstsr_make_complex((double)(x.re), (double)(x.im)), y)"
+        );
+        assert_eq!(
+            rem("rstsr_c64", "rstsr_c32", "rstsr_c32", "x", "y").unwrap(),
+            "rstsr_crem(rstsr_make_complex((float)(x.re), (float)(x.im)), y)"
+        );
+        assert_eq!(
+            rem("float", "rstsr_c64", "rstsr_c64", "x", "y").unwrap(),
+            "rstsr_crem(rstsr_make_complex((double)(x), 0.0), y)"
+        );
+        assert_eq!(
+            rem("rstsr_c64", "int", "rstsr_c64", "x", "y").unwrap(),
+            "rstsr_crem(x, rstsr_make_complex((double)(y), 0.0))"
+        );
+        // int/real operands widen to a complex output; only mixed int/float is refused
+        assert_eq!(
+            rem("int", "rstsr_c64", "rstsr_c64", "x", "y").unwrap(),
+            "rstsr_crem(rstsr_make_complex((double)(x), 0.0), y)"
+        );
+        assert_eq!(
+            rem("double", "rstsr_c32", "rstsr_c32", "x", "y").unwrap(),
+            "rstsr_crem(rstsr_make_complex((float)(x), 0.0f), y)"
+        );
+        assert_eq!(rem("rstsr_c32", "rstsr_c32", "rstsr_c32", "x", "y").unwrap(), "rstsr_crem(x, y)");
+        assert_eq!(rem("rstsr_c64", "rstsr_c64", "rstsr_c64", "x", "y").unwrap(), "rstsr_crem(x, y)");
     }
 }

@@ -5,6 +5,7 @@
 //! The `regression_*` cases are pre-merge fixes of this branch's own bugs
 //! (no issue numbers yet); move them to `tests/issues/<n>` once filed.
 
+use crate::backend::dtype::{CudaArith, CudaDType};
 use crate::backend::prelude_dev::*;
 use crate::backend::registry::is_available;
 use rstsr::prelude::*;
@@ -3947,8 +3948,8 @@ fn new_ops_special_ulp_and_hypot_boundary() {
     }
     assert!(max_ulp <= 4, "hypot f64 grid max ULP {max_ulp} > 4");
 
-    // Pinned f64 overflow boundary: CUDA libdevice hypot overflows with ±MAX
-    // and a finite nonzero partner; CPU/HIP return f64::MAX.
+    // Pinned f64 overflow boundary: with small finite nonzero partners (±1, ±2),
+    // CUDA libdevice hypot overflows for ±MAX; CPU/HIP return f64::MAX.
     let boundary_expected = if cfg!(rstsr_hip) { f64::MAX } else { f64::INFINITY };
     for (index, (x, y)) in
         [(f64::MAX, 1.0), (-f64::MAX, 1.0), (f64::MAX, 2.0), (f64::MAX, -1.0), (-f64::MAX, 2.0)].into_iter().enumerate()
@@ -4107,4 +4108,628 @@ fn new_ops_special_layout_orders() {
         }
         assert_ulp_f64(&host_flat!(out), &host_flat!(out_c), 2, "mixed layout values");
     }
+}
+
+// ---------------------------------------------------------------------------
+// Complex `sign` matches CPU `ExtNum::ext_sign`: componentwise z / |z| and zero
+// magnitude -> +0 (no NumPy special infinity branches). Rows avoid top-binade
+// hypot-dependent inputs, so the expectations are independent of the hypot
+// algorithm.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn regression_csign_componentwise_and_zero() {
+    require_device!();
+    use num::Complex;
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    let check64 = |tag: &str, rows: &[Complex<f64>], want: &[Complex<f64>]| {
+        let zg = rt::asarray((rows.to_vec(), &dg));
+        let zc = rt::asarray((rows.to_vec(), &dc));
+        let got = host(&rt::sign(&zg));
+        let cpu = host(&rt::sign(&zc));
+        assert_eq!(got.len(), want.len(), "{tag}: length");
+        for (i, w) in want.iter().enumerate() {
+            for (who, v) in [("gpu", got[i]), ("cpu", cpu[i])] {
+                for (comp, gv, wv) in [("re", v.re, w.re), ("im", v.im, w.im)] {
+                    if wv.is_nan() {
+                        assert!(gv.is_nan(), "{tag}[{i}] {who}.{comp}: got {gv}, want NaN");
+                    } else {
+                        assert_eq!(gv.to_bits(), wv.to_bits(), "{tag}[{i}] {who}.{comp}: got {gv} vs {wv}");
+                    }
+                }
+            }
+        }
+    };
+    let z64 = |re: f64, im: f64| Complex::new(re, im);
+    let rows64 = [
+        z64(3.0, 4.0),
+        z64(-3.0, -4.0),
+        z64(0.0, -5.0),
+        z64(-0.0, 5.0),
+        z64(0.0, 0.0),
+        z64(-0.0, -0.0),
+        z64(-0.0, 0.0),
+        z64(0.0, -0.0),
+        z64(f64::MAX, 0.0),
+        z64(-f64::MAX, 0.0),
+        z64(0.0, f64::MAX),
+        z64(f64::NAN, 1.0),
+        z64(1.0, f64::NAN),
+        z64(f64::INFINITY, 1.0),
+        z64(f64::INFINITY, -1.0),
+        z64(-f64::INFINITY, 1.0),
+        z64(1.0, f64::INFINITY),
+        z64(-1.0, f64::INFINITY),
+        z64(f64::INFINITY, f64::INFINITY),
+    ];
+    let want64 = [
+        z64(0.6, 0.8),
+        z64(-0.6, -0.8),
+        z64(0.0, -1.0),
+        z64(-0.0, 1.0),
+        z64(0.0, 0.0),
+        z64(0.0, 0.0),
+        z64(0.0, 0.0),
+        z64(0.0, 0.0),
+        z64(1.0, 0.0),
+        z64(-1.0, 0.0),
+        z64(0.0, 1.0),
+        z64(f64::NAN, f64::NAN),
+        z64(f64::NAN, f64::NAN),
+        z64(f64::NAN, 0.0),
+        z64(f64::NAN, -0.0),
+        z64(f64::NAN, 0.0),
+        z64(0.0, f64::NAN),
+        z64(-0.0, f64::NAN),
+        z64(f64::NAN, f64::NAN),
+    ];
+    check64("csign c64", &rows64, &want64);
+
+    let check32 = |tag: &str, rows: &[Complex<f32>], want: &[Complex<f32>]| {
+        let zg = rt::asarray((rows.to_vec(), &dg));
+        let zc = rt::asarray((rows.to_vec(), &dc));
+        let got = host(&rt::sign(&zg));
+        let cpu = host(&rt::sign(&zc));
+        assert_eq!(got.len(), want.len(), "{tag}: length");
+        for (i, w) in want.iter().enumerate() {
+            for (who, v) in [("gpu", got[i]), ("cpu", cpu[i])] {
+                for (comp, gv, wv) in [("re", v.re, w.re), ("im", v.im, w.im)] {
+                    if wv.is_nan() {
+                        assert!(gv.is_nan(), "{tag}[{i}] {who}.{comp}: got {gv}, want NaN");
+                    } else {
+                        assert_eq!(gv.to_bits(), wv.to_bits(), "{tag}[{i}] {who}.{comp}: got {gv} vs {wv}");
+                    }
+                }
+            }
+        }
+    };
+    let z32 = |re: f32, im: f32| Complex::new(re, im);
+    let rows32 = [
+        z32(3.0, 4.0),
+        z32(-3.0, -4.0),
+        z32(0.0, -5.0),
+        z32(-0.0, 5.0),
+        z32(0.0, 0.0),
+        z32(-0.0, -0.0),
+        z32(-0.0, 0.0),
+        z32(0.0, -0.0),
+        z32(f32::MAX, 0.0),
+        z32(-f32::MAX, 0.0),
+        z32(0.0, f32::MAX),
+        z32(f32::NAN, 1.0),
+        z32(1.0, f32::NAN),
+        z32(f32::INFINITY, 1.0),
+        z32(f32::INFINITY, -1.0),
+        z32(-f32::INFINITY, 1.0),
+        z32(1.0, f32::INFINITY),
+        z32(-1.0, f32::INFINITY),
+        z32(f32::INFINITY, f32::INFINITY),
+    ];
+    let want32 = [
+        z32(0.6, 0.8),
+        z32(-0.6, -0.8),
+        z32(0.0, -1.0),
+        z32(-0.0, 1.0),
+        z32(0.0, 0.0),
+        z32(0.0, 0.0),
+        z32(0.0, 0.0),
+        z32(0.0, 0.0),
+        z32(1.0, 0.0),
+        z32(-1.0, 0.0),
+        z32(0.0, 1.0),
+        z32(f32::NAN, f32::NAN),
+        z32(f32::NAN, f32::NAN),
+        z32(f32::NAN, 0.0),
+        z32(f32::NAN, -0.0),
+        z32(f32::NAN, 0.0),
+        z32(0.0, f32::NAN),
+        z32(-0.0, f32::NAN),
+        z32(f32::NAN, f32::NAN),
+    ];
+    check32("csign c32", &rows32, &want32);
+}
+
+// ---------------------------------------------------------------------------
+// Runtime dtype guards for the OpRem family
+// ---------------------------------------------------------------------------
+
+/// Direct `OpRemAPI::op_mutc_refa_refb` on a pre-filled output canary.
+fn rem_canary<TA, TB, TC>(device: &DeviceCuda, a: &[TA], b: &[TB], canary: &[TC]) -> (Result<()>, Vec<TC>)
+where
+    TA: CudaDType + CudaArith,
+    TB: CudaDType + CudaArith,
+    TC: CudaDType + CudaArith,
+    DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>
+        + DeviceCreationAnyAPI<TA>
+        + DeviceCreationAnyAPI<TB>
+        + DeviceCreationAnyAPI<TC>
+        + DeviceToCpuAPI<TC>
+        + OpRemAPI<TA, TB, TC, IxD>,
+{
+    let a: Tensor<TA, DeviceCuda, IxD> = rt::asarray((a.to_vec(), device));
+    let b: Tensor<TB, DeviceCuda, IxD> = rt::asarray((b.to_vec(), device));
+    let c: Tensor<TC, DeviceCuda, IxD> = rt::asarray((canary.to_vec(), device));
+    let (mut c_raw, lc) = c.into_raw_parts();
+    // SAFETY: on success the op writes every element; on error nothing is written. The
+    // pre-filled canary bytes are valid `MaybeUninit` storage either way.
+    let res = unsafe {
+        let c_uninit = c_raw.raw_mut() as *mut CudaBuffer<TC> as *mut CudaBuffer<MaybeUninit<TC>>;
+        OpRemAPI::<TA, TB, TC, IxD>::op_mutc_refa_refb(
+            device,
+            &mut *c_uninit,
+            &lc,
+            a.raw(),
+            a.layout(),
+            b.raw(),
+            b.layout(),
+        )
+    };
+    let after = DeviceToCpuAPI::<TC>::to_cpu_vec(Tensor::new(c_raw, lc).storage()).rstsr_unwrap();
+    (res, after)
+}
+
+fn rem_scalar_rhs_canary<TA, TB, TC>(device: &DeviceCuda, a: &[TA], b: TB, canary: &[TC]) -> (Result<()>, Vec<TC>)
+where
+    TA: CudaDType + CudaArith,
+    TB: CudaDType + CudaArith,
+    TC: CudaDType + CudaArith,
+    DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>
+        + DeviceCreationAnyAPI<TA>
+        + DeviceCreationAnyAPI<TC>
+        + DeviceToCpuAPI<TC>
+        + OpRemAPI<TA, TB, TC, IxD>,
+{
+    let a: Tensor<TA, DeviceCuda, IxD> = rt::asarray((a.to_vec(), device));
+    let c: Tensor<TC, DeviceCuda, IxD> = rt::asarray((canary.to_vec(), device));
+    let (mut c_raw, lc) = c.into_raw_parts();
+    // SAFETY: as in `rem_canary`; every written element is initialized or none is.
+    let res = unsafe {
+        let c_uninit = c_raw.raw_mut() as *mut CudaBuffer<TC> as *mut CudaBuffer<MaybeUninit<TC>>;
+        OpRemAPI::<TA, TB, TC, IxD>::op_mutc_refa_numb(device, &mut *c_uninit, &lc, a.raw(), a.layout(), b)
+    };
+    let after = DeviceToCpuAPI::<TC>::to_cpu_vec(Tensor::new(c_raw, lc).storage()).rstsr_unwrap();
+    (res, after)
+}
+
+fn rem_scalar_lhs_canary<TA, TB, TC>(device: &DeviceCuda, a: TA, b: &[TB], canary: &[TC]) -> (Result<()>, Vec<TC>)
+where
+    TA: CudaDType + CudaArith,
+    TB: CudaDType + CudaArith,
+    TC: CudaDType + CudaArith,
+    DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceRawAPI<TC, Raw = CudaBuffer<TC>>
+        + DeviceRawAPI<MaybeUninit<TC>, Raw = CudaBuffer<MaybeUninit<TC>>>
+        + DeviceCreationAnyAPI<TB>
+        + DeviceCreationAnyAPI<TC>
+        + DeviceToCpuAPI<TC>
+        + OpRemAPI<TA, TB, TC, IxD>,
+{
+    let b: Tensor<TB, DeviceCuda, IxD> = rt::asarray((b.to_vec(), device));
+    let c: Tensor<TC, DeviceCuda, IxD> = rt::asarray((canary.to_vec(), device));
+    let (mut c_raw, lc) = c.into_raw_parts();
+    // SAFETY: as in `rem_canary`; every written element is initialized or none is.
+    let res = unsafe {
+        let c_uninit = c_raw.raw_mut() as *mut CudaBuffer<TC> as *mut CudaBuffer<MaybeUninit<TC>>;
+        OpRemAPI::<TA, TB, TC, IxD>::op_mutc_numa_refb(device, &mut *c_uninit, &lc, a, b.raw(), b.layout())
+    };
+    let after = DeviceToCpuAPI::<TC>::to_cpu_vec(Tensor::new(c_raw, lc).storage()).rstsr_unwrap();
+    (res, after)
+}
+
+macro_rules! rem_mut_helpers {
+    ($refb:ident, $numb:ident, $Op:ident) => {
+        fn $refb<TA, TB>(device: &DeviceCuda, dest: &[TA], src: &[TB]) -> (Result<()>, Vec<TA>)
+        where
+            TA: CudaDType + CudaArith,
+            TB: CudaDType + CudaArith,
+            DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+                + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+                + DeviceCreationAnyAPI<TA>
+                + DeviceCreationAnyAPI<TB>
+                + DeviceToCpuAPI<TA>
+                + $Op<TA, TB, IxD>,
+        {
+            let a: Tensor<TA, DeviceCuda, IxD> = rt::asarray((dest.to_vec(), device));
+            let b: Tensor<TB, DeviceCuda, IxD> = rt::asarray((src.to_vec(), device));
+            let (mut a_raw, la) = a.into_raw_parts();
+            let res = $Op::<TA, TB, IxD>::op_muta_refb(device, a_raw.raw_mut(), &la, b.raw(), b.layout());
+            let after = DeviceToCpuAPI::<TA>::to_cpu_vec(Tensor::new(a_raw, la).storage()).rstsr_unwrap();
+            (res, after)
+        }
+
+        fn $numb<TA, TB>(device: &DeviceCuda, dest: &[TA], b: TB) -> (Result<()>, Vec<TA>)
+        where
+            TA: CudaDType + CudaArith,
+            TB: CudaDType + CudaArith,
+            DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+                + DeviceCreationAnyAPI<TA>
+                + DeviceToCpuAPI<TA>
+                + $Op<TA, TB, IxD>,
+        {
+            let a: Tensor<TA, DeviceCuda, IxD> = rt::asarray((dest.to_vec(), device));
+            let (mut a_raw, la) = a.into_raw_parts();
+            let res = $Op::<TA, TB, IxD>::op_muta_numb(device, a_raw.raw_mut(), &la, b);
+            let after = DeviceToCpuAPI::<TA>::to_cpu_vec(Tensor::new(a_raw, la).storage()).rstsr_unwrap();
+            (res, after)
+        }
+    };
+}
+
+rem_mut_helpers!(rem_assign_canary, rem_assign_scalar_canary, OpRemAssignAPI);
+rem_mut_helpers!(rem_lconsume_canary, rem_lconsume_scalar_canary, OpLConsumeRemAPI);
+
+fn rem_rconsume_canary<TA, TB>(device: &DeviceCuda, src: &[TA], dest: &[TB]) -> (Result<()>, Vec<TB>)
+where
+    TA: CudaDType + CudaArith,
+    TB: CudaDType + CudaArith,
+    DeviceCuda: DeviceRawAPI<TA, Raw = CudaBuffer<TA>>
+        + DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceCreationAnyAPI<TA>
+        + DeviceCreationAnyAPI<TB>
+        + DeviceToCpuAPI<TB>
+        + OpRConsumeRemAPI<TA, TB, IxD>,
+{
+    let a: Tensor<TA, DeviceCuda, IxD> = rt::asarray((src.to_vec(), device));
+    let b: Tensor<TB, DeviceCuda, IxD> = rt::asarray((dest.to_vec(), device));
+    let (mut b_raw, lb) = b.into_raw_parts();
+    let res = OpRConsumeRemAPI::<TA, TB, IxD>::op_muta_refb(device, b_raw.raw_mut(), &lb, a.raw(), a.layout());
+    let after = DeviceToCpuAPI::<TB>::to_cpu_vec(Tensor::new(b_raw, lb).storage()).rstsr_unwrap();
+    (res, after)
+}
+
+fn rem_rconsume_scalar_canary<TA, TB>(device: &DeviceCuda, a: TA, dest: &[TB]) -> (Result<()>, Vec<TB>)
+where
+    TA: CudaDType + CudaArith,
+    TB: CudaDType + CudaArith,
+    DeviceCuda: DeviceRawAPI<TB, Raw = CudaBuffer<TB>>
+        + DeviceCreationAnyAPI<TB>
+        + DeviceToCpuAPI<TB>
+        + OpRConsumeRemAPI<TA, TB, IxD>,
+{
+    let b: Tensor<TB, DeviceCuda, IxD> = rt::asarray((dest.to_vec(), device));
+    let (mut b_raw, lb) = b.into_raw_parts();
+    let res = OpRConsumeRemAPI::<TA, TB, IxD>::op_muta_numb(device, b_raw.raw_mut(), &lb, a);
+    let after = DeviceToCpuAPI::<TB>::to_cpu_vec(Tensor::new(b_raw, lb).storage()).rstsr_unwrap();
+    (res, after)
+}
+
+/// Invalid rem routes are `InvalidValue` before any launch across all four families, with exact
+/// messages and untouched output canaries; empty inputs still refuse.
+#[test]
+fn rem_dtype_guard_refuses_invalid_routes_and_preserves_outputs() {
+    use num::Complex;
+    require_device!();
+    let dg = DeviceCuda::new(0);
+    let c32 = Complex::new(1.0f32, 2.0);
+    let c64 = Complex::new(3.0f64, -1.0);
+    let canary32 = vec![11.5f32; 3];
+    let canary64 = vec![9.25f64; 3];
+
+    macro_rules! check_rem_err {
+        ($tag:expr, $run:expr, $tx:expr, $ty:expr, $tc:expr, $reason:expr, $canary:expr) => {{
+            let (res, after) = $run;
+            let msg = match res.unwrap_err().inner {
+                rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+                other => panic!("{}: expected InvalidValue, got {:?}", $tag, other),
+            };
+            assert!(
+                msg.ends_with(&format!("rem: no kernel for {} % {} -> {} ({})", $tx, $ty, $tc, $reason)),
+                "{}: {}",
+                $tag,
+                msg
+            );
+            assert_eq!(after, $canary, "{}: output untouched", $tag);
+        }};
+    }
+    let c2r = "complex-to-real cast has no kernel";
+    let mixed = "mixed integer/float operands have no kernel";
+
+    // --- OpRemAPI tensor-tensor ---
+    check_rem_err!(
+        "c32 % c32 -> f32",
+        rem_canary::<Complex<f32>, Complex<f32>, f32>(&dg, &[c32; 3], &[c32; 3], &canary32),
+        "rstsr_c32",
+        "rstsr_c32",
+        "float",
+        c2r,
+        canary32
+    );
+    check_rem_err!(
+        "f32 % c64 -> f64",
+        rem_canary::<f32, Complex<f64>, f64>(&dg, &[1.0f32; 3], &[c64; 3], &canary64),
+        "float",
+        "rstsr_c64",
+        "double",
+        c2r,
+        canary64
+    );
+    check_rem_err!(
+        "c64 % f32 -> f64",
+        rem_canary::<Complex<f64>, f32, f64>(&dg, &[c64; 3], &[1.0f32; 3], &canary64),
+        "rstsr_c64",
+        "float",
+        "double",
+        c2r,
+        canary64
+    );
+    check_rem_err!(
+        "f32 % i32 -> f32",
+        rem_canary::<f32, i32, f32>(&dg, &[1.0f32; 3], &[2i32; 3], &canary32),
+        "float",
+        "int",
+        "float",
+        mixed,
+        canary32
+    );
+    check_rem_err!(
+        "i64 % f32 -> f64",
+        rem_canary::<i64, f32, f64>(&dg, &[3i64; 3], &[2.0f32; 3], &canary64),
+        "long long",
+        "float",
+        "double",
+        mixed,
+        canary64
+    );
+    let zero_c64 = vec![Complex::new(0.0, 0.0); 3];
+    check_rem_err!(
+        "f32 % i32 -> c64 (mixed int/float with complex output)",
+        rem_canary::<f32, i32, Complex<f64>>(&dg, &[1.0f32; 3], &[2i32; 3], &zero_c64),
+        "float",
+        "int",
+        "rstsr_c64",
+        mixed,
+        zero_c64
+    );
+
+    // invalid triple with empty output still errors (guard precedes the empty short-circuit)
+    let msg = match rem_canary::<Complex<f32>, Complex<f32>, f32>(&dg, &[], &[], &[]).0.unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+        other => panic!("empty invalid rem: expected InvalidValue, got {other:?}"),
+    };
+    assert!(msg.contains("rstsr_c32 % rstsr_c32 -> float (complex-to-real cast has no kernel)"), "{msg}");
+
+    // --- OpRemAPI scalar forms ---
+    let (res, after) = rem_scalar_rhs_canary::<Complex<f32>, f32, f32>(&dg, &[c32; 3], 2.0f32, &canary32);
+    let msg = match res.unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+        other => panic!("scalar rhs complex->real: expected InvalidValue, got {other:?}"),
+    };
+    assert!(
+        msg.ends_with("rem: no kernel for rstsr_c32 % float -> float (complex-to-real cast has no kernel)"),
+        "{msg}"
+    );
+    assert_eq!(after, canary32);
+    let (res, after) = rem_scalar_rhs_canary::<f32, i32, f32>(&dg, &[1.0f32; 3], 2i32, &canary32);
+    let msg = match res.unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+        other => panic!("scalar rhs mixed: expected InvalidValue, got {other:?}"),
+    };
+    assert!(
+        msg.ends_with("rem: no kernel for float % int -> float (mixed integer/float operands have no kernel)"),
+        "{msg}"
+    );
+    assert_eq!(after, canary32);
+    let (res, after) = rem_scalar_lhs_canary::<f32, Complex<f64>, f64>(&dg, 2.0f32, &[c64; 3], &canary64);
+    let msg = match res.unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+        other => panic!("scalar lhs complex->real: expected InvalidValue, got {other:?}"),
+    };
+    assert!(
+        msg.ends_with("rem: no kernel for float % rstsr_c64 -> double (complex-to-real cast has no kernel)"),
+        "{msg}"
+    );
+    assert_eq!(after, canary64);
+    let (res, after) = rem_scalar_lhs_canary::<i32, f32, f32>(&dg, 3i32, &[1.0f32; 3], &canary32);
+    let msg = match res.unwrap_err().inner {
+        rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+        other => panic!("scalar lhs mixed: expected InvalidValue, got {other:?}"),
+    };
+    assert!(
+        msg.ends_with("rem: no kernel for int % float -> float (mixed integer/float operands have no kernel)"),
+        "{msg}"
+    );
+    assert_eq!(after, canary32);
+
+    // --- assign, left-consume and right-consume families ---
+    let check_err = |tag: &str, res: Result<()>, after: Vec<f32>, want_suffix: &str| {
+        let msg = match res.unwrap_err().inner {
+            rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+            other => panic!("{tag}: expected InvalidValue, got {other:?}"),
+        };
+        assert!(msg.ends_with(want_suffix), "{tag}: {msg}");
+        assert_eq!(after, canary32, "{tag}: output untouched");
+    };
+    let mixed_suffix = "rem: no kernel for float % int -> float (mixed integer/float operands have no kernel)";
+    let c2r_suffix = "rem: no kernel for float % rstsr_c32 -> float (complex-to-real cast has no kernel)";
+    let (res, after) = rem_assign_canary::<f32, i32>(&dg, &canary32, &[2i32; 3]);
+    check_err("assign mixed", res, after, mixed_suffix);
+    let (res, after) = rem_assign_canary::<f32, Complex<f32>>(&dg, &canary32, &[c32; 3]);
+    check_err("assign complex->real", res, after, c2r_suffix);
+    let (res, after) = rem_assign_scalar_canary::<f32, i32>(&dg, &canary32, 2i32);
+    check_err("assign scalar mixed", res, after, mixed_suffix);
+    let (res, after) = rem_assign_scalar_canary::<f32, Complex<f32>>(&dg, &canary32, c32);
+    check_err("assign scalar complex->real", res, after, c2r_suffix);
+    let (res, after) = rem_lconsume_canary::<f32, i32>(&dg, &canary32, &[2i32; 3]);
+    check_err("lconsume mixed", res, after, mixed_suffix);
+    let (res, after) = rem_lconsume_canary::<f32, Complex<f32>>(&dg, &canary32, &[c32; 3]);
+    check_err("lconsume complex->real", res, after, c2r_suffix);
+    let (res, after) = rem_lconsume_scalar_canary::<f32, i32>(&dg, &canary32, 2i32);
+    check_err("lconsume scalar mixed", res, after, mixed_suffix);
+    let (res, after) = rem_lconsume_scalar_canary::<f32, Complex<f32>>(&dg, &canary32, c32);
+    check_err("lconsume scalar complex->real", res, after, c2r_suffix);
+
+    let check_r = |tag: &str, res: Result<()>, after: Vec<f32>, want_suffix: &str| {
+        let msg = match res.unwrap_err().inner {
+            rstsr_core::prelude_dev::RSTSRError::InvalidValue(m) => m,
+            other => panic!("{tag}: expected InvalidValue, got {other:?}"),
+        };
+        assert!(msg.ends_with(want_suffix), "{tag}: {msg}");
+        assert_eq!(after, canary32, "{tag}: divisor destination untouched");
+    };
+    let r_c2r = "rem: no kernel for rstsr_c32 % float -> float (complex-to-real cast has no kernel)";
+    let r_mixed = "rem: no kernel for int % float -> float (mixed integer/float operands have no kernel)";
+    let (res, after) = rem_rconsume_canary::<Complex<f32>, f32>(&dg, &[c32; 3], &canary32);
+    check_r("rconsume complex->real", res, after, r_c2r);
+    let (res, after) = rem_rconsume_canary::<i32, f32>(&dg, &[2i32; 3], &canary32);
+    check_r("rconsume mixed", res, after, r_mixed);
+    let (res, after) = rem_rconsume_scalar_canary::<Complex<f32>, f32>(&dg, c32, &canary32);
+    check_r("rconsume scalar complex->real", res, after, r_c2r);
+    let (res, after) = rem_rconsume_scalar_canary::<i32, f32>(&dg, 2i32, &canary32);
+    check_r("rconsume scalar mixed", res, after, r_mixed);
+}
+
+/// Valid mixed routes: complex widths in both directions, real/int→complex, mixed real/int
+/// widening, and the assign/consume families, all against host (or CPU) semantics.
+#[test]
+fn rem_mixed_and_complex_routes() {
+    use num::Complex;
+    require_device!();
+    let dg = DeviceCuda::new(0);
+    let dc = DeviceCpuSerial::default();
+
+    // exact Gaussian-integer quotient/remainder rows (truncated quotient for both components)
+    let a64 = [Complex::new(5.0, 2.0), Complex::new(-3.0, 1.0), Complex::new(7.0, -4.0)];
+    let b64 = [Complex::new(2.0, 0.0), Complex::new(1.0, 1.0), Complex::new(3.0, 0.0)];
+    let a32: Vec<Complex<f32>> = a64.iter().map(|z| Complex::new(z.re as f32, z.im as f32)).collect();
+    let b32: Vec<Complex<f32>> = b64.iter().map(|z| Complex::new(z.re as f32, z.im as f32)).collect();
+    let wide32 = |v: &[Complex<f32>]| -> Vec<Complex<f64>> {
+        v.iter().map(|z| Complex::new(z.re as f64, z.im as f64)).collect()
+    };
+    let narrow64 = |v: &[Complex<f64>]| -> Vec<Complex<f32>> {
+        v.iter().map(|z| Complex::new(z.re as f32, z.im as f32)).collect()
+    };
+    let rem_c64 = |a: &[Complex<f64>], b: &[Complex<f64>]| -> Vec<Complex<f64>> {
+        a.iter().zip(b).map(|(&x, &y)| x % y).collect()
+    };
+    let rem_c32 = |a: &[Complex<f32>], b: &[Complex<f32>]| -> Vec<Complex<f32>> {
+        a.iter().zip(b).map(|(&x, &y)| x % y).collect()
+    };
+    let zeros64 = vec![Complex::new(0.0, 0.0); 3];
+    let zeros32 = vec![Complex::new(0.0f32, 0.0); 3];
+    let run = |a: Vec<Complex<f64>>, b: Vec<Complex<f64>>| {
+        let (res, after) = rem_canary::<Complex<f64>, Complex<f64>, Complex<f64>>(&dg, &a, &b, &zeros64);
+        res.unwrap();
+        after
+    };
+
+    // plain c64 and mixed widths (widening, output widening, divisor widening, narrowing)
+    assert_eq!(run(a64.to_vec(), b64.to_vec()), rem_c64(&a64, &b64), "c64 % c64 -> c64");
+    let (res, after) = rem_canary::<Complex<f32>, Complex<f64>, Complex<f64>>(&dg, &a32, &b64, &zeros64);
+    res.unwrap();
+    assert_eq!(after, rem_c64(&wide32(&a32), &b64), "c32 % c64 -> c64");
+    let (res, after) = rem_canary::<Complex<f64>, Complex<f32>, Complex<f64>>(&dg, &a64, &b32, &zeros64);
+    res.unwrap();
+    assert_eq!(after, rem_c64(&a64, &wide32(&b32)), "c64 % c32 -> c64");
+    let (res, after) = rem_canary::<Complex<f32>, Complex<f32>, Complex<f64>>(&dg, &a32, &b32, &zeros64);
+    res.unwrap();
+    assert_eq!(after, rem_c64(&wide32(&a32), &wide32(&b32)), "c32 % c32 -> c64");
+    let (res, after) = rem_canary::<Complex<f64>, Complex<f64>, Complex<f32>>(&dg, &a64, &b64, &zeros32);
+    res.unwrap();
+    assert_eq!(after, rem_c32(&narrow64(&a64), &narrow64(&b64)), "c64 % c64 -> c32");
+
+    // real/int -> complex and complex -> widened real/divisor
+    let rf32 = [5.0f32, -7.0, 3.25];
+    let rf64 = [5.0f64, -7.0, 3.25];
+    let ri32 = [5i32, -7, 9];
+    let b_real64 = [2.0f64, 2.0, 3.0];
+    let b_real32 = [2.0f32, 2.0, 3.0];
+    let (res, after) = rem_canary::<f32, Complex<f64>, Complex<f64>>(&dg, &rf32, &b64, &zeros64);
+    res.unwrap();
+    let wide_f32 = |v: &[f32]| -> Vec<Complex<f64>> { v.iter().map(|&x| Complex::new(x as f64, 0.0)).collect() };
+    assert_eq!(after, rem_c64(&wide_f32(&rf32), &b64), "f32 % c64 -> c64");
+    let (res, after) = rem_canary::<f64, Complex<f64>, Complex<f64>>(&dg, &rf64, &b64, &zeros64);
+    res.unwrap();
+    let wide_f64 = |v: &[f64]| -> Vec<Complex<f64>> { v.iter().map(|&x| Complex::new(x, 0.0)).collect() };
+    assert_eq!(after, rem_c64(&wide_f64(&rf64), &b64), "f64 % c64 -> c64");
+    let (res, after) = rem_canary::<i32, Complex<f64>, Complex<f64>>(&dg, &ri32, &b64, &zeros64);
+    res.unwrap();
+    let wide_i32 = |v: &[i32]| -> Vec<Complex<f64>> { v.iter().map(|&x| Complex::new(x as f64, 0.0)).collect() };
+    assert_eq!(after, rem_c64(&wide_i32(&ri32), &b64), "i32 % c64 -> c64");
+    let (res, after) = rem_canary::<Complex<f32>, f64, Complex<f64>>(&dg, &a32, &b_real64, &zeros64);
+    res.unwrap();
+    assert_eq!(after, rem_c64(&wide32(&a32), &wide_f64(&b_real64)), "c32 % f64 -> c64");
+    let (res, after) = rem_canary::<i32, Complex<f32>, Complex<f32>>(&dg, &ri32, &b32, &zeros32);
+    res.unwrap();
+    let wide_i32_c32 = |v: &[i32]| -> Vec<Complex<f32>> { v.iter().map(|&x| Complex::new(x as f32, 0.0)).collect() };
+    assert_eq!(after, rem_c32(&wide_i32_c32(&ri32), &b32), "i32 % c32 -> c32");
+    let (res, after) = rem_canary::<Complex<f32>, f32, Complex<f32>>(&dg, &a32, &b_real32, &zeros32);
+    res.unwrap();
+    let wide_f32_c32 = |v: &[f32]| -> Vec<Complex<f32>> { v.iter().map(|&x| Complex::new(x, 0.0)).collect() };
+    assert_eq!(after, rem_c32(&a32, &wide_f32_c32(&b_real32)), "c32 % f32 -> c32");
+
+    // real mixed (f32 % f64 -> f64) against CPU floored remainder, and int mixed (i32 % i64 -> i64)
+    let (res, after) = rem_canary::<f32, f64, f64>(&dg, &[-5.5f32, 5.5, 3.25], &[2.0f64, -2.0, 2.5], &[0.0; 3]);
+    res.unwrap();
+    let ac: Tensor<f64, DeviceCpuSerial, IxD> = rt::asarray((vec![-5.5f64, 5.5, 3.25], &dc));
+    let bc: Tensor<f64, DeviceCpuSerial, IxD> = rt::asarray((vec![2.0f64, -2.0, 2.5], &dc));
+    assert_eq!(after, host(&rt::rem(&ac, &bc)), "f32 % f64 -> f64");
+    let (res, after) = rem_canary::<i32, i64, i64>(&dg, &[-7i32, 7, 9], &[3i64, 4, 5], &[0i64; 3]);
+    res.unwrap();
+    assert_eq!(after, vec![-1i64, 3, 4], "i32 % i64 -> i64");
+
+    // OpRemAPI scalar forms: complex rhs and real scalar widened to complex
+    let (res, after) = rem_scalar_rhs_canary::<Complex<f32>, Complex<f64>, Complex<f64>>(&dg, &a32, b64[2], &zeros64);
+    res.unwrap();
+    let want: Vec<Complex<f64>> = wide32(&a32).iter().map(|&x| x % b64[2]).collect();
+    assert_eq!(after, want, "scalar rhs c32 % c64");
+    let (res, after) = rem_scalar_lhs_canary::<Complex<f64>, f32, Complex<f64>>(&dg, a64[0], &b_real32, &zeros64);
+    res.unwrap();
+    let want: Vec<Complex<f64>> = b_real32.iter().map(|&x| a64[0] % Complex::new(x as f64, 0.0)).collect();
+    assert_eq!(after, want, "scalar lhs c64 % f32");
+
+    // assign (dest c64 %= src c32), assign scalar, left-consume (c64 %= int), right-consume
+    let (res, after) = rem_assign_canary::<Complex<f64>, Complex<f32>>(&dg, &a64, &b32);
+    res.unwrap();
+    assert_eq!(after, rem_c64(&a64, &wide32(&b32)), "assign c64 %= c32");
+    let (res, after) = rem_assign_scalar_canary::<Complex<f64>, Complex<f32>>(&dg, &a64, b32[2]);
+    res.unwrap();
+    let want: Vec<Complex<f64>> = a64.iter().map(|&x| x % wide32(&[b32[2]])[0]).collect();
+    assert_eq!(after, want, "assign scalar c64 %= c32");
+    let (res, after) = rem_lconsume_canary::<Complex<f64>, i32>(&dg, &a64, &[2i32, 3, 2]);
+    res.unwrap();
+    let want = rem_c64(&a64, &wide_i32(&[2i32, 3, 2]));
+    assert_eq!(after, want, "left-consume c64 %= int");
+    let (res, after) = rem_lconsume_scalar_canary::<Complex<f32>, i32>(&dg, &a32, 2i32);
+    res.unwrap();
+    let want = rem_c32(&a32, &wide_i32_c32(&[2i32; 3]));
+    assert_eq!(after, want, "left-consume scalar c32 %= int");
+    let (res, after) = rem_rconsume_canary::<f32, Complex<f64>>(&dg, &rf32, &b64);
+    res.unwrap();
+    assert_eq!(after, rem_c64(&wide_f32(&rf32), &b64), "right-consume f32 % c64");
+    let (res, after) = rem_rconsume_canary::<Complex<f32>, Complex<f64>>(&dg, &a32, &b64);
+    res.unwrap();
+    assert_eq!(after, rem_c64(&wide32(&a32), &b64), "right-consume c32 % c64");
+    let (res, after) = rem_rconsume_scalar_canary::<Complex<f32>, Complex<f64>>(&dg, a32[0], &b64);
+    res.unwrap();
+    let want: Vec<Complex<f64>> = b64.iter().map(|&y| wide32(&[a32[0]])[0] % y).collect();
+    assert_eq!(after, want, "right-consume scalar c32 % c64");
 }

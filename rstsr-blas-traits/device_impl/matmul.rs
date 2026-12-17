@@ -1,3 +1,43 @@
+//! Row-major matmul and GEMM dispatch shared by the BLAS device crates.
+//!
+//! `DeviceBLAS::{matmul, matmul_uninit}` enter the row-major functions in this module. The
+//! public helpers ([`matmul_row_major_blas`], [`matmul_uninit_row_major_blas`] and
+//! [`gemm_blas_ix2_no_conj_dispatch`]) are also callable directly. Under the column-major
+//! default order the trait implementation reverses the caller's axes and swaps the two operands
+//! before entering these helpers; the vector-shaped and `(1, 1, 0)` paths can likewise swap
+//! operands before falling back, so a naive fallback's operand order need not match `a @ b`.
+//!
+//! The accelerated path is the linked BLAS library, used only when `TA == TB == TC` and the
+//! shared type is one of `f32`, `f64`, `Complex<f32>` or `Complex<f64>` (with a symmetric `?syrk`
+//! form for a fresh `a @ a.t()`). Mixed-dtype triples, other same-dtype elements and every 1-D
+//! inner dot fall back to the naive CPU kernels: [`gemm_blas_ix2_no_conj_dispatch`] and
+//! `gemv_blas_ix1_no_conj_dispatch` for matrix products, the naive dot and uninitialized write-only
+//! helpers for the dot and `matmul_uninit` entries.
+//!
+//! ## Mixed-dtype naive notice
+//!
+//! When a naive fallback returns successfully and the full storage triple is mixed by
+//! [`TypeId`] inequality, the module prints one stderr notice through
+//! `rstsr_blas_traits::matmul_notice` with `env!("CARGO_PKG_NAME")` as the backend label, for
+//! example `rstsr-openblas: mixed-dtype matmul ran on the naive kernel; cast operands and output
+//! to the same supported dtype to use an accelerated path when available (this notice is printed
+//! once per process)`. The predicate uses full-triple [`TypeId`] identity, not
+//! C type-name equality, so `i64 @ isize -> isize` is mixed. The line is backend-only and
+//! intentionally omits the dtype triple, shape and operand order because column-major and
+//! vector-shaped paths may swap operands before the naive helper runs; the BLAS devices have no
+//! per-attempt trace flag, so callers needing per-call detail must inspect their inputs.
+//!
+//! The notice is emitted only after a naive helper returns `Ok`: empty quick returns, invalid
+//! layouts, invalid transpose flags and errors are silent, while nonempty `k == 0` products and
+//! zero-length inner dots are included when the naive helper actually executes. Same-dtype naive
+//! routes (for example integer or non-POD products) do not warn. It is unconditional (no flag or
+//! environment variable), independent of any tracing, and once per process through the shared
+//! `rstsr-blas-traits` gate: the first backend to run a mixed naive product prints its own label
+//! and later backends and calls stay silent. Multiple linked copies of `rstsr-blas-traits` (for
+//! example separate dylibs or versions) each carry their own gate. CPU serial/Faer devices do not
+//! call this helper, and bare-metal `no_std` builds exclude this std-only crate, so both stay
+//! silent.
+
 use crate::matmul_impl::*;
 use crate::prelude_dev::*;
 use crate::threading::with_num_threads;
@@ -11,6 +51,14 @@ use rayon::prelude::*;
 // code from ndarray
 fn same_type<A: 'static, B: 'static>() -> bool {
     TypeId::of::<A>() == TypeId::of::<B>()
+}
+
+/// Emit the mixed-dtype naive notice if `TA x TB -> TC` is mixed and the naive helper succeeded.
+fn notify_mixed_naive_after<TA: 'static, TB: 'static, TC: 'static>(result: Result<()>) -> Result<()> {
+    if result.is_ok() {
+        rstsr_blas_traits::matmul_notice::notify_mixed_naive_matmul::<TA, TB, TC>(env!("CARGO_PKG_NAME"));
+    }
+    result
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -75,7 +123,8 @@ where
     let c_slice = c;
     let a_slice = a;
     let b_slice = b;
-    return gemm_ix2_naive_cpu_rayon(c_slice, lc, a_slice, la, b_slice, lb, alpha, beta, pool);
+    let result = gemm_ix2_naive_cpu_rayon(c_slice, lc, a_slice, la, b_slice, lb, alpha, beta, pool);
+    notify_mixed_naive_after::<TA, TB, TC>(result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -122,11 +171,12 @@ where
     // fallback to rayon naive gemm, with vector operands promoted
     let lc2 = &lc.dim_insert(1)?;
     let lb2 = &lb.dim_insert(1)?;
-    match transa {
+    let result = match transa {
         FlagTrans::N => gemm_ix2_naive_cpu_rayon(c, lc2, a, la, b, lb2, alpha, beta, pool),
         FlagTrans::T => gemm_ix2_naive_cpu_rayon(c, lc2, a, &la.reverse_axes(), b, lb2, alpha, beta, pool),
         _ => rstsr_invalid!(transa),
-    }
+    };
+    notify_mixed_naive_after::<TA, TB, TC>(result)
 }
 
 /// 2-D BLAS matmul: route to `gemv` when the product collapses to a vector
@@ -211,7 +261,9 @@ where
             let lb = &lb.clone().into_dim::<Ix1>().unwrap();
             let lc = &lc.clone().into_dim::<Ix0>().unwrap();
             let c_num = &mut c[lc.offset()];
-            return with_num_threads(nthreads, || inner_dot_naive_cpu_rayon(c_num, a, la, b, lb, alpha, beta, pool));
+            let result =
+                with_num_threads(nthreads, || inner_dot_naive_cpu_rayon(c_num, a, la, b, lb, alpha, beta, pool));
+            return notify_mixed_naive_after::<TA, TB, TC>(result);
         },
         (2, 1, 1) => {
             // rule 2a: matrix-vector
@@ -359,7 +411,8 @@ where
         let la = &la.clone().into_dim::<Ix1>().unwrap();
         let lb = &lb.clone().into_dim::<Ix1>().unwrap();
         let lc = &lc.clone().into_dim::<Ix0>().unwrap();
-        return inner_dot_naive_uninit_cpu_rayon(c, lc, a, la, b, lb, alpha, pool);
+        let result = inner_dot_naive_uninit_cpu_rayon(c, lc, a, la, b, lb, alpha, pool);
+        return notify_mixed_naive_after::<TA, TB, TC>(result);
     }
 
     // type check and dispatch
@@ -389,7 +442,8 @@ where
 
     // not able to be accelarated by blas
     // fallback to naive write-only implementation
-    return matmul_naive_uninit_cpu_rayon(c, lc, a, la, b, lb, alpha, pool);
+    let result = matmul_naive_uninit_cpu_rayon(c, lc, a, la, b, lb, alpha, pool);
+    notify_mixed_naive_after::<TA, TB, TC>(result)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -709,6 +763,35 @@ mod test {
         let y = (&a % &x).to_vec();
         let want = [Complex::new(1.0, 3.0), Complex::new(4.0, 4.0)];
         assert!((0..2).all(|i| (y[i] - want[i]).norm() < 1e-12), "got {:?}", y);
+    }
+
+    /// Mixed-dtype BLAS calls fall back to the naive helpers: `f32 @ c32 -> c32` takes the GEMM
+    /// fallback, while the fresh-output `c32 @ f32 -> c32` case (`&b % &x`) reaches the write-only
+    /// uninitialized (`matmul_uninit`) fallback, not the vector-shaped GEMV arm.
+    #[test]
+    fn mixed_dtype_naive_fallbacks() {
+        let device = DeviceBLAS::default();
+        let a_vals = [1.0f32, 2.0, 3.0, 4.0];
+        let b_vals =
+            [Complex::new(1.0f32, 2.0), Complex::new(3.0, 4.0), Complex::new(5.0, 6.0), Complex::new(7.0, 8.0)];
+        let a = asarray((&a_vals[..], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let b = asarray((&b_vals[..], [2, 2].c(), &device)).into_dim::<Ix2>();
+        let mut c: Tensor<Complex<f32>, DeviceBLAS, Ix2> = zeros_f(([2, 2].c(), &device)).unwrap().into_dim();
+        matmul_from(c.view_mut(), a.view(), b.view(), Complex::new(1.0f32, 0.0), Complex::new(0.0f32, 0.0));
+        let want =
+            [Complex::new(11.0f32, 14.0), Complex::new(17.0, 20.0), Complex::new(23.0, 30.0), Complex::new(37.0, 44.0)];
+        let got = c.into_shape([4]).to_vec();
+        assert!((0..4).all(|i| (got[i] - want[i]).norm() < 1e-6), "mixed gemm fallback: {got:?}");
+
+        let x_vals = [1.0f32, 2.0];
+        let x = asarray((&x_vals[..], [2].c(), &device)).into_dim::<Ix1>();
+        let y = &b % &x;
+        let want_vec = [Complex::new(7.0f32, 10.0), Complex::new(19.0, 22.0)];
+        let got_vec = y.to_vec();
+        assert!(
+            (0..2).all(|i| (got_vec[i] - want_vec[i]).norm() < 1e-6),
+            "mixed write-only uninit fallback: {got_vec:?}"
+        );
     }
 
     /// `(2,2,2)` products with a size-1 output axis collapse to `gemv`; `k == 1`

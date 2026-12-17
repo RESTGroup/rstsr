@@ -411,6 +411,11 @@ impl DeviceCuda {
 
     /// Resolve a contiguous product of `m x k` with `k x n` into `m x n` (with an optional leading
     /// batch axis), without allocating or launching anything.
+    ///
+    /// The shapes form encodes at most one leading batch axis (`[batch, m, k]`, or `[m, k]` when
+    /// `batch <= 1`); arbitrary batch rank goes through the tensor-taking
+    /// [`DeviceCuda::resolve_matmul`] entries, where the default chain can report naive `Ran` with
+    /// zero workspace for a rank-17 fallback.
     pub fn resolve_matmul_shapes<TA, TB, TC>(&self, m: usize, n: usize, k: usize, batch: usize) -> MatMulResolution
     where
         TA: CudaDType,
@@ -461,6 +466,10 @@ impl DeviceCuda {
 
     /// Fallible form of [`DeviceCuda::gemm_workspace_requirement`]: the decline reason when no
     /// rule and route fits the shapes.
+    ///
+    /// Invalid requests (geometry or dtype triple, malformed rules) return
+    /// `Err(InvalidValue)`/`Err(InvalidLayout)`; a capability decline is returned as
+    /// `Err(UnImplemented)`, mirroring execution.
     pub fn gemm_workspace_requirement_f<TA, TB, TC>(&self, m: usize, n: usize, k: usize, batch: usize) -> Result<usize>
     where
         TA: CudaDType,

@@ -121,7 +121,8 @@ __device__ rstsr_complex<T> rstsr_cconj(rstsr_complex<T> a) {
 
 template <typename T>
 __device__ T rstsr_cabs(rstsr_complex<T> a) {
-    // CPU reference: num-complex `norm()` = hypot (overflow-safe)
+    // CPU reference: num-complex `norm()` = hypot (vendor evaluation; NumPy complex abs uses a
+    // SIMD scaled formula on contiguous arrays; see crate page for measured differences)
     return rstsr_rhypot(a.re, a.im);
 }
 
@@ -625,10 +626,11 @@ __device__ rstsr_complex<T> rstsr_cpow(rstsr_complex<T> x, rstsr_complex<T> y) {
 
 template <typename T>
 __device__ rstsr_complex<T> rstsr_csign(rstsr_complex<T> z) {
-    // z/|z| with 0 -> 0 (num-complex `sign` semantics); NaN -> NaN
-    if (isnan(z.re) || isnan(z.im)) return z;
-    if (z.re == (T)0.0 && z.im == (T)0.0) return z;
-    return rstsr_cdiv(z, rstsr_complex<T>(rstsr_cabs(z), (T)0.0));
+    // CPU `ExtNum::ext_sign`: componentwise z / |z|, zero magnitude -> +0; no NumPy special
+    // infinity branches (magnitude still follows the vendor hypot)
+    T abs = rstsr_cabs(z);
+    if (abs == (T)0.0) return rstsr_complex<T>((T)0.0, (T)0.0);
+    return rstsr_complex<T>(z.re / abs, z.im / abs);
 }
 
 // --- C++ operators -----------------------------------------------------------
