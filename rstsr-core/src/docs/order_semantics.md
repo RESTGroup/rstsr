@@ -46,6 +46,14 @@ order-independent; the kept ±0 encoding, NaN tail/payload order, `indices`,
 NaN/complex `inverse` slots, and complex first-occurrence output follow the
 default-order visit sequence.
 
+[`assign`](crate::tensor::assignment::assign()) and slice assignment are
+destination-bound: the destination shape is fixed. Before broadcasting,
+rank-adding extent-1 source axes at the alignment frontier are ignored —
+leading axes under [`RowMajor`] (NumPy's legacy leading-unit rule) and trailing
+axes under [`ColMajor`] — and the broadcast must then yield exactly the
+destination shape. The equality requirement is order-independent, while which
+rank-adding sources are accepted is order-specific.
+
 Layout-only manipulations ([`transpose`], slicing, [`flip`], ...) are not
 affected at all. Element-wise computations are unaffected in their results.
 Only the memory arrangement of newly allocated results follows the default

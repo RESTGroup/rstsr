@@ -241,7 +241,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (550 tests)
+## Enabled subset (561 tests)
 
 | Category | Shared files |
 |---|---|
@@ -252,7 +252,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
 | `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
-| `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
+| `operators` | `test_arithmetic`, `test_assignment`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_args`, `test_reduce_dtype`, `test_std`, `test_sum`, `test_unraveled_arg`, `test_var` |
 | `searching` | `test_nonzero`, `test_searchsorted` |
 | `set` | `test_isin`, `test_unique` |

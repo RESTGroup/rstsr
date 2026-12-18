@@ -144,6 +144,32 @@ mod custom_tensordot {
     }
 
     #[test]
+    fn test_zero_dimensional_empty_sum() {
+        crate::specify_test!("test_zero_dimensional_empty_sum");
+
+        // NumPy: np.tensordot(np.zeros(0), np.zeros(0), axes=1) -> np.float64(0.0)
+        // (0-d, empty contraction sum). Guard the empty-sum sentinel via both
+        // the allocating entry and the preallocated-output entry.
+        for order in [RowMajor, ColMajor] {
+            let mut device = TESTCFG.device.clone();
+            device.set_default_order(order);
+
+            let a: Tensor<f64, _> = rt::zeros(([0], &device));
+            let b: Tensor<f64, _> = rt::zeros(([0], &device));
+            let out = rt::tensordot_f(&a, &b, 1).unwrap();
+            assert_eq!(out.shape(), &[] as &[usize]);
+            assert_eq!(out.to_scalar(), 0.0);
+
+            let mut out: Tensor<f64, _> = rt::asarray((7.0, &device));
+            let layout_before = out.layout().clone();
+            rt::tensordot_from_f(&mut out, &a, &b, 1).unwrap();
+            assert_eq!(out.to_scalar(), 0.0);
+            assert_eq!(out.shape(), &[] as &[usize]);
+            assert_eq!(out.layout(), &layout_before);
+        }
+    }
+
+    #[test]
     fn test_err_n_too_large() {
         crate::specify_test!("test_err_n_too_large");
 

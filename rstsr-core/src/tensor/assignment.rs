@@ -20,8 +20,8 @@ where
     TRA::assign_f(a, b)
 }
 
-/// Assign the values of `b` into `a` (`a <- b`), broadcasting `b` against
-/// `a`'s shape and casting the dtype as needed.
+/// Assign the values of `b` into `a` (`a <- b`), broadcasting `b` to `a`'s
+/// shape and casting the dtype as needed.
 ///
 /// <div class="warning">
 ///
@@ -31,14 +31,35 @@ where
 ///
 /// </div>
 ///
-/// The source `b` is broadcast against `a`'s shape following the device
-/// default order (see [`order_semantics`](crate::order_semantics)); same-shape
-/// assignment is unaffected. `a` must not be a broadcasted (read-only) view.
+/// Assignment is **destination-bound**: `a` is overwritten in place, and its
+/// shape, strides, offset, and storage are never changed. Before broadcasting,
+/// rank-adding extent-1 source axes at the alignment frontier are ignored:
+/// under [`RowMajor`] the leading unit axes of `b` are stripped while `b` has
+/// more axes than `a` (NumPy's legacy leading-unit rule), while under
+/// [`ColMajor`] the trailing unit axes are stripped instead, mirroring
+/// first-axis alignment. The remaining source is broadcast against `a` and
+/// must produce exactly `a`'s shape; extra axes, any enlargement of a
+/// destination axis, or a broadcast mismatch are rejected with `InvalidLayout`
+/// before anything is written. A stride-0 (broadcasted) view is a valid
+/// source, but `a` must not be a broadcasted destination view. See
+/// [`order_semantics`](crate::order_semantics) for the two device default
+/// orders.
+///
+/// Empty destinations accept sources whose normalized broadcast result has the
+/// empty destination shape. A 0-d destination accepts sources that reduce to
+/// 0-d after frontier unit-axis normalization (for example `[1]` and `[1, 1]`),
+/// which includes scalar element selections.
 ///
 /// # Parameters
 ///
 /// - `a`: the destination tensor (mutable).
-/// - `b`: the source; a tensor (view or owned). Values are cast from `TB` to `TA` on the fly.
+/// - `b`: [`TensorAny<R, T, B, D>`](TensorAny) (owned) or [`&TensorAny<R, T, B, D>`](TensorAny)
+///   (borrowed view); the source. It is normalized and broadcast to `a`'s shape, and values are
+///   cast to `a`'s dtype on the fly.
+///
+/// # Returns
+///
+/// `()`; `a` is overwritten in place.
 ///
 /// # Examples
 ///
@@ -70,14 +91,88 @@ where
 /// # assert_eq!(format!("{c}"), "[[ 1 2 3]\n [ 1 2 3]]");
 /// ```
 ///
+/// Destination-bound assignment strips rank-adding leading unit axes under
+/// [`RowMajor`], so a `[1, 2, 3]` source assigns a `[2, 3]` destination:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// let b = rt::tensor_from_nested!([[[10, 20, 30], [40, 50, 60]]], &device);
+/// a.assign(&b);
+/// println!("{a}");
+/// // [[ 10 20 30]
+/// //  [ 40 50 60]]
+/// # assert_eq!(format!("{a}"), "[[ 10 20 30]\n [ 40 50 60]]");
+/// ```
+///
+/// A source that would enlarge the destination is rejected without writing:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 1], &device));
+/// let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+/// assert!(a.assign_f(&b).is_err());
+/// assert_eq!(format!("{a}"), "[[ 0]\n [ 0]]");
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// Under [`ColMajor`] the frontier is mirrored: trailing rank-adding unit axes
+/// are stripped, and lower-rank sources align from the first axis:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let mut a: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// let b = rt::tensor_from_nested!([[[10], [20], [30]], [[40], [50], [60]]], &device);
+/// a.assign(&b);
+/// println!("{a}");
+/// // [[ 10 20 30]
+/// //  [ 40 50 60]]
+/// # assert_eq!(format!("{a}"), "[[ 10 20 30]\n [ 40 50 60]]");
+///
+/// let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+/// let col = rt::tensor_from_nested!([10, 20], &device);
+/// c.assign(&col);
+/// println!("{c}");
+/// // [[ 10 10 10]
+/// //  [ 20 20 20]]
+/// # assert_eq!(format!("{c}"), "[[ 10 10 10]\n [ 20 20 20]]");
+/// ```
+///
 /// # Notes of API accordance
 ///
-/// - NumPy: `a[...] = b` (broadcast assignment) ([`numpy.indexing`](https://numpy.org/doc/stable/user/basics.indexing.html))
+/// - Array-API: `x[...] = value` ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html))
+/// - NumPy: `a[...] = b` ([`numpy.indexing`](https://numpy.org/doc/stable/user/basics.indexing.html))
 /// - RSTSR: `rt::assign(&mut a, &b)` or method `a.assign(&b)`; the dtype cast is implicit.
+///
+/// Under [`RowMajor`], whole-tensor assignment follows NumPy's `a[...] = b`
+/// acceptance, including NumPy's legacy leading-unit strip for rank-adding
+/// source axes. The Array API's in-place rule forbids rank-changing RHS shapes,
+/// so RSTSR deliberately relaxes that rule under `RowMajor` to match NumPy (a
+/// `[1, 3, 4]` source into a `[3, 4]` selection is accepted). Under
+/// [`ColMajor`] the strip is mirrored at the trailing end (an RSTSR extension).
+///
+/// The following differences from NumPy remain: array-valued indexing
+/// assignment ([`array_index_assign`](crate::tensor::array_indexing::array_index_assign())),
+/// `index_put`, `mask_assign`, and `put_along_axis` keep a strict
+/// post-broadcast equality rule without frontier stripping; RSTSR accepts an
+/// all-unit RHS for a scalar element or 0-d selection where NumPy rejects any
+/// non-0-d RHS; and under `ColMajor`, lower-rank sources align from the first
+/// axis (for example `[2, 1] <- [2]` is accepted where NumPy rejects it).
+/// Which rank-adding sources are accepted is order-specific. These are
+/// recorded in the
+/// [NumPy differences registry](https://github.com/RESTGroup/rstsr/blob/main/rstsr-core/tests/tracking/numpy_differences.md).
 ///
 /// # Panics
 ///
-/// - Panics if `b` cannot be broadcast to `a`'s shape, if the devices differ, or if `a` is a
+/// - Panics if `b` cannot be broadcast to `a`'s shape after order-frontier unit-axis normalization
+///   (extra axes or destination enlargement are rejected), if the devices differ, or if `a` is a
 ///   broadcasted (read-only) view.
 ///
 /// For a fallible version, use [`assign_f`].
@@ -91,6 +186,8 @@ where
 /// ## Related functions in RSTSR
 ///
 /// - [`fill`]: set every element to a scalar.
+/// - [`array_index_assign`](crate::tensor::array_indexing::array_index_assign()): assignment into
+///   indexed elements.
 /// - [`add_assign`](crate::tensor::operators::exports::add_assign()): in-place arithmetic
 ///   assignment.
 ///
@@ -104,6 +201,39 @@ where
     TRA: TensorAssignAPI<TRB>,
 {
     TRA::assign(a, b)
+}
+
+/// Strip rank-adding unit source axes from the broadcast frontier implied by
+/// the device default order.
+fn trim_source_rank_adding_units(lb: &Layout<IxD>, dst_ndim: usize, default_order: FlagOrder) -> Layout<IxD> {
+    let excess = lb.ndim().saturating_sub(dst_ndim);
+    if excess == 0 {
+        return lb.clone();
+    }
+    let shape = lb.shape();
+    let stride = lb.stride();
+    let (start, end) = match default_order {
+        RowMajor => {
+            let mut start = 0;
+            while start < excess && shape[start] == 1 {
+                start += 1;
+            }
+            (start, shape.len())
+        },
+        ColMajor => {
+            let mut end = shape.len();
+            while end > 0 && shape.len() - end < excess && shape[end - 1] == 1 {
+                end -= 1;
+            }
+            (0, end)
+        },
+    };
+    let shape = shape[start..end].to_vec();
+    let stride = stride[start..end].to_vec();
+    // SAFETY: removed axes all have extent 1, so they contribute zero to every
+    // reachable offset and add no bounds; offset and remaining stride entries
+    // still describe a subset of the validated source layout.
+    unsafe { Layout::new_unchecked(shape, stride, lb.offset()) }
 }
 
 impl<RA, DA, RB, DB, TA, TB, B> TensorAssignAPI<TensorAny<RB, TB, B, DB>> for TensorAny<RA, TA, B, DA>
@@ -125,12 +255,21 @@ where
         rstsr_assert!(!a.layout().is_broadcasted(), InvalidLayout, "cannot assign to broadcasted tensor")?;
         let la = a.layout().to_dim::<IxD>()?;
         let lb = b.layout().to_dim::<IxD>()?;
-        let default_order = a.device().default_order();
-        let (la_b, lb_b) = broadcast_layout_to_first(&la, &lb, default_order)?;
-        let la_b = la_b.into_dim::<DA>()?;
+        let default_order = device.default_order();
+        let lb_eff = trim_source_rank_adding_units(&lb, la.ndim(), default_order);
+        let (la_b, lb_b) = broadcast_layout_to_first(&la, &lb_eff, default_order)?;
+        rstsr_assert!(
+            la_b == la,
+            InvalidLayout,
+            "cannot assign source shape {:?} to destination shape {:?}: broadcast result shape is {:?}",
+            lb.shape(),
+            la.shape(),
+            la_b.shape()
+        )?;
+        let la = la.into_dim::<DA>()?;
         let lb_b = lb_b.into_dim::<DA>()?;
         // assign
-        device.assign(a.raw_mut(), &la_b, b.raw(), &lb_b)
+        device.assign(a.raw_mut(), &la, b.raw(), &lb_b)
     }
 }
 

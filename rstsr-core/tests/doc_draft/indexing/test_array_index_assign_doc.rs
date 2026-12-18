@@ -105,5 +105,32 @@ mod doc_array_index_assign {
         println!("{b}");
         // [[ 4 2]]
         assert_eq!(format!("{b}"), "[[ 4 2]]");
+
+        // a basic selection (.., 0:1) is a destination-bound slice assignment:
+        // RowMajor strips the leading unit axis of [1,2,1]
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let v = rt::tensor_from_nested!([[[10], [20]]], &device);
+        a.array_index_assign((.., slice!(0, 1)), &v);
+        println!("{a}");
+        // [[ 10 1 2]
+        //  [ 20 4 5]]
+        assert_eq!(format!("{a}"), "[[ 10 1 2]\n [ 20 4 5]]");
+
+        // ColMajor mirrors the frontier and strips the trailing unit axis of [2,1,1]
+        device.set_default_order(ColMajor);
+        let mut b = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let v = rt::tensor_from_nested!([[[10]], [[20]]], &device);
+        b.array_index_assign((.., slice!(0, 1)), &v);
+        println!("{b}");
+        // [[ 10 1 2]
+        //  [ 20 4 5]]
+        assert_eq!(format!("{b}"), "[[ 10 1 2]\n [ 20 4 5]]");
+
+        // a value that would enlarge the basic selection is rejected without writing
+        let mut c = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let bad = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        assert!(c.array_index_assign_f((.., slice!(0, 1)), &bad).is_err());
+        assert_eq!(format!("{c}"), "[[ 0 1 2]\n [ 3 4 5]]");
     }
 }

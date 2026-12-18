@@ -905,10 +905,10 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 ## Test surface
 
-Real entries: `entry_row_hip` (550 tests, including the shared sorting files'
-28 cells, the shared indexing files, `test_isin` (16 cells), `test_unique` (27
-cells), and the searching
-files' 20 `test_searchsorted` cells, plus plain and
+Real entries: `entry_row_hip` (561 tests, including the shared `test_assignment`
+row, the shared sorting files' 28 cells, the shared indexing files, `test_isin`
+(16 cells), `test_unique` (27 cells), and the searching files' 20
+`test_searchsorted` cells, plus plain and
 explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
 standard `eig`/`eigvals`), `entry_develop` (434 tests; 448 with `alloc_trace`; HIP contracts:
 expected refusals
