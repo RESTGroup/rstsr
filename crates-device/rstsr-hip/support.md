@@ -341,8 +341,8 @@ the live-buffer delta is 1 after a short, long or empty call returns and 0 after
 a validation error; while the launch is in flight, a short call holds output
 plus metadata and a long call additionally holds the two scratch buffers. The
 shared `test_sorting` hardware probe preserves qNaN and sNaN payload/sign bits
-on the CUDA host; that is measured evidence, not a portable
-FTZ/canonicalization guarantee.
+on the tested CUDA 13.4 and gfx1201 / HIP 7.17 hosts; that is measured evidence,
+not a portable FTZ/canonicalization guarantee.
 
 **Tests.** `entry_row_hip` enables the shared `test_argsort` and `test_sort`
 files (28 cells) and `entry_develop::test_sorting` (the same shared source as

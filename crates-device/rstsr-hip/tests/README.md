@@ -408,9 +408,9 @@ device-trait calls sort complex with the CPU `ExtSortCmp` branches. Ordering
 is the CPU pair order `(value, logical axis position)`: NaN last in both
 directions, ties (including NaN pairs and `-0.0`/`0.0`) in logical input order,
 raw bits copied without canonicalization, and always stable (`stable = false`
-ignored). On the CUDA host the local hardware probe preserves qNaN and sNaN
-payload/sign bits (AMD hardware evidence pending); that is measured behavior,
-not a portable FTZ guarantee. Outputs use a fresh
+ignored). On the tested CUDA 13.4 and gfx1201 / HIP 7.17 hosts the hardware
+probe preserves qNaN and sNaN payload/sign bits; that is measured behavior, not
+a portable FTZ guarantee. Outputs use a fresh
 default-order contiguous layout; zero-size inputs allocate one zero-length
 buffer and launch nothing. Short lines (<= 512) use a static-shared bitonic
 tile; longer lines chunk-sort and run bottom-up merge-path passes with run width
