@@ -192,6 +192,8 @@
 //! | compute policy | `compute_mode`: the `OutputType` / `ComputePolicy` / `ComputeMode` / `ComputeRule` vocabulary and `compute_fallback`, read by the GEMM routes, `trsm`, the cuSOLVER drivers and the cuTENSOR contractions alike; `WorkspacePolicy` / `WorkspaceOom`; `DeviceCuda::compute_capabilities()` reports what each family's gate admits on this device before anything runs |
 //! | indexing | `index_select`, `index_put` (the last occurrence in a host `indices` list wins on duplicates), `take_along_axis`, `put_along_axis`, `array_index` (integer and boolean-mask indexers), `array_index_assign` (including `mask_assign`), `mask_select`, `mask_fill` and `nonzero`; see *Indexing and searching* for order, dtype and accepted-cost details |
 //! | sorting | `sort`/`argsort` along any axis for the 17 `CudaSortCmp` dtypes (bool, ten integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`); see *Sorting* for ordering, layouts, validation, streams and accepted costs |
+//! | searching | `searchsorted` with host `sorter` over the same 17 `CudaSortCmp` dtypes and any `x2` shape/layout; see *Searching* for ordering, layouts, validation, streams and accepted costs |
+//! | set | `isin` over the same 17 `CudaSortCmp` dtypes and any `x1`/`x2` shape/layout (no broadcast); see *Set operations* for value/NaN semantics, layouts, validation, streams and accepted costs |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, compute policies from the `compute_fallback` rules, and the `trace_einsum` flag; no fallback engine, so both entries decline by name without `libcutensor` |
 //!
@@ -212,7 +214,7 @@
 //!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
-//! - `unique`, `searchsorted`, `isin`: future tracked work, not blocked on sort.
+//! - `unique`: future tracked work, not blocked on sort.
 //! - `sort_custom`/`argsort_custom` (`OpSortCustomAPI`): a host closure cannot cross into a kernel,
 //!   so the custom-comparator overloads are compile-time absent on CUDA/HIP (the CPU devices keep
 //!   them as the complex/user-defined escape hatch). The built-in `sort`/`argsort` device traits
@@ -318,8 +320,8 @@
 //!
 //! `index_select`, `index_put`, `take_along_axis`, `put_along_axis`, `array_index` (integer and
 //! boolean-mask indexers), `array_index_assign` (with tensor-level `mask_assign`), `mask_select`,
-//! `mask_fill` and `nonzero` run over the shared `adv_index_ops` module; `searchsorted` is absent
-//! (see above).
+//! `mask_fill` and `nonzero` run over the shared `adv_index_ops` module; `searchsorted` is
+//! covered in *Searching* below, and `isin` in *Set operations* below.
 //!
 //! **Ordering and shape rules.**
 //!
@@ -477,13 +479,219 @@
 //! deferred). `--lib` has 15 sort unit tests (all 15 C names for sort/argsort rendering, assembled
 //! includes/complex/half sources, comparator/is_nan classes, static invariants, dtype aliases,
 //! 17-dtype trait instantiation, geometry thresholds and validation helpers) in the measured
-//! 396-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on hardware;
+//! 430-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on hardware;
 //! aliases render identical source and entry so they key identically);
 //! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/
 //! sNaN, signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride,
 //! arbitrary raw layouts and empty shapes, host validation order/error kinds, direct complex
 //! parity, foreign streams with a pending producer, alloc-trace witnesses and the public wrapper
 //! surface.
+//!
+//! # Searching
+//!
+//! `searchsorted` searches a sorted 1-D `x1` for every element of an arbitrary-shape `x2` and
+//! returns `usize` insertion positions with `x2`'s shape. It uses the shared CUDA/HIP
+//! implementation (`kernels/search.rs` through the symlinked `kernels` directory and
+//! `search_ops.rs` through a file symlink in `rstsr-hip`), over the same 17 `CudaSortCmp` dtypes as
+//! sorting: `bool`, the ten signed and unsigned integer types through 64 bits
+//! (`i8`/`i16`/`i32`/`i64`/`isize`, `u8`/`u16`/`u32`/`u64`/`usize`), `f32`/`f64`, `f16`/`bf16`, and
+//! `Complex<f32>`/`Complex<f64>`. `i128`/`u128` and user types are compile-time absent (no
+//! `OpSearchSortedAPI` impl; not a runtime refusal); the CPU devices retain them. `i64`/`isize` and
+//! `u64`/`usize` share their C names and render identical kernels. There is no mixed-dtype or
+//! promotion impl (`x2` has the same dtype as `x1`), no custom comparator, and no device-sorter
+//! form: `sorter` is always host data. Public `searchsorted` admits complex on CUDA/HIP (and the
+//! CPU devices), unlike the public `sort`/`argsort` wrappers, which still decline complex; sort
+//! complex `x1` through the direct traits or prepare the sorted order yourself, and build a
+//! complex `sorter` as a host permutation.
+//!
+//! **Ordering, sortedness and side.** Comparisons use the exact CPU `ExtSortCmp` order (the same
+//! helper the sorting kernels use; there is no separate NaN branch in the bound helper): for real
+//! floats all NaN values compare equal and order after every non-NaN value including infinities,
+//! `-0.0` and `0.0` compare equal, and subnormals are ordinary values; for complex values every
+//! finite value orders before every NaN-bearing value and NaN-bearing values compare part-wise
+//! lexicographically with a NaN component after a finite component (NumPy-compatible). `x1` must
+//! already be sorted ascending under that order; sortedness is **not** validated, and unsorted
+//! `x1` yields unspecified positions (the kernel still reads only the validated address range).
+//! `x2` need not be sorted. `'left'` returns the first index `i` with `x1[i] >= v` and `'right'`
+//! the first index with `x1[i] > v` (comparisons in the same order; equal values including NaN
+//! pairs compare equal). With `sorter`, the searched sequence is `x1[sorter[j]]` and positions
+//! index that permuted sequence (NumPy-parity); the host sorter is copied to a device buffer on
+//! the execution stream (a blocking upload/sync that still waits for prior work already enqueued
+//! on that stream) before the guards are recorded and is released before the call returns. Only
+//! the sorter's length (`== n1`) and entry range (`< n1`) are
+//! validated, never uniqueness, permutation or sortedness; in-range duplicates are accepted but
+//! lie outside the permutation precondition and give unspecified results. The output is positions
+//! only, so no value-bit preservation is claimed or required (input bits are never modified).
+//!
+//! **Inputs, output and empty.** `x1` must be rank 1 but may have positive, negative, stepped or
+//! zero (broadcast) strides and any in-range offset. `x2` may have any rank (`D2 = Ix0`, fixed
+//! `Ix1`/`Ix2` or `IxD`), any valid strides (transposed, negative, stepped, offset, stride-0
+//! broadcast) and any shape; it is read directly through its layout, with no materialization or
+//! copy. Inputs are read-only and may alias each other. The output is a fresh buffer with `x2`'s
+//! shape, dtype `usize`, offset 0 and layout `shape.new_contig(None, device.default_order())`,
+//! independent of `x2`'s strides/offset; every output element is written exactly once. A 0-D `x2`
+//! produces a 0-D output with empty stride. An empty `x2` (including huge-empty shapes such as
+//! `[usize::MAX, 2, 0]` or `[1usize << 63, 0]`, accepted structurally without multiplying
+//! dimensions or running an output bounds check) returns one zero-length output storage and that
+//! layout, with no sorter upload, metadata pack, guards or launch; direct callers with empty
+//! output still get structural/offset/sorter validation but no nonempty-input overlap/extent/
+//! bounds checks (so e.g. a malformed direct `x1` with negative minimum returns `Ok` when nothing
+//! is read). An empty `x1` with nonempty `x2` launches the same
+//! kernel with `n1 = 0` (no sorter upload is needed for `Some(&[])`) and writes zeros.
+//!
+//! **Validation (direct calls).** The public wrappers are unchanged: args conversion, same device,
+//! sorter length/range, x1 rank. CUDA/HIP direct calls validate on the host, before allocation,
+//! upload or launch, in this order:
+//!
+//! 1. `x1` rank 1 and shape/stride length equality; checked shape size (zero dimensions make the
+//!    input empty; otherwise the product must fit `isize::MAX`; `InvalidLayout`, never an unchecked
+//!    product).
+//! 2. `x2` shape/stride length equality; checked shape size (zero-dim scan).
+//! 3. `x1` offset, then `x2` offset, against their buffer lengths (`offset > len` is
+//!    `InvalidLayout`, always, including empty layouts).
+//! 4. Sorter length and range (`InvalidValue` with the wrapper texts), before the empty-output
+//!    early return (so empty `x1`/`x2` still validate a malformed sorter).
+//! 5. Empty output: allocate the zero-length output and return (skips nonempty-input
+//!    overlap/extent/bounds).
+//! 6. Nonempty output: `x1` overlap/extent/bounds when `n1 > 0` (skipped for empty `x1`), then `x2`
+//!    overlap/extent/bounds. `check_strides(true)` rejects overlapping nonzero strides and
+//!    non-representable extents (stride-0 broadcast is accepted); a checked `i128` address range
+//!    rejects a negative minimum (`ValueOutOfRange`, shared pattern), an extent outside `isize` and
+//!    `upper > buffer.len()` (`InvalidLayout`). A 0-D `x2` at `offset == len` is rejected by its
+//!    `[offset, offset + 1)` range; `offset == len - 1` is valid. The zero-dim/checked-product
+//!    checks precede `check_strides` because `Layout::size()` is unchecked and would wrap.
+//! 7. Output layout/grid plan and allocation; metadata pack and sorter upload; input ordering and
+//!    launch.
+//!
+//! Backend-originated messages are prefixed `"{backend} searchsorted: ..."` (shape/stride mismatch,
+//! shape size overflows, offset, address extent overflow, upper bound); the rank message, sorter
+//! messages, shared `check_strides` message and shared `ValueOutOfRange` pattern keep their
+//! unprefixed shapes. The CPU direct traits keep the shared kernel's lenient direct-call behavior;
+//! public wrappers are uniform. Safe layouts/buffers remain the caller's precondition.
+//!
+//! **Kernel and accepted costs.** One launch of 256-thread blocks (`BLOCK = 256`),
+//! `grid = min(ceil(n2 / 256), 4096)` with a grid-stride loop; one thread per output element does a
+//! binary search with `O(log n1)` pure-comparator calls, so `O(n2 log n1)` comparisons total. The
+//! bound helper is a pure `rstsr_sort_cmp3` comparator mapping (`left`: `c == -1`; `right`:
+//! `c != 1`); `n1 == 0` uses the same kernel (writes 0 without reading `x1`). No shared memory,
+//! atomics, CUB/Thrust, PTX or host fallback; no operand data is copied and no sortedness check
+//! exists. The kernel reads `x1` through a scalar offset/stride and `x2` through an uploaded
+//! `LayoutPack`; for nonempty `x2` with `rank > 0` the pack is `16 * (rank + 1)` bytes uploaded
+//! asynchronously on the execution stream (rank-0 `x2` needs no metadata), and a nonempty host
+//! `sorter` is uploaded (blocking sync on that stream) when present; both are transient and
+//! released before return. One fresh output
+//! buffer (`n2` elements) is allocated on the execution stream. Foreign-stream inputs are ordered
+//! before the launch and output ownership is recorded; the call returns after enqueue with no host
+//! readback, and the sorter upload/guards do not wait for foreign producers. No performance claim
+//! is made. With `alloc_trace`, the live-buffer delta is 1 after a successful or empty call
+//! returns and 0 after a validation error; sorter and metadata transients are released before
+//! return.
+//!
+//! **Tests.** The shared row enables `test_searchsorted` (20 cells: the six NumPy-derived cells —
+//! basic, floats/NaN, sorter, return type, n_elements and resetting — plus 14 custom cells
+//! covering complex ordering/NaN, real specials, 0-D x2 and scalar offset, default-order output
+//! layout, sorter ties/NaN, strided x1, empties, invalid side/sorter, rank and argument forms).
+//! `--lib` has 19 searching unit tests (rendered bound helper/comparator/side mapping, complete
+//! sources and CNAME classes, aliases, assembled include splicing, fixed entry symbol, grid
+//! constants; search_ops shape/offset/bounds matrices, overlap, sorter, plan/grid, output layout,
+//! validation order/precedence, the 17-type × dimension trait matrix and static source invariants)
+//! in the measured 430-test
+//! lib run. `make_key` needs a `CudaOrdinalObj` GPU context; the renderer itself enforces the fixed
+//! entry symbol and the keyed load is exercised by every hardware call.
+//! `entry_develop::test_searching` (shared with HIP; 8 tests, 9 with `alloc_trace`) covers the
+//! public wrapper and argument forms (including nonempty 3-D `x2`), the 17-dtype matrix against the
+//! CPU serial oracle (integers, bool, ±inf, ±0, ±subnormals, qNaN sign/payload variants and genuine
+//! sNaN for f32/f64/f16/bf16, complex signed zeros and NaN tails), direct
+//! `Ix0`/`Ix1`/`Ix2`/`IxD` calls, arbitrary raw x1/x2 layouts (including strided/offset `x1` with a
+//! sorter) and both default orders, aliasing, sorter
+//! ties/NaN/complex/empty/duplicates, validation order/error kinds/messages and input canaries,
+//! huge-empty (including `[1usize << 63, 0]`)/0-D/bounds cells, grid-stride with `n2 = 1,048,577`,
+//! foreign streams in both directions with pending producers (with/without sorter, 2-D metadata
+//! async, 3 rounds, watchdog) and alloc-trace witnesses.
+//!
+//! # Set operations
+//!
+//! `isin` returns a fresh `bool` tensor with `x1`'s shape (offset 0, contiguous in
+//! `device.default_order()`): `true` where the corresponding `x1` value equals some value in `x2`,
+//! flipped once when `invert` is true. `x1` may have any rank; `x2` may have any shape, rank and
+//! layout. There is **no broadcasting** between the operands: `x2`'s shape is ignored and the
+//! output shape always comes from `x1`. Both operands are read-only, may alias each other, and
+//! are not materialized except for `x2`.
+//!
+//! **Values and dtypes.** The supported dtypes are the 17 `CudaSortCmp` types (`bool`, the ten
+//! signed and unsigned integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`);
+//! `i128`/`u128`, custom types, mixed dtypes and promotion are compile-time absent (no
+//! `OpIsinAPI` impl; not a runtime refusal). Membership is exact value equality: integers and
+//! `bool` compare exactly; real values follow IEEE `==` (`-0.0 == 0.0`, subnormals are ordinary
+//! values, NaN is unequal to every value including itself, so a NaN key is never a member and a
+//! NaN in `x2` matches nothing); complex values compare componentwise, so signed zeros are equal
+//! and every NaN-bearing value is unequal to everything, including another NaN-bearing value.
+//! `invert` flips the final verdict once (`invert = true` returns the complement); an empty `x2`
+//! gives all `false`, or all `true` under `invert`. Half/bf16 behavior is covered by measured
+//! hardware tests, not a portable FTZ guarantee. Public `isin`/`isin_f` admit complex (unlike the
+//! public `sort`/`argsort` wrappers).
+//!
+//! **Shapes, empties and layouts.** `x1` and `x2` may have any valid strides (transposed,
+//! negative, stepped, offset, stride-0 broadcast) and any in-range offset; 0-D `x1` is one key and
+//! 0-D `x2` is a one-value set. An empty `x1` returns one zero-length output buffer with its
+//! shape and layout and launches nothing; an empty `x2` with nonempty `x1` returns all `false`
+//! (all `true` with `invert`) from one membership launch that reads no input. Huge-empty shapes
+//! such as `[usize::MAX, 2, 0]` and `[1usize << 63, 0]` are accepted by CUDA direct calls without
+//! multiplying dimensions; the empty-output layout check is skipped because a zero dimension
+//! proves the size is zero, while nonempty outputs check the fresh layout against the planned
+//! element count.
+//!
+//! **Route and costs.** `x2` is gathered into a fresh flat `[m]` buffer in device default order
+//! through the shared copy helper (`m > 0`), sorted with the shared `sort_axes` when `m > 1`, and
+//! probed by one membership launch: a grid-stride binary search using the shared lower-bound
+//! helper and comparator equality. The read set and launch count are: `n1 == 0` → no launch and no
+//! reads; `n1 > 0, m == 0` → one launch, no gather/sort/guards/metadata; `n1 > 0, m == 1` → gather
+//! plus membership (two launches); `n1 > 0, m > 1` → gather, sort and membership (three launches).
+//! `x1` is never materialized: it is addressed through `LayoutPack` metadata (`16 * (rank + 1)`
+//! bytes, uploaded asynchronously when `n1 > 0`, `m > 0` and `rank > 0`; 0-D uses the offset
+//! shortcut). `x2` duplicates are sorted, not deduplicated. The single membership launch uses
+//! `BLOCK = 256`, at most 4096 blocks and a grid-stride loop, with `O(log m)` comparator calls per
+//! output (`O(n1 log m)` total); the gather is `O(m)`, and the sort adds the shared short/long-tier
+//! costs (`O(m log^2 m)` comparisons; long tier also holds `2m` keys and `2m` `u64` positions).
+//! No kernel uses atomics, CUB/Thrust, shared memory, PTX, cooperative groups or a host fallback;
+//! there is no host readback, blocking transfer or host synchronization. These are
+//! correctness-first costs, not a throughput claim.
+//!
+//! **Validation and streams.** The public wrappers keep their unchanged contract (argument
+//! conversion and same-device check, then the device trait). CUDA/HIP direct calls validate on
+//! the host before any allocation, gather, upload or launch: `x1` structural shape/stride length
+//! and checked size, `x2` structural checks, `x1` offset then `x2` offset; for empty `x1` they
+//! return after structural and offset checks, skipping overlap, extent and bounds for both
+//! operands; otherwise `x1` overlap/extent/bounds are always checked (even for empty `x2`), and
+//! `x2` checks run only when `x2` is nonempty. Backend messages are prefixed
+//! `"{backend} isin x1: ..."` / `"... isin x2: ..."`; shared overlap and negative-minimum messages
+//! keep their unprefixed shapes. A valid layout whose allocation cannot succeed (for example a
+//! huge broadcast view) fails in the allocator rather than as `InvalidLayout`: checked buffer
+//! byte-size overflow and CUDA out-of-memory map to `MemoryError`, while other driver allocation
+//! failures may surface as `DeviceError`; the CPU direct traits keep their lenient behavior. On
+//! the execution stream, a nonempty `x2` is ordered
+//! before the gather, and nonempty `x1` is ordered before the membership launch; unread operands
+//! (`m == 0` or `n1 == 0`) are not guarded. Transient gather, sorted storage, metadata and guard
+//! events stay alive through their enqueue and are released stream-ordered before return;
+//! `alloc_trace` reports one live output buffer after a returned call (zero after validation
+//! errors).
+//!
+//! **Tests.** The shared row enables `test_isin` (16 cells: the four NumPy-derived basic, invert,
+//! boolean and errors cells; nine custom cells covering basic/invert, `x1` shape, NaN membership,
+//! duplicates in `x2`, special floats, complex membership, layouts and feasible empties, and the
+//! dtype sweep; two device-order cells covering the default-order arrangement and output layout
+//! under both defaults; and one associated-method cell). `--lib` has 15 `isin` unit tests (kernel
+//! rendering and assembled source, aliases, static no-fallback/readback invariants, planner
+//! launch counts and guards, output layout/empty handling, validation order/precedence, the
+//! 17-dtype × rank trait matrix and decision-model parity) in the measured 430-test lib run.
+//! `entry_develop::test_isin` (shared with HIP; 10 tests, 11 with `alloc_trace`) covers the public
+//! and associated forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
+//! special real values and half/bf16/complex membership, public and raw layouts with aliasing and
+//! both orders, size routes and tier boundaries (`m = 0, 1, 2, 511, 512, 513, 1024, 1025, 4097`;
+//! `n1 = 1, 255, 256, 257, 512, 4096, 1_048_577`; broadcast `x1`/`x2` at tier boundaries), direct
+//! validation errors and precedence with canaries, 0-D/huge-empty/huge-broadcast allocation
+//! errors, foreign streams with pending producers (both directions, async metadata, 3 rounds,
+//! watchdog) and alloc-trace witnesses/churn.
 //!
 //! # Linalg: failure reporting
 //!
@@ -512,6 +720,7 @@
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_linalg_cuda  # the shared linalg conformance files of the entries, on CUDA
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_linalg  # builders and entries on hardware: failure contract, ownership
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_kernels
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_isin
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_tiled
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_naive
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_policy
@@ -621,6 +830,7 @@ pub mod error;
 pub mod event;
 pub mod flags;
 pub mod format;
+pub mod isin_ops;
 pub mod kernel;
 pub(crate) mod kernels;
 pub mod linalg;
@@ -634,6 +844,7 @@ pub mod operators;
 pub mod reduce_ops;
 pub mod registry;
 pub mod scan_ops;
+pub mod search_ops;
 pub mod sort_ops;
 pub mod stream;
 pub mod sync;
