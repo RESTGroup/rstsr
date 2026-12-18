@@ -5,6 +5,7 @@
 //!   parameterized, and rank-generic variants.
 //! - [`exprs`]: dtype-dispatch element-expression builders.
 //! - [`isclose`]: fused allclose reduction (planned + rank-generic).
+//! - [`isin`]: generated `isin` membership kernel reusing the comparator and bound helpers.
 //! - [`search`]: generated `searchsorted` kernel, shared bound helper and grid geometry.
 //! - [`sort`]: generated `sort`/`argsort` kernels and their shared comparator builders.
 //! - `rstsr_complex.cuh`: complex-math device header (spliced into generated sources at the marker;
@@ -19,6 +20,7 @@ pub(crate) mod elementwise;
 pub(crate) mod exprs;
 pub(crate) mod fancy_index;
 pub(crate) mod isclose;
+pub(crate) mod isin;
 pub(crate) mod ops_binary_extra;
 pub(crate) mod ops_ternary;
 pub(crate) mod pivots;

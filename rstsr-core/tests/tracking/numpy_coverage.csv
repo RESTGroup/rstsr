@@ -262,16 +262,16 @@ _core/tests/test_numeric.py,TestNonzero,test_nonzero_onedim,v2.5.2,transferred,c
 _core/tests/test_numeric.py,TestNonzero,test_nonzero_twodim,v2.5.2,transferred,core_func/searching/test_nonzero.rs::numpy_nonzero::test_nonzero_twodim,4fdfcd22ab70,2-d + eye
 _core/tests/test_numeric.py,TestNonzero,test_nonzero_float_dtypes,v2.5.2,partial,core_func/searching/test_nonzero.rs::numpy_nonzero::test_nonzero_dtypes,9c9dc2eef006,random cmp vs where; dtype sweep only
 _core/tests/test_numeric.py,TestNonzero,test_nonzero_integer_dtypes,v2.5.2,transferred,core_func/searching/test_nonzero.rs::numpy_nonzero::test_nonzero_dtypes,821192e8cd2b,int/uint/bool dtype sweep
-lib/tests/test_arraysetops.py,TestUnique,test_unique_1d,v2.5.2,transferred,core_func/set/test_set.rs::numpy_unique::test_unique_1d,92b2e2ef8049,values/indices/inverse/counts
-lib/tests/test_arraysetops.py,TestUnique,test_unique_zero_sized,v2.5.2,transferred,core_func/set/test_set.rs::numpy_unique::test_unique_zero_sized,2d58a7791448,empty outputs
-lib/tests/test_arraysetops.py,TestUnique,test_unique_nanequals,v2.5.2,transferred,core_func/set/test_set.rs::numpy_unique::test_unique_nanequals,7519fbdc1bb9,equal_nan=False -> distinct
-lib/tests/test_arraysetops.py,TestUnique,test_unique_array_api_functions,v2.5.2,transferred,core_func/set/test_set.rs::numpy_unique::test_unique_array_api_functions,440b180e5f75,array-api aliases vs np.unique
-lib/tests/test_arraysetops.py,TestUnique,test_unique_inverse_shape,v2.5.2,transferred,core_func/set/test_set.rs::numpy_unique::test_unique_inverse_shape,4884739a9e13,gh-25552 inverse shape
-lib/tests/test_arraysetops.py,TestUnique,test_unique_complex_signed_zeros,v2.5.2,transferred,core_func/set/test_set.rs::numpy_unique::test_unique_complex_signed_zeros,58306082ce9c,"signed-zero merge, len-1"
-lib/tests/test_arraysetops.py,TestSetOps,test_isin,v2.5.2,partial,core_func/set/test_set.rs::numpy_isin::test_isin,560bc095b760,multidim + empty; scalar/array-like N/A
-lib/tests/test_arraysetops.py,TestSetOps,test_isin_invert,v2.5.2,transferred,core_func/set/test_set.rs::numpy_isin::test_isin_invert,dc9ec81df7e3,invert == not isin
-lib/tests/test_arraysetops.py,TestSetOps,test_isin_boolean,v2.5.2,transferred,core_func/set/test_set.rs::numpy_isin::test_isin_boolean,638193bd0989,bool membership
-lib/tests/test_arraysetops.py,TestSetOps,test_isin_errors,v2.5.2,partial,core_func/set/test_set.rs::numpy_isin::test_isin_errors,f16ea738eb90,kind= errors N/A; overflow case kept
+lib/tests/test_arraysetops.py,TestUnique,test_unique_1d,v2.5.2,transferred,core_func/set/test_unique.rs::numpy_unique::test_unique_1d,92b2e2ef8049,values/indices/inverse/counts
+lib/tests/test_arraysetops.py,TestUnique,test_unique_zero_sized,v2.5.2,transferred,core_func/set/test_unique.rs::numpy_unique::test_unique_zero_sized,2d58a7791448,empty outputs
+lib/tests/test_arraysetops.py,TestUnique,test_unique_nanequals,v2.5.2,transferred,core_func/set/test_unique.rs::numpy_unique::test_unique_nanequals,7519fbdc1bb9,equal_nan=False -> distinct
+lib/tests/test_arraysetops.py,TestUnique,test_unique_array_api_functions,v2.5.2,transferred,core_func/set/test_unique.rs::numpy_unique::test_unique_array_api_functions,440b180e5f75,array-api aliases vs np.unique
+lib/tests/test_arraysetops.py,TestUnique,test_unique_inverse_shape,v2.5.2,transferred,core_func/set/test_unique.rs::numpy_unique::test_unique_inverse_shape,4884739a9e13,gh-25552 inverse shape
+lib/tests/test_arraysetops.py,TestUnique,test_unique_complex_signed_zeros,v2.5.2,transferred,core_func/set/test_unique.rs::numpy_unique::test_unique_complex_signed_zeros,58306082ce9c,"signed-zero merge, len-1"
+lib/tests/test_arraysetops.py,TestSetOps,test_isin,v2.5.2,partial,core_func/set/test_isin.rs::numpy_isin::test_isin,560bc095b760,multidim + empty; scalar/array-like N/A
+lib/tests/test_arraysetops.py,TestSetOps,test_isin_invert,v2.5.2,transferred,core_func/set/test_isin.rs::numpy_isin::test_isin_invert,dc9ec81df7e3,invert == not isin
+lib/tests/test_arraysetops.py,TestSetOps,test_isin_boolean,v2.5.2,transferred,core_func/set/test_isin.rs::numpy_isin::test_isin_boolean,638193bd0989,bool membership
+lib/tests/test_arraysetops.py,TestSetOps,test_isin_errors,v2.5.2,partial,core_func/set/test_isin.rs::numpy_isin::test_isin_errors,f16ea738eb90,kind= errors N/A; overflow case kept
 lib/tests/test_shape_base.py,TestTakeAlongAxis,test_argequivalent,v2.5.2,transferred,core_func/indexing/test_take_along_axis_sort.rs::numpy_take_along_axis::test_argequivalent,81dd863cbe4e,gather(argsort)==sort per axis
 lib/tests/test_shape_base.py,TestTakeAlongAxis,test_invalid,v2.5.2,partial,core_func/indexing/test_take_along_axis.rs::numpy_take_along_axis::test_invalid,9c4b0954ea06,bool/float idx + axis=None N/A
 lib/tests/test_shape_base.py,TestTakeAlongAxis,test_empty,v2.5.2,transferred,core_func/indexing/test_take_along_axis.rs::numpy_take_along_axis::test_empty,005880ceeb2d,empty middle axis

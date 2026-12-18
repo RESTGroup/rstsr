@@ -50,6 +50,7 @@ pub mod error;
 pub mod event;
 pub mod flags;
 pub mod format;
+pub mod isin_ops;
 pub mod kernel;
 pub(crate) mod kernels;
 pub mod linalg;
