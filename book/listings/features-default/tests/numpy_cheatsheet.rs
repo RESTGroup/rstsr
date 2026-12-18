@@ -17,7 +17,7 @@ fn example_print_set_max_print() {
 
 #[test]
 fn example_asarray_nested() {
-    // ANCHOR: example_asarray_nested
+    // ANCHOR: example_asarray_nested_flatten
     let device = DeviceFaer::default();
     let l = vec![vec![0, 1, 2], vec![3, 4, 5]];
     let a = rt::asarray((&l, &device));
@@ -25,9 +25,7 @@ fn example_asarray_nested() {
     // [ [0, 1, 2] [3, 4, 5]]
     // 1-Dim (dyn), contiguous: CcFf
     // shape: [2], stride: [1], offset: 0
-    // ANCHOR_END: example_asarray_nested
 
-    // ANCHOR: example_asarray_nested_flatten
     let nrows = l.len();
     let ncols = l[0].len(); // may panic if l is empty
     let l = l.iter().flatten().cloned().collect::<Vec<i32>>();
@@ -42,28 +40,24 @@ fn example_asarray_nested() {
 
 #[test]
 fn example_reshape_order_f() {
-    let device = DeviceFaer::default();
     // ANCHOR: example_reshape_order_f_01
-    // RSTSR way (1)
+    let device = DeviceFaer::default();
     // assuming device.default_order() == RowMajor
     let a = rt::arange((24, &device)).into_shape((2, 3, 4));
     let b = a.t().change_shape((6, 4)).into_reverse_axes();
     // ANCHOR_END: example_reshape_order_f_01
     println!("{b:?}");
 
-    // ANCHOR: example_reshape_order_f_02
     // RSTSR way (2)
     let mut device = a.device().clone();
     device.set_default_order(ColMajor);
     let a = a.into_device(&device);
     let b = a.reshape((4, 6));
-    // ANCHOR_END: example_reshape_order_f_02
     println!("{b:?}");
 }
 
 #[test]
 fn example_blas_dgemm() {
-    // ANCHOR: example_blas_dgemm
     let device = DeviceOpenBLAS::default();
     let a = rt::arange((12.0, &device)).into_shape((3, 4)).into_flip(-1);
     let b = rt::arange((12.0, &device)).into_shape((3, 4));
@@ -82,7 +76,6 @@ fn example_blas_dgemm() {
         .unwrap()
         .run();
     println!("{c:?}");
-    // ANCHOR_END: example_blas_dgemm
 }
 
 #[test]

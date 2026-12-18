@@ -6,514 +6,1004 @@ rstsr_meta:
   rstsr_version: "0.11.0-alpha.1"
 ---
 
-import CodeBlock from '@theme/CodeBlock';
-import useBaseUrl from '@docusaurus/useBaseUrl';
-
 # NumPy-RSTSR Cheatsheet
 
-This comparison table generally assumes you have imported RSTSR via the following statement:
+A table-first quick reference for NumPy and SciPy users moving to RSTSR. Find the NumPy/SciPy spelling, read the exact RSTSR
+call, and follow the API links for detail.
 
-```rust
-use rstsr::prelude::*;
+## Assumptions
+
+- `use rstsr::prelude::*;` is in scope, and `rt::` is the facade alias.
+- Examples pass `&device` where the call requires it. Device-optional forms are marked in the row.
+- Examples assume device default order `RowMajor`.
+- Dense linear algebra rows use `rt::linalg::*` with the `linalg` feature.
+- Most functions have a fallible twin: `foo` panics, `foo_f` returns `rt::Result`. Rows show the infallible form.
+
+## Three surprises for NumPy users
+
+1. Many calls take a tuple argument group instead of keyword arguments, for example `rt::full(([2, 3], 7, &device))`.
+2. `%` is matrix multiplication. Remainder is `rt::rem`, and `%=` is elementwise remainder; CPU float `%=` keeps Rust's dividend-sign rule instead of NumPy's floored result.
+3. Ownership, layout, and device are part of the call. `&a` versus `a`, row-major versus column-major, and the device type can
+   change validity, cost, or result order.
+
+## Status legend
+
+The Status column is optional and stays blank when a row needs no caveat.
+
+| Text | Meaning |
+| --- | --- |
+| direct | same operation, no caveat beyond the assumptions |
+| different | same operation, different spelling or argument passing |
+| conditional | depends on a feature, backend, layout, or dtype |
+| not available | no supported equivalent identified |
+| RSTSR extra | RSTSR operation without a direct NumPy/SciPy counterpart |
+
+## Table of contents
+
+1. [Creation](#creation)
+2. [Indexing and assignment](#indexing-and-assignment)
+3. [Shape, layout, and broadcasting](#shape-layout-and-broadcasting)
+4. [Elementwise math, comparison, and selection](#elementwise-math-comparison-and-selection)
+5. [Reductions and scans](#reductions-and-scans)
+6. [Sorting, searching, and set](#sorting-searching-and-set)
+7. [Iteration and mapping](#iteration-and-mapping)
+8. [Ownership, views, and device conversion](#ownership-views-and-device-conversion)
+9. [Dtype, inspection, and printing](#dtype-inspection-and-printing)
+10. [Core array-API linear algebra](#core-array-api-linear-algebra)
+11. [Einsum](#einsum)
+12. [Dense linear algebra](#dense-linear-algebra)
+13. [Miscellaneous and optional surfaces](#miscellaneous-and-optional-surfaces)
+
+## Where to read more
+
+- [API specification](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)
+- [Array API implementation status](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html)
+- [Crate cheatsheet module](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html)
+- Book: [installation and first steps](./fundamentals/00-installation.mdx),
+  [structure and ownership](./fundamentals/02-structure_and_ownership.mdx),
+  [tensor and Rust type conversion](./fundamentals/03-tensor_rust_conversion.mdx),
+  [indexing](./fundamentals/04-indexing.mdx), [row/column major order](./order-issue.mdx)
+
+## Creation {#creation}
+
+Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### From Rust data and buffers
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.array(l)`, `np.asarray(l)` (owned) | `rt::asarray((l, &device))` | different: explicit `&device` |
+| `np.array(l)` (device optional) | `rt::asarray(vec)` | conditional: uses `DeviceCpu` |
+| `np.asarray(&l)` (view) | `rt::asarray((&l, &device))` | different: borrowed input gives a view |
+| `np.array(l)` (mutable) | `rt::asarray((&mut l, &device))` | different: mutable view |
+| `np.array(l).reshape(shape)` | `rt::asarray((l, [2, 3], &device))` | different: shape inside the tuple |
+| `np.array(3)` | `rt::from_scalar(3.0, &device)` | different: 0-d tensor built from scalar and device |
+| `np.frombuffer(buf, dtype)` | `rt::asarray((v, [n], &device))`, with `v: &[T]` | different: the caller views the buffer as `T` |
+| `np.array([[1, 2], [3, 4]])` | `rt::tensor_from_nested!([[1, 2], [3, 4]], &device)` | different: prototyping aid, limit use unless very necessary |
+
+Device coverage: mixed; device-optional forms and `tensor_from_nested!` bind to `DeviceCpu`; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+Nested `Vec<Vec<_>>` gives a 1-D tensor. Flatten first, or use `tensor_from_nested!`:
+
+```rust file=numpy_cheatsheet anchor=example_asarray_nested_flatten
 ```
 
-The `rt` module contains most structs and functions of RSTSR. The above statement also imports most traits needed when using RSTSR.
+### Special constructors
 
-We also assume users have enabled necessary cargo features in their Cargo.toml file:
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.zeros(shape)` | `rt::zeros(([2, 3], &device))` | |
+| `np.ones(shape)` | `rt::ones(([2, 3], &device))` | |
+| `np.full(shape, 7)` | `rt::full(([2, 3], 7, &device))` | |
+| `np.zeros(shape, order="F")` | `rt::zeros(([2, 3].f(), &device))` | different: layout literal instead of `order=` |
+| `np.eye(3)` | `rt::eye((3, &device))`<br/>`rt::eye((r, c, k, &device))` | different: non-square shape or nonzero offset needs the 4-tuple |
+| `np.identity(3)` | `rt::eye((3, &device))` | different: no separate `identity` name |
+| `np.empty(shape)` | `rt::empty(([2, 3], &device))` | conditional: `unsafe`, see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) |
+| `np.empty_like(a)` | `rt::empty_like(&a)` | conditional: `unsafe` |
+| uninitialized buffer (two-phase) | `rt::uninit(([2, 3], &device))`<br/>`assume_init` | RSTSR extra: `MaybeUninit` storage; `assume_init` is `unsafe` |
 
-```toml
-rstsr = { version = "0.11.0-alpha.1", features = ["linalg", "faer", "openblas"] }
+### Sequences and grids
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.arange(6.0)` | `rt::arange((6.0, &device))`<br/>`rt::arange((start, stop, step, &device))` | different: the first positional argument is `stop` |
+| `np.linspace(0.0, 1.0, 5)` | `rt::linspace((0.0, 1.0, 5, &device))` | different: `num` is required |
+| `np.meshgrid(x, y)` | `rt::meshgrid((tensors, "xy", true))` | different: `indexing` and `copy` in the tuple, returns `Vec` |
+
+### From existing tensors
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.zeros_like(a)` | `a.zeros_like()`<br/>`rt::zeros_like(&a)` | different: the free function takes `&a` |
+| `np.ones_like(a)` | `a.ones_like()`<br/>`rt::ones_like(&a)` | |
+| `np.full_like(a, v)` | `a.full_like(v)`<br/>`rt::full_like((&a, v))` | |
+| `np.tril(a)` | `a.tril()`<br/>`rt::tril(&a)`<br/>`rt::tril((&a, k))` | different: owned input is masked in place, borrowed input copies |
+| `np.triu(a)` | `a.triu()`<br/>`rt::triu(&a)`<br/>`rt::triu((&a, k))` | different: same ownership rule |
+| `np.diag(a)` | `a.diag()`<br/>`rt::diag(&a)`<br/>`rt::diag((&a, k))` | different: 2-D extracts, 1-D builds |
+
+### Index grids and function or IO constructors
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.fromfunction(f, shape)` | `rt::arange((n, &device)).into_shape(shape).mapv(f)` | different: `f` receives one flat index in device order, not per-axis coordinates |
+| `np.fromiter(it, dtype)` | (none) | not available: nearest build a `Vec`, then `rt::asarray((v, &device))` |
+| `np.loadtxt(path)` | (none) | not available: nearest build a `Vec`, then `rt::asarray((v, &device))` |
+| `np.triu_indices(n)` | (none) | not available: nearest `pack_triu` / `pack_tri(&a, Upper)` (packs values) or a triangle mask with `nonzero` |
+| `np.tril_indices(n)` | (none) | not available: nearest `pack_tril` / `pack_tri(&a, Lower)` (packs values) or a triangle mask with `nonzero` |
+
+## Indexing and assignment {#indexing-and-assignment}
+
+Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Element and slice indexing
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a[1, 4]` | `a[[1, 4]]` | different: `[]` takes a multi-index, no slice syntax |
+| `a[1, 4] = 3` | `a[[1, 4]] = 3` | |
+| `a[2]` | `a.i(2)` | different: view, never copies |
+| `a[:, 3]` | `a.i((.., 3))` | |
+| `a[2:6]` | `a.i(2..6)` | different: exclusive Rust ranges |
+| `a[0:2, 2:4]` | `a.i((0..2, 2..4))` | |
+| `a[..., -1]` | `a.i((Ellipsis, -1))` | |
+| `a[:, None]` | `a.i((.., None))` | different: `None` inserts an axis |
+| `a[2:10:2]` | `a.i(slice!(2, 10, 2))` | different: a step needs `slice!` |
+| `a[::-1]` | `a.i(slice!(None, None, -1))` | different: a negative step needs `slice!` |
+| `np.s_[...]` style helpers | `a.i(indexer)`<br/>`a.i_mut(indexer)`<br/>`a.into_slice(indexer)` | different: associated slicing methods; `into_slice` consumes the tensor |
+
+`i` and `i_mut` are aliases of the associated methods `slice` and `slice_mut`; `rt::slice` and `rt::slice_mut` are their free-function equivalents, and `into_slice` is consuming. The `slice!(...)` macro constructs an indexer (notably to specify a step) and is not the `slice` function.
+
+Gather order and duplicate-index winners follow the device default order.
+
+### Advanced and array indexing
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a[idx_array]` | `a.array_index([2, 0])` | different: copy (`TensorCow`) |
+| `a[idx1, idx2]` | `a.array_index(([2, 0], [1, 3]))` | |
+| `a[:, idx]` | `a.array_index((.., [3, 1]))` | |
+| `np.take(a, idx, axis)` | `rt::take(&a, idx, axis)`<br/>`a.index_select(axis, idx)` | different: axis is required, result is a copy |
+| `np.take_along_axis(a, idx, axis)` | `a.take_along_axis(&idx, -1)` | different: `idx` must be `Tensor<isize>` |
+| `a[mask]` (whole tensor) | `a.mask_select(&mask)`<br/>`a.array_index(&mask)` | different: flattened copy in device order; `array_index(&mask)` matches when `mask` has the same rank and axis sizes as `a` |
+| `a[:, mask]` | `a.bool_select(1, mask)`<br/>`a.array_index((.., &mask))` | different: mask along one axis; `array_index((.., &mask))` matches the 2-D `a[:, mask]` form |
+
+`mask_select`, `bool_select`, and `array_index` are not interchangeable: `bool_select` masks one axis, `mask_select` accepts a mask matching the leading axes, and `array_index` treats a boolean mask as its `nonzero` coordinates, consuming `ndim(mask)` axes that must match exactly. The `array_index` alternatives in the two mask rows cover only those overlapping cases. Their carriers also differ: `bool_select` takes a host `bool` array or `Vec`, `mask_select` a `bool` tensor, and `array_index` either.
+
+### Assignment and scatter
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a[:, 3] = b` | `a.i_mut((.., 3)).assign(&b)` | different: assign through a mutable view |
+| `a[2:] += b` | `a.i_mut(2..).add_assign(&b)` | different: resolves through `core::ops` |
+| `a[...] = v` | `a.i_mut(..).fill(v)` | different: fill through a view |
+| `a[idx] = value` | `a.array_index_assign(indexer, value)` | different: last-write-wins in device order |
+| `np.put_along_axis(a, idx, v, axis)` | `a.put_along_axis(&idx, &v, axis)` | different: argument order is indices, values, axis; `idx` must be `Tensor<isize>` |
+| `np.put(a, idx, v)` | `a.index_put(axis, indices, value)` | different: axis-indexed scatter, no flat `put` |
+| `a[mask] = value` | `a.mask_assign(&mask, value)` | different: strict post-broadcast shape |
+| `a[mask] = scalar` | `a.mask_fill(&mask, scalar)` | |
+
+### Diagonal views
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.diagonal(a, offset, axis1, axis2)` | `a.diagonal(0)`<br/>`a.diagonal((offset, axis1, axis2))` | different: both are views; NumPy's is read-only, use `diagonal_mut` for writes |
+| write to a diagonal | `a.diagonal_mut(0)` | RSTSR extra: mutable diagonal view |
+| `np.fill_diagonal(a, d)` | `a.diagonal_mut(0).assign(&d)` | different: NumPy accepts any `ndim >= 2` and repeats `d`; RSTSR `assign` needs `d` broadcastable to the diagonal length |
+| consuming diagonal | `a.into_diagonal(...)` | RSTSR extra |
+
+### Missing indexing helpers
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.compress(a, cond)` | (none) | not available: nearest `bool_select` / `mask_select` with `array_index` |
+| `np.extract(cond, a)` | (none) | not available: nearest `mask_select` with `array_index` |
+| `np.choose(idx, choices)` | (none) | not available: nearest nested `r#where` |
+| `np.select(conds, choices)` | (none) | not available: nearest nested `r#where` |
+| `np.place(a, mask, vals)` | (none) | not available |
+| `np.ix_(a, b)` | (none) | not available: nearest `meshgrid` |
+| `np.indices(dims)` | (none) | not available: nearest `meshgrid` |
+| `np.unravel_index(idx, shape)` | (none) | not available: nearest `a.unraveled_argmin()` / `a.unraveled_argmax()` |
+| `np.ravel_multi_index(idx, shape)` | (none) | not available |
+| `np.argwhere(a)` | (none) | not available: nearest `nonzero()` per-axis indices |
+| `np.flatnonzero(a)` | (none) | not available: nearest `nonzero()` per-axis indices |
+
+## Shape, layout, and broadcasting {#shape-layout-and-broadcasting}
+
+### Reshape and flatten
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.reshape(3, 4)` | `a.reshape((3, 4))` | different: default order is the device default order, not `C` |
+| `a.reshape(-1)` | `a.reshape(-1)` | different: returns `TensorCow`, a view when the layout is compatible, else a copy |
+| `np.ravel(a)` | `a.reshape(-1)` | different: same call; view when the layout is compatible, else a copy |
+| `a.flatten()` | `a.into_shape([-1])`<br/>`a.to_owned().into_shape([-1])` | different: no `flatten` name; `into_shape` consumes and may reuse the buffer, `to_owned().into_shape([-1])` makes an independent copy |
+| `np.reshape(a, shape, order="F")` | `a.reshape_with_args([3, 4], ColMajor)` | different: no `order=`; `reshape_with_args` reads and writes in `ColMajor` |
+| `np.reshape(a, shape, copy=False)` | `a.to_compatible_shape([3, 4], RowMajor)`<br/>`rt::to_compatible_shape(&a, [3, 4], None)` | different: always a view, panics when the layout is incompatible; `order` argument is required |
+| reshape with keyword-like options | `a.reshape_with_args([3, 4], (ColMajor, false))`<br/>`rt::reshape_with_args(&a, [3, 4], true)` | different: `(order, copy)` argument group; `copy = false` panics when a copy is needed |
+| ownership prefixes | `a.to_shape(shape)`<br/>`a.change_shape(shape)`<br/>`a.into_shape(shape)` | RSTSR extra: `to_shape` borrows (`TensorCow`), `change_shape` consumes (`TensorCow`), `into_shape` consumes (owned `Tensor`) |
+| view-reshape predicate | `a.reshapeable_without_copy([3, 4], None)` | RSTSR extra: returns `Result<Option<Layout>>` (`None` means a copy is needed), not a bool |
+| `np.ravel(a, order="A")`, `order="K"` | (none) | not available: only `RowMajor` / `ColMajor` |
+
+Each device has its own default order (`RowMajor` or `ColMajor`). `reshape` reads and writes values in that device order; devices with different defaults can therefore produce different value orders for the same logical input. When porting NumPy `order` semantics, use `reshape_with_args` with an explicit `RowMajor` or `ColMajor` order. Reshape is not a layout conversion: `reshape` changes shape under the chosen order, while `to_layout` / `to_contig` change the layout.
+
+Order-F reshape on a row-major device, as a composition:
+
+```rust file=numpy_cheatsheet anchor=example_reshape_order_f_01
 ```
 
-:::info Trait-based Rust Overloading Differs from Other Languages
+### Axis moves
 
-Many RSTSR functions use traits for overloading:
-- Functions with single parameters only need one set of parentheses;
-- Functions with two or more parameters require passing arguments through tuples, thus needing two sets of parentheses.
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.T` | `a.t()`<br/>`a.reverse_axes()` | different: view reversing all axes |
+| `np.transpose(a, axes)` | `a.transpose([1, 0, 2])`<br/>`rt::transpose(&a, [1, 0, 2])` | different: view; `None` reverses all axes |
+| `np.permute_dims(a, axes)` | `a.permute_dims(axes)`<br/>`rt::permute_dims(&a, axes)` | different: alias of `transpose` |
+| `np.swapaxes(a, 1, 2)` | `a.swapaxes(1, 2)`<br/>`rt::swapaxes(&a, 1, 2)` | |
+| `np.moveaxis(a, 0, 2)` | `a.moveaxis(0, 2)`<br/>`rt::moveaxis(&a, 0, 2)` | |
+| `np.squeeze(a, axis)` | `a.squeeze(2)`<br/>`a.squeeze(None)` | different: the axis argument is required; `None` squeezes all size-1 axes |
+| `np.expand_dims(a, 2)` | `a.expand_dims(2)`<br/>`a.unsqueeze(2)` | different: `unsqueeze` is an alias |
+| `np.flip(a, axis)` | `a.flip(2)`<br/>`a.flip(None)` | different: the axis argument is required; `None` flips all axes |
 
-The double parentheses syntax may confuse both Rust users and those coming from other languages, but we believe there's currently no better solution. We expect true overloading in Rust may become possible when [rust#29625](https://github.com/rust-lang/rust/issues/29625) stabilizes.
+### Layout and contiguity
 
-:::
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.ascontiguousarray(a)` | `rt::to_contig(&a, RowMajor)`<br/>`a.to_contig(RowMajor)` | different: `TensorCow`, copies only when needed |
+| `np.asfortranarray(a)` | `rt::to_contig(&a, ColMajor)` | different: `TensorCow`, copies only when needed |
+| contiguity with consume | `rt::change_contig(a, order)`<br/>`rt::into_contig(a, order)` | RSTSR extra: `change_` consumes and returns `TensorCow`, `into_` consumes and returns an owned `Tensor` |
+| preferred contiguous layout | `rt::to_prefer(&a, order)` | RSTSR extra: view when the strides are already order-preferred (`c_prefer` / `f_prefer`), else copy |
+| explicit layout | `a.to_layout([3, 4].f())` | different: `Layout` value (shape, strides, offset) instead of `order=`; logical element order is kept |
+| dimension marker change | `a.to_dim::<Ix2>()`<br/>`a.to_dyn()`<br/>`a.into_dim::<Ix2>()`<br/>`a.into_dyn()` | RSTSR extra: `to_` borrows (view), `into_` consumes |
 
-:::info Error Handling
+### Broadcasting
 
-RSTSR provides error handling capabilities.
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.broadcast_to(a, shape)` | `a.to_broadcast(vec![2, 3])`<br/>`rt::broadcast_to(&a, vec![2, 3])` | different: stride-0 view; the shape is a `Dim` value, so it has no negative entries |
+| owned broadcast | `a.into_broadcast(vec![2, 3])` | RSTSR extra: consumes the tensor and keeps its storage |
+| `np.broadcast_arrays(a, b)` | `rt::broadcast_arrays([&a, &b])`<br/>`rt::broadcast_arrays(vec![a, b])` | different: returns `Vec`; reference inputs give views, owned inputs give owned stride-0 tensors; `IxD` inputs only |
+| `np.broadcast_shapes(*shapes)` | `rt::broadcast_shapes(&[vec![2, 3], vec![3]], RowMajor)` | different: explicit order, no varargs; `ColMajor` aligns from the left |
+| `np.broadcast` object | (none) | not available: nearest `broadcast_shapes` + `to_broadcast` |
 
-Most error-handling functions have an `_f` suffix; for example, `rt::zeros` will panic on errors, while `rt::zeros_f` returns manageable `rt::Result`.
+### Joining and repeating
 
-:::
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.concatenate([a, b], axis)` | `rt::concat([&a, &b])`<br/>`rt::concat(([&a, &b], 1))` | different: axis defaults to `0`, no `axis=None` flatten; owned result |
+| `np.concatenate` (alias spelling) | `rt::concatenate(([&a, &b], 1))` | different: alias of `concat` |
+| `np.stack([a, b], axis)` | `rt::stack([&a, &b])`<br/>`rt::stack(([&a, &b], 1))` | different: axis defaults to `0`; owned result |
+| `np.hstack([a, b])` | `rt::hstack([&a, &b])` | different: one sequence argument |
+| `np.vstack([a, b])` | `rt::vstack([&a, &b])` | different: one sequence argument |
+| `np.unstack(a, axis)` | `rt::unstack(&a)`<br/>`rt::unstack((&a, 1))` | different: returns `Vec` of views sharing the input; axis defaults to `0` |
+| `np.repeat(a, repeats, axis)` | `a.repeat((2, None))`<br/>`rt::repeat(&a, ([2, 1], 0))` | different: `(repeats, axis)` tuple; `None` flattens in the device default order; owned result |
+| `np.tile(a, reps)` | `a.tile([2, 2])`<br/>`rt::tile(&a, [2, 2])` | different: owned copy |
+| `np.roll(a, shift, axis)` | `a.roll((2, None))`<br/>`rt::roll(&a, (2, 0))` | different: `(shift, axis)` tuple; `None` flattens in the device default order; owned result |
+| `np.atleast_1d(a)` | `rt::atleast_1d(&a)`<br/>`a.atleast_1d()`<br/>`a.into_atleast_1d()` | different: borrowing forms are views, `into_` forms consume |
+| `np.atleast_2d(a)` | `rt::atleast_2d(&a)`<br/>`a.atleast_2d()`<br/>`a.into_atleast_2d()` | different: borrowing forms are views, `into_` forms consume |
+| `np.atleast_3d(a)` | `rt::atleast_3d(&a)`<br/>`a.atleast_3d()`<br/>`a.into_atleast_3d()` | different: borrowing forms are views, `into_` forms consume |
 
-## Common Non-computational Operations
+### Missing shape helpers
 
-These are operations frequently needed by users.
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.split(a, n)` | (none) | not available: nearest `unstack`, or `i` / `slice` + `into_shape` |
+| `np.array_split(a, n)` | (none) | not available: nearest `unstack`, or `i` / `slice` + `into_shape` |
+| `np.hsplit(a, n)` | (none) | not available: nearest `unstack`, or `i` / `slice` + `into_shape` |
+| `np.vsplit(a, n)` | (none) | not available: nearest `unstack`, or `i` / `slice` + `into_shape` |
+| `np.dsplit(a, n)` | (none) | not available: nearest `unstack`, or `i` / `slice` + `into_shape` |
+| `np.pad(a, pad_width)` | (none) | not available: nearest `concat` with `zeros` / `full`, or slice assignment |
+| `np.rot90(a)` | (none) | not available: nearest `transpose` + `flip` composition |
+| `np.resize(a, shape)` | (none) | not available: nearest `tile` + slice, or `repeat` + `reshape` |
 
-### Printing Tensors
+## Elementwise math, comparison, and selection {#elementwise-math-comparison-and-selection}
 
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `print(a)` | `println!("{a}")` | Prints tensor (by default shows only first/last 3 elements when any dimension exceeds 8 elements)[^1] |
-|  | `println!("{a:?}")` | Also prints shape/stride/offset info, device info, and concrete type |
-|  | `println!("{a:16.8}")` | Each element printed with 16 chars width and 8 decimal places |
+Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
 
-[^1]: For larger tensors, if you want to print more than the default 3 elements (`MIN_PRINT`) when dimensions exceed 8 elements (`MAX_PRINT`), you can modify static variables. Example for printing up to 10 elements:
+### Arithmetic
 
-    ```rust file=numpy_cheatsheet anchor=example_print_set_max_print
-    ```
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a + b` | `&a + &b`<br/>`a + &b` (consumes `a`) | different: operands must share a dtype (native Rust `Op`); an owned operand may reuse its buffer |
+| `a - b` | `&a - &b` | different: operands must share a dtype (native Rust `Op`); an owned operand may reuse its buffer |
+| `a * b` | `&a * &b` | different: operands must share a dtype (native Rust `Op`); an owned operand may reuse its buffer |
+| `a / b` | `&a / &b` | different: operands must share a dtype (native Rust `Op`); integer `/` truncates and keeps the dtype, cast to float for NumPy true division; an owned operand may reuse its buffer |
+| `np.add(a, b)` | `rt::add(&a, &b)`<br/>`a.add(&b)` | different: `a.add(&b)` is the inherent borrow method, same route as `rt::add(&a, &b)`; an owned operator form such as `a + &b` consumes `a` |
+| `np.subtract(a, b)` | `rt::sub(&a, &b)` | |
+| `np.multiply(a, b)` | `rt::mul(&a, &b)` | |
+| `np.divide(a, b)` | `rt::div(&a, &b)` | different: integer `/` truncates and keeps the dtype, cast to float for NumPy true division |
+| `np.add(a, b, out=c)` | `rt::add_with_output(&a, &b, &mut c)` | different: free function only; the output must not be a broadcast layout |
+| `a + 1` | `&a + 1`<br/>`a * 2.0`<br/>`a / 2` | different: the scalar converts into the tensor dtype (`T: From<S>`) and the result keeps it; no weak-scalar promotion; integer `a / 2` truncates |
+| `a ** b`, `np.power(a, b)` | `rt::pow(&a, &b)`<br/>`a.pow(&b)` | different: no `**` operator; promotes mixed dtypes; an integer base with a negative integer exponent errors |
+| `np.floor_divide(a, b)`, `a // b` | `rt::floor_divide(&a, &b)`<br/>`a.floor_divide(&b)` | different: no `//` operator; floored like NumPy and promotes mixed dtypes; integer `/` truncates toward zero |
+| `np.remainder(a, b)`, `np.mod(a, b)` | `rt::rem(&a, &b)` | different: `%` is matmul and `%=` is elementwise remainder<br/>borrowed float form is floored like NumPy, integer form keeps Rust `%`<br/>CPU consuming and in-place float routes keep Rust `%`; use `rt::rem` for the NumPy result |
+| `a += b` | `c += &b`<br/>`rt::add_assign(&mut c, &b)`<br/>`a.i_mut(2..).add_assign(&b)` | different: assignment through a view; the destination must not be a broadcast layout |
+| `a %= b` | `c %= &b`<br/>`rt::rem_assign(&mut c, &b)` | different: elementwise remainder assignment; the destination must not be a broadcast layout; CPU float `%=` / `rem_assign` keep Rust `%` (dividend sign), unlike NumPy's floored `%=`; `rt::rem` gives the NumPy result |
+| `np.divmod(a, b)` | (none) | not available: nearest `floor_divide` + `rem` |
+| `np.modf(a)` | (none) | not available: nearest `trunc` with subtraction |
+| `np.frexp(a)` | (none) | not available |
+| `np.ldexp(a, b)` | (none) | not available |
 
-### Outputting Layout Information
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
 
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a.shape` | `a.shape()` | Shape information |
-| `a.strides` | `a.stride()` | Stride for each dimension[^2] |
-| No equivalent | `a.offset()` | Number of elements between the start of the underlying data and the first tensor element |
-| `a.ctypes.data` | `a.raw().as_ptr().add(a.offset())` | Pointer to first element in memory[^3] |
-| `a.ndim` | `a.ndim()` | Dimensionality |
-| `a.flags.c_contiguous` | `a.c_contig()` | Whether row-major contiguous |
-| `a.flags.f_contiguous` | `a.f_contig()` | Whether column-major contiguous |
-| No equivalent | `a.c_prefer()` | Whether row-major with strided continuity[^4] |
-| No equivalent | `a.f_prefer()` | Whether column-major with strided continuity[^4] |
-| No equivalent | `a.layout()` | Outputs complete layout information |
+### Mixed-dtype promotion
 
-[^2]: RSTSR and NumPy conventions differ here. RSTSR stride counts elements; most contiguous dimension has stride 1. NumPy stride counts bytes; for `np.float32`, most contiguous dimension has stride 4; for `np.float64`, stride 8.
-[^3]: Pointer handling differs between RSTSR and NumPy. NumPy pointers always point to tensor's first element. RSTSR pointers point to underlying data's first element, offset by `a.offset()` from tensor's first element.
-[^4]: "Strided continuity" means while the tensor itself isn't contiguous, each dimension is contiguous. Submatrices of large contiguous matrices are strided-contiguous; in column-major BLAS calls, this appears as leading dimension being larger than actual row count. Thus, column-major strided-contiguous (`f_prefer`) matrices can be used directly in BLAS without copying. Some BLAS routines like GEMM can also handle row-major strided-contiguous (`c_prefer`) cases via transpose parameters.
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.add(a, b)` with mixed dtypes | `rt::ext_add(&a, &b)` | different: explicit promotion to the common dtype, non-idiomatic in Rust |
+| `np.subtract(a, b)` with mixed dtypes | `rt::ext_sub(&a, &b)` | different: explicit promotion to the common dtype, non-idiomatic in Rust |
+| `np.multiply(a, b)` with mixed dtypes | `rt::ext_mul(&a, &b)` | different: explicit promotion to the common dtype, non-idiomatic in Rust |
+| `np.divide(a, b)` with mixed dtypes | `rt::ext_div(&a, &b)` | different: explicit promotion to the common dtype, non-idiomatic in Rust |
+| `np.bitwise_and(a, b)` with mixed dtypes | `rt::ext_bitand(&a, &b)` | different: explicit promotion to the common dtype |
+| `np.bitwise_or(a, b)` with mixed dtypes | `rt::ext_bitor(&a, &b)` | different: explicit promotion to the common dtype |
+| `np.bitwise_xor(a, b)` with mixed dtypes | `rt::ext_bitxor(&a, &b)` | different: explicit promotion to the common dtype |
+| `np.left_shift(a, b)` with mixed dtypes | `rt::ext_shl(&a, &b)` | different: follows array-API bit-width rules, not Rust shift masking |
+| `np.right_shift(a, b)` with mixed dtypes | `rt::ext_shr(&a, &b)` | different: follows array-API bit-width rules, not Rust shift masking |
+| unsigned negation | `rt::ext_neg(&a)`<br/>`a.ext_neg()` | different: wraps modulo 2^N |
 
-## Tensor Creation
+### Unary math
 
-Tensor creation includes three scenarios: creating special tensors, creating new tensors from existing ones, and creating from Rust types like `Vec<T>`, `&[T]`, `&mut [T]`. For the latter, see [Tensor-Rust Type Conversion](./fundamentals/tensor_rust_conversion) for details.
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.negative(a)` | `-a`<br/>`rt::neg(&a)`<br/>`a.neg()` | |
+| `np.positive(a)` | `rt::positive(&a)`<br/>`a.positive()` | different: no unary `+` operator |
+| `np.invert(a)`, `~a` | `!a`<br/>`rt::not(&a)`<br/>`a.not()` | different: bitwise NOT for ints, logical NOT for bool |
+| `np.abs(a)` | `a.abs()` | |
+| `np.sign(a)` | `a.sign()` | |
+| `np.signbit(a)` | `a.signbit()` | |
+| `np.ceil(a)` | `a.ceil()` | |
+| `np.floor(a)` | `a.floor()` | |
+| `np.trunc(a)` | `a.trunc()` | |
+| `np.round(a)` | `a.round()` | |
+| `np.exp(a)` | `a.exp()` | |
+| `np.expm1(a)` | `a.expm1()` | |
+| `np.log(a)` | `a.log()` | |
+| `np.log2(a)` | `a.log2()` | |
+| `np.log10(a)` | `a.log10()` | |
+| `np.log1p(a)` | `a.log1p()` | |
+| `np.sqrt(a)` | `a.sqrt()` | |
+| `np.square(a)` | `a.square()` | |
+| `np.sin(a)` | `a.sin()` | |
+| `np.cos(a)` | `a.cos()` | |
+| `np.tan(a)` | `a.tan()` | |
+| `np.arcsin(a)` | `a.asin()` | different: spelling |
+| `np.arccos(a)` | `a.acos()` | different: spelling |
+| `np.arctan(a)` | `a.atan()` | different: spelling |
+| `np.sinh(a)` | `a.sinh()` | |
+| `np.cosh(a)` | `a.cosh()` | |
+| `np.tanh(a)` | `a.tanh()` | |
+| `np.arcsinh(a)` | `a.asinh()` | different: spelling |
+| `np.arccosh(a)` | `a.acosh()` | different: spelling |
+| `np.arctanh(a)` | `a.atanh()` | different: spelling |
+| `np.real(a)` | `a.real()` | |
+| `np.imag(a)` | `a.imag()` | |
+| `np.conj(a)` | `a.conj()` | |
+| `np.isnan(a)` | `a.is_nan()` | different: name |
+| `np.isinf(a)` | `a.is_inf()` | different: name |
+| `np.isfinite(a)` | `a.is_finite()` | different: name |
+| `np.reciprocal(a)`, `1 / a` | `rt::reciprocal(&a)`<br/>`rt::inv(&a)`<br/>`a.inv()` | different: elementwise; no `a.reciprocal()` in the prelude; matrix inverse is `rt::linalg::inv` |
 
-### Device Parameter `device`
+Every row also has a free-function twin `rt::f(&a)`. On an owned `Tensor`, `a.f()` consumes and may reuse the storage only when the output dtype matches the input (and the layout is not broadcast); dtype-changing forms such as `a.is_nan()`, `a.real()`, and `a.abs()` on complex input use the borrowed route (`(&a).real()`, `(&a).abs()`). `(&a).f()` and `rt::f(&a)` always borrow.
 
-For device parameters, users typically use default constructors. For `DeviceFaer`:
+### Comparison and logical
 
-```rust
-let device = DeviceFaer::default();
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a > b` | `a.greater(&b)`<br/>`a.gt(&b)`<br/>`a.greater(2)` | different: no `PartialOrd` on tensors; returns `Tensor<bool>` and promotes mixed dtypes |
+| `a >= b` | `a.greater_equal(&b)`<br/>`a.ge(&b)` | different: same as `greater` |
+| `a < b` | `a.less(&b)`<br/>`a.lt(&b)` | different: same as `greater` |
+| `a <= b` | `a.less_equal(&b)`<br/>`a.le(&b)` | different: same as `greater` |
+| `a == b` | `a.equal(&b)`<br/>`a.eq(&b)` | different: `a == b` does not compile (no `PartialEq` on tensors) |
+| `a != b` | `a.not_equal(&b)`<br/>`a.ne(&b)` | different: same as `equal` |
+| `np.logical_and(a, b)` | `&a & &b` | different: bitwise operator on `Tensor<bool>`; no `logical_*` names |
+| `np.logical_or(a, b)` | `&a \| &b` | different: bitwise operator on `Tensor<bool>`; no `logical_*` names |
+| `np.logical_xor(a, b)` | `&a ^ &b` | different: bitwise operator on `Tensor<bool>`; no `logical_*` names |
+| `np.logical_not(a)` | `!a`<br/>`rt::not(&a)` | different: bitwise NOT on `Tensor<bool>`; no `logical_*` names |
+| `np.array_equal(a, b)` | (none) | not available: nearest compare `to_vec()`, or `allclose` with zero tolerances |
+| `np.array_equiv(a, b)` | (none) | not available: nearest compare `to_vec()`, or `allclose` with zero tolerances |
+
+Aliases fold into the rows above: `greater_than`, `greater_equal_to`, `less_than`, `less_equal_to`, `equal_than`, `not_equal_to`.
+
+### Selection
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.where(c, x, y)` | `c.r#where(&x, &y)`<br/>`rt::r#where(&c, &x, &y)` | different: raw identifier; the condition must be `Tensor<bool>`; scalar `x` / `y` are allowed and promote |
+| `np.where(c)` (indices) | `a.nonzero()`<br/>`rt::nonzero(&a)` | different: one-argument form absent; returns `Vec` of `usize` index tensors, one per axis |
+| `np.clip(a, lo, hi)` | `a.clip((lo, hi))`<br/>`rt::clip(&a, (lo, hi))` | different: `(lo, hi)` tuple with `None` for an absent bound; out-of-place only |
+| `np.maximum(a, b)` | `a.maximum(&b)`<br/>`rt::maximum(&a, &b)` | different: elementwise and NaN-propagating; promotes mixed dtypes |
+| `np.minimum(a, b)` | `a.minimum(&b)`<br/>`rt::minimum(&a, &b)` | different: elementwise and NaN-propagating; promotes mixed dtypes |
+
+### Bitwise and shifts
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.bitwise_and(a, b)` | `&a & &b`<br/>`rt::bitand(&a, &b)` | |
+| `np.bitwise_or(a, b)` | `&a \| &b`<br/>`rt::bitor(&a, &b)` | |
+| `np.bitwise_xor(a, b)` | `&a ^ &b`<br/>`rt::bitxor(&a, &b)` | |
+| `np.left_shift(a, b)` | `&a << &b`<br/>`rt::shl(&a, &b)` | different: Rust shift semantics on CPU |
+| `np.right_shift(a, b)` | `&a >> &b`<br/>`rt::shr(&a, &b)` | different: Rust shift semantics on CPU |
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Two-argument math
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.hypot(a, b)` | `rt::hypot(&a, &b)`<br/>`a.hypot(&b)` | |
+| `np.arctan2(a, b)` | `rt::atan2(&a, &b)`<br/>`a.atan2(&b)` | |
+| `np.copysign(a, b)` | `rt::copysign(&a, &b)`<br/>`a.copysign(&b)` | |
+| `np.nextafter(a, b)` | `rt::nextafter(&a, &b)` | different: free function only, `TensorNextAfterAPI` is not in the prelude |
+| `np.logaddexp(a, b)` | `rt::log_add_exp(&a, &b)`<br/>`a.log_add_exp(&b)` | different: name |
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Missing elementwise
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.exp2(a)` | (none) | not available: nearest `pow` (base 2) |
+| `np.cbrt(a)` | (none) | not available: nearest `pow` (exponent 1/3) |
+| `np.deg2rad(a)` | (none) | not available: nearest arithmetic |
+| `np.rad2deg(a)` | (none) | not available: nearest arithmetic |
+| `np.fix(a)` | (none) | not available |
+| `np.gcd(a, b)` | (none) | not available |
+| `np.lcm(a, b)` | (none) | not available |
+| `np.heaviside(a, b)` | (none) | not available |
+| `np.sinc(a)` | (none) | not available |
+| `np.i0(a)` | (none) | not available |
+| `np.spacing(a)` | (none) | not available |
+| `np.angle(a)` | (none) | not available |
+| `np.bitwise_count(a)` | (none) | not available |
+| `np.nan_to_num(a)` | (none) | not available: nearest `is_nan` + `r#where` + `clip` |
+| `np.fmax(a, b)` | (none) | not available: nearest `maximum` (NaN-propagating; only for NaN-free input) |
+| `np.fmin(a, b)` | (none) | not available: nearest `minimum` (NaN-propagating; only for NaN-free input) |
+| `np.float_power(a, b)` | `rt::pow(&a, &b)` | different: no distinct `float_power`; `pow` promotes mixed dtypes |
+
+## Reductions and scans {#reductions-and-scans}
+
+Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Basic reductions
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.sum()` | `a.sum()`<br/>`a.sum_all()` | different: undecorated form reduces all elements to a scalar |
+| `a.sum(axis=-1)` | `a.sum_axes(-1)` | |
+| `a.sum(axis=-1, keepdims=True)` | `a.sum_with_args((-1, true))` | different: `ReduceArgs` tuple `(axes, keepdims)` |
+| `a.sum(dtype=...)` | `a.sum_with_dtype::<T>(args)` | different: accumulator dtype |
+| `a.prod()` | `a.prod()`<br/>`a.prod_axes(-1)`<br/>`a.prod_all()` | |
+| `a.mean()` | `a.mean()`<br/>`a.mean_axes(-1)` | conditional: float or complex input; integers do not promote |
+| `a.var(ddof=1)` | `a.var()`<br/>`a.var_with_args(VarArgs { correction: Some(1.0), ..Default::default() })` | conditional: float or complex input; `correction` in `VarArgs`; result is the real type |
+| `a.std(ddof=1)` | `a.std()`<br/>`a.std_with_args(VarArgs { correction: Some(1.0), ..Default::default() })` | conditional: float or complex input; `correction` in `VarArgs`; result is the real type |
+| `a.min()` | `a.min()`<br/>`a.min_axes(-1)` | |
+| `a.max()` | `a.max()`<br/>`a.max_axes(-1)` | |
+| `np.linalg.norm(a)` (vector) | `a.l2_norm()`<br/>`a.l2_norm_axes(-1)` | different: vector 2-norm only; matrix norms in `rt::linalg` |
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Arg reductions
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.argmin()` | `a.argmin()`<br/>`a.argmin_axes(-1)` | |
+| `a.argmax()` | `a.argmax()`<br/>`a.argmax_axes(-1)` | |
+| `np.nanargmin(a)` | `a.nanargmin()`<br/>`a.nanargmin_axes(-1)` | |
+| `np.nanargmax(a)` | `a.nanargmax()`<br/>`a.nanargmax_axes(-1)` | |
+| `np.unravel_index(np.argmin(a))` | `a.unraveled_argmin()`<br/>`a.unraveled_argmin_axes(-1)` | different: all-element form returns a host coordinate; `_axes` returns one `usize` tensor per reduced axis |
+| `np.unravel_index(np.argmax(a))` | `a.unraveled_argmax()`<br/>`a.unraveled_argmax_axes(-1)` | different: all-element form returns a host coordinate; `_axes` returns one `usize` tensor per reduced axis |
+
+`nanargmin` and `nanargmax` skip NaN values; all-NaN input raises.
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Boolean reductions
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.all(a)` | `a.all()`<br/>`a.all_axes(-1)` | conditional: requires `Tensor<bool>` |
+| `np.any(a)` | `a.any()`<br/>`a.any_axes(-1)` | conditional: requires `Tensor<bool>` |
+| `np.count_nonzero(a)` | `a.count_nonzero()`<br/>`a.count_nonzero_axes(-1)` | different: all-element form returns `usize` |
+
+### Cumulative scans
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.cumsum(a)` | `a.cumulative_sum(axis)`<br/>`a.cumulative_sum(None)`<br/>`a.cumulative_sum((axis, include_initial))` | different: `None` valid only for 1-D, 0-D rejected; input dtype kept; no `_axes`/`_with_args` forms |
+| `np.cumprod(a)` | `a.cumulative_prod(axis)`<br/>`a.cumulative_prod((axis, include_initial))` | different: same axis and dtype rule |
+
+### Custom folds
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `ufunc.reduce` (all elements) | `rt::reduce_all(&a, f_init, f, f_sum, f_out)`<br/>`a.reduce_all(f_init, f, f_sum, f_out)` | different: four-closure fold (init, fold, combine, finalize) |
+| `ufunc.reduce` (axes) | `rt::reduce_axes(&a, axes, f_init, f, f_sum, f_out)` | |
+| `ufunc.reduce` (with args) | `rt::reduce_with_args(&a, args, f_init, f, f_sum, f_out)` | |
+
+Device coverage: custom folds are host CPU devices only (no CUDA/HIP); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Missing reductions
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.nanmin(a)` | (none) | not available: nearest `is_nan` mask + `r#where` / `mask_select` |
+| `np.nanmax(a)` | (none) | not available: nearest `is_nan` mask + `r#where` / `mask_select` |
+| `np.nansum(a)` | (none) | not available: nearest `is_nan` mask + `r#where` / `mask_select` |
+| `np.nanmean(a)` | (none) | not available: nearest `is_nan` mask + `r#where` / `mask_select` |
+| `np.nanstd(a)` | (none) | not available: nearest `is_nan` mask + `r#where` / `mask_select` |
+| `np.nanvar(a)` | (none) | not available: nearest `is_nan` mask + `r#where` / `mask_select` |
+| `np.nanprod(a)` | (none) | not available: nearest `is_nan` mask + `r#where` / `mask_select` |
+| `np.median(a)` | (none) | not available: nearest sort + index |
+| `np.percentile(a, q)` | (none) | not available: nearest sort + index |
+| `np.quantile(a, q)` | (none) | not available: nearest sort + index |
+| `np.ptp(a)` | (none) | not available: nearest `max - min` |
+| `np.average(a)` | (none) | not available: nearest `mean` |
+
+### Tensor comparison
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.allclose(a, b)` | `a.allclose(&b, None)`<br/>`rt::allclose(&a, &b, None)` | different: tolerances via `IsCloseArgs`; zero-size input raises |
+| `np.allclose(a, b, rtol, atol, equal_nan)` | `a.allclose(&b, (rtol, atol, equal_nan))` | |
+| explicit all-element form | `a.allclose_all(&b, None)`<br/>`rt::allclose_all(&a, &b, None)` | different: explicit all-element alias |
+| `assert np.allclose(a, b)` | `allclose!(a, b, tol)`<br/>`allclose!(a, b)` | different: macro form; returns `bool`, wrap it in `assert!` |
+| `np.isclose(a, b)` | (none) | not available: nearest `(a - b).abs() <= atol + rtol * b.abs()` |
+
+## Sorting, searching, and set {#sorting-searching-and-set}
+
+### Sorting
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.sort(a, axis)` | `a.sort((axis, false, true))`<br/>`a.sort((axis, true, true))` | different: `SortArgs` tuple `(axis, descending, stable)`; complex declined |
+| `np.argsort(a, axis)` | `a.argsort((axis, false, true))`<br/>`rt::argsort(&a, (axis, true, true))` | different: axis-local positions, `usize` |
+| `np.sort(a, kind=...)` | `a.sort_custom((axis, false, true), cmp)`<br/>`rt::sort_custom(&a, (axis, true, true), cmp)` | different: no `kind=`; comparator `Fn(&T, &T) -> Ordering`, always stable |
+| `np.argsort(a, kind=...)` | `a.argsort_custom((axis, false, true), cmp)`<br/>`rt::argsort_custom(&a, (axis, true, true), cmp)` | different: same comparator rule |
+| `np.sort_complex(a)` | `a.sort_custom((-1, false, true), cmp)` | different: no dedicated name; `sort` declines complex, a comparator is required |
+| `a.sort()` in place | (none) | not available: reassign `a = a.sort((-1, false, true))` |
+
+Device coverage: host CPU devices only (no CUDA/HIP); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+`None` or `()` in a `SortArgs` position means the last axis, not NumPy's `axis=None` flatten.
+
+### Searching
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.searchsorted(a, v, side)` | `a.searchsorted(&v, None)`<br/>`rt::searchsorted(&x1, &x2, args)` | different: `SearchSortedArgs`; scalar `x2` wrapped; `x1` must be 1-D |
+| `np.nonzero(a)` | `a.nonzero()` | different: `Vec` of per-axis index tensors; needs `ndim > 0` |
+| `np.diff(a, n, axis)` | `a.diff(-1, 1, None, None)`<br/>`rt::diff(&x, axis, n, prepend, append)` | different: positional order `(axis, n, prepend, append)`; `None` / `()` for `axis` means the last axis, not NumPy's `axis=None` flatten |
+
+Device coverage: mixed; `searchsorted` is host CPU devices only (no CUDA/HIP); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Unique and set
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.unique(a)` | `a.unique_values()` | different: NaNs stay distinct; no `axis=`/`return_*` |
+| `np.unique(a, return_counts=True)` | `a.unique_counts()` | different: `UniqueCounts { values, counts }` |
+| `np.unique(a, return_inverse=True)` | `a.unique_inverse()` | different: `UniqueInverse { values, inverse_indices }` |
+| `np.unique(a, return_index=True, ...)` | `a.unique_all()` | different: `UniqueAll { values, indices, inverse_indices, counts }` |
+| `np.isin(a, b)` | `a.isin(&b, false)`<br/>`rt::isin(&a, &b, invert)` | different: `invert` is positional |
+
+Device coverage: host CPU devices only (no CUDA/HIP); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Missing sorting and set
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.partition(a, kth)` | (none) | not available: nearest `sort` (full sort) |
+| `np.argpartition(a, kth)` | (none) | not available: nearest `argsort` (full sort) |
+| `np.lexsort(keys)` | (none) | not available: nearest `sort_custom` with a comparator |
+| `np.msort(a)` | (none) | not available: nearest `sort` |
+| `np.intersect1d(a, b)` | (none) | not available: nearest `isin` + `unique_values` |
+| `np.union1d(a, b)` | (none) | not available: nearest `concat` + `unique_values` |
+| `np.setdiff1d(a, b)` | (none) | not available: nearest `isin` + `unique_values` |
+| `np.setxor1d(a, b)` | (none) | not available: nearest `isin` + `unique_values` + `concat` |
+| `np.in1d(a, b)` | (none) | not available: nearest `isin` |
+
+## Iteration and mapping {#iteration-and-mapping}
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Element iterators
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.nditer(a)` | `a.iter()`<br/>`a.view().iter_f()` | different: yields `&T` in device default order; `iter_f` returns `rt::Result` |
+| `np.nditer(a, order=...)` | `a.view().iter_with_order(TensorIterOrder::C)`<br/>`a.view().iter_with_order_f(..)` | different: explicit traversal order; `_with_order` accepts `C`, `F`, `A`, `K`, or `G` (`B` rejected) |
+| `np.ndenumerate(a)` | `a.indexed_iter()`<br/>`a.view().indexed_iter_with_order(TensorIterOrder::C)` | different: yields `(index, &T)`; indexed `_with_order` accepts `C` or `F` only |
+| `a.flat` (mutable) | `a.iter_mut()`<br/>`a.view_mut().iter_mut_with_order(..)` | different: `&mut self` on owned tensors, consumes a `TensorMut`<br/>rejects broadcast layouts |
+| mutable indexed iteration | `a.indexed_iter_mut()`<br/>`a.view_mut().indexed_iter_mut_with_order(..)` | different: yields `(index, &mut T)`; indexed `_with_order` accepts `C` or `F` only |
+| iteration order values | `TensorIterOrder::{C, F, A, K, G, B}` | RSTSR extra: policy enum; `B` is for copy-layout helpers only; `A` uses compile-time `FlagOrder::default()`; `RowMajor`/`ColMajor` are `FlagOrder` device-order constants, not iterator orders |
+
+For all iterator groups below, `_f` and `_with_order` forms exist only on `TensorView` and `TensorMut`; the cells show `a.view()` / `a.view_mut()` for those forms. Owned `Tensor`, `TensorArc`, and `TensorCow` expose direct `iter`, `indexed_iter`, `axes_iter`, and `indexed_axes_iter`; owned `Tensor` and `TensorArc` also expose the mutable `iter_mut`, `indexed_iter_mut`, `axes_iter_mut`, and `indexed_axes_iter_mut` forms (`TensorCow` has no mutable iterator). Iterators borrow the data owner and cannot outlive it.
+
+### Axis iterators
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| slices along an axis | `a.axes_iter(0)`<br/>`a.axes_iter([0, 1])`<br/>`a.view().axes_iter_with_order(axes, order)` | RSTSR extra: `axes` is required; yields `TensorView` with the iterated axes removed<br/>`()` yields one whole-tensor view; `_with_order` accepts `C`, `F`, `A`, `K`, or `G` (`B` rejected) |
+| mutable axis views | `a.axes_iter_mut(0)`<br/>`a.view_mut().axes_iter_mut_with_order(axes, order)` | RSTSR extra: `&mut self` on owned tensors, consumes a `TensorMut` |
+| indexed axis views | `a.indexed_axes_iter(0)`<br/>`a.view().indexed_axes_iter_with_order(axes, order)` | RSTSR extra: yields `(position, view)`; indexed `_with_order` accepts `C` or `F` only |
+
+`axes_iter` and `axes_iter_mut` default to `TensorIterOrder::K` (the initial iterator default, memory/stride order); `indexed_axes_iter` and `indexed_axes_iter_mut` default to the device default order (`RowMajor` → `C`, `ColMajor` → `F`). `_with_order` pins the order. `a.indexed_axes_iter_mut(axes)` is also available. `axes_iter*` is unsupported on ManuallyDrop-backed views, for example views from `asarray` over a raw slice.
+
+### Mapping
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.vectorize(f)` | `a.map(f)` | different: `Fn(&T) -> TOut + Send + Sync`, new tensor of the closure's dtype |
+| `np.vectorize(f)` by value | `a.mapv(f)` | different: `Fn(T) -> TOut + Send + Sync`, needs `T: Clone` |
+| in-place mapping | `a.mapi(f)`<br/>`a.mapvi(f)` | RSTSR extra: `&mut self`, returns `()`; `Fn(&mut T)` and `Fn(T) -> T`<br/>rejects broadcast layouts |
+| binary mapping | `a.mapb(&b, f)`<br/>`a.mapvb(&b, f)` | RSTSR extra: broadcasts operands, same device required |
+| non-`Send` closures | `a.map_fnmut(f)`<br/>`a.mapv_fnmut(f)` | RSTSR extra: `FnMut`, documented as single-threaded devices only |
+| fallible mapping | `a.map_f(f)`<br/>`a.mapv_f(f)` | RSTSR extra: return `rt::Result` |
+| `np.apply_along_axis(f, axis, a)` | (none) | not available: nearest `a.axes_iter(axis)` with `map`/`mapv` |
+
+`_fnmut` twins also exist for `mapi`, `mapvi`, `mapb`, and `mapvb`.
+
+## Ownership, views, and device conversion {#ownership-views-and-device-conversion}
+
+Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### View and owned types
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.view()` | `a.view()` | different: returns `TensorView`; shares the data, no copy |
+| mutable view | `a.view_mut()` | different: returns `TensorMut`; needs `&mut self` |
+| view-or-owned | `a.into_cow()` | RSTSR extra: returns `TensorCow`, no copy; `is_owned()` and `is_ref()` tell which |
+| ownership vocabulary | `Tensor`, `TensorView`, `TensorMut`, `TensorCow`, `TensorArc`, `TensorMutable` | RSTSR extra: prelude type names; `TensorMut` is an alias of `TensorViewMut` |
+
+Trait forms `TensorViewAPI::view` and `TensorViewMutAPI::view_mut` also accept `&a` and `&mut a`; `TensorArc` clones share the buffer and copy on write.
+
+### Copy and ownership conversion
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.copy()`, `np.copy(a)` | `a.to_owned()` | different: borrows and gathers the visible elements; no standalone `copy` function; `Clone` on `Tensor` uses it |
+| `np.asarray(a)` no-copy | `a.into_owned()` | different: consumes; moves the buffer when the layout covers it, otherwise gathers the visible elements |
+| copy keeping layout | `a.into_owned_keep_layout()` | different: moves or clones the whole buffer, layout unchanged, no gather |
+| shared ownership | `a.into_shared()`<br/>`a.into_shared_keep_layout()` | RSTSR extra: `TensorArc`, copy-on-write; same move-or-gather rule as the owned forms |
+
+The gather path arranges elements in `TensorIterOrder::K`; `into_owned` and `into_shared` pick move or gather by comparing the layout bounds with the storage length.
+
+### Raw buffers and host data
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.ctypes.data` | `a.as_ptr()`<br/>`a.as_mut_ptr()` | different: the pointer includes the layout offset; a device address on device-memory backends |
+| raw buffer access | `a.raw()`<br/>`a.raw_mut()`<br/>`a.data()`<br/>`a.data_mut()` | RSTSR extra: whole storage `&B::Raw` and data wrapper `&R`, no offset applied |
+| to raw buffer | `a.to_raw()`<br/>`a.into_raw()` | different: 1-D only; returns the device raw type<br/>`into_raw` is on owned `Tensor` and moves the buffer when the layout spans the storage |
+| `a.tolist()` | `a.to_vec()`<br/>`a.into_vec()` | different: 1-D only; host `Vec<T>` through `DeviceToCpuAPI`<br/>`into_vec` also exists on `TensorView` |
+| `a.item()` | `a.to_scalar()`<br/>`a.to_scalar_f()` | different: needs exactly one element and reads it at the layout offset |
+| force mutable access | `unsafe { a.force_mut() }` | conditional: `unsafe` forced mutable access; the caller must guarantee unique access |
+| storage raw parts | `Storage::into_raw_parts`<br/>`DataOwned::into_raw` | RSTSR extra: module path only, `rstsr_core::storage::device` and `rstsr_core::storage::data` |
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+`to_raw`, `into_raw`, `to_vec`, and `into_vec` panic outside 1-D. This 1-D host gather is not the device-conversion route, which accepts any rank.
+
+### Device conversion and device types
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.asarray(a, device=...)` | `a.to_device(&dev)` | different: borrowing, any rank; host-to-host returns a view, cross-device copies |
+| consuming device move | `a.into_device(&dev)` | different: consuming, any rank; returns an owned `Tensor` on the target device |
+| device change keeping representation | `a.change_device(&dev)` | different: consuming, any rank; host-to-host preserves the representation kind and does not copy; cross-device results are owned |
+| default CPU devices | `DeviceFaer`, `DeviceCpu`, `DeviceCpuSerial` | conditional: `DeviceCpu` aliases `DeviceFaer` under `faer_as_default`, otherwise `DeviceCpuSerial` |
+| threaded CPU device | `DeviceCpuRayon` | conditional: `rayon` feature; module path `rstsr_core::feature_rayon::DeviceCpuRayon` |
+| BLAS and GPU devices | `DeviceOpenBLAS`, `DeviceMKL`, `DeviceBLIS`, `DeviceAOCL`, `DeviceKML`, `DeviceAccelerate`<br/>`rt::cuda::DeviceCuda`, `rt::hip::DeviceHip` | conditional: feature-gated; `DeviceBLAS` is a mutually exclusive alias |
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+The three conversions come from `TensorDeviceChangeAPI` in the prelude; the target device is a Rust type passed as `&dev`, not a runtime enum.
+
+### Mutable and overwritable views
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| writable view | `rt::overwritable_convert(TensorReference::from(a.view_mut()))` | RSTSR extra: returns `rt::Result<TensorMutable>`<br/>immutable input is materialized into a fresh owned buffer |
+| writable view with order | `rt::overwritable_convert_with_order(TensorReference::from(a.view_mut()), RowMajor)` | RSTSR extra: returns `rt::Result<TensorMutable>`; explicit `FlagOrder` |
+| mutable view kinds | `TensorMutable::Owned`, `TensorMutable::Mut`, `TensorMutable::ToBeCloned` | RSTSR extra: owned copy, in-place view, or view paired with a working buffer |
+| clone to mutable | `m.clone_to_mut()` | RSTSR extra: writes the working buffer back and yields `Mut` |
+
+`overwritable_convert` maps `view()` to `TensorMutable::Owned`, and `view_mut()` to `Mut` when the order is already preferred or `ToBeCloned` otherwise; `clone_to_mut` writes `ToBeCloned` back and returns `Mut`, leaving `Owned` / `Mut` unchanged.
+
+`TensorMutable1` and `TensorMutable2` are the 1-D and 2-D aliases; these functions are used by the BLAS/LAPACK wrappers, not by elementwise operations.
+
+## Dtype, inspection, and printing {#dtype-inspection-and-printing}
+
+Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Dtype and casting
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.dtype` | (none) | not available: dtype is the generic parameter `T` of `Tensor<T, B, D>`; there is no runtime dtype method |
+| `a.astype(np.float32)` | `a.astype::<f32>()`<br/>`rt::astype(&a)` | different: returns `TensorCow`; view when dtype is unchanged, else dense copy in input memory order; no `copy`, `order`, `casting`, or `subok` |
+| fallible cast | `a.astype_f::<f32>()`<br/>`rt::astype_f(&a)` | RSTSR extra: returns `rt::Result` |
+| complex to real | `(&a).real()`<br/>`rt::real(&a)` | different: `astype` declines complex to real; `real` and `imag` take the component, and the dtype-changing form needs a borrowed receiver |
+| element cast trait | `DTypeCastAPI::into_cast` | RSTSR extra: element-level trait in `rstsr-dtype-traits`, module path `rstsr_dtype_traits` |
+
+The cast follows Rust `as` semantics, so float to int saturates and integer to integer wraps; there is deliberately no `to_astype` or `into_astype` form.
+
+### Shape and layout inspection
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.shape` | `a.shape()` | |
+| `a.strides` | `a.stride()` | different: element strides, not bytes |
+| `a.ndim` | `a.ndim()` | |
+| `a.size` | `a.size()` | |
+| `a.flags.c_contiguous` | `a.c_contig()` | |
+| `a.flags.f_contiguous` | `a.f_contig()` | |
+| (no equivalent) | `a.c_prefer()` | RSTSR extra: C-order strides with gaps allowed |
+| (no equivalent) | `a.f_prefer()` | RSTSR extra: F-order strides with gaps allowed |
+| (no equivalent) | `a.offset()` | RSTSR extra: element offset of the layout |
+| (no equivalent) | `a.layout()` | RSTSR extra: full `Layout<D>` |
+| `a.shape[0]`, `a.shape[1]` (2-D) | `a.nrow()`<br/>`a.ncol()` | different: 2-D (`Ix2`) tensors only |
+| leading dimension | `a.ld_row()`<br/>`a.ld_col()`<br/>`a.ld(order)`<br/>`a.testify_ld(order, "A")` | RSTSR extra: `Option<usize>` from `ld*`, `rt::Result<usize>` from `testify_ld`<br/>BLAS-style operands, 2-D only |
+
+`shape()` and `stride()` return references to the dimension and stride types; `ndim()`, `size()`, and `offset()` return `usize`; the four contiguity predicates return `bool`.
+
+### Printing
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `print(a)` | `println!("{a}")` | different: `Display`; long axes are elided with `...` |
+| `print(a)` with layout | `println!("{a:?}")` | different: `Debug` adds device, layout, and the concrete type |
+| formatted print | `println!("{a:8.3}")` | different: width and precision apply per element |
+| exponential print | `println!("{a:e}")`<br/>`println!("{a:E}")` | different: `LowerExp` and `UpperExp` |
+| print thresholds | `rstsr_core::format::MIN_PRINT`<br/>`rstsr_core::format::MAX_PRINT` | different: `AtomicUsize` statics, default 3 and 8, not in the prelude |
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+The statics are changed with `MAX_PRINT.store(12, Ordering::Relaxed)`; the same names also resolve at `rstsr_core::format::format_tensor`.
+
+Example: printing more than the default number of elements:
+
+```rust file=numpy_cheatsheet anchor=example_print_set_max_print
 ```
 
-But if thread count needs control (not via `RAYON_NUM_THREADS`), for `DeviceOpenBLAS`:
+### Missing dtype helpers
 
-```rust
-let device = DeviceOpenBLAS::new(6);
-```
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a.itemsize` | (none) | not available: use `core::mem::size_of::<T>()` |
+| `np.result_type(*args)` | (none) | not available: nearest `DTypePromoteAPI` |
+| `np.promote_types(t1, t2)` | (none) | not available: nearest `DTypePromoteAPI` |
+| `np.can_cast(from, to)` | (none) | not available: nearest `DTypeCastAPI` |
+| `np.issubdtype(a, dtype)` | (none) | not available |
+| `np.finfo(dtype)` | (none) | not available: nearest Rust numeric limits such as `f64::MAX` |
+| `np.iinfo(dtype)` | (none) | not available: nearest Rust numeric limits such as `i32::MAX` |
+| `type(a)` | `println!("{a:?}")` | different: type-level dtype; `Debug` prints the concrete type |
 
-Most functions allow omitting `&device` overload; in such cases `DeviceFaer::default()` is used (if `faer_as_default` feature is enabled).
+## Core array-API linear algebra {#core-array-api-linear-algebra}
 
-For Rayon-parallel devices, use `device.get_current_pool` to get thread pool; if it returns None, it means current call is already in Rayon parallel region and should run serially.
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
 
-### Creating Tensors from Lists
+### Matrix product and transpose
 
-:::warning Row/Column Major Differences in asarray and reshape
-
-The following table assumes row-major order.
-
-For column-major, due to indexing differences, asarray with shape parameters yields different results than row-major. Users familiar with both NumPy and Julia will understand this. See also [Row/Column Major Issues](./order-issue).
-
-:::
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| Assuming:<br/>`l = [0, 1, 2, 3, 4, 5]` | Assuming:<br/>`let l = vec![0, 1, 2, 3, 4, 5];` |
-| `np.array(l)` | `rt::asarray((l, &device))` | RSTSR creates owned `Tensor`<br/>(ownership transferred, no clone) |
-| | `rt::asarray((&l, &device))` | RSTSR creates `TensorView`<br/>(references `l`'s data) |
-| | `rt::asarray((&mut l, &device))` | RSTSR creates mutable `TensorMut`<br/>(mutably references `l`) |
-| `np.array(l).reshape(2, 3)`| `rt::asarray((l, [2, 3], &device))` | Equivalent RSTSR `Tensor` creation |
-| | `rt::asarray((&l, [2, 3], &device))` | RSTSR `TensorView` creation |
-| `np.array(l).reshape((2, 3), order="F")` | `rt::asarray((l, [2, 3].f(), &device))` | Creates f-contiguous `Tensor` |
-| <CodeN4/> | No equivalent[^5] | Creating high-dim tensors from nested lists |
-
-[^5]: RSTSR doesn't support creating high-dim tensors from nested lists directly.
-
-    Specifically, RSTSR treats `Vec<T>` as tensor elements, making the following a 1-D vector rather than 2×3 matrix:
-
-        ```rust file=numpy_cheatsheet anchor=example_asarray_nested ferris=not_desired_behavior
-    ```
-
-    Current workaround is flattening nested lists first:
-
-    ```rust file=numpy_cheatsheet anchor=example_asarray_nested_flatten
-    ```
-
-export function CodeN4() {return <CodeBlock language="python">{`\
-l = [[0, 1, 2], [3, 4, 5]]
-a = np.array(l)
-`}</CodeBlock>}
-
-### Creating Special Tensors
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `np.zeros((2, 3))` | `rt::zeros(([2, 3], &device))` | Zero-valued tensor |
-| `np.ones((2, 3))` | `rt::ones(([2, 3], &device))` | One-valued tensor |
-| `np.empty((2, 3))` | `unsafe { rt::empty(([2, 3], &device)) }` | Uninitialized tensor[^6] |
-| `np.full((2, 3), 65742)` | `rt::full(([2, 3], 65742, &device))` | Tensor filled with specific value |
-| `np.eye(3)` | `rt::eye((3, &device))` | 3×3 identity matrix |
-| `np.zeros((2, 3), order="F")` | `rt::zeros(([2, 3].f(), &device))` | f-contiguous zeros |
-| `np.zeros((2, 3), order="C")` | `rt::zeros(([2, 3].c(), &device))` | c-contiguous zeros |
-| `np.arange(6.0)` | `rt::arange((6.0, &device))` | Vector from 0 with step 1 (left-inclusive) |
-| `np.linspace(1+2j, 3-5j, 10)` | `rt::linspace((c64(1.0, 2.0), c64(3.0, -5.0), 10, &device))` | 10 equally spaced points between complex numbers |
-
-For functions like `zeros` where type can't be inferred from parameters:
-
-```
-| let a = rt::zeros(([2, 3], &device));
-|         ^^^^^^^^^ cannot infer type of the type parameter `Inp` declared on the function `zeros`
-```
-
-Explicitly declare type:
-
-```rust
-let a: Tensor<f64, _> = rt::zeros(([2, 3], &device))
-```
-
-[^6]: Note: While safe for common types (floats, bools, complex without `Drop`), `rt::empty` is unsafe due to potential memory exposure.
-    - It cannot be used with types having destructors (like `Vec<T>` tensors) to avoid double-free or illegal instructions.
-    - Future versions may introduce `uninit` returning `MaybeUninit<T>` tensors for safer handling.
-
-### Creating Tensors from Existing Tensors
-
-| NumPy / PySCF | RSTSR | Description |
-|--|--|--|
-| `np.zeros_like(a)` | `rt::zeros_like(a)`<br/>`a.zeros_like()` | Zero tensor matching `a`'s shape and device |
-| `np.triu(a)` | `rt::triu(a)`<br/>`a.triu()` | Upper triangular matrix (others zeroed) |
-| `np.diag(a)` | `rt::diag(a)`<br/>`a.diag()` | Diagonal elements for 2D matrix<br/>Diagonal matrix for 1D vector |
-| `pyscf.lib.pack_tril(a)` | `rt::pack_tril(&a)`<br/>`a.pack_tril()` | Compress lower triangle to vector[^7] |
-| `pyscf.lib.unpack_tril(a)` | `rt::unpack_tril(&a, FlagSymm::Sy)`<br/>`a.unpack_tril(FlagSymm::Sy)` | Expand vector to symmetric matrix[^7] |
-
-[^7]: These functions behave differently for row/column major. Generally, row-major favors lower triangle, column-major upper triangle.
-
-## Indexing
-
-### Element Indexing
-
-Indexing `Tensor<T, B, D>` (or variants) yields `T`, `&T` or `&mut T`.
-
-**Table assumes 2D tensors**. Higher/lower dimensions work similarly.
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a[1, 4]` | `a[[1, 4]]` | Returns `T` value |
-| | `unsafe { a.index_uncheck([0, 1]) }` | Unsafe unchecked `&T` reference |
-| | `unsafe { a.index_mut_uncheck([0, 1]) }` | Unsafe unchecked `&mut T` reference |
-| `a[1, 4] += 3.14` | `a[[1, 4]] += 3.14` | In-place addition |
-
-### Basic Indexing
-
-Basic indexing on `Tensor<T, B, D>` (or variants):
-- `slice`/`i` returns `TensorView<'_, T, B, D>`
-- `slice_mut`/`i_mut` returns `TensorMut<'_, T, B, D>`
-- `into_slice` maintains original type but changes layout
-- `slice!` macro provides Python-like stride indexing (different from `slice` function)
-
-**Basic indexing never copies data**, preserving performance.
-
-Row/column major basic indexing behaves consistently: dimensions are indexed left-to-right without additional broadcast rules.
-
-**Table assumes 3D tensors**.
-
-| NumPy / PyTorch | RSTSR | Description |
-|--|--|--|
-| `a[2]`<br/>`a[2, :, :]` | `a.i(2)`<br/>`a.i((2, .., ..))` | Gets 2D view at axis=0 index 2 |
-| `a[:, 3]`<br/>`a[:, 3, :]` | `a.i((.., 3))`<br/>`a.i((.., 3, ..))` | Gets 2D view at axis=1 index 3 |
-| `a[:, :, -1]` | `a.i((.., .., -1))` | Gets 2D view at last axis |
-| `a[..., -1]` | `a.i((Ellipsis, -1))` | Gets 2D view at last axis |
-| `a[2:10]` | `a.i(2..10)` | 3D view of indices [2,10) at axis=0 |
-| `a[3, 2:10]` | `a.i((3, 2..10))` | 2D view: axis=0 index 3 + axis=1 [2,10) |
-| `a[:nocc, nocc:]` | `a.i((..nocc, nocc..))` | 3D view: first `nocc` at axis=0, from `nocc` at axis=1 |
-| `a[-10:8]` | `a.i(-10..8)` | 3D view of last 10th to 8th at axis=0 |
-| `a[2:10:2]` | `a.i(slice!(2, 10, 2))` | 3D view of [2,4,6,8] at axis=0 |
-| `a[3, 10:2:-2]` | `a.i((3, slice!(2, 10, -2)))` | 2D view: axis=0 index 3 + axis=1 [10,8,6,4] |
-| `a[:, np.newaxis]`<br/>`a[:, None]`<br/>`torch.unsqueeze(a, 1)` | `a.i((.., None))` | Inserts dimension between axis=0/1 (4D) |
-| `a[np.newaxis]`<br/>`a[None]`<br/>`torch.unsqueeze(a, 0)` | `a.i(None)` | Inserts dimension before axis=0 (4D) |
-| Complex example | `a.i((-1, None, slice!(-1, 1, -2), Ellipsis, None, 2..))` | Complex basic indexing |
-
-### Diagonal Indexing
-
-`diagonal`, `diagonal_mut`, `into_diagonal` are special cases similar to basic indexing, returning views/mutable views/original types respectively.
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a.diagonal()` | `a.diagonal(0)`<br/>`a.diagonal(None)` | Diagonal of axes=(0,1) |
-| `a.diagonal(2)` | `a.diagonal(2)` | Diagonal offset left[^8] by 2 elements |
-| `a.diagonal(-4, -2, -1)` | `a.diagonal((-4, -2, -1))` | Diagonal of last two axes offset down[^8] by 4 |
-| `np.fill_diagonal(a, d)` | `a.diagonal_mut(0).assign(&d)` | Only for 2D matrices[^9]<br/>Assigns to diagonal |
-
-[^8]: "Left"/"down" depends on axes order. For axes=(0,1), positive offset goes left; for (1,0), positive goes down.
-[^9]: Higher-dim diagonal assignment works in RSTSR, but differs from NumPy's `fill_diagonal`. RSTSR's `diagonal`/`diagonal_mut` matches NumPy's `diagonal` behavior.
-
-### Advanced Indexing
-
-:::info
-
-Advanced indexing differs from basic indexing by typically returning owned tensors with data copies. Basic indexing never copies data, returning views instead.
-
-:::
-
-RSTSR implements advanced indexing (array indexing) through `rt::array_index` (gather) and `rt::array_index_assign` (scatter). Per-axis index arrays can be host lists or integer tensors, broadcast against each other, and combine with basic indexing. Boolean masks are supported, with `rt::mask_select`, `rt::mask_fill`, and `rt::bool_select` as mask helpers; `rt::index_select`, `rt::take`, and `rt::take_along_axis` provide single-axis integer indexing. See [Basic Indexing and Elementwise Indexing](./fundamentals/04-indexing.mdx) for details on supported forms, constraints, and result-order rules, and the crate's [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for coverage details.
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a[:, [1, 8, 7]]`<br/>`a.take([1, 8, 7], axis=1)` | `a.index_select(1, [1, 8, 7])` | Selects elements [1,8,7] along axis=1 into new tensor |
-
-## Tensor Manipulation
-
-### Reshaping Tensors
-
-:::warning Row/Column Major Differences in asarray and reshape
-
-For column-major, reshape results differ from row-major due to indexing order. Users familiar with both NumPy and Julia will understand this. See [Row/Column Major Issues](./order-issue).
-
-:::
-
-RSTSR's `reshape`, `to_` and `change_`-prefixed functions return `TensorCow` - either a view or owned tensor. `into_`-prefixed functions return owned `Tensor`.
-
-For `TensorCow`:
-- Use `a.view()` for subsequent view operations
-- Use `a.into_owned()` for subsequent owned tensor operations
-
-:::info
-
-Table assumes row-major order.
-
-For column-major, RSTSR's `shape`-suffixed functions match Julia's `reshape(a, (3, 4))`.
-
-:::
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a.reshape(3, 4)` | `a.reshape((3, 4))` | `a` remains; output lifetime bound to `a`<br/>Output is `TensorCow`:<br/>- `TensorCow::View` if no data copy needed<br/>- `TensorCow::Owned` if copied |
-| | `a.into_shape((3, 4))` | Consumes `a`<br/>Output is `Tensor`:<br/>- No copy if `a` is owned and contiguous<br/>- Copies if discontiguous or referenced |
-| | `a.change_shape((3, 4))` | Consumes `a`<br/>Output is `TensorCow`:<br/>- `Owned` if `a` was contiguous<br/>- `View` if referenced but contiguous<br/>- `Owned` with copy otherwise |
-| `a.reshape(-1, 4)` | `a.reshape((-1, 4))`<br/>`a.into_shape((-1, 4))`<br/>`a.change_shape((-1, 4))` | -1 infers dimension from total elements |
-| No equivalent[^10] | `a.to_layout([3, 4].f())` | Like `reshape` but ensures f-contiguous |
-| | `a.into_layout([3, 4].f())` | Like `into_shape` but ensures f-contiguous |
-| | `a.change_layout([3, 4].f())` | Like `change_shape` but ensures f-contiguous |
-| `a.flatten()`<br/>`a.reshape(-1)` | `a.reshape(-1)` | Flattens to 1D tensor |
-
-[^10]: Note: RSTSR's `a.to_layout([3, 4].f())` differs from NumPy's `a.reshape((3, 4), order="F")`. RSTSR ensures iteration order matches `device.default_order()` before/after reshape, while NumPy matches the `order` parameter. For NumPy code:
-
-    ```python
-    # NumPy code
-    a = np.arange(24).reshape(2, 3, 4)
-    b = a.reshape((3, 4), order="F")
-    ```
-    
-    RSTSR offers two approaches:
-
-    ```rust file=numpy_cheatsheet anchor=example_reshape_order_f_01
-    ```
-
-    ```rust file=numpy_cheatsheet anchor=example_reshape_order_f_02
-    ```
-
-### Non-Data-Changing Tensor Manipulation
-
-:::info
-
-Many tensor manipulation methods only change layout without modifying underlying data. For these:
-- No-prefix or `to_`-prefixed methods take references, don't consume input, return `TensorView`
-- `into_`-prefixed methods consume input, maintaining ownership without data changes/copies
-
-This prefix behavior differs from reshaping. Here `into_` is more similar to reshaping's `change_` prefix.
-
-:::
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `np.broadcast_arrays([a, b, c])` | `rt::broadcast_arrays(vec![a, b, c])` | Broadcasts multiple tensors<br/>※Currently only supports same-borrow tensors |
-| `np.broadcast_to(a, [2, 3, 4])` | `a.to_broadcast(vec![2, 3, 4])`<br/>`a.into_broadcast(vec![2, 3, 4])` | Broadcasts to specific shape |
-| `np.expand_dims(a, axis=2)`<br/> | `a.expand_dims(2)`<br/>`a.into_expand_dims(2)`  | Adds dimension |
-| `np.expand_dims(a, axis=[1, 3])` | `a.expand_dims([1, 2])`<br/>`a.into_expand_dims([1, 2])` | Adds multiple dimensions<br/>※Note different parameters |
-| `np.flip(a, axis=2)`<br/>`a[:, :, ::-1]` | `a.flip(2)`<br/>`a.into_flip(2)`<br/>`a.i((.., .., slice!(None, None, -1)))` | Reverses specific dimension |
-| `a.transpose(1, 0, 2)` | `a.transpose((1, 0, 2))`<br/>`a.into_transpose((1, 0, 2))` | Transposes dimensions |
-| `a.T`<br/>`a.transpose()` | `a.t()`<br/>`a.transpose(())`<br/>`a.reverse_axes()`<br/>`a.into_reverse_axes()` | Reverses all dimensions |
-| `a.swapaxes(1, 2)` | `a.swapaxes(1, 2)`<br/>`a.into_swapaxes(1, 2)` | Swaps two dimensions |
-| `a.mT`<br/>`a.swapaxes(-1, -2)` | `a.swapaxes(-1, -2)`<br/>`a.into_swapaxes(-1, -2)` | Swaps last two dimensions |
-| `a.squeeze(2)` | `a.squeeze(2)`<br/>`a.into_squeeze(2)` | Removes length-1 dimension |
-
-### Data-Creating Tensor Manipulation
-
-:::info
-
-Data-creating manipulations are implemented in RSTSR, including `concat` (also available as `concatenate`), `stack`, `hstack`, `vstack`, `unstack`, `repeat` and `roll`.
-
-:::
-
-## Tensor Operations
-
-### Rust Built-in Operator Overloading
-
-Rust built-in operators include:
-- Arithmetic operations (`+`, `-`, `*`, `/`)
-- Bitwise operations (`&`, `|`, `^`)
-- Negation (`-`, unary operation)
-- Bitwise or logical NOT (`!`, unary operation)
-
-RSTSR supports elementwise tensor operations with these operators, as well as their corresponding in-place operations (e.g., `+=`). These operations also follow broadcasting rules.
-
-The following table demonstrates some binary built-in operator operations in RSTSR using `i32` as an example element type. The output of binary operations is always of type `Tensor`.
-
-| Operation | Type of `a` | Type of `b` | Output Data Source |
-|--|--|--|--|
-| `&a + &b` | Any tensor | Any tensor | Newly allocated data |
-| `a + &b` | Scalar<br/>`TensorView`<br/>`TensorCow::View` | Any tensor | Newly allocated data |
-| `a + &b` | `Tensor`<br/>`TensorCow::Owned` | Any tensor | Uses `a`'s data for in-place addition |
-| `&a + b` | Any tensor | Scalar<br/>`TensorView`<br/>`TensorCow::View` | Newly allocated data |
-| `&a + b` | Any tensor | `Tensor`<br/>`TensorCow::Owned` | Uses `b`'s data for in-place addition |
-| `a + b` | Scalar<br/>`TensorView`<br/>`TensorCow::View` | Scalar<br/>`TensorView`<br/>`TensorCow::View` | Newly allocated data |
-| `a + b` | `Tensor`<br/>`TensorCow::Owned` | `Tensor`<br/>`TensorCow::Owned` | Prefers using `a`'s data for in-place addition |
-
-There are exceptions when using `a` or `b`'s data for in-place operations. If `a` or `b` is a broadcasted tensor (e.g., having zero stride in some dimensions), new data will still be allocated for the result.
-
-Alternatively, to explicitly output the result to a specific tensor, consider using functions like `rt::add_with_output(a.view(), b.view(), c.view_mut())`, which is equivalent to `np.add(a, b, out=c)`.
-
-:::warning Special Case of Remainder Operator in RSTSR
-
-Rust has another important built-in operator: remainder `%`. In RSTSR, this symbol is used for matrix multiplication.
-
-If you need to perform remainder operations:
-- Use the `rt::rem` function for remainder calculations
-- Do NOT call `core::ops::Rem::rem` as a trait function - even if `a.rem(&b)` compiles, it does NOT represent remainder operation.
-
-:::
-
-### Matrix Multiplication
-
-Currently RSTSR only uses the `matmul` function as the unified symbol for matrix multiplication. Its behavior matches `np.matmul`, including broadcasting rules, but differs from functions like `np.dot` for higher-dimensional tensors.
-
-The matrix multiplication $\mathbf{C} = \mathbf{A} \mathbf{B}$ can be implemented using the `%` operator:
-
-```rust
-let c = &a % &b;
-```
-
-RSTSR also supports some advanced matrix multiplication operations:
-
-- `rt::matmul_with_output(&a, &b, &mut c)`: Outputs result to specific matrix, performing $\mathbf{C} \leftarrow \mathbf{A} \mathbf{B}$
-- `c.matmul_from(&a, &b, alpha, beta)`: Outputs result to specific matrix, performing $\mathbf{C} \leftarrow \alpha \mathbf{A} \mathbf{B} + \beta \mathbf{C}$
-- For BLAS devices, you can use the BLAS interface provided by `rstsr-blas-traits`, similar to `scipy.linalg.blas.dgemm`. For DGEMM example:
-
-    ```rust file=numpy_cheatsheet anchor=example_blas_dgemm
-    ```
-
-### Assignment
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a[2:] = b` | `a.i_mut(2..).assign(&b)` | Sub-tensor assignment |
-| `a[2:] += b` | `a.i_mut(2..).add_assign(&b)`<br/>`*&mut a.i_mut(2..) += &b` | Tensor in-place addition<br/>Ignore clippy warning: deref_addrof |
-| `a[2:] = 0.5` | `a.i_mut(2..).fill(0.5)` | Element-wise assignment |
-| `np.fill_diagonal(a, d)` | `a.diagonal_mut(0).assign(&d)` | Only works for 2-D matrices[^9]<br/>Diagonal element assignment |
-
-### Common Functions
-
-RSTSR has native implementations for common functions including `sin`, `exp`, `abs`, `floor`, `sign`, etc.
-
-Some Python built-in comparison operators like `>`, `>=` cannot be implemented as similar operators in RSTSR. However, RSTSR provides equivalent functions like `rt::greater`, `rt::greater_equal` (abbreviated as `rt::gt` and `rt::ge`).
-
-### Element-wise Tensor Mapping
-
-For computations not natively implemented in RSTSR, you can often use functions with the `map` prefix.
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a > 2` | `a.mapv(\|x\| x > 2.0)` | Checks if elements > 2, outputs boolean tensor |
-| `scipy.special.gamma(a)` | `a.mapv(libm::tgamma)` | $\Gamma(a)$, outputs `f64` tensor |
-| `a**b` | `a.mapvb(&b, libm::pow)`<br/>`rt::pow(&a, &b)` | Binary power operation, outputs `f64` tensor |
-| `a.astype(np.float32)` | `a.mapv(\|x\| x as f32)` | Data type conversion |
-
-### Reduction Operations
-
-Note there are slight differences between RSTSR and NumPy usage. RSTSR's `sum`, `mean` etc. perform reduction over all elements by default. For reduction along specific dimensions, use functions with the `_axes` suffix. The table below shows general usage of reduction operations.
-
-Currently implemented reduction methods include `sum`, `min`, `max`, `prod`, `mean`, `var`, `std`, `l2_norm`, `argmin`, `argmax`, `nanargmin`, `nanargmax`, `unraveled_argmin`, `unraveled_argmax`, `count_nonzero`, `all`, `any`, plus the cumulative families `cumulative_sum` and `cumulative_prod`. See the crate's [API specification](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) page for the `_axes` and `_with_args` variants of each reduction family.
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `a.sum()` | `a.sum()`<br/>`a.sum_all()`<br/>`rt::sum(&a)`[^11]<br/>`rt::sum_all(&a)`[^11] | Sum over all tensor elements |
-| `a.sum(axis=-1)` | `a.sum_axes(-1)`<br/>`rt::sum_axes(&a, -1)` | Sum over last dimension |
-| `a.sum(axis=(2, -1))` | `a.sum_axes((2, -1))`<br/>`rt::sum_axes(&a, (2, -1))` | Sum over second and last dimensions |
-
-[^11]: For boolean tensors, summation via `a.sum()` etc. counts the number of `true` values. Note that `rt::sum` cannot be used in this case as the trait implementation differs.
-
-## Linear Algebra (linalg)
-
-### BLAS and LAPACK Interfaces (BLAS Devices)
-
-The `rstsr-blas-traits` crate provides BLAS function interfaces for RSTSR tensors. The [Matrix Multiplication](#52-matrix-multiplication) section shows `DGEMM` usage. Similarly, BLAS/LAPACK functions like `DSYRK`, `DSYEVD`, `DGESDD` are available.
-
-### `rt::linalg` Functions
-
-:::info
-
-Not all backends implement linear algebra functionality, and implementations may vary between backends.
-
-Currently, the BLAS backend implements more linalg features with more parameter overloading. The Faer backend implements some key linalg features with fewer parameter overloads. Generalized eigenvalue problems like $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ are implemented for BLAS devices, for Faer devices (`DeviceFaer`), and for the CUDA device (`DeviceCuda`), whose implementation the HIP device (`DeviceHip`) shares; the `EighArgs` builder form is available on BLAS devices and on CUDA/HIP.
-
-:::
-
-The following tables assume `DeviceOpenBLAS` device with row-major tensors. Note default uplo (upper/lower triangular) settings:
-- For row-major: Default is `FlagUpLo::Lower`
-- For column-major: Default is `FlagUpLo::Upper`
-
-#### Hermitian Eigenvalue Problems
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `np.linalg.eigh(a, uplo='L')`<br/>`scipy.linalg.eigh(a, lower=True)` | `rt::linalg::eigh(&a)` | Standard diagonalization $\mathbf{A} \bm{x} = \lambda \bm{x}$ |
-| `np.linalg.eigh(a, uplo)`<br/>`scipy.linalg.eigh(a, lower)` | `rt::linalg::eigh((&a, uplo))` | Standard diagonalization $\mathbf{A} \bm{x} = \lambda \bm{x}$<br/>Explicit upper/lower triangular |
-| `scipy.linalg.eigh(a, b, lower=True)` | `rt::linalg::eigh((&a, &b))` | Generalized diagonalization $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ |
-| `scipy.linalg.eigh(a, b, lower)` | `rt::linalg::eigh((&a, &b, uplo))` | Generalized diagonalization $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$<br/>Explicit upper/lower triangular |
-| `scipy.linalg.eigh(a, b, lower, type=2)` | `rt::linalg::eigh((&a, &b, uplo, 2))` | Generalized diagonalization $\mathbf{A} \mathbf{B} \bm{x} = \lambda \bm{x}$<br/>Explicit upper/lower triangular<br/>Problem type (see DSYGV) |
-| `scipy.linalg.eigh(a, b, lower, type=3)` | `rt::linalg::eigh((&a, &b, uplo, 3))` | Generalized diagonalization $\mathbf{B} \mathbf{A} \bm{x} = \lambda \bm{x}$<br/>Explicit upper/lower triangular<br/>Problem type (see DSYGV) |
-| `scipy.linalg.eigh(a, overwrite_a=True)` | `rt::linalg::eigh(a.view_mut())`<br/>`rt::linalg::eigh(a)` | Standard diagonalization $\mathbf{A} \bm{x} = \lambda \bm{x}$<br/>Explicitly writes eigenvectors to `a` |
-| `np.linalg.eigvalsh(a)`<br/>`scipy.linalg.eigvalsh(a)`<br/>`scipy.linalg.eigh(a, eigvals_only=True)` | `rt::linalg::eigvalsh(&a)` | Standard diagonalization $\mathbf{A} \bm{x} = \lambda \bm{x}$<br/>No eigenvector output |
-
-#### Matrix Decomposition
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `np.linalg.cholesky(a, upper=False)`<br/>`scipy.linalg.cholesky(a, lower=True)` | `rt::linalg::cholesky(&a)` | Cholesky decomposition |
-| `np.linalg.cholesky(a, upper)`<br/>`scipy.linalg.cholesky(a, lower)` | `rt::linalg::cholesky((&a, uplo))` | Cholesky decomposition<br/>Explicit upper/lower triangular |
-| `np.linalg.svd(a)`<br/>`scipy.linalg.svd(a)` | `rt::linalg::svd(&a)` | SVD decomposition<br/>Output order: $\mathbf{U}$, $\mathbf{s}$, $\mathbf{V}^\dagger$<br/>Both $\mathbf{U}$ and $\mathbf{V}^\dagger$ are square |
-| `np.linalg.svd(a, full_matrices=False)`<br/>`scipy.linalg.svd(a, full_matrices=False)` | `rt::linalg::svd((&a, false))` | SVD decomposition<br/>Output order: $\mathbf{U}$, $\mathbf{s}$, $\mathbf{V}^\dagger$<br/>Only larger matrix is rectangular |
-| `np.linalg.svdvals(a)`<br/>`scipy.linalg.svdvals(a)` | `rt::linalg::svdvals(&a)` | SVD decomposition<br/>Only $\mathbf{s}$ output |
-
-#### Matrix Solving
-
-These operations solve $\mathbf{A} \mathbf{X} = \mathbf{B}$. Depending on $\mathbf{A}$'s properties, we have different implementations.
-
-Currently RSTSR hasn't unified different matrix solving methods under one function.
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `scipy.linalg.solve(a, b, assume_a="gen")` | `rt::linalg::solve_general((&a, &b))` | General square matrix $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, lower, assume_a="her")` | `rt::linalg::solve_symmetric((&a, &b, true, uplo))` | Hermitian matrix $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, lower, assume_a="sym")` | `rt::linalg::solve_symmetric((&a, &b, false, uplo))` | Symmetric matrix $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, assume_a="lower triangular")` | `rt::linalg::solve_triangular((&a, &b, Lower))` | Lower triangular matrix $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, assume_a="upper triangular")` | `rt::linalg::solve_triangular((&a, &b, Upper))` | Upper triangular matrix $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, overwrite_b=True)` | `rt::linalg::solve_general((&a, b.view_mut()))`<br/>`rt::linalg::solve_general((&a, b))` | General square matrix $\mathbf{A}$<br/>Writes to $\mathbf{B}$ matrix |
-
-#### Other Linear Algebra Operations
-
-| NumPy | RSTSR | Description |
-|--|--|--|
-| `np.linalg.inv(a)`<br/>`scipy.linalg.inv(a)` | `rt::linalg::inv(&a)` | Matrix inversion |
-| `scipy.linalg.inv(a, overwrite_a=True)` | `rt::linalg::inv(a.view_mut())`<br/>`rt::linalg::inv(a)` | Matrix inversion<br/>Explicit write to `a` |
-| `np.linalg.pinv(a)`<br/>`scipy.linalg.pinv(a)` | `rt::linalg::pinv(&a)` | Moore-Penrose pseudoinverse |
-| `scipy.linalg.pinv(a, atol, rtol)` | `rt::linalg::pinv((&a, atol, rtol))` | Moore-Penrose pseudoinverse<br/>Given atol and rtol to discard small singular values |
-| `np.linalg.det(a)`<br/>`scipy.linalg.det(a)` | `rt::linalg::det(&a)` | Determinant calculation |
-| `np.linalg.slogdet(a)` | `rt::linalg::slogdet(&a)` | Determinant calculation<br/>Returns $(s, x)$ where $\mathrm{det} = s \mathrm{e}^x$ |
-
-## Operation Coverage and Current Capabilities
-
-Beyond the operations shown in the tables above, RSTSR also implements the following operation families:
-
-- Einstein summation through `rt::tblis::einsum` (requires the `tblis` cargo feature), and `rt::tensordot`.
-- Advanced indexing (`rt::array_index`, `rt::array_index_assign`, and the mask and index helpers).
-- Sorting and searching (`rt::sort`, `rt::argsort`, `rt::searchsorted`).
-- Tensor concatenation and stacking (`rt::concat`, also available as `rt::concatenate`, `rt::stack`, `rt::hstack`, `rt::vstack`, `rt::unstack`).
-
-The matrix functions `rt::linalg::expm` and `rt::linalg::logm` are available on BLAS/LAPACK-backed CPU devices.
-
-Device coverage differs between backends, so not every operation runs on every device. The crate's [API specification](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) page lists the implemented functions, and the [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) gives the per-function status against the Python Array API standard.
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `a @ b`, `np.matmul(a, b)` | `&a % &b`<br/>`a.matmul(&b)`<br/>`rt::matmul(&a, &b)` | different: `%` is matmul; stacked operands take the matrix axes from the device default order (last two under `RowMajor`) |
+| GEMM-style accumulate | `rt::matmul_from(&mut c, &a, &b, alpha, beta)`<br/>`c.matmul_from(&a, &b, alpha, beta)` | RSTSR extra: `c = beta * c + alpha * (a @ b)`; the output comes first |
+| `np.matmul(a, b, out=c)` | `rt::matmul_with_output(&a, &b, &mut c)`<br/>`a.matmul_with_output(&b, &mut c)` | different: writes the plain product into a caller buffer; `c` is not read |
+| `np.linalg.matrix_transpose(a)` | `rt::matrix_transpose(&a)`<br/>`a.matrix_transpose()`<br/>`a.into_matrix_transpose()` | different: view and consuming forms; swaps the last two axes only, unlike `a.t()` |
+
+### Contractions and trace
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.trace(a)` | `a.trace(())`<br/>`rt::trace(&a, None)`<br/>`rt::trace(&a, (offset, axis1, axis2))` | different: the two summed axes are removed, so 2-D input gives a 0-d tensor; default axes follow the device order, an explicit triple pins them |
+| `np.trace(a, dtype=...)` | `a.trace_with_dtype::<T>(())` | different: accumulator dtype, cast inside the sum; plain `trace` returns the device accumulation type |
+| `np.outer(a, b)` | `rt::outer(&a, &b)`<br/>`a.outer(&b)` | different: NumPy flattens both operands first; RSTSR requires 1-D |
+| `np.linalg.outer(a, b)` | `rt::outer(&a, &b)`<br/>`a.outer(&b)` | different: both operands must be 1-D |
+| `np.tensordot(a, b, axes)` | `rt::tensordot(&a, &b, axes)`<br/>`a.tensordot(&b, axes)` | different: a bare `[0, 1]` means the same axes on both sides, a 2-tuple is the `(axes_a, axes_b)` pair, `None`/`()` default to 2 |
+| `np.cross(a, b, axisa, axisb, axisc)` | `rt::cross(&a, &b, axis)`<br/>`a.cross(&b, axis)` | different: one shared axis of size 3, `None`/`()` is the last axis; no per-operand axes and no conjugation |
+| `np.vdot(a, b)` | `rt::vecdot(&a, &b, None)` | different: conjugate contraction along named axes, not a flattened `vdot` |
+| `np.vecdot(a, b, axis=-1)` | `rt::vecdot(&a, &b, None)`<br/>`rt::vecdot(&a, &b, (axes_a, axes_b))` | different: axes are named explicitly |
+| `np.inner(a, b)` | `rt::vecdot(&a, &b, None)` | different: no separate `inner` name; `vecdot` conjugates the first operand, while NumPy `inner` does not |
+
+`ext_matmul`, `ext_outer`, `ext_tensordot`, `ext_cross`, `ext_vecdot` and the remaining `*_from` forms fold into the rows above as variants.
+
+### Norm boundary
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.linalg.norm(a)` (matrix) | `rt::linalg::matrix_norm`<br/>`rt::linalg::vector_norm` | different: core `a.l2_norm()` is the vector 2-norm only; needs the `linalg` feature, `ord` forms in the norm rows below |
+
+### Missing contractions
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.kron(a, b)` | (none) | not available |
+| `np.dot(a, b)` | (none) | not available: nearest `tensordot` / `matmul` / `vecdot` |
+
+## Einsum {#einsum}
+
+### TBLIS einsum and tensordot
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.einsum("ij,jk->ik", a, b)` | `rt::tblis::einsum("ij,jk->ik", [&a, &b], true, None)` | conditional: `tblis` feature plus a user-linked TBLIS library; operands as one list, `true` is the path optimizer and `None` the memory limit |
+| fallible einsum | `rt::tblis::einsum_f("ij,jk->ik", [&a, &b], true, None)` | different: the plain form panics |
+| `np.einsum(..., out=c)` | `rt::tblis::einsum_with_output("ij,jk->ik", [&a, &b], true, None, c.view_mut())` | different: returns `Result<()>`; the output is a dynamic-dim `TensorMut` |
+| `np.tensordot(a, b, axes)` (TBLIS path) | `rt::tblis::tensordot(&a, &b, axes)`<br/>`rt::tblis::tensordot_f(&a, &b, axes)` | conditional: converts the axes pair to einsum subscripts; core `rt::tensordot` is the native path |
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+Operand strides are handed to TBLIS unchanged, with no materialization, and the TBLIS binding documents negative strides as untested; subscripts may be non-ASCII, at most 128 characters with 52 recommended.
+
+`tensordot_with_output`, `tensordot_with_output_f` and `from_tblis_tensor` are public but not in the `rt::tblis` prelude, and the in-place `einsum_from` method needs `rt::tblis::TblisEinsumFromAPI` in scope.
+
+CUDA and HIP devices also provide `rt::cuda::einsum` and `rt::hip::einsum` with the same basic call shape, plus matching `_f` and `_with_output` variants, the in-place `einsum_from` method, and the `tensordot` entries. On CUDA, enable `cuda`; the entries are compiled when the resolved cudarc CUDA version is 12.0 or newer (`cutensor_bindings`; the facade's `cutensor` feature only exposes `rt::cuda::cutensor_wrap`), and need a loadable `libcutensor` (dlopened at first use; `rstsr-cuda`'s `dynamic-linking` links it). On HIP, enable `hip` and the optional `hiptensor` feature; the entries need a loadable hipTensor library that passes its baseline f32 contraction probe (dlopened by default; `rstsr-hip`'s `dynamic-linking` links it). The fallible forms return `UnImplemented` when the library is unavailable or the probe fails. As for the TBLIS method above, the in-place `einsum_from` needs its trait in scope (`TensorCudaEinsumFromAPI`, aliased `TensorHipEinsumFromAPI` on HIP).
+
+## Dense linear algebra {#dense-linear-algebra}
+
+Rows in this group use `rt::linalg::*` and need the `linalg` cargo feature.
+
+Device coverage: mixed; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### Hermitian eigen
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.linalg.eigh(a)` | `rt::linalg::eigh(&a)` | different: default `uplo` follows the device order (`Lower` under `RowMajor`); eigenvalues are real and ascending, eigenvectors keep the input dtype, `.into()` gives `(w, v)` |
+| `scipy.linalg.eigh(a, lower=False)` | `rt::linalg::eigh((&a, Upper))` | different: explicit triangle |
+| `scipy.linalg.eigh(a, b, type=...)` | `rt::linalg::eigh((&a, &b))`<br/>`rt::linalg::eigh((&a, &b, uplo, type))` | conditional: generalized `a v = λ b v` with `type` in `1..=3`; the batch axes of `a` and `b` broadcast |
+| `np.linalg.eigvalsh(a)` | `rt::linalg::eigvalsh(&a)`<br/>`rt::linalg::eigvalsh((&a, uplo))` | different: returns the real eigenvalue tensor directly, not a result struct |
+| `scipy.linalg.eigh(a, b, eigvals_only=True)` | `rt::linalg::eigvalsh((&a, &b, uplo, type))` | conditional: narrower than generalized `eigh` |
+
+### General eigen
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.linalg.eig(a)` | `rt::linalg::eig(&a)` | different: spectrum and eigenvectors are always complex and unsorted; `left` is `None`, so `.into()` gives `(w, vr)` |
+| `scipy.linalg.eig(a, left=True, right=False)` | `rt::linalg::eig((&a, EigSide::Left))`<br/>`rt::linalg::eig((&a, "left"))` | conditional: side selection; enum or string form |
+| `scipy.linalg.eig(a, b)` | `rt::linalg::eig((&a, &b, EigSide::Right))` | conditional: generalized tuple; SciPy defaults to right eigenvectors only; inputs are scratch |
+| `np.linalg.eigvals(a)` | `rt::linalg::eigvals(&a)` | different: returns the complex spectrum tensor directly |
+| `scipy.linalg.eigvals(a, b)` | `rt::linalg::eigvals((&a, &b))` | conditional: generalized tuple |
+| homogeneous eigenproblem | `rt::linalg::eigvals((&a, Homogeneous))`<br/>`rt::linalg::eig((&a, Homogeneous))` | conditional: `w` becomes the `(alpha, beta)` pair stacked on a new axis, so `lambda = alpha / beta` |
+
+### Cholesky, QR, SVD
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.linalg.cholesky(a)` | `rt::linalg::cholesky(&a)` | different: default `Lower` under `RowMajor`; SciPy defaults to upper |
+| `scipy.linalg.cholesky(a, lower=False)` | `rt::linalg::cholesky((&a, Upper))` | different: explicit triangle |
+| `scipy.linalg.cho_factor(a)` | `rt::linalg::cho_factor(&a)`<br/>`rt::linalg::cho_factor((&a, Lower))` | conditional: narrower backend support; returns `ChoFactorResult { c, uplo }`; SciPy defaults to upper |
+| `scipy.linalg.cho_solve((c, lower), b)` | `rt::linalg::cho_solve(((&c, Lower), &b))`<br/>`rt::linalg::cho_solve((&factors, &b))` | conditional: narrower backend support; only the `uplo` triangle of `c` is read and `b` may be solved in place |
+| `np.linalg.qr(a)` (reduced) | `rt::linalg::qr(&a)` | different: default is `QrMode::Reduced`; `QrResult` converts to `(q, r)` |
+| `scipy.linalg.qr(a, mode="full")` | `rt::linalg::qr((&a, QrMode::Complete))`<br/>`rt::linalg::qr((&a, "complete"))` | different: SciPy defaults to full; no pivoting |
+| `np.linalg.svd(a)`, `np.linalg.svd(a, full_matrices=False)` | `rt::linalg::svd(&a)`<br/>`rt::linalg::svd((&a, false))` | different: `SVDResult { u, s, vt }` converts to `(u, s, vt)`, `s` is real; the bare form is full |
+| `np.linalg.svdvals(a)` | `rt::linalg::svdvals(&a)` | |
+
+### Solvers, inverse, pseudoinverse
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.linalg.solve(a, b)` | `rt::linalg::solve_general((&a, &b))`<br/>`rt::linalg::solve_general((&a, b.view_mut()))` | different: `a` is first; no structure detection and no `transposed`; a mutable `b` is solved in place |
+| `scipy.linalg.solve_triangular(a, b, lower=True)` | `rt::linalg::solve_triangular((&a, &b, Lower))`<br/>`rt::linalg::solve_triangular((&a, &b))` | different: the bare 2-tuple takes `uplo` from the device order (`Lower` on a row-major device), SciPy defaults to upper; no `trans` or `unit_diagonal` |
+| `scipy.linalg.solve(a, b, assume_a="sym")` | `rt::linalg::solve_symmetric((&a, &b))`<br/>`rt::linalg::solve_symmetric((&a, &b, hermi))`<br/>`rt::linalg::solve_symmetric((&a, &b, hermi, uplo))` | conditional: not on the faer device; default `hermi = true`, default `uplo` from the device order |
+| `np.linalg.inv(a)` | `rt::linalg::inv(&a)` | |
+| `scipy.linalg.inv(a, overwrite_a=True)` | `rt::linalg::inv(a.view_mut())` | conditional: in-place writeback is not on the faer device |
+| `np.linalg.pinv(a)` | `rt::linalg::pinv(&a).pinv` | different: returns a result struct with `pinv` and `rank` fields (the type is not re-exported), not a tensor |
+| `scipy.linalg.pinv(a, atol=..., rtol=...)` | `rt::linalg::pinv((&a, atol, rtol))`<br/>`rt::linalg::pinv((&a, rtol))` | different: tolerances are positional, not keywords; default `atol = 0` and `rtol = max(M, N) * eps`; the 2-tuple form is faer-only |
+
+### Determinant, rank, power, norms
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.linalg.det(a)` | `rt::linalg::det(&a)` | |
+| `np.linalg.slogdet(a)` | `rt::linalg::slogdet(&a)` | different: returns `SLogDetResult { sign, logabsdet }`, which converts to `(sign, logabsdet)` with `.into()`; `sign` keeps the input dtype and `logabsdet` is real |
+| `np.linalg.matrix_power(a, n)` | `rt::linalg::matrix_power((&a, n))` | different: `n` is an `isize`; a negative `n` inverts |
+| `np.linalg.matrix_rank(a, rtol=...)` | `rt::linalg::matrix_rank(&a)`<br/>`rt::linalg::matrix_rank((&a, rtol))` | different: default `rtol = max(M, N) * eps`; a scalar `rtol` must be the input's own real type, and a per-matrix `rtol` tensor is also accepted |
+| `np.linalg.matrix_norm(a, ord)` | `rt::linalg::matrix_norm((&a, ord))`<br/>`rt::linalg::matrix_norm((&a, (ord, keepdims)))` | different: only the last two axes (the first two on a column-major device); scalar `ord`; numeric `±inf`, not `"inf"`; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) |
+| `np.linalg.norm(a, ord)` (vector) | `rt::linalg::vector_norm((&a, ord))`<br/>`rt::linalg::vector_norm((&a, (ord, AxesIndex::Val(0))))`<br/>`rt::linalg::vector_norm((&a, (ord, axes, keepdims)))` | different: real `p` or numeric `±inf` (not `"inf"`); axes forms need an explicit `AxesIndex`; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) |
+
+### LU, LDL, Schur, least squares
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `scipy.linalg.lu(a)` | `rt::linalg::lu(&a)`<br/>`rt::linalg::lu((&a, true))` | conditional: `LuResult { p, l, u }` with `A = L[p] @ U`; `p` holds 0-based row indices (SciPy `p_indices=True`), and `permute_l = true` gives `p = None` with `l = P L` |
+| `scipy.linalg.lu_factor(a)` | `rt::linalg::lu_factor(&a)` | conditional: `LuFactorResult { lu, piv }`, packed factors with 0-based pivots |
+| `scipy.linalg.lu_solve((lu, piv), b)` | `rt::linalg::lu_solve(((&lu, &piv), &b))`<br/>`rt::linalg::lu_solve((&lu, &piv, &b, FlagTrans::T))`<br/>`rt::linalg::lu_solve((&factors, &b))` | conditional: the nested pair, the flat form, and a `lu` or `lu_factor` result are all accepted; an optional last `FlagTrans` selects `op(A)` |
+| `scipy.linalg.ldl(a)` | `rt::linalg::ldl(&a)`<br/>`rt::linalg::ldl((&a, Lower))`<br/>`rt::linalg::ldl((&a, false))` | conditional: `LdlResult { lu, d, perm }` with `A = lu @ d @ luᴴ`; the 2-tuple forms select the triangle or a complex symmetric input (`hermitian = false`) |
+| `scipy.linalg.schur(a)` | `rt::linalg::schur(&a)` | conditional: `SchurResult { t, z, sdim }` with `A = z t zᴴ`; `sdim` is always `None` and there is no `output` or `sort` |
+| `np.linalg.lstsq(a, b, rcond=...)` | `rt::linalg::lstsq((&a, &b))`<br/>`rt::linalg::lstsq((&a, &b, rcond))` | conditional: `LstsqResult { x, residuals, rank, s }`; default `rcond = eps * max(M, N)`; `b` is never modified |
+
+### Matrix functions
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `scipy.linalg.sqrtm(a)` | `rt::linalg::sqrtm(&a)` | different: returns `MatrixFunctionResult` |
+| `scipy.linalg.logm(a)` | `rt::linalg::logm(&a)` | different: returns `MatrixFunctionResult` |
+| `scipy.linalg.funm(a, f)` | `rt::linalg::funm((&a, f))` | different: `f: Fn(&Complex<T::Real>) -> Complex<T::Real>`; returns `MatrixFunctionResult` |
+| `scipy.linalg.fractional_matrix_power(a, p)` | `rt::linalg::fractional_matrix_power((&a, p))` | different: `p` is the input's real type; returns `MatrixFunctionResult` |
+| `scipy.linalg.expm(a)` | `rt::linalg::expm(&a)` | |
+| `scipy.linalg.cosm(a)` | `rt::linalg::cosm(&a)` | |
+| `scipy.linalg.sinm(a)` | `rt::linalg::sinm(&a)` | |
+| `scipy.linalg.tanm(a)` | `rt::linalg::tanm(&a)` | |
+| `scipy.linalg.coshm(a)` | `rt::linalg::coshm(&a)` | |
+| `scipy.linalg.sinhm(a)` | `rt::linalg::sinhm(&a)` | |
+| `scipy.linalg.tanhm(a)` | `rt::linalg::tanhm(&a)` | |
+
+### Builders
+
+These builder forms are conditional and have no direct NumPy/SciPy equivalent. They take one 2-D matrix (`Ix2`) through `.a(...)`; the `EighArgs` forms also accept an optional `.b(...)` for the generalized problem and refuse subset filters (`subset_by_index`, `subset_by_value`).
+
+- `eigh`: `eigvals_only` must be `false` (the default).
+
+  ```rust
+  rt::linalg::eigh(rt::linalg::EighArgs::default().a(a.view()))
+  ```
+
+- `eigvalsh`: `eigvals_only` must be `true`.
+
+  ```rust
+  rt::linalg::eigvalsh(rt::linalg::EighArgs::default().a(a.view()).eigvals_only(true))
+  ```
+
+- `svd`: `full_matrices` must be `Some` (the example uses `full_matrices(false)`).
+
+  ```rust
+  rt::linalg::svd(rt::linalg::SVDArgs::default().a(a.view()).full_matrices(false))
+  ```
+
+- `svdvals`: `full_matrices` must be `None`.
+
+  ```rust
+  rt::linalg::svdvals(rt::linalg::SVDArgs::default().a(a.view()).full_matrices(None))
+  ```
+
+### Result structs
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| tuple returns | `EighResult`, `EigResult`, `SVDResult`, `QrResult`, `LuResult`, `LuFactorResult`, `ChoFactorResult`, `LdlResult`, `SchurResult`, `LstsqResult`, `SLogDetResult` | different: named structs with public fields; each converts to a plain tuple where defined with `.into()`; `EigResult` depends on which side(s) are present, and `LuResult` converts to `(L, U)` only when `p` is `None` |
+| matrix-function result arms | `MatrixFunctionResult::into_real()`<br/>`MatrixFunctionResult::into_complex()` | different: `into_real` returns `rt::Result` and errors on the complex arm; `into_complex` always succeeds |
+
+## Miscellaneous and optional surfaces {#miscellaneous-and-optional-surfaces}
+
+Device coverage: mixed; `rt::sci` and `rt::dlpack` are host CPU devices only; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+
+### `rt::sci`
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `scipy.spatial.distance.cdist(xa, xb, metric)` | `rt::sci::cdist((xa.view(), xb.view(), MetricEuclidean))`<br/>`rt::sci::cdist((xa.view(), xb.view()))`<br/>`rt::sci::cdist((xa.view(), xb.view(), metric, w.view()))` | conditional: `sci` feature; 2-D inputs only; default is `MetricEuclidean`; the 4-tuple form is the weighted variant; no `out=` |
+| fallible cdist | `rt::sci::cdist_f((xa.view(), xb.view(), metric))` | RSTSR extra |
+| `scipy.integrate.lebedev_rule(n)` | `rt::sci::lebedev_rule(n, &device)` | different: `n` is the order, not the degree; only tabulated orders are accepted; `LebedevQuad { quads, weights }` is `(m, 3)` and `(m,)`, while SciPy returns `(3, m)` |
+| (no SciPy equivalent) | `rt::sci::lebedev_rule_from_degree(deg, &device)` | RSTSR extra |
+
+### `rt::dlpack`
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| `np.from_dlpack(capsule)` | `rt::dlpack::from_dlpack_versioned_f(ptr)`<br/>`rt::dlpack::from_dlpack_legacy_f(ptr)` | conditional: `unsafe`; `dlpack` feature, CPU devices only; the arguments are raw `DLManagedTensorVersioned` / `DLManagedTensor` pointers, so capsule handling stays with the host; the result is a read-only zero-copy `TensorDlpack` |
+| `a.__dlpack__()` | `rt::dlpack::into_dlpack(a)`<br/>`rt::dlpack::to_dlpack_shared(&shared)`<br/>`rt::dlpack::to_dlpack_copy(&a)` | conditional: DLPack 1.0 export subset; `DlpackExport::into_raw()` hands the pointer to the host, which boxes the capsule; the consumer must run its deleter exactly once |
+
+Mutating an imported tensor requires `a.force_mut()`, which unsafely provides mutable access; the caller must guarantee unique access. The import calls above are also `unsafe`: `ptr` must be a valid pointer to a descriptor produced by a conforming DLPack producer, and the caller must not hand it to anything else (in particular, must not call its deleter).
+
+### Core extensions without a NumPy counterpart
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| (no equivalent) | `rt::pack_tri(&a, Lower)` | RSTSR extra: LAPACK-style triangle packing into a vector of length `n(n+1)/2` |
+| (no equivalent) | `rt::pack_tril(&a)` | RSTSR extra: lower-triangle convenience form |
+| (no equivalent) | `rt::pack_triu(&a)` | RSTSR extra: upper-triangle convenience form |
+| (no equivalent) | `rt::unpack_tri(&a, Lower, FlagSymm::Sy)` | RSTSR extra: the inverse of `pack_tri` |
+| (no equivalent) | `rt::unpack_tril(&a, FlagSymm::Sy)` | RSTSR extra: lower-triangle convenience form |
+| (no equivalent) | `rt::unpack_triu(&a, FlagSymm::Sy)` | RSTSR extra: upper-triangle convenience form |
+| (no equivalent) | `a.unraveled_argmin_all()`<br/>`a.unraveled_argmax_all()`<br/>`a.unraveled_argmin_axes(-1)`<br/>`a.unraveled_argmax_axes(-1)` | RSTSR extra: `_all` returns host coordinates, `_axes` returns one `usize` tensor per reduced axis |
+| (no equivalent) | `a.sum_all()`<br/>`rt::sum_with_args(&a, ([0], true))`<br/>`a.sum_with_dtype::<f64>(1)`<br/>`rt::add_with_output(&a, &b, c.view_mut())` | RSTSR extra: the `_all`, `_with_args`, `_with_dtype`, and `_with_output` forms |
+
+### Device-specific extras
+
+| NumPy/SciPy | RSTSR | Status |
+| --- | --- | --- |
+| (no equivalent) | `rt::cuda::*`, `rt::hip::*`, `rt::cuda::linalg::*`, `rt::hip::linalg::*` | conditional: device-crate APIs behind the `cuda` and `hip` features |
+| (no equivalent) | `rt::cuda::linalg::poisoned(&device)`<br/>`rt::cuda::linalg::poisoned_f(&device)` | conditional: CUDA/HIP linalg failure policy; returns `Option<LinalgPoison { routine, slice, info }>` and clears the record |
+| (no equivalent) | `rt::cuda::default_flags()`<br/>`rt::cuda::set_default_flags(flags)`<br/>`rt::cuda::CudaRuntimeFlags` | conditional: CUDA runtime flags, including `linalg_check_info` |

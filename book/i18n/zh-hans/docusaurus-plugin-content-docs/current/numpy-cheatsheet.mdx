@@ -1,522 +1,1009 @@
 ---
-sidebar_label: NumPy-RSTSR 对照表
+sidebar_label: NumPy-RSTSR 速查表
 sidebar_position: 7
 rstsr_meta:
   date: 2026-12-17
   rstsr_version: "0.11.0-alpha.1"
 ---
 
-import CodeBlock from '@theme/CodeBlock';
-import useBaseUrl from '@docusaurus/useBaseUrl';
+# NumPy-RSTSR 速查表
 
-# NumPy-RSTSR 对照表
+面向从 NumPy 和 SciPy 转向 RSTSR 的读者，本页是一份以表格为主的速查参考。查找 NumPy/SciPy 写法，
+阅读准确的 RSTSR 调用，并跟随 API 链接了解细节。
 
-该对照表一般假设您已经通过下述语句引入 RSTSR：
+## 基本假设
 
-```rust
-use rstsr::prelude::*;
+- `use rstsr::prelude::*;` 已在作用域内，且 `rt::` 是门面别名。
+- 调用需要设备时，示例会传入 `&device`。可省略设备的形式会在对应行标出。
+- 示例假定设备默认顺序为 `RowMajor`。
+- 稠密线性代数的行使用 `rt::linalg::*`，并需要 `linalg` feature。
+- 大多数函数都有一个可失败版本：`foo` 会 panic，`foo_f` 返回 `rt::Result`。表中展示的是不可失败形式。
+
+## NumPy 用户的三个意外
+
+1. 许多调用接受元组参数组，而不是关键字参数，例如 `rt::full(([2, 3], 7, &device))`。
+2. `%` 是矩阵乘法。求余使用 `rt::rem`，`%=` 是逐元素求余；CPU 浮点 `%=` 遵循 Rust 的被除数符号规则，而不是 NumPy 的向下取整结果。
+3. 所有权、布局和设备都是调用的一部分。`&a` 与 `a`、行优先与列优先，以及设备类型都可能
+   改变有效性、开销或结果顺序。
+
+## 状态图例
+
+状态列是可选的；当某行无需额外说明时留空。
+
+| 文本 | 含义 |
+| --- | --- |
+| 直接 | 同一操作，除基本假设外无额外说明 |
+| 不同 | 同一操作，写法或参数传递方式不同 |
+| 有条件 | 取决于 feature、后端、布局或 dtype |
+| 无对应 | 未找到受支持的等价实现 |
+| RSTSR 特有 | 没有直接 NumPy/SciPy 对应操作的 RSTSR 操作 |
+
+## 目录
+
+1. [创建](#creation)
+2. [索引与赋值](#indexing-and-assignment)
+3. [形状、布局与广播](#shape-layout-and-broadcasting)
+4. [逐元素数学、比较与选择](#elementwise-math-comparison-and-selection)
+5. [归约与扫描](#reductions-and-scans)
+6. [排序、搜索与集合](#sorting-searching-and-set)
+7. [迭代与映射](#iteration-and-mapping)
+8. [所有权、视图与设备转换](#ownership-views-and-device-conversion)
+9. [dtype、检查与打印](#dtype-inspection-and-printing)
+10. [核心 Array API 线性代数](#core-array-api-linear-algebra)
+11. [Einsum](#einsum)
+12. [稠密线性代数](#dense-linear-algebra)
+13. [杂项与可选接口](#miscellaneous-and-optional-surfaces)
+
+## 延伸阅读
+
+- [API 规范](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)
+- [Array API 实现状态](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html)
+- [crate 速查表模块](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html)
+- 本书：[安装与入门](./fundamentals/00-installation.mdx)、
+  [结构与所有权](./fundamentals/02-structure_and_ownership.mdx)、
+  [张量与 Rust 类型转换](./fundamentals/03-tensor_rust_conversion.mdx)、
+  [索引](./fundamentals/04-indexing.mdx)、[行/列优先顺序](./order-issue.mdx)
+
+## 创建 {#creation}
+
+设备覆盖：见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 从 Rust 数据和缓冲区
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.array(l)`, `np.asarray(l)` (owned) | `rt::asarray((l, &device))` | 不同：显式传入 `&device` |
+| `np.array(l)` (device optional) | `rt::asarray(vec)` | 有条件：使用 `DeviceCpu` |
+| `np.asarray(&l)` (view) | `rt::asarray((&l, &device))` | 不同：借用输入得到视图 |
+| `np.array(l)` (mutable) | `rt::asarray((&mut l, &device))` | 不同：可变视图 |
+| `np.array(l).reshape(shape)` | `rt::asarray((l, [2, 3], &device))` | 不同：形状放在元组内 |
+| `np.array(3)` | `rt::from_scalar(3.0, &device)` | 不同：由标量和设备构建 0-D 张量 |
+| `np.frombuffer(buf, dtype)` | `rt::asarray((v, [n], &device))`, with `v: &[T]` | 不同：调用方将缓冲区视为 `T` |
+| `np.array([[1, 2], [3, 4]])` | `rt::tensor_from_nested!([[1, 2], [3, 4]], &device)` | 不同：原型开发辅助手段，除非确有必要，否则应限制使用 |
+
+设备覆盖：混合；可省略设备的形式和 `tensor_from_nested!` 绑定到 `DeviceCpu`；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+嵌套的 `Vec<Vec<_>>` 会得到 1-D 张量。请先展平，或使用 `tensor_from_nested!`：
+
+```rust file=numpy_cheatsheet anchor=example_asarray_nested_flatten
 ```
 
-其中的 mod `rt` 中包含大多数 RSTSR 的 struct 与 func。上述语句也引入大部分使用 RSTSR 时所需要的 traits。
+### 特殊构造器
 
-同时，我们假设用户在 Cargo.toml 文件中，开启了一些必要的 cargo features。
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.zeros(shape)` | `rt::zeros(([2, 3], &device))` | |
+| `np.ones(shape)` | `rt::ones(([2, 3], &device))` | |
+| `np.full(shape, 7)` | `rt::full(([2, 3], 7, &device))` | |
+| `np.zeros(shape, order="F")` | `rt::zeros(([2, 3].f(), &device))` | 不同：使用布局字面量，而非 `order=` |
+| `np.eye(3)` | `rt::eye((3, &device))`<br/>`rt::eye((r, c, k, &device))` | 不同：非方阵形状或非零偏移需要使用四元组 |
+| `np.identity(3)` | `rt::eye((3, &device))` | 不同：没有单独的 `identity` 名称 |
+| `np.empty(shape)` | `rt::empty(([2, 3], &device))` | 有条件：`unsafe`，见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) |
+| `np.empty_like(a)` | `rt::empty_like(&a)` | 有条件：`unsafe` |
+| uninitialized buffer (two-phase) | `rt::uninit(([2, 3], &device))`<br/>`assume_init` | RSTSR 特有：使用 `MaybeUninit` 存储；`assume_init` 是 `unsafe` |
 
-```toml
-rstsr = { version = "0.11.0-alpha.1", features = ["linalg", "faer", "openblas"] }
+### 序列与网格
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.arange(6.0)` | `rt::arange((6.0, &device))`<br/>`rt::arange((start, stop, step, &device))` | 不同：第一个位置参数是 `stop` |
+| `np.linspace(0.0, 1.0, 5)` | `rt::linspace((0.0, 1.0, 5, &device))` | 不同：必须提供 `num` |
+| `np.meshgrid(x, y)` | `rt::meshgrid((tensors, "xy", true))` | 不同：`indexing` 和 `copy` 放在元组内，返回 `Vec` |
+
+### 从已有张量创建
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.zeros_like(a)` | `a.zeros_like()`<br/>`rt::zeros_like(&a)` | 不同：自由函数接受 `&a` |
+| `np.ones_like(a)` | `a.ones_like()`<br/>`rt::ones_like(&a)` | |
+| `np.full_like(a, v)` | `a.full_like(v)`<br/>`rt::full_like((&a, v))` | |
+| `np.tril(a)` | `a.tril()`<br/>`rt::tril(&a)`<br/>`rt::tril((&a, k))` | 不同：拥有所有权的输入原地掩码，借用输入则复制 |
+| `np.triu(a)` | `a.triu()`<br/>`rt::triu(&a)`<br/>`rt::triu((&a, k))` | 不同：同样遵循所有权规则 |
+| `np.diag(a)` | `a.diag()`<br/>`rt::diag(&a)`<br/>`rt::diag((&a, k))` | 不同：2-D 提取，1-D 构建 |
+
+### 索引网格、函数或 IO 构造器
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.fromfunction(f, shape)` | `rt::arange((n, &device)).into_shape(shape).mapv(f)` | 不同：`f` 按设备顺序接收单个平坦索引，而非各轴坐标 |
+| `np.fromiter(it, dtype)` | (none) | 无对应：最接近的是先构建 `Vec`，再调用 `rt::asarray((v, &device))` |
+| `np.loadtxt(path)` | (none) | 无对应：最接近的是先构建 `Vec`，再调用 `rt::asarray((v, &device))` |
+| `np.triu_indices(n)` | (none) | 无对应：最接近的是 `pack_triu` / `pack_tri(&a, Upper)`（打包数值），或配合 `nonzero` 使用三角掩码 |
+| `np.tril_indices(n)` | (none) | 无对应：最接近的是 `pack_tril` / `pack_tri(&a, Lower)`（打包数值），或配合 `nonzero` 使用三角掩码 |
+
+## 索引与赋值 {#indexing-and-assignment}
+
+设备覆盖：见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 元素与切片索引
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a[1, 4]` | `a[[1, 4]]` | 不同：`[]` 接受多重索引，不支持切片语法 |
+| `a[1, 4] = 3` | `a[[1, 4]] = 3` | |
+| `a[2]` | `a.i(2)` | 不同：返回视图，从不复制 |
+| `a[:, 3]` | `a.i((.., 3))` | |
+| `a[2:6]` | `a.i(2..6)` | 不同：使用 Rust 的右开区间 |
+| `a[0:2, 2:4]` | `a.i((0..2, 2..4))` | |
+| `a[..., -1]` | `a.i((Ellipsis, -1))` | |
+| `a[:, None]` | `a.i((.., None))` | 不同：`None` 插入一个轴 |
+| `a[2:10:2]` | `a.i(slice!(2, 10, 2))` | 不同：带步长需要使用 `slice!` |
+| `a[::-1]` | `a.i(slice!(None, None, -1))` | 不同：负步长需要使用 `slice!` |
+| `np.s_[...]` style helpers | `a.i(indexer)`<br/>`a.i_mut(indexer)`<br/>`a.into_slice(indexer)` | 不同：关联切片方法；`into_slice` 会消耗张量 |
+
+`i` 和 `i_mut` 是关联方法 `slice` 和 `slice_mut` 的别名；`rt::slice` 和 `rt::slice_mut` 是它们对应的自由函数，`into_slice` 会消耗张量。`slice!(...)` 宏构造的是索引器（尤其用于指定步长），并不是 `slice` 函数。
+
+收集顺序与重复索引的胜出项均遵循设备默认顺序。
+
+### 高级索引与数组索引
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a[idx_array]` | `a.array_index([2, 0])` | 不同：复制（`TensorCow`） |
+| `a[idx1, idx2]` | `a.array_index(([2, 0], [1, 3]))` | |
+| `a[:, idx]` | `a.array_index((.., [3, 1]))` | |
+| `np.take(a, idx, axis)` | `rt::take(&a, idx, axis)`<br/>`a.index_select(axis, idx)` | 不同：必须指定轴，结果为副本 |
+| `np.take_along_axis(a, idx, axis)` | `a.take_along_axis(&idx, -1)` | 不同：`idx` 必须是 `Tensor<isize>` |
+| `a[mask]` (whole tensor) | `a.mask_select(&mask)`<br/>`a.array_index(&mask)` | 不同：按设备顺序展平后复制；当 `mask` 与 `a` 同秩且各轴大小匹配时，`array_index(&mask)` 对应此形式 |
+| `a[:, mask]` | `a.bool_select(1, mask)`<br/>`a.array_index((.., &mask))` | 不同：沿单个轴使用掩码；`array_index((.., &mask))` 对应 2-D 的 `a[:, mask]` 形式 |
+
+`mask_select`、`bool_select` 与 `array_index` 并不可互换：`bool_select` 只对一个轴应用掩码，`mask_select` 接受与张量前导轴匹配的掩码，而 `array_index` 将布尔掩码视为其 `nonzero` 坐标，消耗 `ndim(mask)` 个轴，且这些轴必须精确匹配。两条掩码行中的 `array_index` 替代写法只覆盖这些重叠情形。载体也不同：`bool_select` 接受主机端 `bool` 数组或 `Vec`，`mask_select` 接受 `bool` 张量，`array_index` 两者皆可。
+
+### 赋值与散射
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a[:, 3] = b` | `a.i_mut((.., 3)).assign(&b)` | 不同：通过可变视图赋值 |
+| `a[2:] += b` | `a.i_mut(2..).add_assign(&b)` | 不同：通过 `core::ops` 解析 |
+| `a[...] = v` | `a.i_mut(..).fill(v)` | 不同：通过视图填充 |
+| `a[idx] = value` | `a.array_index_assign(indexer, value)` | 不同：按设备顺序，后写入者胜出 |
+| `np.put_along_axis(a, idx, v, axis)` | `a.put_along_axis(&idx, &v, axis)` | 不同：参数顺序为索引、值、轴；`idx` 必须是 `Tensor<isize>` |
+| `np.put(a, idx, v)` | `a.index_put(axis, indices, value)` | 不同：按轴索引散射，没有平坦的 `put` |
+| `a[mask] = value` | `a.mask_assign(&mask, value)` | 不同：广播后的形状必须严格匹配 |
+| `a[mask] = scalar` | `a.mask_fill(&mask, scalar)` | |
+
+### 对角线视图
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.diagonal(a, offset, axis1, axis2)` | `a.diagonal(0)`<br/>`a.diagonal((offset, axis1, axis2))` | 不同：两者都是视图；NumPy 的视图只读，写入请使用 `diagonal_mut` |
+| write to a diagonal | `a.diagonal_mut(0)` | RSTSR 特有：可变对角线视图 |
+| `np.fill_diagonal(a, d)` | `a.diagonal_mut(0).assign(&d)` | 不同：NumPy 接受任意 `ndim >= 2` 并重复 `d`；RSTSR 的 `assign` 要求 `d` 可广播到对角线长度 |
+| consuming diagonal | `a.into_diagonal(...)` | RSTSR 特有 |
+
+### 缺少的索引辅助函数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.compress(a, cond)` | (none) | 无对应：最接近的是 `bool_select` / `mask_select` 配合 `array_index` |
+| `np.extract(cond, a)` | (none) | 无对应：最接近的是 `mask_select` 配合 `array_index` |
+| `np.choose(idx, choices)` | (none) | 无对应：最接近的是嵌套的 `r#where` |
+| `np.select(conds, choices)` | (none) | 无对应：最接近的是嵌套的 `r#where` |
+| `np.place(a, mask, vals)` | (none) | 无对应 |
+| `np.ix_(a, b)` | (none) | 无对应：最接近的是 `meshgrid` |
+| `np.indices(dims)` | (none) | 无对应：最接近的是 `meshgrid` |
+| `np.unravel_index(idx, shape)` | (none) | 无对应：最接近的是 `a.unraveled_argmin()` / `a.unraveled_argmax()` |
+| `np.ravel_multi_index(idx, shape)` | (none) | 无对应 |
+| `np.argwhere(a)` | (none) | 无对应：最接近的是 `nonzero()` 的各轴索引 |
+| `np.flatnonzero(a)` | (none) | 无对应：最接近的是 `nonzero()` 的各轴索引 |
+
+## 形状、布局与广播 {#shape-layout-and-broadcasting}
+
+### 重塑与展平
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.reshape(3, 4)` | `a.reshape((3, 4))` | 不同：默认顺序是设备默认顺序，而非 `C` |
+| `a.reshape(-1)` | `a.reshape(-1)` | 不同：返回 `TensorCow`；布局兼容时为视图，否则为副本 |
+| `np.ravel(a)` | `a.reshape(-1)` | 不同：调用相同；布局兼容时为视图，否则为副本 |
+| `a.flatten()` | `a.into_shape([-1])`<br/>`a.to_owned().into_shape([-1])` | 不同：没有 `flatten` 名称；`into_shape` 会消耗张量并可能复用缓冲区，`to_owned().into_shape([-1])` 则生成独立副本 |
+| `np.reshape(a, shape, order="F")` | `a.reshape_with_args([3, 4], ColMajor)` | 不同：没有 `order=`；`reshape_with_args` 按 `ColMajor` 读写 |
+| `np.reshape(a, shape, copy=False)` | `a.to_compatible_shape([3, 4], RowMajor)`<br/>`rt::to_compatible_shape(&a, [3, 4], None)` | 不同：始终返回视图，布局不兼容时会 panic；必须提供 `order` 参数 |
+| reshape with keyword-like options | `a.reshape_with_args([3, 4], (ColMajor, false))`<br/>`rt::reshape_with_args(&a, [3, 4], true)` | 不同：使用 `(order, copy)` 参数组；需要复制时，`copy = false` 会 panic |
+| ownership prefixes | `a.to_shape(shape)`<br/>`a.change_shape(shape)`<br/>`a.into_shape(shape)` | RSTSR 特有：`to_shape` 借用（`TensorCow`），`change_shape` 消耗（`TensorCow`），`into_shape` 消耗（拥有所有权的 `Tensor`） |
+| view-reshape predicate | `a.reshapeable_without_copy([3, 4], None)` | RSTSR 特有：返回 `Result<Option<Layout>>`（`None` 表示需要复制），而非 bool |
+| `np.ravel(a, order="A")`, `order="K"` | (none) | 无对应：仅支持 `RowMajor` / `ColMajor` |
+
+每个设备都有自己的默认顺序（`RowMajor` 或 `ColMajor`）。`reshape` 会按该设备顺序读写数值，因此默认顺序不同的设备可能对同一逻辑输入产生不同的值顺序。移植 NumPy 的 `order` 语义时，请使用 `reshape_with_args` 并显式指定 `RowMajor` 或 `ColMajor` 顺序。重塑不是布局转换：`reshape` 按所选顺序改变形状，而 `to_layout` / `to_contig` 改变布局。
+
+在行优先设备上，以组合方式实现 `order="F"` 重塑：
+
+```rust file=numpy_cheatsheet anchor=example_reshape_order_f_01
 ```
 
-:::info 基于 Trait 的 Rust 重载与其他语言有编写风格差异
+### 轴移动
 
-RSTSR 的许多函数通过 trait 作重载：
-- 只传入一个参数的变量，只需要一个括号；
-- 传入两个或多个参数的变量，需要通过 tuple (元组) 传入参数，因此需要两个括号。
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.T` | `a.t()`<br/>`a.reverse_axes()` | 不同：反转所有轴的视图 |
+| `np.transpose(a, axes)` | `a.transpose([1, 0, 2])`<br/>`rt::transpose(&a, [1, 0, 2])` | 不同：返回视图；`None` 反转所有轴 |
+| `np.permute_dims(a, axes)` | `a.permute_dims(axes)`<br/>`rt::permute_dims(&a, axes)` | 不同：`transpose` 的别名 |
+| `np.swapaxes(a, 1, 2)` | `a.swapaxes(1, 2)`<br/>`rt::swapaxes(&a, 1, 2)` | |
+| `np.moveaxis(a, 0, 2)` | `a.moveaxis(0, 2)`<br/>`rt::moveaxis(&a, 0, 2)` | |
+| `np.squeeze(a, axis)` | `a.squeeze(2)`<br/>`a.squeeze(None)` | 不同：必须提供轴参数；`None` 移除所有长度为 1 的轴 |
+| `np.expand_dims(a, 2)` | `a.expand_dims(2)`<br/>`a.unsqueeze(2)` | 不同：`unsqueeze` 是别名 |
+| `np.flip(a, axis)` | `a.flip(2)`<br/>`a.flip(None)` | 不同：必须提供轴参数；`None` 会翻转所有轴 |
 
-两个括号的写法可能会同时对 Rust 与从其他语言而来的用户感到困惑，但我们认为目前没有其他更好的解决方法。我们认为，当 [rust#29625](https://github.com/rust-lang/rust/issues/29625) 稳定后，Rust 语言下真正的重载有希望能达成。
+### 布局与连续性
 
-:::
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.ascontiguousarray(a)` | `rt::to_contig(&a, RowMajor)`<br/>`a.to_contig(RowMajor)` | 不同：返回 `TensorCow`，仅在需要时复制 |
+| `np.asfortranarray(a)` | `rt::to_contig(&a, ColMajor)` | 不同：返回 `TensorCow`，仅在需要时复制 |
+| contiguity with consume | `rt::change_contig(a, order)`<br/>`rt::into_contig(a, order)` | RSTSR 特有：`change_` 消耗并返回 `TensorCow`，`into_` 消耗并返回拥有所有权的 `Tensor` |
+| preferred contiguous layout | `rt::to_prefer(&a, order)` | RSTSR 特有：步幅已符合顺序偏好（`c_prefer` / `f_prefer`）时返回视图，否则复制 |
+| explicit layout | `a.to_layout([3, 4].f())` | 不同：使用 `Layout` 值（形状、步幅、偏移量）而非 `order=`；逻辑元素顺序保持不变 |
+| dimension marker change | `a.to_dim::<Ix2>()`<br/>`a.to_dyn()`<br/>`a.into_dim::<Ix2>()`<br/>`a.into_dyn()` | RSTSR 特有：`to_` 借用（视图），`into_` 消耗 |
 
-:::info 异常处理
+### 广播
 
-RSTSR 提供异常处理功能。
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.broadcast_to(a, shape)` | `a.to_broadcast(vec![2, 3])`<br/>`rt::broadcast_to(&a, vec![2, 3])` | 不同：步幅为 0 的视图；形状是 `Dim` 值，因此不含负项 |
+| owned broadcast | `a.into_broadcast(vec![2, 3])` | RSTSR 特有：消耗张量并保留其存储 |
+| `np.broadcast_arrays(a, b)` | `rt::broadcast_arrays([&a, &b])`<br/>`rt::broadcast_arrays(vec![a, b])` | 不同：返回 `Vec`；引用输入得到视图，拥有所有权的输入得到拥有所有权的步幅 0 张量；仅支持 `IxD` 输入 |
+| `np.broadcast_shapes(*shapes)` | `rt::broadcast_shapes(&[vec![2, 3], vec![3]], RowMajor)` | 不同：显式指定顺序，无变长参数；`ColMajor` 从左对齐 |
+| `np.broadcast` object | (none) | 无对应：最接近的是 `broadcast_shapes` + `to_broadcast` |
 
-大多数异常处理函数都具有后缀 `_f`；举例而言，`rt::zeros` 遇到异常会 panic，但 `rt::zeros_f` 则将返回可以处理的 `rt::Result`。
+### 拼接与重复
 
-:::
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.concatenate([a, b], axis)` | `rt::concat([&a, &b])`<br/>`rt::concat(([&a, &b], 1))` | 不同：axis 默认为 `0`，不支持 `axis=None` 展平；返回拥有所有权的结果 |
+| `np.concatenate` (alias spelling) | `rt::concatenate(([&a, &b], 1))` | 不同：`concat` 的别名 |
+| `np.stack([a, b], axis)` | `rt::stack([&a, &b])`<br/>`rt::stack(([&a, &b], 1))` | 不同：axis 默认为 `0`；返回拥有所有权的结果 |
+| `np.hstack([a, b])` | `rt::hstack([&a, &b])` | 不同：接受单个序列参数 |
+| `np.vstack([a, b])` | `rt::vstack([&a, &b])` | 不同：接受单个序列参数 |
+| `np.unstack(a, axis)` | `rt::unstack(&a)`<br/>`rt::unstack((&a, 1))` | 不同：返回共享输入的视图 `Vec`；axis 默认为 `0` |
+| `np.repeat(a, repeats, axis)` | `a.repeat((2, None))`<br/>`rt::repeat(&a, ([2, 1], 0))` | 不同：使用 `(repeats, axis)` 元组；`None` 按设备默认顺序展平；返回拥有所有权的结果 |
+| `np.tile(a, reps)` | `a.tile([2, 2])`<br/>`rt::tile(&a, [2, 2])` | 不同：返回拥有所有权的副本 |
+| `np.roll(a, shift, axis)` | `a.roll((2, None))`<br/>`rt::roll(&a, (2, 0))` | 不同：使用 `(shift, axis)` 元组；`None` 按设备默认顺序展平；返回拥有所有权的结果 |
+| `np.atleast_1d(a)` | `rt::atleast_1d(&a)`<br/>`a.atleast_1d()`<br/>`a.into_atleast_1d()` | 不同：借用形式返回视图，`into_` 形式消耗输入 |
+| `np.atleast_2d(a)` | `rt::atleast_2d(&a)`<br/>`a.atleast_2d()`<br/>`a.into_atleast_2d()` | 不同：借用形式返回视图，`into_` 形式消耗输入 |
+| `np.atleast_3d(a)` | `rt::atleast_3d(&a)`<br/>`a.atleast_3d()`<br/>`a.into_atleast_3d()` | 不同：借用形式返回视图，`into_` 形式消耗输入 |
 
-## 常见非运算操作
+### 缺少的形状辅助函数
 
-这部分非运算操作，是用户经常需要调用的。
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.split(a, n)` | (none) | 无对应：最接近的是 `unstack`，或 `i` / `slice` + `into_shape` |
+| `np.array_split(a, n)` | (none) | 无对应：最接近的是 `unstack`，或 `i` / `slice` + `into_shape` |
+| `np.hsplit(a, n)` | (none) | 无对应：最接近的是 `unstack`，或 `i` / `slice` + `into_shape` |
+| `np.vsplit(a, n)` | (none) | 无对应：最接近的是 `unstack`，或 `i` / `slice` + `into_shape` |
+| `np.dsplit(a, n)` | (none) | 无对应：最接近的是 `unstack`，或 `i` / `slice` + `into_shape` |
+| `np.pad(a, pad_width)` | (none) | 无对应：最接近的是 `concat` 配合 `zeros` / `full`，或切片赋值 |
+| `np.rot90(a)` | (none) | 无对应：最接近的是 `transpose` + `flip` 的组合 |
+| `np.resize(a, shape)` | (none) | 无对应：最接近的是 `tile` + 切片，或 `repeat` + `reshape` |
 
-### 打印张量
+## 逐元素数学、比较与选择 {#elementwise-math-comparison-and-selection}
 
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `print(a)` | `println!("{a}")` | 打印张量 (默认某一维度大于 8 个元素时，只显示前后 3 个元素)[^1] |
-|  | `println!("{a:?}")` | 同时打印其 shape/stride/offset 信息、device 信息、具体的类型 |
-|  | `println!("{a:16.8}")` | 每个元素以 16 字符、8 位小数输出 |
+设备覆盖：见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
 
-[^1]: 对于较大的张量，如果不满足于大于 8 个元素 (`MAX_PRINT`) 时只打印前后 3 个数值 (`MIN_PRINT`)，那么可以通过更改 static 变量修改。以下是打印 10 个元素以上的示例程序：
+### 算术运算
 
-    ```rust file=numpy_cheatsheet anchor=example_print_set_max_print
-    ```
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a + b` | `&a + &b`<br/>`a + &b` (consumes `a`) | 不同：操作数必须具有相同的 dtype（原生 Rust `Op`）；拥有所有权的操作数可复用其缓冲区 |
+| `a - b` | `&a - &b` | 不同：操作数必须具有相同的 dtype（原生 Rust `Op`）；拥有所有权的操作数可复用其缓冲区 |
+| `a * b` | `&a * &b` | 不同：操作数必须具有相同的 dtype（原生 Rust `Op`）；拥有所有权的操作数可复用其缓冲区 |
+| `a / b` | `&a / &b` | 不同：操作数必须具有相同的 dtype（原生 Rust `Op`）；整数 `/` 截断并保留 dtype，如需 NumPy 的真除法请转为浮点；拥有所有权的操作数可复用其缓冲区 |
+| `np.add(a, b)` | `rt::add(&a, &b)`<br/>`a.add(&b)` | 不同：`a.add(&b)` 是固有的借用方法，与 `rt::add(&a, &b)` 路径相同；`a + &b` 这类拥有所有权的操作数形式会消耗 `a` |
+| `np.subtract(a, b)` | `rt::sub(&a, &b)` | |
+| `np.multiply(a, b)` | `rt::mul(&a, &b)` | |
+| `np.divide(a, b)` | `rt::div(&a, &b)` | 不同：整数 `/` 截断并保留 dtype，如需 NumPy 的真除法请转为浮点 |
+| `np.add(a, b, out=c)` | `rt::add_with_output(&a, &b, &mut c)` | 不同：仅提供自由函数；输出不能是广播布局 |
+| `a + 1` | `&a + 1`<br/>`a * 2.0`<br/>`a / 2` | 不同：标量转换为张量的 dtype（`T: From<S>`），结果保留该 dtype；没有弱标量提升；整数 `a / 2` 会截断 |
+| `a ** b`, `np.power(a, b)` | `rt::pow(&a, &b)`<br/>`a.pow(&b)` | 不同：没有 `**` 运算符；会提升混合 dtype；整数底数配负整数指数会报错 |
+| `np.floor_divide(a, b)`, `a // b` | `rt::floor_divide(&a, &b)`<br/>`a.floor_divide(&b)` | 不同：没有 `//` 运算符；像 NumPy 一样向下取整并提升混合 dtype；整数 `/` 向零截断 |
+| `np.remainder(a, b)`, `np.mod(a, b)` | `rt::rem(&a, &b)` | 不同：`%` 是矩阵乘法，`%=` 是逐元素求余<br/>借用的浮点形式像 NumPy 一样向下取整，整数形式保留 Rust 的 `%`<br/>CPU 上消耗式和原地的浮点路径保留 Rust 的 `%`；如需 NumPy 的结果请使用 `rt::rem` |
+| `a += b` | `c += &b`<br/>`rt::add_assign(&mut c, &b)`<br/>`a.i_mut(2..).add_assign(&b)` | 不同：通过视图赋值；目标不能是广播布局 |
+| `a %= b` | `c %= &b`<br/>`rt::rem_assign(&mut c, &b)` | 不同：逐元素求余赋值；目标不能是广播布局；CPU 浮点 `%=` / `rem_assign` 保留 Rust 的 `%`（被除数符号），而 NumPy 的 `%=` 向下取整；`rt::rem` 给出 NumPy 的结果 |
+| `np.divmod(a, b)` | (none) | 无对应：最接近的是 `floor_divide` + `rem` |
+| `np.modf(a)` | (none) | 无对应：最接近的是 `trunc` 配合减法 |
+| `np.frexp(a)` | (none) | 无对应 |
+| `np.ldexp(a, b)` | (none) | 无对应 |
 
-### 输出 Layout 信息
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
 
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a.shape` | `a.shape()` | 形状信息 |
-| `a.strides` | `a.stride()` | 每个维度对应的步幅[^2] |
-| 无对应 | `a.offset()` | 张量第一个元素与底层数据第一个元素之间相差的元素个数 |
-| `a.ctypes.data` | `a.raw().as_ptr().add(a.offset())` | 第一个元素所在内存的指针[^3] |
-| `a.ndim` | `a.ndim()` | 维度大小 |
-| `a.flags.c_contiguous` | `a.c_contig()` | 是否 row-major 下连续的 |
-| `a.flags.f_contiguous` | `a.f_contig()` | 是否 col-major 下连续的 |
-| 无对应 | `a.c_prefer()` | 是否 row-major 下跳跃连续的[^4] |
-| 无对应 | `a.f_prefer()` | 是否 col-major 下跳跃连续的[^4] |
-| 无对应 | `a.layout()` | 输出完整的 Layout 信息 |
+### 混合 dtype 提升
 
-[^2]: 这里 RSTSR 与 NumPy 的约定俗成不同。RSTSR 的 stride 是以元素数量计；最连续的维度，其 stride 为 1。NumPy 的 stride 是以内存的 byte 数量计；对于 `np.float32` 类型，最连续的维度的 stride 为 4；对于 `np.float64` 类型则为 8。
-[^3]: RSTSR 与 NumPy 在对指针的处理上有所不同。NumPy 给出的指针总是指向张量的第一个元素。但 RSTSR 给出的指针是指向底层数据向量的第一个元素，它与张量的第一个元素之间相差 `a.offset()` 的长度。
-[^4]: 这里的“跳跃连续”是指，尽管张量本身是不连续的，但每一个维度本身是连续的。连续大矩阵中的子矩阵是跳跃连续的；在 col-major 的 BLAS 的调用中，这体现为矩阵的 leading dimension 数值比实际的行数更大。因此，当一个矩阵是 col-major 跳跃连续 (即 `f_prefer`) 时，它不需要额外作内存复制，而可以代入到 BLAS 中进行计算。以 GEMM 为代表的部分 BLAS 程序也能通过转置参数，不复制内存地处理 row-major 跳跃连续 (即 `c_prefer`) 情形。
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.add(a, b)` with mixed dtypes | `rt::ext_add(&a, &b)` | 不同：显式提升到公共 dtype，在 Rust 中并不惯用 |
+| `np.subtract(a, b)` with mixed dtypes | `rt::ext_sub(&a, &b)` | 不同：显式提升到公共 dtype，在 Rust 中并不惯用 |
+| `np.multiply(a, b)` with mixed dtypes | `rt::ext_mul(&a, &b)` | 不同：显式提升到公共 dtype，在 Rust 中并不惯用 |
+| `np.divide(a, b)` with mixed dtypes | `rt::ext_div(&a, &b)` | 不同：显式提升到公共 dtype，在 Rust 中并不惯用 |
+| `np.bitwise_and(a, b)` with mixed dtypes | `rt::ext_bitand(&a, &b)` | 不同：显式提升到公共 dtype |
+| `np.bitwise_or(a, b)` with mixed dtypes | `rt::ext_bitor(&a, &b)` | 不同：显式提升到公共 dtype |
+| `np.bitwise_xor(a, b)` with mixed dtypes | `rt::ext_bitxor(&a, &b)` | 不同：显式提升到公共 dtype |
+| `np.left_shift(a, b)` with mixed dtypes | `rt::ext_shl(&a, &b)` | 不同：遵循 Array API 的位宽规则，而非 Rust 的移位掩码 |
+| `np.right_shift(a, b)` with mixed dtypes | `rt::ext_shr(&a, &b)` | 不同：遵循 Array API 的位宽规则，而非 Rust 的移位掩码 |
+| unsigned negation | `rt::ext_neg(&a)`<br/>`a.ext_neg()` | 不同：按模 2^N 回绕 |
 
-## 张量生成
+### 一元数学函数
 
-张量生成包含三层含义：生成特殊的张量，从已有张量新生成张量，从 Rust 的 `Vec<T>`、`&[T]`、`&mut [T]` 等类型生成张量。对于后者，文档 [张量与 Rust 类型相互转换](./fundamentals/tensor_rust_conversion) 有较详细的说明。
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.negative(a)` | `-a`<br/>`rt::neg(&a)`<br/>`a.neg()` | |
+| `np.positive(a)` | `rt::positive(&a)`<br/>`a.positive()` | 不同：没有一元 `+` 运算符 |
+| `np.invert(a)`, `~a` | `!a`<br/>`rt::not(&a)`<br/>`a.not()` | 不同：整数做按位非，布尔做逻辑非 |
+| `np.abs(a)` | `a.abs()` | |
+| `np.sign(a)` | `a.sign()` | |
+| `np.signbit(a)` | `a.signbit()` | |
+| `np.ceil(a)` | `a.ceil()` | |
+| `np.floor(a)` | `a.floor()` | |
+| `np.trunc(a)` | `a.trunc()` | |
+| `np.round(a)` | `a.round()` | |
+| `np.exp(a)` | `a.exp()` | |
+| `np.expm1(a)` | `a.expm1()` | |
+| `np.log(a)` | `a.log()` | |
+| `np.log2(a)` | `a.log2()` | |
+| `np.log10(a)` | `a.log10()` | |
+| `np.log1p(a)` | `a.log1p()` | |
+| `np.sqrt(a)` | `a.sqrt()` | |
+| `np.square(a)` | `a.square()` | |
+| `np.sin(a)` | `a.sin()` | |
+| `np.cos(a)` | `a.cos()` | |
+| `np.tan(a)` | `a.tan()` | |
+| `np.arcsin(a)` | `a.asin()` | 不同：拼写不同 |
+| `np.arccos(a)` | `a.acos()` | 不同：拼写不同 |
+| `np.arctan(a)` | `a.atan()` | 不同：拼写不同 |
+| `np.sinh(a)` | `a.sinh()` | |
+| `np.cosh(a)` | `a.cosh()` | |
+| `np.tanh(a)` | `a.tanh()` | |
+| `np.arcsinh(a)` | `a.asinh()` | 不同：拼写不同 |
+| `np.arccosh(a)` | `a.acosh()` | 不同：拼写不同 |
+| `np.arctanh(a)` | `a.atanh()` | 不同：拼写不同 |
+| `np.real(a)` | `a.real()` | |
+| `np.imag(a)` | `a.imag()` | |
+| `np.conj(a)` | `a.conj()` | |
+| `np.isnan(a)` | `a.is_nan()` | 不同：名称不同 |
+| `np.isinf(a)` | `a.is_inf()` | 不同：名称不同 |
+| `np.isfinite(a)` | `a.is_finite()` | 不同：名称不同 |
+| `np.reciprocal(a)`, `1 / a` | `rt::reciprocal(&a)`<br/>`rt::inv(&a)`<br/>`a.inv()` | 不同：逐元素运算；prelude 中没有 `a.reciprocal()`；矩阵求逆使用 `rt::linalg::inv` |
 
-### 设备参数 `device`
+每一行还都有一个自由函数形式 `rt::f(&a)`。对于拥有所有权的 `Tensor`，`a.f()` 会消耗张量，且仅当输出 dtype 与输入一致（并且布局不是广播布局）时才可能复用存储；会改变 dtype 的形式（例如 `a.is_nan()`、`a.real()`，以及对复数输入使用 `a.abs()`）使用借用路径（`(&a).real()`、`(&a).abs()`）。`(&a).f()` 和 `rt::f(&a)` 始终借用。
 
-对于设备参数 `device`，一般用户使用默认构造函数即可。以 `DeviceFaer` 为例，
+### 比较与逻辑运算
 
-```rust
-let device = DeviceFaer::default();
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a > b` | `a.greater(&b)`<br/>`a.gt(&b)`<br/>`a.greater(2)` | 不同：张量未实现 `PartialOrd`；返回 `Tensor<bool>`，并提升混合 dtype |
+| `a >= b` | `a.greater_equal(&b)`<br/>`a.ge(&b)` | 不同：与 `greater` 相同 |
+| `a < b` | `a.less(&b)`<br/>`a.lt(&b)` | 不同：与 `greater` 相同 |
+| `a <= b` | `a.less_equal(&b)`<br/>`a.le(&b)` | 不同：与 `greater` 相同 |
+| `a == b` | `a.equal(&b)`<br/>`a.eq(&b)` | 不同：`a == b` 无法编译（张量未实现 `PartialEq`） |
+| `a != b` | `a.not_equal(&b)`<br/>`a.ne(&b)` | 不同：与 `equal` 相同 |
+| `np.logical_and(a, b)` | `&a & &b` | 不同：对 `Tensor<bool>` 使用按位运算符；没有 `logical_*` 名称 |
+| `np.logical_or(a, b)` | `&a \| &b` | 不同：对 `Tensor<bool>` 使用按位运算符；没有 `logical_*` 名称 |
+| `np.logical_xor(a, b)` | `&a ^ &b` | 不同：对 `Tensor<bool>` 使用按位运算符；没有 `logical_*` 名称 |
+| `np.logical_not(a)` | `!a`<br/>`rt::not(&a)` | 不同：对 `Tensor<bool>` 使用按位非；没有 `logical_*` 名称 |
+| `np.array_equal(a, b)` | (none) | 无对应：最接近的是比较 `to_vec()`，或使用零容差的 `allclose` |
+| `np.array_equiv(a, b)` | (none) | 无对应：最接近的是比较 `to_vec()`，或使用零容差的 `allclose` |
+
+以下别名归入上述行：`greater_than`、`greater_equal_to`、`less_than`、`less_equal_to`、`equal_than`、`not_equal_to`。
+
+### 选择
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.where(c, x, y)` | `c.r#where(&x, &y)`<br/>`rt::r#where(&c, &x, &y)` | 不同：使用原始标识符；条件必须是 `Tensor<bool>`；允许标量 `x` / `y` 并会提升 |
+| `np.where(c)` (indices) | `a.nonzero()`<br/>`rt::nonzero(&a)` | 不同：没有单参数形式；返回 `Vec`，其中 `usize` 索引张量按轴各一个 |
+| `np.clip(a, lo, hi)` | `a.clip((lo, hi))`<br/>`rt::clip(&a, (lo, hi))` | 不同：使用 `(lo, hi)` 元组，缺失的边界用 `None`；仅支持非原地操作 |
+| `np.maximum(a, b)` | `a.maximum(&b)`<br/>`rt::maximum(&a, &b)` | 不同：逐元素运算并传播 NaN；会提升混合 dtype |
+| `np.minimum(a, b)` | `a.minimum(&b)`<br/>`rt::minimum(&a, &b)` | 不同：逐元素运算并传播 NaN；会提升混合 dtype |
+
+### 按位运算与移位
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.bitwise_and(a, b)` | `&a & &b`<br/>`rt::bitand(&a, &b)` | |
+| `np.bitwise_or(a, b)` | `&a \| &b`<br/>`rt::bitor(&a, &b)` | |
+| `np.bitwise_xor(a, b)` | `&a ^ &b`<br/>`rt::bitxor(&a, &b)` | |
+| `np.left_shift(a, b)` | `&a << &b`<br/>`rt::shl(&a, &b)` | 不同：CPU 上采用 Rust 的移位语义 |
+| `np.right_shift(a, b)` | `&a >> &b`<br/>`rt::shr(&a, &b)` | 不同：CPU 上采用 Rust 的移位语义 |
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 二元数学函数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.hypot(a, b)` | `rt::hypot(&a, &b)`<br/>`a.hypot(&b)` | |
+| `np.arctan2(a, b)` | `rt::atan2(&a, &b)`<br/>`a.atan2(&b)` | |
+| `np.copysign(a, b)` | `rt::copysign(&a, &b)`<br/>`a.copysign(&b)` | |
+| `np.nextafter(a, b)` | `rt::nextafter(&a, &b)` | 不同：仅提供自由函数，`TensorNextAfterAPI` 不在 prelude 中 |
+| `np.logaddexp(a, b)` | `rt::log_add_exp(&a, &b)`<br/>`a.log_add_exp(&b)` | 不同：名称不同 |
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 缺少的逐元素函数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.exp2(a)` | (none) | 无对应：最接近的是 `pow`（底数为 2） |
+| `np.cbrt(a)` | (none) | 无对应：最接近的是 `pow`（指数为 1/3） |
+| `np.deg2rad(a)` | (none) | 无对应：最接近的是算术运算 |
+| `np.rad2deg(a)` | (none) | 无对应：最接近的是算术运算 |
+| `np.fix(a)` | (none) | 无对应 |
+| `np.gcd(a, b)` | (none) | 无对应 |
+| `np.lcm(a, b)` | (none) | 无对应 |
+| `np.heaviside(a, b)` | (none) | 无对应 |
+| `np.sinc(a)` | (none) | 无对应 |
+| `np.i0(a)` | (none) | 无对应 |
+| `np.spacing(a)` | (none) | 无对应 |
+| `np.angle(a)` | (none) | 无对应 |
+| `np.bitwise_count(a)` | (none) | 无对应 |
+| `np.nan_to_num(a)` | (none) | 无对应：最接近的是 `is_nan` + `r#where` + `clip` |
+| `np.fmax(a, b)` | (none) | 无对应：最接近的是 `maximum`（会传播 NaN；仅适用于无 NaN 的输入） |
+| `np.fmin(a, b)` | (none) | 无对应：最接近的是 `minimum`（会传播 NaN；仅适用于无 NaN 的输入） |
+| `np.float_power(a, b)` | `rt::pow(&a, &b)` | 不同：没有单独的 `float_power`；`pow` 会提升混合 dtype |
+
+## 归约与扫描 {#reductions-and-scans}
+
+设备覆盖：见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 基本归约
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.sum()` | `a.sum()`<br/>`a.sum_all()` | 不同：无后缀形式会将所有元素归约为标量 |
+| `a.sum(axis=-1)` | `a.sum_axes(-1)` | |
+| `a.sum(axis=-1, keepdims=True)` | `a.sum_with_args((-1, true))` | 不同：使用 `ReduceArgs` 元组 `(axes, keepdims)` |
+| `a.sum(dtype=...)` | `a.sum_with_dtype::<T>(args)` | 不同：指定累加器 dtype |
+| `a.prod()` | `a.prod()`<br/>`a.prod_axes(-1)`<br/>`a.prod_all()` | |
+| `a.mean()` | `a.mean()`<br/>`a.mean_axes(-1)` | 有条件：要求浮点或复数输入；整数不会提升 |
+| `a.var(ddof=1)` | `a.var()`<br/>`a.var_with_args(VarArgs { correction: Some(1.0), ..Default::default() })` | 有条件：要求浮点或复数输入；`correction` 在 `VarArgs` 中指定；结果为实数类型 |
+| `a.std(ddof=1)` | `a.std()`<br/>`a.std_with_args(VarArgs { correction: Some(1.0), ..Default::default() })` | 有条件：要求浮点或复数输入；`correction` 在 `VarArgs` 中指定；结果为实数类型 |
+| `a.min()` | `a.min()`<br/>`a.min_axes(-1)` | |
+| `a.max()` | `a.max()`<br/>`a.max_axes(-1)` | |
+| `np.linalg.norm(a)` (vector) | `a.l2_norm()`<br/>`a.l2_norm_axes(-1)` | 不同：仅计算向量 2-范数；矩阵范数在 `rt::linalg` 中 |
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### arg 归约
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.argmin()` | `a.argmin()`<br/>`a.argmin_axes(-1)` | |
+| `a.argmax()` | `a.argmax()`<br/>`a.argmax_axes(-1)` | |
+| `np.nanargmin(a)` | `a.nanargmin()`<br/>`a.nanargmin_axes(-1)` | |
+| `np.nanargmax(a)` | `a.nanargmax()`<br/>`a.nanargmax_axes(-1)` | |
+| `np.unravel_index(np.argmin(a))` | `a.unraveled_argmin()`<br/>`a.unraveled_argmin_axes(-1)` | 不同：全元素形式返回主机坐标；`_axes` 为每个被归约的轴返回一个 `usize` 张量 |
+| `np.unravel_index(np.argmax(a))` | `a.unraveled_argmax()`<br/>`a.unraveled_argmax_axes(-1)` | 不同：全元素形式返回主机坐标；`_axes` 为每个被归约的轴返回一个 `usize` 张量 |
+
+`nanargmin` 和 `nanargmax` 会跳过 NaN 值；输入全为 NaN 时会报错。
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 布尔归约
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.all(a)` | `a.all()`<br/>`a.all_axes(-1)` | 有条件：要求 `Tensor<bool>` |
+| `np.any(a)` | `a.any()`<br/>`a.any_axes(-1)` | 有条件：要求 `Tensor<bool>` |
+| `np.count_nonzero(a)` | `a.count_nonzero()`<br/>`a.count_nonzero_axes(-1)` | 不同：全元素形式返回 `usize` |
+
+### 累积扫描
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.cumsum(a)` | `a.cumulative_sum(axis)`<br/>`a.cumulative_sum(None)`<br/>`a.cumulative_sum((axis, include_initial))` | 不同：`None` 仅对 1-D 有效，0-D 会被拒绝；保留输入 dtype；没有 `_axes`/`_with_args` 形式 |
+| `np.cumprod(a)` | `a.cumulative_prod(axis)`<br/>`a.cumulative_prod((axis, include_initial))` | 不同：轴和 dtype 规则相同 |
+
+### 自定义折叠
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `ufunc.reduce` (all elements) | `rt::reduce_all(&a, f_init, f, f_sum, f_out)`<br/>`a.reduce_all(f_init, f, f_sum, f_out)` | 不同：使用四个闭包的折叠（init、fold、combine、finalize） |
+| `ufunc.reduce` (axes) | `rt::reduce_axes(&a, axes, f_init, f, f_sum, f_out)` | |
+| `ufunc.reduce` (with args) | `rt::reduce_with_args(&a, args, f_init, f, f_sum, f_out)` | |
+
+设备覆盖：自定义折叠仅支持主机 CPU 设备（不支持 CUDA/HIP）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 缺少的归约函数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.nanmin(a)` | (none) | 无对应：最接近的是 `is_nan` 掩码 + `r#where` / `mask_select` |
+| `np.nanmax(a)` | (none) | 无对应：最接近的是 `is_nan` 掩码 + `r#where` / `mask_select` |
+| `np.nansum(a)` | (none) | 无对应：最接近的是 `is_nan` 掩码 + `r#where` / `mask_select` |
+| `np.nanmean(a)` | (none) | 无对应：最接近的是 `is_nan` 掩码 + `r#where` / `mask_select` |
+| `np.nanstd(a)` | (none) | 无对应：最接近的是 `is_nan` 掩码 + `r#where` / `mask_select` |
+| `np.nanvar(a)` | (none) | 无对应：最接近的是 `is_nan` 掩码 + `r#where` / `mask_select` |
+| `np.nanprod(a)` | (none) | 无对应：最接近的是 `is_nan` 掩码 + `r#where` / `mask_select` |
+| `np.median(a)` | (none) | 无对应：最接近的是排序加索引 |
+| `np.percentile(a, q)` | (none) | 无对应：最接近的是排序加索引 |
+| `np.quantile(a, q)` | (none) | 无对应：最接近的是排序加索引 |
+| `np.ptp(a)` | (none) | 无对应：最接近的是 `max - min` |
+| `np.average(a)` | (none) | 无对应：最接近的是 `mean` |
+
+### 张量比较
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.allclose(a, b)` | `a.allclose(&b, None)`<br/>`rt::allclose(&a, &b, None)` | 不同：通过 `IsCloseArgs` 指定容差；零尺寸输入会报错 |
+| `np.allclose(a, b, rtol, atol, equal_nan)` | `a.allclose(&b, (rtol, atol, equal_nan))` | |
+| explicit all-element form | `a.allclose_all(&b, None)`<br/>`rt::allclose_all(&a, &b, None)` | 不同：显式的全元素别名 |
+| `assert np.allclose(a, b)` | `allclose!(a, b, tol)`<br/>`allclose!(a, b)` | 不同：宏形式；返回 `bool`，请用 `assert!` 包裹 |
+| `np.isclose(a, b)` | (none) | 无对应：最接近的是 `(a - b).abs() <= atol + rtol * b.abs()` |
+
+## 排序、搜索与集合 {#sorting-searching-and-set}
+
+### 排序
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.sort(a, axis)` | `a.sort((axis, false, true))`<br/>`a.sort((axis, true, true))` | 不同：使用 `SortArgs` 元组 `(axis, descending, stable)`；拒绝复数 |
+| `np.argsort(a, axis)` | `a.argsort((axis, false, true))`<br/>`rt::argsort(&a, (axis, true, true))` | 不同：返回各轴内的位置，类型为 `usize` |
+| `np.sort(a, kind=...)` | `a.sort_custom((axis, false, true), cmp)`<br/>`rt::sort_custom(&a, (axis, true, true), cmp)` | 不同：没有 `kind=`；比较器为 `Fn(&T, &T) -> Ordering`，始终稳定排序 |
+| `np.argsort(a, kind=...)` | `a.argsort_custom((axis, false, true), cmp)`<br/>`rt::argsort_custom(&a, (axis, true, true), cmp)` | 不同：比较器规则相同 |
+| `np.sort_complex(a)` | `a.sort_custom((-1, false, true), cmp)` | 不同：没有专门的名称；`sort` 拒绝复数，需要使用比较器 |
+| `a.sort()` in place | (none) | 无对应：最接近的是重新赋值 `a = a.sort((-1, false, true))` |
+
+设备覆盖：仅支持主机 CPU 设备（不支持 CUDA/HIP）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+`None` 或 `()` 出现在 `SortArgs` 位置时表示最后一个轴，而不是 NumPy 的 `axis=None` 展平。
+
+### 搜索
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.searchsorted(a, v, side)` | `a.searchsorted(&v, None)`<br/>`rt::searchsorted(&x1, &x2, args)` | 不同：使用 `SearchSortedArgs`；标量 `x2` 会被包装；`x1` 必须是 1-D |
+| `np.nonzero(a)` | `a.nonzero()` | 不同：返回 `Vec`，按轴给出索引张量；要求 `ndim > 0` |
+| `np.diff(a, n, axis)` | `a.diff(-1, 1, None, None)`<br/>`rt::diff(&x, axis, n, prepend, append)` | 不同：位置参数顺序为 `(axis, n, prepend, append)`；`axis` 取 `None` / `()` 时表示最后一个轴，而非 NumPy 的 `axis=None` 展平 |
+
+设备覆盖：混合；`searchsorted` 仅支持主机 CPU 设备（不支持 CUDA/HIP）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 去重与集合
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.unique(a)` | `a.unique_values()` | 不同：NaN 仍视为互不相同；没有 `axis=`/`return_*` |
+| `np.unique(a, return_counts=True)` | `a.unique_counts()` | 不同：返回 `UniqueCounts { values, counts }` |
+| `np.unique(a, return_inverse=True)` | `a.unique_inverse()` | 不同：返回 `UniqueInverse { values, inverse_indices }` |
+| `np.unique(a, return_index=True, ...)` | `a.unique_all()` | 不同：返回 `UniqueAll { values, indices, inverse_indices, counts }` |
+| `np.isin(a, b)` | `a.isin(&b, false)`<br/>`rt::isin(&a, &b, invert)` | 不同：`invert` 为位置参数 |
+
+设备覆盖：仅支持主机 CPU 设备（不支持 CUDA/HIP）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 缺少的排序与集合函数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.partition(a, kth)` | (none) | 无对应：最接近的是 `sort`（完整排序） |
+| `np.argpartition(a, kth)` | (none) | 无对应：最接近的是 `argsort`（完整排序） |
+| `np.lexsort(keys)` | (none) | 无对应：最接近的是带比较器的 `sort_custom` |
+| `np.msort(a)` | (none) | 无对应：最接近的是 `sort` |
+| `np.intersect1d(a, b)` | (none) | 无对应：最接近的是 `isin` + `unique_values` |
+| `np.union1d(a, b)` | (none) | 无对应：最接近的是 `concat` + `unique_values` |
+| `np.setdiff1d(a, b)` | (none) | 无对应：最接近的是 `isin` + `unique_values` |
+| `np.setxor1d(a, b)` | (none) | 无对应：最接近的是 `isin` + `unique_values` + `concat` |
+| `np.in1d(a, b)` | (none) | 无对应：最接近的是 `isin` |
+
+## 迭代与映射 {#iteration-and-mapping}
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 元素迭代器
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.nditer(a)` | `a.iter()`<br/>`a.view().iter_f()` | 不同：按设备默认顺序产出 `&T`；`iter_f` 返回 `rt::Result` |
+| `np.nditer(a, order=...)` | `a.view().iter_with_order(TensorIterOrder::C)`<br/>`a.view().iter_with_order_f(..)` | 不同：显式指定遍历顺序；`_with_order` 接受 `C`、`F`、`A`、`K` 或 `G`（拒绝 `B`） |
+| `np.ndenumerate(a)` | `a.indexed_iter()`<br/>`a.view().indexed_iter_with_order(TensorIterOrder::C)` | 不同：产出 `(index, &T)`；带索引的 `_with_order` 仅接受 `C` 或 `F` |
+| `a.flat` (mutable) | `a.iter_mut()`<br/>`a.view_mut().iter_mut_with_order(..)` | 不同：拥有所有权的张量使用 `&mut self`，会消耗 `TensorMut`<br/>拒绝广播布局 |
+| mutable indexed iteration | `a.indexed_iter_mut()`<br/>`a.view_mut().indexed_iter_mut_with_order(..)` | 不同：产出 `(index, &mut T)`；带索引的 `_with_order` 仅接受 `C` 或 `F` |
+| iteration order values | `TensorIterOrder::{C, F, A, K, G, B}` | RSTSR 特有：策略枚举；`B` 仅用于复制布局辅助函数；`A` 使用编译期 `FlagOrder::default()`；`RowMajor`/`ColMajor` 是 `FlagOrder` 的设备顺序常量，不是迭代器顺序 |
+
+对于下面所有迭代器组，`_f` 和 `_with_order` 形式仅存在于 `TensorView` 和 `TensorMut` 上；这些形式对应的单元格展示的是 `a.view()` / `a.view_mut()`。拥有所有权的 `Tensor`、`TensorArc` 和 `TensorCow` 直接提供 `iter`、`indexed_iter`、`axes_iter` 和 `indexed_axes_iter`；拥有所有权的 `Tensor` 和 `TensorArc` 还提供可变的 `iter_mut`、`indexed_iter_mut`、`axes_iter_mut` 和 `indexed_axes_iter_mut` 形式（`TensorCow` 没有可变迭代器）。迭代器借用数据所有者，且不能比它活得更久。
+
+### 轴迭代器
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| slices along an axis | `a.axes_iter(0)`<br/>`a.axes_iter([0, 1])`<br/>`a.view().axes_iter_with_order(axes, order)` | RSTSR 特有：必须提供 `axes`；产出已移除被迭代轴的 `TensorView`<br/>`()` 产出一个整张量视图；`_with_order` 接受 `C`、`F`、`A`、`K` 或 `G`（拒绝 `B`） |
+| mutable axis views | `a.axes_iter_mut(0)`<br/>`a.view_mut().axes_iter_mut_with_order(axes, order)` | RSTSR 特有：拥有所有权的张量使用 `&mut self`，会消耗 `TensorMut` |
+| indexed axis views | `a.indexed_axes_iter(0)`<br/>`a.view().indexed_axes_iter_with_order(axes, order)` | RSTSR 特有：产出 `(position, view)`；带索引的 `_with_order` 仅接受 `C` 或 `F` |
+
+`axes_iter` 和 `axes_iter_mut` 默认使用 `TensorIterOrder::K`（迭代器的初始默认值，即内存/步幅顺序）；`indexed_axes_iter` 和 `indexed_axes_iter_mut` 默认使用设备默认顺序（`RowMajor` → `C`，`ColMajor` → `F`）。`_with_order` 固定顺序。`a.indexed_axes_iter_mut(axes)` 也可用。`axes_iter*` 不支持以 ManuallyDrop 为底层存储的视图，例如通过 `asarray` 从原始切片得到的视图。
+
+### 映射
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.vectorize(f)` | `a.map(f)` | 不同：`Fn(&T) -> TOut + Send + Sync`，返回闭包输出 dtype 的新张量 |
+| `np.vectorize(f)` by value | `a.mapv(f)` | 不同：`Fn(T) -> TOut + Send + Sync`，要求 `T: Clone` |
+| in-place mapping | `a.mapi(f)`<br/>`a.mapvi(f)` | RSTSR 特有：`&mut self`，返回 `()`；支持 `Fn(&mut T)` 和 `Fn(T) -> T`<br/>拒绝广播布局 |
+| binary mapping | `a.mapb(&b, f)`<br/>`a.mapvb(&b, f)` | RSTSR 特有：广播操作数，要求位于同一设备 |
+| non-`Send` closures | `a.map_fnmut(f)`<br/>`a.mapv_fnmut(f)` | RSTSR 特有：`FnMut`，文档注明仅适用于单线程设备 |
+| fallible mapping | `a.map_f(f)`<br/>`a.mapv_f(f)` | RSTSR 特有：返回 `rt::Result` |
+| `np.apply_along_axis(f, axis, a)` | (none) | 无对应：最接近的是 `a.axes_iter(axis)` 配合 `map`/`mapv` |
+
+`_fnmut` 版本同样存在于 `mapi`、`mapvi`、`mapb` 和 `mapvb`。
+
+## 所有权、视图与设备转换 {#ownership-views-and-device-conversion}
+
+设备覆盖：见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 视图与所有权类型
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.view()` | `a.view()` | 不同：返回 `TensorView`；共享数据，不复制 |
+| mutable view | `a.view_mut()` | 不同：返回 `TensorMut`；需要 `&mut self` |
+| view-or-owned | `a.into_cow()` | RSTSR 特有：返回 `TensorCow`，不复制；`is_owned()` 和 `is_ref()` 可区分其归属 |
+| ownership vocabulary | `Tensor`, `TensorView`, `TensorMut`, `TensorCow`, `TensorArc`, `TensorMutable` | RSTSR 特有：prelude 中的类型名称；`TensorMut` 是 `TensorViewMut` 的别名 |
+
+trait 形式 `TensorViewAPI::view` 和 `TensorViewMutAPI::view_mut` 也接受 `&a` 和 `&mut a`；`TensorArc` 的克隆共享缓冲区，并在写入时复制。
+
+### 复制与所有权转换
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.copy()`, `np.copy(a)` | `a.to_owned()` | 不同：借用并收集可见元素；没有独立的 `copy` 函数；`Tensor` 的 `Clone` 使用该路径 |
+| `np.asarray(a)` no-copy | `a.into_owned()` | 不同：消耗张量；布局覆盖整个缓冲区时移动缓冲区，否则收集可见元素 |
+| copy keeping layout | `a.into_owned_keep_layout()` | 不同：移动或克隆整个缓冲区，布局不变，不收集 |
+| shared ownership | `a.into_shared()`<br/>`a.into_shared_keep_layout()` | RSTSR 特有：`TensorArc`，写时复制；移动或收集规则与拥有所有权的形式相同 |
+
+收集路径按 `TensorIterOrder::K` 排列元素；`into_owned` 和 `into_shared` 通过比较布局边界与存储长度来选择移动还是收集。
+
+### 原始缓冲区与主机数据
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.ctypes.data` | `a.as_ptr()`<br/>`a.as_mut_ptr()` | 不同：指针包含布局偏移量；在设备内存后端上是设备地址 |
+| raw buffer access | `a.raw()`<br/>`a.raw_mut()`<br/>`a.data()`<br/>`a.data_mut()` | RSTSR 特有：整个存储的 `&B::Raw` 与数据封装 `&R`，不应用偏移量 |
+| to raw buffer | `a.to_raw()`<br/>`a.into_raw()` | 不同：仅支持 1-D；返回设备的原始类型<br/>`into_raw` 位于拥有所有权的 `Tensor` 上，当布局跨越整个存储时移动缓冲区 |
+| `a.tolist()` | `a.to_vec()`<br/>`a.into_vec()` | 不同：仅支持 1-D；通过 `DeviceToCpuAPI` 返回主机 `Vec<T>`<br/>`into_vec` 也存在于 `TensorView` 上 |
+| `a.item()` | `a.to_scalar()`<br/>`a.to_scalar_f()` | 不同：要求恰好一个元素，并在布局偏移量处读取 |
+| force mutable access | `unsafe { a.force_mut() }` | 有条件：通过 `unsafe` 强制获取可变访问；调用者必须保证独占访问 |
+| storage raw parts | `Storage::into_raw_parts`<br/>`DataOwned::into_raw` | RSTSR 特有：仅从模块路径提供，即 `rstsr_core::storage::device` 和 `rstsr_core::storage::data` |
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+`to_raw`、`into_raw`、`to_vec` 和 `into_vec` 在非 1-D 上会 panic。这种 1-D 主机收集不是设备转换路径，后者接受任意秩。
+
+### 设备转换与设备类型
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.asarray(a, device=...)` | `a.to_device(&dev)` | 不同：借用，支持任意秩；主机到主机返回视图，跨设备则复制 |
+| consuming device move | `a.into_device(&dev)` | 不同：消耗，支持任意秩；在目标设备上返回拥有所有权的 `Tensor` |
+| device change keeping representation | `a.change_device(&dev)` | 不同：消耗，支持任意秩；主机到主机保留表示类型且不复制；跨设备结果为拥有所有权的张量 |
+| default CPU devices | `DeviceFaer`, `DeviceCpu`, `DeviceCpuSerial` | 有条件：开启 `faer_as_default` 时 `DeviceCpu` 是 `DeviceFaer` 的别名，否则为 `DeviceCpuSerial` |
+| threaded CPU device | `DeviceCpuRayon` | 有条件：需要 `rayon` feature；模块路径为 `rstsr_core::feature_rayon::DeviceCpuRayon` |
+| BLAS and GPU devices | `DeviceOpenBLAS`, `DeviceMKL`, `DeviceBLIS`, `DeviceAOCL`, `DeviceKML`, `DeviceAccelerate`<br/>`rt::cuda::DeviceCuda`, `rt::hip::DeviceHip` | 有条件：受 feature 控制；`DeviceBLAS` 是互斥别名 |
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+这三种转换来自 prelude 中的 `TensorDeviceChangeAPI`；目标设备是作为 `&dev` 传入的 Rust 类型，而不是运行时枚举。
+
+### 可变与可覆写视图
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| writable view | `rt::overwritable_convert(TensorReference::from(a.view_mut()))` | RSTSR 特有：返回 `rt::Result<TensorMutable>`<br/>不可变输入会物化为新的拥有所有权的缓冲区 |
+| writable view with order | `rt::overwritable_convert_with_order(TensorReference::from(a.view_mut()), RowMajor)` | RSTSR 特有：返回 `rt::Result<TensorMutable>`；显式指定 `FlagOrder` |
+| mutable view kinds | `TensorMutable::Owned`, `TensorMutable::Mut`, `TensorMutable::ToBeCloned` | RSTSR 特有：拥有所有权的副本、原地视图，或与工作缓冲区配对的视图 |
+| clone to mutable | `m.clone_to_mut()` | RSTSR 特有：将工作缓冲区写回并产出 `Mut` |
+
+`overwritable_convert` 将 `view()` 映射为 `TensorMutable::Owned`；对于 `view_mut()`，如果顺序已符合偏好则映射为 `Mut`，否则映射为 `ToBeCloned`；`clone_to_mut` 将 `ToBeCloned` 写回并返回 `Mut`，`Owned` / `Mut` 保持不变。
+
+`TensorMutable1` 和 `TensorMutable2` 是 1-D 和 2-D 别名；这些函数由 BLAS/LAPACK 封装使用，不用于逐元素运算。
+
+## dtype、检查与打印 {#dtype-inspection-and-printing}
+
+设备覆盖：见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### dtype 与类型转换
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.dtype` | (none) | 无对应：dtype 是 `Tensor<T, B, D>` 的泛型参数 `T`；没有运行时 dtype 方法 |
+| `a.astype(np.float32)` | `a.astype::<f32>()`<br/>`rt::astype(&a)` | 不同：返回 `TensorCow`；dtype 不变时为视图，否则按输入内存顺序做稠密复制；没有 `copy`、`order`、`casting` 或 `subok` |
+| fallible cast | `a.astype_f::<f32>()`<br/>`rt::astype_f(&a)` | RSTSR 特有：返回 `rt::Result` |
+| complex to real | `(&a).real()`<br/>`rt::real(&a)` | 不同：`astype` 拒绝复数转实数；`real` 和 `imag` 取相应分量，且改变 dtype 的形式需要借用接收者 |
+| element cast trait | `DTypeCastAPI::into_cast` | RSTSR 特有：`rstsr-dtype-traits` 中的元素级 trait，模块路径为 `rstsr_dtype_traits` |
+
+转换遵循 Rust 的 `as` 语义，因此浮点转整数会饱和，整数转整数会回绕；特意不提供 `to_astype` 或 `into_astype` 形式。
+
+### 形状与布局检查
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.shape` | `a.shape()` | |
+| `a.strides` | `a.stride()` | 不同：按元素计的步幅，而不是字节 |
+| `a.ndim` | `a.ndim()` | |
+| `a.size` | `a.size()` | |
+| `a.flags.c_contiguous` | `a.c_contig()` | |
+| `a.flags.f_contiguous` | `a.f_contig()` | |
+| (no equivalent) | `a.c_prefer()` | RSTSR 特有：允许间隙的 C 顺序步幅 |
+| (no equivalent) | `a.f_prefer()` | RSTSR 特有：允许间隙的 F 顺序步幅 |
+| (no equivalent) | `a.offset()` | RSTSR 特有：布局的元素偏移量 |
+| (no equivalent) | `a.layout()` | RSTSR 特有：完整的 `Layout<D>` |
+| `a.shape[0]`, `a.shape[1]` (2-D) | `a.nrow()`<br/>`a.ncol()` | 不同：仅支持 2-D（`Ix2`）张量 |
+| leading dimension | `a.ld_row()`<br/>`a.ld_col()`<br/>`a.ld(order)`<br/>`a.testify_ld(order, "A")` | RSTSR 特有：`ld*` 返回 `Option<usize>`，`testify_ld` 返回 `rt::Result<usize>`<br/>BLAS 风格操作数，仅支持 2-D |
+
+`shape()` 和 `stride()` 返回维度类型和步幅类型的引用；`ndim()`、`size()` 和 `offset()` 返回 `usize`；四个连续性谓词返回 `bool`。
+
+### 打印
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `print(a)` | `println!("{a}")` | 不同：使用 `Display`；较长的轴以 `...` 省略 |
+| `print(a)` with layout | `println!("{a:?}")` | 不同：`Debug` 会附加设备、布局和具体类型 |
+| formatted print | `println!("{a:8.3}")` | 不同：宽度和精度按元素生效 |
+| exponential print | `println!("{a:e}")`<br/>`println!("{a:E}")` | 不同：使用 `LowerExp` 和 `UpperExp` |
+| print thresholds | `rstsr_core::format::MIN_PRINT`<br/>`rstsr_core::format::MAX_PRINT` | 不同：`AtomicUsize` 静态变量，默认为 3 和 8，不在 prelude 中 |
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+这些静态变量通过 `MAX_PRINT.store(12, Ordering::Relaxed)` 修改；同样的名称也可以在 `rstsr_core::format::format_tensor` 下解析。
+
+示例：打印超过默认数量的元素：
+
+```rust file=numpy_cheatsheet anchor=example_print_set_max_print
 ```
 
-但如果用户对线程数有限制 (且并非通过外部的 `RAYON_NUM_THREADS` 控制)，那么以 `DeviceOpenBLAS` 为例，可以通过下述方式控制线程数为 6：
+### 缺少的 dtype 辅助函数
 
-```rust
-let device = DeviceOpenBLAS::new(6);
-```
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a.itemsize` | (none) | 无对应：请使用 `core::mem::size_of::<T>()` |
+| `np.result_type(*args)` | (none) | 无对应：最接近的是 `DTypePromoteAPI` |
+| `np.promote_types(t1, t2)` | (none) | 无对应：最接近的是 `DTypePromoteAPI` |
+| `np.can_cast(from, to)` | (none) | 无对应：最接近的是 `DTypeCastAPI` |
+| `np.issubdtype(a, dtype)` | (none) | 无对应 |
+| `np.finfo(dtype)` | (none) | 无对应：最接近的是 Rust 数值极限，例如 `f64::MAX` |
+| `np.iinfo(dtype)` | (none) | 无对应：最接近的是 Rust 数值极限，例如 `i32::MAX` |
+| `type(a)` | `println!("{a:?}")` | 不同：dtype 是类型层面的；`Debug` 会打印具体类型 |
 
-几乎所有函数都允许不传入 `&device` 的重载；在此情况下会使用 `DeviceFaer::default()` 作为默认设备 (若开启 cargo feature `faer_as_default`)。
+## 核心 Array API 线性代数 {#core-array-api-linear-algebra}
 
-对于支持 Rayon 并行的设备，可以通过 `device.get_current_pool` 获得该设备的线程池；若该函数返回 None，则表明当前的调用已经在 Rayon 并行区域，不应再调用线程池而应串行执行代码。
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
 
-### 从列表生成张量
+### 矩阵乘积与转置
 
-:::warning 行/列优先在 asarray 与 reshape 函数上有不同的表现
-
-下面的表格仅对 row-major 成立。
-
-对于 col-major，由于索引顺序的差异，若对 asarray 传入维度信息，则结果会与 row-major 不同。如果用户同时使用过 NumPy 与 Julia，就应该能理解这一点。同时参考文档 [行/列优先问题](./order-issue)。
-
-:::
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| 以下代码假定<br/>`l = [0, 1, 2, 3, 4, 5]` | 以下代码假定<br/>`let l = vec![0, 1, 2, 3, 4, 5];` |
-| `np.array(l)` | `rt::asarray((l, &device))` | RSTSR 生成占有数据的张量 `Tensor`<br/>(变量 `l` 所有权转移给 `a`，没有克隆) |
-| | `rt::asarray((&l, &device))` | RSTSR 生成张量视窗 `TensorView`<br/>(变量 `a` 的底层数据引用了 `l`) |
-| | `rt::asarray((&mut l, &device))` | RSTSR 生成可变张量视窗 `TensorMut`<br/>(变量 `a` 的底层数据引用了 `l`) |
-| `np.array(l).reshape(2, 3)`| `rt::asarray((l, [2, 3], &device))` | RSTSR 生成 `Tensor` 的等价代码 |
-| | `rt::asarray((&l, [2, 3], &device))` | RSTSR 生成 `TensorView` 的代码 |
-| `np.array(l).reshape((2, 3), order="F")` | `rt::asarray((l, [2, 3].f(), &device))` | RSTSR 生成 f-contiguous `Tensor` 的等价代码 |
-| <CodeN4/> | 无对应[^5] | 从嵌套列表生成高维张量 |
-
-[^5]: RSTSR 不提供对折叠列表生成高维张量的功能支持。
-
-    更准确地说，RSTSR 在面对下述代码时，并不会报错；但它将视 `Vec<T>` 类型作为张量的元素，即下述张量在 RSTSR 中是 1-D 向量而不是 $2 \times 3$ 的 2-D 矩阵。这一般不是用户所预期的行为：
-
-        ```rust file=numpy_cheatsheet anchor=example_asarray_nested ferris=not_desired_behavior
-    ```
-
-    如果用户确实希望将嵌套列表传入 RSTSR 作为矩阵或张量，目前的解决方案是首先用户将嵌套列表压平到一维向量：
-
-    ```rust file=numpy_cheatsheet anchor=example_asarray_nested_flatten
-    ```
-
-export function CodeN4() {return <CodeBlock language="python">{`\
-l = [[0, 1, 2], [3, 4, 5]]
-a = np.array(l)
-`}</CodeBlock>}
-
-### 生成特殊张量
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `np.zeros((2, 3))` | `rt::zeros(([2, 3], &device))` | 生成零值张量 |
-| `np.ones((2, 3))` | `rt::ones(([2, 3], &device))` | 生成一值张量 |
-| `np.empty((2, 3))` | `unsafe { rt::empty(([2, 3], &device)) }` | 生成非初始化张量[^6] |
-| `np.full((2, 3), 65742)` | `rt::full(([2, 3], 65742, &device))` | 生成特定初始值的张量 |
-| `np.eye(3)` | `rt::eye((3, &device))` | 生成 $3 \times 3$ 单位阵 |
-| `np.zeros((2, 3), order="F")` | `rt::zeros(([2, 3].f(), &device))` | 生成 f-contiguous 的零值张量 |
-| `np.zeros((2, 3), order="C")` | `rt::zeros(([2, 3].c(), &device))` | 生成 c-contiguous 的零值张量 |
-| `np.arange(6.0)` | `rt::arange((6.0, &device))` | 自 0 生成步长为 1 的左闭右开向量 |
-| `np.linspace(1+2j, 3-5j, 10)` | `rt::linspace((c64(1.0, 2.0), c64(3.0, -5.0), 10, &device))` | 给定起点与终点，等长地划分 10 个点组成向量 |
-
-该表格的很多函数，以 `zeros` 为例，其张量生成函数不一定能通过输入参数以确定数据类型：
-
-```
-| let a = rt::zeros(([2, 3], &device));
-|         ^^^^^^^^^ cannot infer type of the type parameter `Inp` declared on the function `zeros`
-```
-
-若遇到这类情况，在变量声明时明确指出其类型即可：
-
-```rust
-let a: Tensor<f64, _> = rt::zeros(([2, 3], &device))
-```
-
-[^6]: 请注意，尽管对科学计算常用的类型 (如浮点数、布尔量、复数等不具备析构实现 (trait `Drop`) 的类型)，这里的 `rt::empty` 函数仅仅是不保证对张量赋予初值。
-    - 但一方面，它有潜在的暴露内存数据的危险，因此是 unsafe 的。
-    - 另一方面，该 `rt::empty` 函数不可以应用于具有析构实现元素的张量 (譬如以 `Vec<T>` 为元素构成的张量)；否则会对不具有意义的内存块作析构，造成 SIGABRT (double free) 或 SIGILL (illegal instruction)。该问题可以参考 [clippy `uninit_vec`](https://rust-lang.github.io/rust-clippy/master/#uninit_vec)。
-
-    因此，取决于张量元素是否存在析构实现，这可以是比较安全的 unsafe，也可以是极端危险的 unsafe。未来我们也许会考虑引入 `uninit` 函数用以初始化，给出 `MaybeUninit<T>` 类型的张量，从而避免过于危险的 unsafe。
-
-### 从已有张量生成新的张量
-
-| NumPy / PySCF | RSTSR | 说明 |
-|--|--|--|
-| `np.zeros_like(a)` | `rt::zeros_like(a)`<br/>`a.zeros_like()` | 与 `a` 形状一致、后端 device 相同的零张量 |
-| `np.triu(a)` | `rt::triu(a)`<br/>`a.triu()` | 取上三角矩阵，其余部分置零 |
-| `np.diag(a)` | `rt::diag(a)`<br/>`a.diag()` | 对于二维矩阵取其对角<br/>对于一维矩阵展开为对角方阵 |
-| `pyscf.lib.pack_tril(a)` | `rt::pack_tril(&a)`<br/>`a.pack_tril()` | 将下三角矩阵压缩到向量[^7] |
-| `pyscf.lib.unpack_tril(a)` | `rt::unpack_tril(&a, FlagSymm::Sy)`<br/>`a.unpack_tril(FlagSymm::Sy)` | 将向量解压到对称矩阵[^7] |
-
-[^7]: 这两类函数会随 row-major 或 col-major 不同而不同。一般来说，row-major 倾向于下三角，col-major 倾向于上三角。
-
-## 索引
-
-### 对元素的索引
-
-对张量 `Tensor<T, B, D>` (或其他引用的变种) 元素的索引，其输出是 `T` 元素类型，或其引用 `&T` 或 `&mut T` 类型。
-
-**下述表格假定 2-D 张量**。对于更高或更低维度的张量，索引方法是类似的。
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a[1, 4]` | `a[[1, 4]]` | 索引得到 `T` 类型的数值 |
-| | `unsafe { a.index_uncheck([0, 1]) }` | 不作边界检查，索引得到 `&T` 引用 |
-| | `unsafe { a.index_mut_uncheck([0, 1]) }` | 不作边界检查，索引得到 `&mut T` 引用 |
-| `a[1, 4] += 3.14` | `a[[1, 4]] += 3.14` | 对索引值作 `add_assign` 运算 |
-
-### 对子张量的基础索引 (basic indexing)
-
-对张量 `Tensor<T, B, D>` (或其他引用的变种) 的基础索引，
-- 以函数 `slice` 或等价函数 `i`，其输出是视窗 `TensorView<'_, T, B, D>`。
-- 以函数 `slice_mut` 或等价函数 `i_mut`，其输出是可变视窗 `TensorMut<'_, T, B, D>` 类型。
-- 以函数 `into_slice`，其输出类型与原先的张量一致，但将改变其 layout (即其输出也可以是 `Tensor` 或 `TensorCow` 类型)。
-- 通过宏 `slice!` 可以生成与 Python 的 built-in `slice` 接近的跳跃索引的功能；但请注意宏 `slice!` 与函数 `slice` 是不同的。
-
-**基础索引不会产生对数据的复制**，一般不影响计算性能与分配数据内存。
-
-请留意，对于 row-major 与 col-major，基础索引给出的结果是一致的：即都是维度指标从左向右进行索引，不额外引入 broadcast 规则。
-
-**下述表格假定 3-D 张量**。对于更高或更低维度的张量，索引方法是类似的。
-
-| NumPy / PyTorch | RSTSR | 说明 |
-|--|--|--|
-| `a[2]`<br/>`a[2, :, :]` | `a.i(2)`<br/>`a.i((2, .., ..))` | 从 axis=0 取第二个 2-D 张量视窗 |
-| `a[:, 3]`<br/>`a[:, 3, :]` | `a.i((.., 3))`<br/>`a.i((.., 3, ..))` | 从 axis=1 取第三个 2-D 张量视窗 |
-| `a[:, :, -1]` | `a.i((.., .., -1))` | 从 axis=2 取第倒数第一个 2-D 张量视窗 |
-| `a[..., -1]` | `a.i((Ellipsis, -1))` | 从 axis=-1 (倒数第一个 axis) 取第倒数第一个 2-D 张量视窗 |
-| `a[2:10]` | `a.i(2..10)` | 从 axis=0 取 [2, 3, ..., 8, 9] 组成 3-D 的张量视窗 |
-| `a[3, 2:10]` | `a.i((3, 2..10))` | 从 axis=0 取第三个子张量，并对 axis=1 取 [2, 3, ..., 8, 9]<br/>组成 2-D 的张量视窗 |
-| `a[:nocc, nocc:]` | `a.i((..nocc, nocc..))` | 从 axis=0 取前 `nocc` 个指标、从 axis=1 取 `nocc` 开始的指标<br/>组成 3-D 的张量视窗 |
-| `a[-10:8]` | `a.i(-10..8)` | 对 axis=0 取倒数第 10 个到正数第 8 个指标<br/>组成 3-D 的张量视窗 |
-| `a[2:10:2]` | `a.i(slice!(2, 10, 2))` | 对 axis=0 取 [2, 4, 6, 8] 组成 3-D 的张量视窗 |
-| `a[3, 10:2:-2]` | `a.i((3, slice!(2, 10, -2)))` | 从 axis=0 取第三个子张量，并对 axis=1 取 [10, 8, 6, 4]<br/>组成 3-D 的张量视窗 |
-| `a[:, np.newaxis]`<br/>`a[:, None]`<br/>`torch.unsqueeze(a, 1)` | `a.i((.., None))` | 对 axis=0 与 axis=1 之间插入一个维度构成 4-D 的张量视窗 |
-| `a[np.newaxis]`<br/>`a[None]`<br/>`torch.unsqueeze(a, 0)` | `a.i(None)` | 对 axis=0 之前插入一个维度构成 4-D 的张量视窗 |
-| `a[-1, None, -1:1:-2, ..., None, 2:]` | `a.i((-1, None, slice!(-1, 1, -2), Ellipsis, None, 2..))` | 复杂的基础索引 |
-
-### 对角张量索引
-
-`diagonal`, `diagonal_mut`, `into_diagonal` 函数是比较特殊的情形：它们的行为与基础索引相似，也将分别返回视窗、可变视窗与原有类型。
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a.diagonal()` | `a.diagonal(0)`<br/>`a.diagonal(None)` | 取 axes=(0, 1) 即前两个维度的对角元 |
-| `a.diagonal(2)` | `a.diagonal(2)` | 取 axes=(0, 1) 即前两个维度的、向左边[^8]偏移两个元素的对角元 |
-| `a.diagonal(-4, -2, -1)` | `a.diagonal((-4, -2, -1))` | 取 axes=(-2, -1) 即倒数两个维度的、向下方[^8]偏移四个元素的对角元 |
-| `np.fill_diagonal(a, d)` | `a.diagonal_mut(0).assign(&d)` | 该示例仅对 2-D 矩阵成立[^9]<br/>对矩阵对角元赋值 |
-
-[^8]: 这里的**左边**与**下方**是相对于两个 axes 的顺序的。例如，axes=(0, 1) 的情形，对于矩阵而言，diagonal 函数的 offset 若为正值，则向左边偏移；但若 axes=(1, 0)，那么若 offset 为正值，则会反过来向下方偏移。
-
-[^9]: 实际上，更高维度的张量，RSTSR 在对角线上赋值也是可行的。但对于 NumPy，`np.fill_diagonal` 的行为与 `np.diagonal` 不同。在 RSTSR 中，我们始终用 `diagonal` 或 `diagonal_mut` 取对角线，对应的是 `np.diagonal` 的行为。
-
-### 高级索引
-
-:::info
-
-高级索引与基础索引不同。高级索引一般会返回占有数据张量，即会明确地作内存复制。基础索引则在任何情况下都不会作内存赋值，而可以返回张量视窗。
-
-:::
-
-RSTSR 通过 `rt::array_index` (gather) 与 `rt::array_index_assign` (scatter) 实现高级索引 (array indexing)。按维度给出的索引数组可以是主机列表或整数张量，能够相互广播，并可与基础索引组合使用。高级索引支持布尔掩码，并提供 `rt::mask_select`、`rt::mask_fill` 与 `rt::bool_select` 等掩码辅助函数；`rt::index_select`、`rt::take` 与 `rt::take_along_axis` 提供单轴整数索引。有关支持形式与约束的详细说明及结果顺序规则，见 [基础索引与逐元素索引](./fundamentals/04-indexing.mdx)；覆盖范围详见 crate 的 [Array API 实现状态页面](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html)。
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a[:, [1, 8, 7]]`<br/>`a.take([1, 8, 7], axis=1)` | `a.index_select(1, [1, 8, 7])` | 对 axis=1 选取其第 [1, 8, 7] 元素拼成新的张量 |
-
-## 张量操纵
-
-### 张量形状调整
-
-:::warning 行/列优先在 asarray 与 reshape 函数上有不同的表现
-
-对于 col-major，由于索引顺序的差异，reshape 的结果会与 row-major 不同。如果用户同时使用过 NumPy 与 Julia，就应该能理解这一点。同时参考文档 [行/列优先问题](./order-issue)。
-
-:::
-
-RSTSR 在处理张量形状调整时，`reshape` 函数、`to_` 与 `change_` 为前缀的函数将返回给出 `TensorCow` 类型；它可能是另一个张量的视窗，也可能是占有实际数据的张量。以 `into_` 为前缀的函数将给出 `Tensor` 类型，即占有实际数据的张量。
-
-对于 `TensorCow` 类型，
-- 若后续希望处理张量视窗，请运行 `a.view()` 以进行后续计算；
-- 若后续希望处理实际占有数据的张量，请运行 `a.into_owned()` 以进行后续计算。
-
-:::info
-
-下述表格以 row-major 为前提。
-
-对于 col-major 的情形，下述表格 RSTSR 以 `shape` 为后缀的函数，其行为应与 Julia 的 `reshape(a, (3, 4))` 是一致的。
-
-:::
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a.reshape(3, 4)` | `a.reshape((3, 4))` | 调用后，`a` 仍然存留；输出张量声明周期在 `a` 之内<br/>输出类型为 `TensorCow`<br/><ul><li>若形状调整不需要复制数据，则封装为 `TensorCow::View`</li><li>否则复制数据并封装为 `TensorCow::Owned`</li></ul> |
-| | `a.into_shape((3, 4))` | 调用后，`a` 消失<br/>输出类型为 `Tensor`<br/><ul><li>若 `a` 本身也是占有数据的 `Tensor` 且足够连续，则不进行内存复制</li><li>否则，对于内存不连续、或 `a` 是引用类型的，则复制数据</li></ul> |
-| | `a.change_shape((3, 4))` | 调用后，`a` 消失<br/>输出类型为 `TensorCow`<br/><ul><li>若 `a` 占有数据且连续，则不复制内存且封装为 `TensorCow::Owned`</li><li>若 `a` 是引用类型，但本身足够连续，则封装为 `TensorCow::View`</li><li>否则复制数据并封装为 `TensorCow::Owned`</li></ul> |
-| `a.reshape(-1, 4)` | `a.reshape((-1, 4))`<br/>`a.into_shape((-1, 4))`<br/>`a.change_shape((-1, 4))` | 允许其中一个维度为 -1<br/>该维度将通过张量总元素数量推断 |
-| 无对应[^10] | `a.to_layout([3, 4].f())` | 类似于 `reshape`，但保证输出是 f-contiguous 的 |
-| | `a.into_layout([3, 4].f())` | 类似于 `into_shape`，但保证输出是 f-contiguous 的 |
-| | `a.change_layout([3, 4].f())` | 类似于 `change_shape`，但保证输出是 f-contiguous 的 |
-| `a.flatten()`<br/>`a.reshape(-1)` | `a.reshape(-1)` | 将高维张量压平到 1-D 张量 |
-
-[^10]: 请留意，RSTSR 的 `a.to_layout([3, 4].f())` 与 NumPy 的 `a.reshape((3, 4), order="F")` 行为并不相同。RSTSR 的 `reshape` 或 `to_layout` 对运行前后的张量，将保证依照 `device.default_order()` 所要求的 row/col-major 的迭代顺序是一致的。NumPy 的情形，则是对运行前后的张量，按 `order` 可选参数的迭代顺序一致。因此，对于 NumPy 的代码
-
-    ```python
-    # NumPy code
-    a = np.arange(24).reshape(2, 3, 4)
-    b = a.reshape((3, 4), order="F")
-    ```
-    
-    RSTSR 有两种实现方法：
-
-    ```rust file=numpy_cheatsheet anchor=example_reshape_order_f_01
-    ```
-
-    ```rust file=numpy_cheatsheet anchor=example_reshape_order_f_02
-    ```
-
-### 不更改底层数据的张量操纵
-
-:::info
-
-不少张量操纵 (tensor manipulation) 方法，是不需要更改底层数据、而只需要更改张量的 layout 的。对于这类方法，
-- 没有前缀或前缀为 `to_` 的方法，其输入是张量的引用，不会消耗输入参数，输出是张量的视窗 `TensorView`；
-- 前缀为 `into_` 的方法，会消耗输入参数，输出的张量借用规则与输入张量一致，不会更改或复制底层数据。
-
-这里的前缀规则与张量形状调整有所不同。张量操纵的 `into_` 前缀，更接近张量形状调整的 `change_` 前缀。
-
-:::
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `np.broadcast_arrays([a, b, c])` | `rt::broadcast_arrays(vec![a, b, c])` | 广播多组张量<br/>※目前仅支持相同借用规则的张量广播 |
-| `np.broadcast_to(a, [2, 3, 4])` | `a.to_broadcast(vec![2, 3, 4])`<br/>`a.into_broadcast(vec![2, 3, 4])` | 广播张量到特定形状 |
-| `np.expand_dims(a, axis=2)`<br/> | `a.expand_dims(2)`<br/>`a.into_expand_dims(2)`  | 扩张一个张量维度 |
-| `np.expand_dims(a, axis=[1, 3])` | `a.expand_dims([1, 2])`<br/>`a.into_expand_dims([1, 2])` | 扩张多个张量维度<br/>※请留意输入参数是不同的 |
-| `np.flip(a, axis=2)`<br/>`a[:, :, ::-1]` | `a.flip(2)`<br/>`a.into_flip(2)`<br/>`a.i((.., .., slice!(None, None, -1)))` | 翻转张量的特定维度 |
-| `a.transpose(1, 0, 2)` | `a.transpose((1, 0, 2))`<br/>`a.into_transpose((1, 0, 2))` | 依给定维度顺序转置张量 |
-| `a.T`<br/>`a.transpose()` | `a.t()`<br/>`a.transpose(())`<br/>`a.reverse_axes()`<br/>`a.into_reverse_axes()` | 依逆序转置张量的所有维度 |
-| `a.swapaxes(1, 2)` | `a.swapaxes(1, 2)`<br/>`a.into_swapaxes(1, 2)` | 交换两个维度 |
-| `a.mT`<br/>`a.swapaxes(-1, -2)` | `a.swapaxes(-1, -2)`<br/>`a.into_swapaxes(-1, -2)` | 交换张量的最后两个维度 |
-| `a.squeeze(2)` | `a.squeeze(2)`<br/>`a.into_squeeze(2)` | 去除长度为 1 的一个维度 |
-
-### 产生新张量的张量操纵
-
-:::info
-
-产生新张量的张量操纵在 RSTSR 中已经实现，包括 `concat` (也可写作 `concatenate`)、`stack`、`hstack`、`vstack`、`unstack`、`repeat` 与 `roll`。
-
-:::
-
-## 张量运算
-
-### Rust 内置符号的运算
-
-Rust 内置符号包括
-- 四则运算 (`+`, `-`, `*`, `/`)；
-- 比特运算 (`&`, `|`, `^`)；
-- 取负 (`-`，一目运算)；
-- 比特或逻辑非 (`!`，一目运算)。
-
-RSTSR 支持这些符号的张量 elementwise 运算、以及这些符号对应的 inplace 运算 (譬如 `+=`)。这些运算同时支持广播规则。
-
-下述表格以 `i32` 元素类型为例，将展示一部分 RSTSR 的二目内置符号运算。二目运算的输出总是 `Tensor` 类型。
-
-| 运算 | `a` 类型 | `b` 类型 | 输出数据来源 |
-|--|--|--|--|
-| `&a + &b` | 任意张量 | 任意张量 | 新开辟数据 |
-| `a + &b` | Scalar<br/>`TensorView`<br/>`TensorCow::View` | 任意张量 | 新开辟数据 |
-| `a + &b` | `Tensor`<br/>`TensorCow::Owned` | 任意张量 | 使用 `a` 的数据作 inplace add |
-| `&a + b` | 任意张量 | Scalar<br/>`TensorView`<br/>`TensorCow::View` | 新开辟数据 |
-| `&a + b` | 任意张量 | `Tensor`<br/>`TensorCow::Owned` | 使用 `b` 的数据作 inplace add |
-| `a + b` | Scalar<br/>`TensorView`<br/>`TensorCow::View` | Scalar<br/>`TensorView`<br/>`TensorCow::View` | 新开辟数据 |
-| `a + b` | `Tensor`<br/>`TensorCow::Owned` | `Tensor`<br/>`TensorCow::Owned` | 优先尝试 `a` 的数据作 inplace add |
-
-上述使用 `a` 或 `b` 的数据作 inplace 运算，存在例外情况。当 `a` 或 `b` 是通过 broadcast 而来的张量 (存在一些维度的 stride 为零等情况)，那么将仍然开辟新数据储存结果。
-
-除此之外，若希望明确将计算结果输出到某一个特定张量，可以考虑使用 `rt::add_with_output(a.view(), b.view(), c.view_mut())` 等函数；这将等效于 `np.add(a, b, out=c)`。
-
-:::warning RSTSR 取余符号特例
-
-Rust 语言中，还有一个重要的内置符号：取余 `%` (remainder)。该符号在 RSTSR 中被作为矩阵乘法符号使用。
-
-若您希望使用取余，
-- 请使用 `rt::rem` 函数作取余计算；
-- 请**不要**调用 `core::ops::Rem::rem` 作为 trait 函数；这是指即使 `a.rem(&b)` 的写法能通过编译，**它并不代表取余**。
-
-:::
-
-### 矩阵乘法
-
-目前 RSTSR 仅使用 `matmul` 函数作为矩阵乘法的统一标志。该函数的行为与 `np.matmul` 一致，包括该函数的 broadcast 规则；但与 `np.dot` 等函数在高维张量下不同。
-
-矩阵乘法 $\mathbf{C} = \mathbf{A} \mathbf{B}$ 可以通过 `%` 符号实现。
-
-```rust
-let c = &a % &b;
-```
-
-RSTSR 也同样支持一些高级的矩阵乘法用法。
-
-- `rt::matmul_with_output(&a, &b, &mut c)`：将结果输出到特定矩阵中，执行 $\mathbf{C} \leftarrow \mathbf{A} \mathbf{B}$。
-- `c.matmul_from(&a, &b, alpha, beta)`：将结果输出到特定矩阵中，且执行的矩阵乘法是 $\mathbf{C} \leftarrow \alpha \mathbf{A} \mathbf{B} + \beta \mathbf{C}$。
-- 对于 BLAS 设备，可以使用 `rstsr-blas-traits` 提供的 BLAS 接口；该功能类似于 `scipy.linalg.blas.dgemm`。以 DGEMM 为例，该接口的使用方式为 (其中一部分参数是可选的)
-
-    ```rust file=numpy_cheatsheet anchor=example_blas_dgemm
-    ```
-
-### 赋值
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a[2:] = b` | `a.i_mut(2..).assign(&b)` | 子张量赋值 |
-| `a[2:] += b` | `a.i_mut(2..).add_assign(&b)`<br/>`*&mut a.i_mut(2..) += &b` | 张量 inplace add<br/>请无视 clippy 警告：deref_addrof |
-| `a[2:] = 0.5` | `a.i_mut(2..).fill(0.5)` | 元素赋值 |
-| `np.fill_diagonal(a, d)` | `a.diagonal_mut(0).assign(&d)` | 该示例仅对 2-D 矩阵成立[^9]<br/>对矩阵对角元赋值 |
-
-### 常用函数
-
-RSTSR 对部分常用函数，包括 `sin`, `exp`, `abs`, `floor`, `sign` 等函数有原生实现。
-
-在 Python 中的一些语言上支持的内置符号运算，譬如 `>`, `>=` 等，在 RSTSR 中无法以类似的内置符号运算实现。但 RSTSR 实现了等价功能的函数 `rt::greater`, `rt::greater_equal` 等；这些函数也可以缩写为 `rt::gt` 或 `rt::ge`。
-
-### 张量 elementwise 映射
-
-在 RSTSR 中没有原生实现的计算函数，经常可通过 `map` 前缀的函数作实现。
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a > 2` | `a.mapv(\|x\| x > 2.0)` | 张量元素是否大于 2，输出布尔类型张量 |
-| `scipy.special.gamma(a)` | `a.mapv(libm::tgamma)` | $\Gamma(a)$，输出 `f64` 类型张量 |
-| `a**b` | `a.mapvb(&b, libm::pow)`<br/>`rt::pow(&a, &b)` | 二目幂次运算，输出 `f64` 类型张量 |
-| `a.astype(np.float32)` | `a.mapv(\|x\| x as f32)` | 数据类型转换 |
-
-### 归约运算
-
-请留意 RSTSR 与 NumPy 的在使用上有少许差异。RSTSR 的 `sum`, `mean` 等函数是对所有元素作归约的；若仅对部分维度作归约，则需要使用后缀为 `_axes` 的函数。下表展示了归约运算的总体使用方法。
-
-目前 RSTSR 实现的归约方法包括 `sum`, `min`, `max`, `prod`, `mean`, `var`, `std`, `l2_norm`, `argmin`, `argmax`, `nanargmin`, `nanargmax`, `unraveled_argmin`, `unraveled_argmax`, `count_nonzero`, `all`, `any`，以及累积 (cumulative) 家族 `cumulative_sum` 与 `cumulative_prod`。各归约家族的 `_axes` 与 `_with_args` 等变体见 crate 的 [API 规格页面](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `a.sum()` | `a.sum()`<br/>`a.sum_all()`<br/>`rt::sum(&a)`[^11]<br/>`rt::sum_all(&a)`[^11] | 对张量的所有元素求和 |
-| `a.sum(axis=-1)` | `a.sum_axes(-1)`<br/>`rt::sum_axes(&a, -1)` | 对倒数第一个维度求和 |
-| `a.sum(axis=(2, -1))` | `a.sum_axes((2, -1))`<br/>`rt::sum_axes(&a, (2, -1))` | 对第二个与倒数第一个维度求和 |
-
-[^11]: 对于 bool 类型的张量，其求和也可以通过 `a.sum()` 等函数，给出张量中包含 `true` 的数量。但需要注意，此情形下 `rt::sum` 函数不能使用，因为 bool 类型张量求和所用到的 trait 与 `rt::sum` 是不同的。
-
-## 线性代数 (linalg)
-
-### BLAS 与 LAPACK 接口 (BLAS 设备)
-
-在 crate `rstsr-blas-traits` 中，我们提供了一部分 BLAS 函数对 RSTSR 张量的接口。在 [矩阵乘法](#52-矩阵乘法) 一段中，我们展示了 `DGEMM` 的使用方式。类似地，`DSYRK`, `DSYEVD`, `DGESDD` 等 BLAS 或 LAPACK 函数都是可以调用的。
-
-### `rt::linalg` 函数
-
-:::info
-
-并非所有后端实现了线性代数功能；每个后端所实现的线性代数功能也未必相同。
-
-目前，BLAS 后端实现了更多的 linalg 功能、以及更多的参数重载。Faer 后端也实现了一些重要的 linalg 功能，可重载的参数较少。$\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ 等广义对角化问题，在 BLAS 设备、Faer 设备 (`DeviceFaer`) 与 CUDA 设备 (`DeviceCuda`，HIP 设备 `DeviceHip` 共用其实现) 上均已实现；`EighArgs` 构建器形式在 BLAS 设备与 CUDA/HIP 上可用。
-
-:::
-
-下述表格假定 `DeviceOpenBLAS` 设备下的张量运算，且为 row-major。需要注意，默认的 uplo (上三角或下三角) 选项，
-- 对于 row-major，默认是 `FlagUpLo::Lower`；
-- 对于 col-major，默认是 `FlagUpLo::Upper`；
-
-#### 厄米本征值问题
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `np.linalg.eigh(a, uplo='L')`<br/>`scipy.linalg.eigh(a, lower=True)` | `rt::linalg::eigh(&a)` | 普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$ |
-| `np.linalg.eigh(a, uplo)`<br/>`scipy.linalg.eigh(a, lower)` | `rt::linalg::eigh((&a, uplo))` | 普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$<br/>明确上三角或下三角 |
-| `scipy.linalg.eigh(a, b, lower=True)` | `rt::linalg::eigh((&a, &b))` | 广义对角化 $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$ |
-| `scipy.linalg.eigh(a, b, lower)` | `rt::linalg::eigh((&a, &b, uplo))` | 广义对角化 $\mathbf{A} \bm{x} = \lambda \mathbf{B} \bm{x}$<br/>明确上三角或下三角 |
-| `scipy.linalg.eigh(a, b, lower, type=2)` | `rt::linalg::eigh((&a, &b, uplo, 2))` | 广义对角化 $\mathbf{A} \mathbf{B} \bm{x} = \lambda \bm{x}$<br/>明确上三角或下三角<br/>明确问题类型 (参考 DSYGV) |
-| `scipy.linalg.eigh(a, b, lower, type=3)` | `rt::linalg::eigh((&a, &b, uplo, 3))` | 广义对角化 $\mathbf{B} \mathbf{A} \bm{x} = \lambda \bm{x}$<br/>明确上三角或下三角<br/>明确问题类型 (参考 DSYGV) |
-| `scipy.linalg.eigh(a, overwrite_a=True)` | `rt::linalg::eigh(a.view_mut())`<br/>`rt::linalg::eigh(a)` | 普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$<br/>明确对 `a` 写入本征向量 |
-| `np.linalg.eigvalsh(a)`<br/>`scipy.linalg.eigvalsh(a)`<br/>`scipy.linalg.eigh(a, eigvals_only=True)` | `rt::linalg::eigvalsh(&a)` | 普通对角化 $\mathbf{A} \bm{x} = \lambda \bm{x}$<br/>不输出本征向量 |
-
-#### 矩阵分解
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `np.linalg.cholesky(a, upper=False)`<br/>`scipy.linalg.cholesky(a, lower=True)` | `rt::linalg::cholesky(&a)` | Cholesky 分解 |
-| `np.linalg.cholesky(a, upper)`<br/>`scipy.linalg.cholesky(a, lower)` | `rt::linalg::cholesky((&a, uplo))` | Cholesky 分解<br/>明确上三角或下三角 |
-| `np.linalg.svd(a)`<br/>`scipy.linalg.svd(a)` | `rt::linalg::svd(&a)` | SVD 分解<br/>结果依顺序是 $\mathbf{U}$, $\mathbf{s}$, $\mathbf{V}^\dagger$<br/>$\mathbf{U}$, $\mathbf{V}^\dagger$ 都为方阵 |
-| `np.linalg.svd(a, full_matrices=False)`<br/>`scipy.linalg.svd(a, full_matrices=False)` | `rt::linalg::svd((&a, false))` | SVD 分解<br/>结果依顺序是 $\mathbf{U}$, $\mathbf{s}$, $\mathbf{V}^\dagger$<br/>分解后仅较大矩阵为长方形 |
-| `np.linalg.svdvals(a)`<br/>`scipy.linalg.svdvals(a)` | `rt::linalg::svdvals(&a)` | SVD 分解<br/>结果仅包含 $\mathbf{s}$ |
-
-#### 矩阵求解
-
-下述问题都是求解 $\mathbf{A} \mathbf{X} = \mathbf{B}$。取决于 $\mathbf{A}$ 的特征，我们可以有如下函数的实现。
-
-目前 RSTSR 尚未将多种矩阵求解方式，并入同一函数处理。
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `scipy.linalg.solve(a, b, assume_a="gen")` | `rt::linalg::solve_general((&a, &b))` | 任意方阵 $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, lower, assume_a="her")` | `rt::linalg::solve_symmetric((&a, &b, true, uplo))` | 厄米矩阵 $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, lower, assume_a="sym")` | `rt::linalg::solve_symmetric((&a, &b, false, uplo))` | 对称矩阵 $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, assume_a="lower triangular")` | `rt::linalg::solve_triangular((&a, &b, Lower))` | 下三角矩阵 $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, assume_a="upper triangular")` | `rt::linalg::solve_triangular((&a, &b, Upper))` | 上三角矩阵 $\mathbf{A}$ |
-| `scipy.linalg.solve(a, b, overwrite_b=True)` | `rt::linalg::solve_general((&a, b.view_mut()))`<br/>`rt::linalg::solve_general((&a, b))` | 任意方阵 $\mathbf{A}$<br/>写入 $\mathbf{B}$ 矩阵 |
-
-#### 其他线性代数运算
-
-| NumPy | RSTSR | 说明 |
-|--|--|--|
-| `np.linalg.inv(a)`<br/>`scipy.linalg.inv(a)` | `rt::linalg::inv(&a)` | 矩阵求逆 |
-| `scipy.linalg.inv(a, overwrite_a=True)` | `rt::linalg::inv(a.view_mut())`<br/>`rt::linalg::inv(a)` | 矩阵求逆<br/>明确对 `a` 写入 |
-| `np.linalg.pinv(a)`<br/>`scipy.linalg.pinv(a)` | `rt::linalg::pinv(&a)` | Moore-Penrose 伪逆 |
-| `scipy.linalg.pinv(a, atol, rtol)` | `rt::linalg::pinv((&a, atol, rtol))` | Moore-Penrose 伪逆<br/>给定 atol 与 rtol 以舍去 SVD 分解中较小的特征值 |
-| `np.linalg.det(a)`<br/>`scipy.linalg.det(a)` | `rt::linalg::det(&a)` | 行列式计算 |
-| `np.linalg.slogdet(a)` | `rt::linalg::slogdet(&a)` | 行列式计算<br/>返回 $\mathrm{det} = s \mathrm{e}^x$ 的 $(s, x)$ |
-
-## 操作覆盖与当前能力
-
-除上述表格中列出的操作外，RSTSR 还实现了以下操作家族：
-
-- Einstein summation，通过 `rt::tblis::einsum` (需要开启 `tblis` cargo feature)，以及 `rt::tensordot`。
-- 高级索引 (`rt::array_index`、`rt::array_index_assign`，以及掩码与索引相关的辅助函数)。
-- 排序与查找 (`rt::sort`、`rt::argsort`、`rt::searchsorted`)。
-- 张量拼接与堆叠 (`rt::concat`，也可写作 `rt::concatenate`，以及 `rt::stack`、`rt::hstack`、`rt::vstack`、`rt::unstack`)。
-
-矩阵函数 `rt::linalg::expm` 与 `rt::linalg::logm` 在基于 BLAS/LAPACK 的 CPU 设备上可用。
-
-不同后端所覆盖的操作并不相同，并非所有操作都能在所有设备上运行。crate 的 [API 规格页面](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) 列出了已实现的函数，[Array API 实现状态页面](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) 给出了各函数相对于 Python Array API 标准的实现状态。
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `a @ b`, `np.matmul(a, b)` | `&a % &b`<br/>`a.matmul(&b)`<br/>`rt::matmul(&a, &b)` | 不同：`%` 是矩阵乘法；堆叠操作数按设备默认顺序取矩阵轴（`RowMajor` 下为最后两轴） |
+| GEMM-style accumulate | `rt::matmul_from(&mut c, &a, &b, alpha, beta)`<br/>`c.matmul_from(&a, &b, alpha, beta)` | RSTSR 特有：`c = beta * c + alpha * (a @ b)`；输出参数放在最前 |
+| `np.matmul(a, b, out=c)` | `rt::matmul_with_output(&a, &b, &mut c)`<br/>`a.matmul_with_output(&b, &mut c)` | 不同：将普通乘积写入调用方缓冲区；不读取 `c` |
+| `np.linalg.matrix_transpose(a)` | `rt::matrix_transpose(&a)`<br/>`a.matrix_transpose()`<br/>`a.into_matrix_transpose()` | 不同：提供视图和消耗两种形式；与 `a.t()` 不同，只交换最后两个轴 |
+
+### 缩并与迹
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.trace(a)` | `a.trace(())`<br/>`rt::trace(&a, None)`<br/>`rt::trace(&a, (offset, axis1, axis2))` | 不同：两个求和轴会被移除，因此 2-D 输入得到 0-D 张量；默认轴遵循设备顺序，显式三元组可固定轴 |
+| `np.trace(a, dtype=...)` | `a.trace_with_dtype::<T>(())` | 不同：指定累加器 dtype，并在求和内部转换；普通 `trace` 返回设备的累加类型 |
+| `np.outer(a, b)` | `rt::outer(&a, &b)`<br/>`a.outer(&b)` | 不同：NumPy 会先展平两个操作数；RSTSR 要求二者均为 1-D |
+| `np.linalg.outer(a, b)` | `rt::outer(&a, &b)`<br/>`a.outer(&b)` | 不同：两个操作数都必须是 1-D |
+| `np.tensordot(a, b, axes)` | `rt::tensordot(&a, &b, axes)`<br/>`a.tensordot(&b, axes)` | 不同：单独写 `[0, 1]` 表示两侧使用相同轴，二元组表示 `(axes_a, axes_b)` 对，`None`/`()` 默认为 2 |
+| `np.cross(a, b, axisa, axisb, axisc)` | `rt::cross(&a, &b, axis)`<br/>`a.cross(&b, axis)` | 不同：使用一个长度为 3 的共享轴，`None`/`()` 表示最后一个轴；不支持逐操作数的轴，也不进行共轭 |
+| `np.vdot(a, b)` | `rt::vecdot(&a, &b, None)` | 不同：沿指定轴做共轭缩并，而非展平后的 `vdot` |
+| `np.vecdot(a, b, axis=-1)` | `rt::vecdot(&a, &b, None)`<br/>`rt::vecdot(&a, &b, (axes_a, axes_b))` | 不同：需显式指定轴 |
+| `np.inner(a, b)` | `rt::vecdot(&a, &b, None)` | 不同：没有单独的 `inner` 名称；`vecdot` 会对第一个操作数取共轭，而 NumPy 的 `inner` 不会 |
+
+`ext_matmul`、`ext_outer`、`ext_tensordot`、`ext_cross`、`ext_vecdot` 以及其余 `*_from` 形式都作为变体归入上述行。
+
+### 范数的核心与 `linalg` 分界
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.linalg.norm(a)` (matrix) | `rt::linalg::matrix_norm`<br/>`rt::linalg::vector_norm` | 不同：核心的 `a.l2_norm()` 仅计算向量 2-范数；矩阵范数需要 `linalg` feature，带 `ord` 的形式见下方范数行 |
+
+### 缺少的缩并函数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.kron(a, b)` | (none) | 无对应 |
+| `np.dot(a, b)` | (none) | 无对应：最接近的是 `tensordot` / `matmul` / `vecdot` |
+
+## Einsum {#einsum}
+
+### TBLIS einsum 与 tensordot
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.einsum("ij,jk->ik", a, b)` | `rt::tblis::einsum("ij,jk->ik", [&a, &b], true, None)` | 有条件：需要 `tblis` feature 以及用户自行链接的 TBLIS 库；操作数放在一个列表中，`true` 为路径优化器，`None` 为内存上限 |
+| fallible einsum | `rt::tblis::einsum_f("ij,jk->ik", [&a, &b], true, None)` | 不同：普通形式会 panic |
+| `np.einsum(..., out=c)` | `rt::tblis::einsum_with_output("ij,jk->ik", [&a, &b], true, None, c.view_mut())` | 不同：返回 `Result<()>`；输出是动态维度的 `TensorMut` |
+| `np.tensordot(a, b, axes)` (TBLIS path) | `rt::tblis::tensordot(&a, &b, axes)`<br/>`rt::tblis::tensordot_f(&a, &b, axes)` | 有条件：将轴对转换为 einsum 下标；核心的 `rt::tensordot` 是原生路径 |
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+操作数的步幅原样传给 TBLIS，不做物化；TBLIS 绑定将负步幅记录为未测试；下标可以是非 ASCII，最多 128 个字符，推荐 52 个。
+
+`tensordot_with_output`、`tensordot_with_output_f` 和 `from_tblis_tensor` 是公开的，但不在 `rt::tblis` prelude 中；原地方法 `einsum_from` 需要将 `rt::tblis::TblisEinsumFromAPI` 引入作用域。
+
+CUDA 与 HIP 设备也提供 `rt::cuda::einsum` 和 `rt::hip::einsum`，基本调用形式相同，并提供对应的 `_f` 与 `_with_output` 变体、原地 `einsum_from` 方法以及 `tensordot` 入口。在 CUDA 上，需启用 `cuda`；当 cudarc 解析到的 CUDA 版本为 12.0 或更高时会编译这些入口（`cutensor_bindings`；门面的 `cutensor` feature 只暴露 `rt::cuda::cutensor_wrap`），并且需要可加载的 `libcutensor`（默认在首次使用时通过 dlopen 加载；`rstsr-cuda` 的 `dynamic-linking` 会在构建时直接链接它）。在 HIP 上，需启用 `hip` 和可选的 `hiptensor` feature；这些入口需要可加载的 hipTensor 库，且必须通过其基线 f32 缩并探测（默认在首次使用时通过 dlopen 加载；`rstsr-hip` 的 `dynamic-linking` 会在构建时直接链接它）。库不可用或探测失败时，可失败形式返回 `UnImplemented`。与上面的 TBLIS 方法相同，原地 `einsum_from` 需要将对应 trait 引入作用域（`TensorCudaEinsumFromAPI`，HIP 上别名为 `TensorHipEinsumFromAPI`）。
+
+## 稠密线性代数 {#dense-linear-algebra}
+
+本组各行的调用使用 `rt::linalg::*`，并需要 `linalg` cargo feature。
+
+设备覆盖：混合；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### 厄米本征值问题
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.linalg.eigh(a)` | `rt::linalg::eigh(&a)` | 不同：默认 `uplo` 遵循设备顺序（`RowMajor` 下为 `Lower`）；本征值为实数且升序，本征向量保留输入 dtype，`.into()` 得到 `(w, v)` |
+| `scipy.linalg.eigh(a, lower=False)` | `rt::linalg::eigh((&a, Upper))` | 不同：显式指定三角 |
+| `scipy.linalg.eigh(a, b, type=...)` | `rt::linalg::eigh((&a, &b))`<br/>`rt::linalg::eigh((&a, &b, uplo, type))` | 有条件：广义 `a v = λ b v`，`type` 在 `1..=3` 内；`a` 和 `b` 的批量轴按广播处理 |
+| `np.linalg.eigvalsh(a)` | `rt::linalg::eigvalsh(&a)`<br/>`rt::linalg::eigvalsh((&a, uplo))` | 不同：直接返回实数本征值张量，而非结果结构体 |
+| `scipy.linalg.eigh(a, b, eigvals_only=True)` | `rt::linalg::eigvalsh((&a, &b, uplo, type))` | 有条件：支持范围比广义 `eigh` 更窄 |
+
+### 一般本征值问题
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.linalg.eig(a)` | `rt::linalg::eig(&a)` | 不同：谱和本征向量始终为复数且未排序；`left` 为 `None`，因此 `.into()` 得到 `(w, vr)` |
+| `scipy.linalg.eig(a, left=True, right=False)` | `rt::linalg::eig((&a, EigSide::Left))`<br/>`rt::linalg::eig((&a, "left"))` | 有条件：可选择计算哪一侧；支持枚举或字符串形式 |
+| `scipy.linalg.eig(a, b)` | `rt::linalg::eig((&a, &b, EigSide::Right))` | 有条件：广义问题使用元组；SciPy 默认只求右本征向量；输入会被覆盖 |
+| `np.linalg.eigvals(a)` | `rt::linalg::eigvals(&a)` | 不同：直接返回复数谱张量 |
+| `scipy.linalg.eigvals(a, b)` | `rt::linalg::eigvals((&a, &b))` | 有条件：广义问题使用元组 |
+| homogeneous eigenproblem | `rt::linalg::eigvals((&a, Homogeneous))`<br/>`rt::linalg::eig((&a, Homogeneous))` | 有条件：`w` 变为沿新轴堆叠的 `(alpha, beta)` 对，因此 `lambda = alpha / beta` |
+
+### Cholesky、QR、SVD
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.linalg.cholesky(a)` | `rt::linalg::cholesky(&a)` | 不同：`RowMajor` 下默认 `Lower`；SciPy 默认使用上三角 |
+| `scipy.linalg.cholesky(a, lower=False)` | `rt::linalg::cholesky((&a, Upper))` | 不同：显式指定三角 |
+| `scipy.linalg.cho_factor(a)` | `rt::linalg::cho_factor(&a)`<br/>`rt::linalg::cho_factor((&a, Lower))` | 有条件：后端支持范围较窄；返回 `ChoFactorResult { c, uplo }`；SciPy 默认使用上三角 |
+| `scipy.linalg.cho_solve((c, lower), b)` | `rt::linalg::cho_solve(((&c, Lower), &b))`<br/>`rt::linalg::cho_solve((&factors, &b))` | 有条件：后端支持范围较窄；只读取 `c` 的 `uplo` 三角，且可原地求解 `b` |
+| `np.linalg.qr(a)` (reduced) | `rt::linalg::qr(&a)` | 不同：默认为 `QrMode::Reduced`；`QrResult` 可转换为 `(q, r)` |
+| `scipy.linalg.qr(a, mode="full")` | `rt::linalg::qr((&a, QrMode::Complete))`<br/>`rt::linalg::qr((&a, "complete"))` | 不同：SciPy 默认使用完整模式；不支持主元选择 |
+| `np.linalg.svd(a)`, `np.linalg.svd(a, full_matrices=False)` | `rt::linalg::svd(&a)`<br/>`rt::linalg::svd((&a, false))` | 不同：`SVDResult { u, s, vt }` 可转换为 `(u, s, vt)`，`s` 为实数；不带参数的形式使用完整模式 |
+| `np.linalg.svdvals(a)` | `rt::linalg::svdvals(&a)` | |
+
+### 求解器、逆与伪逆
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.linalg.solve(a, b)` | `rt::linalg::solve_general((&a, &b))`<br/>`rt::linalg::solve_general((&a, b.view_mut()))` | 不同：`a` 在前；不检测矩阵结构，也没有 `transposed`；可变的 `b` 会被原地求解 |
+| `scipy.linalg.solve_triangular(a, b, lower=True)` | `rt::linalg::solve_triangular((&a, &b, Lower))`<br/>`rt::linalg::solve_triangular((&a, &b))` | 不同：只传二元组时，`uplo` 取自设备顺序（行优先设备上为 `Lower`），SciPy 默认使用上三角；没有 `trans` 或 `unit_diagonal` |
+| `scipy.linalg.solve(a, b, assume_a="sym")` | `rt::linalg::solve_symmetric((&a, &b))`<br/>`rt::linalg::solve_symmetric((&a, &b, hermi))`<br/>`rt::linalg::solve_symmetric((&a, &b, hermi, uplo))` | 有条件：faer 设备上不支持；默认 `hermi = true`，`uplo` 取自设备顺序 |
+| `np.linalg.inv(a)` | `rt::linalg::inv(&a)` | |
+| `scipy.linalg.inv(a, overwrite_a=True)` | `rt::linalg::inv(a.view_mut())` | 有条件：faer 设备不支持原地写回 |
+| `np.linalg.pinv(a)` | `rt::linalg::pinv(&a).pinv` | 不同：返回包含 `pinv` 和 `rank` 字段的结果结构体（该类型未重新导出），而非张量 |
+| `scipy.linalg.pinv(a, atol=..., rtol=...)` | `rt::linalg::pinv((&a, atol, rtol))`<br/>`rt::linalg::pinv((&a, rtol))` | 不同：容差为位置参数，而非关键字参数；默认 `atol = 0`、`rtol = max(M, N) * eps`；二元组形式仅适用于 faer |
+
+### 行列式、秩、幂与范数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.linalg.det(a)` | `rt::linalg::det(&a)` | |
+| `np.linalg.slogdet(a)` | `rt::linalg::slogdet(&a)` | 不同：返回 `SLogDetResult { sign, logabsdet }`，可用 `.into()` 转换为 `(sign, logabsdet)`；`sign` 保留输入 dtype，`logabsdet` 为实数 |
+| `np.linalg.matrix_power(a, n)` | `rt::linalg::matrix_power((&a, n))` | 不同：`n` 是 `isize`；`n` 为负时求逆 |
+| `np.linalg.matrix_rank(a, rtol=...)` | `rt::linalg::matrix_rank(&a)`<br/>`rt::linalg::matrix_rank((&a, rtol))` | 不同：默认 `rtol = max(M, N) * eps`；标量 `rtol` 必须是输入自身的实数类型，也接受逐矩阵的 `rtol` 张量 |
+| `np.linalg.matrix_norm(a, ord)` | `rt::linalg::matrix_norm((&a, ord))`<br/>`rt::linalg::matrix_norm((&a, (ord, keepdims)))` | 不同：仅最后两个轴（列优先设备上为前两个轴）；`ord` 为标量；使用数值 `±inf`，而非 `"inf"`；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) |
+| `np.linalg.norm(a, ord)` (vector) | `rt::linalg::vector_norm((&a, ord))`<br/>`rt::linalg::vector_norm((&a, (ord, AxesIndex::Val(0))))`<br/>`rt::linalg::vector_norm((&a, (ord, axes, keepdims)))` | 不同：实数 `p` 或数值 `±inf`（不是 `"inf"`）；带轴的形式需要显式提供 `AxesIndex`；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html) |
+
+### LU、LDL、Schur、最小二乘
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `scipy.linalg.lu(a)` | `rt::linalg::lu(&a)`<br/>`rt::linalg::lu((&a, true))` | 有条件：`LuResult { p, l, u }` 满足 `A = L[p] @ U`；`p` 保存从 0 开始的行索引（对应 SciPy 的 `p_indices=True`），`permute_l = true` 时给出 `p = None` 且 `l = P L` |
+| `scipy.linalg.lu_factor(a)` | `rt::linalg::lu_factor(&a)` | 有条件：`LuFactorResult { lu, piv }`，打包的因子，主元从 0 开始 |
+| `scipy.linalg.lu_solve((lu, piv), b)` | `rt::linalg::lu_solve(((&lu, &piv), &b))`<br/>`rt::linalg::lu_solve((&lu, &piv, &b, FlagTrans::T))`<br/>`rt::linalg::lu_solve((&factors, &b))` | 有条件：接受嵌套二元组、平坦形式，以及 `lu` 或 `lu_factor` 的结果；可选的末尾 `FlagTrans` 用于选择 `op(A)` |
+| `scipy.linalg.ldl(a)` | `rt::linalg::ldl(&a)`<br/>`rt::linalg::ldl((&a, Lower))`<br/>`rt::linalg::ldl((&a, false))` | 有条件：`LdlResult { lu, d, perm }` 满足 `A = lu @ d @ luᴴ`；二元组形式用于选择三角或复数对称输入（`hermitian = false`） |
+| `scipy.linalg.schur(a)` | `rt::linalg::schur(&a)` | 有条件：`SchurResult { t, z, sdim }` 满足 `A = z t zᴴ`；`sdim` 始终为 `None`，且没有 `output` 或 `sort` |
+| `np.linalg.lstsq(a, b, rcond=...)` | `rt::linalg::lstsq((&a, &b))`<br/>`rt::linalg::lstsq((&a, &b, rcond))` | 有条件：`LstsqResult { x, residuals, rank, s }`；默认 `rcond = eps * max(M, N)`；始终不会修改 `b` |
+
+### 矩阵函数
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `scipy.linalg.sqrtm(a)` | `rt::linalg::sqrtm(&a)` | 不同：返回 `MatrixFunctionResult` |
+| `scipy.linalg.logm(a)` | `rt::linalg::logm(&a)` | 不同：返回 `MatrixFunctionResult` |
+| `scipy.linalg.funm(a, f)` | `rt::linalg::funm((&a, f))` | 不同：`f: Fn(&Complex<T::Real>) -> Complex<T::Real>`；返回 `MatrixFunctionResult` |
+| `scipy.linalg.fractional_matrix_power(a, p)` | `rt::linalg::fractional_matrix_power((&a, p))` | 不同：`p` 是输入的实数类型；返回 `MatrixFunctionResult` |
+| `scipy.linalg.expm(a)` | `rt::linalg::expm(&a)` | |
+| `scipy.linalg.cosm(a)` | `rt::linalg::cosm(&a)` | |
+| `scipy.linalg.sinm(a)` | `rt::linalg::sinm(&a)` | |
+| `scipy.linalg.tanm(a)` | `rt::linalg::tanm(&a)` | |
+| `scipy.linalg.coshm(a)` | `rt::linalg::coshm(&a)` | |
+| `scipy.linalg.sinhm(a)` | `rt::linalg::sinhm(&a)` | |
+| `scipy.linalg.tanhm(a)` | `rt::linalg::tanhm(&a)` | |
+
+### 构建器
+
+这些构建器形式是有条件的，并且在 NumPy/SciPy 中没有直接对应项。它们通过 `.a(...)` 接受一个 2-D 矩阵（`Ix2`）；`EighArgs` 形式还可选 `.b(...)` 用于广义问题，并拒绝子集筛选（`subset_by_index`、`subset_by_value`）。
+
+- `eigh`：`eigvals_only` 必须为 `false`（默认值）。
+
+  ```rust
+  rt::linalg::eigh(rt::linalg::EighArgs::default().a(a.view()))
+  ```
+
+- `eigvalsh`：`eigvals_only` 必须为 `true`。
+
+  ```rust
+  rt::linalg::eigvalsh(rt::linalg::EighArgs::default().a(a.view()).eigvals_only(true))
+  ```
+
+- `svd`：`full_matrices` 必须为 `Some`（示例使用 `full_matrices(false)`）。
+
+  ```rust
+  rt::linalg::svd(rt::linalg::SVDArgs::default().a(a.view()).full_matrices(false))
+  ```
+
+- `svdvals`：`full_matrices` 必须为 `None`。
+
+  ```rust
+  rt::linalg::svdvals(rt::linalg::SVDArgs::default().a(a.view()).full_matrices(None))
+  ```
+
+### 结果结构体
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| tuple returns | `EighResult`, `EigResult`, `SVDResult`, `QrResult`, `LuResult`, `LuFactorResult`, `ChoFactorResult`, `LdlResult`, `SchurResult`, `LstsqResult`, `SLogDetResult` | 不同：带公开字段的具名结构体；在定义了转换的地方，均可通过 `.into()` 转为普通元组；`EigResult` 取决于包含哪一侧，`LuResult` 仅在 `p` 为 `None` 时转为 `(L, U)` |
+| matrix-function result arms | `MatrixFunctionResult::into_real()`<br/>`MatrixFunctionResult::into_complex()` | 不同：`into_real` 返回 `rt::Result`，在复数分支上会报错；`into_complex` 总是成功 |
+
+## 杂项与可选接口 {#miscellaneous-and-optional-surfaces}
+
+设备覆盖：混合；`rt::sci` 和 `rt::dlpack` 仅支持主机 CPU 设备；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+
+### `rt::sci`
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `scipy.spatial.distance.cdist(xa, xb, metric)` | `rt::sci::cdist((xa.view(), xb.view(), MetricEuclidean))`<br/>`rt::sci::cdist((xa.view(), xb.view()))`<br/>`rt::sci::cdist((xa.view(), xb.view(), metric, w.view()))` | 有条件：需要 `sci` feature；仅支持 2-D 输入；默认为 `MetricEuclidean`；四元组形式为加权版本；没有 `out=` |
+| fallible cdist | `rt::sci::cdist_f((xa.view(), xb.view(), metric))` | RSTSR 特有 |
+| `scipy.integrate.lebedev_rule(n)` | `rt::sci::lebedev_rule(n, &device)` | 不同：`n` 是阶数，而非次数；仅接受表列出的阶数；`LebedevQuad { quads, weights }` 的形状为 `(m, 3)` 和 `(m,)`，而 SciPy 返回 `(3, m)` |
+| (no SciPy equivalent) | `rt::sci::lebedev_rule_from_degree(deg, &device)` | RSTSR 特有 |
+
+### `rt::dlpack`
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| `np.from_dlpack(capsule)` | `rt::dlpack::from_dlpack_versioned_f(ptr)`<br/>`rt::dlpack::from_dlpack_legacy_f(ptr)` | 有条件：`unsafe`；需要 `dlpack` feature，仅支持 CPU 设备；参数为原始 `DLManagedTensorVersioned` / `DLManagedTensor` 指针，因此 capsule 处理由宿主负责；结果是只读的零拷贝 `TensorDlpack` |
+| `a.__dlpack__()` | `rt::dlpack::into_dlpack(a)`<br/>`rt::dlpack::to_dlpack_shared(&shared)`<br/>`rt::dlpack::to_dlpack_copy(&a)` | 有条件：DLPack 1.0 导出子集；`DlpackExport::into_raw()` 将指针交给宿主，由宿主装箱为 capsule；使用方必须恰好调用其 deleter 一次 |
+
+修改导入的张量时，需要通过 `a.force_mut()` 强制获取可变访问；这是 `unsafe` 操作，调用者必须保证独占访问。上面的导入调用同样是 `unsafe` 的：`ptr` 必须是指向由合规 DLPack 生产者生成的描述符的有效指针，且调用方不得将其交给其他任何代码（尤其不得调用其 deleter）。
+
+### 没有 NumPy 对应功能的核心扩展
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| (no equivalent) | `rt::pack_tri(&a, Lower)` | RSTSR 特有：LAPACK 风格的三角打包，结果放入长度为 `n(n+1)/2` 的向量 |
+| (no equivalent) | `rt::pack_tril(&a)` | RSTSR 特有：下三角便捷形式 |
+| (no equivalent) | `rt::pack_triu(&a)` | RSTSR 特有：上三角便捷形式 |
+| (no equivalent) | `rt::unpack_tri(&a, Lower, FlagSymm::Sy)` | RSTSR 特有：`pack_tri` 的逆操作 |
+| (no equivalent) | `rt::unpack_tril(&a, FlagSymm::Sy)` | RSTSR 特有：下三角便捷形式 |
+| (no equivalent) | `rt::unpack_triu(&a, FlagSymm::Sy)` | RSTSR 特有：上三角便捷形式 |
+| (no equivalent) | `a.unraveled_argmin_all()`<br/>`a.unraveled_argmax_all()`<br/>`a.unraveled_argmin_axes(-1)`<br/>`a.unraveled_argmax_axes(-1)` | RSTSR 特有：`_all` 返回主机坐标，`_axes` 为每个被归约的轴返回一个 `usize` 张量 |
+| (no equivalent) | `a.sum_all()`<br/>`rt::sum_with_args(&a, ([0], true))`<br/>`a.sum_with_dtype::<f64>(1)`<br/>`rt::add_with_output(&a, &b, c.view_mut())` | RSTSR 特有：`_all`、`_with_args`、`_with_dtype` 和 `_with_output` 形式 |
+
+### 设备特有扩展
+
+| NumPy/SciPy | RSTSR | 状态 |
+| --- | --- | --- |
+| (no equivalent) | `rt::cuda::*`, `rt::hip::*`, `rt::cuda::linalg::*`, `rt::hip::linalg::*` | 有条件：由 `cuda` 和 `hip` feature 启用的设备 crate API |
+| (no equivalent) | `rt::cuda::linalg::poisoned(&device)`<br/>`rt::cuda::linalg::poisoned_f(&device)` | 有条件：CUDA/HIP 线性代数失败策略；返回 `Option<LinalgPoison { routine, slice, info }>` 并清除记录 |
+| (no equivalent) | `rt::cuda::default_flags()`<br/>`rt::cuda::set_default_flags(flags)`<br/>`rt::cuda::CudaRuntimeFlags` | 有条件：CUDA 运行时标志，包括 `linalg_check_info` |
