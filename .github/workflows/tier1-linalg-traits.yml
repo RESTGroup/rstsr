@@ -17,7 +17,13 @@ env:
 
 jobs:
   unittests-faer-lianlg:
-    runs-on: ubuntu-latest
+    # Pinned to noble, as in tier1-openblas.yml: the resolute runner image
+    # installs the `amd64v3` OpenBLAS (0.3.32+ds-5), whose zgeev returns wrong
+    # eigenvectors (calling zgeev_ directly on it gives 1e-1 residuals, against
+    # 1e-14 for the plain amd64 package of the same version). The doc_draft and
+    # doctest targets of this package link OpenBLAS through the `rstsr`
+    # dev-dependency.
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v4
     - uses: Swatinem/rust-cache@v2
@@ -26,6 +32,8 @@ jobs:
     - uses: conda-incubator/setup-miniconda@v4
       with:
         miniconda-version: "latest"
+    - name: install dependencies
+      run: sudo apt-get install -y libopenblas-openmp-dev
     - name: conda environment setup
       run: |
         conda init; source $HOME/.bashrc; conda activate
@@ -40,4 +48,8 @@ jobs:
         conda init; source $HOME/.bashrc; conda activate
         python rstsr-blas-traits/src/blas_tests_impl/linalg_func/func_validation_f64.py
     - name: test faer implementation
-      run: cargo test -p rstsr-linalg-traits --test "*" --release --features="faer"
+      # --test-threads=1: the doc_draft target links OpenBLAS, and parallel test
+      # threads oversubscribe the CPU, since each test calls multi-threaded BLAS
+      run: RSTSR_DEV=1 cargo test -p rstsr-linalg-traits --test "*" --release --features="faer" -- --test-threads=1
+    - name: test docstrings
+      run: RSTSR_DEV=1 cargo test -p rstsr-linalg-traits --doc --release --features faer -- --test-threads=1

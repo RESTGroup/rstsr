@@ -21,7 +21,8 @@ faer = { workspace = true, optional = true }
 faer-ext = { workspace = true, optional = true }
 
 [dev-dependencies]
-rstsr = { path = "../rstsr", default-features = false, features = ["linalg"] }
+rstsr = { path = "../rstsr", default-features = false, features = ["linalg", "faer", "openblas"] }
+rstsr-openblas = { workspace = true, features = ["openmp"] }
 rstsr-test-manifest = { workspace = true }
 
 [features]

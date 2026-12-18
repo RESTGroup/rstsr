@@ -1,3 +1,28 @@
+//! Generated dispatch families of the linalg API.
+//!
+//! Every linalg operation is one *dispatch family* with three generated public
+//! members: a dispatch trait (`EighAPI`), the panic-version free function
+//! (`eigh`, the anchor of the family), and its fallible variant (`eigh_f`).
+//! The three tables below generate them from the same 38-row list, so the
+//! members of a family always stay in step.
+//!
+//! # Documentation attachment
+//!
+//! Each table carries a fourth substitution column, `docs`, which holds whole
+//! doc attributes that are attached to the generated item:
+//!
+//! - the anchor of a documented family uses `#[doc = include_str!("docs/<family>.md")]`, so the
+//!   authored docstring of a family has exactly one source file;
+//! - the dispatch trait and the `_f` variant of that family carry a minimal inline docstring (the
+//!   anchor's title plus a `See also` pointer);
+//! - every other row substitutes an empty `[]` and receives no doc content.
+//!
+//! The tables use the function-like `duplicate!` invocation because
+//! `#[duplicate_item]` cannot parse a bare attribute placeholder.
+//!
+//! Result, argument, and builder types such as [`EighResult`] and [`EighArgs`]
+//! are hand-written items of this module and carry their own docstrings.
+
 use core::str::FromStr;
 use derive_builder::Builder;
 use num::Complex;
@@ -6,152 +31,161 @@ use rstsr_core::prelude_dev::*;
 
 /* #region trait and fn definitions */
 
-#[duplicate_item(
-    LinalgAPI            func               func_f             ;
-   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
-   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
-   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
-   [CosmAPI           ] [cosm            ] [cosm_f            ];
-   [CoshmAPI          ] [coshm           ] [coshm_f           ];
-   [DetAPI            ] [det             ] [det_f             ];
-   [EigAPI            ] [eig             ] [eig_f             ];
-   [EighAPI           ] [eigh            ] [eigh_f            ];
-   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
-   [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
-   [ExpmAPI           ] [expm            ] [expm_f            ];
-   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
-   [FunmAPI           ] [funm            ] [funm_f            ];
-   [InvAPI            ] [inv             ] [inv_f             ];
-   [LdlAPI            ] [ldl             ] [ldl_f             ];
-   [LogmAPI           ] [logm            ] [logm_f            ];
-   [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
-   [LuAPI             ] [lu              ] [lu_f             ];
-   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
-   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ];
-   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ];
-   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ];
-   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
-   [PinvAPI           ] [pinv            ] [pinv_f            ];
-   [QrAPI             ] [qr              ] [qr_f              ];
-   [SchurAPI          ] [schur           ] [schur_f           ];
-   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
-   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
-   [SinmAPI           ] [sinm            ] [sinm_f            ];
-   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
-   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
-   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
-   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
-   [SVDAPI            ] [svd             ] [svd_f             ];
-   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
-   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
-   [TanmAPI           ] [tanm            ] [tanm_f            ];
-   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
-)]
-pub trait LinalgAPI<Inp> {
-    type Out;
-    fn func_f(self) -> Result<Self::Out>;
-    fn func(self) -> Self::Out
-    where
-        Self: Sized,
-    {
-        Self::func_f(self).rstsr_unwrap()
+duplicate! {
+    [
+            LinalgAPI            func               func_f             docs;
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [];
+   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [];
+   [CosmAPI           ] [cosm            ] [cosm_f            ] [];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
+   [DetAPI            ] [det             ] [det_f             ] [];
+   [EigAPI            ] [eig             ] [eig_f             ] [];
+   [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
+   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
+   [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = "Returns the eigenvalues of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigvalsh`]."]];
+   [ExpmAPI           ] [expm            ] [expm_f            ] [];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
+   [FunmAPI           ] [funm            ] [funm_f            ] [];
+   [InvAPI            ] [inv             ] [inv_f             ] [];
+   [LdlAPI            ] [ldl             ] [ldl_f             ] [];
+   [LogmAPI           ] [logm            ] [logm_f            ] [];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
+   [LuAPI             ] [lu              ] [lu_f             ] [];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [];
+   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [];
+   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [];
+   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
+   [PinvAPI           ] [pinv            ] [pinv_f            ] [];
+   [QrAPI             ] [qr              ] [qr_f              ] [];
+   [SchurAPI          ] [schur           ] [schur_f           ] [];
+   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
+   [SinmAPI           ] [sinm            ] [sinm_f            ] [];
+   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [];
+   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [];
+   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
+   [SVDAPI            ] [svd             ] [svd_f             ] [];
+   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
+   [TanmAPI           ] [tanm            ] [tanm_f            ] [];
+   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [];
+    ]
+    docs
+    pub trait LinalgAPI<Inp> {
+        type Out;
+        fn func_f(self) -> Result<Self::Out>;
+        fn func(self) -> Self::Out
+        where
+            Self: Sized,
+        {
+            Self::func_f(self).rstsr_unwrap()
+        }
     }
 }
 
-#[duplicate_item(
-    LinalgAPI            func               func_f             ;
-   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
-   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
-   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
-   [CosmAPI           ] [cosm            ] [cosm_f            ];
-   [CoshmAPI          ] [coshm           ] [coshm_f           ];
-   [DetAPI            ] [det             ] [det_f             ];
-   [EigAPI            ] [eig             ] [eig_f             ];
-   [EighAPI           ] [eigh            ] [eigh_f            ];
-   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
-   [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
-   [ExpmAPI           ] [expm            ] [expm_f            ];
-   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
-   [FunmAPI           ] [funm            ] [funm_f            ];
-   [InvAPI            ] [inv             ] [inv_f             ];
-   [LdlAPI            ] [ldl             ] [ldl_f             ];
-   [LogmAPI           ] [logm            ] [logm_f            ];
-   [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
-   [LuAPI             ] [lu              ] [lu_f             ];
-   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
-   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ];
-   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ];
-   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ];
-   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
-   [PinvAPI           ] [pinv            ] [pinv_f            ];
-   [QrAPI             ] [qr              ] [qr_f              ];
-   [SchurAPI          ] [schur           ] [schur_f           ];
-   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
-   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
-   [SinmAPI           ] [sinm            ] [sinm_f            ];
-   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
-   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
-   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
-   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
-   [SVDAPI            ] [svd             ] [svd_f             ];
-   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
-   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
-   [TanmAPI           ] [tanm            ] [tanm_f            ];
-   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
-)]
-pub fn func_f<Args, Inp>(args: Args) -> Result<<Args as LinalgAPI<Inp>>::Out>
-where
-    Args: LinalgAPI<Inp>,
-{
-    Args::func_f(args)
+duplicate! {
+    [
+            LinalgAPI            func               func_f             docs;
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [];
+   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [];
+   [CosmAPI           ] [cosm            ] [cosm_f            ] [];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
+   [DetAPI            ] [det             ] [det_f             ] [];
+   [EigAPI            ] [eig             ] [eig_f             ] [];
+   [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
+   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
+   [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = "Returns the eigenvalues of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigvalsh`]."]];
+   [ExpmAPI           ] [expm            ] [expm_f            ] [];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
+   [FunmAPI           ] [funm            ] [funm_f            ] [];
+   [InvAPI            ] [inv             ] [inv_f             ] [];
+   [LdlAPI            ] [ldl             ] [ldl_f             ] [];
+   [LogmAPI           ] [logm            ] [logm_f            ] [];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
+   [LuAPI             ] [lu              ] [lu_f             ] [];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [];
+   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [];
+   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [];
+   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
+   [PinvAPI           ] [pinv            ] [pinv_f            ] [];
+   [QrAPI             ] [qr              ] [qr_f              ] [];
+   [SchurAPI          ] [schur           ] [schur_f           ] [];
+   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
+   [SinmAPI           ] [sinm            ] [sinm_f            ] [];
+   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [];
+   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [];
+   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
+   [SVDAPI            ] [svd             ] [svd_f             ] [];
+   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
+   [TanmAPI           ] [tanm            ] [tanm_f            ] [];
+   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [];
+    ]
+    docs
+    pub fn func_f<Args, Inp>(args: Args) -> Result<<Args as LinalgAPI<Inp>>::Out>
+    where
+        Args: LinalgAPI<Inp>,
+    {
+        Args::func_f(args)
+    }
 }
 
-#[duplicate_item(
-    LinalgAPI            func               func_f             ;
-   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ];
-   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ];
-   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ];
-   [CosmAPI           ] [cosm            ] [cosm_f            ];
-   [CoshmAPI          ] [coshm           ] [coshm_f           ];
-   [DetAPI            ] [det             ] [det_f             ];
-   [EigAPI            ] [eig             ] [eig_f             ];
-   [EighAPI           ] [eigh            ] [eigh_f            ];
-   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ];
-   [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ];
-   [ExpmAPI           ] [expm            ] [expm_f            ];
-   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f];
-   [FunmAPI           ] [funm            ] [funm_f            ];
-   [InvAPI            ] [inv             ] [inv_f             ];
-   [LdlAPI            ] [ldl             ] [ldl_f             ];
-   [LogmAPI           ] [logm            ] [logm_f            ];
-   [LstsqAPI          ] [lstsq           ] [lstsq_f           ];
-   [LuAPI             ] [lu              ] [lu_f             ];
-   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ];
-   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ];
-   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ];
-   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ];
-   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ];
-   [PinvAPI           ] [pinv            ] [pinv_f            ];
-   [QrAPI             ] [qr              ] [qr_f              ];
-   [SchurAPI          ] [schur           ] [schur_f           ];
-   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ];
-   [SinhmAPI          ] [sinhm           ] [sinhm_f           ];
-   [SinmAPI           ] [sinm            ] [sinm_f            ];
-   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ];
-   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ];
-   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f];
-   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ];
-   [SVDAPI            ] [svd             ] [svd_f             ];
-   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ];
-   [TanhmAPI          ] [tanhm           ] [tanhm_f           ];
-   [TanmAPI           ] [tanm            ] [tanm_f            ];
-   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ];
-)]
-pub fn func<Args, Inp>(args: Args) -> <Args as LinalgAPI<Inp>>::Out
-where
-    Args: LinalgAPI<Inp>,
-{
-    Args::func(args)
+duplicate! {
+    [
+            LinalgAPI            func               func_f             docs;
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [];
+   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [];
+   [CosmAPI           ] [cosm            ] [cosm_f            ] [];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
+   [DetAPI            ] [det             ] [det_f             ] [];
+   [EigAPI            ] [eig             ] [eig_f             ] [];
+   [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = include_str!("docs/eigh.md")]];
+   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
+   [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = include_str!("docs/eigvalsh.md")]];
+   [ExpmAPI           ] [expm            ] [expm_f            ] [];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
+   [FunmAPI           ] [funm            ] [funm_f            ] [];
+   [InvAPI            ] [inv             ] [inv_f             ] [];
+   [LdlAPI            ] [ldl             ] [ldl_f             ] [];
+   [LogmAPI           ] [logm            ] [logm_f            ] [];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
+   [LuAPI             ] [lu              ] [lu_f             ] [];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [];
+   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [];
+   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [];
+   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
+   [PinvAPI           ] [pinv            ] [pinv_f            ] [];
+   [QrAPI             ] [qr              ] [qr_f              ] [];
+   [SchurAPI          ] [schur           ] [schur_f           ] [];
+   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
+   [SinmAPI           ] [sinm            ] [sinm_f            ] [];
+   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [];
+   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [];
+   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
+   [SVDAPI            ] [svd             ] [svd_f             ] [];
+   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
+   [TanmAPI           ] [tanm            ] [tanm_f            ] [];
+   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [];
+    ]
+    docs
+    pub fn func<Args, Inp>(args: Args) -> <Args as LinalgAPI<Inp>>::Out
+    where
+        Args: LinalgAPI<Inp>,
+    {
+        Args::func(args)
+    }
 }
 
 /* #endregion */
@@ -315,8 +349,41 @@ pub struct Homogeneous;
 
 /* #region eigh */
 
+/// Result of [`eigh`]: the eigenvalues and the matching eigenvector block.
+///
+/// One type describes every form of [`eigh`]:
+///
+/// - `eigenvalues` holds the real eigenvalues of every matrix of the input, in ascending order,
+///   each repeated according to its multiplicity. Its dtype is the real counterpart of the input
+///   dtype. For a single matrix it is a 1-D tensor with one entry per eigenvalue; for a stack it
+///   carries the batch axes plus one eigenvalue axis, which is the last axis under a
+///   [`RowMajor`](rstsr_common::flags::RowMajor) device and the first axis under a
+///   [`ColMajor`](rstsr_common::flags::ColMajor) one.
+/// - `eigenvectors` holds the eigenvectors in the input dtype, with the matrix axes in the same
+///   position as in the input and the batch axes around them. For a single matrix,
+///   `eigenvectors[[i, j]]` is component `i` of the eigenvector belonging to `eigenvalues[[j]]`.
+///   For the standard problem the columns are orthonormal; [`eigh`] documents the generalized
+///   conventions.
+///
+/// Ownership: both fields are freshly allocated when the input is read-only.
+/// Faer consumes an owned standard-form input and freshly allocates both
+/// fields. On CPU BLAS devices and CUDA/HIP, a mutable view or an owned tensor
+/// passed as `a` of the standard problem receives the eigenvectors, and that
+/// same tensor is returned in `eigenvectors`.
+///
+/// # Tuple conversions
+///
+/// `EighResult<W, V>` converts to and from the tuple `(W, V)`:
+/// `let (w, v) = result.into();` and `EighResult::from((w, v))`. Both
+/// conversions are infallible: the type has no optional field, and neither
+/// conversion has a panic condition.
+///
+/// See also [`eigh`], [`eigvalsh`], [`EighArgs`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct EighResult<W, V> {
+    /// Eigenvalues of every input matrix, real dtype, ascending order.
     pub eigenvalues: W,
+    /// Eigenvector block belonging to `eigenvalues`, input dtype.
     pub eigenvectors: V,
 }
 
@@ -332,6 +399,41 @@ impl<W, V> From<EighResult<W, V>> for (W, V) {
     }
 }
 
+/// Built argument record of the [`EighArgs`] builder, consumed by the `eigh`
+/// and `eigvalsh` dispatch families.
+///
+/// A typical call is `EighArgs::default().a(a.view()).build()?`. The record
+/// holds borrowed tensor references, so it cannot outlive the tensors it
+/// borrows: `'a` is the lifetime of `a` and `'b` that of `b`. Both operands
+/// are 2-D; the record has no stacked form.
+///
+/// - `a` (required): the matrix. Omitting it fails at build time with a builder error; every other
+///   field has a default.
+/// - `b` (optional, default `None`): the second matrix of the generalized problem.
+/// - `uplo` (default `None`): the triangle that is read. `None` resolves to
+///   [`Lower`](rstsr_common::flags::Lower) on a [`RowMajor`](rstsr_common::flags::RowMajor) device
+///   and [`Upper`](rstsr_common::flags::Upper) on a [`ColMajor`](rstsr_common::flags::ColMajor)
+///   one.
+/// - `eigvals_only` (default `false`): [`eigh`] requires `false` and [`eigvalsh`] requires `true`;
+///   the other value is refused at run time with `InvalidValue`.
+/// - `eig_type` (default `1`): the LAPACK `ITYPE` of the generalized problem. A CPU BLAS builder
+///   forwards it to LAPACK; CUDA/HIP validate it in their driver layer. An out-of-range value is
+///   refused at run time.
+/// - `subset_by_index`, `subset_by_value` (default `None`): accepted by the builder, refused at run
+///   time with `UnImplemented`, because no driver computes a subset.
+/// - `driver` (default `None`): CPU BLAS accepts `"ev"` or `"evd"` for the standard problem and
+///   `"gv"` or `"gvd"` for the generalized one. CUDA/HIP accept only `"evd"` and `"gvd"`. The
+///   defaults are `"evd"` and `"gvd"`; any other value is refused at run time with `InvalidValue`.
+///
+/// A mutable `a` receives the eigenvectors. A mutable `b` is overwritten with
+/// its Cholesky factor when its layout matches the device order; an off-order
+/// mutable `b` uses a work copy and is left untouched.
+///
+/// The `eigh` and `eigvalsh` dispatch accepts this record on CPU BLAS devices
+/// and CUDA/HIP; the Faer device provides no builder form.
+///
+/// See also [`EighArgs`], [`eigh`], [`eigvalsh`].
+#[allow(rustdoc::redundant_explicit_links)]
 #[derive(Builder)]
 #[builder(pattern = "owned", no_std, build_fn(error = "Error"))]
 pub struct EighArgs_<'a, 'b, B, T>
@@ -340,15 +442,20 @@ where
     B: DeviceAPI<T>,
 {
     #[builder(setter(into))]
+    /// The matrix (required).
     pub a: TensorReference<'a, T, B, Ix2>,
     #[builder(setter(into, strip_option), default = "None")]
+    /// The second matrix of the generalized problem.
     pub b: Option<TensorReference<'b, T, B, Ix2>>,
 
     #[builder(setter(into), default = "None")]
+    /// The triangle that is read; `None` follows the device default order.
     pub uplo: Option<FlagUpLo>,
     #[builder(setter(into), default = false)]
+    /// Eigenvalues only; `false` for `eigh`, `true` for `eigvalsh`.
     pub eigvals_only: bool,
     #[builder(setter(into), default = 1)]
+    /// LAPACK `ITYPE` of the generalized problem, forwarded to the driver.
     pub eig_type: i32,
     #[builder(setter(into, strip_option), default = "None")]
     /// Not implemented: a set value is refused with `UnImplemented` (no driver computes a subset).
@@ -357,9 +464,37 @@ where
     /// Not implemented: refused like `subset_by_index`.
     pub subset_by_value: Option<(T::Real, T::Real)>,
     #[builder(setter(into, strip_option), default = "None")]
+    /// LAPACK driver name; `None` selects `"evd"` or `"gvd"`.
     pub driver: Option<&'static str>,
 }
 
+/// Builder for the argument record [`EighArgs_`] of the `eigh` and `eigvalsh`
+/// families.
+///
+/// `EighArgs` is the user-facing alias of the builder type that `derive_builder`
+/// generates from [`EighArgs_`], which is named `EighArgs_Builder`. Assemble
+/// the arguments with `EighArgs::default()`, set fields with the owned-pattern
+/// setters, and finish with `build()`, which returns the [`EighArgs_`] record
+/// or a builder error when the required field `a` is missing.
+///
+/// This example uses the `rstsr` facade with features `linalg` and `faer`;
+/// `DeviceOpenBLAS` additionally requires `openblas`.
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # use rstsr::prelude::linalg::EighArgs;
+/// # let device = DeviceOpenBLAS::default();
+/// let a = rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+/// let result = rt::linalg::eigh(EighArgs::default().a(a.view()).build().unwrap());
+/// println!("{}", result.eigenvalues);
+/// // [ 1 3]
+/// ```
+///
+/// Field defaults, accepted values, and the build-time/runtime distinction are
+/// documented on [`EighArgs_`]. The operands are 2-D, and the returned
+/// eigenvectors may be written back into a mutable `a`.
+///
+/// See also [`eigh`], [`eigvalsh`], [`EighArgs_`], [`EighResult`].
 pub type EighArgs<'a, 'b, B, T> = EighArgs_Builder<'a, 'b, B, T>;
 
 /* #endregion */
