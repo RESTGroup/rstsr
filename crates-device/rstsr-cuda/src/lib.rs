@@ -212,7 +212,7 @@
 //!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
-//! - `unique`, `searchsorted`, `isin`: future tracked work (F27–F29), not blocked on sort.
+//! - `unique`, `searchsorted`, `isin`: future tracked work, not blocked on sort.
 //! - `sort_custom`/`argsort_custom` (`OpSortCustomAPI`): a host closure cannot cross into a kernel,
 //!   so the custom-comparator overloads are compile-time absent on CUDA/HIP (the CPU devices keep
 //!   them as the complex/user-defined escape hatch). The built-in `sort`/`argsort` device traits
@@ -452,29 +452,38 @@
 //! (`axis_size <= 512`) pads to the next power of two in a static shared-memory tile (<= 512
 //! `(key, position)` pairs; zero keys and sentinel position `axis_size` for padding) and runs a
 //! bitonic sort with no warp-shuffle or 32-lane assumptions. The long tier (axis size > 512)
-//! bitonic-sorts <= 512-element chunks, writes them to device scratch, and merges adjacent runs
-//! with `O(n log n)` merge-path passes over `w = 512, 1024, ...`; its scratch is `2 * n_total`
-//! keys (input dtype) plus `2 * n_total` `u64` positions, `2 * n_total * (size_of::<T>() + 8)`
-//! bytes, allocated only for the long tier. Both tiers do `O(axis_size log^2 axis_size)`
-//! comparison work per line and write each output element once. The long tier is correctness-first,
+//! bitonic-sorts <= 512-element chunks, writes them to device scratch, and runs bottom-up
+//! merge-path passes with run width `w = 512, 1024, ...`; its scratch is `2 * n_total` keys
+//! (input dtype) plus `2 * n_total` `u64` positions, `2 * n_total * (size_of::<T>() + 8)` bytes,
+//! allocated only for the long tier. A merge pass at width `w` performs `O(n_total log w)` pair
+//! comparisons and `O(n_total)` key/position moves; with `ceil(log2(axis_size / 512))` passes the
+//! long tier totals `O(axis_size log^2 axis_size)` comparisons per line, matching the short
+//! bitonic tier. Both tiers write each output element once. The long tier is correctness-first,
 //! not a throughput claim. No kernel uses atomics, CUB/Thrust, dynamic shared memory, PTX or a
 //! host fallback; no operand data is copied and no host synchronization is issued (only the packed
 //! rest-layout metadata — shape, strides and offsets — is uploaded as kernel arguments).
 //! Output/scratch allocations and the launch are issued on the execution stream; a foreign-stream
-//! input is ordered through the shared input guard and the output is recorded. Scratch lives
-//! through enqueue and is released stream-ordered. With `alloc_trace`, the live-buffer delta is 1
-//! after a short, long or empty call returns and 0 after a validation error; a long call holds
-//! output plus two scratch buffers during the launch.
+//! input is ordered through the shared input guard and the output is recorded. Scratch and the
+//! packed metadata argument buffer live through enqueue and are released before the call returns
+//! (scratch stream-ordered, metadata as a transient logical buffer). With `alloc_trace`, the
+//! live-buffer delta is 1 after a short, long or empty call returns and 0 after a validation error;
+//! while the launch is in flight, the short tier holds the output plus the packed metadata argument
+//! buffer (`24 * (r + 1)` bytes for `r` rest dimensions), and the long tier additionally holds the
+//! two scratch buffers.
 //!
 //! **Tests.** The shared row enables `test_sort` and `test_argsort` (28 cells; `test_sort_custom`
 //! stays CPU/Faer-only because custom comparators are host closures, and
 //! `test_take_along_axis_sort` stays CPU/Faer-only because it uses `mapv`, with GPU enablement
-//! deferred). `--lib` has 13 sort unit tests (comparator/is_nan builders, rendered-source tokens,
-//! dtype aliases, geometry thresholds and validation helpers) in the measured 394-test lib run;
-//! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/sNaN,
-//! signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride, arbitrary
-//! raw layouts and empty shapes, host validation order/error kinds, direct complex parity,
-//! foreign streams with a pending producer, alloc-trace witnesses and the public wrapper surface.
+//! deferred). `--lib` has 15 sort unit tests (all 15 C names for sort/argsort rendering, assembled
+//! includes/complex/half sources, comparator/is_nan classes, static invariants, dtype aliases,
+//! 17-dtype trait instantiation, geometry thresholds and validation helpers) in the measured
+//! 396-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on hardware;
+//! aliases render identical source and entry so they key identically);
+//! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/
+//! sNaN, signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride,
+//! arbitrary raw layouts and empty shapes, host validation order/error kinds, direct complex
+//! parity, foreign streams with a pending producer, alloc-trace witnesses and the public wrapper
+//! surface.
 //!
 //! # Linalg: failure reporting
 //!

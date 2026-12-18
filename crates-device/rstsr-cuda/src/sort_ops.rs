@@ -9,14 +9,24 @@
 //!
 //! The output is a fresh buffer of the input shape with layout
 //! `shape.new_contig(None, device.default_order())` and offset 0; every element is written once.
-//! The short tier (`axis_size <= 512`) uses one static shared-memory tile per block and no
-//! scratch. The long tier (`axis_size > 512`) performs an odd-even merge sort in device scratch
-//! (`2 * n_total` keys plus `2 * n_total` `u64` positions) with `O(axis_size log^2 axis_size)`
-//! comparison work and `O(n_total)` output/scratch; the short tier is `O(axis_size log^2
-//! axis_size)` per block. Both tiers launch one block per line (`min(n_lines, 65535)` blocks,
-//! grid-stride) with no atomics, host fallback, host sync or host copies. Allocations and launches
-//! are issued on the execution stream (`self.stream()`), and an input produced elsewhere is ordered
+//! The short tier (`axis_size <= 512`) uses one static shared-memory tile per block, no scratch,
+//! and `O(axis_size log^2 axis_size)` bitonic comparisons per line. The long tier
+//! (`axis_size > 512`) sorts <= 512 chunks with the bitonic tile and then runs bottom-up merge
+//! passes in device scratch (`2 * n_total` keys plus `2 * n_total` `u64` positions). A merge pass
+//! at width `w` costs `O(n_total log w)` pair comparisons and `O(n_total)` moves; with
+//! `ceil(log2(axis_size / 512))` passes the long tier totals `O(axis_size log^2 axis_size)`
+//! comparisons and `O(n_total)` output/scratch per line. Both tiers launch one block per line
+//! (`min(n_lines, 65535)` blocks, grid-stride). No kernel uses atomics, CUB/Thrust, PTX or a host
+//! fallback; no operand data is copied and no host synchronization is issued (only the packed
+//! rest-layout metadata argument buffer is uploaded for the launch). Allocations and launches are
+//! issued on the execution stream (`self.stream()`), and an input produced elsewhere is ordered
 //! through `order_input` before the launch.
+//!
+//! For `alloc_trace` accounting, a call that returns normally leaves exactly one live logical
+//! buffer (the output). While the launch is in flight, the short tier holds the output plus one
+//! transient packed-metadata argument buffer, and the long tier additionally holds the two scratch
+//! buffers; all transient buffers are released before the call returns. A validation error
+//! allocates nothing.
 //!
 //! Empty inputs (`shape` contains a zero dimension) allocate exactly one zero-length output buffer
 //! on the execution stream and launch nothing: no scratch, no guards, no kernel. Direct-call
@@ -63,9 +73,9 @@ use crate::prelude_dev::*;
 /// the `AxisError` payload to `isize::MAX` rather than folding through `as isize`.
 pub(crate) fn check_sort_axis(axis: usize, ndim: usize) -> Result<usize> {
     if axis > isize::MAX as usize {
-        // `rstsr_check_axis!` always rejects `isize::MAX` for any realizable `ndim` (a `Vec`
-        // cannot be longer than `isize::MAX`), while keeping the structured `AxisError` shape.
-        return Err(rstsr_check_axis!(isize::MAX, ndim).unwrap_err());
+        // `isize::MAX` is out of range for every realizable `ndim` (a `Vec` cannot be longer than
+        // `isize::MAX`); construct the structured `AxisError` directly with the saturated payload.
+        return Err(rstsr_axis_error!(isize::MAX, ndim));
     }
     rstsr_check_axis!(axis as isize, ndim)
 }
@@ -289,6 +299,52 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use half::{bf16, f16};
+    use num::Complex;
+
+    fn assert_sort_traits<T, D>()
+    where
+        T: CudaSortCmp,
+        D: DimAPI,
+        DeviceCuda: OpSortAPI<T, D> + OpArgSortAPI<T, D>,
+    {
+    }
+
+    /// Compile-time coverage: both device traits are instantiated for all 17 dtypes and for
+    /// static (`Ix1`, `Ix2`) and dynamic (`IxD`) dimensions; no device is created.
+    #[test]
+    fn trait_bounds_instantiate_all_sort_dtypes_and_layouts() {
+        macro_rules! check {
+            ($($t:ty),* $(,)?) => {
+                $(
+                    {
+                        assert_sort_traits::<$t, Ix1>();
+                        assert_sort_traits::<$t, Ix2>();
+                        assert_sort_traits::<$t, IxD>();
+                    }
+                )*
+            };
+        }
+        check!(
+            bool,
+            i8,
+            i16,
+            i32,
+            i64,
+            isize,
+            u8,
+            u16,
+            u32,
+            u64,
+            usize,
+            f32,
+            f64,
+            f16,
+            bf16,
+            Complex<f32>,
+            Complex<f64>,
+        );
+    }
 
     fn axis_payload(err: &Error) -> Option<(isize, usize)> {
         match &err.inner {

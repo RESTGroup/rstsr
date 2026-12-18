@@ -21,11 +21,16 @@
 //!   pairs, bitonic-sorted in place. The tile is padded to the next power of two with zero values
 //!   and sentinel position `axis_size`. There are no warp-shuffle or 32-lane assumptions; every
 //!   stage ends in `__syncthreads()`.
-//! - **Long (`axis_size > 512`)**: an odd-even merge sort over the same tile. Each <= 512 chunk is
-//!   sorted with the bitonic tile and written to device scratch; merge passes `w = 512, 1024, ...`
-//!   merge adjacent sorted runs of length `min(w, rest)` into the alternating scratch half using a
-//!   binary-search merge path (one output element per thread iteration). The final sorted run is
-//!   written to the output.
+//! - **Long (`axis_size > 512`)**: a bottom-up merge-path sort over the same tile. Each <= 512
+//!   chunk is sorted with the bitonic tile and written to device scratch; bottom-up merge passes
+//!   with run width `w = 512, 1024, ...` merge adjacent sorted runs of length `min(w, rest)` into
+//!   the alternating scratch half using a binary-search merge path (one output element per thread
+//!   iteration). The final sorted run is written to the output. A pass at width `w` performs
+//!   `O(n_total log w)` pair comparisons (one binary search of range `<= w` per output element) and
+//!   `O(n_total)` key/position moves; there are `ceil(log2(axis_size / 512))` merge passes. Chunk
+//!   sorting is `O(n_total log^2 512)` comparisons, and the merge phase totals `O(n_total log^2
+//!   axis_size)` comparisons, so the long tier is `O(axis_size log^2 axis_size)` per line overall,
+//!   matching the short tier's bitonic comparison bound.
 //!
 //! Scratch is allocated only for the long tier: `2 * n_total` elements of the input dtype and
 //! `2 * n_total` positions (`u64`), split at `n_total` into the two merge buffers. The kernel has
@@ -34,8 +39,8 @@
 //!
 //! # Reuse by comparator-based search
 //!
-//! [`is_nan_code`] and [`ascending_value_cmp_code`] are `pub(crate)` builders shared with the
-//! `searchsorted` kernels (F27): each emits one C device function with the fixed name
+//! [`is_nan_code`] and [`ascending_value_cmp_code`] are `pub(crate)` builders for comparator-based
+//! search kernels such as `searchsorted`: each emits one C device function with the fixed name
 //! [`SORT_IS_NAN_FN`] or [`SORT_CMP3_FN`] for the given C type name, using the exact CPU
 //! `ext_is_nan`/`ext_total_cmp` rules (including the complex branch structure). A caller embeds
 //! the returned definitions in its source and calls the named symbols; these helpers are the only
@@ -176,7 +181,8 @@ impl SortPlan {
 
 /// C predicate `rstsr_sort_is_nan(T a)` mirroring CPU `ExtSortCmp::ext_is_nan`.
 ///
-/// Shared with F27 (`searchsorted`); keep the symbol, signature and branch structure stable.
+/// Shared for comparator-based search (`searchsorted`); keep the symbol, signature and branch
+/// structure stable.
 pub(crate) fn is_nan_code(cname: &str) -> String {
     let body = if matches!(cname, "float" | "double") {
         "    return isnan(a);\n".to_string()
@@ -194,7 +200,8 @@ pub(crate) fn is_nan_code(cname: &str) -> String {
 /// C comparator `int rstsr_sort_cmp3(T a, T b)` returning -1/0/1 for the ascending CPU value order
 /// (`ExtSortCmp::ext_total_cmp`), including NaN rules and the exact complex branch structure.
 ///
-/// Shared with F27 (`searchsorted`); keep the symbol, signature and branches stable.
+/// Shared for comparator-based search (`searchsorted`); keep the symbol, signature and branches
+/// stable.
 pub(crate) fn ascending_value_cmp_code(cname: &str) -> String {
     let body = if matches!(cname, "float" | "double") {
         "    if (isnan(a) || isnan(b)) {\n\
@@ -548,6 +555,8 @@ where
 
     let lo_f = FlatLayout::of(&lo_rest);
     let li_f = FlatLayout::of(&lm_in);
+    // One transient packed argument buffer (rest shape/strides); dropped before this function
+    // returns.
     let pack = LayoutPack::new(exec, &[(&lo_f, true), (&li_f, false)])?;
 
     let grid = plan.grid;
@@ -585,31 +594,77 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use half::{bf16, f16};
+    use num::Complex;
+
+    const ALL_CNAMES: [&str; 15] = [
+        "bool",
+        "signed char",
+        "short",
+        "int",
+        "long long",
+        "unsigned char",
+        "unsigned short",
+        "unsigned int",
+        "unsigned long long",
+        "float",
+        "double",
+        "__half",
+        "__nv_bfloat16",
+        "rstsr_c32",
+        "rstsr_c64",
+    ];
+    const FLOAT_CNAMES: [&str; 2] = ["float", "double"];
+    const HALF_CNAMES: [(&str, &str); 2] = [("__half", "__half2float"), ("__nv_bfloat16", "__bfloat162float")];
+    const COMPLEX_CNAMES: [(&str, &str); 2] = [("rstsr_c32", "float"), ("rstsr_c64", "double")];
+    const INT_CNAMES: [&str; 9] = [
+        "bool",
+        "signed char",
+        "short",
+        "int",
+        "long long",
+        "unsigned char",
+        "unsigned short",
+        "unsigned int",
+        "unsigned long long",
+    ];
+
+    fn includes_for_cname(cname: &str) -> &'static [&'static str] {
+        match cname {
+            "__half" => <f16 as CudaDType>::INCLUDES,
+            "__nv_bfloat16" => <bf16 as CudaDType>::INCLUDES,
+            "rstsr_c32" => <Complex<f32> as CudaDType>::INCLUDES,
+            "rstsr_c64" => <Complex<f64> as CudaDType>::INCLUDES,
+            _ => &[],
+        }
+    }
 
     /// Comparator and predicate builders are total over the dtype classes and emit the fixed
-    /// symbols F27 will call.
+    /// symbols comparator-based search kernels will call.
     #[test]
     fn comparator_builders_cover_all_classes() {
-        let f32_code = ascending_value_cmp_code("float");
-        assert!(f32_code.contains("__device__ int rstsr_sort_cmp3(float a, float b)"));
-        assert!(f32_code.contains("isnan(a) && isnan(b)"));
-        assert!(f32_code.contains("return (a > b) - (a < b);"));
-        assert!(!f32_code.contains('@'));
+        for c in FLOAT_CNAMES {
+            let code = ascending_value_cmp_code(c);
+            assert!(code.contains(&format!("__device__ int rstsr_sort_cmp3({c} a, {c} b)")));
+            assert!(code.contains("if (isnan(a) || isnan(b))"));
+            assert!(code.contains("if (isnan(a) && isnan(b)) { return 0; }"));
+            assert!(code.contains("return (a > b) - (a < b);"));
+            assert!(code.contains("return isnan(a) ? 1 : -1;"));
+            assert!(!code.contains('@'));
+        }
 
-        let f64_code = ascending_value_cmp_code("double");
-        assert!(f64_code.contains("__device__ int rstsr_sort_cmp3(double a, double b)"));
-        assert!(f64_code.contains("if (isnan(a) || isnan(b))"));
-
-        for (half, promote) in [("__half", "__half2float"), ("__nv_bfloat16", "__bfloat162float")] {
+        for (half, promote) in HALF_CNAMES {
             let code = ascending_value_cmp_code(half);
             assert!(code.contains(&format!("__device__ int rstsr_sort_cmp3({half} a, {half} b)")));
             assert!(code.contains(&format!("const float fa = {promote}(a);")));
             assert!(code.contains(&format!("const float fb = {promote}(b);")));
+            assert!(code.contains("if (isnan(fa) || isnan(fb))"));
+            assert!(code.contains("if (isnan(fa) && isnan(fb)) { return 0; }"));
             assert!(code.contains("return (fa > fb) - (fa < fb);"));
             assert!(!code.contains('@'));
         }
 
-        for (c, real) in [("rstsr_c32", "float"), ("rstsr_c64", "double")] {
+        for (c, real) in COMPLEX_CNAMES {
             let code = ascending_value_cmp_code(c);
             assert!(code.contains(&format!("__device__ int rstsr_sort_cmp3({c} a, {c} b)")));
             assert!(code.contains(&format!("const {real} ar = a.re, ai = a.im, br = b.re, bi = b.im;")));
@@ -626,37 +681,64 @@ mod tests {
             assert!(!code.contains('@'));
         }
 
-        for c in
-            ["bool", "signed char", "short", "int", "long long", "unsigned char", "unsigned int", "unsigned long long"]
-        {
+        for c in INT_CNAMES {
             let code = ascending_value_cmp_code(c);
             assert!(code.contains(&format!("__device__ int rstsr_sort_cmp3({c} a, {c} b)")));
             assert!(code.contains("return (a > b) - (a < b);"));
             assert!(!code.contains("isnan"));
         }
+
+        // Every C name has exactly one class and all 15 are covered.
+        let mut covered: Vec<&str> = FLOAT_CNAMES.to_vec();
+        covered.extend(HALF_CNAMES.iter().map(|(c, _)| *c));
+        covered.extend(COMPLEX_CNAMES.iter().map(|(c, _)| *c));
+        covered.extend(INT_CNAMES);
+        assert_eq!(covered.len(), ALL_CNAMES.len());
+        for c in ALL_CNAMES {
+            assert_eq!(covered.iter().filter(|x| **x == c).count(), 1, "class coverage for {c}");
+        }
+
+        // Pair order: validity sentinel first, NaN class before value compare, descending flips
+        // only non-NaN pairs, position tiebreak in both directions, and relational ±0 equality.
+        let src = render_sort(SortOp::Sort, "e", "double", "double").unwrap();
+        assert!(src.contains("const bool va = pa < axis_size;"));
+        assert!(src.contains("if (va != vb) { return va; }"));
+        let desc = src.find("if (descending) {").expect("descending branch");
+        let nan_branch = desc + src[desc..].find("if (na || nb) {").expect("NaN class branch");
+        let value_cmp = desc + src[desc..].find("const int c = rstsr_sort_cmp3(a, b);").expect("value compare");
+        assert!(nan_branch < value_cmp, "NaN class must precede the value compare");
+        assert!(src.contains("if (na && nb) { return pa < pb; }"));
+        assert!(src.contains("return nb;"));
+        assert!(src.contains("if (c != 0) { return c > 0; }"));
+        assert!(src.contains("if (c != 0) { return c < 0; }"));
+        assert!(src.matches("return pa < pb;").count() >= 3, "position tiebreak missing");
+        assert!(src.contains("const bool want_asc = ((i & k) == 0);"));
+        assert!(!src.contains("signbit"), "±0 equality must use relational comparison");
+        assert!(!src.contains("atomic"));
     }
 
     #[test]
     fn is_nan_builders_match_dtype_classes() {
-        for c in ["float", "double"] {
+        for c in FLOAT_CNAMES {
             let code = is_nan_code(c);
             assert_eq!(code, format!("__device__ bool rstsr_sort_is_nan({c} a)\n{{\n    return isnan(a);\n}}\n"));
         }
-        for (half, promote) in [("__half", "__half2float"), ("__nv_bfloat16", "__bfloat162float")] {
+        for (half, promote) in HALF_CNAMES {
             let code = is_nan_code(half);
             assert!(code.contains(&format!("__device__ bool rstsr_sort_is_nan({half} a)")));
             assert!(code.contains(&format!("return isnan({promote}(a));")));
         }
-        for c in ["rstsr_c32", "rstsr_c64"] {
+        for (c, _) in COMPLEX_CNAMES {
             let code = is_nan_code(c);
             assert!(code.contains(&format!("__device__ bool rstsr_sort_is_nan({c} a)")));
             assert!(code.contains("return isnan(a.re) || isnan(a.im);"));
         }
-        for c in ["bool", "int", "unsigned long long"] {
+        for c in INT_CNAMES {
             let code = is_nan_code(c);
             assert!(code.contains(&format!("__device__ bool rstsr_sort_is_nan({c} a)")));
             assert!(code.contains("(void)a;"));
             assert!(code.contains("return false;"));
+            assert!(!code.contains("isnan"));
         }
     }
 
@@ -680,53 +762,155 @@ mod tests {
         );
     }
 
-    /// Render with real substitutions and inspect: every class yields a complete source with the
-    /// specified entry symbol, both tiers, and no forbidden machinery.
+    /// Render with real substitutions and inspect: every C name and both ops yield a complete,
+    /// distinct source with the specified entry symbol, both tiers, static shared-memory bounds
+    /// and no forbidden machinery.
     #[test]
     fn rendered_source_is_complete() {
-        for (c, tout, store) in [
-            ("float", "float", "(key)"),
-            ("double", "double", "(key)"),
-            ("__half", "__half", "(key)"),
-            ("__nv_bfloat16", "__nv_bfloat16", "(key)"),
-            ("rstsr_c32", "rstsr_c32", "(key)"),
-            ("rstsr_c64", "rstsr_c64", "(key)"),
-            ("bool", "bool", "(key)"),
-            ("long long", "long long", "(key)"),
-            ("unsigned long long", "unsigned long long", "(key)"),
-        ] {
-            let src = render_sort(SortOp::Sort, "rstsr_sort_axes", c, tout).unwrap();
-            assert!(src.contains("extern \"C\" __global__ void rstsr_sort_axes("));
-            assert!(src.contains(&format!("{c}* __restrict__ out")));
-            assert!(src.contains("__shared__ "));
-            assert!(src.contains("skey[512]"));
-            assert!(src.contains("spos[512]"));
-            assert!(src.contains("RSTSR_SORT_STORE(out, obase + i * step_out, skey[i], spos[i]);"));
-            assert!(src.contains("__syncthreads();"));
-            assert!(src.contains("scratch_keys + n_total"));
-            assert!(src.contains("rstsr_sort_pair_less"));
-            assert!(!src.contains('@'), "unsubstituted token in {c} source");
-            for forbidden in ["atomic", "cub::", "thrust::", "asm(", "ptx"] {
-                assert!(!src.contains(forbidden), "forbidden token {forbidden} in {c} source");
+        let mut sort_sources = Vec::new();
+        let mut argsort_sources = Vec::new();
+        for c in ALL_CNAMES {
+            let sort_src = render_sort(SortOp::Sort, "rstsr_sort_axes", c, c).unwrap();
+            let argsort_src = render_sort(SortOp::Argsort, "rstsr_argsort_axes", c, "unsigned long long").unwrap();
+            for (src, entry, out_ty, out_expr) in [
+                (&sort_src, "rstsr_sort_axes", c, "(key)"),
+                (&argsort_src, "rstsr_argsort_axes", "unsigned long long", "(unsigned long long)(pos)"),
+            ] {
+                assert!(src.contains(&format!("extern \"C\" __global__ void {entry}(")));
+                assert!(src.contains(&format!("{c}* __restrict__ a")));
+                assert!(src.contains(&format!("{out_ty}* __restrict__ out")));
+                assert!(
+                    src.contains(&format!("#define RSTSR_SORT_STORE(outp, o, key, pos) ((outp)[(o)] = {out_expr})"))
+                );
+                assert!(src.contains(&format!("__shared__ {c} skey[512];")));
+                assert!(src.contains("__shared__ rstsr_usz spos[512];"));
+                assert!(src.contains("if (axis_size <= (rstsr_usz)512)"));
+                assert!(src.contains("for (rstsr_usz w = (rstsr_usz)512; w < axis_size; w <<= 1)"));
+                assert!(src.contains("__syncthreads();"));
+                assert!(src.contains("rstsr_sort_pair_less"));
+                assert!(src.contains("rstsr_usz"));
+                assert!(src.contains("scratch_keys + n_total"));
+                assert!(src.contains("scratch_pos + n_total"));
+                assert!(src.contains("RSTSR_SORT_STORE(out, obase + i * step_out, skey[i], spos[i]);"));
+                assert!(!src.contains('@'), "unsubstituted token in {c} {entry} source");
+                assert!(!src.contains("extern __shared__"), "dynamic shared memory in {c} {entry} source");
+                for forbidden in ["atomic", "#include <cub", "cub::", "hipcub", "thrust::", "asm(", "ptx"] {
+                    assert!(!src.contains(forbidden), "forbidden token {forbidden} in {c} {entry} source");
+                }
             }
-            let _ = store;
+            assert_ne!(sort_src, argsort_src, "sort/argsort sources must differ for {c}");
+            sort_sources.push(sort_src);
+            argsort_sources.push(argsort_src);
         }
 
-        for c in ["float", "double", "__half", "__nv_bfloat16", "rstsr_c32", "rstsr_c64", "bool", "int", "long long"] {
-            let src = render_sort(SortOp::Argsort, "rstsr_argsort_axes", c, "unsigned long long").unwrap();
-            assert!(src.contains("extern \"C\" __global__ void rstsr_argsort_axes("));
-            assert!(src.contains("unsigned long long* __restrict__ out"));
-            assert!(src.contains("(unsigned long long)(pos)"));
-            assert!(src.contains(&format!("{c}* __restrict__ scratch_keys")));
-            assert!(!src.contains('@'));
+        // Every C name is a distinct dtype-class source; aliases collapsed before rendering, so
+        // there are exactly 15 distinct sources for each op.
+        let unique_sort: std::collections::HashSet<&str> = sort_sources.iter().map(String::as_str).collect();
+        let unique_argsort: std::collections::HashSet<&str> = argsort_sources.iter().map(String::as_str).collect();
+        assert_eq!(unique_sort.len(), ALL_CNAMES.len(), "sort dtype-class sources must be distinct");
+        assert_eq!(unique_argsort.len(), ALL_CNAMES.len(), "argsort dtype-class sources must be distinct");
+
+        // Distinct class branches are visible in the rendered sources.
+        let source_for = |c: &str| sort_sources[ALL_CNAMES.iter().position(|x| *x == c).unwrap()].as_str();
+        for c in INT_CNAMES {
+            let src = source_for(c);
+            assert!(!src.contains("isnan("), "integer/bool {c} source contains a NaN predicate");
+            assert!(src.contains("(void)a;"));
+        }
+        for c in FLOAT_CNAMES {
+            assert!(source_for(c).contains("isnan(a) && isnan(b)"));
+        }
+        for (c, promote) in HALF_CNAMES {
+            assert!(source_for(c).contains(&format!("{promote}(a)")));
+        }
+        for (c, _) in COMPLEX_CNAMES {
+            let src = source_for(c);
+            assert!(src.contains("if (ar < br)"));
+            assert!(src.contains("if (ai < bi || (isnan(bi) && !isnan(ai)))"));
         }
 
-        // Sort and argsort differ in output type/expression and entry name, not in the tile.
-        let s = render_sort(SortOp::Sort, "rstsr_sort_axes", "double", "double").unwrap();
-        let a = render_sort(SortOp::Argsort, "rstsr_argsort_axes", "double", "unsigned long long").unwrap();
-        assert_ne!(s, a);
+        // Static shared memory: 512 keys plus 512 positions. Complex<f64> (16 B) is the widest
+        // key, so the ceiling is 512 * (16 + 8) = 12 KiB; every other dtype is smaller.
+        assert_eq!(core::mem::size_of::<Complex<f64>>(), 16);
+        assert_eq!(core::mem::size_of::<u64>(), 8);
+        assert_eq!(SORT_SHORT_SIDE, 512);
+        let max_tile = SORT_SHORT_SIDE * (core::mem::size_of::<Complex<f64>>() + core::mem::size_of::<u64>());
+        assert_eq!(max_tile, 12 * 1024);
+        let max_key = [
+            core::mem::size_of::<bool>(),
+            core::mem::size_of::<i64>(),
+            core::mem::size_of::<f16>(),
+            core::mem::size_of::<bf16>(),
+            core::mem::size_of::<f32>(),
+            core::mem::size_of::<f64>(),
+            core::mem::size_of::<Complex<f32>>(),
+            core::mem::size_of::<Complex<f64>>(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap();
+        assert!(SORT_SHORT_SIDE * (max_key + core::mem::size_of::<u64>()) <= 12 * 1024);
+
         assert!(render_sort(SortOp::Sort, "x", "double", "unsigned long long").is_err());
         assert!(render_sort(SortOp::Argsort, "x", "double", "double").is_err());
+    }
+
+    /// Source assembly: half/bf16 headers and the complex header are spliced once where needed,
+    /// no placeholder survives, and the entry symbol remains present for all C names and both ops.
+    ///
+    /// `make_key` is deliberately not called here: it takes `&CudaOrdinalObj`, whose constructor
+    /// initializes a CUDA primary context, so GPU-free `--lib` cannot build the argument; hardware
+    /// tests cover keyed loads and alias execution (aliases render identical source and entry, and
+    /// `make_key` keys only name/source/arch/options, so their keys are identical).
+    #[test]
+    fn assembled_source_splices_includes_for_all_cnames() {
+        let complex_marker = "// Complex-math prelude for rstsr-cuda generated kernels.";
+        for c in ALL_CNAMES {
+            for (op, entry, out_ty) in
+                [(SortOp::Sort, "rstsr_sort_axes", c), (SortOp::Argsort, "rstsr_argsort_axes", "unsigned long long")]
+            {
+                let body = render_sort(op, entry, c, out_ty).unwrap();
+                let includes = includes_for_cname(c);
+                let src = crate::kernel::assemble_source(includes, &body);
+                assert!(src.contains(&format!("void {entry}(")));
+                assert!(!src.contains("@RSTSR_COMPLEX_HEADER@"));
+                assert!(!src.contains('@'), "unsubstituted token in assembled {c} {entry} source");
+
+                let header_count = src.matches(complex_marker).count();
+                if is_complex_cname(c) {
+                    assert_eq!(header_count, 1, "complex header missing or duplicated for {c} {entry}");
+                    assert!(src.contains("#pragma once"));
+                } else {
+                    assert_eq!(header_count, 0, "complex header unexpectedly present for {c} {entry}");
+                }
+
+                if c == "__half" {
+                    let inc = if cfg!(rstsr_hip) { "#include <hip/hip_fp16.h>" } else { "#include <cuda_fp16.h>" };
+                    assert_eq!(src.matches(inc).count(), 1, "half include for {entry}");
+                }
+                if c == "__nv_bfloat16" {
+                    let inc = if cfg!(rstsr_hip) { "#include <hip/hip_bf16.h>" } else { "#include <cuda_bf16.h>" };
+                    assert_eq!(src.matches(inc).count(), 1, "bf16 include for {entry}");
+                    if cfg!(rstsr_hip) {
+                        assert!(src.contains("typedef __hip_bfloat16 __nv_bfloat16;"));
+                    }
+                }
+
+                // TIn/TOut both contribute complex/half includes in the launch path; assembly must
+                // still splice each include (and the complex header) exactly once.
+                let mut doubled = includes.to_vec();
+                doubled.extend_from_slice(includes);
+                let doubled_src = crate::kernel::assemble_source(&doubled, &body);
+                assert_eq!(doubled_src.matches(complex_marker).count(), header_count);
+                for inc in includes {
+                    if inc.contains("@RSTSR_COMPLEX_HEADER@") {
+                        assert!(!doubled_src.contains(inc), "complex marker survived for {c} {entry}");
+                    } else {
+                        assert_eq!(doubled_src.matches(inc).count(), 1, "include {inc} duplicated for {c} {entry}");
+                    }
+                }
+            }
+        }
     }
 
     /// Both `i64`/`isize` and `u64`/`usize` spec pairs produce no leftover tokens and identical

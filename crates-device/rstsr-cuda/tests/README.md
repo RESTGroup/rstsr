@@ -181,7 +181,7 @@ toolkits route the eight 2x2 matrix and vector cases through the invalid-`S`
 guard (`guard=8`, `info=12`), while measured HIP sends all 20 cases through
 GESVD `info > 0` (`guard=0`, `info=20`); per-case output, poison and error
 assertions stay strict. At the integrated head `entry_develop` lists 486 tests
-(497 with `alloc_trace`), `entry_linalg_cuda` lists 256 and `--lib` lists 394.
+(497 with `alloc_trace`), `entry_linalg_cuda` lists 256 and `--lib` lists 396.
 
 The symmetric eigensolver files carry no device hook: their cells
 are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized
@@ -456,15 +456,28 @@ the caller to `to_contig` where that helps.
   `ExtSortCmp` branches. Outputs use a fresh default-order contiguous layout;
   zero-size inputs allocate one zero-length buffer and launch nothing. Short
   lines (<= 512) use a static-shared bitonic tile; longer lines chunk-sort and
-  merge with `O(n log n)` merge-path passes, using `2*n_total` keys plus
-  `2*n_total` positions of scratch only in the long tier. There are no atomics,
-  CUB/Thrust, PTX or host fallback, and no throughput claim. The shared row
-  enables `test_argsort`/`test_sort` (28 cells); `test_sort_custom` stays
-  CPU/Faer-only for host-closure comparators; `entry_develop::test_sorting`
-  covers the dtype sweep, special values and sNaN probe, tiers/grid-stride,
-  transposed/negative-stride/broadcast layouts, empty/huge-empty shapes, direct
-  validation order and errors, complex parity, foreign streams with a pending
-  producer, alloc-trace witnesses and the public wrapper surface.
+  run bottom-up merge-path passes with run width `w = 512, 1024, ...`, using
+  `2*n_total` keys plus `2*n_total` positions of scratch only in the long tier.
+  A merge pass at width `w` does `O(n log w)` pair comparisons and `O(n)` moves,
+  and there are `ceil(log2(axis_size / 512))` passes, so both tiers total
+  `O(axis_size log^2 axis_size)` comparisons per line (short bitonic, long
+  chunk plus merge); there are no atomics, CUB/Thrust, PTX or host fallback, and
+  no throughput claim. The transient packed rest-layout metadata argument
+  buffer is part of the launch and is released before return; `alloc_trace`
+  sees one live output buffer after a returned call. The GPU-free `--lib`
+  suite renders all 15 C names for sort and argsort, assembles half/bf16/complex
+  includes, checks distinct class sources and static invariants, and
+  instantiates the trait bounds for all 17 dtypes over `Ix1`/`Ix2`/`IxD`
+  (`make_key` needs a `CudaOrdinalObj` GPU context and is covered on hardware,
+  not in `--lib`). The shared row enables `test_argsort`/`test_sort` (28 cells);
+  `test_sort_custom` stays CPU/Faer-only for host-closure comparators;
+  `entry_develop::test_sorting` covers the dtype sweep, special values and sNaN
+  probe, tiers/grid-stride, transposed/negative-stride/broadcast layouts
+  (short and long), empty/huge-empty shapes, direct validation order and errors
+  with pre-call input snapshots, complex parity, foreign streams in both
+  directions for direct and wrapper calls with a pending producer, repeated
+  pending-drop cycles with `alloc_trace` live-buffer checks, alloc-trace
+  witnesses and the public wrapper surface.
 - Plain `cumulative_sum`/`cumulative_prod` support integer, `f32`/`f64`, and
   `c32`/`c64` inputs, including `include_initial`. Complex parity is claimed for
   ordinary finite, in-range values with explicit component tolerances for

@@ -253,12 +253,21 @@ fn sorting_direct_validation_and_errors() {
     require_device!();
     let dev = DeviceCuda::new(0);
 
-    // Axis: 0-D and out-of-range; huge usize does not wrap to the last axis.
+    // Snapshot every input before the first rejected call, so the no-write assertion below
+    // covers every error path rather than only the calls that happen before the snapshot.
     let scalar: Tensor<i32, _, IxD> = rt::full(([], 1, &dev));
+    let scalar_before = host_logical(&scalar);
+    let a = rt::tensor_from_nested!([[1_i32, 2], [3, 4]], &dev);
+    let a_before = host_logical(&a);
+    let raw = rt::asarray((vec![0_i32, 1, 2, 3, 4, 5, 6, 7], &dev));
+    let raw_before = host_logical(&raw);
+    let scalar_buf = rt::asarray((vec![1_i32], &dev));
+    let scalar_buf_before = host_logical(&scalar_buf);
+
+    // Axis: 0-D and out-of-range; huge usize does not wrap to the last axis.
     let err = rt::sort_f(&scalar, 0).unwrap_err();
     assert!(is_axis_error(&err), "0-D sort axis: {err:?}");
     assert_eq!(axis_payload(&err), Some((0, 0)));
-    let a = rt::tensor_from_nested!([[1_i32, 2], [3, 4]], &dev);
     let err = a.sort_f(2).unwrap_err();
     assert!(is_axis_error(&err), "out-of-range sort axis: {err:?}");
     assert_eq!(axis_payload(&err), Some((2, 2)));
@@ -272,7 +281,6 @@ fn sorting_direct_validation_and_errors() {
     assert!(is_axis_error(&err), "huge direct axis: {err:?}");
     assert_eq!(axis_payload(&err), Some((isize::MAX, 2)));
     let scalar_la = Layout::<IxD>::new(vec![], vec![], 0).unwrap();
-    let scalar_buf = rt::asarray((vec![1_i32], &dev));
     let err = dev.sort_axes(scalar_buf.raw(), &scalar_la, 0, false, false).unwrap_err();
     assert!(is_axis_error(&err), "direct 0-D sort axis: {err:?}");
     assert_eq!(axis_payload(&err), Some((0, 0)));
@@ -281,7 +289,6 @@ fn sorting_direct_validation_and_errors() {
     assert_eq!(axis_payload(&err), Some((0, 0)));
 
     // Layout structure: overlapping strides are rejected for nonempty inputs.
-    let raw = rt::asarray((vec![0_i32, 1, 2, 3, 4, 5, 6, 7], &dev));
     let overlap = unsafe { Layout::<IxD>::new_unchecked(vec![2, 3], vec![1, 1], 0) };
     let err = dev.sort_axes(raw.raw(), &overlap, 1, false, false).unwrap_err();
     assert!(is_layout_error(&err), "overlap: {err:?}");
@@ -337,9 +344,11 @@ fn sorting_direct_validation_and_errors() {
     let err = dev.argsort_axes(short_buf.raw(), &la_bounds, 1, false, false).unwrap_err();
     assert!(is_layout_error(&err), "argsort upper bound: {err:?}");
 
-    // Input is never modified by any failed call.
-    let before = host_logical(&raw);
-    assert_eq!(host_logical(&raw), before);
+    // No failed call modified any input buffer, including the directly supplied raw buffers.
+    assert_eq!(host_logical(&scalar), scalar_before, "0-D input changed by a rejected call");
+    assert_eq!(host_logical(&a), a_before, "axis-error input changed by a rejected call");
+    assert_eq!(host_logical(&raw), raw_before, "direct-call input changed by a rejected call");
+    assert_eq!(host_logical(&scalar_buf), scalar_buf_before, "0-D direct-call input changed");
 }
 
 #[test]
@@ -567,6 +576,26 @@ fn sorting_direct_layouts_and_ties() {
         assert!(loidx.c_contig());
         let want_idx = if desc { vec![0, 2, 1, 1, 2, 0] } else { vec![1, 0, 2, 0, 2, 1] };
         assert_eq!(host_logical(&idx), want_idx, "offset/gapped argsort desc={desc}");
+    }
+
+    // Transposed short layout: shape [2, 3] strides [1, 2] (column-major storage), sorted along
+    // axis 1; the sorted axis has stride 2 and the rest axis stride 1.
+    let shape = [2usize, 3];
+    let strides = [1isize, 2];
+    let logical = vec![5_i32, 2, 5, 1, 5, 2];
+    let raw = memory_with_layout(&logical, &shape, &strides, 0, -55_i32);
+    let buf = rt::asarray((raw, &dev));
+    let la = Layout::<IxD>::new(shape.to_vec(), strides.to_vec(), 0).unwrap();
+    for desc in [false, true] {
+        let (out, lo) = direct_sort_raw(&dev, buf.raw(), &la, 1, desc, false).unwrap();
+        assert!(lo.c_contig());
+        assert_eq!(lo.shape(), &shape);
+        let want = if desc { vec![5, 5, 2, 5, 2, 1] } else { vec![2, 5, 5, 1, 2, 5] };
+        assert_eq!(host_logical(&out), want, "transposed short sort desc={desc}");
+        let (idx, loidx) = direct_argsort_raw(&dev, buf.raw(), &la, 1, desc, false).unwrap();
+        assert!(loidx.c_contig());
+        let want_idx = if desc { vec![0, 2, 1, 1, 2, 0] } else { vec![1, 0, 2, 0, 2, 1] };
+        assert_eq!(host_logical(&idx), want_idx, "transposed short argsort desc={desc}");
     }
 
     // Negative stride along the sorted axis: flip of [[5, 2, 5], [1, 5, 2]], with canaries.
@@ -1135,137 +1164,224 @@ fn sorting_foreign_streams_and_pending_producer() {
     let d1 = DeviceCuda::new(0);
     let d2 = d1.new_stream_f().unwrap();
 
-    // Input allocated on d2, executed on d1: sort and argsort, direct and wrapper.
+    // Direct calls: input allocated on d2, executed on d1.
     let a2 = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d2));
     let (out, _) = direct_sort_raw(&d1, a2.raw(), a2.layout(), 1, false, false).unwrap();
-    assert_eq!(host_logical(&out), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
     let (idx, _) = direct_argsort_raw(&d1, a2.raw(), a2.layout(), 1, false, false).unwrap();
-    assert_eq!(host_logical(&idx), vec![1, 3, 2, 0, 2, 1, 0, 3, 0, 1, 3, 2]);
-    let wrapper_out = a2.sort(1);
-    assert_eq!(host_logical(&wrapper_out), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
-    assert_eq!(host_logical(&a2.argsort(1)), vec![1, 3, 2, 0, 2, 1, 0, 3, 0, 1, 3, 2]);
+    assert!(std::sync::Arc::ptr_eq(out.device().stream(), d1.stream()), "direct sort output not on d1");
+    assert!(std::sync::Arc::ptr_eq(idx.device().stream(), d1.stream()), "direct argsort output not on d1");
     d1.synchronize();
     d2.synchronize();
+    assert_eq!(host_logical(&out), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(host_logical(&idx), vec![1, 3, 2, 0, 2, 1, 0, 3, 0, 1, 3, 2]);
 
-    // Input allocated on d1, executed on d2: sort and argsort, both directions, direct and wrapper.
+    // Direct calls: input allocated on d1, executed on d2.
     let a1 = rt::asarray((vec![9_i32, 7, 8, 9, 1, 2, 3, 0, 5, 4, 6, 5], [3usize, 4], &d1));
     let (out2, _) = direct_sort_raw(&d2, a1.raw(), a1.layout(), 1, true, false).unwrap();
-    assert_eq!(host_logical(&out2), vec![9, 9, 8, 7, 3, 2, 1, 0, 6, 5, 5, 4]);
     let (idx2, _) = direct_argsort_raw(&d2, a1.raw(), a1.layout(), 1, true, false).unwrap();
-    assert_eq!(host_logical(&idx2), vec![0, 3, 2, 1, 2, 1, 0, 3, 2, 0, 3, 1]);
-    let wrapper_sort = a1.sort((1, true));
-    assert_eq!(host_logical(&wrapper_sort), vec![9, 9, 8, 7, 3, 2, 1, 0, 6, 5, 5, 4]);
-    let wrapper_out2 = a1.argsort((1, true));
-    assert_eq!(host_logical(&wrapper_out2), vec![0, 3, 2, 1, 2, 1, 0, 3, 2, 0, 3, 1]);
+    assert!(std::sync::Arc::ptr_eq(out2.device().stream(), d2.stream()), "direct sort output not on d2");
+    assert!(std::sync::Arc::ptr_eq(idx2.device().stream(), d2.stream()), "direct argsort output not on d2");
     d1.synchronize();
     d2.synchronize();
+    assert_eq!(host_logical(&out2), vec![9, 9, 8, 7, 3, 2, 1, 0, 6, 5, 5, 4]);
+    assert_eq!(host_logical(&idx2), vec![0, 3, 2, 1, 2, 1, 0, 3, 2, 0, 3, 1]);
+
+    // Wrapper calls: input allocated on d2, executed on d1. Retagging the input's device stream
+    // makes the wrapper run on the foreign stream; the output must be allocated/recorded on d1.
+    let mut w2 = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d2));
+    w2.device_mut().set_stream(d1.stream().clone());
+    let wrapper_out = w2.sort(1);
+    let wrapper_idx = w2.argsort(1);
+    assert!(std::sync::Arc::ptr_eq(wrapper_out.device().stream(), d1.stream()), "wrapper sort output not on d1");
+    assert!(std::sync::Arc::ptr_eq(wrapper_idx.device().stream(), d1.stream()), "wrapper argsort output not on d1");
+    d1.synchronize();
+    d2.synchronize();
+    assert_eq!(host_logical(&wrapper_out), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
+    assert_eq!(host_logical(&wrapper_idx), vec![1, 3, 2, 0, 2, 1, 0, 3, 0, 1, 3, 2]);
+
+    // Wrapper calls: input allocated on d1, executed on d2 (reverse foreign-stream direction).
+    let mut w1 = rt::asarray((vec![9_i32, 7, 8, 9, 1, 2, 3, 0, 5, 4, 6, 5], [3usize, 4], &d1));
+    w1.device_mut().set_stream(d2.stream().clone());
+    let wrapper_sort = w1.sort((1, true));
+    let wrapper_out2 = w1.argsort((1, true));
+    assert!(std::sync::Arc::ptr_eq(wrapper_sort.device().stream(), d2.stream()), "wrapper sort output not on d2");
+    assert!(std::sync::Arc::ptr_eq(wrapper_out2.device().stream(), d2.stream()), "wrapper argsort output not on d2");
+    d1.synchronize();
+    d2.synchronize();
+    assert_eq!(host_logical(&wrapper_sort), vec![9, 9, 8, 7, 3, 2, 1, 0, 6, 5, 5, 4]);
+    assert_eq!(host_logical(&wrapper_out2), vec![0, 3, 2, 1, 2, 1, 0, 3, 2, 0, 3, 1]);
 
     // Pending producer on d1, consumer on d2: the call must return while the producer is held,
     // an event recorded on d2 must not complete before release, and the result must be correct
     // after release. The input tensor is dropped while the kernel is still pending (the read-event
-    // guard must keep its allocation alive without a leak or double free).
+    // guard must keep its allocation alive without a leak or double free). Each path is repeated
+    // across three independent rounds so a stale flag, skipped release or leaked buffer cannot hide
+    // in a single cycle; every round releases the producer before synchronizing (no deadlock).
+    #[cfg(feature = "alloc_trace")]
+    let live_before_rounds = crate::witness_live();
+    for round in 0..3 {
+        // (1) Wrapper sort, input dropped while pending.
+        {
+            let mut a = rt::asarray((vec![0_i32; 12], [3usize, 4], &d1));
+            let fresh = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d1));
+            let a_ptr = a.storage().raw().device_ptr() as u64;
+            let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
+            d1.synchronize();
+            let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+            let release = hold_sort_stream_until_release(&d1, &flag);
+            unsafe {
+                crate::backend::cudarc::driver::result::memcpy_dtod_async(
+                    a_ptr,
+                    fresh_ptr,
+                    12 * std::mem::size_of::<i32>(),
+                    d1.stream().inner().cu_stream(),
+                )
+                .unwrap();
+            }
+            a.device_mut().set_stream(d2.stream().clone());
+            let result = a.sort(1);
+            drop(a);
+            let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+            probe.record(d2.stream().inner()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let ran_before_release = probe.try_is_complete().unwrap();
+            drop(release);
+            d1.synchronize();
+            d2.synchronize();
+            drop(fresh);
+            assert!(
+                !ran_before_release,
+                "sort wrapper ran before the foreign input producer was released (round {round})"
+            );
+            assert_eq!(host_logical(&result), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
+        }
 
-    // (1) Wrapper sort, input dropped while pending.
-    let mut a = rt::asarray((vec![0_i32; 12], [3usize, 4], &d1));
-    let fresh = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d1));
-    let a_ptr = a.storage().raw().device_ptr() as u64;
-    let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
-    d1.synchronize();
-    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
-    let release = hold_sort_stream_until_release(&d1, &flag);
-    unsafe {
-        crate::backend::cudarc::driver::result::memcpy_dtod_async(
-            a_ptr,
-            fresh_ptr,
-            12 * std::mem::size_of::<i32>(),
-            d1.stream().inner().cu_stream(),
-        )
-        .unwrap();
-    }
-    a.device_mut().set_stream(d2.stream().clone());
-    let result = a.sort(1);
-    drop(a);
-    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
-    probe.record(d2.stream().inner()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let ran_before_release = probe.try_is_complete().unwrap();
-    drop(release);
-    d1.synchronize();
-    d2.synchronize();
-    drop(fresh);
-    assert!(!ran_before_release, "sort wrapper ran before the foreign input producer was released");
-    assert_eq!(host_logical(&result), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
+        // (2) Wrapper argsort, input dropped while pending, descending.
+        {
+            let mut a = rt::asarray((vec![0_i32; 12], [3usize, 4], &d1));
+            let fresh = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d1));
+            let a_ptr = a.storage().raw().device_ptr() as u64;
+            let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
+            d1.synchronize();
+            let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+            let release = hold_sort_stream_until_release(&d1, &flag);
+            unsafe {
+                crate::backend::cudarc::driver::result::memcpy_dtod_async(
+                    a_ptr,
+                    fresh_ptr,
+                    12 * std::mem::size_of::<i32>(),
+                    d1.stream().inner().cu_stream(),
+                )
+                .unwrap();
+            }
+            a.device_mut().set_stream(d2.stream().clone());
+            let result = a.argsort((1, true));
+            drop(a);
+            let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+            probe.record(d2.stream().inner()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let ran_before_release = probe.try_is_complete().unwrap();
+            drop(release);
+            d1.synchronize();
+            d2.synchronize();
+            drop(fresh);
+            assert!(
+                !ran_before_release,
+                "argsort wrapper ran before the foreign input producer was released (round {round})"
+            );
+            assert_eq!(host_logical(&result), vec![0, 2, 3, 1, 3, 0, 1, 2, 2, 3, 1, 0]);
+        }
 
-    // (2) Wrapper argsort, input dropped while pending, descending.
-    let mut a = rt::asarray((vec![0_i32; 12], [3usize, 4], &d1));
-    let fresh = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d1));
-    let a_ptr = a.storage().raw().device_ptr() as u64;
-    let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
-    d1.synchronize();
-    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
-    let release = hold_sort_stream_until_release(&d1, &flag);
-    unsafe {
-        crate::backend::cudarc::driver::result::memcpy_dtod_async(
-            a_ptr,
-            fresh_ptr,
-            12 * std::mem::size_of::<i32>(),
-            d1.stream().inner().cu_stream(),
-        )
-        .unwrap();
-    }
-    a.device_mut().set_stream(d2.stream().clone());
-    let result = a.argsort((1, true));
-    drop(a);
-    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
-    probe.record(d2.stream().inner()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let ran_before_release = probe.try_is_complete().unwrap();
-    drop(release);
-    d1.synchronize();
-    d2.synchronize();
-    drop(fresh);
-    assert!(!ran_before_release, "argsort wrapper ran before the foreign input producer was released");
-    assert_eq!(host_logical(&result), vec![0, 2, 3, 1, 3, 0, 1, 2, 2, 3, 1, 0]);
+        // (3) Direct sort on a foreign stream, input dropped while pending.
+        {
+            let a = rt::asarray((vec![0_i32; 12], [3usize, 4], &d1));
+            let fresh = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d1));
+            let a_ptr = a.storage().raw().device_ptr() as u64;
+            let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
+            d1.synchronize();
+            let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+            let release = hold_sort_stream_until_release(&d1, &flag);
+            unsafe {
+                crate::backend::cudarc::driver::result::memcpy_dtod_async(
+                    a_ptr,
+                    fresh_ptr,
+                    12 * std::mem::size_of::<i32>(),
+                    d1.stream().inner().cu_stream(),
+                )
+                .unwrap();
+            }
+            let la = a.layout().clone();
+            let (result, _) = direct_sort_raw(&d2, a.raw(), &la, 1, false, false).unwrap();
+            drop(a);
+            let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+            probe.record(d2.stream().inner()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let ran_before_release = probe.try_is_complete().unwrap();
+            drop(release);
+            d1.synchronize();
+            d2.synchronize();
+            drop(fresh);
+            assert!(
+                !ran_before_release,
+                "direct sort ran before the foreign input producer was released (round {round})"
+            );
+            assert_eq!(host_logical(&result), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
+        }
 
-    // (3) Direct sort on a foreign stream, input dropped while pending.
-    let a = rt::asarray((vec![0_i32; 12], [3usize, 4], &d1));
-    let fresh = rt::asarray((vec![4_i32, 1, 3, 2, 6, 5, 0, 7, 8, 9, 11, 10], [3usize, 4], &d1));
-    let a_ptr = a.storage().raw().device_ptr() as u64;
-    let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
-    d1.synchronize();
-    let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
-    let release = hold_sort_stream_until_release(&d1, &flag);
-    unsafe {
-        crate::backend::cudarc::driver::result::memcpy_dtod_async(
-            a_ptr,
-            fresh_ptr,
-            12 * std::mem::size_of::<i32>(),
-            d1.stream().inner().cu_stream(),
-        )
-        .unwrap();
+        // (4) Direct long-tier sort (scratch and metadata path), input dropped while pending.
+        {
+            let data: Vec<i32> = (0..600).map(|x| (x * 37 + 11) % 101).collect();
+            let mut want = data.clone();
+            want.sort();
+            let a = rt::asarray((vec![0_i32; 600], [600usize], &d1));
+            let fresh = rt::asarray((data, [600usize], &d1));
+            let a_ptr = a.storage().raw().device_ptr() as u64;
+            let fresh_ptr = fresh.storage().raw().device_ptr() as u64;
+            d1.synchronize();
+            let flag = Box::new(std::sync::atomic::AtomicBool::new(false));
+            let release = hold_sort_stream_until_release(&d1, &flag);
+            unsafe {
+                crate::backend::cudarc::driver::result::memcpy_dtod_async(
+                    a_ptr,
+                    fresh_ptr,
+                    600 * std::mem::size_of::<i32>(),
+                    d1.stream().inner().cu_stream(),
+                )
+                .unwrap();
+            }
+            let la = a.layout().clone();
+            let (result, lo) = direct_sort_raw(&d2, a.raw(), &la, 0, false, false).unwrap();
+            assert!(lo.c_contig());
+            drop(a);
+            let probe = d1.ordinal_obj().context().new_event(None).unwrap();
+            probe.record(d2.stream().inner()).unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
+            while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let ran_before_release = probe.try_is_complete().unwrap();
+            drop(release);
+            d1.synchronize();
+            d2.synchronize();
+            drop(fresh);
+            assert!(
+                !ran_before_release,
+                "long direct sort ran before the foreign input producer was released (round {round})"
+            );
+            assert_eq!(host_logical(&result), want);
+        }
+        #[cfg(feature = "alloc_trace")]
+        assert_eq!(crate::witness_live(), live_before_rounds, "pending-drop round {round} retained a live buffer");
     }
-    let la = a.layout().clone();
-    let (result, _) = direct_sort_raw(&d2, a.raw(), &la, 1, false, false).unwrap();
-    drop(a);
-    let probe = d1.ordinal_obj().context().new_event(None).unwrap();
-    probe.record(d2.stream().inner()).unwrap();
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(50);
-    while !probe.try_is_complete().unwrap() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
-    let ran_before_release = probe.try_is_complete().unwrap();
-    drop(release);
-    d1.synchronize();
-    d2.synchronize();
-    drop(fresh);
-    assert!(!ran_before_release, "direct sort ran before the foreign input producer was released");
-    assert_eq!(host_logical(&result), vec![1, 2, 3, 4, 0, 5, 6, 7, 8, 9, 10, 11]);
 }
 
 #[cfg(feature = "alloc_trace")]

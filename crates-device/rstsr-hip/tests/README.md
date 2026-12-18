@@ -413,17 +413,30 @@ payload/sign bits (AMD hardware evidence pending); that is measured behavior,
 not a portable FTZ guarantee. Outputs use a fresh
 default-order contiguous layout; zero-size inputs allocate one zero-length
 buffer and launch nothing. Short lines (<= 512) use a static-shared bitonic
-tile; longer lines chunk-sort and merge with `O(n log n)` merge-path passes,
-using `2*n_total` keys plus `2*n_total` positions of scratch only in the long
-tier. There are no atomics, CUB/Thrust, PTX or host fallback, and no throughput
-claim. `test_sort_custom` stays CPU/Faer-only because custom comparators are
-host closures. The shared develop source covers the dtype sweep, special
-values and sNaN probe, both tiers and grid-stride, transposed/negative-stride/
-broadcast layouts, empty/huge-empty shapes, direct validation order and errors,
-complex parity, foreign streams with a pending producer, alloc-trace witnesses
-and the public wrapper surface. Stream ordering uses the shared guards:
-foreign-stream inputs are ordered before launch, output ownership is recorded,
-and long-tier scratch stays alive through enqueue.
+tile; longer lines chunk-sort and run bottom-up merge-path passes with run width
+`w = 512, 1024, ...`, using `2*n_total` keys plus `2*n_total` positions of
+scratch only in the long tier. A merge pass at width `w` does `O(n log w)` pair
+comparisons and `O(n)` moves; with `ceil(log2(axis_size / 512))` passes both
+tiers total `O(axis_size log^2 axis_size)` comparisons per line (short bitonic,
+long chunk plus merge). There are no atomics, CUB/Thrust, PTX or host fallback,
+and no throughput claim. The transient packed rest-layout metadata argument
+buffer is part of the launch and is released before return; `alloc_trace` sees
+one live output buffer after a returned call. The shared GPU-free `--lib` suite
+renders all 15 C names for both ops, assembles half/bf16/complex includes, and
+instantiates the trait bounds for all 17 dtypes over `Ix1`/`Ix2`/`IxD`
+(`make_key` requires a `CudaOrdinalObj` GPU context and is covered on hardware,
+not in `--lib`). `test_sort_custom` stays CPU/Faer-only because custom
+comparators are host closures. The shared develop source covers the dtype
+sweep, special values and sNaN probe, both tiers and grid-stride, short and long
+transposed/negative-stride/broadcast layouts, empty/huge-empty shapes, direct
+validation order and errors with pre-call input snapshots, complex parity,
+foreign streams in both directions for direct and wrapper calls with a pending
+producer, repeated pending-drop cycles with `alloc_trace` live-buffer checks,
+alloc-trace witnesses and the public wrapper surface. Stream ordering uses the
+shared guards: foreign-stream inputs are ordered before launch, output ownership
+is recorded, and long-tier scratch plus the packed metadata argument buffer are
+released before return (scratch stream-ordered, metadata as a transient logical
+buffer).
 
 ## GEMM workspace selection
 

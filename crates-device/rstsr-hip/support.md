@@ -323,26 +323,38 @@ shapes.
 **Kernel and accepted costs.** One block of 256 threads handles one line, with
 `grid = min(n_lines, 65535)` and grid-stride over lines. Lines of length <= 512
 use a static-shared bitonic tile with sentinel padding; longer lines sort
-<= 512-element chunks in shared memory and merge them with `O(n log n)`
-merge-path passes, using device scratch of `2 * n_total` keys plus
-`2 * n_total` `u64` positions only for the long tier. Both tiers do
-`O(axis_size log^2 axis_size)` comparison work per line and write each output
-once; this is correctness-first, not a throughput claim. No kernel uses atomics,
-CUB/Thrust, dynamic shared memory, PTX or a host fallback; no operand data is
-copied and no host synchronization is issued (only packed rest-layout metadata
-is uploaded as kernel arguments). Allocations and the launch are issued on the execution stream;
-foreign-stream inputs are ordered through the shared guard, outputs are
-recorded, and scratch stays alive through enqueue. With `alloc_trace`, the
-live-buffer delta is 1 after a short, long or empty call returns and 0 after a
-validation error. The shared `test_sorting` hardware probe preserves qNaN and
-sNaN payload/sign bits on the CUDA host; that is measured evidence, not a
-portable FTZ/canonicalization guarantee.
+<= 512-element chunks in shared memory and run bottom-up merge-path passes with
+run width `w = 512, 1024, ...`, using device scratch of `2 * n_total` keys plus
+`2 * n_total` `u64` positions only for the long tier. A merge pass at width `w`
+does `O(n_total log w)` pair comparisons and `O(n_total)` key/position moves;
+with `ceil(log2(axis_size / 512))` passes the long tier totals
+`O(axis_size log^2 axis_size)` comparisons per line, matching the short bitonic
+tier. Both tiers write each output once; this is correctness-first, not a
+throughput claim. No kernel uses atomics, CUB/Thrust, dynamic shared memory,
+PTX or a host fallback; no operand data is copied and no host synchronization
+is issued (only packed rest-layout metadata is uploaded as kernel arguments).
+Allocations and the launch are issued on the execution stream; foreign-stream
+inputs are ordered through the shared guard, outputs are recorded, and scratch
+plus the packed metadata argument buffer are released before return (scratch
+stream-ordered, metadata as a transient logical buffer). With `alloc_trace`,
+the live-buffer delta is 1 after a short, long or empty call returns and 0 after
+a validation error; while the launch is in flight, a short call holds output
+plus metadata and a long call additionally holds the two scratch buffers. The
+shared `test_sorting` hardware probe preserves qNaN and sNaN payload/sign bits
+on the CUDA host; that is measured evidence, not a portable
+FTZ/canonicalization guarantee.
 
 **Tests.** `entry_row_hip` enables the shared `test_argsort` and `test_sort`
 files (28 cells) and `entry_develop::test_sorting` (the same shared source as
-CUDA). `test_sort_custom` stays CPU/Faer-only because custom comparators are
-host closures; `test_take_along_axis_sort` stays CPU/Faer-only because it uses
-host `mapv` (GPU enablement deferred).
+CUDA, including both foreign-stream directions for direct and wrapper calls,
+repeated pending-drop cycles with `alloc_trace` live-buffer checks, and short/
+long transposed layouts). `--lib` shares the GPU-free sort matrix (all 15 C
+names for both ops, assembled half/bf16/complex includes, distinct class
+sources, static invariants, 17-dtype trait instantiation over `Ix1`/`Ix2`/`IxD`);
+`make_key` needs a `CudaOrdinalObj` context and is not run GPU-free.
+`test_sort_custom` stays CPU/Faer-only because custom comparators are host
+closures; `test_take_along_axis_sort` stays CPU/Faer-only because it uses host
+`mapv` (GPU enablement deferred).
 
 ## Compute policies on HIP
 
@@ -530,11 +542,13 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 Real entries: `entry_row_hip` (487 tests, including the shared sorting files'
 28 cells plus plain and explicit-dtype cumulative scans, dtype reductions and
 the shared indexing/searching files), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (398 tests; HIP contracts: expected refusals
+standard `eig`/`eigvals`), `entry_develop` (398 tests; 409 with `alloc_trace`; HIP contracts:
+expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
 contracts, direct indexing/searching and sorting hardware coverage
-(`entry_develop::test_sorting`, 13 shared tests), GEMM workspace selection,
+(`entry_develop::test_sorting`, 13 shared tests; 14 with `alloc_trace`), GEMM workspace
+selection,
 the shared `lstsq` development cells and HIP-owned `lstsq` policy coverage,
 hipTensor capability probing, and
 mandatory two-GPU coverage),
