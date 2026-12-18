@@ -37,17 +37,20 @@ documented standalone.
 One tuple-argument form of an overloaded function (`rt::asarray((vec, shape,
 &device))` vs `rt::asarray(vec)`), or one input kind of a parameter-level
 generic argument (`axis: impl Into<AxesIndex<isize>>` accepts `None`, an
-integer, a tuple, a list). Enumerated in the anchor's Overloads Table and
-exemplified in its Overload List.
+integer, a tuple, a list). Enumerated once in the anchor's Call forms or, for a
+signature-heavy family, its Overloads Table.
+
+**Call forms**:
+The single canonical enumeration of an item's semantic call forms and behavior
+differences. New and substantially reworked anchors use `# Call forms`.
 
 **Overloads Table**:
-The `# Overloads Table` docstring section listing every overload signature,
-grouped by output type (`asarray` is the exemplar).
+An optional exact-signature presentation for signature-heavy families, used only
+when signatures add information beyond Call forms.
 
 **Overload List**:
-The `# Overload List` docstring section every overloaded anchor carries right
-after `# Examples`: a bullet list of the overload forms, then one minimal tested
-snippet covering them.
+The historical heading for Call forms, valid until an anchor is reworked. It is
+not an additional section beside `# Call forms`.
 
 ### Documentation tiers
 

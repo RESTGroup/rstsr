@@ -1,6 +1,6 @@
 ---
 name: api-doc-conventions
-description: RSTSR API docstring (rustdoc) policy for rstsr-core and the user-facing rstsr-linalg-traits profile. Use when writing, updating, or reviewing docstrings or docs in either scope, doc examples or doctests, Overloads Tables, row/column-major notices, API accordance, or the API doc campaign. Core rules are single-sourced here; for rstsr-linalg-traits work load references/linalg-traits.md.
+description: RSTSR API docstring (rustdoc) policy for rstsr-core and the user-facing rstsr-linalg-traits profile. Use when writing, updating, or reviewing docstrings or docs in either scope, doc examples or doctests, call forms/overloads, device-support notes, row/column-major notices, API accordance, or the API doc campaign. Core rules are single-sourced here; for rstsr-linalg-traits work load references/linalg-traits.md.
 ---
 
 # api-doc-conventions: RSTSR API docstring policy
@@ -56,9 +56,10 @@ cheat-sheet rows.
   person ("Returns a view..." - not "This function will return...").
 - **Reference exemplars** (read these before writing docs):
   - `rstsr-core/src/tensor/manipulation/transpose.rs` - anchor docstring, canonical structure.
-  - `rstsr-core/src/tensor/manipulation/reshape.rs` - full cannon: ownership-semantics table,
-    compile-error tips, elaborated row/col examples.
-  - `rstsr-core/src/tensor/asarray.rs` - Overloads Table and hidden-assertion examples.
+  - `rstsr-core/src/tensor/manipulation/reshape.rs` - ownership semantics and
+    compile-error tips; use its optional sections only when they earn their place.
+  - `rstsr-core/src/tensor/asarray.rs` - signature-heavy Overloads Table and
+    hidden-assertion examples; this is an exception, not the default page shape.
   - `rstsr-core/src/tensor/linalg/vecdot.rs`, `matrix_transpose.rs` - full style outside manipulation.
 
 ## 1. Documentation tiers
@@ -93,6 +94,10 @@ Type-level docstrings are deliberately **free-form** - no template. The floor:
   other and `api_specification`'s structure section).
 - Every public module MUST have a `//!` header, at least one line (e.g.
   "Manipulation functions that only change layout.").
+
+Free-form is a floor, not a reason to leave public fields unexplained. Argument,
+builder, and result types own their detailed fields and advanced behavior;
+function anchors link to that detail instead of repeating it.
 
 ### 1.3 What is NOT documented
 
@@ -140,64 +145,84 @@ One function family = one anchor + minimized variants.
 - **Associated methods** on `TensorAny` are variants (minimal), enumerated in the
   anchor's `# See also > Variants of this function` under an
   `Associated methods on `TensorAny`` sub-list.
+- **Detail ownership**: one fact has one canonical API home. The anchor owns the
+  local call contract and shared semantics; argument/builder types own their
+  fields and options; result types own result fields and conversions; a related
+  function states its own differences and links shared semantics. A page is
+  self-contained when normal correct use needs no second page. Advanced detail
+  MAY live on the type or concept page that owns it.
 
-## 3. Canonical docstring structure (full tier)
+## 3. Adaptive docstring structure (full tier)
 
-Section order (top to bottom). Sections marked *opt* are included only when they
-earn their place; the rest are MUST for full-tier anchors unless genuinely
-inapplicable.
+Completeness is a reader-contract property, not a section count or byte target.
+Include every applicable contract below and no empty headings. During a rewrite,
+remove repeated statements instead of carrying both old and new structures.
 
-1. **Title** - one-line summary (this is the rustdoc search/result line). Reuse
-   NumPy/array-api wording when a counterpart exists; else write your own.
-2. **Prose explanation** - behavior, view-vs-copy, case bullets (1-D/2-D/n-D).
-   Ends with the row/col one-liner when behavior is order-independent (§4).
-3. **Row/col-major notice** - warning `<div>` when behavior differs by default
-   order (§4). *Order-dependent only, but then MUST.*
-4. **`# Overloads Table`** (opt) - for overload-heavy functions (§6).
-5. **`# Parameters`** - one bullet per parameter, signature style
-   `- `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)` with indented sub-bullets;
-   parameter-level overload lists as `- Overloads:` sub-bullets.
-6. **`# Returns`** - return type link + ownership notes (view / copy / Cow; when
-   data is cloned).
-7. **`# Examples`** - per §5. Each fenced example gets a one-line `###`-level or
-   prose lead-in ("For a 2-D array, this is the standard matrix transpose:").
-8. **`# Overload List`** - §6. MUST when the anchor has any overload; placed
-   immediately after `# Examples`: a bullet list of every overload form, then
-   one minimal tested snippet covering them.
-9. **`# Elaborated examples`** (opt) - large/complex usage split out of the main
-   examples (row/col differences, cloning occasions). `##` subsections inside.
-10. **Opt deep-dive sections** (opt) - the three sanctioned ones, in this relative
-    order: `# Ownership Semantics between ...` (markdown table; reshape
-    exemplar), `# Tips on common compilation errors` (`compile_fail` + `text`
-    pair; reshape exemplar), `# Migration Guide` (`ignore` fence;
-    into_compatible_shape exemplar).
-11. **`# Notes of API accordance`** - §7. MUST when a counterpart exists in
-    NumPy / array-api / PyTorch (which is nearly everything - check
-    `src/docs/array_api_standard.md`).
-12. **`# Panics`** - bullet list of panic conditions, closing with
-    `For a fallible version, use [`<func>_f`].` On `_f` functions this section is
-    `# Errors` territory but `_f` functions are minimal-tier, so it rarely
-    appears. `# Safety` on `unsafe fn` is unaffected by this policy and always
-    required.
-13. **`# See also`** - three `##` subsections, in order:
-    `## Similar function from other crates/libraries` (NumPy / array-api /
-    PyTorch / ndarray / SciPy links),
-    `## Related functions in RSTSR` (semantic neighbors + aliases),
-    `## Variants of this function` (panic/`_f`/`into_*`/`to_*` forms, then the
-    `Associated methods on `TensorAny`` sub-list).
+Section order for new or substantially reworked anchors:
 
-**Escape hatch**: if the sanctioned structure does not fit a function, extra
-unsanctioned sections MAY be added (placed before `# Notes of API accordance`).
-Add them when the function deviates much from common libraries, or when
-ownership/layout behavior can confuse newcomers; otherwise only when clearly
-necessary.
+1. **Title** - one-line summary. Reuse NumPy/Array API wording when a counterpart
+   exists; otherwise write a precise RSTSR summary.
+2. **Prose explanation and order notice** - the behavior and distinctions needed
+   before a call, with the applicable row/column-major rule from §4.
+3. **`# Call forms`** - the single canonical enumeration when more than one
+   semantic form exists (§6), or the signature-heavy `# Overloads Table` variant
+   where that is clearer. A simple function needs neither section.
+4. **`# Parameters`** - signature-style bullets with ownership, shape, layout,
+   and parameter-specific semantics. Do not re-enumerate the call forms.
+5. **`# Returns`** - return type plus ownership, shape, and layout of the result.
+   Link detailed result fields and conversions to the result type.
+6. **`# Device support`** - concise authored availability, requirements, and
+   device-specific exceptions when meaningful (§3.1).
+7. **`# Panics` / `# Errors`** - the conditions that apply to the documented
+   item. An anchor's `# Panics` closes with
+   `For a fallible version, use [`<func>_f`].` when that variant exists.
+   `# Safety` on `unsafe fn` remains mandatory under rustdoc norms.
+8. **`# Examples`** - one common, tested example (§5). Add another only when it
+   teaches a distinct, caller-relevant behavior.
+9. **`# Elaborated examples` and deep dives** (opt) - advanced examples,
+   ownership tables, compile-error tips, or migration guidance only when the
+   anchor owns that material and the detail justifies the section.
+10. **`# Notes of API accordance`** - required when a counterpart exists (§7).
+11. **`# See also`** - external counterparts, related RSTSR functions, then
+    variants and associated methods. Link argument/result detail here when that
+    link is not already clear in Parameters or Returns.
 
-**Known legacy drift** (do not copy; align only when the docstring is touched,
-or in the campaign's sanctioned postfix pass): `# Arguments`/`# Errors` in
-`to_contig`/`to_layout` (use `# Parameters`/`# Panics`); `# See Also` capital-A
-in `vecdot` (use `# See also`); `Panics` before `Examples` in `flip`/`squeeze`
-(canonical position is §3.12); bare `[RowMajor]` links in `reshape`/`broadcast`
-(use `[`RowMajor`]`).
+The existing `# Overload List` after `# Examples`, and existing `# Examples`
+before `# Panics`, remain valid during migration. A reworked anchor uses one
+`# Call forms` section and MUST NOT also carry an `# Overload List` or a second
+call-form enumeration. `# Overloads Table` is optional only when exact
+signatures add information beyond the canonical forms (§6).
+
+**Known legacy drift** (align only when the docstring is touched):
+`# Arguments`/`# Errors` in `to_contig`/`to_layout` (use
+`# Parameters`/`# Panics`); `# See Also` capital-A in `vecdot` (use
+`# See also`); bare `[RowMajor]` links in `reshape`/`broadcast` (use
+`[`RowMajor`]`).
+
+### 3.1 Device support notes
+
+Device support is authored and source-reviewed like the rest of the contract.
+It answers which semantic forms and exact public device types are implemented,
+which feature/runtime requirements apply, and which device-specific conditions
+change caller behavior. State shared behavior once and list only exceptions.
+
+- Prefer one sentence for uniform availability, otherwise short prose or
+  bullets. Use a table only when comparison improves and its cells stay short.
+  Paragraph-length conditions in cells are a signal to use prose or delegate
+  detail, not to add a schema or generator.
+- Prefer direct availability statements over a status taxonomy. If a status is
+  useful, `implemented` and `not implemented` describe compile-time form
+  availability; `conditional` is reserved for an implemented form that a listed
+  runtime condition may reject. Numerical and failure caveats are not statuses.
+- Include an enabling feature or runtime requirement when the caller needs it.
+  Include a route only when it changes the caller-visible contract. Repository
+  paths, CI workflow/job names, test inventories, and run logs belong in
+  contributor or release documentation, not routine device-status prose.
+- Do not use an unqualified `supported` label to combine implementation,
+  verification, numerical equivalence, and performance. A docs.rs build that
+  omits an optional device is not evidence that the device is unimplemented.
+- Do not repeat ownership, parameter, builder, or failure contracts in each
+  device entry. Link the section or type that owns those facts.
 
 ## 4. Row/column-major behavior
 
@@ -298,9 +323,9 @@ even for the first example):
   `tensor_from_nested!`).
 - **Example splitting**: `# Examples` holds the small/common usages; anything
   large or complex moves to `# Elaborated examples` with `##` subsections.
-- **Overloaded anchors**: `# Examples` keeps the main-behavior usages; the
-  `# Overload List` section follows it (§6). `# Examples` is not replaced -
-  the two coexist.
+- **Overloaded anchors**: `# Examples` keeps the common usage. `# Call forms`
+  enumerates the forms without requiring a second example suite (§6). Existing
+  `# Overload List` examples remain valid until that anchor is reworked.
 
 **Special fences** (sanctioned, sparingly):
 
@@ -333,7 +358,7 @@ Byte-identity between docstring and `doc_draft` is NOT required (the docstring
 may trim/hide lines), but displayed output lines MUST come from the run
 unchanged, and any drift MUST be applied doc_draft-first.
 
-## 6. Overloads
+## 6. Call forms and overloads
 
 RSTSR overloads via tuple arguments (`rt::asarray((vec, shape, &device))`), and
 via parameter-level generic arguments (`axis: impl Into<AxesIndex<isize>>`
@@ -341,45 +366,37 @@ accepts `None`, an integer, a tuple, a list).
 
 An **overload** exists whenever an argument accepts more than one input kind: a
 tuple-mode argument group (`RepeatArgs`, `RollArgs`, ...), a parameter-level
-`impl Into<...>` / `impl TryInto<...>`, or an `# Overloads Table` family anchored
-by a hand-written API trait.
+`impl Into<...>` / `impl TryInto<...>`, or a hand-written API trait family.
 
-**Every overloaded anchor MUST carry a `# Overload List` section** (§3.8),
-placed immediately after `# Examples`, with two parts:
+Every overloaded anchor has exactly one canonical call-form presentation:
 
-1. a bullet list enumerating each overload form. Collapse forms only when their
-   behavior is identical (`Vec` / `&[T]` / `[T; N]` of the same element type);
-   keep distinct bullets when behavior differs (`None` vs an integer vs a tuple,
-   for example). State the accepted types inline (`axis: int / tuple / list /
-   None`).
-2. one fenced doctest giving **minimal but tested** usage - at least one call per
-   distinct behavior - with hidden assertions, per §5.1 (doc_draft first).
+- New and substantially reworked anchors use `# Call forms` before Parameters.
+  Enumerate each semantic form once, with accepted types and any result or
+  behavior difference. Collapse only forms whose behavior is identical.
+- Existing `# Overload List` is the same documentation role under its historical
+  heading. Keep it until the anchor is reworked; never add `# Call forms` beside
+  it. Mild overloading MAY instead use parameter-level `- Overloads:` sub-bullets
+  when that is the clearest single presentation.
+- `# Overloads Table` is optional for signature-heavy families such as `asarray`,
+  where it MAY serve as the canonical presentation. If `# Call forms` also
+  exists, the table carries only exact Rust signatures that add information; it
+  must not introduce a second behavioral enumeration.
 
-When a single parameter admits several *behaviors* (e.g. an `axis` that is `None`
-vs an integer vs a tuple), the snippet adds one call per behavior, not merely one
-per accepted type. Anchors with no overload keep only `# Examples`.
+Parameters and Returns own ownership and mutation detail. Builder and result
+types own their advanced fields. The call-form section links those owners rather
+than repeating their contracts.
 
-`# Overloads Table` (opt, §3.4) remains the exhaustive *signature* list for
-overload-heavy functions (`asarray`, `sum_axes`, creation functions, ...) in the
-`asarray` style: `##` groups by output type, then full-signature bullets
-(`- `asarray((input: Vec<T>, shape: D, device: &B)) -> Tensor<T, B, IxD>``), with
-grouping prose for families ("Also, overloads for `&Vec<T>` that behave the same
-as `&[T]`"). The `# Overload List` is its example/enumeration view.
+`# Examples` demonstrates the common form. Add a tested form-specific example
+only when it resolves a real caller question; there is no default requirement
+for one snippet per overload. Every example still follows §5.1.
 
-- **`None` preferred over `()` in examples**: when an argument accepts both
-  `None` and `()` with *identical* behavior, document both in the `# Overload
-  List` (and `# Parameters`), but write example / doctest code with `None` -
-  `rt::cross(&a, &b, None)`, not `rt::cross(&a, &b, ())`. Keep `()` in the
-  bullet enumeration; `None` is only the preferred spelling in code. When `()`
-  and `None` mean *different* things (`flip`, `squeeze`, ...), keep both as
-  distinct documented forms and use whichever the example exercises.
-- Mild overloading also uses parameter-level `- Overloads:` sub-bullets in
-  `# Parameters` (reshape's `shape` exemplar).
-- `asarray` is exempt from the per-form `# Overload List` snippet (too many
-  forms); it keeps its `# Overloads Table` and typical-form `# Examples`.
-- Hand-written API traits backing an overloaded function (e.g. `AsArrayAPI`)
-  SHOULD link to the anchor's table (or repeat it); macro-generated operator
-  traits are exempt (§1.3).
+- When `None` and `()` have identical behavior, document both in the canonical
+  call-form location without repeating them in Parameters. Prefer `None` in
+  examples. When their meanings differ, present them as distinct forms and use
+  the form being exercised.
+- Hand-written API traits backing an overloaded function link to the canonical
+  forms instead of repeating them. Macro-generated operator traits remain exempt
+  under §1.3.
 
 ## 7. API accordance and external references
 
@@ -448,9 +465,30 @@ claim follows. Keep the two roles separate:
    cannot resolve them; state the fact in plain language or as a doc example.
    The layer-3 GitHub blob URL is the only sanctioned registry pointer.
 3. **Published report (humans)**: a book page mirroring the registry -
-   manual mirror first, scripted generation later only if drift hurts.
+   manual mirror first; scripted generation later only under §8.1.
    Docstrings link the book URL once it exists; until then, the GitHub blob URL
    of the registry.
+
+### 8.1 Generation boundary
+
+Authored, reviewed contracts are the default. Before adding a documentation
+generator, establish all of the following:
+
+1. the source fact is genuinely structured;
+2. a named consumer needs the output;
+3. multiple surfaces need the same fact, or drift has already been observed;
+4. the generated output is simpler than its data and machinery; and
+5. a one-fact update is safer and cheaper than editing the authored location.
+
+When those conditions hold, keep generated artifacts deterministic, checked in,
+and freshness-checked, with no network or build-time service dependency. Keep
+policy and tests free of volatile current-device expectations.
+
+Do not generate a second prose API reference, an operational CI dashboard, a
+translation from a second fact copy, or a machine export without a consumer.
+Prefer doctests, listing tests, links, metadata checks, and documentation builds
+before introducing a new registry. Existing docs.rs/rustdoc JSON needs no local
+replacement.
 
 ## 9. Operators and macro-generated surfaces
 
@@ -472,7 +510,8 @@ claim follows. Keep the two roles separate:
   and juxtaposed inline code `` [`reshape_with_args`]`(shape, order) `` are
   sanctioned forms.
 - Headings are sentence-case: `# See also` (not `# See Also`), `# Parameters`,
-  `# Returns`, `# Examples`, `# Panics`, `# Overloads Table`,
+  `# Returns`, `# Call forms`, `# Device support`, `# Examples`, `# Panics`,
+  `# Overloads Table`, and legacy `# Overload List`,
   `# Elaborated examples`, `# Notes of API accordance`.
 - `# Safety` on `unsafe fn` follows rustdoc norms and is always required,
   independent of tiers.
@@ -503,7 +542,8 @@ claim follows. Keep the two roles separate:
   the docstrings or published docs.
 - **Review posture**: docstrings are "partial AI usage" territory (CLAUDE.md) -
   expect human review of semantic claims (ownership, panics, NumPy-difference
-  statements), not of formatting.
+  statements), plus readability, repetition, and detail ownership. No byte count
+  substitutes for that review.
 
 ## 12. `ext_` extension functions (Array-API type promotion)
 

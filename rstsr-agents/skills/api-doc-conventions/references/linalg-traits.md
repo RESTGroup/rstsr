@@ -20,9 +20,8 @@ The following are outside this profile:
 
 - `src/blas_impl/*.rs` is not declared by `src/lib.rs` and is not rendered in
   this crate. It is shared symlink source for the CPU device `linalg_auto_impl`
-  modules. Do not treat it as this crate's user-facing anchors or rewrite it in the
-  G3b exemplar. Device-facing adoption is separately scoped, and generated
-  device blocks wait for the device-capability pilot stage (G4).
+  modules. Do not treat it as this crate's user-facing anchors. Device-facing
+  adoption is separately scoped; user-facing device notes follow core §3.1.
 - `src/ref_impl_blas.rs`, `src/stack.rs`, and `src/faer_impl/` are
   developer/device-facing surfaces. They keep the type/module floor and are
   binding-on-touch, not a wholesale full-tier campaign.
@@ -48,12 +47,12 @@ operation: the dispatch trait (`EighAPI`), the panic-version free function
   fallible-variant pointer. The `_f` variant exposes the same conditions as
   errors; the policy does not require a second full set of docs on `_f`.
 
-Generated dispatch surfaces MUST support a per-family doc attachment route.
-Each family's authored anchor docs have one source and attach to that family's
-anchor through generation. A single generic template with the family name
+Generated dispatch surfaces MUST support a per-family doc attachment route. Each
+family's authored anchor docs have one source and attach to that family's anchor
+through the macro's `docs` substitution. A generic template with the family name
 substituted does not satisfy this rule, because the families do not share one
-behavioral contract. The `_f` and trait docs remain minimal pointers. The G3b
-exemplar selects and wires the generation mechanism; G3a defines the rule only.
+behavioral contract. This macro attachment is not a generated semantic contract.
+The `_f` and trait docs remain minimal pointers.
 
 ## 3. Semantic forms and overloads
 
@@ -64,15 +63,17 @@ semantic operation, not separate operations.
 
 - Enumerate the distinct semantic forms once (for example standard or
   generalized problem, eigenvalues-only or vectors, driver/option selection).
-  The core §6 overload rules still apply to overloaded anchors; use the semantic
-  forms for their enumeration and tested snippets. Do not turn device
-  implementation combinations into public overloads.
+  A reworked anchor uses `# Call forms`; an existing `# Overload List` remains
+  valid until that rework. Do not add both or turn device implementation
+  combinations into public overloads. Examples follow core §6 rather than
+  requiring one visible example for every form.
 - An argument builder is an alternative spelling of a semantic form set. Keep
   its field detail on the builder/argument types and link from the anchor.
 - If a semantic form or option is unavailable on some implementations, state
-  the caller-facing availability limitation concisely and from pinned source.
-  Do not add a generated `# Device support` matrix or a capability ledger before
-  G4.
+  the caller-facing limitation concisely and from pinned source under
+  `# Device support`, following core §3.1. Do not repeat common ownership,
+  builder, numerical, or failure contracts in each device entry. No generated
+  matrix or capability ledger is required.
 
 ## 4. Result types and tuple conversions
 
@@ -181,8 +182,7 @@ another:
 Examples are real rustdoc doctests and follow core §5 and §5.1:
 
 - A doctest example must originate from a runnable `doc_draft` test under
-  `rstsr-linalg-traits/tests/doc_draft/`; G3b adds that tree and its test
-  wiring. Never paste predicted output.
+  `rstsr-linalg-traits/tests/doc_draft/`. Never paste predicted output.
 - Name the concrete device and the required features in the example prose or
   code. Hidden setup remains hidden. Prefer a tier-1-tested device for forms it
   supports; for this crate that means the `faer` feature for forms Faer
@@ -195,9 +195,10 @@ Examples are real rustdoc doctests and follow core §5 and §5.1:
 - Keep `# Elaborated examples` and optional deep-dive sections proportionate to
   caller need; push advanced detail to the builder/result type or to an
   elaborated example instead of repeating it on every anchor.
-- The G3b exemplar selects the example device/features and adds the linalg
-  `--doc` validation command when examples land. Do not claim doctests pass
-  until that wired command passes, and do not make Cargo/CI changes in G3a.
+- Run
+  `RUST_BACKTRACE=1 RSTSR_DEV=1 cargo test -p rstsr-linalg-traits --doc --release --features faer -- --test-threads=1`
+  before marking doctests as passing. Select the example device/features by the
+  forms and evidence actually available, not by a documentation matrix.
 
 ## 9. API accordance and differences
 
@@ -228,10 +229,9 @@ advance.
   dispatch-family pattern and anchor attachment. Developer/device modules get a
   brief purpose header and stay binding-on-touch.
 - Status lives in `rstsr-linalg-traits/tests/tracking/doc_coverage.csv`, not in
-  this profile or in generated code. The `eigh`/`eigvalsh` family rows are the
-  G3b exemplar; remaining family rows are reviewed G3c batches. The linalg
-  checklist defines its own status vocabulary: the core checklist's `postfix`
-  status is folded into `partial`, so pre-policy docs with substantive content
+  this profile or in generated code. Family rows are reviewed in bounded batches.
+  The linalg checklist defines its own status vocabulary: the core checklist's
+  `postfix` status is folded into `partial`, so pre-policy docs with substantive content
   but a pending compliance pass are recorded `partial`. Update the inventory
   when a row's status changes.
 - A `family:<name>` row is `done` only when its generated members and every
