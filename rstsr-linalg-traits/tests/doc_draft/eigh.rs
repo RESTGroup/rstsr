@@ -1,9 +1,11 @@
 //! `doc_draft` twins for the [`eigh`](rstsr_linalg_traits::traits_def::eigh)
-//! anchor docstring (`src/docs/eigh.md`).
+//! anchor docstring (`src/docs/eigh.md`) and for the builder example of the
+//! [`EighArgs`](rstsr_linalg_traits::traits_def::EighArgs) docstring
+//! (`src/traits_def.rs`).
 //!
-//! Every displayed output of the docstring originates here: the tests print the
-//! value and assert the exact `Display`/`Debug` string, so a pasted docstring
-//! line cannot drift from a real run.
+//! Every displayed output of those docstrings originates here: the tests print
+//! the value and assert the exact `Display`/`Debug` string, so a pasted
+//! docstring line cannot drift from a real run.
 
 use rstsr::prelude::linalg::{EighArgs, EighResult};
 use rstsr::prelude::*;

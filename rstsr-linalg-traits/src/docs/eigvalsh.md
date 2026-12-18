@@ -2,8 +2,7 @@ Returns the eigenvalues of a real symmetric or complex Hermitian matrix, or a st
 
 Computes the eigenvalues of `a` without the eigenvectors. It solves the same
 standard and generalized problems as [`eigh`], with the same shape, matrix-axis,
-batching, and triangle rules; this page documents what differs. The differences
-are:
+batching, triangle, and numerical rules; this page documents what differs:
 
 - the return value is a plain tensor of eigenvalues, not an [`EighResult`], and
   no eigenvector block is produced;
@@ -12,74 +11,119 @@ are:
 - the builder form requires `eigvals_only(true)`, because the field defaults to
   `false`;
 - the generalized tuple forms and the builder form exist on CPU BLAS devices
-  and CUDA/HIP, not Faer; `DeviceFaer` implements the standard forms.
-
-`DeviceKML` provides a specialized `eigvalsh` implementation for 2-D inputs
-only.
-
-The examples use the `rstsr` facade with features `linalg` and `faer`; examples
-using `DeviceOpenBLAS` additionally require `openblas`. `DeviceFaer` handles
-the standard tuple forms, while `DeviceOpenBLAS` demonstrates the builder,
-scratch, and refusal forms.
+  and CUDA/HIP, not on Faer, which implements the standard forms only.
 
 <div class="warning">
 
 **Row/Column Major Notice**
 
 This function behaves differently on default orders ([`RowMajor`](rstsr_common::flags::RowMajor) and
-[`ColMajor`](rstsr_common::flags::ColMajor)) of device: the two matrix axes of a stack are the last two axes
-under [`RowMajor`](rstsr_common::flags::RowMajor) and the first two under [`ColMajor`](rstsr_common::flags::ColMajor), the eigenvalue axis of
-a stacked result follows the same placement, the batch shapes of `a` and `b`
-broadcast in device order, and an omitted `uplo` resolves to [`Lower`](rstsr_common::flags::Lower) under
-[`RowMajor`](rstsr_common::flags::RowMajor) and [`Upper`](rstsr_common::flags::Upper) under [`ColMajor`](rstsr_common::flags::ColMajor). See
-[`order_semantics`](rstsr_core::order_semantics) for the general rule.
+[`ColMajor`](rstsr_common::flags::ColMajor)) of device:
 
-For a stack of `N`-by-`N` matrices, `a` has shape `[..., N, N]` under
+- the two matrix axes of a stack are the last two axes under
+  [`RowMajor`](rstsr_common::flags::RowMajor) and the first two under
+  [`ColMajor`](rstsr_common::flags::ColMajor);
+- the eigenvalue axis of a stacked result follows the same placement;
+- the batch shapes of `a` and `b` broadcast in device order;
+- an omitted `uplo` resolves to [`Lower`](rstsr_common::flags::Lower) under
+  [`RowMajor`](rstsr_common::flags::RowMajor) and [`Upper`](rstsr_common::flags::Upper) under
+  [`ColMajor`](rstsr_common::flags::ColMajor).
+
+A stack of `N`-by-`N` matrices therefore has shape `[..., N, N]` under
 [`RowMajor`](rstsr_common::flags::RowMajor) and `[N, N, ...]` under
-[`ColMajor`](rstsr_common::flags::ColMajor).
+[`ColMajor`](rstsr_common::flags::ColMajor). See
+[`order_semantics`](rstsr_core::order_semantics) for the general rule.
 
 </div>
 
+# Call forms
+
+- `eigvalsh(a)`: standard problem, triangle from the device default order.
+- `eigvalsh((a, uplo))`: standard problem, explicit triangle.
+- `eigvalsh((a, b))`, `eigvalsh((a, b, uplo))`,
+  `eigvalsh((a, b, uplo, eig_type))`: generalized problem, with `eig_type = 1`
+  unless it is given, on CPU BLAS devices and CUDA/HIP.
+- `eigvalsh(args)`: the [`EighArgs`] builder or the built [`EighArgs_`] record
+  with `eigvals_only(true)`, an alternative spelling of the two problems with
+  2-D operands and explicit driver and option fields.
+
+Every form returns a plain tensor of eigenvalues; the builder form takes its
+fields from [`EighArgs_`].
+
 # Parameters
 
-- `args`: the input of the call, in one of the spellings listed under
-  `# Overload List`. Ownership:
-  - `a` alone or `(a, uplo)`: read-only when `a` is `&TensorAny` or a view. The
-    input is left untouched.
-  - Faer also accepts an owned `Tensor` for the standard forms, consumes it,
-    and returns a freshly allocated eigenvalue tensor.
-  - On CPU BLAS devices and CUDA/HIP a mutable view or an owned tensor is
-    accepted as well, but it is used as scratch: the driver may overwrite it,
-    so its contents after the call are unspecified and must not be read.
-  - The generalized tuple forms take read-only `a` and `b`; neither input is
-    modified.
-  - The builder form takes 2-D operands only, and a mutable operand is scratch
-    in the same way.
+- `a`: the matrix or the stack of matrices, with at least two dimensions and
+  square matrix axes.
+  - Read-only `a` (`&TensorAny` or a view): left untouched.
+  - Mutable view on CPU BLAS devices and CUDA/HIP: scratch. The driver may
+    overwrite it, so its contents after the call are unspecified and must not be
+    read.
+  - Owned `Tensor`: consumed. On Faer the eigenvalues are freshly allocated; on
+    CPU BLAS devices and CUDA/HIP the tensor is scratch in the same way.
 - `uplo`: [`Lower`](rstsr_common::flags::Lower) or [`Upper`](rstsr_common::flags::Upper), the triangle that is read. When omitted it
   follows the device default order, as stated in the notice above.
-- `b`: the second matrix of the generalized problem, symmetric or Hermitian and
-  positive definite, with the same matrix shape as `a`.
-- `eig_type`: `1` solves `A v = λ B v` (the default), `2` solves
-  `A B v = λ v`, and `3` solves `B A v = λ v`. The tuple forms validate the
-  value. A CPU BLAS builder forwards it to LAPACK; CUDA/HIP validate it in
-  their driver layer.
-- `driver` (builder form): CPU BLAS accepts `ev`/`evd` for the standard problem
-  and `gv`/`gvd` for the generalized one. CUDA/HIP accept only `evd`/`gvd`.
-  The defaults are `evd` and `gvd`; see [`EighArgs_`].
-- `eigvals_only` (builder form): must be `true`; see [`EighArgs_`].
+- `b`: the second matrix of the generalized problem. It must be symmetric or
+  Hermitian, positive definite, on the same device as `a`, and share the matrix
+  shape of `a`; only the batch shapes of the two stacks may differ.
+  - Generalized tuple forms: `a` and `b` are read-only, and neither input is
+    modified.
+  - Builder form: a mutable `b` is scratch, as [`EighArgs_`] documents; a
+    read-only `b` is left untouched.
+- `eig_type`: `1`, `2` or `3`. The tuple forms validate the value; the builder
+  form forwards it to the backend, which refuses an out-of-range value.
+- `args` (builder form): `eigvals_only` must be `true`; the other fields, their
+  defaults, and the refusals are documented on [`EighArgs_`].
 
 # Returns
 
 A tensor of the real eigenvalues of every input matrix, in ascending order, each
-repeated according to its multiplicity. Its dtype is the real counterpart of the
-input dtype. For a single matrix it is 1-D with one entry per eigenvalue; for a
-stack it carries the batch axes plus one eigenvalue axis, which is the last axis
-under [`RowMajor`](rstsr_common::flags::RowMajor) and the first under [`ColMajor`](rstsr_common::flags::ColMajor). The result is always newly
-allocated.
+repeated according to its multiplicity. The result is always newly allocated,
+and its dtype is the real counterpart of the input dtype.
 
-Equivalently, a standard input of shape `[..., N, N]` returns `[..., N]` under
-`RowMajor`, and `[N, N, ...]` returns `[N, ...]` under `ColMajor`. Generalized
-results use the broadcast batch shape of `a` and `b`.
+For a single matrix the result is 1-D with one entry per eigenvalue; for a stack
+it carries the batch axes plus one eigenvalue axis, which is the last axis under
+[`RowMajor`](rstsr_common::flags::RowMajor) and the first under [`ColMajor`](rstsr_common::flags::ColMajor).
+A standard input of shape `[..., N, N]` returns `[..., N]` under
+[`RowMajor`](rstsr_common::flags::RowMajor), and `[N, N, ...]` returns `[N, ...]` under
+[`ColMajor`](rstsr_common::flags::ColMajor); generalized results use the broadcast
+batch shape of `a` and `b`.
+
+# Device support
+
+Every form needs the facade feature `linalg` and the feature of the device in
+use.
+
+- `DeviceFaer` implements the standard forms for a read-only or an owned `a`; it
+  has no mutable form, no generalized form, and no builder form.
+- The CPU BLAS devices `DeviceOpenBLAS`, `DeviceMKL`, `DeviceBLIS`,
+  `DeviceAOCL` and `DeviceAccelerate` implement every form.
+- `DeviceKML` implements every form, but its tuple forms accept 2-D inputs only
+  and reject a stack with `InvalidLayout`; its builder form is 2-D by type, like
+  every other builder form.
+- `DeviceCuda` and `DeviceHip` implement every form; their builder form accepts
+  only the drivers `"evd"` and `"gvd"` ([`EighArgs_`]).
+- `DeviceCpuSerial` implements none of them.
+
+# Panics
+
+- the matrix axes of `a` are not square, or the input has fewer than two
+  dimensions;
+- in the generalized form, `a` and `b` do not share the matrix shape, live on
+  different devices, or have batch shapes that do not broadcast in device
+  order;
+- `eig_type` is not `1`, `2` or `3`. The tuple forms validate it, and KML's
+  specialized implementation reports an invalid value as `InvalidLayout` rather
+  than `InvalidValue`;
+- on CPU BLAS devices, `b` is not positive definite;
+- on CPU BLAS devices and Faer, the driver does not converge;
+- a builder form is refused at run time, as [`EighArgs_`] documents.
+
+On CUDA/HIP, a non-positive-definite `b` or solver nonconvergence instead
+NaN-fills the failed slice and records it in the stream poison slot by default.
+With `linalg_check_info`, the call returns `InvalidValue`, which this panic
+anchor unwraps.
+
+For a fallible version, use [`eigvalsh_f`].
 
 # Examples
 
@@ -124,87 +168,9 @@ println!("{:?}", col.shape());
 // [2, 2]
 ```
 
-The builder form needs `eigvals_only(true)`, which is not the field default:
-
-```rust
-# use rstsr::prelude::*;
-# use rstsr::prelude::linalg::EighArgs;
-# let device = DeviceOpenBLAS::default();
-let a = rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>();
-let b = rt::asarray((vec![4.0_f64, 0.0, 0.0, 4.0], [2, 2].c(), &device)).into_dim::<Ix2>();
-let standard = rt::linalg::eigvalsh(EighArgs::default().a(a.view()).eigvals_only(true).build().unwrap());
-println!("{standard}");
-// [ 1 3]
-let general = rt::linalg::eigvalsh(
-    EighArgs::default().a(a.view()).b(b.view()).eigvals_only(true).build().unwrap(),
-);
-println!("{general}");
-// [ 0.25 0.75]
-```
-
-A mutable input is accepted and used as scratch:
-
-```rust
-# use rstsr::prelude::*;
-# let device = DeviceOpenBLAS::default();
-let mut a = rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device));
-let w = rt::linalg::eigvalsh(a.view_mut());
-println!("{w}");
-// [ 1 3]
-```
-
-The fallible form reports the refusals:
-
-```rust
-# use rstsr::prelude::*;
-# use rstsr::prelude::linalg::EighArgs;
-# use rstsr_core::prelude_dev::RSTSRError;
-# let device = DeviceOpenBLAS::default();
-let a = rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>();
-let args = EighArgs::default().a(a.view()).build().unwrap();
-let err = rt::linalg::eigvalsh_f(args).map(|_| ()).unwrap_err();
-assert!(matches!(err.inner, RSTSRError::InvalidValue(_)));
-```
-
-# Overload List
-
-- `eigvalsh(a)`: standard problem, triangle from the device default order.
-- `eigvalsh((a, uplo))`: standard problem, explicit triangle.
-- `eigvalsh((a, b))`: generalized problem, default triangle, `eig_type = 1`
-  on CPU BLAS devices and CUDA/HIP.
-- `eigvalsh((a, b, uplo))`: generalized problem, explicit triangle on CPU BLAS
-  devices and CUDA/HIP.
-- `eigvalsh((a, b, uplo, eig_type))`: generalized problem, explicit triangle
-  and problem type on CPU BLAS devices and CUDA/HIP.
-- `eigvalsh(args)`: the [`EighArgs`] builder or the built [`EighArgs_`] record
-  with `eigvals_only(true)` on CPU BLAS devices and CUDA/HIP, an alternative
-  spelling of the forms above with 2-D operands.
-
-```rust
-# use rstsr::prelude::*;
-# use rstsr::prelude::linalg::EighArgs;
-# let mut faer = DeviceFaer::default();
-# faer.set_default_order(RowMajor);
-# let blas = DeviceOpenBLAS::default();
-let a = rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &faer));
-# let expected = rt::asarray((vec![1.0_f64, 3.0], [2].c(), &faer));
-let standard = rt::linalg::eigvalsh(&a);
-let explicit_uplo = rt::linalg::eigvalsh((&a, Upper));
-# let b = rt::asarray((vec![4.0_f64, 0.0, 0.0, 4.0], [2, 2].c(), &blas)).into_dim::<Ix2>();
-# let a_blas = rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &blas)).into_dim::<Ix2>();
-# let expected_blas = rt::asarray((vec![1.0_f64, 3.0], [2].c(), &blas));
-# let generalized_blas = rt::asarray((vec![0.25_f64, 0.75], [2].c(), &blas));
-let general = rt::linalg::eigvalsh((a_blas.view(), b.view()));
-let general_uplo = rt::linalg::eigvalsh((a_blas.view(), b.view(), Lower));
-let general_typed = rt::linalg::eigvalsh((a_blas.view(), b.view(), Lower, 1));
-let builder = rt::linalg::eigvalsh(EighArgs::default().a(a_blas.view()).eigvals_only(true).build().unwrap());
-# assert!(rt::allclose(&standard, &expected, None));
-# assert!(rt::allclose(&explicit_uplo, &expected, None));
-# assert!(rt::allclose(&general, &generalized_blas, None));
-# assert!(rt::allclose(&general_uplo, &generalized_blas, None));
-# assert!(rt::allclose(&general_typed, &generalized_blas, None));
-# assert!(rt::allclose(&builder, &expected_blas, None));
-```
+The generalized problem and the builder form are demonstrated on [`eigh`] and
+[`EighArgs`]; the examples here cover the eigenvalues-only return and the two
+device orders.
 
 # Numerical notes
 
@@ -213,9 +179,9 @@ let builder = rt::linalg::eigvalsh(EighArgs::default().a(a_blas.view()).eigvals_
   are the same as in [`eigh`].
 - No eigenvectors are computed, so the sign, phase, and basis non-uniqueness
   that [`eigh`] documents does not apply to the return value.
-- Requesting eigenvalues only runs a different LAPACK code path than
-  requesting eigenvectors, so these values may differ from the eigenvalues of
-  [`eigh`] at the level of rounding.
+- Requesting eigenvalues only runs a different code path than requesting
+  eigenvectors, so these values may differ from the eigenvalues of [`eigh`] at
+  the level of rounding.
 
 # Notes of API accordance
 
@@ -234,11 +200,11 @@ Differences a caller porting code should know:
 - Generalized problem: `b` and `eig_type` follow the LAPACK `ITYPE`
   convention; NumPy and Array API have no generalized form, and Array API has no
   `uplo` parameter.
-- Drivers: CPU BLAS defaults to `evd` and `gvd` and also accepts `ev` and `gv`;
-  CUDA/HIP accept only `evd` and `gvd` with the same defaults. SciPy defaults
-  to `evr` and `gvd` (verified at SciPy commit `dcd1437`).
+- Drivers: RSTSR defaults to `evd` and `gvd`, and SciPy defaults to `evr` and
+  `gvd` (verified at SciPy commit `dcd1437`); the accepted names are listed on
+  [`EighArgs_`].
 - Subsets: the builder accepts `subset_by_index` and `subset_by_value` but
-  refuses them at run time with `UnImplemented`.
+  refuses them at run time.
 - Stacking: NumPy and Array API use innermost matrix axes with shape
   `(..., M, M)`. RSTSR follows the device default order. SciPy is batch capable
   since 1.16.0.
@@ -247,28 +213,10 @@ Differences a caller porting code should know:
 - Eigenvalues-only spelling: SciPy uses the same subset and driver options as
   `eigh`, whereas the RSTSR builder form additionally requires
   `eigvals_only(true)`.
-
-# Panics
-
-- the matrix axes of `a` are not square, or the input has fewer than two
-  dimensions;
-- in the generalized form, `a` and `b` do not share the matrix shape, live on
-  different devices, or have batch shapes that do not broadcast in device
-  order;
-- `eig_type` is not `1`, `2` or `3`: tuple forms validate it, and builder forms
-  are rejected by the backend or driver. KML's specialized implementation
-  reports this as `InvalidLayout` rather than `InvalidValue`;
-- on CPU BLAS devices, `b` is not positive definite;
-- on CPU BLAS devices and Faer, the driver does not converge;
-- a builder form is refused at run time: unknown driver, a subset request, or
-  `eigvals_only = false`.
-
-On CUDA/HIP, a non-positive-definite `b` or solver nonconvergence instead
-NaN-fills the failed slice and records it in the stream poison slot by default.
-With `linalg_check_info`, the call returns `InvalidValue`, which this panic
-anchor unwraps.
-
-For a fallible version, use [`eigvalsh_f`].
+- In-place work: SciPy's `overwrite_a`/`overwrite_b` are opt-in hints with a
+  silent-copy fallback, while RSTSR selects mutation by Rust ownership; see
+  [`eigh`] for the full comparison. Here a mutable or owned `a` is scratch, and
+  no eigenvector block is produced.
 
 # See also
 

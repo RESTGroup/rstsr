@@ -403,9 +403,10 @@ impl<W, V> From<EighResult<W, V>> for (W, V) {
 /// and `eigvalsh` dispatch families.
 ///
 /// A typical call is `EighArgs::default().a(a.view()).build()?`. The record
-/// holds borrowed tensor references, so it cannot outlive the tensors it
-/// borrows: `'a` is the lifetime of `a` and `'b` that of `b`. Both operands
-/// are 2-D; the record has no stacked form.
+/// holds borrowed tensor references — an immutable or a mutable view, never an
+/// owned tensor — so it cannot outlive the tensors it borrows: `'a` is the
+/// lifetime of `a` and `'b` that of `b`. Both operands are 2-D; the record has
+/// no stacked form.
 ///
 /// - `a` (required): the matrix. Omitting it fails at build time with a builder error; every other
 ///   field has a default.
@@ -416,21 +417,27 @@ impl<W, V> From<EighResult<W, V>> for (W, V) {
 ///   one.
 /// - `eigvals_only` (default `false`): [`eigh`] requires `false` and [`eigvalsh`] requires `true`;
 ///   the other value is refused at run time with `InvalidValue`.
-/// - `eig_type` (default `1`): the LAPACK `ITYPE` of the generalized problem. A CPU BLAS builder
-///   forwards it to LAPACK; CUDA/HIP validate it in their driver layer. An out-of-range value is
-///   refused at run time.
+/// - `eig_type` (default `1`): the LAPACK `ITYPE` of the generalized problem. The anchors validate
+///   it in their tuple forms; this record forwards it to the backend, which refuses an out-of-range
+///   value at run time.
 /// - `subset_by_index`, `subset_by_value` (default `None`): accepted by the builder, refused at run
 ///   time with `UnImplemented`, because no driver computes a subset.
 /// - `driver` (default `None`): CPU BLAS accepts `"ev"` or `"evd"` for the standard problem and
 ///   `"gv"` or `"gvd"` for the generalized one. CUDA/HIP accept only `"evd"` and `"gvd"`. The
 ///   defaults are `"evd"` and `"gvd"`; any other value is refused at run time with `InvalidValue`.
 ///
-/// A mutable `a` receives the eigenvectors. A mutable `b` is overwritten with
-/// its Cholesky factor when its layout matches the device order; an off-order
-/// mutable `b` uses a work copy and is left untouched.
+/// Ownership:
 ///
-/// The `eigh` and `eigvalsh` dispatch accepts this record on CPU BLAS devices
-/// and CUDA/HIP; the Faer device provides no builder form.
+/// - a read-only `a` is left untouched, and the outputs are freshly allocated;
+/// - on a successful call, a mutable `a` is written through by [`eigh`], which returns the
+///   eigenvectors in it (also when the solve runs in a work copy); under [`eigvalsh`] it is
+///   scratch, with unspecified contents after the call;
+/// - a mutable `b` is scratch: when it is used in place, its contents after the call are
+///   unspecified and must not be read, and when the solve runs in a work copy the caller's `b` is
+///   left untouched. Pass a read-only `b` when its values are needed afterwards.
+///
+/// The `eigh` and `eigvalsh` dispatch accepts this record and the [`EighArgs`] builder on CPU BLAS
+/// devices and CUDA/HIP; the Faer device provides no builder form.
 ///
 /// See also [`EighArgs`], [`eigh`], [`eigvalsh`].
 #[allow(rustdoc::redundant_explicit_links)]
@@ -475,24 +482,31 @@ where
 /// generates from [`EighArgs_`], which is named `EighArgs_Builder`. Assemble
 /// the arguments with `EighArgs::default()`, set fields with the owned-pattern
 /// setters, and finish with `build()`, which returns the [`EighArgs_`] record
-/// or a builder error when the required field `a` is missing.
+/// or a builder error when the required field `a` is missing. The `eigh` and
+/// `eigvalsh` dispatch also accepts the builder itself, which builds the record
+/// internally.
 ///
-/// This example uses the `rstsr` facade with features `linalg` and `faer`;
-/// `DeviceOpenBLAS` additionally requires `openblas`.
+/// This example uses `DeviceOpenBLAS` with the `rstsr` facade features `linalg`
+/// and `openblas`.
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # use rstsr::prelude::linalg::EighArgs;
 /// # let device = DeviceOpenBLAS::default();
 /// let a = rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>();
-/// let result = rt::linalg::eigh(EighArgs::default().a(a.view()).build().unwrap());
-/// println!("{}", result.eigenvalues);
+/// let b = rt::asarray((vec![4.0_f64, 0.0, 0.0, 4.0], [2, 2].c(), &device)).into_dim::<Ix2>();
+/// let standard = rt::linalg::eigh(EighArgs::default().a(a.view()).build().unwrap());
+/// println!("{}", standard.eigenvalues);
 /// // [ 1 3]
+/// let generalized = rt::linalg::eigh(EighArgs::default().a(a.view()).b(b.view()).driver("gvd").build().unwrap());
+/// println!("{}", generalized.eigenvalues);
+/// // [ 0.25 0.75]
 /// ```
 ///
 /// Field defaults, accepted values, and the build-time/runtime distinction are
-/// documented on [`EighArgs_`]. The operands are 2-D, and the returned
-/// eigenvectors may be written back into a mutable `a`.
+/// documented on [`EighArgs_`]. The operands are 2-D; on a successful call,
+/// [`eigh`] writes the eigenvectors into a mutable `a`, while [`eigvalsh`] uses
+/// it as scratch.
 ///
 /// See also [`eigh`], [`eigvalsh`], [`EighArgs_`], [`EighResult`].
 pub type EighArgs<'a, 'b, B, T> = EighArgs_Builder<'a, 'b, B, T>;
