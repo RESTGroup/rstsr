@@ -9,7 +9,7 @@ fixes the words.
 
 ## Language
 
-### Documentation model (rstsr-core API docs)
+### Documentation model (RSTSR API docs)
 
 **Anchor function**:
 The single member of a function family that carries the full docstring -
@@ -54,11 +54,11 @@ snippet covering them.
 **Full tier**:
 User-facing anchor functions: complete docstring (structure, row/col notice,
 examples, API accordance, see-also). Assignment list in skill
-`api-doc-conventions` §1.1.
+`api-doc-conventions` §1.1 and, for linalg families, in its linalg profile.
 
 **Minimal tier**:
-Variants, aliases, macro-generated operator traits, storage/device internals:
-summary line + see-also only.
+Variants, aliases, macro-generated operator traits, linalg dispatch traits,
+storage/device internals: summary line + see-also only.
 
 **Type/module floor**:
 Types get an accurate summary paragraph (body free-form); public modules get a
@@ -87,15 +87,62 @@ future book mirror. Three layers: registry (source of truth, agent-facing)
 / docstring (self-contained statement) / book page (human-facing).
 
 **Doc coverage checklist**:
-`rstsr-core/tests/tracking/doc_coverage.csv` - module-level rows tracking
-documentation status. Drives the retrofit; distinct from API-conformance status
-in `src/docs/array_api_standard.md`. *Avoid:* "doc tracking file" (ambiguous
-with the numpy coverage checklist).
+A crate's `tests/tracking/doc_coverage.csv` - rows tracking documentation
+status (module-level for core; family-level plus module/result/builder floors
+for linalg). The core and linalg checklists are separate. Drives the retrofit;
+distinct from API-conformance status in `src/docs/array_api_standard.md`.
+Each checklist defines its own status vocabulary; the linalg checklist folds
+the core `postfix` status into `partial`.
+*Avoid:* "doc tracking file" (ambiguous with the numpy coverage checklist).
 
 **API doc campaign**:
 The planned retrofit of rstsr-core docstrings to this policy, in batches
 (`plans/2026-09-api-doc-campaign.md`). Policy is binding-on-touch outside the
 campaign; the campaign is the only vehicle for wholesale rewrite.
+
+### External references
+
+**Navigation reference**:
+The URL used for a reader to navigate to an external counterpart page (for new
+or touched docs: NumPy `/stable/`, Array API `/latest/`). It is not the version
+that a behavioral claim follows. *Avoid:* treating a stable URL as a version
+pin.
+
+**Semantic evidence pin**:
+The version or test baseline that establishes a behavioral claim, recorded by
+its evidence owner (for example `numpy_coverage.csv` for core NumPy, or the
+`rstsr-faer-py-tests` skill for suite/spec pins). Stated in prose at a
+version-sensitive claim; never inferred from a navigation URL.
+
+### Linalg API docs
+
+**Linalg dispatch family**:
+The generated members for one linalg operation: dispatch trait, panic anchor
+free function, and `_f` variant. One family is one unit of documentation and
+inventory.
+
+**Dispatch trait**:
+The generated `*API` trait selecting the implementation of a linalg dispatch
+family. A minimal-doc surface that points to the anchor.
+
+**Result type**:
+The user-facing type that packages a linalg family's outputs, fields, and tuple
+conversions (for example `EighResult`). Documented on the type, with anchors
+linking to it.
+
+**Argument builder**:
+The user-facing type alias (for example `EighArgs`) of the generated builder
+type (`EighArgs_Builder`) that assembles a family's argument record. The built
+record (`EighArgs_`) is a separate type. Document the builder under the alias,
+identify the generated type, and keep the built record separate.
+
+**Stacked tensor**:
+A tensor holding one matrix per batch element.
+
+**Matrix axes**:
+The two per-matrix axes of a stacked tensor: the last two axes under
+`RowMajor` and the first two under `ColMajor`. All remaining axes are
+**batch axes**; the matrix/batch split follows the device default order.
 
 ## Testing
 

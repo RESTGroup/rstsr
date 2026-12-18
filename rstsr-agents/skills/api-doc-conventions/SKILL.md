@@ -1,17 +1,24 @@
 ---
 name: api-doc-conventions
-description: rstsr-core API docstring (rustdoc) policy. Use when writing, updating, or reviewing rstsr-core docstrings, doc examples or doctests, Overloads Tables, or row/column-major notices, and when executing the API doc campaign. This skill is the single source of truth for the policy.
+description: RSTSR API docstring (rustdoc) policy for rstsr-core and the user-facing rstsr-linalg-traits profile. Use when writing, updating, or reviewing docstrings or docs in either scope, doc examples or doctests, Overloads Tables, row/column-major notices, API accordance, or the API doc campaign. Core rules are single-sourced here; for rstsr-linalg-traits work load references/linalg-traits.md.
 ---
 
-# api-doc-conventions: rstsr-core docstring policy
+# api-doc-conventions: RSTSR API docstring policy
 
 Normative conventions for rustdoc docstrings in `rstsr-core` (both item
-docstrings in `src/` and the crate-level pages under `src/docs/`). Written for
-AI code agents and human contributors alike; designed so a cold session can
+docstrings in `src/` and the crate-level pages under `src/docs/`) and, through
+the linalg profile, in the user-facing `rstsr-linalg-traits` surface. Written
+for AI code agents and human contributors alike; designed so a cold session can
 apply it without further context. This skill **is** the policy - the canonical,
 single source of truth. `rules/api-doc-conventions.md` (`rstsr-agents/rules/`) is a thin
 router for agents and humans arriving via the rules path; policy content is
 never duplicated there.
+
+**Linalg profile.** For `rstsr-linalg-traits` work, load
+`references/linalg-traits.md` (in this skill directory) before editing. It is a
+bounded refinement of these core rules for that crate, not a second competing
+policy; core rules remain single-sourced here. Its scope and source boundaries
+are defined there.
 
 Terminology (anchor function, variant, alias, ...) is defined in `CONTEXT.md` at
 the root of the `rstsr-agents/` directory (where this skill lives). Read that
@@ -24,24 +31,27 @@ first; this skill uses those terms throughout.
 
 This skill applies when: writing or reviewing any docstring in
 `rstsr-core/src/` (new API, or an existing docstring - the policy is binding on
-touch); adding/changing doc examples, doctests, `# Overloads Table`,
-row/column-major notices, or `# Notes of API accordance`; or executing the API
-doc campaign (wholesale docstring retrofit).
+touch); or, through the linalg profile, any user-facing docstring or doc surface
+in `rstsr-linalg-traits`; adding/changing doc examples, doctests,
+`# Overloads Table`, row/column-major notices, or `# Notes of API accordance`;
+or executing the API doc campaign (wholesale docstring retrofit).
 
 Cheat-sheet pages (the umbrella `rstsr::cheatsheet` module and its Rust/Python
 parity tests) are governed by skill **`api-cheatsheet-conventions`**, not this
 policy; the per-item docstring rules here do not apply to table-based
 cheat-sheet rows.
 
-- **Scope**: `rstsr-core` only. Other crates (device crates, `rstsr-common`,
-  ...) may adopt these conventions later; nothing here binds them yet.
+- **Scope**: `rstsr-core`, plus the bounded user-facing `rstsr-linalg-traits`
+  profile. Other crates (device crates, `rstsr-common`, ...) may adopt these
+  conventions later; nothing here binds them yet.
 - **Normative language**: MUST / MUST NOT / SHOULD / MAY, RFC-2119 style.
   "Function" below also covers methods and macros unless stated.
 - **Binding on touch**: any docstring you write or materially modify MUST comply.
   Do **not** opportunistically mass-rewrite untouched docstrings to "fix" style
-  drift - wholesale retrofit happens only through the API doc campaign
-  (`plans/2026-09-api-doc-campaign.md`, local-only), tracked in
-  `rstsr-core/tests/tracking/doc_coverage.csv`.
+  drift - wholesale retrofit happens only through the staged API doc campaign
+  (`plans/2026-09-api-doc-campaign.md` for core, local-only), tracked per crate
+  (`rstsr-core/tests/tracking/doc_coverage.csv`; for the linalg profile,
+  `rstsr-linalg-traits/tests/tracking/doc_coverage.csv`).
 - **Language**: documentation is always in English, in present tense, third
   person ("Returns a view..." - not "This function will return...").
 - **Reference exemplars** (read these before writing docs):
@@ -63,13 +73,15 @@ Every public item is in exactly one tier:
 
 ### 1.1 Full-tier module assignment
 
-- `tensor/manipulation/` (done), `tensor/asarray.rs` (done),
-  `tensor/linalg/` (`vecdot`, `matrix_transpose` done; `matmul` pending),
+- `tensor/manipulation/`, `tensor/asarray.rs`,
+  `tensor/linalg/` (`vecdot`, `matrix_transpose`, `matmul`),
   `tensor/creation.rs`, `tensor/creation_from_tensor.rs`, `tensor/indexing.rs`,
   `tensor/adv_indexing.rs`, `tensor/reduction.rs`, `tensor/operators/` (the
   `rt::` free functions), `tensor/map_elementwise.rs`,
   `tensor/ownership_conversion.rs`, `tensor/iterator_axes.rs`,
   `tensor/iterator_elem.rs`, `tensor/assignment.rs`, `tensor/tensor2_impl.rs`.
+- Status for these assignments lives in
+  `rstsr-core/tests/tracking/doc_coverage.csv`, not in this list.
 - When adding a new user-facing function anywhere, it is full tier.
 
 ### 1.2 Types and modules
@@ -378,21 +390,47 @@ as `&[T]`"). The `# Overload List` is its example/enumeration view.
   ```rust
   /// # Notes of API accordance
   ///
-  /// - Array-API: `permute_dims(x, /, axes)` ([`permute_dims`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.permute_dims.html))
+  /// - Array-API: `permute_dims(x, /, axes)` ([`permute_dims`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.permute_dims.html))
   /// - NumPy: `transpose(a, axes=None)` ([`numpy.transpose`](https://numpy.org/doc/stable/reference/generated/numpy.transpose.html))
   /// - RSTSR: `tensor.transpose(axes)` or `rt::transpose(&tensor, axes)`
   ```
 
   Plus prose for signature/semantic differences ("Please note this function does
   not support `order` and `copy` arguments in NumPy's `reshape`.").
-- **Citation policy**: cite when rstsr's semantics are intentionally modeled on
-  the source. Defaults: NumPy and the Python Array API standard (use the pinned
-  `2024.12` spec links, matching `src/docs/array_api_standard.md`'s conformance
-  target). PyTorch (`torch.index_select`), rust `ndarray` (`to_shape`,
-  `into_dimensionality`), SciPy: cite when actually modeled on them. External
-  links are inline-style with backticked labels.
+- **Citation scope**: cite when rstsr's semantics are intentionally modeled on
+  the source. NumPy and the Python Array API standard are the defaults; PyTorch
+  (`torch.index_select`), rust `ndarray` (`to_shape`, `into_dimensionality`),
+  and SciPy are cited when actually modeled on them. External links are
+  inline-style with backticked labels.
 - NumPy **behavior differences** for row-major usage are documented inline here
   (self-contained for docs.rs) per the three-layer scheme in §8.
+
+### Navigation references and semantic evidence pins
+
+A URL chosen for navigation does not establish the version that a behavioral
+claim follows. Keep the two roles separate:
+
+- **Navigation references**: for new or touched docs, the canonical navigation
+  targets are NumPy `https://numpy.org/doc/stable/...` and the Python Array API
+  `https://data-apis.org/array-api/latest/...`. Existing versioned links (for
+  example an Array API `2024.12` URL) remain valid and are grandfathered. Do not
+  mass-rewrite existing links, and do not reopen a `done` tracking row for a
+  URL-only change.
+- **Semantic evidence pins**: when behavior depends on a standard or reference
+  version, state that version in prose at the claim. The in-tree precedent is
+  `isin`, which states `2025.12` while linking `/latest/`. Evidence owners, not
+  the URL, establish the version:
+  - Core NumPy: `rstsr-core/tests/tracking/numpy_coverage.csv`.
+  - Array API standard and `rstsr-faer-py` conformance: skill
+    `rstsr-faer-py-tests`, which owns the suite/spec pins and its separate
+    NumPy baseline. Do not conflate that baseline with the core NumPy evidence
+    pin.
+  - SciPy: globally unpinned. Cite it only when actually modeled; for a
+    version-sensitive behavioral claim, state the exact source/version used.
+    Never infer a semantic pin from a stable URL.
+- Volatile pin values live in their evidence-owner files. A version is named at
+  the specific claim that depends on it, or reached through its owner pointer;
+  it does not become a global default in this skill.
 
 ## 8. NumPy differences: three layers
 

@@ -1,0 +1,90 @@
+# Linalg doc coverage (rstsr-linalg-traits) - family-level API doc inventory.
+# Policy: skill api-doc-conventions and references/linalg-traits.md.
+# Review seed only: documentation coverage is not verified semantic support; use source/tests as evidence.
+# surface: family:<name> | module:<path> | type:<Name> | builder:<Args>.
+# tier:    full | minimal | floor | na. floor = type/module floor; result and
+#          builder surfaces need family-context content when their family is
+#          documented.
+# status:  todo | partial | done | na. The core checklist's postfix status is
+#          folded into partial here: pre-policy docs pending a compliance pass
+#          are partial, not postfix.
+# batch:   G3b (eigh/eigvalsh exemplar) | G3c (later linalg rows/batches, after
+#          G2; part of G5 scaling) | na. G3c-initial is the separate core/facade
+#          polish pass before G2 and has no rows here.
+# Family rows cover the generated anchor, _f variant, and dispatch trait for one
+# family. The anchor is the full-tier member; _f and the dispatch trait are
+# minimal.
+# Completion: family:<name> is done only when its generated members and every
+# associated required type:/builder: row are done or na; update the linked rows
+# together. A shared result type is documented once; its row satisfies each
+# family that links it.
+surface,category,tier,status,batch,notes
+family:cho_factor,family,full,todo,G3c,"anchor cho_factor; _f cho_factor_f; trait ChoFactorAPI; result ChoFactorResult"
+family:cho_solve,family,full,todo,G3c,"anchor cho_solve; _f cho_solve_f; trait ChoSolveAPI"
+family:cholesky,family,full,todo,G3c,"anchor cholesky; _f cholesky_f; trait CholeskyAPI"
+family:cosm,family,full,todo,G3c,"anchor cosm; _f cosm_f; trait CosmAPI"
+family:coshm,family,full,todo,G3c,"anchor coshm; _f coshm_f; trait CoshmAPI"
+family:det,family,full,todo,G3c,"anchor det; _f det_f; trait DetAPI"
+family:eig,family,full,todo,G3c,"anchor eig; _f eig_f; trait EigAPI; result EigResult; side EigSide; marker Homogeneous"
+family:eigh,family,full,todo,G3b,"anchor eigh; _f eigh_f; trait EighAPI; G3b exemplar; result EighResult; builder EighArgs"
+family:eigvals,family,full,todo,G3c,"anchor eigvals; _f eigvals_f; trait EigvalsAPI; marker Homogeneous"
+family:eigvalsh,family,full,todo,G3b,"anchor eigvalsh; _f eigvalsh_f; trait EigvalshAPI; G3b exemplar; companion to eigh"
+family:expm,family,full,todo,G3c,"anchor expm; _f expm_f; trait ExpmAPI"
+family:fractional_matrix_power,family,full,todo,G3c,"anchor fractional_matrix_power; _f fractional_matrix_power_f; trait FractionalMatrixPowerAPI; result MatrixFunctionResult"
+family:funm,family,full,todo,G3c,"anchor funm; _f funm_f; trait FunmAPI; result MatrixFunctionResult"
+family:inv,family,full,todo,G3c,"anchor inv; _f inv_f; trait InvAPI"
+family:ldl,family,full,todo,G3c,"anchor ldl; _f ldl_f; trait LdlAPI; result LdlResult"
+family:logm,family,full,todo,G3c,"anchor logm; _f logm_f; trait LogmAPI; result MatrixFunctionResult"
+family:lstsq,family,full,todo,G3c,"anchor lstsq; _f lstsq_f; trait LstsqAPI; result LstsqResult"
+family:lu,family,full,todo,G3c,"anchor lu; _f lu_f; trait LuAPI; result LuResult"
+family:lu_factor,family,full,todo,G3c,"anchor lu_factor; _f lu_factor_f; trait LuFactorAPI; result LuFactorResult"
+family:lu_solve,family,full,todo,G3c,"anchor lu_solve; _f lu_solve_f; trait LuSolveAPI"
+family:matrix_norm,family,full,todo,G3c,"anchor matrix_norm; _f matrix_norm_f; trait MatrixNormAPI; args MatrixNormArgs; order NormOrd"
+family:matrix_power,family,full,todo,G3c,"anchor matrix_power; _f matrix_power_f; trait MatrixPowerAPI"
+family:matrix_rank,family,full,todo,G3c,"anchor matrix_rank; _f matrix_rank_f; trait MatrixRankAPI; tolerance MatrixRankRtol"
+family:pinv,family,full,todo,G3c,"anchor pinv; _f pinv_f; trait PinvAPI; result PinvResult; tolerance PinvRtol"
+family:qr,family,full,todo,G3c,"anchor qr; _f qr_f; trait QrAPI; result QrResult; mode QrMode"
+family:schur,family,full,todo,G3c,"anchor schur; _f schur_f; trait SchurAPI; result SchurResult"
+family:slogdet,family,full,todo,G3c,"anchor slogdet; _f slogdet_f; trait SLogDetAPI; result SLogDetResult"
+family:sinhm,family,full,todo,G3c,"anchor sinhm; _f sinhm_f; trait SinhmAPI"
+family:sinm,family,full,todo,G3c,"anchor sinm; _f sinm_f; trait SinmAPI"
+family:solve_general,family,full,todo,G3c,"anchor solve_general; _f solve_general_f; trait SolveGeneralAPI"
+family:solve_symmetric,family,full,todo,G3c,"anchor solve_symmetric; _f solve_symmetric_f; trait SolveSymmetricAPI"
+family:solve_triangular,family,full,todo,G3c,"anchor solve_triangular; _f solve_triangular_f; trait SolveTriangularAPI"
+family:sqrtm,family,full,todo,G3c,"anchor sqrtm; _f sqrtm_f; trait SqrtmAPI; result MatrixFunctionResult"
+family:svd,family,full,todo,G3c,"anchor svd; _f svd_f; trait SVDAPI; result SVDResult; builder SVDArgs"
+family:svdvals,family,full,todo,G3c,"anchor svdvals; _f svdvals_f; trait SVDvalsAPI"
+family:tanhm,family,full,todo,G3c,"anchor tanhm; _f tanhm_f; trait TanhmAPI"
+family:tanm,family,full,todo,G3c,"anchor tanm; _f tanm_f; trait TanmAPI"
+family:vector_norm,family,full,todo,G3c,"anchor vector_norm; _f vector_norm_f; trait VectorNormAPI; args VectorNormArgs; order NormOrd"
+module:src/lib.rs,module,floor,todo,G3c,"crate root docs absent; no crate-level //!"
+module:src/prelude.rs,module,floor,todo,G3c,"no //!; describe linalg exports"
+module:src/prelude_dev.rs,module,floor,todo,G3c,"no //!; describe linalg exports"
+module:src/traits_def.rs,module,floor,todo,G3b,"no //!; generation and per-family doc attachment docs required"
+module:src/ref_impl_blas.rs,developer,minimal,partial,G3c,"developer-facing BLAS reference impl; no //!; item docs binding-on-touch; no full-tier campaign"
+module:src/stack.rs,developer,minimal,done,na,"module //! and public helpers documented; binding-on-touch floor"
+module:src/faer_impl/mod.rs,developer,minimal,partial,G3c,"developer-facing Faer impl; no //!; child modules and items binding-on-touch"
+module:src/blas_impl/,utility,na,na,na,"not declared by lib.rs; not rendered in this crate; shared symlink source for CPU device linalg_auto_impl; out of G3a/G3b user-facing scope; device docs later"
+type:EighResult,type,floor,todo,G3b,"bare result struct; fields, conversions, and panics undocumented; eigh/eigvalsh exemplar"
+type:PinvResult,type,floor,todo,G3c,"bare result struct; pinv family"
+type:SLogDetResult,type,floor,todo,G3c,"bare result struct; slogdet family"
+type:SVDResult,type,floor,todo,G3c,"bare result struct; svd family"
+type:EigResult,type,floor,partial,G3c,"pre-existing type doc; review fields, conversions, panics, order, and family links"
+type:EigSide,type,floor,partial,G3c,"pre-existing enum doc; review role, availability, and family links"
+type:Homogeneous,type,floor,partial,G3c,"pre-existing marker doc; review order/shape wording and family links"
+type:PinvRtol,type,floor,partial,G3c,"pre-existing argument doc; order notice known wrong (traits_def.rs:393-399 says leading RowMajor/trailing ColMajor, contradicting stack.rs:3-5,17-25 and profile §6); never use it as a G3c template; later content repair; review defaults and family links"
+type:LstsqResult,type,floor,partial,G3c,"pre-existing result doc; review fields, conventions, and family links"
+type:LdlResult,type,floor,partial,G3c,"pre-existing result doc; review fields, order, conversions, and family links"
+type:LuResult,type,floor,partial,G3c,"pre-existing result doc; review fields, conversions, order, and family links"
+type:LuFactorResult,type,floor,partial,G3c,"pre-existing result doc; review fields, order, and family links"
+type:ChoFactorResult,type,floor,partial,G3c,"pre-existing result doc; review fields, in-place behavior, and family links"
+type:QrResult,type,floor,partial,G3c,"pre-existing summary-line result doc; review fields, conversion panics, and family links"
+type:QrMode,type,floor,partial,G3c,"pre-existing enum doc; review mode details and family links"
+type:SchurResult,type,floor,partial,G3c,"pre-existing result doc; review fields, conversions, order, and family links"
+type:MatrixFunctionResult,type,floor,partial,G3c,"pre-existing enum doc; review numerical conventions and family links"
+type:NormOrd,type,floor,partial,G3c,"pre-existing enum doc; review matrix/vector order defaults and family links"
+type:MatrixNormArgs,type,floor,partial,G3c,"pre-existing argument doc; review defaults and family links"
+type:VectorNormArgs,type,floor,partial,G3c,"pre-existing argument doc; review axes, defaults, and family links"
+type:MatrixRankRtol,type,floor,partial,G3c,"pre-existing argument doc; review defaults, order, and family links"
+builder:EighArgs,builder,floor,partial,G3b,"EighArgs is the user-facing alias of generated EighArgs_Builder and is undocumented; EighArgs_ is the built record with only partial field docs; document the builder under the alias, identify EighArgs_Builder, keep the built record separate, and cover required fields, defaults, build errors, and refusals"
+builder:SVDArgs,builder,floor,todo,G3c,"SVDArgs is the user-facing alias of generated SVDArgs_Builder and is undocumented; SVDArgs_ is the built record and is undocumented; document the builder under the alias, identify SVDArgs_Builder, keep the built record separate; same builder requirements"

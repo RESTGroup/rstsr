@@ -27,7 +27,7 @@ rstsr-agents/
     ├── agent-setup/           #   bootstrap the symlinks (scripts/link.sh) - see "Setup"
     ├── cargo-inst/            #   build / test / doc / fmt / clippy commands
     ├── prelude-conventions/   #   how items reach the prelude / rt:: (member-crate wiring, deviations)
-    ├── api-doc-conventions/   #   rstsr-core API docstring policy (rustdoc, doctests, overload tables)
+    ├── api-doc-conventions/   #   RSTSR API docstring policy: rstsr-core + user-facing linalg profile (rustdoc, doctests, overload tables)
     ├── test-core/             #   author parity test + doc test + docstring (+ conventions.md mechanics)
     ├── test-core-issues/      #   regression test for a reported issue (test_issues/)
     ├── test-core-numpy-sync/  #   NumPy test-surface drift detection
