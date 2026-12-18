@@ -66,7 +66,8 @@
   is an RSTSR extension beyond the Array API and NumPy; it is implemented by
   the CPU BLAS devices and CUDA/HIP (there is no `DeviceFaer` entry; HIP refuses
   the complex Hermitian form, and CUDA's complex Hermitian form needs
-  `Xhetrf`/`Xhetrs`).
+  `Xhetrf`; the companion solve `Xhetrs` is needed by `solve_symmetric`, not
+  by `ldl`).
 - `rt::linalg::schur` (SciPy `schur` with its default `output` and no `sort`,
   the standard Schur decomposition `A = Z T Zᴴ`) is an RSTSR extension beyond
   the Array API and NumPy; it is implemented by the CPU BLAS devices only (there

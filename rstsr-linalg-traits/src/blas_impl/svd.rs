@@ -8,11 +8,11 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// device, the first two under a column-major one; the rest is the batch);
 /// slices may be rectangular `(M, N)`.
 ///
-/// The input is never written through the `SVDAPI` overloads: the whole
-/// stack goes through `overwritable_convert` once and is factored from a
-/// fresh contiguous buffer in the device order. A mutable reference handed
-/// to this function directly is factored in place when its layout matches
-/// the device order.
+/// The input is never written: the whole stack goes through
+/// `overwritable_convert` once and every slice reaches the driver as a
+/// read-only view, so the driver factors its own copy in the device order
+/// and a mutable reference handed to this function directly keeps its
+/// values.
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_svd_f<T>(
     a: TensorReference<'_, T, DeviceBLAS, IxD>,

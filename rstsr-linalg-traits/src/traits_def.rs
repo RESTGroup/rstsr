@@ -37,19 +37,19 @@ duplicate! {
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix in the packed form that [`cho_solve`] takes.\n\nSee also [`cho_factor`]."]];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [#[doc = "Solves a Hermitian (or real symmetric) positive-definite system `A x = b` from the Cholesky factor produced by [`cho_factor`].\n\nSee also [`cho_solve`]."]];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix, or a stack of such matrices.\n\nSee also [`cholesky`]."]];
-   [CosmAPI           ] [cosm            ] [cosm_f            ] [];
-   [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
+   [CosmAPI           ] [cosm            ] [cosm_f            ] [#[doc = "Computes the matrix cosine of a square matrix, or of every matrix of a stack.\n\nSee also [`cosm`]."]];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ] [#[doc = "Computes the hyperbolic matrix cosine of a square matrix, or of every matrix of a stack.\n\nSee also [`coshm`]."]];
    [DetAPI            ] [det             ] [det_f             ] [#[doc = "Computes the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`det`]."]];
    [EigAPI            ] [eig             ] [eig_f             ] [#[doc = "Returns the eigenvalues and the requested eigenvectors of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eig`]."]];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [#[doc = "Returns the eigenvalues of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eigvals`]."]];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = "Returns the eigenvalues of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigvalsh`]."]];
-   [ExpmAPI           ] [expm            ] [expm_f            ] [];
-   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
-   [FunmAPI           ] [funm            ] [funm_f            ] [];
+   [ExpmAPI           ] [expm            ] [expm_f            ] [#[doc = "Computes the matrix exponential of a square matrix, or of every matrix of a stack.\n\nSee also [`expm`]."]];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [#[doc = "Computes the fractional power of a square matrix, or of every matrix of a stack.\n\nSee also [`fractional_matrix_power`]."]];
+   [FunmAPI           ] [funm            ] [funm_f            ] [#[doc = "Evaluates a function of a square matrix, or of every matrix of a stack.\n\nSee also [`funm`]."]];
    [InvAPI            ] [inv             ] [inv_f             ] [#[doc = "Computes the inverse of a square matrix, or of every matrix of a stack.\n\nSee also [`inv`]."]];
    [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = "Computes the LDL factorization of a symmetric or Hermitian matrix, or a stack of such matrices.\n\nSee also [`ldl`]."]];
-   [LogmAPI           ] [logm            ] [logm_f            ] [];
+   [LogmAPI           ] [logm            ] [logm_f            ] [#[doc = "Computes the matrix logarithm of a square matrix, or of every matrix of a stack.\n\nSee also [`logm`]."]];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [#[doc = "Solves a linear least-squares problem for a matrix, or for every matrix of a stack.\n\nSee also [`lstsq`]."]];
    [LuAPI             ] [lu              ] [lu_f             ] [#[doc = "Computes the LU decomposition with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu`]."]];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = "Computes the packed LU factorization with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu_factor`]."]];
@@ -61,16 +61,16 @@ duplicate! {
    [QrAPI             ] [qr              ] [qr_f              ] [#[doc = "Computes the QR factorization of a matrix, or of every matrix of a stack.\n\nSee also [`qr`]."]];
    [SchurAPI          ] [schur           ] [schur_f           ] [#[doc = "Computes the Schur decomposition of a square matrix, or of every matrix of a stack.\n\nSee also [`schur`]."]];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = "Computes the sign and the natural logarithm of the absolute value of the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`slogdet`]."]];
-   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
-   [SinmAPI           ] [sinm            ] [sinm_f            ] [];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [#[doc = "Computes the hyperbolic matrix sine of a square matrix, or of every matrix of a stack.\n\nSee also [`sinhm`]."]];
+   [SinmAPI           ] [sinm            ] [sinm_f            ] [#[doc = "Computes the matrix sine of a square matrix, or of every matrix of a stack.\n\nSee also [`sinm`]."]];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [#[doc = "Solves a general square linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_general`]."]];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = "Solves a symmetric or Hermitian system `A x = b`, or a stack of such systems.\n\nSee also [`solve_symmetric`]."]];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = "Solves a triangular linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_triangular`]."]];
-   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [#[doc = "Computes the principal square root of a square matrix, or of every matrix of a stack.\n\nSee also [`sqrtm`]."]];
    [SVDAPI            ] [svd             ] [svd_f             ] [#[doc = "Computes the singular value decomposition of a matrix, or of every matrix of a stack.\n\nSee also [`svd`]."]];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [#[doc = "Computes the singular values of a matrix, or of every matrix of a stack.\n\nSee also [`svdvals`]."]];
-   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
-   [TanmAPI           ] [tanm            ] [tanm_f            ] [];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [#[doc = "Computes the hyperbolic matrix tangent of a square matrix, or of every matrix of a stack.\n\nSee also [`tanhm`]."]];
+   [TanmAPI           ] [tanm            ] [tanm_f            ] [#[doc = "Computes the matrix tangent of a square matrix, or of every matrix of a stack.\n\nSee also [`tanm`]."]];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = "Computes the vector norm of a tensor along the chosen axes.\n\nSee also [`vector_norm`]."]];
     ]
     docs
@@ -92,19 +92,19 @@ duplicate! {
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix in the packed form that [`cho_solve`] takes.\n\nSee also [`cho_factor`]."]];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [#[doc = "Solves a Hermitian (or real symmetric) positive-definite system `A x = b` from the Cholesky factor produced by [`cho_factor`].\n\nSee also [`cho_solve`]."]];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix, or a stack of such matrices.\n\nSee also [`cholesky`]."]];
-   [CosmAPI           ] [cosm            ] [cosm_f            ] [];
-   [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
+   [CosmAPI           ] [cosm            ] [cosm_f            ] [#[doc = "Computes the matrix cosine of a square matrix, or of every matrix of a stack.\n\nSee also [`cosm`]."]];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ] [#[doc = "Computes the hyperbolic matrix cosine of a square matrix, or of every matrix of a stack.\n\nSee also [`coshm`]."]];
    [DetAPI            ] [det             ] [det_f             ] [#[doc = "Computes the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`det`]."]];
    [EigAPI            ] [eig             ] [eig_f             ] [#[doc = "Returns the eigenvalues and the requested eigenvectors of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eig`]."]];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [#[doc = "Returns the eigenvalues of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eigvals`]."]];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = "Returns the eigenvalues of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigvalsh`]."]];
-   [ExpmAPI           ] [expm            ] [expm_f            ] [];
-   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
-   [FunmAPI           ] [funm            ] [funm_f            ] [];
+   [ExpmAPI           ] [expm            ] [expm_f            ] [#[doc = "Computes the matrix exponential of a square matrix, or of every matrix of a stack.\n\nSee also [`expm`]."]];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [#[doc = "Computes the fractional power of a square matrix, or of every matrix of a stack.\n\nSee also [`fractional_matrix_power`]."]];
+   [FunmAPI           ] [funm            ] [funm_f            ] [#[doc = "Evaluates a function of a square matrix, or of every matrix of a stack.\n\nSee also [`funm`]."]];
    [InvAPI            ] [inv             ] [inv_f             ] [#[doc = "Computes the inverse of a square matrix, or of every matrix of a stack.\n\nSee also [`inv`]."]];
    [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = "Computes the LDL factorization of a symmetric or Hermitian matrix, or a stack of such matrices.\n\nSee also [`ldl`]."]];
-   [LogmAPI           ] [logm            ] [logm_f            ] [];
+   [LogmAPI           ] [logm            ] [logm_f            ] [#[doc = "Computes the matrix logarithm of a square matrix, or of every matrix of a stack.\n\nSee also [`logm`]."]];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [#[doc = "Solves a linear least-squares problem for a matrix, or for every matrix of a stack.\n\nSee also [`lstsq`]."]];
    [LuAPI             ] [lu              ] [lu_f             ] [#[doc = "Computes the LU decomposition with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu`]."]];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = "Computes the packed LU factorization with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu_factor`]."]];
@@ -116,16 +116,16 @@ duplicate! {
    [QrAPI             ] [qr              ] [qr_f              ] [#[doc = "Computes the QR factorization of a matrix, or of every matrix of a stack.\n\nSee also [`qr`]."]];
    [SchurAPI          ] [schur           ] [schur_f           ] [#[doc = "Computes the Schur decomposition of a square matrix, or of every matrix of a stack.\n\nSee also [`schur`]."]];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = "Computes the sign and the natural logarithm of the absolute value of the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`slogdet`]."]];
-   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
-   [SinmAPI           ] [sinm            ] [sinm_f            ] [];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [#[doc = "Computes the hyperbolic matrix sine of a square matrix, or of every matrix of a stack.\n\nSee also [`sinhm`]."]];
+   [SinmAPI           ] [sinm            ] [sinm_f            ] [#[doc = "Computes the matrix sine of a square matrix, or of every matrix of a stack.\n\nSee also [`sinm`]."]];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [#[doc = "Solves a general square linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_general`]."]];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = "Solves a symmetric or Hermitian system `A x = b`, or a stack of such systems.\n\nSee also [`solve_symmetric`]."]];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = "Solves a triangular linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_triangular`]."]];
-   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [#[doc = "Computes the principal square root of a square matrix, or of every matrix of a stack.\n\nSee also [`sqrtm`]."]];
    [SVDAPI            ] [svd             ] [svd_f             ] [#[doc = "Computes the singular value decomposition of a matrix, or of every matrix of a stack.\n\nSee also [`svd`]."]];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [#[doc = "Computes the singular values of a matrix, or of every matrix of a stack.\n\nSee also [`svdvals`]."]];
-   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
-   [TanmAPI           ] [tanm            ] [tanm_f            ] [];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [#[doc = "Computes the hyperbolic matrix tangent of a square matrix, or of every matrix of a stack.\n\nSee also [`tanhm`]."]];
+   [TanmAPI           ] [tanm            ] [tanm_f            ] [#[doc = "Computes the matrix tangent of a square matrix, or of every matrix of a stack.\n\nSee also [`tanm`]."]];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = "Computes the vector norm of a tensor along the chosen axes.\n\nSee also [`vector_norm`]."]];
     ]
     docs
@@ -143,19 +143,19 @@ duplicate! {
    [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [#[doc = include_str!("docs/cho_factor.md")]];
    [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [#[doc = include_str!("docs/cho_solve.md")]];
    [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [#[doc = include_str!("docs/cholesky.md")]];
-   [CosmAPI           ] [cosm            ] [cosm_f            ] [];
-   [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
+   [CosmAPI           ] [cosm            ] [cosm_f            ] [#[doc = include_str!("docs/cosm.md")]];
+   [CoshmAPI          ] [coshm           ] [coshm_f           ] [#[doc = include_str!("docs/coshm.md")]];
    [DetAPI            ] [det             ] [det_f             ] [#[doc = include_str!("docs/det.md")]];
    [EigAPI            ] [eig             ] [eig_f             ] [#[doc = include_str!("docs/eig.md")]];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = include_str!("docs/eigh.md")]];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [#[doc = include_str!("docs/eigvals.md")]];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = include_str!("docs/eigvalsh.md")]];
-   [ExpmAPI           ] [expm            ] [expm_f            ] [];
-   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
-   [FunmAPI           ] [funm            ] [funm_f            ] [];
+   [ExpmAPI           ] [expm            ] [expm_f            ] [#[doc = include_str!("docs/expm.md")]];
+   [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [#[doc = include_str!("docs/fractional_matrix_power.md")]];
+   [FunmAPI           ] [funm            ] [funm_f            ] [#[doc = include_str!("docs/funm.md")]];
    [InvAPI            ] [inv             ] [inv_f             ] [#[doc = include_str!("docs/inv.md")]];
    [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = include_str!("docs/ldl.md")]];
-   [LogmAPI           ] [logm            ] [logm_f            ] [];
+   [LogmAPI           ] [logm            ] [logm_f            ] [#[doc = include_str!("docs/logm.md")]];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [#[doc = include_str!("docs/lstsq.md")]];
    [LuAPI             ] [lu              ] [lu_f             ] [#[doc = include_str!("docs/lu.md")]];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = include_str!("docs/lu_factor.md")]];
@@ -167,16 +167,16 @@ duplicate! {
    [QrAPI             ] [qr              ] [qr_f              ] [#[doc = include_str!("docs/qr.md")]];
    [SchurAPI          ] [schur           ] [schur_f           ] [#[doc = include_str!("docs/schur.md")]];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = include_str!("docs/slogdet.md")]];
-   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
-   [SinmAPI           ] [sinm            ] [sinm_f            ] [];
+   [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [#[doc = include_str!("docs/sinhm.md")]];
+   [SinmAPI           ] [sinm            ] [sinm_f            ] [#[doc = include_str!("docs/sinm.md")]];
    [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [#[doc = include_str!("docs/solve_general.md")]];
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = include_str!("docs/solve_symmetric.md")]];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = include_str!("docs/solve_triangular.md")]];
-   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
+   [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [#[doc = include_str!("docs/sqrtm.md")]];
    [SVDAPI            ] [svd             ] [svd_f             ] [#[doc = include_str!("docs/svd.md")]];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [#[doc = include_str!("docs/svdvals.md")]];
-   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
-   [TanmAPI           ] [tanm            ] [tanm_f            ] [];
+   [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [#[doc = include_str!("docs/tanhm.md")]];
+   [TanmAPI           ] [tanm            ] [tanm_f            ] [#[doc = include_str!("docs/tanm.md")]];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = include_str!("docs/vector_norm.md")]];
     ]
     docs
@@ -1405,31 +1405,78 @@ impl<T, Z, Sdim> From<SchurResult<T, Z, Sdim>> for (T, Z) {
 
 /* #region matfun */
 
-/// Matrix function result: real or complex by the spectrum of the input.
+/// Result of a matrix function: the tensor of the real branch or the tensor of
+/// the complex branch.
 ///
-/// The four matrix functions [`sqrtm`], [`logm`],
-/// [`fractional_matrix_power`] and [`funm`] return this enum for a **real**
-/// input: the real branch runs whenever the real Schur form admits a real
-/// value (no negative real eigenvalue for [`sqrtm`]; no negative real
-/// eigenvalue and no 2x2 block for [`logm`] and [`fractional_matrix_power`];
-/// an everywhere-negligible imaginary part for [`funm`]), and the complex
-/// branch otherwise — the data-dependent rule of SciPy, not the
-/// always-complex `eig` rule. A complex input has no real alternative: it
-/// also returns the enum, with the `Real` arm unreachable.
+/// [`sqrtm`], [`logm`], [`fractional_matrix_power`] and [`funm`] return this
+/// enum. The tensor of the chosen arm is freshly allocated, never aliases the
+/// input, keeps the shape of the input, and uses the layout of the device
+/// default order. For a real input the two arms differ in dtype: `Real` carries
+/// the real dtype of the input and `Complex` its complex counterpart. For a
+/// complex input both payload types have the dtype of the input and only the
+/// `Complex` arm is produced.
 ///
-/// The variant is decided for the whole stack: a batch where one slice
-/// needs the complex branch gives `Complex` for every slice.
+/// # Which arm is returned
 ///
-/// Destructure the variants directly, or convert with
-/// [`MatrixFunctionResult::into_complex`] (always valid; the `Real` arm
-/// becomes `re = x, im = 0`) and [`MatrixFunctionResult::into_real`] (an
-/// error for the `Complex` arm).
+/// For a **real** input the arm follows the branch the implementation took:
+///
+/// - [`sqrtm`]: `Real` when no eigenvalue is a negative real number, `Complex` otherwise. A real
+///   2x2 Schur block alone keeps the real branch.
+/// - [`logm`]: `Real` when no eigenvalue is a negative real number. A form with 2x2 blocks is
+///   evaluated in complex arithmetic and still returns `Real` when the imaginary part of the result
+///   is everywhere negligible.
+/// - [`fractional_matrix_power`]: an integer exponent keeps the dtype of the input, so the arm is
+///   `Real`. A fractional exponent returns `Real` when no eigenvalue is a negative real number and
+///   the Schur form carries no 2x2 block, and `Complex` otherwise; a singular slice with a positive
+///   fractional exponent takes the [`funm`] fallback, whose result can still come back in the
+///   `Real` arm.
+/// - [`funm`]: `Real` when the imaginary part of the result is everywhere negligible (`1e6 * eps`
+///   in double precision, `1e3 * feps` in single precision), `Complex` otherwise.
+///
+/// For a **complex** input the `Real` arm is unreachable: the result is
+/// `Complex` even when every value is real.
+///
+/// The arm is decided for the whole stack. A batch in which one slice needs the
+/// complex branch returns `Complex` for every slice, and the other slices carry
+/// `im = 0`.
+///
+/// This data-dependent rule is the rule of SciPy's matrix functions. It is not
+/// the rule of [`eig`] and [`eigvals`], which always return complex
+/// eigenvalues.
+///
+/// # Conversions
+///
+/// [`MatrixFunctionResult::into_complex`] and
+/// [`MatrixFunctionResult::into_real`] are implemented for the result of a real
+/// input, the case in which the two arms have different dtypes:
+///
+/// - `into_complex` always succeeds. The `Real` arm becomes a fresh complex tensor with `re = x, im
+///   = 0` and the layout of the real one, and the `Complex` arm passes through.
+/// - `into_real` passes the `Real` arm through and reports `InvalidValue` for the `Complex` arm,
+///   because dropping the imaginary part would change the value.
+///
+/// For a complex input both arms have the same dtype and neither method is
+/// available; destructure the enum instead.
+///
+/// # Matching
+///
+/// The enum is `#[non_exhaustive]`, so a `match` outside this crate needs a
+/// wildcard arm.
+///
+/// # See also
+///
+/// [`sqrtm`], [`logm`], [`fractional_matrix_power`], [`funm`].
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub enum MatrixFunctionResult<R, C> {
-    /// The real-valued result of the real branch.
+    /// The result of the real branch: a freshly allocated tensor with the shape
+    /// of the input. For a real input it carries the real dtype of the input;
+    /// for a complex input this arm is never produced.
     Real(R),
-    /// The complex-valued result of the complex branch.
+    /// The result of the complex branch: a freshly allocated tensor with the
+    /// shape of the input. For a real input it carries the complex counterpart
+    /// dtype of the input; for a complex input it carries the dtype of the
+    /// input itself.
     Complex(C),
 }
 
@@ -1442,6 +1489,9 @@ where
     /// The complex form of the result: the `Complex` arm passes through, the
     /// `Real` arm writes `re = x, im = 0` into a fresh complex tensor (the
     /// same layout as the real one).
+    ///
+    /// This method exists for the result of a real input; the result of a
+    /// complex input has the same dtype in both arms.
     pub fn into_complex(self) -> Tensor<Complex<T>, B, D> {
         match self {
             MatrixFunctionResult::Real(x) => {
@@ -1455,8 +1505,12 @@ where
     }
 
     /// The real form of the result: the `Real` arm passes through; the
-    /// `Complex` arm is an error (the matrix function is complex for this
-    /// input, and dropping the imaginary part would change the value).
+    /// `Complex` arm is an `InvalidValue` error (the matrix function is complex
+    /// for this input, and dropping the imaginary part would change the
+    /// value).
+    ///
+    /// This method exists for the result of a real input; the result of a
+    /// complex input has the same dtype in both arms.
     pub fn into_real(self) -> Result<Tensor<T, B, D>> {
         match self {
             MatrixFunctionResult::Real(x) => Ok(x),

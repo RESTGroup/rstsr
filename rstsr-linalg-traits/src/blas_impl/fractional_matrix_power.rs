@@ -6,7 +6,7 @@
 //! row-major device and the first two under a column-major one; the rest is
 //! the batch. An integer-valued `p` dispatches to `matrix_power` (SciPy's
 //! own path; `p == 0` is the identity, `p < 0` inverts first). A fractional
-//! `p` runs `A^a · A^b` with `a + b = p`, `|b| <= 1/2` — `a` the floor or
+//! `p` runs `A^a · A^b` with `a + b = p`, `-1 < b < 1` — `a` the floor or
 //! the ceil, chosen by the `svdvals` condition estimate so that the inverse
 //! scaling and squaring stays convergent — and takes the real branch
 //! whenever no eigenvalue is a negative real number and the Schur form
@@ -18,17 +18,22 @@
 //! `MatrixFunctionResult::Real(x)` / `::Complex(z)`, or convert with
 //! `into_complex` (always valid) / `into_real` (an error when the function
 //! is complex for this input). A complex input also returns the enum, with
-//! the `Real` arm unreachable (`into_complex()` hands out the tensor).
+//! the `Real` arm unreachable; both payload types then have the complex dtype
+//! of the input, so the two conversion methods are not available and the
+//! enum is destructured instead.
 //!
 //! A singular matrix with `p < 0` is an `InvalidValue` error (no value
-//! exists; SciPy fills with NaN); with `p > 0` the `funm` fallback
+//! exists; SciPy fills with NaN for a fractional exponent and raises through
+//! `numpy.linalg.matrix_power` for an integer one); with `p > 0` the `funm` fallback
 //! `A^floor(p) · funm(A, x^(p - floor(p)))` runs (a value exists — `0^t =
 //! 0` on the null space). The accuracy channel is silent.
 //!
-//! `p` is a bare real scalar (`fractional_matrix_power(&a, 2.5)`); with an
-//! `f32` input the scalar must be `2.5_f32` (the `matrix_rank` rtol rule).
-//! The input is consumed as scratch on the Schur path; the outputs are
-//! fresh. Zero-size slices return empty outputs without a driver call.
+//! `p` is the real scalar type of the input, and the call is a tuple
+//! (`fractional_matrix_power((&a, 2.5))`); with an `f32` input the scalar must
+//! be `2.5_f32` (the `matrix_rank` rtol rule). The input is only read: the
+//! Schur preparation hands `?GEES` a view, so the driver factors its own copy
+//! and a read-only, owned, or mutable argument keeps its values; the outputs
+//! are fresh. Zero-size slices return empty outputs without a driver call.
 //!
 //! Overloads: `fractional_matrix_power((a, p))`, where `a` is `&TensorAny`,
 //! `TensorView`, `Tensor` or `TensorMut`.

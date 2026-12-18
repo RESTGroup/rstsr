@@ -14,11 +14,11 @@
 //! given (`beta` is identically `1` for the standard problem; the generalized
 //! eigenvalues are `alpha / beta`).
 //!
-//! This follows SciPy's `eig`, except that the eigenvectors are always
-//! complex: SciPy casts them to a real dtype when a real input has a real
-//! spectrum. Standard eigenvectors are `GEEV`'s (unit
-//! 2-norm, largest component real); generalized ones are rescaled to unit
-//! 2-norm on both sides. A vanishing `beta` gives `inf` (`nan` for
+//! This follows SciPy's `eig`: the spectrum is always complex and so are the
+//! eigenvectors (SciPy always returned a complex spectrum, and its
+//! eigenvectors are complex as well since 2.0.0). Standard eigenvectors are
+//! `GEEV`'s (unit 2-norm, largest component real); generalized ones are
+//! rescaled to unit 2-norm on both sides. A vanishing `beta` gives `inf` (`nan` for
 //! `alpha = beta = 0`; its form is decided per matrix slice).
 //!
 //! Overloads (positional order `a, b, side, homogeneous`; every matrix slot
@@ -32,11 +32,12 @@
 //! axes than `a` is rejected there with `InvalidLayout` (use dynamic dims for
 //! that broadcast).
 //!
-//! The inputs are consumed as scratch: an in-order owned or mutable input may
-//! be overwritten by the per-slice driver call when its batch needs no
-//! broadcast (`GEEV`/`GGEV` overwrite it on CPU and cuSOLVER; hipSOLVER may
-//! leave it intact; nothing is written back); every other input is copied into
-//! the call order. Treat every input as destroyed.
+//! The inputs are consumed by the call: an in-order mutable input may be
+//! overwritten by the per-slice driver call when its batch needs no broadcast
+//! (`GEEV`/`GGEV` overwrite it on CPU and cuSOLVER; hipSOLVER may leave it
+//! intact; nothing is written back), while a read-only or owned input reaches
+//! the driver as a view and is copied into the call order. Treat every input
+//! as destroyed.
 //!
 //! See also [`eigvals`](crate::linalg_auto_impl::eigvals).
 

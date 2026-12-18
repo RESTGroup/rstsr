@@ -466,3 +466,115 @@ RSTSR derives the form from the input dtype, never sorts (so `sdim` is always
 `None`), has no `overwrite_a` or `check_finite`, and is implemented by the six
 CPU BLAS devices only: `DeviceFaer`, `DeviceCuda`, `DeviceHip` and
 `DeviceCpuSerial` do not implement it, so the call is a compile-time error there.
+
+## `expm` / `sinm` / `cosm` / `tanm` / `sinhm` / `coshm` / `tanhm`: SciPy-only families composed over `expm`
+
+- **numpy / scipy:** `scipy.linalg.expm(A)`, `sinm(A)`, `cosm(A)`, `tanm(A)`,
+  `sinhm(A)`, `coshm(A)` and `tanhm(A)`; NumPy and the Array API have none of
+  them. SciPy evaluates `cosm` and `sinm` of a real input as the real and the
+  imaginary part of one `expm(1j*A)` call, and the complex input as the half sum
+  `0.5 (expm(1j*A) + expm(-1j*A))` for `cosm` and the half difference
+  `-0.5j (expm(1j*A) - expm(-1j*A))` for `sinm`; it solves `tanm` and `tanhm`
+  with `solve(cos*, sin*)` (SciPy commit `dcd1437`,
+  `scipy/linalg/_matfuncs.py`).
+- **rstsr:** the seven anchors, `tests/doc_draft/{expm,sinm,cosm,tanm,sinhm,coshm,tanhm}.rs`
+  (`doc_expm_real_openblas`, `doc_sinm_identities_openblas`,
+  `doc_tanhm_identities_openblas`, and the `_docstring_lines_` tests)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR follows the same compositions, so the dtype never changes and a real
+input never returns a complex result. It has no sparse entry and no
+`overwrite_a`: every accepted argument form is only read, and the result is a
+fresh tensor. The position of the matrix axes of a stack follows the device
+default order instead of SciPy's trailing matrix axes. The seven families are
+implemented by the six CPU BLAS devices only, so `DeviceFaer`, `DeviceCuda`,
+`DeviceHip` and `DeviceCpuSerial` reject the call at compile time.
+
+## `sqrtm`: the result names its branch and no diagnostic is published
+
+- **numpy / scipy:** `scipy.linalg.sqrtm(A)` returns the principal square root
+  as an array that is real when every value is real and complex otherwise, and
+  warns with a `LinAlgWarning` when the matrix is singular or ill-conditioned
+  (SciPy commit `dcd1437`, `scipy/linalg/_matfuncs.py`).
+- **rstsr:** `sqrtm` anchor and `MatrixFunctionResult`,
+  `tests/doc_draft/sqrtm.rs` (`doc_sqrtm_real_positive_openblas`,
+  `doc_sqrtm_complex_branch_openblas`, `doc_sqrtm_singular_openblas`,
+  `doc_sqrtm_conversions_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR returns `MatrixFunctionResult`, whose `Real` arm is taken when no
+eigenvalue is a negative real number and whose `Complex` arm is taken otherwise
+(a real 2x2 Schur block alone keeps the real branch). A singular input is not
+an error and no warning channel exists: a singular positive semidefinite matrix
+still has a root, which is returned, and a nilpotent matrix that has no root
+returns infinite entries.
+
+## `logm`: a singular matrix is an error
+
+- **numpy / scipy:** `scipy.linalg.logm(A)` returns the principal logarithm as
+  an array that is real when every value is real and complex otherwise; it
+  replaces the zero diagonal entries of an exactly singular input with `1e-20`
+  and warns with `LogmExactlySingularWarning` or `LogmNearlySingularWarning`,
+  and its wrapper warns through a `RuntimeWarning` when the error estimate is
+  large (SciPy commit `dcd1437`, `scipy/linalg/_matfuncs.py` and
+  `scipy/linalg/_matfuncs_inv_ssq.py`).
+- **rstsr:** `logm` anchor and `MatrixFunctionResult`,
+  `tests/doc_draft/logm.rs` (`doc_logm_real_triangular_openblas`,
+  `doc_logm_2x2_block_openblas`, `doc_logm_complex_branch_openblas`,
+  `doc_logm_singular_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR reports a singular slice as an `InvalidValue` error instead of
+substituting `1e-20` for an exactly zero diagonal and warning, and it publishes
+no error estimate. A real input returns
+the `Real` arm when no eigenvalue is a negative real number; a form with 2x2
+blocks is evaluated in complex arithmetic and still returns `Real` when the
+imaginary part of the result is everywhere negligible.
+
+## `fractional_matrix_power`: a singular matrix with a negative power is an error
+
+- **numpy / scipy:** `scipy.linalg.fractional_matrix_power(A, t)` dispatches an
+  integer `t` to `numpy.linalg.matrix_power`, which raises for a singular
+  matrix with a negative exponent; for a fractional `t` it chooses between
+  `floor(t)` and `ceil(t)` with the `svdvals` condition estimate, falls back to
+  `funm` for a singular matrix with `t >= 0`, and returns an array filled with
+  `NaN` for a singular matrix with `t < 0` (SciPy commit `dcd1437`,
+  `scipy/linalg/_matfuncs.py` and `scipy/linalg/_matfuncs_inv_ssq.py`).
+- **rstsr:** `fractional_matrix_power` anchor and `MatrixFunctionResult`,
+  `tests/doc_draft/fractional_matrix_power.rs` (`doc_fmp_integer_openblas`,
+  `doc_fmp_fractional_openblas`, `doc_fmp_complex_branch_openblas`,
+  `doc_fmp_errors_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR follows the same algorithm and dispatch, but reports a singular matrix
+with a negative power and a non-finite exponent as `InvalidValue` errors
+instead of returning `NaN` (fractional power) or raising through `matrix_power`
+(integer power). The call is a tuple `fractional_matrix_power((a,
+p))` whose exponent has the real scalar type of the input, and the result is
+`MatrixFunctionResult`: an integer exponent keeps the dtype of the input, while
+a fractional exponent takes the real branch only when no eigenvalue is a
+negative real number and the Schur form carries no 2x2 block.
+
+## `funm`: a complex-scalar closure and no error estimate
+
+- **numpy / scipy:** `funm(A, func, disp=True)` takes a vectorized callable,
+  prints a warning when its error estimate is large, and returns the estimate
+  as a second value with `disp=False` (SciPy commit `dcd1437`,
+  `scipy/linalg/_matfuncs.py`).
+- **rstsr:** `funm` anchor and `MatrixFunctionResult`,
+  `tests/doc_draft/funm.rs` (`doc_funm_exp_real_openblas`,
+  `doc_funm_genuinely_complex_openblas`, `doc_funm_defective_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR takes a closure over a single complex scalar, which must be `Send` and
+`Sync`, applies it in both dtype branches, and returns neither a warning nor an
+error estimate. The Schur-Parlett recurrence is the same, so a defective
+matrix is silently inaccurate in both libraries: `funm(([[1, 1], [0, 1]],
+exp))` returns `[[e, 0], [0, e]]` where the exact value is `[[e, e], [0, e]]`.
+A real input returns the `Real` arm when the imaginary part of the result is
+everywhere negligible.

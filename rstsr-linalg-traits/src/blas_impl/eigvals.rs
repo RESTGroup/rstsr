@@ -14,7 +14,7 @@
 //! `alpha = beta = 0`).
 //!
 //! The drivers run with both eigenvector flags off (`GEEV`/`GGEV` values
-//! only). The inputs are consumed as scratch (see [`eig`](crate::linalg_auto_impl::eig) for the
+//! only). The inputs are consumed by the call (see [`eig`](crate::linalg_auto_impl::eig) for the
 //! exact rule); treat every input as destroyed.
 //!
 //! Overloads (every matrix slot takes `&TensorAny`, `TensorView`, `Tensor` or

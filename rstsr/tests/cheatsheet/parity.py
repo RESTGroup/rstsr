@@ -139,6 +139,12 @@ def linalg_blocks():
     q, r = np.linalg.qr(gen)
     block("cheatsheet-linalg", "qr_reduced", q=q, r=r)
 
+    if HAVE_SCIPY:
+        # SciPy spells the complete mode "full"; NumPy and the Array API spell it
+        # "complete" (the RSTSR `QrMode::Complete`).
+        qf, rf = sla.qr(gen, mode="full")
+        block("cheatsheet-linalg", "qr_complete", q=qf, r=rf)
+
     u, s, vt = np.linalg.svd(gen, full_matrices=False)
     block("cheatsheet-linalg", "svd_reconstruct", singular_values=s)
 

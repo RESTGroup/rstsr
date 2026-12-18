@@ -1,3 +1,12 @@
+//! Reference implementations of linalg families over a LAPACK-driver device.
+//!
+//! Most families are implemented here once against the `LapackDriverAPI` bounds
+//! of `rstsr-blas-traits` and reused by the CPU BLAS device crates, which only
+//! supply the driver. The entries are the device-facing `ref_impl_*_f`
+//! functions and the shared helpers they compose; the device crates wrap them in
+//! the dispatch-trait impls, and callers never reach this module through the
+//! user-facing prelude.
+
 use crate::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
 use crate::traits_def::{EigSide, EighArgs_, MatrixFunctionResult, PinvResult, QrMode, SVDArgs_};
 use num::{Complex, Float, FromPrimitive, One, Zero};
@@ -375,11 +384,11 @@ pub fn check_static_generalized_ranks(
 /// eigenvalues `(..., n)` (the quotient is taken in an overflow- and
 /// underflow-safe form; see [`write_generalized_eigenvalues`]).
 ///
-/// The inputs are consumed as scratch: an in-order owned or mutable input is
-/// destroyed by the per-slice driver call when its batch needs no broadcast,
-/// and nothing is written back; all other inputs are copied into the call
-/// order. `entry` names the calling entry (`"eig"` or `"eigvals"`) in the
-/// error messages.
+/// The inputs are consumed by the call: an in-order mutable input is destroyed
+/// by the per-slice driver call when its batch needs no broadcast, and nothing
+/// is written back; a read-only or owned input reaches the driver as a view
+/// and is copied into the call order. `entry` names the calling entry (`"eig"`
+/// or `"eigvals"`) in the error messages.
 #[allow(clippy::type_complexity)]
 pub fn ref_impl_eig_nd_f<T, B>(
     a: TensorReference<'_, T, B, IxD>,
@@ -606,9 +615,10 @@ where
 /// tensor) and the Schur vectors `Z` (`A = Z T Zᴴ`); the input is consumed as
 /// scratch (destroyed by `GEES`).
 ///
-/// The spectrum stays in the builder's result and is discarded here; it sits
-/// on the diagonal of `T` (1x1 blocks and, for a real input, the
-/// standardized 2x2 blocks of conjugate pairs).
+/// The spectrum stays in the builder's result and is discarded here: a 1x1
+/// block of `T` holds its eigenvalue on the diagonal, and a 2x2 block of a
+/// real form holds a complex-conjugate pair that is not on the diagonal of
+/// that block.
 pub fn ref_impl_schur_simple_f<T, B>(
     a: TensorReference<'_, T, B, Ix2>,
 ) -> Result<(Tensor<T, B, Ix2>, Tensor<T, B, Ix2>)>
@@ -1139,7 +1149,7 @@ where
 }
 
 /// The fractional `fractional_matrix_power` value of one slice: the
-/// Schur-Pade remainder `A^a · A^b` (`a + b = p`, `|b| <= 1/2`, the choice
+/// Schur-Pade remainder `A^a · A^b` (`a + b = p`, `-1 < b < 1`, the choice
 /// by the `svdvals` condition estimate of SciPy), with the `funm` fallback
 /// for a singular matrix and the error for a negative power of one. One
 /// arm of the pair is set per slice.
@@ -1311,8 +1321,9 @@ where
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)> {
         // one conversion of the whole stack to the device order (the
-        // matrix slices become contiguous for the `?GEES` bridges); the
-        // in-order owned input is consumed as the scratch. The
+        // matrix slices become contiguous for the `?GEES` bridges); an
+        // in-order owned input is reused as the converted buffer, but only
+        // its view is read afterwards, so the caller's values are kept. The
         // conversion keeps the logical axis order, so the split follows the
         // device order too.
         let converted = overwritable_convert_with_order(a, order)?;
@@ -1515,7 +1526,8 @@ where
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<Tensor<T, B, IxD>> {
         // one conversion of the whole stack to the device order (the slices
-        // become contiguous); the in-order owned input is consumed
+        // become contiguous); an in-order owned input is reused as the
+        // converted buffer, but only its view is read afterwards
         let converted = overwritable_convert_with_order(a, order)?;
         let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
         let mut out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
@@ -1686,7 +1698,8 @@ where
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<Tensor<T, B, IxD>> {
         // one conversion of the whole stack to the device order (the slices
-        // become contiguous); the in-order owned input is consumed
+        // become contiguous); an in-order owned input is reused as the
+        // converted buffer, but only its view is read afterwards
         let converted = overwritable_convert_with_order(a, order)?;
         let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
         let mut out = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;

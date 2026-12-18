@@ -1,3 +1,11 @@
+//! User-facing exports of the linalg API, grouped the way the `rstsr` facade
+//! re-exports them as `rstsr::prelude::linalg` and `rt::linalg`.
+//!
+//! - [`rstsr_traits`]: the dispatch traits, one per family (`EighAPI`, `SVDAPI`, ...).
+//! - [`rstsr_funcs`]: the free functions, the panic-version anchor of each family and its fallible
+//!   `_f` variant.
+//! - [`rstsr_structs`]: the result, argument, and builder types the families use.
+
 pub mod rstsr_traits {
     pub use crate::traits_def::{
         ChoFactorAPI, ChoSolveAPI, CholeskyAPI, CoshmAPI, CosmAPI, DetAPI, EigAPI, EighAPI, EigvalsAPI, EigvalshAPI,

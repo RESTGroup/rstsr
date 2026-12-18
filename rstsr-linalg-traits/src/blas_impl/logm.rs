@@ -13,18 +13,20 @@
 //!
 //! The result is [`MatrixFunctionResult`]: destructures as
 //! `MatrixFunctionResult::Real(x)` / `::Complex(z)`, or convert with
-//! `into_complex` (always valid) / `into_real` (an error when the function
-//! is complex for this input).
+//! `into_complex` / `into_real` for the result of a real input (the methods
+//! do not exist for the result of a complex input, whose two payloads share
+//! the complex dtype).
 //!
 //! An exactly singular matrix (a zero on the diagonal of the triangular
 //! form) is an `InvalidValue` error — no logarithm exists (SciPy's 1e-20
 //! diagonal replacement is not copied). The accuracy channel is silent
 //! (`expm(logm(a))` is the caller's check).
 //!
-//! The input is consumed as scratch on the Schur path (`?GEES` overwrites
-//! an in-order owned or mutable input); the outputs are fresh. Zero-size
-//! slices return empty outputs without a driver call. An input with fewer
-//! than two axes or a non-square slice is an `InvalidLayout` error.
+//! The input is only read: the Schur preparation hands `?GEES` a view, so the
+//! driver factors its own copy and a read-only, owned, or mutable argument
+//! keeps its values; the outputs are fresh. Zero-size slices return empty
+//! outputs without a driver call. An input with fewer than two axes or a
+//! non-square slice is an `InvalidLayout` error.
 //!
 //! Overloads: `logm(a)`, where `a` is `&TensorAny`, `TensorView`,
 //! `Tensor` or `TensorMut`.

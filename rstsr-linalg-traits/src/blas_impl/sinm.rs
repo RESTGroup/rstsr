@@ -8,11 +8,11 @@
 //! the batch. The result is a plain tensor: the dtype never changes (real
 //! in, real out; complex in, complex out), as in SciPy.
 //!
-//! The input is consumed as scratch only as far as the stack conversion
-//! goes (each slice is copied into the kernel's own buffers); the output is
-//! always fresh. Zero-size slices return empty outputs without a driver
-//! call. An input with fewer than two axes or a non-square slice is an
-//! `InvalidLayout` error.
+//! The input is only read: every slice is copied into the kernel's own
+//! buffers, so a read-only, owned, or mutable argument keeps its values and
+//! the output is always fresh. Zero-size slices return empty outputs without
+//! a driver call. An input with fewer than two axes or a non-square slice is
+//! an `InvalidLayout` error.
 //!
 //! Overloads: `sinm(a)`, where `a` is `&TensorAny`, `TensorView`, `Tensor`
 //! or `TensorMut`.

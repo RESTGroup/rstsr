@@ -11,21 +11,24 @@
 //!
 //! The result is [`MatrixFunctionResult`]: destructures as
 //! `MatrixFunctionResult::Real(x)` / `::Complex(z)`, or convert with
-//! `into_complex` (always valid) / `into_real` (an error when the function
-//! is complex for this input).
+//! `into_complex` / `into_real` for the result of a real input (the methods
+//! do not exist for the result of a complex input, whose two payloads share
+//! the complex dtype).
 //!
-//! A singular matrix keeps its value: the roots on a singular positive
-//! semidefinite matrix exist (`sqrtm(diag(1, 0, 0))` is itself), a zero
-//! 2x2 block root raises the diagonal entries that have no root to `inf`
-//! (`sqrtm([[0, 1], [0, 0]])` is `[[0, inf], [0, 0]]`), and the accuracy
-//! channel is silent (`X @ X` vs `a` is the caller's check). A triangular
+//! Singular inputs have no separate singularity diagnostic. A singular
+//! positive semidefinite matrix can have a real root
+//! (`sqrtm(diag(1, 0, 0))` is itself); for the nilpotent example
+//! `sqrtm([[0, 1], [0, 0]])`, the algorithm writes `inf` into the `(0, 1)`
+//! entry. This does not guarantee that every singular matrix has a root.
+//! The accuracy channel is silent (`X @ X` vs `a` is the caller's check). A triangular
 //! input with a 2x2 block and a negative eigenvalue keeps its root
 //! (`X @ X = a`; SciPy 1.18.1 returns a wrong value there).
 //!
-//! The input is consumed as scratch on the Schur path (`?GEES` overwrites
-//! an in-order owned or mutable input); the outputs are fresh. Zero-size
-//! slices return empty outputs without a driver call. An input with fewer
-//! than two axes or a non-square slice is an `InvalidLayout` error.
+//! The input is only read: the Schur preparation hands `?GEES` a view, so the
+//! driver factors its own copy and a read-only, owned, or mutable argument
+//! keeps its values; the outputs are fresh. Zero-size slices return empty
+//! outputs without a driver call. An input with fewer than two axes or a
+//! non-square slice is an `InvalidLayout` error.
 //!
 //! Overloads: `sqrtm(a)`, where `a` is `&TensorAny`, `TensorView`,
 //! `Tensor` or `TensorMut`.

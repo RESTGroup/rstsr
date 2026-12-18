@@ -11,8 +11,9 @@
 //! dtype of `a`.
 //!
 //! The result is [`SchurResult`] with `sdim = None` (no form sorts); it
-//! destructures as `(t, z)`. The eigenvalues are not returned: they sit on
-//! the diagonal of `T` (1x1 blocks and 2x2 blocks).
+//! destructures as `(t, z)`. The eigenvalues are not returned: a 1x1 block of
+//! `T` holds its eigenvalue on the diagonal, and a 2x2 block of a real form
+//! holds a complex-conjugate pair that is not on the diagonal of that block.
 //!
 //! The input is consumed as scratch: an in-order owned or mutable input is
 //! destroyed by the per-slice factorization (`GEES` overwrites it); an

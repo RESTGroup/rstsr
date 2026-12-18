@@ -16,7 +16,9 @@
 //! `MatrixFunctionResult::Real(x)` / `::Complex(z)`, or convert with
 //! `into_complex` (always valid) / `into_real` (an error when the function
 //! is complex for this input). A complex input also returns the enum, with
-//! the `Real` arm unreachable (`into_complex()` hands out the tensor).
+//! the `Real` arm unreachable; both payload types then have the complex dtype
+//! of the input, so the two conversion methods are not available and the
+//! enum is destructured instead.
 //!
 //! A defective matrix (a repeated eigenvalue with an off-diagonal
 //! coupling) is **not** an error: the recurrence skips the division on a
@@ -26,10 +28,11 @@
 //! Documented, no estimate: `(f(a) - a) @ (f(a) - a)` is the
 //! caller's check.
 //!
-//! The input is consumed as scratch on the Schur path (`?GEES` overwrites
-//! an in-order owned or mutable input); the outputs are fresh. Zero-size
-//! slices return empty outputs without a driver call. An input with fewer
-//! than two axes or a non-square slice is an `InvalidLayout` error.
+//! The input is only read: the Schur preparation hands `?GEES` a view, so the
+//! driver factors its own copy and a read-only, owned, or mutable argument
+//! keeps its values; the outputs are fresh. Zero-size slices return empty
+//! outputs without a driver call. An input with fewer than two axes or a
+//! non-square slice is an `InvalidLayout` error.
 //!
 //! Overloads: `funm((a, f))`, where `a` is `&TensorAny`, `TensorView`,
 //! `Tensor` or `TensorMut` and `f: Fn(&Complex<f64>) -> Complex<f64>`

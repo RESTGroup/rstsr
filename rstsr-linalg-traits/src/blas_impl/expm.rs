@@ -15,11 +15,11 @@
 //! mapping (SciPy: "Neither should happen"). The accuracy channel is
 //! silent.
 //!
-//! The input is consumed as scratch only as far as the stack conversion
-//! goes (each slice is copied into the kernel's own buffers); the output is
-//! always fresh. Zero-size slices return empty outputs without a driver
-//! call. An input with fewer than two axes or a non-square slice is an
-//! `InvalidLayout` error.
+//! The input is only read: the kernel reads each slice without modifying it,
+//! so a read-only, owned, or mutable argument keeps its values and the output
+//! is always fresh. Zero-size slices return empty outputs without
+//! a driver call. An input with fewer than two axes or a non-square slice is
+//! an `InvalidLayout` error.
 //!
 //! Overloads: `expm(a)`, where `a` is `&TensorAny`, `TensorView`, `Tensor`
 //! or `TensorMut`.

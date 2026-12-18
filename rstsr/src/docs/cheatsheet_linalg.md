@@ -55,10 +55,13 @@ is `None` here), and `.into()` yields `(w, v)`.
 | `np.linalg.cholesky(a)` | `rt::linalg::cholesky(&a)` | Lower-factor Cholesky |
 | `np.linalg.cholesky(a, upper=True)` | `rt::linalg::cholesky((&a, Upper))` | Upper factor |
 | `np.linalg.qr(a)` | `rt::linalg::qr(&a)` | Reduced QR (`Q`, `R`) |
-| `scipy.linalg.qr(a, mode="complete")` | `rt::linalg::qr((&a, QrMode::Complete))` | Complete QR |
+| `scipy.linalg.qr(a, mode="full")` | `rt::linalg::qr((&a, QrMode::Complete))` | Complete QR |
 | `np.linalg.svd(a)` | `rt::linalg::svd(&a)` | Full SVD (`U`, `s`, `Vᵀ`) |
 | `np.linalg.svd(a, full_matrices=False)` | `rt::linalg::svd((&a, false))` | Reduced SVD |
 | `np.linalg.svdvals(a)` | `rt::linalg::svdvals(&a)` | Singular values only |
+
+SciPy spells the complete mode `mode="full"`, while NumPy and the Array API
+spell it `mode="complete"`; `QrMode::Complete` follows the latter.
 
 ## Solving linear systems
 

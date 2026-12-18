@@ -6,6 +6,7 @@
 // the three-way SVD tuple annotation is legible as-is
 #![allow(clippy::type_complexity)]
 
+use rstsr::prelude::linalg::QrMode;
 use rstsr::prelude::*;
 
 fn device() -> DeviceFaer {
@@ -111,6 +112,19 @@ fn qr_reduced() {
     let (q, r): (Tensor<f64, DeviceFaer, _>, Tensor<f64, DeviceFaer, _>) = rt::linalg::qr(&a).into();
     assert!(rt::allclose(&(&q % &r), &a, None));
     assert!(rt::allclose(&q.t() % &q, eye(2, &device), None));
+}
+
+#[test]
+fn qr_complete() {
+    let device = device();
+    let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]], &device);
+    let (q, r): (Tensor<f64, DeviceFaer, _>, Tensor<f64, DeviceFaer, _>) =
+        rt::linalg::qr((&a, QrMode::Complete)).into();
+    // the complete mode gives a square Q of the row count and a full-height R
+    assert_eq!(q.shape(), &[3, 3]);
+    assert_eq!(r.shape(), &[3, 2]);
+    assert!(rt::allclose(&(&q % &r), &a, None));
+    assert!(rt::allclose(&q.t() % &q, eye(3, &device), None));
 }
 
 #[test]
