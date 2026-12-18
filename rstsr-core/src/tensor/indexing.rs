@@ -71,6 +71,9 @@ where
     B: DeviceAPI<T>,
     D: DimAPI,
 {
+    /// Basic slicing of a tensor.
+    ///
+    /// See also [`into_slice`].
     pub fn into_slice_f<I>(self, index: I) -> Result<TensorAny<R, T, B, IxD>>
     where
         I: TryInto<AxesIndex<Indexer>, Error: Into<Error>>,
@@ -78,6 +81,9 @@ where
         into_slice_f(self, index)
     }
 
+    /// Basic slicing of a tensor.
+    ///
+    /// See also [`slice`](slice()).
     pub fn into_slice<I>(self, index: I) -> TensorAny<R, T, B, IxD>
     where
         I: TryInto<AxesIndex<Indexer>, Error: Into<Error>>,
@@ -85,6 +91,9 @@ where
         into_slice(self, index)
     }
 
+    /// Basic slicing of a tensor, returning a view.
+    ///
+    /// See also [`slice`](slice()).
     pub fn slice_f<I>(&self, index: I) -> Result<TensorView<'_, T, B, IxD>>
     where
         I: TryInto<AxesIndex<Indexer>, Error: Into<Error>>,
@@ -92,6 +101,9 @@ where
         slice_f(self, index)
     }
 
+    /// Basic slicing and indexing of a tensor.
+    ///
+    /// See also [`slice`](slice()).
     pub fn slice<I>(&self, index: I) -> TensorView<'_, T, B, IxD>
     where
         I: TryInto<AxesIndex<Indexer>, Error: Into<Error>>,
@@ -158,6 +170,9 @@ where
     B: DeviceAPI<T>,
     D: DimAPI,
 {
+    /// Mutable basic slicing of a tensor, returning a mutable view.
+    ///
+    /// See also [`slice`](slice()).
     pub fn slice_mut_f<I>(&mut self, index: I) -> Result<TensorMut<'_, T, B, IxD>>
     where
         I: TryInto<AxesIndex<Indexer>, Error: Into<Error>>,
@@ -165,6 +180,9 @@ where
         slice_mut_f(self, index)
     }
 
+    /// Mutable basic slicing of a tensor, returning a mutable view.
+    ///
+    /// See also [`slice`](slice()).
     pub fn slice_mut<I>(&mut self, index: I) -> TensorMut<'_, T, B, IxD>
     where
         I: TryInto<AxesIndex<Indexer>, Error: Into<Error>>,
@@ -205,9 +223,11 @@ where
 /// - `axis1` / `axis2`: the two axes defining the diagonals. Default to the first two axes (`0`,
 ///   `1`) if absent.
 ///
-/// Constructed by conversion from `()`, a single integer (offset only), or a
-/// tuple `(offset, axis1, axis2)` of integers (any mix of `isize`/`usize`,
-/// `i32`, or `i64`).
+/// Constructed by conversion from `()`, a single integer (offset only), `None`
+/// (an `Option<isize>` offset), or a tuple `(offset, axis1, axis2)` of integers.
+/// The tuple form needs one of the implemented spellings: `(isize, isize, isize)`,
+/// `(usize, isize, isize)`, `(usize, usize, usize)`, `(i32, i32, i32)`, or
+/// `(i64, i64, i64)`; other mixed tuples of different integer types are not accepted.
 pub struct DiagonalArgs {
     pub offset: Option<isize>,
     pub axis1: Option<isize>,
@@ -308,11 +328,19 @@ where
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
+/// # Call forms
+///
+/// - `diagonal(())` or `diagonal(None)`: the main diagonal (offset `0`, axes `0` and `1`).
+/// - `diagonal(offset)`: a single integer offset (`isize` / `usize` / `i32` / `i64`) with the
+///   default axes (`1` the superdiagonal, `-1` the subdiagonal).
+/// - `diagonal((offset, axis1, axis2))`: the offset and the two axes defining the diagonals, as a
+///   tuple of integers in one of the spellings accepted by [`DiagonalArgs`].
+///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
-/// - `diagonal_args`: [`DiagonalArgs`]: offset and axes; accepts `()` (main diagonal), a single
-///   integer (offset, default axes), or a tuple `(offset, axis1, axis2)`.
+/// - `diagonal_args`: Into [`DiagonalArgs`]: the offset and the two axes defining the diagonals;
+///   the field defaults are documented on [`DiagonalArgs`].
 ///
 /// # Returns
 ///
@@ -366,42 +394,18 @@ where
 /// # assert_eq!(format!("{c}"), "[[ 2 0 0]\n [ 0 2 0]\n [ 0 0 2]]");
 /// ```
 ///
-/// # Overload List
-///
-/// The `diagonal_args` argument accepts:
-///
-/// - `()` or `None`: the main diagonal (offset `0`, axes `0` and `1`);
-/// - a single integer: the diagonal offset with the default axes (`1` the superdiagonal, `-1` the
-///   subdiagonal);
-/// - a tuple `(offset, axis1, axis2)` of integers (any mix of `isize`/`usize`/`i32`/`i64`): the
-///   offset and the two axes defining the diagonals.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((9, &device)).into_shape([3, 3]);
-/// println!("{}", a.diagonal(None)); // main diagonal
-/// // [ 0 4 8]
-/// println!("{}", a.diagonal(1));  // offset = 1, default axes
-/// // [ 1 5]
-///
-/// let b = rt::arange((24, &device)).into_shape([2, 3, 4]);
-/// println!("{:?}", b.diagonal((0, 0, 1)).shape()); // (offset, axis1, axis2)
-/// // [4, 2]
-/// # assert_eq!(format!("{}", a.diagonal(None)), "[ 0 4 8]");
-/// # assert_eq!(format!("{}", a.diagonal(1)), "[ 1 5]");
-/// # assert_eq!(b.diagonal((0, 0, 1)).shape(), &[4, 2]);
-/// ```
-///
 /// # Notes of API accordance
 ///
+/// - Array-API: `linalg.diagonal(x, /, *, offset=0)` ([`linalg.diagonal`](https://data-apis.org/array-api/2025.12/extensions/generated/array_api.linalg.diagonal.html)):
+///   the standard's linear algebra extension takes the **last** two axes and an `offset` only,
+///   while RSTSR defaults to the first two axes like NumPy and accepts explicit axes.
 /// - NumPy: `numpy.diagonal(a, offset=0, axis1=0, axis2=1)` ([`numpy.diagonal`](https://numpy.org/doc/stable/reference/generated/numpy.diagonal.html))
 /// - RSTSR: `rt::diagonal(&tensor, args)` or `tensor.diagonal(args)`; the diagonal axis is appended
 ///   as the last axis, as in NumPy.
 ///
 /// # Panics
 ///
+/// - Panics if the input has fewer than two dimensions.
 /// - Panics if `axis1` / `axis2` are out of range or equal. An `offset` that selects no element
 ///   yields a zero-length diagonal (as in NumPy).
 ///
@@ -412,7 +416,7 @@ where
 /// ## Similar function from other crates/libraries
 ///
 /// - NumPy: [`numpy.diagonal`](https://numpy.org/doc/stable/reference/generated/numpy.diagonal.html)
-/// - Python Array API standard: `diag` (extract, via `__getitem__`)
+/// - Python Array API standard: [`linalg.diagonal`](https://data-apis.org/array-api/2025.12/extensions/generated/array_api.linalg.diagonal.html)
 ///
 /// ## Related functions in RSTSR
 ///
@@ -450,18 +454,30 @@ where
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
 {
+    /// Return specified diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn into_diagonal_f(self, diagonal_args: impl Into<DiagonalArgs>) -> Result<TensorAny<R, T, B, D::SmallerOne>> {
         into_diagonal_f(self, diagonal_args)
     }
 
+    /// Return specified diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn into_diagonal(self, diagonal_args: impl Into<DiagonalArgs>) -> TensorAny<R, T, B, D::SmallerOne> {
         into_diagonal(self, diagonal_args)
     }
 
+    /// Return specified diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn diagonal_f(&self, diagonal_args: impl Into<DiagonalArgs>) -> Result<TensorView<'_, T, B, D::SmallerOne>> {
         diagonal_f(self, diagonal_args)
     }
 
+    /// Return specified diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn diagonal(&self, diagonal_args: impl Into<DiagonalArgs>) -> TensorView<'_, T, B, D::SmallerOne> {
         diagonal(self, diagonal_args)
     }
@@ -543,6 +559,9 @@ where
     D: DimAPI + DimSmallerOneAPI,
     D::SmallerOne: DimAPI,
 {
+    /// Mutable diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn into_diagonal_mut_f(
         self,
         diagonal_args: impl Into<DiagonalArgs>,
@@ -550,10 +569,16 @@ where
         into_diagonal_mut_f(self, diagonal_args)
     }
 
+    /// Mutable diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn into_diagonal_mut(self, diagonal_args: impl Into<DiagonalArgs>) -> TensorAny<R, T, B, D::SmallerOne> {
         into_diagonal_mut(self, diagonal_args)
     }
 
+    /// Mutable diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn diagonal_mut_f(
         &mut self,
         diagonal_args: impl Into<DiagonalArgs>,
@@ -561,6 +586,9 @@ where
         diagonal_mut_f(self, diagonal_args)
     }
 
+    /// Mutable diagonal views of a tensor.
+    ///
+    /// See also [`diagonal`].
     pub fn diagonal_mut(&mut self, diagonal_args: impl Into<DiagonalArgs>) -> TensorMut<'_, T, B, D::SmallerOne> {
         diagonal_mut(self, diagonal_args)
     }
@@ -619,7 +647,7 @@ where
     ///
     /// # Notes of API accordance
     ///
-    /// - NumPy: `a[i, j]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html))
+    /// - NumPy: `a[i, j]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#single-element-indexing))
     /// - RSTSR: `tensor.get_index([i, j])`
     ///
     /// # Panics
@@ -712,10 +740,19 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Read one element by multi-dimensional index, without bounds checking.
+    ///
     /// # Safety
     ///
-    /// This function is unsafe because it does not check the validity of the
-    /// index.
+    /// The caller must guarantee that `index` has one entry per axis and addresses an element
+    /// inside the tensor. The index is not validated against the layout, so a wrong index that
+    /// still lands inside the storage silently returns another element.
+    ///
+    /// The resulting offset is applied through checked [`Vec`] indexing on the host storage
+    /// (this method requires `B::Raw = Vec<T>`), so an out-of-range offset panics instead of
+    /// producing an invalid reference.
+    ///
+    /// For the checked version, use [`TensorAny::get_index`].
     #[inline]
     pub unsafe fn index_uncheck<I>(&self, index: I) -> &T
     where
@@ -741,10 +778,17 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Mutably read one element by multi-dimensional index, without bounds checking.
+    ///
     /// # Safety
     ///
-    /// This function is unsafe because it does not check the validity of the
-    /// index.
+    /// The caller must guarantee that `index` has one entry per axis and addresses an element
+    /// inside the tensor. The index is not validated against the layout, so a wrong index that
+    /// still lands inside the storage silently writes to another element.
+    ///
+    /// The resulting offset is applied through checked [`Vec`] indexing on the host storage
+    /// (this method requires `B::Raw = Vec<T>`), so an out-of-range offset panics instead of
+    /// producing an invalid reference.
     #[inline]
     pub unsafe fn index_mut_uncheck<I>(&mut self, index: I) -> &mut T
     where

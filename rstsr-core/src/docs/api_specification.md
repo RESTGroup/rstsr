@@ -133,13 +133,13 @@ Device is designed to be able extended by other crates. The above devices [`Devi
 | assoc | [`view`][TensorAny::view] | Get a view of tensor. |
 | assoc | [`view_mut`][TensorAny::view_mut] | Get a mutable view of tensor. |
 | assoc | [`into_cow`][TensorAny::into_cow] | Convert current tensor into copy-on-write. |
-| assoc | [`into_owned`][TensorAny::into_owned] | Convert tensor into owned tensor ([`Tensor`]). Raw data is try to be moved, or the necessary values cloned. |
-| assoc | [`into_shared`][TensorAny::into_shared] | Convert tensor into shared tensor ([`TensorArc`]). Raw data is try to be moved, or the necessary values cloned. |
-| assoc | [`to_owned`][TensorAny::to_owned] | Clone necessary values to owned tensor ([`Tensor`]) without destroying original tensor. |
+| assoc | [`into_owned`][TensorAny::into_owned] | Convert tensor into owned tensor ([`Tensor`]). The layout is preserved and the storage moved or cloned when it covers the storage; otherwise the visible elements are gathered. |
+| assoc | [`into_shared`][TensorAny::into_shared] | Convert tensor into shared tensor ([`TensorArc`]). The layout is preserved and the storage moved or cloned when it covers the storage; otherwise the visible elements are gathered. |
+| assoc | [`to_owned`][TensorAny::to_owned] | Create an independent owned copy ([`Tensor`]) without destroying original tensor. |
 | assoc | [`force_mut`][TensorAny::force_mut] | Force generate mutable view of tensor, ignoring lifetime and borrow check. |
 | assoc | [`to_vec`][TensorAny::to_vec] | Copy a 1-D tensor to a host `Vec<T>`. |
 | assoc | [`to_raw`][TensorAny::to_raw] <br/> [`into_raw`][Tensor::into_raw] | Copy or move a 1-D tensor to its backend raw buffer (`Vec<T>` for CPU devices). |
-| assoc | [`into_vec`][Tensor::into_vec] | Move 1-D tensor to `Vec<T>` if possible, otherwise clone. |
+| assoc | [`into_vec`][Tensor::into_vec] | Move 1-D tensor to `Vec<T>` when the layout spans the storage, otherwise gather. |
 | assoc | [`to_scalar`][TensorAny::to_scalar] | Extract scalar value from tensor that only have one element. |
 | assoc | [`as_ptr`][TensorAny::as_ptr] <br/> [`as_mut_ptr`][TensorAny::as_mut_ptr] | Returns pointer to the first element in tensor. |
 | fn | [`asarray`] | Convert input (scalar, `Vec<T>`, `&[T]`, tensor) to an array, optionally with shape/layout specified. |
@@ -157,22 +157,22 @@ Device is designed to be able extended by other crates. The above devices [`Devi
 | Type | Identifier | Minimal Description |
 |--|--|--|
 | module | [device_conversion][rstsr_core::tensor::device_conversion] | Device transfer of tensor. |
-| trait | [`TensorDeviceChangeAPI`] | Change the device of tensor: [`TensorDeviceChangeAPI::to_device`] (borrowing form, cloning to target device), [`TensorDeviceChangeAPI::into_device`] (consuming form, returning owned tensor on target device), [`TensorDeviceChangeAPI::change_device`] (consuming form, keeping storage representation). |
+| trait | [`TensorDeviceChangeAPI`] | Change the device of tensor: [`TensorDeviceChangeAPI::to_device`] (borrowing form; a view inside one device family, an owned copy on a transfer), [`TensorDeviceChangeAPI::into_device`] (consuming form, always owned on target device), [`TensorDeviceChangeAPI::change_device`] (consuming form, using the device pair's result representation). |
 
 ### Iteration
 
 | Type | Identifier | Minimal Description |
 |--|--|--|
 | module | [iterator_elem][rstsr_core::tensor::iterator_elem] | Tensor iterators that gives elements. |
-| assoc | [`iter`][TensorView::iter] <br/> [`iter_mut`][TensorMut::iter_mut] | Iterate tensor by default ordering (c-prefer or f-prefer). |
-| assoc | [`iter_with_order`][TensorView::iter_with_order] <br/> [`iter_mut_with_order`][TensorMut::iter_mut_with_order] | Iterate tensor with specified order. |
-| assoc | [`indexed_iter`][TensorView::indexed_iter] <br/> [`indexed_iter_mut`][TensorMut::indexed_iter_mut] | Enumerate tensor by default ordering (c-prefer or f-prefer). |
-| assoc | [`indexed_iter_with_order`][TensorView::indexed_iter_with_order] <br/> [`indexed_iter_mut_with_order`][TensorMut::indexed_iter_mut_with_order] | Enumerate tensor with specified order. |
+| assoc | [`iter`][TensorView::iter] <br/> [`iter_mut`][TensorMut::iter_mut] | Iterate elements in the device default order (C under row-major, F under column-major). |
+| assoc | [`iter_with_order`][TensorView::iter_with_order] <br/> [`iter_mut_with_order`][TensorMut::iter_mut_with_order] | Iterate elements with specified order (`C`, `F`, `A`, `K`, `G`). |
+| assoc | [`indexed_iter`][TensorView::indexed_iter] <br/> [`indexed_iter_mut`][TensorMut::indexed_iter_mut] | Enumerate elements with their logical indices in the device default order. |
+| assoc | [`indexed_iter_with_order`][TensorView::indexed_iter_with_order] <br/> [`indexed_iter_mut_with_order`][TensorMut::indexed_iter_mut_with_order] | Enumerate elements with their logical indices with specified order (`C` or `F`). |
 | module | [iterator_axes][rstsr_core::tensor::iterator_axes] | Axes iterators that gives smaller tensor views. |
-| assoc | [`axes_iter`][TensorView::axes_iter] <br/> [`axes_iter_mut`][TensorMut::axes_iter_mut] | Iterate tensor by axes by default ordering (c-prefer or f-prefer). |
-| assoc | [`axes_iter_with_order`][TensorView::axes_iter_with_order] <br/> [`axes_iter_mut_with_order`][TensorMut::axes_iter_mut_with_order] | Iterate tensor by axes with specified order. |
-| assoc | [`indexed_axes_iter`][TensorView::indexed_axes_iter] <br/> [`indexed_axes_iter_mut`][TensorMut::indexed_axes_iter_mut] | Enumerate tensor by axes by default ordering (c-prefer or f-prefer). |
-| assoc | [`indexed_axes_iter_with_order`][TensorView::indexed_axes_iter_with_order] <br/> [`indexed_axes_iter_mut_with_order`][TensorMut::indexed_axes_iter_mut_with_order] | Enumerate tensor by axes with specified order. |
+| assoc | [`axes_iter`][TensorView::axes_iter] <br/> [`axes_iter_mut`][TensorMut::axes_iter_mut] | Iterate views along the given axes in the process-wide [`TensorIterOrder`] default order (initially `K`), not the device order. |
+| assoc | [`axes_iter_with_order`][TensorView::axes_iter_with_order] <br/> [`axes_iter_mut_with_order`][TensorMut::axes_iter_mut_with_order] | Iterate views along the given axes with specified order (`C`, `F`, `A`, `K`, `G`). |
+| assoc | [`indexed_axes_iter`][TensorView::indexed_axes_iter] <br/> [`indexed_axes_iter_mut`][TensorMut::indexed_axes_iter_mut] | Enumerate views along the given axes with their axis positions in the device default order. |
+| assoc | [`indexed_axes_iter_with_order`][TensorView::indexed_axes_iter_with_order] <br/> [`indexed_axes_iter_mut_with_order`][TensorMut::indexed_axes_iter_mut_with_order] | Enumerate views along the given axes with their axis positions with specified order (`C` or `F`; the mutable form also accepts `A`, `K`, and `G`, which can report positions in a permuted axis order). |
 
 ### Mapping
 

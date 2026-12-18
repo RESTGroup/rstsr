@@ -64,6 +64,13 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over the elements of a tensor view by reference with an explicit traversal order
+    /// (fallible).
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// See also [`TensorView::iter_with_order`].
     pub fn iter_with_order_f(&self, order: TensorIterOrder) -> Result<IterVecView<'a, T, D>> {
         // The returned iterator carries the view's inner lifetime `'a`: the
         // underlying data reference points into the *owner* the view borrows
@@ -74,10 +81,19 @@ where
         Ok(IterVecView { layout_iter, view: raw })
     }
 
+    /// Iterate over the elements of a tensor view by reference with an explicit traversal order.
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// See also [`TensorView::iter`].
     pub fn iter_with_order(&self, order: TensorIterOrder) -> IterVecView<'a, T, D> {
         self.iter_with_order_f(order).rstsr_unwrap()
     }
 
+    /// Iterate over the elements of a tensor view by reference (fallible).
+    ///
+    /// See also [`TensorView::iter`].
     pub fn iter_f(&self) -> Result<IterVecView<'a, T, D>> {
         let default_order = self.device().default_order();
         let order = match default_order {
@@ -88,6 +104,15 @@ where
     }
 
     /// Iterate over the elements of a tensor view by reference.
+    ///
+    /// <div class="warning">
+    ///
+    /// **Row/Column Major Notice**
+    ///
+    /// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of
+    /// device.
+    ///
+    /// </div>
     ///
     /// Elements are yielded following the device default order: C-like
     /// (row-major) sequence under [`RowMajor`], F-like (column-major) under
@@ -122,11 +147,20 @@ where
     /// # assert_eq!(collected, vec![0, 1, 2, 3, 4, 5]);
     /// ```
     ///
-    /// # Panics
+    /// ## Difference between [`RowMajor`] and [`ColMajor`]
     ///
-    /// - Panics if the iterator cannot be constructed for the given layout.
+    /// Under [`ColMajor`] the same tensor is traversed column by column:
     ///
-    /// For a fallible version, use [`TensorView::iter_f`].
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(ColMajor);
+    /// let c = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+    /// let collected: Vec<i32> = c.view().iter().cloned().collect();
+    /// println!("{collected:?}");
+    /// // [0, 3, 1, 4, 2, 5]
+    /// # assert_eq!(format!("{collected:?}"), "[0, 3, 1, 4, 2, 5]");
+    /// ```
     ///
     /// # See also
     ///
@@ -291,6 +325,13 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over the elements of a tensor view by mutable reference with an explicit
+    /// traversal order (fallible).
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// See also [`TensorMut::iter_mut_with_order`].
     pub fn iter_mut_with_order_f(self, order: TensorIterOrder) -> Result<IterVecMut<'a, T, D>> {
         // successive items of the iterator would be live simultaneously; on a
         // broadcast layout they would alias the same element as multiple `&mut`
@@ -306,10 +347,27 @@ where
         Ok(iter)
     }
 
+    /// Iterate over the elements of a tensor view by mutable reference with an explicit
+    /// traversal order.
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the layout is broadcasted (stride 0), because successive `&mut` items would
+    ///   alias one element.
+    ///
+    /// For a fallible version, use [`TensorMut::iter_mut_with_order_f`].
+    ///
+    /// See also [`TensorMut::iter_mut`].
     pub fn iter_mut_with_order(self, order: TensorIterOrder) -> IterVecMut<'a, T, D> {
         self.iter_mut_with_order_f(order).rstsr_unwrap()
     }
 
+    /// Iterate over the elements of a tensor view by mutable reference (fallible).
+    ///
+    /// See also [`TensorMut::iter_mut`].
     pub fn iter_mut_f(self) -> Result<IterVecMut<'a, T, D>> {
         let default_order = self.device().default_order();
         let order = match default_order {
@@ -343,6 +401,13 @@ where
     /// //  [ 2 3]]
     /// # assert_eq!(format!("{b}"), "[[ 0 1]\n [ 2 3]]");
     /// ```
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the layout is broadcasted (stride 0), because successive `&mut` items would
+    ///   alias one element.
+    ///
+    /// For a fallible version, use [`TensorMut::iter_mut_f`].
     ///
     /// # See also
     ///
@@ -423,6 +488,12 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over the elements of a tensor view with their logical indices and an explicit
+    /// traversal order (fallible).
+    ///
+    /// Only the orders `C` and `F` are accepted.
+    ///
+    /// See also [`TensorView::indexed_iter_with_order`].
     pub fn indexed_iter_with_order_f(&self, order: TensorIterOrder) -> Result<IndexedIterVecView<'a, T, D>> {
         use TensorIterOrder::*;
         // this function only accepts c/f iter order currently
@@ -437,10 +508,19 @@ where
         Ok(IndexedIterVecView { layout_iter, view: raw })
     }
 
+    /// Iterate over the elements of a tensor view with their logical indices and an explicit
+    /// traversal order.
+    ///
+    /// Only the orders `C` and `F` are accepted.
+    ///
+    /// See also [`TensorView::indexed_iter`].
     pub fn indexed_iter_with_order(&self, order: TensorIterOrder) -> IndexedIterVecView<'a, T, D> {
         self.indexed_iter_with_order_f(order).rstsr_unwrap()
     }
 
+    /// Iterate over the elements of a tensor view with their logical indices (fallible).
+    ///
+    /// See also [`TensorView::indexed_iter`].
     pub fn indexed_iter_f(&self) -> Result<IndexedIterVecView<'a, T, D>> {
         let default_order = self.device().default_order();
         let order = match default_order {
@@ -554,6 +634,12 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over the elements of a tensor view by mutable reference with their logical
+    /// indices and an explicit traversal order (fallible).
+    ///
+    /// Only the orders `C` and `F` are accepted.
+    ///
+    /// See also [`TensorMut::indexed_iter_mut_with_order`].
     pub fn indexed_iter_mut_with_order_f(self, order: TensorIterOrder) -> Result<IndexedIterVecMut<'a, T, D>> {
         use TensorIterOrder::*;
         // this function only accepts c/f iter order currently
@@ -575,10 +661,27 @@ where
         Ok(iter)
     }
 
+    /// Iterate over the elements of a tensor view by mutable reference with their logical
+    /// indices and an explicit traversal order.
+    ///
+    /// Only the orders `C` and `F` are accepted.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the layout is broadcasted (stride 0), because successive `&mut` items would
+    ///   alias one element.
+    ///
+    /// For a fallible version, use [`TensorMut::indexed_iter_mut_with_order_f`].
+    ///
+    /// See also [`TensorMut::indexed_iter_mut`].
     pub fn indexed_iter_mut_with_order(self, order: TensorIterOrder) -> IndexedIterVecMut<'a, T, D> {
         self.indexed_iter_mut_with_order_f(order).rstsr_unwrap()
     }
 
+    /// Iterate over the elements of a tensor view by mutable reference with their logical
+    /// indices (fallible).
+    ///
+    /// See also [`TensorMut::indexed_iter_mut`].
     pub fn indexed_iter_mut_f(self) -> Result<IndexedIterVecMut<'a, T, D>> {
         let default_order = self.device().default_order();
         let order = match default_order {
@@ -591,6 +694,13 @@ where
     /// Mutable iteration over (index, element) pairs of a mutable tensor
     /// view; see [`TensorView::indexed_iter`] and [`TensorView::iter`] for
     /// the traversal order and the view-only policy.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the layout is broadcasted (stride 0), because successive `&mut` items would
+    ///   alias one element.
+    ///
+    /// For a fallible version, use [`TensorMut::indexed_iter_mut_f`].
     ///
     /// # See also
     ///

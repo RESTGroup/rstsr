@@ -358,6 +358,23 @@ nonzero/argwhere-style APIs rather than an overloaded `where` (none wired yet).
 Surface-level consequence of Rust argument syntax instead of `[]`-bracket
 indexing; documented inline on the `slice` anchor (src/docs/basic_indexing.md).
 
+## `[]` operator is scalar multi-index access, not an index array
+
+- **numpy:** `a[[1, 2]]` (a list or array in index position) selects rows 1
+  and 2 (`numpy.ndarray.__getitem__`, advanced indexing).
+- **rstsr:** `a[[1, 2]]` (`Index` / `IndexMut` for `Tensor`, `TensorView`,
+  `TensorViewMut`, and `TensorCow` with a host `Vec<T>` buffer,
+  `rstsr-core/src/tensor/indexing.rs`) reads or writes one element with one
+  index per axis; index-array selection is `array_index`. Exercised by the
+  `slice` anchor doctest in src/docs/basic_indexing.md.
+- **tag:** intentional
+- **status:** open
+
+Rust's `Index` trait takes a single index value, so the operator form is
+scalar access (`len(index) == ndim`), while NumPy overloads scalar access and
+array selection in the same bracket position. Documented inline on the `slice`
+anchor (src/docs/basic_indexing.md).
+
 ## Sort/argsort decline complex dtypes
 
 - **numpy:** `np.sort` / `np.argsort` accept complex arrays; NumPy orders them
@@ -445,19 +462,23 @@ normalization are unchanged. Signed zeros merge into the single shared zero slot
 which keeps the first-seen encoding in all paths (also NumPy's behavior:
 `np.unique([-0., 1., 0.])` → `[-0., 1.]`).
 
-## Array indexing: no grouped index tuples
+## Array indexing: nested index tuples are not a spelling
 
-- **numpy:** `x[1:3, ([0, 1, 2], [0, 2, 1])]` groups index arrays into one advanced indexer.
+- **numpy:** a nested tuple of index arrays inside a key, such as
+  `x[1:3, ([0, 1, 2], [0, 2, 1])]`, is read as one multi-dimensional index array.
 - **rstsr:** entry_row_cpu::core_func::indexing::test_array_index (numpy_array_index + custom_array_index)
 - **tag:** intentional
 - **status:** open
 
-`rt::array_index` implements NumPy's *vectorized indexing* for ungrouped keys
+`rt::array_index` implements NumPy's *vectorized indexing* for flat keys
 (`x[1:3, [0, 1, 2], [0, 2, 1]]`) including the placement rule for the broadcast dimensions
 and boolean masks: a mask is lowered to its `nonzero` coordinates, so it consumes one axis
 per mask axis (they must match the indexed axes exactly — a zero-size mask axis is allowed,
-NumPy-style) and contributes one `(count,)` dimension. Grouped ("parenthesized") index
-tuples are still not supported and raise `UnImplemented`. In the Python layer a lone boolean
+NumPy-style) and contributes one `(count,)` dimension. A nested tuple of index arrays is not a
+spelling RSTSR accepts: a nested tuple does not convert into an indexer, so it is a compile-time
+type error, not a runtime `UnImplemented`. NumPy instead reads such a nested tuple as one
+multi-dimensional index array (observed with NumPy 2.5.4; the pinned source is v2.5.2). In the
+Python layer a lone boolean
 array still routes to whole-tensor mask indexing (`rt::mask_select`, i.e. `x[mask]`); a
 boolean mask mixed into a Python key rides the same `rt::array_index` path (the faer-py shim
 exposes it since 2026-10-09). Advanced key assignment (`x[idx] = value`) is implemented by
@@ -470,7 +491,9 @@ argument is a dedicated argument type ([`ArrayIndexArgs`]) rather than
 ## Array-indexing assignment: write order
 
 - **numpy:** when an index selects the same element more than once
-  (`a[[3, 3, 3]] = [1, 2, 3]`), the value written last wins, in C (row-major) order.
+  (`a[[3, 3, 3]] = [1, 2, 3]`), the value written last wins; the NumPy manual gives no
+  guarantee about the iteration order of an advanced assignment, and the observed order is
+  C (row-major).
 - **rstsr:** entry_row_cpu::core_func::indexing::test_array_index_assign and
   entry_row_cpu::core_func::indexing::test_index_put_mask_assign
 - **tag:** col-major-transfer
@@ -478,8 +501,11 @@ argument is a dedicated argument type ([`ArrayIndexArgs`]) rather than
 
 `rt::array_index_assign` overwrites the selected elements in place. When an element is selected by
 more than one index entry, the value written last wins, and the entries are visited in the device
-default order — exactly NumPy's C-order last-write-wins under `RowMajor`, but a **different winner**
-under `ColMajor` (the visit order is the device's, registered under `col-major-transfer`). The
+default order: the last write in the traversal of the broadcast index block. Under `RowMajor`
+this is the C-order last-write-wins that NumPy exhibits, while under `ColMajor` it is a
+**different winner** (the visit order is the device's, registered under `col-major-transfer`).
+NumPy documents no guarantee for this order, so the RowMajor match is an observation, not a
+contract. The
 last write wins is part of the operator semantics, not an implementation detail: the serial CPU
 devices execute the scatter in visit order, and a parallel implementation must preserve the same
 winner for duplicate destinations. The derived setters `index_put` and array-valued `mask_assign`
@@ -613,6 +639,52 @@ broadcasted view. NumPy 2.4.6 probes agree on RSTSR's strict values rule: values
 and `(2, 0)` against indices `(2, 1)` are errors while `(2, 1)`, `(1,)` and `()` are accepted. The
 remaining value-side difference is the order-specific lower-rank alignment registered below.
 
+## `axis=None` means the last axis in the along-axis pair, not NumPy's flatten
+
+- **numpy:** `numpy.take_along_axis(arr, indices, axis=None)` and
+  `numpy.put_along_axis(arr, indices, values, axis=None)` flatten `arr` and require
+  one-dimensional indices (`numpy/lib/_shape_base_impl.py`).
+- **rstsr:** `rt::take_along_axis` / `rt::put_along_axis` (`rstsr-core/src/tensor/adv_indexing.rs`);
+  `doc_draft::indexing::doc_take_along_axis` and `doc_put_along_axis` cover the `None` form.
+- **tag:** intentional
+- **status:** open
+
+The `axis` argument of both along-axis functions is `impl TryInto<AxisIndex<isize>>`: an integer
+(negative values count from the back) or `None` / `()`, and both `None` and `()` select the **last
+axis**. NumPy uses `axis=None` to flatten the input instead. `numpy_coverage.csv` records the
+`take_along_axis` `axis=None` case as not applicable; this entry registers the difference.
+Observed with NumPy 2.5.4; the pinned source is v2.5.2.
+
+## `take` requires an axis and one-dimensional host indices
+
+- **numpy:** `numpy.take(a, indices, axis=None, out=None, mode='raise')` flattens when
+  `axis=None`, accepts n-dimensional `indices` (which expand the result shape), and supports
+  `mode` and `out` (`numpy/_core/fromnumeric.py`).
+- **rstsr:** `rt::take(&tensor, indices, axis)` (`rstsr-core/src/tensor/adv_indexing.rs`);
+  `doc_draft::indexing::doc_take`.
+- **tag:** intentional
+- **status:** open
+
+`axis` is mandatory in RSTSR (there is no flattened whole-tensor form), `indices` is a
+one-dimensional host list or a single integer (so the result only grows along `axis`), and
+`mode` / `out` are not supported. Observed with NumPy 2.5.4; the pinned source is v2.5.2.
+
+## Empty selections: RSTSR resolves or skips index entries deterministically
+
+- **numpy:** for an empty advanced-index result, the manual states that out-of-bounds index
+  entries are undefined behavior (`numpy` user guide, "Assigning values to indexed arrays");
+  `np.take_along_axis(np.zeros((0, 3)), [[5, 0]], axis=1)` returns an empty array.
+- **rstsr:** `rt::take_along_axis` validates every index entry before returning an empty result
+  (`rstsr-core/src/tensor/adv_indexing.rs`); `rt::array_index` never resolves the entries of an
+  empty index array, so an out-of-range entry inside an empty selection is accepted.
+- **tag:** intentional
+- **status:** open
+
+Both behaviors are deterministic refinements of NumPy's undefined case: the along-axis gather
+validates first (an out-of-range entry is an error even when the output is empty), while the
+array-indexing gather skips resolution entirely for an empty broadcast block. Observed with
+NumPy 2.5.4; the pinned source is v2.5.2.
+
 ## `put_along_axis`: lower-rank values align by device order
 
 - **numpy:** `numpy.put_along_axis` broadcasts `values` to the indices shape in C order (trailing alignment).
@@ -667,7 +739,9 @@ array-valued `rt::mask_assign` declines it like `rt::array_index`.
 the trailing-aligned broadcast of the index arrays included). Under a `ColMajor` device the
 placement rule is measured in the device's access order: a run of advanced indexers that other
 indexers *displace* is placed at the back of the result instead of the front (the broadcast block
-keeps its contiguity role — the most-strided axis), so the *shape* differs from NumPy's there,
+keeps its contiguity role, the most-strided axis), so the *placement* differs from NumPy's there
+(the shape vector can still coincide when the moved block and the axes it moves past have equal
+extents, but the logical positions of the values differ),
 while a run that stays together keeps its shape and only the arrangement differs (the output is
 allocated with `new_contig(order)` like every other op, so its flattened visit order is
 column-major where NumPy's is row-major). A boolean mask in a key is lowered to its `nonzero`
@@ -682,7 +756,7 @@ logical `out[j, ...]`; under `ColMajor` the count axis is the fastest, so the se
 blocks are interleaved in memory rather than adjacent. All of these follow NumPy exactly under the
 row-major default order, which is the order the library is held to (the column-major device-order
 convention of
-[`order_semantics`](https://github.com/RESTGroup/rstsr-core/blob/main/rstsr-core/src/docs/order_semantics.md)
+[`order_semantics`](https://github.com/RESTGroup/rstsr/blob/main/rstsr-core/src/docs/order_semantics.md)
 is the registered transfer this entry tracks).
 
 

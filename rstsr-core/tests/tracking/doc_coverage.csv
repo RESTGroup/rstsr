@@ -50,10 +50,10 @@ tensor/manipulation/mod.rs,modules,na,done,P3-C1,exports header added; //! heade
 tensor/ext_linalg/mod.rs,modules,na,done,P3-C1,exports header added
 tensor/creation.rs,creation,full,done,P3-C1,adaptive; overload=O3 (signature tables); Overload Lists removed (snippets kept as examples where behavior-relevant); tril diagonal wording and eye / uninit panics corrected; uninit per-order example moved to its own page; policy (c) order sentence on tril / triu; *_like order one-liner placement fixed
 tensor/creation_from_tensor.rs,creation,full,done,P3-C1,adaptive; overload=O3 (diag, meshgrid, concat, stack, unstack signature tables; hstack / vstack / atleast_1d / 2d / 3d keep their forms in Parameters and Returns, pattern O0); Overload Lists removed; container forms incl. &Vec<TensorAny> and join rules moved to Parameters / Returns; meshgrid storage reuse qualified; policy (c) order sentence; concat panics completed
-tensor/indexing.rs,indexing,full,done,2,slice anchor doc expanded into src/docs/basic_indexing.md (include_str; tuple + .i() forms); diagonal unchanged; twins doc_slice* in doc_draft/indexing
-tensor/adv_indexing.rs,indexing,full,done,2,index_select/take/bool_select/take_along_axis/mask_select/mask_fill/mask_assign/index_put/put_along_axis full tier anchors (scalar-returning anchors omit # Returns); _f and method forms minimal; Overload Lists on the index-argument anchors; bool_select mask-length Notes claim fixed
-tensor/array_indexing.rs,indexing,full,done,8,array_index + array_index_assign full tier (overloads tables, placement rule, API accordance, duplicate-index note); the _f twins + methods minimal
-tensor/array_indexer.rs,indexing,na,done,8,ArrayIndexer/ArrayIndexArgs type docs + module header
+tensor/indexing.rs,indexing,full,done,P3-C2,adaptive; overload=O4 for slice (outer containers in # Call forms; per-axis indexer kinds in Parameters; Overloads Table + Overload List merged) and O2 for diagonal (DiagonalArgs forms in # Call forms); DiagonalArgs tuple spellings corrected; diagonal ndim<2 panic and Array-API linalg.diagonal accordance added; 14 undocumented methods given minimal docs; index_uncheck Safety expanded; dead NumPy links fixed; twins doc_slice*/doc_diagonal* unchanged
+tensor/adv_indexing.rs,indexing,full,done,P3-C2,adaptive; overload=O1 on index_select/take/bool_select (indices or mask) and on take_along_axis/put_along_axis (axis); Overload Lists removed; canonical allocation-order sentence on the four gather anchors; # Device support on the along-axis pair; mask_select duplicate RowMajor example removed; mask_assign vacuous duplicate sentence removed; six undocumented methods documented; axis=None difference stated; index_put duplicate example and mask_fill 0-d example added doc_draft-first (doc_mask_fill new)
+tensor/array_indexing.rs,indexing,full,done,P3-C2,adaptive; overload=O4 (outer containers in # Call forms including (); per-axis kinds in Parameters; Overloads Table + Overload List removed); assignment secondary O5; mask zero-size rule; Panics extended (ellipsis / Some(n) / AxesIndex::None / 0-d bool); placement-shape wording narrowed; nested-tuple claim corrected; 0-d qualifier on the all-unit RHS note; mask_assign link added
+tensor/array_indexer.rs,indexing,na,done,P3-C2,ArrayIndexer/ArrayIndexArgs type docs + module header; () and Vec<ArrayIndexer> forms plus the zero-size mask rule documented
 tensor/reduction.rs,reduction,full,done,6,module docs carry family table + order notice + examples; allclose anchor full; twins extended (argmax/allclose/count_nonzero); Overload Lists on allclose/cumulative_sum/cumulative_prod/var_with_args/std_with_args; module order notice fixed
 tensor/sorting.rs,sorting,full,done,na,sort/argsort/sort_custom/argsort_custom full + Overload List (SortArgs); sort_custom/argsort_custom Parameters fix + order notices; twins in doc_draft/sorting
 tensor/searching.rs,sorting,full,done,na,searchsorted full + Overload List (SearchSortedArgs); twin doc_searchsorted
@@ -62,27 +62,27 @@ tensor/set.rs,sorting,full,done,na,unique_values/counts/inverse/all + isin full 
 tensor/nonzero.rs,sorting,full,done,na,nonzero full (audit-only, no overload); twin doc_nonzero
 tensor/operators/,operators,full,done,5,documented via module docs per policy §9 (macro-generated surface); % -as-matmul warning; op_* module floors; twins extended
 tensor/map_elementwise.rs,utility,full,done,4,map anchor full; mapv/mapi minimal-plus; mapb/mapvi/mapvb and *_fnmut minimal with see-alsos
-tensor/ownership_conversion.rs,utility,full,done,4,view/view_mut/into_cow/into_owned/into_shared/to_owned/to_vec/into_vec/to_scalar full or full-lite; keep_layout and force_mut minimal-plus
-tensor/iterator_axes.rs,utility,full,done,4,axes_iter anchor + axes_iter_mut minimal-plus; indexed variants and iterator types floored; order notice; axes_iter Overload List added; steps-count doc corrected (product of iterated axis lengths)
-tensor/iterator_elem.rs,utility,full,done,4,iter anchor full; iter_mut/indexed_iter minimal-plus; with_order variants minimal; order notice
-tensor/assignment.rs,utility,full,done,4,assign (b, broadcast) and fill (a) full; traits and methods minimal
-tensor/tensor2_impl.rs,utility,full,done,4,module //! + nrow/ncol/ld docs
-tensor/tensor_mutable.rs,utility,full,done,4,module + enum + variant docs; TensorMutable1/2 alias summaries (utility surface is small)
-tensor/tensor_view_list.rs,utility,full,done,4,module + trait docs pre-exist (floor satisfied)
-tensor/device_conversion.rs,utility,full,done,4,module //! + TensorDeviceChangeAPI trait/method docs
-tensor/ext_conversion.rs,utility,full,done,4,module //! pre-existed; IntoRSTSR trait doc
-tensor/pack_array.rs,utility,full,done,4,module //! + into_pack_array/into_unpack_array method docs
+tensor/ownership_conversion.rs,utility,full,done,P3-C2,adaptive; overload=O5 (ownership-heavy family; no call-form section); copy/move predicates corrected for into_owned / into_shared / to_owned / into_cow / view_mut (shared TensorArc) / keep-layout advice / into_raw / into_vec / as_ptr; trait docs added for TensorViewAPI / TensorViewMutAPI / TensorIntoOwnedAPI / TensorRefAPI / TensorRefMutAPI; to_scalar_f documented; order=(a) added to into_owned_keep_layout / into_shared_keep_layout / into_raw; to_owned title corrected
+tensor/iterator_axes.rs,utility,full,done,P3-C2,adaptive; overload=O1 (axes kinds as parameter-level Overloads; Overload List and its syntax-only form removed; behavior example kept); N-1 claim corrected to N minus the number of iterated axes; traversal order qualified as the process-wide TensorIterOrder::default(); owned-form equivalence typo fixed; indexed_axes_iter / indexed_axes_iter_mut promoted to (b) anchors with per-mode examples; mutable anchors and with-order variants carry # Panics; accepted order sets documented
+tensor/iterator_elem.rs,utility,full,done,P3-C2,adaptive; overload=O0; iter anchor gained the Row/Column Major Notice and a doc_draft-first ColMajor example; vacuous # Panics removed (iter_f cannot fail today); mutable anchors and with-order variants carry # Panics (broadcasted layout); accepted order sets documented
+tensor/assignment.rs,utility,full,done,P3-C2,adaptive; overload=O1 (source owned or borrowed in Parameters); assign (b) and fill (a) anchors unchanged; minimal docs added to the trait methods and to assign_f / fill_f / TensorBase methods; free functions documented as not re-exported in the prelude
+tensor/tensor2_impl.rs,utility,full,done,P3-C2,module //! + nrow/ncol/ld docs; ld_row/ld_col minimal-leading-dimension claim narrowed to a row or column count of 0 or 1
+tensor/tensor_mutable.rs,utility,full,done,P3-C2,module + enum + variant docs; ToBeCloned working-buffer semantics and clone_to_mut documented; minimal docs added to the public methods
+tensor/tensor_view_list.rs,utility,full,done,P3-C2,module + trait docs; borrow and no-copy contract plus the IxD requirement of the slice forms documented
+tensor/device_conversion.rs,utility,full,done,P3-C2,adaptive; overload=O5 primary with O2 forms (change_device / into_device / to_device); per-pair representation and copy semantics documented; method docs added; same_device identity note; order=(a) on all three forms (result layout is the input layout or the gathered K layout and never follows the target device order); CUDA cross-ordinal exception documented; mirror trait methods documented
+tensor/ext_conversion.rs,utility,full,done,P3-C2,module //! + IntoRSTSR trait and associated-type and method docs
+tensor/pack_array.rs,utility,full,done,P3-C2,module //! rewritten (caller-chosen axis; checked preconditions; Vec-backed storage kinds); method docs for into_pack_array(_f) and into_unpack_array(_f); order=(a) on the pack and unpack anchors; supported storage kinds named
 tensorbase.rs,types,na,done,0,type floor done (module //! + TensorBase/TensorAny/aliases); Layout lives in rstsr-common, out of scope
 tensor/mod.rs,modules,na,done,0,//! added
 tensor/reduction.rs#mod,modules,na,done,0,//! added (same file as reduction row above)
-tensor/indexing.rs#mod,modules,na,done,0,//! added
+tensor/indexing.rs#mod,modules,na,done,P3-C2,//! header; the slice anchor doc lives in src/docs/basic_indexing.md (include_str)
 tensor/linalg/mod.rs,modules,na,done,P3-C1,//! header updated (cross; tensordot; ext_linalg pointer); exports header added
 tensor/operators/mod.rs,modules,na,done,0,//! added (generation-pattern doc; anchors come in batch 5)
 operators/ops/mod.rs,modules,na,done,0,//! added (generation-pattern doc)
 format/mod.rs,modules,na,done,1,//! added; example doctest + twin in doc_draft/docs/test_format.rs
 prelude.rs,modules,na,done,0,//! added (describes exports)
 prelude_dev.rs,modules,na,done,0,//! added (describes exports)
-src/docs/order_semantics.md,modules,na,done,0,created + wired as pub mod; examples twin-tested in tests/doc_draft/docs/test_order_semantics.rs
+src/docs/order_semantics.md,modules,na,done,P3-C2,created + wired as pub mod; examples twin-tested in tests/doc_draft/docs/test_order_semantics.rs; array_index placement claim narrowed (placement-dependent; the shape vector can coincide)
 storage/,internals,minimal,done,na,module //! present (batch 0 scope); item docs stay opportunistic (binding-on-touch)
 device_cpu_serial/,internals,minimal,done,na,module //! present; item docs stay opportunistic
 device_faer/,internals,minimal,done,na,module //! present; item docs stay opportunistic

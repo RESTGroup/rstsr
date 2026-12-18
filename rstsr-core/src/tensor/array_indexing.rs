@@ -617,7 +617,7 @@ impl Display for DebugShape<'_> {
 ///   dimensions, which are placed following NumPy's rule: at the position of the advanced indexers
 ///   when those are consecutive, at the front otherwise. A plain integer index counts as an
 ///   "advanced" indexer for this grouping. (That is the row-major statement of the rule; the
-///   Row/Column Major Notice above gives the column-major placement.)
+///   Row/Column Major Notice below gives the column-major placement.)
 ///
 /// <div class="warning">
 ///
@@ -630,52 +630,53 @@ impl Display for DebugShape<'_> {
 /// The placement of the broadcast dimensions is measured in the device's access
 /// order: on a column-major device a run of advanced indexers that other
 /// indexers *displace* is placed at the **back** of the result instead of the
-/// front (where the broadcast axes keep their contiguity role — outermost, the
-/// most-strided axis), while a run that stays together keeps its position in
-/// both orders. The result's *shape* therefore differs between the two orders
-/// exactly when the advanced indexers are apart; either way the new tensor is
-/// allocated in the device default order, and a one-dimensional result is
-/// identical in both. A boolean mask contributes its `nonzero` visit sequence
-/// as the count dimension, so a mask of rank two or more also permutes that
-/// dimension's values under [`ColMajor`] — not only the memory arrangement. See
+/// front (where the broadcast axes keep their contiguity role, the most-strided
+/// axis), while a run that stays together keeps its position in both orders.
+/// The placement therefore differs between the two orders when the advanced
+/// indexers are apart; the shape vector can still coincide when the moved block
+/// and the axes it moves past have equal extents, but the logical positions of
+/// the values differ. Either way the new tensor is allocated in the device
+/// default order, and a one-dimensional result is identical in both. A boolean
+/// mask contributes its `nonzero` visit sequence as the count dimension, so a
+/// mask of rank two or more also permutes that dimension's values under
+/// [`ColMajor`], not only the memory arrangement. See
 /// [`order_semantics`](crate::order_semantics) for the device-order conventions.
 ///
-/// # Overloads Table
+/// # Call forms
 ///
-/// ## Output `TensorCow<'a, T, B, IxD>`
-///
-/// - `array_index(tensor, indexer: impl Into<ArrayIndexer<B>>) -> TensorCow<'a, T, B, IxD>` — a
-///   single per-axis indexer, applied to the first axis. A host list or vector is *one* index array
-///   here, not a tuple of integer indexers.
-/// - `array_index(tensor, indexers: (F1, .., F6)) -> TensorCow<'a, T, B, IxD>` — a tuple of up to
-///   six per-axis indexers, one per indexed axis (the preferred form).
-/// - `array_index(tensor, indexers: Vec<ArrayIndexer<B>>) -> TensorCow<'a, T, B, IxD>` — an
-///   explicit list of indexers.
-/// - `array_index(tensor, indexers: AxesIndex<ArrayIndexer<B>>) -> TensorCow<'a, T, B, IxD>` — the
-///   `Val` / `Vec` forms; [`AxesIndex::None`] is rejected.
-///
-/// Also, per-axis indexer overloads (the elements of the forms above):
-///
-/// - integer (`isize` / `usize` / `i32` / `i64` / `u32` / `u64`): one axis dropped (`Select`);
-/// - range (`1..4`) or [`slice!`] result: one axis narrowed (`Slice`);
-/// - `None` / [`NewAxis`]: one new size-1 axis (`Insert`) — note that `None` is the *new-axis*
-///   indexer (as in basic slicing), not an alias of the empty index `()` — and `Some(n)` is
-///   rejected; [`Ellipsis`]: the ellipsis;
-/// - host list (`Vec` / `&Vec` / `&[T]` / `[T; N]` / `&[T; N]`): a one-dimensional index array;
-/// - integer tensor or tensor view of rank at least one: an index array (a zero-dimensional integer
-///   tensor is an integer index, i.e. a `Select`, like a plain integer);
-/// - boolean host list (`Vec<bool>` / `&Vec<bool>` / `&[bool]` / `[bool; N]` / `&[bool; N]`) or
-///   boolean tensor/view: a mask, consuming as many axes as its rank (its own axes must match those
-///   axes exactly) and contributing one dimension of its `true` count.
+/// - `array_index(tensor, indexer)`: a single per-axis indexer, applied to the first axis. A host
+///   list or vector in this position is *one* index array on axis 0 (`[2, 0]` selects rows 2 and
+///   0), not a tuple of integer indexers.
+/// - `array_index(tensor, (i1, .., i6))`: a tuple of up to six per-axis indexers, one per indexed
+///   axis (the preferred form). The limit is the tuple arity, not the tensor rank; use a
+///   `Vec<ArrayIndexer<B>>` for more entries.
+/// - `array_index(tensor, vec![i1, .., iN])`: an explicit `Vec<ArrayIndexer<B>>` list of indexers,
+///   equivalent to the tuple form.
+/// - `array_index(tensor, axes_index)`: an [`AxesIndex<ArrayIndexer<B>>`][AxesIndex] (`Val` = one
+///   indexer, `Vec` = a list); [`AxesIndex::None`] is rejected.
+/// - `array_index(tensor, ())`: no indexer at all, which selects the whole tensor as a basic index.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`][TensorAny]: the tensor to index.
 ///
-/// - `indexer`: Into [`ArrayIndexArgs<B>`]: the indexers, one per indexed axis.
+/// - `indexer`: TryInto [`ArrayIndexArgs<B>`]: the indexers, one per indexed axis, in one of the
+///   [#Call forms](#call-forms). Each per-axis indexer is one of the following kinds:
 ///
-///   - Overloads: a single indexer, a tuple of indexers, a host list/vector, a vector of
-///     [`ArrayIndexer`], or an [`AxesIndex<ArrayIndexer<B>>`][AxesIndex].
+///   - integer (`isize` / `usize` / `i32` / `i64` / `u32` / `u64`): one axis dropped (`Select`);
+///   - range (`1..4`) or [`slice!`] result: one axis narrowed (`Slice`);
+///   - `None` / [`NewAxis`]: one new size-1 axis (`Insert`); `None` is the *new-axis* indexer (as
+///     in basic slicing), not an alias of the empty index `()`, and `Some(n)` is rejected;
+///   - [`Ellipsis`]: the ellipsis, standing for as many whole axes as needed (at most one);
+///   - host list (`Vec` / `&Vec` / `&[T]` / `[T; N]` / `&[T; N]`): a one-dimensional index array;
+///   - integer tensor or tensor view of rank at least one: an index array (a zero-dimensional
+///     integer tensor is an integer index, i.e. a `Select`, like a plain integer);
+///   - boolean host list (`Vec<bool>` / `&Vec<bool>` / `&[bool]` / `[bool; N]` / `&[bool; N]`) or
+///     boolean tensor/view: a mask, consuming as many axes as its rank (each of its axes must equal
+///     the indexed axis size or be zero) and contributing one dimension of its `true` count; a
+///     zero-dimensional boolean is declined;
+///   - an explicit [`Indexer`] value (`Slice` / `Select` / `Insert` / `Ellipsis`) or
+///     [`ArrayIndexer`] carrier: the same kinds, spelled directly.
 ///
 /// # Returns
 ///
@@ -712,46 +713,6 @@ impl Display for DebugShape<'_> {
 /// # assert_eq!(format!("{result}"), "[ 1 11]");
 /// ```
 ///
-/// # Overload List
-///
-/// The `indexer` argument is overloaded:
-///
-/// - `array_index(tensor, indexer)` — a single per-axis indexer, applied to the first axis.
-///   `indexer` is an integer (`isize` / `usize` / `i32` / ...), a range/slice, `None` / `NewAxis`
-///   (a new axis), an integer or boolean tensor/view, or a host list/vector. A host list/vector is
-///   **one** index array on axis 0 (`[2, 0]` selects rows 2 and 0), not a tuple of integer
-///   indexers.
-/// - `array_index(tensor, (i1, .., iN))` — a tuple of up to six per-axis indexers, one per indexed
-///   axis (the preferred form).
-/// - `array_index(tensor, vec![i1, .., iN])` — an explicit `Vec<ArrayIndexer<B>>` list; equivalent
-///   to the tuple form.
-/// - `array_index(tensor, axes_index)` — an [`AxesIndex<ArrayIndexer<B>>`][AxesIndex] (`Val` = one
-///   indexer, `Vec` = a list); [`AxesIndex::None`] is rejected.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((12, &device)).into_shape([3, 4]);
-/// // a single host list is one index array on the first axis
-/// println!("{}", rt::array_index(&a, [2, 0]));
-/// // [[ 8 9 10 11]
-/// //  [ 0 1 2 3]]
-/// // a tuple zips one indexer per axis
-/// println!("{}", rt::array_index(&a, ([2, 0], [1, 3])));
-/// // [ 9 3]
-/// // an explicit `Vec<ArrayIndexer<B>>` list (same as the tuple), or `AxesIndex::Val`/`::Vec`
-/// let idx: Vec<ArrayIndexer<DeviceCpu>> = vec![ArrayIndexer::from([2, 0]), ArrayIndexer::from([1, 3])];
-/// println!("{}", rt::array_index(&a, idx));
-/// // [ 9 3]
-/// # assert_eq!(format!("{}", rt::array_index(&a, [2, 0])), "[[ 8 9 10 11]\n [ 0 1 2 3]]");
-/// # assert_eq!(format!("{}", rt::array_index(&a, ([2, 0], [1, 3]))), "[ 9 3]");
-/// # assert_eq!(
-/// #     format!("{}", rt::array_index(&a, AxesIndex::Val(ArrayIndexer::from([2, 0])))),
-/// #     "[[ 8 9 10 11]\n [ 0 1 2 3]]"
-/// # );
-/// ```
-///
 /// # Elaborated examples
 ///
 /// ## Mixing basic indexers with index arrays
@@ -775,9 +736,9 @@ impl Display for DebugShape<'_> {
 /// ## Boolean masks
 ///
 /// A boolean mask in the index is its `nonzero` coordinates: it consumes as many
-/// axes as its own rank (they must match those axes exactly) and contributes one
-/// dimension holding the selected positions, taking part in the placement rule
-/// like an integer index array.
+/// axes as its own rank (each of those axes must equal the indexed axis size or
+/// be zero) and contributes one dimension holding the selected positions, taking
+/// part in the placement rule like an integer index array.
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -847,11 +808,12 @@ impl Display for DebugShape<'_> {
 ///   the standard defines the *reduced* integer-array form (every indexer an integer or an integer
 ///   array, broadcast together, zipped). RSTSR accepts that form as a special case; mixing slices
 ///   with index arrays is left implementation-defined by the standard.
-/// - NumPy: `x[k1, .., kN]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html#advanced-indexing)):
+/// - NumPy: `x[k1, .., kN]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#advanced-indexing)):
 ///   RSTSR implements NumPy's vectorized indexing, including the placement rule for the broadcast
 ///   dimensions and boolean masks (a mask is its `nonzero` coordinates, contributing a `(count,)`
-///   dimension), but not grouped ("parenthesized") index tuples, and not a zero-dimensional
-///   boolean.
+///   dimension), and not a zero-dimensional boolean. A nested tuple of index arrays is not a
+///   spelling RSTSR accepts (it does not compile as an indexer); NumPy reads such a nested tuple as
+///   one multi-dimensional index array.
 /// - RSTSR: `rt::array_index(&tensor, indexers)`.
 ///
 /// # Panics
@@ -859,8 +821,14 @@ impl Display for DebugShape<'_> {
 /// - Panics if an axis index is out of range, if an index array entry (after resolving negative
 ///   values) is out of range on its axis, if the index arrays cannot be broadcast together, if the
 ///   index consumes more axes than the tensor has, if the index tensors live on a different device,
-///   if a boolean mask's axes do not match the indexed axes, or if a zero-dimensional boolean is
-///   used.
+///   if a boolean mask's axes are neither the indexed axis size nor zero, or if a zero-dimensional
+///   boolean is used (`UnImplemented`).
+/// - Panics if more than one [`Ellipsis`] is present, if a `Some(n)` indexer is used where `None`
+///   (new axis) is expected, or if the index is [`AxesIndex::None`].
+///
+/// An empty index array or a zero-size mask axis selects nothing, and the entries of an empty
+/// index array are never resolved, so an out-of-range entry inside an empty selection does not
+/// panic.
 ///
 /// For a fallible version, use [`array_index_f`].
 ///
@@ -868,7 +836,7 @@ impl Display for DebugShape<'_> {
 ///
 /// ## Similar function from other crates/libraries
 ///
-/// - NumPy: `x[k1, .., kN]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html#advanced-indexing))
+/// - NumPy: `x[k1, .., kN]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#advanced-indexing))
 ///   — `array_index` is the function form of NumPy's vectorized (advanced) indexing.
 /// - Python Array API standard: [`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html)
 ///   (`x[k1, .., kN]` with integer arrays).
@@ -1031,14 +999,17 @@ where
 /// The index arrays and the placement of the broadcast index dimensions follow
 /// [`array_index`] (see its Row/Column Major Notice). When an element is
 /// selected by more than one index entry (duplicate entries), the value written
-/// last wins — the entries are visited in the device default order.
+/// last wins: the entries are visited in the device default order.
 ///
 /// For **array-valued indexing** (an indexer containing at least one integer or
 /// boolean array indexer or mask), the value broadcasts against the selection
 /// shape and must not enlarge it: after broadcasting, its shape must equal the
 /// selection shape, and a mismatch is rejected before any element is written.
 /// For an empty array-valued selection, any value broadcastable to it is accepted
-/// and nothing is written.
+/// and nothing is written. The alignment of a lower-rank or size-1 value is
+/// order-specific (from the last axis under [`RowMajor`], from the first axis
+/// under [`ColMajor`]), so a value accepted by one order can be rejected by the
+/// other.
 ///
 /// A **basic indexer** (integers, slices/ranges, `NewAxis`, with no array
 /// indexer) routes to ordinary slice assignment through [`assign_f`] and is
@@ -1051,31 +1022,34 @@ where
 /// rejected. Under [`ColMajor`], which rank-adding sources are accepted is
 /// therefore order-specific.
 ///
-/// # Overloads Table
+/// # Call forms
 ///
-/// ## Signature `array_index_assign(tensor, indexer, value)`
+/// - `array_index_assign(tensor, indexer, value)`: a single per-axis indexer, applied to the first
+///   axis. A host list or vector in this position is *one* index array on axis 0.
+/// - `array_index_assign(tensor, (i1, .., i6), value)`: a tuple of up to six per-axis indexers (the
+///   preferred form).
+/// - `array_index_assign(tensor, vec![i1, .., iN], value)`: an explicit `Vec<ArrayIndexer<B>>` list
+///   of indexers.
+/// - `array_index_assign(tensor, axes_index, value)`: an [`AxesIndex<ArrayIndexer<B>>`][AxesIndex]
+///   (`Val` = one indexer, `Vec` = a list); [`AxesIndex::None`] is rejected.
+/// - `array_index_assign(tensor, (), value)`: no indexer at all, which assigns the whole tensor
+///   through the basic route.
 ///
-/// - `array_index_assign(tensor: &mut TensorAny<..>, indexer: impl Into<ArrayIndexer<B>>, value:
-///   impl TensorViewAPI) -> ()` — a single per-axis indexer, applied to the first axis.
-/// - `array_index_assign(tensor: &mut TensorAny<..>, indexer: (F1, .., F6), value: impl
-///   TensorViewAPI) -> ()` — a tuple of up to six per-axis indexers (the preferred form).
-/// - `array_index_assign(tensor: &mut TensorAny<..>, indexer: Vec<ArrayIndexer<B>>, value: impl
-///   TensorViewAPI) -> ()` — an explicit list of indexers.
-/// - `array_index_assign(tensor: &mut TensorAny<..>, indexer: AxesIndex<ArrayIndexer<B>>, value:
-///   impl TensorViewAPI) -> ()` — the `Val` / `Vec` forms; [`AxesIndex::None`] is rejected.
-///
-/// The per-axis indexer overloads are those of [`array_index`].
+/// The per-axis indexer kinds are those of [`array_index`].
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&mut TensorAny<R, T, B, D>`][TensorAny]: the destination; must not be a
 ///   broadcasted view.
-/// - `indexer`: Into [`ArrayIndexArgs<B>`]: the indexers, as in [`array_index`].
+/// - `indexer`: TryInto [`ArrayIndexArgs<B>`]: the indexers, one per indexed axis, in one of the
+///   [#Call forms](#call-forms); the per-axis indexer kinds are listed under [`array_index`]'s
+///   parameters.
 /// - `value`: [`impl TensorViewAPI<Type = U, Backend = B>`][TensorViewAPI]: the source; any tensor
 ///   (view or owned), cast from `U` to `T`. For array-valued indexing it is broadcast to the shape
 ///   of `tensor.array_index(indexer)` and must match that shape after broadcasting (a broadcast
 ///   that would enlarge the selection is rejected); for basic indexers it is normalized and
 ///   broadcast as in [`assign`], and must match the destination slice shape after broadcasting.
+///   Scalars are not accepted.
 ///
 /// # Returns
 ///
@@ -1183,56 +1157,13 @@ where
 /// assert_eq!(format!("{a}"), "[[ 0 1 2]\n [ 3 4 5]]");
 /// ```
 ///
-/// # Overload List
-///
-/// The `indexer` argument is overloaded exactly as in [`array_index`]:
-///
-/// - `array_index_assign(tensor, indexer, value)` — a single per-axis indexer, applied to the first
-///   axis: an integer (`isize` / `usize` / `i32` / ...), a range/slice, `None` / `NewAxis`, an
-///   integer or boolean tensor/view, or a host list/vector (a host list is **one** index array on
-///   axis 0).
-/// - `array_index_assign(tensor, (i1, .., iN), value)` — a tuple of up to six per-axis indexers.
-/// - `array_index_assign(tensor, vec![i1, .., iN], value)` — an explicit `Vec<ArrayIndexer<B>>`
-///   list.
-/// - `array_index_assign(tensor, axes_index, value)` — an [`AxesIndex<ArrayIndexer<B>>`][AxesIndex]
-///   (`Val` = one indexer, `Vec` = a list).
-///
-/// The `value` argument takes any tensor (owned or a view/reference) and is cast to the destination
-/// dtype. For an array-valued indexer it must broadcast to exactly the selection shape (enlarging
-/// the selection is rejected); for a basic indexer it follows [`assign`]'s destination-bound
-/// frontier normalization and must match the destination slice shape after broadcasting. Scalars
-/// are not accepted.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// // a single host list indexes the first axis; the value holds the matching rows
-/// let mut a = rt::arange((12, &device)).into_shape([3, 4]);
-/// let rows = rt::tensor_from_nested!([[100, 101, 102, 103], [-1, -2, -3, -4]], &device);
-/// a.array_index_assign([2, 0], rows);
-/// println!("{a}");
-/// // [[ -1 -2 -3 -4]
-/// //  [ 4 5 6 7]
-/// //  [ 100 101 102 103]]
-/// // a tuple indexes several axes; the value broadcasts to the selected shape
-/// let mut b: Tensor<i32, _> = rt::zeros(([3, 4], &device));
-/// b.array_index_assign(([0, 2], [1, 3]), rt::tensor_from_nested!([7, 8], &device));
-/// println!("{b}");
-/// // [[ 0 7 0 0]
-/// //  [ 0 0 0 0]
-/// //  [ 0 0 0 8]]
-/// # assert_eq!(format!("{a}"), "[[ -1 -2 -3 -4]\n [ 4 5 6 7]\n [ 100 101 102 103]]");
-/// # assert_eq!(format!("{b}"), "[[ 0 7 0 0]\n [ 0 0 0 0]\n [ 0 0 0 8]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `x[k1, .., kN] = value` ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html)):
 ///   the standard's integer-array form.
-/// - NumPy: `x[k1, .., kN] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html#advanced-indexing)):
-///   RSTSR implements NumPy's vectorized-indexing assignment, including boolean masks, but not
-///   grouped ("parenthesized") index tuples.
+/// - NumPy: `x[k1, .., kN] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#advanced-indexing)):
+///   RSTSR implements NumPy's vectorized-indexing assignment, including boolean masks, but not a
+///   nested tuple of index arrays (see [`array_index`]).
 /// - RSTSR: `rt::array_index_assign(&mut x, indexers, value)` or method
 ///   `x.array_index_assign(indexers, value)`.
 ///
@@ -1243,9 +1174,10 @@ where
 /// extensions). Array-valued indexers keep a strict post-broadcast equality
 /// rule without frontier stripping, so some rank-adding unit sources that
 /// NumPy accepts for advanced assignment are rejected here. A 0-d scalar
-/// element selection or 0-d `()` selection also accepts an all-unit RHS (for
-/// example `[1]` or `z[()] <- [1]`), where NumPy's scalar-element path rejects
-/// any non-0-d RHS. These residual differences are recorded in the
+/// element selection, or a `()` selection of a 0-d tensor, also accepts an
+/// all-unit RHS (for example `[1]`, or `z[()] <- [1]` for a 0-d `z`), where
+/// NumPy's scalar-element path rejects any non-0-d RHS. These residual
+/// differences are recorded in the
 /// [NumPy differences registry](https://github.com/RESTGroup/rstsr/blob/main/rstsr-core/tests/tracking/numpy_differences.md).
 ///
 /// # Panics
@@ -1261,7 +1193,7 @@ where
 ///
 /// ## Similar function from other crates/libraries
 ///
-/// - NumPy: `x[k1, .., kN] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html#advanced-indexing))
+/// - NumPy: `x[k1, .., kN] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#advanced-indexing))
 /// - Python Array API standard: [`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html)
 ///   (`x[k1, .., kN] = value`)
 ///
@@ -1270,6 +1202,7 @@ where
 /// - [`array_index`]: the gather this assigns into.
 /// - [`assign`]: whole-tensor assignment with broadcasting.
 /// - [`mask_fill`]: write a scalar into every element a mask selects.
+/// - [`mask_assign`]: write an array of values into the elements a mask selects.
 ///
 /// ## Variants of this function
 ///

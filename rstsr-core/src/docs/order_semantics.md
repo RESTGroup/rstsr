@@ -38,7 +38,8 @@ not pin an order themselves:
 | [`reshape`] family, when a copy is required | copy into C-contiguous | copy into F-contiguous |
 | Broadcasting (element-wise operators, [`assign`](crate::tensor::assignment::assign()), [`broadcast_to`], ...) | shapes align from the last axis (NumPy rule) | shapes align from the first axis (Fortran/Julia rule) |
 | [`to_contig`] / [`to_prefer`] with the device default order passed as `order` | C-contiguous result | F-contiguous result |
-| Axis iteration | row-major traversal | column-major traversal |
+| Axis iteration with axis positions (`indexed_axes_iter`) | C traversal | F traversal |
+| Axis iteration without positions (`axes_iter`) | process-wide [`TensorIterOrder`] default (initially `K`), not the device order | process-wide [`TensorIterOrder`] default (initially `K`), not the device order |
 | Flattened visit order (the `reshape(-1)` sequence: [`repeat`] / [`roll`] with `axis = None`, [`nonzero`], the `unique_*` first-occurrence sequence) | row-major sequence | column-major sequence |
 
 For `unique_*`, the finite orderable ascending values are value-defined and
@@ -75,10 +76,12 @@ both orders. When a rest slice repeats an index, the visit order along the
 indexed axis is ascending in either device order, so the last occurrence along
 that axis wins; the write itself does not follow the device traversal order.
 
-[`array_index`] becomes *shape*-dependent on the order when its advanced
+[`array_index`] becomes *placement*-dependent on the order when its advanced
 indexers are apart. Its placement rule is measured in the device's access order,
 so a displaced run of index arrays goes to the front under [`RowMajor`] and to
-the **back** under [`ColMajor`] (see its Row/Column Major Notice).
+the **back** under [`ColMajor`] (see its Row/Column Major Notice). The shape
+vector can still coincide when the moved block and the axes it moves past have
+equal extents; the logical positions of the values differ in either case.
 
 Either way it reads its index arrays, and visits the broadcast dimensions they
 describe, in the device order. That traversal is not observable in the result.

@@ -4,8 +4,11 @@
 //! scalar, host-vector, and raw-buffer extraction ([`TensorAny::to_scalar`],
 //! [`TensorAny::to_vec`], [`TensorAny::to_raw`]).
 //!
-//! All conversions keep the layout unchanged; only the data ownership (or the
-//! gathered elements) differs.
+//! Whether an element is copied depends on the representation of the input and
+//! on whether the layout covers the whole storage: a conversion that keeps the
+//! layout moves or clones the entire buffer, while [`TensorAny::into_owned`],
+//! [`TensorAny::into_shared`], and [`TensorAny::to_owned`] gather only the
+//! visible elements when the layout does not cover the storage.
 
 use crate::prelude_dev::*;
 
@@ -65,8 +68,10 @@ where
 
     /// Get a mutable view of the tensor.
     ///
-    /// Writes through the view directly modify the original tensor; no data is
-    /// copied.
+    /// Writes through the view directly modify the original tensor. For an
+    /// owned tensor or a mutable view no data is copied; for a shared
+    /// [`TensorArc`] the buffer is detached first (copy-on-write), so the other
+    /// handles keep their own copy.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -115,9 +120,10 @@ where
 
     /// Convert the tensor into copy-on-write.
     ///
-    /// No data is copied: an owned tensor keeps its buffer, and a view becomes
-    /// a view-backed [`TensorCow`]. The data is cloned only later, if a
-    /// mutation or [`TensorAny::into_owned`] requires it.
+    /// An owned tensor keeps its buffer and a view becomes a view-backed
+    /// [`TensorCow`], both without copying. A shared [`TensorArc`] is converted
+    /// to an owned copy-on-write tensor first, which clones the buffer when the
+    /// reference count is not one.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -160,11 +166,15 @@ where
     /// The whole underlying buffer is moved if possible, or fully cloned; the
     /// visible layout is never re-gathered.
     ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
     /// # See also
     ///
-    /// [`TensorAny::into_owned`] additionally handles non-compact layouts by
-    /// gathering the visible elements. Prefer this function when the memory
-    /// bulk is large but the visible tensor is small.
+    /// [`TensorAny::into_owned`] additionally handles layouts that do not cover
+    /// the whole storage by gathering the visible elements. Prefer this
+    /// function when the original layout must survive; prefer
+    /// [`TensorAny::into_owned`] when the memory bulk is large but the visible
+    /// tensor is small.
     pub fn into_owned_keep_layout(self) -> Tensor<T, B, D>
     where
         R::Data: Clone,
@@ -184,11 +194,15 @@ where
     /// The whole underlying buffer is moved if possible, or fully cloned; the
     /// visible layout is never re-gathered.
     ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
     /// # See also
     ///
-    /// [`TensorAny::into_shared`] additionally handles non-compact layouts by
-    /// gathering the visible elements. Prefer this function when the memory
-    /// bulk is large but the visible tensor is small.
+    /// [`TensorAny::into_shared`] additionally handles layouts that do not cover
+    /// the whole storage by gathering the visible elements. Prefer this
+    /// function when the original layout must survive; prefer
+    /// [`TensorAny::into_shared`] when the memory bulk is large but the visible
+    /// tensor is small.
     pub fn into_shared_keep_layout(self) -> TensorArc<T, B, D>
     where
         R::Data: Clone,
@@ -213,11 +227,17 @@ where
 {
     /// Convert the tensor into an owned tensor.
     ///
-    /// If the layout covers the whole underlying buffer (compact), the buffer is
-    /// moved; otherwise the visible elements are gathered (in
+    /// If the layout covers the whole underlying storage, the layout is
+    /// preserved and the storage is moved when the input owns it uniquely, or
+    /// cloned when the input only borrows it (a view, a shared [`TensorArc`],
+    /// ...). Otherwise the visible elements are gathered (in
     /// [`TensorIterOrder::K`] arrangement) into a fresh owned tensor. In both
     /// cases the returned tensor owns its data and the logical content is
     /// unchanged.
+    ///
+    /// Coverage is a property of the layout bounds, not of contiguity: a
+    /// transposed or negative-stride layout that addresses every stored element
+    /// covers the storage and is preserved as it is.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -273,11 +293,12 @@ where
 
     /// Convert the tensor into a shared ([`TensorArc`]) tensor.
     ///
-    /// The buffer is moved when the layout covers it entirely; otherwise the
-    /// visible elements are gathered into a fresh buffer first (see
-    /// [`TensorAny::into_owned`] for the same move-or-gather semantics).
-    /// Sharing itself is cheap, and the data is cloned only when a mutable view
-    /// of shared data is requested.
+    /// When the layout covers the whole storage, the layout is preserved and
+    /// the buffer is moved (for an owning input), cloned (for a borrowed
+    /// input), or kept as it is (for a [`TensorArc`]); otherwise the visible
+    /// elements are gathered into a fresh buffer first (see
+    /// [`TensorAny::into_owned`] for the same move-or-gather semantics). A later
+    /// mutable view of shared data detaches the buffer (copy-on-write).
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -318,10 +339,12 @@ where
         }
     }
 
-    /// Clone the visible elements into a new owned tensor.
+    /// Create an independent owned copy of the tensor.
     ///
-    /// The original tensor is only borrowed; the result always owns freshly
-    /// gathered data ([`TensorIterOrder::K`] arrangement).
+    /// The original tensor is only borrowed, so the result always owns a copy.
+    /// When the layout covers the whole storage, the layout is preserved and
+    /// the whole buffer is cloned; otherwise the visible elements are gathered
+    /// (in [`TensorIterOrder::K`] arrangement) into a fresh owned tensor.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -532,9 +555,12 @@ where
     /// buffer when possible.
     ///
     /// The buffer is moved only when the layout spans the whole storage (offset
-    /// 0, unit stride, no spare capacity); otherwise the visible elements are
-    /// compacted into a fresh buffer. The whole backing buffer is never
-    /// returned.
+    /// 0, positive unit stride, and the layout size equal to the storage
+    /// length); otherwise the visible elements are gathered into a fresh
+    /// buffer. The move is decided by length coverage, not by spare capacity,
+    /// so a moved `Vec` keeps its original capacity.
+    ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
     /// See also [`Tensor::into_vec`], [`TensorAny::to_raw`].
     pub fn into_raw(self) -> <B as DeviceRawAPI<T>>::Raw {
@@ -640,9 +666,12 @@ where
     /// buffer when possible.
     ///
     /// The buffer is moved only when the layout spans the whole storage (offset
-    /// 0, unit stride, no spare capacity); otherwise the visible elements are
-    /// compacted into a fresh buffer. The whole backing buffer is never
-    /// returned.
+    /// 0, positive unit stride, and the layout size equal to the storage
+    /// length); otherwise the visible elements are gathered into a fresh
+    /// buffer. The move is decided by length coverage, not by spare capacity,
+    /// so a moved `Vec` keeps its original capacity. Whether the move happens
+    /// at all depends on the device: a host device moves the buffer, while a
+    /// device-memory backend copies it to the host.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -729,6 +758,13 @@ where
     D: DimAPI,
     B: DeviceAPI<T>,
 {
+    /// Extract the single element of a size-one tensor as a scalar (fallible).
+    ///
+    /// The fallible form only reports a tensor whose size is not one; reading
+    /// the element itself goes through the device and may panic on a device
+    /// failure.
+    ///
+    /// See also [`TensorAny::to_scalar`].
     pub fn to_scalar_f(&self) -> Result<T> {
         let layout = self.layout();
         rstsr_assert_eq!(layout.size(), 1, InvalidLayout)?;
@@ -800,8 +836,11 @@ where
     /// For host devices this is a host pointer. For device-memory backends
     /// (e.g. CUDA) this is a device address: it can be compared with other
     /// pointers from the same storage, but it must not be dereferenced on the
-    /// host. For an empty tensor there is no first element; the returned pointer
-    /// is dangling and aligned, as with [`Vec::as_ptr`].
+    /// host. The pointer is the storage base address advanced by the layout
+    /// offset. When the storage itself is empty there is no first element, and
+    /// the returned pointer is dangling and aligned, as with [`Vec::as_ptr`];
+    /// an empty layout over a non-empty storage still returns the address at
+    /// its offset.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
@@ -835,6 +874,9 @@ where
 
     /// Address of the tensor's first element for writes, in the backend address space.
     ///
+    /// For a shared [`TensorArc`] the buffer is detached (copied) before the
+    /// address is taken.
+    ///
     /// See also [`TensorAny::as_ptr`].
     pub fn as_mut_ptr(&mut self) -> *mut T
     where
@@ -851,6 +893,9 @@ where
 
 /* #region view API */
 
+/// API trait for reading a tensor as a view.
+///
+/// Implemented by every tensor kind; see [`TensorAny::view`] for the contract.
 pub trait TensorViewAPI
 where
     Self::Dim: DimAPI,
@@ -913,6 +958,10 @@ where
     }
 }
 
+/// API trait for writing through a tensor as a mutable view.
+///
+/// Implemented by every mutably borrowed tensor kind; see [`TensorAny::view_mut`] for the
+/// contract.
 pub trait TensorViewMutAPI
 where
     Self::Dim: DimAPI,
@@ -962,16 +1011,17 @@ where
     }
 }
 
+/// API trait for converting a tensor into an owned tensor.
+///
+/// Implemented by every tensor kind; see [`TensorAny::into_owned`] for the contract.
 pub trait TensorIntoOwnedAPI<T, B, D>
 where
     D: DimAPI,
     B: DeviceAPI<T>,
 {
-    /// Convert tensor into owned tensor.
+    /// Convert the tensor into an owned tensor.
     ///
-    /// Data is either moved or fully cloned.
-    /// Layout is not involved; i.e. all underlying data is moved or cloned
-    /// without changing layout.
+    /// See also [`TensorAny::into_owned`].
     fn into_owned(self) -> Tensor<T, B, D>;
 }
 
@@ -992,6 +1042,9 @@ where
 
 /* #region tensor prop for computation */
 
+/// Marker trait for tensors borrowed for a lifetime `'l` and read as views.
+///
+/// Implemented by `&TensorAny` and [`TensorView`].
 pub trait TensorRefAPI<'l>: TensorViewAPI {}
 impl<'l, R, T, B, D> TensorRefAPI<'l> for &'l TensorAny<R, T, B, D>
 where
@@ -1009,6 +1062,9 @@ where
 {
 }
 
+/// Marker trait for tensors mutably borrowed for a lifetime `'l` and written through as views.
+///
+/// Implemented by `&mut TensorAny` and [`TensorMut`].
 pub trait TensorRefMutAPI<'l>: TensorViewAPI {}
 impl<'l, R, T, B, D> TensorRefMutAPI<'l> for &mut TensorAny<R, T, B, D>
 where

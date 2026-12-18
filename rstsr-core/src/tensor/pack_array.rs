@@ -1,4 +1,13 @@
-//! Pack the most contiguous axis into fixed-size arrays, reducing dimensionality by one.
+//! Pack one axis of a tensor into fixed-size arrays, reducing dimensionality by one
+//! ([`TensorAny::into_pack_array`] and [`TensorAny::into_unpack_array`]).
+//!
+//! The caller chooses the axis. Packing requires that axis to have unit stride,
+//! length `N`, and a layout offset divisible by `N`; the remaining strides and
+//! the offset are then divided by `N`. Unpacking inserts a length-`N`
+//! unit-stride axis and multiplies the existing strides and the offset by `N`.
+//! Packing and unpacking are implemented for the owned, borrowed, mutable-view,
+//! and copy-on-write storage kinds over a `Vec<T>` buffer; a shared
+//! [`TensorArc`] is not supported.
 
 use crate::prelude_dev::*;
 use core::mem::ManuallyDrop;
@@ -132,8 +141,11 @@ where
         ArrayType [<R as PackableArrayAPI<T, N>>::Array];
     )]
     #[allow(clippy::type_complexity)]
-    /// Pack the most contiguous axis into fixed-size arrays, reducing
-    /// dimensionality by one; see the module documentation.
+    /// Pack one axis of the tensor into fixed-size arrays, reducing
+    /// dimensionality by one (fallible).
+    ///
+    /// `axis` must have unit stride, length `N`, and a layout offset divisible
+    /// by `N`; see the module documentation.
     ///
     /// # See also
     ///
@@ -184,8 +196,12 @@ where
         ArrayType [<R as PackableArrayAPI<T, N>>::Array];
     )]
     #[allow(clippy::type_complexity)]
-    /// Pack the most contiguous axis into fixed-size arrays, reducing
-    /// dimensionality by one; see the module documentation.
+    /// Pack one axis of the tensor into fixed-size arrays, reducing
+    /// dimensionality by one.
+    ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
+    /// See also [`TensorAny::into_pack_array_f`].
     pub fn into_pack_array<const N: usize>(self, axis: isize) -> TensorAny<ArrayData, ArrayType, B, D::SmallerOne>
     where
         B: DeviceAPI<ArrayType>,
@@ -208,7 +224,9 @@ where
     D::LargerOne: DimAPI,
 {
     #[substitute_item(ROut [<R as UnpackArrayAPI>::Output])]
-    /// Unpack a fixed-size-array axis back into a flat axis; see the module
+    /// Unpack a fixed-size-array axis back into a flat axis (fallible).
+    ///
+    /// `axis` is the insertion position (`0..=ndim`); see the module
     /// documentation.
     ///
     /// # See also
@@ -248,8 +266,11 @@ where
     }
 
     #[substitute_item(ROut [<R as UnpackArrayAPI>::Output])]
-    /// Unpack a fixed-size-array axis back into a flat axis; see the module
-    /// documentation.
+    /// Unpack a fixed-size-array axis back into a flat axis.
+    ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
+    /// See also [`TensorAny::into_unpack_array_f`].
     pub fn into_unpack_array(self, axis: isize) -> TensorAny<ROut, T, B, D::LargerOne>
     where
         R: UnpackArrayAPI,

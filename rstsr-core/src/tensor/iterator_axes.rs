@@ -2,8 +2,9 @@
 //! [`TensorMut::axes_iter_mut`], and their indexed variants.
 //!
 //! Each step yields a view of the tensor with the iterated axes removed, so
-//! iteration along axis `i` of an N-D tensor yields views of dimensionality
-//! N-1. `axes_iter` traverses in the iterated axis's own (K) order;
+//! iteration along one axis of an N-D tensor yields views of dimensionality
+//! N-1. `axes_iter` traverses in the process-wide [`TensorIterOrder::default`]
+//! order (initially K), not in the device default order;
 //! [`TensorView::axes_iter_with_order`] pins the order explicitly, and the
 //! `indexed_*` variants follow the device default order. See
 //! [`order_semantics`](crate::order_semantics).
@@ -28,6 +29,10 @@ impl<T, B> IterAxesView<'_, T, B>
 where
     B: DeviceAPI<T>,
 {
+    /// Set the layout offset of the iterator.
+    ///
+    /// The new offset is not validated against the tensor layout; the caller must keep it
+    /// inside the data the iterator borrows.
     pub fn update_offset(&mut self, offset: usize) {
         // SAFETY: `offset` comes from the `IterLayout` iterator over the iterated axes
         // of the validated layout; inner layout + this offset addresses only elements
@@ -95,6 +100,13 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over views of a tensor view along one or more axes with an explicit traversal
+    /// order (fallible).
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// See also [`TensorView::axes_iter_with_order`].
     pub fn axes_iter_with_order_f<I>(&self, axes: I, order: TensorIterOrder) -> Result<IterAxesView<'a, T, B>>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -172,6 +184,9 @@ where
         Ok(iter)
     }
 
+    /// Iterate over views of a tensor view along one or more axes (fallible).
+    ///
+    /// See also [`TensorView::axes_iter`].
     pub fn axes_iter_f<I>(&self, axes: I) -> Result<IterAxesView<'a, T, B>>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -179,6 +194,13 @@ where
         self.axes_iter_with_order_f(axes, TensorIterOrder::default())
     }
 
+    /// Iterate over views of a tensor view along one or more axes with an explicit traversal
+    /// order.
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// See also [`TensorView::axes_iter`].
     pub fn axes_iter_with_order<I>(&self, axes: I, order: TensorIterOrder) -> IterAxesView<'a, T, B>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -188,23 +210,32 @@ where
 
     /// Iterate over views of a tensor view along one or more axes.
     ///
-    /// Each step yields a view of dimensionality N-1 (the iterated axes are removed), sharing the
-    /// original data. The number of steps is the product of the lengths of the iterated axes;
-    /// traversal follows the iterated axes' own (K) order (see
+    /// Each step yields a view with the iterated axes removed (dimensionality N-1 for one iterated
+    /// axis), sharing the original data. The number of steps is the product of the lengths of the
+    /// iterated axes; traversal follows the process-wide [`TensorIterOrder::default`] order
+    /// (initially K), not the device default order (see
     /// [`order_semantics`](crate::order_semantics)), and the yielded views (like the returned
     /// iterator) borrow the data owner through the view, so they may outlive the view value itself.
     ///
     /// On views, the returned iterator and yielded views carry the view's
     /// inner data lifetime. On owned, arc or cow tensors, the direct
     /// [`Tensor::axes_iter`] / [`TensorArc::axes_iter`] / [`TensorCow::axes_iter`]
-    /// forms are equivalent to `a.view().axes_iter(0)`.
+    /// forms are equivalent to `a.view().axes_iter(axes)`.
     ///
     /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
     ///
     /// # Parameters
     ///
-    /// - `axes`: the axis or axes to iterate along; negative values count from the back. Anything
-    ///   that converts into [`AxesIndex<isize>`][AxesIndex].
+    /// - `axes`: TryInto [`AxesIndex<isize>`][AxesIndex]: the axis or axes to iterate along;
+    ///   negative values count from the back.
+    ///
+    ///   - Overloads:
+    ///     - A single axis index (integer, e.g. `0` or `-1`): iterates along that axis, yielding
+    ///       one view per index.
+    ///     - A sequence of axes (tuple / `[int; N]` / `&[int]` / `Vec<int>`): iterates over their
+    ///       Cartesian product, yielding one view per index combination, with all listed axes
+    ///       removed.
+    ///     - An empty sequence (`()` or an empty list): yields exactly one whole-tensor view.
     ///
     /// # Examples
     ///
@@ -228,29 +259,19 @@ where
     /// # assert_eq!(rows, vec![vec![0, 1, 2], vec![3, 4, 5]]);
     /// ```
     ///
-    /// # Overload List
-    ///
-    /// `axes` accepts three input kinds with distinct results:
-    ///
-    /// - a single axis index (integer, e.g. `0` or `-1`) — iterates along that axis, yielding one
-    ///   (N-1)-dimensional view per index.
-    /// - a sequence of axes (tuple / `[int; N]` / `&[int]` / `Vec<int>`) — iterates over their
-    ///   Cartesian product, yielding one view per index combination (all listed axes removed).
-    /// - an empty sequence (`()` or an empty list) — yields exactly one whole-tensor view.
+    /// Several axes iterate over their Cartesian product, and an empty axis list yields the whole
+    /// tensor once:
     ///
     /// ```rust
     /// # use rstsr::prelude::*;
     /// # let mut device = DeviceCpu::default();
     /// # device.set_default_order(RowMajor);
     /// let a = rt::arange((6, &device)).into_shape([2, 3]);
-    /// println!("{}", a.view().axes_iter(0).next().unwrap());  // single axis
-    /// // [ 0 1 2]
     /// println!("{}", a.view().axes_iter([0, 1]).count());    // several axes
     /// // 6
     /// println!("{}", a.view().axes_iter(()).next().unwrap()); // empty axes
     /// // [[ 0 1 2]
     /// //  [ 3 4 5]]
-    /// # assert_eq!(format!("{}", a.view().axes_iter(0).next().unwrap()), "[ 0 1 2]");
     /// # assert_eq!(a.view().axes_iter([0, 1]).count(), 6);
     /// # assert_eq!(format!("{}", a.view().axes_iter(()).next().unwrap()), "[[ 0 1 2]\n [ 3 4 5]]");
     /// ```
@@ -258,7 +279,7 @@ where
     /// # Panics
     ///
     /// - Panics if any axis is out of range or repeated, if `axes` is `None`, or if the view is
-    ///   ManuallyDrop-backed (see [`TensorView::axes_iter_f`]).
+    ///   ManuallyDrop-backed.
     ///
     /// For a fallible version, use [`TensorView::axes_iter_f`].
     ///
@@ -389,6 +410,10 @@ impl<T, B> IterAxesMut<'_, T, B>
 where
     B: DeviceAPI<T>,
 {
+    /// Set the layout offset of the iterator.
+    ///
+    /// The new offset is not validated against the tensor layout; the caller must keep it
+    /// inside the data the iterator borrows.
     pub fn update_offset(&mut self, offset: usize) {
         // SAFETY: `offset` comes from the `IterLayout` iterator over the iterated axes
         // of the validated layout; inner layout + this offset addresses only elements
@@ -460,6 +485,13 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over mutable views of a tensor view along one or more axes with an explicit
+    /// traversal order (fallible).
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// See also [`TensorMut::axes_iter_mut_with_order`].
     pub fn axes_iter_mut_with_order_f<I>(self, axes: I, order: TensorIterOrder) -> Result<IterAxesMut<'a, T, B>>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -542,6 +574,9 @@ where
         Ok(iter)
     }
 
+    /// Iterate over mutable views of a tensor view along one or more axes (fallible).
+    ///
+    /// See also [`TensorMut::axes_iter_mut`].
     pub fn axes_iter_mut_f<I>(self, axes: I) -> Result<IterAxesMut<'a, T, B>>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -549,6 +584,21 @@ where
         self.axes_iter_mut_with_order_f(axes, TensorIterOrder::default())
     }
 
+    /// Iterate over mutable views of a tensor view along one or more axes with an explicit
+    /// traversal order.
+    ///
+    /// The accepted orders are `C`, `F`, `A`, `K`, and `G` (`G` currently behaves as `K`); any
+    /// other order is rejected.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the iterated axes are broadcasted (stride 0), because successive `&mut` views
+    ///   would alias one element, if any axis is out of range or repeated, if `axes` is `None`, or
+    ///   if the view is ManuallyDrop-backed.
+    ///
+    /// For a fallible version, use [`TensorMut::axes_iter_mut_with_order_f`].
+    ///
+    /// See also [`TensorMut::axes_iter_mut`].
     pub fn axes_iter_mut_with_order<I>(self, axes: I, order: TensorIterOrder) -> IterAxesMut<'a, T, B>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -580,6 +630,14 @@ where
     /// # assert_eq!(format!("{b}"), "[[ 1 1 1]\n [ 1 1 1]]");
     /// ```
     ///
+    /// # Panics
+    ///
+    /// - Panics if the iterated axes are broadcasted (stride 0), because successive `&mut` views
+    ///   would alias one element, if any axis is out of range or repeated, if `axes` is `None`, or
+    ///   if the view is ManuallyDrop-backed.
+    ///
+    /// For a fallible version, use [`TensorMut::axes_iter_mut_f`].
+    ///
     /// # See also
     ///
     /// [`TensorView::axes_iter`].
@@ -608,6 +666,10 @@ impl<T, B> IndexedIterAxesView<'_, T, B>
 where
     B: DeviceAPI<T>,
 {
+    /// Set the layout offset of the iterator.
+    ///
+    /// The new offset is not validated against the tensor layout; the caller must keep it
+    /// inside the data the iterator borrows.
     pub fn update_offset(&mut self, offset: usize) {
         // SAFETY: `offset` comes from the `IterLayout` iterator over the iterated axes
         // of the validated layout; inner layout + this offset addresses only elements
@@ -683,6 +745,12 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over views of a tensor view along one or more axes with their axis positions
+    /// and an explicit traversal order (fallible).
+    ///
+    /// Only the orders `C` and `F` are accepted.
+    ///
+    /// See also [`TensorView::indexed_axes_iter_with_order`].
     pub fn indexed_axes_iter_with_order_f<I>(
         &self,
         axes: I,
@@ -768,6 +836,10 @@ where
         Ok(iter)
     }
 
+    /// Iterate over views of a tensor view along one or more axes with their axis positions
+    /// (fallible).
+    ///
+    /// See also [`TensorView::indexed_axes_iter`].
     pub fn indexed_axes_iter_f<I>(&self, axes: I) -> Result<IndexedIterAxesView<'a, T, B>>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -780,6 +852,12 @@ where
         self.indexed_axes_iter_with_order_f(axes, order)
     }
 
+    /// Iterate over views of a tensor view along one or more axes with their axis positions
+    /// and an explicit traversal order.
+    ///
+    /// Only the orders `C` and `F` are accepted.
+    ///
+    /// See also [`TensorView::indexed_axes_iter`].
     pub fn indexed_axes_iter_with_order<I>(&self, axes: I, order: TensorIterOrder) -> IndexedIterAxesView<'a, T, B>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -787,12 +865,99 @@ where
         self.indexed_axes_iter_with_order_f(axes, order).rstsr_unwrap()
     }
 
-    /// Iterate over (position, view) pairs along the given axis of a tensor
-    /// view; see [`TensorView::axes_iter`] for the view-only policy.
+    /// Iterate over (position, view) pairs along one or more axes of a tensor view.
+    ///
+    /// <div class="warning">
+    ///
+    /// **Row/Column Major Notice**
+    ///
+    /// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of
+    /// device.
+    ///
+    /// </div>
+    ///
+    /// Each step yields the axis position and a view with the iterated axes removed. The traversal
+    /// follows the device default order (C under [`RowMajor`], F under [`ColMajor`]), unlike
+    /// [`TensorView::axes_iter`], which uses the process-wide [`TensorIterOrder::default`] order;
+    /// use [`TensorView::indexed_axes_iter_with_order`] to pin it. With a single iterated axis the
+    /// selected layout is one-dimensional, so the two orders coincide. See
+    /// [`order_semantics`](crate::order_semantics).
+    ///
+    /// # Parameters
+    ///
+    /// - `axes`: TryInto [`AxesIndex<isize>`][AxesIndex]: the axis or axes to iterate along, as in
+    ///   [`TensorView::axes_iter`].
+    ///
+    /// # Examples
+    ///
+    /// One axis yields the position and the corresponding row view:
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+    /// let rows: Vec<String> =
+    ///     a.view().indexed_axes_iter(0).map(|(idx, view)| format!("{idx:?} {view}")).collect();
+    /// println!("{}", rows.join("\n"));
+    /// // [0] [ 0 1 2]
+    /// // [1] [ 3 4 5]
+    /// # assert_eq!(rows.join("\n"), "[0] [ 0 1 2]\n[1] [ 3 4 5]");
+    /// ```
+    ///
+    /// ## Difference between [`RowMajor`] and [`ColMajor`]
+    ///
+    /// With several iterated axes the traversal follows the device default order:
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+    /// let cells: Vec<String> =
+    ///     a.view().indexed_axes_iter([0, 1]).map(|(idx, view)| format!("{idx:?} {view}")).collect();
+    /// println!("{}", cells.join("\n"));
+    /// // [0, 0] 0
+    /// // [0, 1] 1
+    /// // [0, 2] 2
+    /// // [1, 0] 3
+    /// // [1, 1] 4
+    /// // [1, 2] 5
+    /// # assert_eq!(cells.join("\n"), "[0, 0] 0\n[0, 1] 1\n[0, 2] 2\n[1, 0] 3\n[1, 1] 4\n[1, 2] 5");
+    ///
+    /// device.set_default_order(ColMajor);
+    /// let b = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+    /// let cells: Vec<String> =
+    ///     b.view().indexed_axes_iter([0, 1]).map(|(idx, view)| format!("{idx:?} {view}")).collect();
+    /// println!("{}", cells.join("\n"));
+    /// // [0, 0] 0
+    /// // [1, 0] 3
+    /// // [0, 1] 1
+    /// // [1, 1] 4
+    /// // [0, 2] 2
+    /// // [1, 2] 5
+    /// # assert_eq!(cells.join("\n"), "[0, 0] 0\n[1, 0] 3\n[0, 1] 1\n[1, 1] 4\n[0, 2] 2\n[1, 2] 5");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// - Panics if any axis is out of range or repeated, if `axes` is `None`, or if the view is
+    ///   ManuallyDrop-backed.
+    ///
+    /// For a fallible version, use [`TensorView::indexed_axes_iter_f`].
     ///
     /// # See also
     ///
-    /// [`TensorView::axes_iter`].
+    /// ## Related functions in RSTSR
+    ///
+    /// - [`TensorView::axes_iter`]: the same iteration without the axis positions.
+    ///
+    /// ## Variants of this function
+    ///
+    /// - [`TensorView::indexed_axes_iter_f`]: fallible version.
+    /// - [`TensorView::indexed_axes_iter_with_order`] /
+    ///   [`TensorView::indexed_axes_iter_with_order_f`]: explicit traversal order.
+    /// - [`TensorMut::indexed_axes_iter_mut`]: mutable views.
     pub fn indexed_axes_iter<I>(&self, axes: I) -> IndexedIterAxesView<'a, T, B>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -818,6 +983,10 @@ impl<T, B> IndexedIterAxesMut<'_, T, B>
 where
     B: DeviceAPI<T>,
 {
+    /// Set the layout offset of the iterator.
+    ///
+    /// The new offset is not validated against the tensor layout; the caller must keep it
+    /// inside the data the iterator borrows.
     pub fn update_offset(&mut self, offset: usize) {
         // SAFETY: `offset` comes from the `IterLayout` iterator over the iterated axes
         // of the validated layout; inner layout + this offset addresses only elements
@@ -893,6 +1062,15 @@ where
     D: DimAPI,
     B: DeviceAPI<T, Raw = Vec<T>>,
 {
+    /// Iterate over mutable views of a tensor view along one or more axes with their axis
+    /// positions and an explicit traversal order (fallible).
+    ///
+    /// Unlike [`TensorView::indexed_axes_iter_with_order_f`], this constructor does not reject
+    /// `A`, `K`, or `G`: `C`, `F`, and `A` report axis positions in the iterated-axes order (`A`
+    /// uses the build's default order), while `K` and `G` can report positions in a permuted axis
+    /// order when two or more axes are iterated. `B` is rejected.
+    ///
+    /// See also [`TensorMut::indexed_axes_iter_mut_with_order`].
     pub fn indexed_axes_iter_mut_with_order_f<I>(
         self,
         axes: I,
@@ -978,6 +1156,10 @@ where
         Ok(iter)
     }
 
+    /// Iterate over mutable views of a tensor view along one or more axes with their axis
+    /// positions (fallible).
+    ///
+    /// See also [`TensorMut::indexed_axes_iter_mut`].
     pub fn indexed_axes_iter_mut_f<I>(self, axes: I) -> Result<IndexedIterAxesMut<'a, T, B>>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -990,6 +1172,23 @@ where
         self.indexed_axes_iter_mut_with_order_f(axes, order)
     }
 
+    /// Iterate over mutable views of a tensor view along one or more axes with their axis
+    /// positions and an explicit traversal order.
+    ///
+    /// Unlike [`TensorView::indexed_axes_iter_with_order_f`], this constructor does not reject
+    /// `A`, `K`, or `G`: `C`, `F`, and `A` report axis positions in the iterated-axes order (`A`
+    /// uses the build's default order), while `K` and `G` can report positions in a permuted axis
+    /// order when two or more axes are iterated. `B` is rejected.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the iterated axes are broadcasted (stride 0), because successive `&mut` views
+    ///   would alias one element, if any axis is out of range or repeated, if `axes` is `None`, or
+    ///   if the view is ManuallyDrop-backed.
+    ///
+    /// For a fallible version, use [`TensorMut::indexed_axes_iter_mut_with_order_f`].
+    ///
+    /// See also [`TensorMut::indexed_axes_iter_mut`].
     pub fn indexed_axes_iter_mut_with_order<I>(self, axes: I, order: TensorIterOrder) -> IndexedIterAxesMut<'a, T, B>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -997,13 +1196,97 @@ where
         self.indexed_axes_iter_mut_with_order_f(axes, order).rstsr_unwrap()
     }
 
-    /// Mutable iteration over (position, view) pairs along the given axis of
-    /// a mutable tensor view; see [`TensorView::indexed_axes_iter`] for the
-    /// view-only policy.
+    /// Mutable iteration over (position, view) pairs along one or more axes of a mutable tensor
+    /// view.
+    ///
+    /// <div class="warning">
+    ///
+    /// **Row/Column Major Notice**
+    ///
+    /// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of
+    /// device.
+    ///
+    /// </div>
+    ///
+    /// Each step yields the axis position and a mutable view with the iterated axes removed. The
+    /// traversal follows the device default order (C under [`RowMajor`], F under [`ColMajor`]),
+    /// unlike [`TensorMut::axes_iter_mut`]; see [`TensorView::indexed_axes_iter`]. With a single
+    /// iterated axis the two orders coincide.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+    /// let mut order = vec![];
+    /// for (step, (idx, mut view)) in c.view_mut().indexed_axes_iter_mut([0, 1]).enumerate() {
+    ///     order.push(format!("{step} {idx:?}"));
+    ///     view.fill(step as i32);
+    /// }
+    /// println!("{}", order.join("\n"));
+    /// // 0 [0, 0]
+    /// // 1 [0, 1]
+    /// // 2 [0, 2]
+    /// // 3 [1, 0]
+    /// // 4 [1, 1]
+    /// // 5 [1, 2]
+    /// println!("{c}");
+    /// // [[ 0 1 2]
+    /// //  [ 3 4 5]]
+    /// # assert_eq!(order.join("\n"), "0 [0, 0]\n1 [0, 1]\n2 [0, 2]\n3 [1, 0]\n4 [1, 1]\n5 [1, 2]");
+    /// # assert_eq!(format!("{c}"), "[[ 0 1 2]\n [ 3 4 5]]");
+    /// ```
+    ///
+    /// ## Difference between [`RowMajor`] and [`ColMajor`]
+    ///
+    /// Under [`ColMajor`] the same writes land in column-major traversal order:
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(ColMajor);
+    /// let mut c: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+    /// let mut order = vec![];
+    /// for (step, (idx, mut view)) in c.view_mut().indexed_axes_iter_mut([0, 1]).enumerate() {
+    ///     order.push(format!("{step} {idx:?}"));
+    ///     view.fill(step as i32);
+    /// }
+    /// println!("{}", order.join("\n"));
+    /// // 0 [0, 0]
+    /// // 1 [1, 0]
+    /// // 2 [0, 1]
+    /// // 3 [1, 1]
+    /// // 4 [0, 2]
+    /// // 5 [1, 2]
+    /// println!("{c}");
+    /// // [[ 0 2 4]
+    /// //  [ 1 3 5]]
+    /// # assert_eq!(order.join("\n"), "0 [0, 0]\n1 [1, 0]\n2 [0, 1]\n3 [1, 1]\n4 [0, 2]\n5 [1, 2]");
+    /// # assert_eq!(format!("{c}"), "[[ 0 2 4]\n [ 1 3 5]]");
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the iterated axes are broadcasted (stride 0), because successive `&mut` views
+    ///   would alias one element, if any axis is out of range or repeated, if `axes` is `None`, or
+    ///   if the view is ManuallyDrop-backed.
+    ///
+    /// For a fallible version, use [`TensorMut::indexed_axes_iter_mut_f`].
     ///
     /// # See also
     ///
-    /// [`TensorView::axes_iter`].
+    /// ## Related functions in RSTSR
+    ///
+    /// - [`TensorView::indexed_axes_iter`]: the immutable form.
+    /// - [`TensorMut::axes_iter_mut`]: mutable views without the axis positions.
+    ///
+    /// ## Variants of this function
+    ///
+    /// - [`TensorMut::indexed_axes_iter_mut_f`]: fallible version.
+    /// - [`TensorMut::indexed_axes_iter_mut_with_order`] /
+    ///   [`TensorMut::indexed_axes_iter_mut_with_order_f`]: explicit traversal order.
     pub fn indexed_axes_iter_mut<I>(self, axes: I) -> IndexedIterAxesMut<'a, T, B>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,

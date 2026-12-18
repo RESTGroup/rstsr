@@ -23,9 +23,9 @@ impl<S> TensorBase<S, Ix2> {
     /// `max(1, ncol)` (such a layout overlaps elements and is not a valid
     /// BLAS operand).
     ///
-    /// An axis of length 0 or 1 carries no stride information, so a row
-    /// vector or an empty matrix reports the minimal legal leading dimension
-    /// `max(1, ncol)`.
+    /// A row count of 0 or 1 carries no stride information, so such a layout
+    /// reports the minimal legal leading dimension `max(1, ncol)`; an empty
+    /// matrix with more rows reports its row stride as usual.
     pub fn ld_row(&self) -> Option<usize> {
         if !self.c_prefer() {
             return None;
@@ -51,9 +51,9 @@ impl<S> TensorBase<S, Ix2> {
     /// `max(1, nrow)` (such a layout overlaps elements and is not a valid
     /// BLAS operand).
     ///
-    /// An axis of length 0 or 1 carries no stride information, so a column
-    /// vector or an empty matrix reports the minimal legal leading dimension
-    /// `max(1, nrow)`.
+    /// A column count of 0 or 1 carries no stride information, so such a
+    /// layout reports the minimal legal leading dimension `max(1, nrow)`; an
+    /// empty matrix with more columns reports its column stride as usual.
     pub fn ld_col(&self) -> Option<usize> {
         if !self.f_prefer() {
             return None;

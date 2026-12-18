@@ -6,13 +6,26 @@ use crate::prelude_dev::*;
 /* #region assign */
 
 /// API trait backing [`assign`].
+///
+/// Implemented for every mutable tensor with a source on the same backend; the source may be
+/// owned or borrowed (see [`assign`] for the full contract).
 pub trait TensorAssignAPI<TRB> {
+    /// Assign the values of `b` into `a` (fallible).
+    ///
+    /// See also [`assign_f`](assign_f()).
     fn assign_f(a: &mut Self, b: TRB) -> Result<()>;
+
+    /// Assign the values of `b` into `a`.
+    ///
+    /// See also [`assign`](assign()).
     fn assign(a: &mut Self, b: TRB) {
         Self::assign_f(a, b).rstsr_unwrap()
     }
 }
 
+/// Assign the values of `b` into `a` (fallible).
+///
+/// See also [`assign`].
 pub fn assign_f<TRA, TRB>(a: &mut TRA, b: TRB) -> Result<()>
 where
     TRA: TensorAssignAPI<TRB>,
@@ -149,7 +162,8 @@ where
 ///
 /// - Array-API: `x[...] = value` ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html))
 /// - NumPy: `a[...] = b` ([`numpy.indexing`](https://numpy.org/doc/stable/user/basics.indexing.html))
-/// - RSTSR: `rt::assign(&mut a, &b)` or method `a.assign(&b)`; the dtype cast is implicit.
+/// - RSTSR: the free function `assign(&mut a, &b)` of `tensor::assignment` (not re-exported in the
+///   prelude) or the method `a.assign(&b)`; the dtype cast is implicit.
 ///
 /// Under [`RowMajor`], whole-tensor assignment follows NumPy's `a[...] = b`
 /// acceptance, including NumPy's legacy leading-unit strip for rank-adding
@@ -290,6 +304,9 @@ impl<S, D> TensorBase<S, D>
 where
     D: DimAPI,
 {
+    /// Assign the values of `b` into `a` (fallible).
+    ///
+    /// See also [`assign_f`](assign_f()).
     pub fn assign_f<TRB>(&mut self, b: TRB) -> Result<()>
     where
         Self: TensorAssignAPI<TRB>,
@@ -297,6 +314,9 @@ where
         assign_f(self, b)
     }
 
+    /// Assign the values of `b` into `a`.
+    ///
+    /// See also [`assign`](assign()).
     pub fn assign<TRB>(&mut self, b: TRB)
     where
         Self: TensorAssignAPI<TRB>,
@@ -310,13 +330,26 @@ where
 /* #region fill */
 
 /// API trait backing [`fill`].
+///
+/// Implemented for every mutable tensor with a scalar source (see [`fill`] for the full
+/// contract).
 pub trait TensorFillAPI<T> {
+    /// Fill the tensor with a scalar value (fallible).
+    ///
+    /// See also [`fill_f`](fill_f()).
     fn fill_f(a: &mut Self, b: T) -> Result<()>;
+
+    /// Fill the tensor with a scalar value.
+    ///
+    /// See also [`fill`](fill()).
     fn fill(a: &mut Self, b: T) {
         Self::fill_f(a, b).rstsr_unwrap()
     }
 }
 
+/// Fill the tensor with a scalar value (fallible).
+///
+/// See also [`fill`].
 pub fn fill_f<TRA, T>(a: &mut TRA, b: T) -> Result<()>
 where
     TRA: TensorFillAPI<T>,
@@ -353,7 +386,8 @@ where
 /// # Notes of API accordance
 ///
 /// - NumPy: `a.fill(value)` ([`ndarray.fill`](https://numpy.org/doc/stable/reference/generated/numpy.ndarray.fill.html))
-/// - RSTSR: `rt::fill(&mut a, v)` or method `a.fill(v)`.
+/// - RSTSR: the free function `fill(&mut a, v)` of `tensor::assignment` (not re-exported in the
+///   prelude) or the method `a.fill(v)`.
 ///
 /// # Panics
 ///
@@ -403,6 +437,9 @@ impl<S, D> TensorBase<S, D>
 where
     D: DimAPI,
 {
+    /// Fill the tensor with a scalar value (fallible).
+    ///
+    /// See also [`fill_f`](fill_f()).
     pub fn fill_f<T>(&mut self, b: T) -> Result<()>
     where
         Self: TensorFillAPI<T>,
@@ -410,6 +447,9 @@ where
         fill_f(self, b)
     }
 
+    /// Fill the tensor with a scalar value.
+    ///
+    /// See also [`fill`](fill()).
     pub fn fill<T>(&mut self, b: T)
     where
         Self: TensorFillAPI<T>,

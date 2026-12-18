@@ -24,6 +24,9 @@ where
     Mut(TensorMut<'a, T, B, D>),
     /// Mutable view of non-compact data, paired with a pre-allocated compact
     /// owned tensor to gather into when ownership is required.
+    ///
+    /// The owned tensor is the working buffer: reads and writes go through it,
+    /// and [`TensorMutable::clone_to_mut`] writes it back into the mutable view.
     ToBeCloned(TensorMut<'a, T, B, D>, Tensor<T, B, D>),
 }
 
@@ -85,6 +88,9 @@ where
     D: DimAPI,
     B: DeviceAPI<T> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, D>,
 {
+    /// Write the working buffer of a [`TensorMutable::ToBeCloned`] back into its mutable view.
+    ///
+    /// The other variants are returned unchanged.
     pub fn clone_to_mut(self) -> Self {
         match self {
             TensorMutable::ToBeCloned(mut arr_view, arr_owned) => {
@@ -95,6 +101,7 @@ where
         }
     }
 
+    /// Reverse the axes of the tensor (see [`into_reverse_axes`]).
     pub fn into_reverse_axes(self) -> Self {
         match self {
             TensorMutable::Owned(t) => TensorMutable::Owned(t.into_reverse_axes()),
@@ -105,18 +112,22 @@ where
         }
     }
 
+    /// Whether the layout prefers the column-major order (see [`TensorAny::f_prefer`]).
     pub fn f_prefer(&self) -> bool {
         self.view().f_prefer()
     }
 
+    /// Whether the layout prefers the row-major order (see [`TensorAny::c_prefer`]).
     pub fn c_prefer(&self) -> bool {
         self.view().c_prefer()
     }
 
+    /// Whether the layout is column-major contiguous (see [`TensorAny::f_contig`]).
     pub fn f_contig(&self) -> bool {
         self.view().f_contig()
     }
 
+    /// Whether the layout is row-major contiguous (see [`TensorAny::c_contig`]).
     pub fn c_contig(&self) -> bool {
         self.view().c_contig()
     }
@@ -129,6 +140,7 @@ where
     B: DeviceAPI<T> + DeviceRawAPI<MaybeUninit<T>> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, D>,
     <B as DeviceRawAPI<T>>::Raw: Clone,
 {
+    /// Clone the visible elements into a new owned tensor (see [`TensorAny::to_owned`]).
     pub fn to_owned(&self) -> Tensor<T, B, D> {
         match self {
             TensorMutable::Owned(t) => t.to_owned(),
@@ -144,6 +156,7 @@ where
     D: DimAPI,
     B: DeviceAPI<T> + DeviceCreationAnyAPI<T> + OpAssignAPI<T, D>,
 {
+    /// Convert the dimensionality of the tensor (fallible; see [`TensorAny::into_dim_f`]).
     pub fn into_dim_f<D2>(self) -> Result<TensorMutable<'a, T, B, D2>>
     where
         D: DimIntoAPI<D2>,
@@ -158,6 +171,7 @@ where
         }
     }
 
+    /// Convert the dimensionality of the tensor (see [`TensorAny::into_dim`]).
     pub fn into_dim<D2>(self) -> TensorMutable<'a, T, B, D2>
     where
         D: DimIntoAPI<D2>,

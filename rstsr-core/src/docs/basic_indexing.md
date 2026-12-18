@@ -31,26 +31,12 @@ The fallible forms return `Result` (see
 
 This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 
-# Overloads Table
+# Call forms
 
 The `index` argument accepts anything convertible into
-[`AxesIndex<Indexer>`]. Two layers of overloading exist: the form of
-the *whole* index, and the type of each *per-axis indexer* inside it.
-
-## Per-axis indexers
-
-Each axis can be indexed by one of the following. Inside tuples and the
-[`s!`] macro, different indexer types can be mixed freely.
-
-| Per-axis indexer | Written as | Effect on the axis |
-|--|--|--|
-| Rust range | `1..4`, `1..`, `..4`, `..` | kept, narrowed (Python slicing rules) |
-| stepped slice ([`slice!`] macro) | `slice!(1, 7, 2)`, `slice!(None, None, -1)` | kept, strided; a negative step reverses the axis |
-| integer (`i32`/`isize`/`usize`, ...) | `2`, `-1` | one position selected, **axis dropped** |
-| `None` (or [`NewAxis`]) | `None` | new axis of size 1 inserted |
-| [`Ellipsis`] | `Ellipsis` | expands to as many `..` as needed |
-
-## Whole-index forms
+[`AxesIndex<Indexer>`]. The outer container decides how many axes are
+addressed; the per-axis indexer kinds inside it are listed under
+[`index`](#parameters).
 
 - `m.i((.., 1..3))`: a tuple of 1 to 10 per-axis indexers, one per axis.
   Fewer indexers than axes means the trailing axes are taken in full (as in
@@ -67,8 +53,17 @@ Each axis can be indexed by one of the following. Inside tuples and the
 # Parameters
 
 - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the tensor to slice.
-- `index`: the per-axis indexers; see the
-  [#Overloads Table](#overloads-table) for all accepted forms.
+- `index`: the per-axis indexers, in one of the [#Call forms](#call-forms).
+  Inside tuples and the [`s!`] macro, different indexer kinds can be mixed
+  freely.
+
+  | Per-axis indexer | Written as | Effect on the axis |
+  |--|--|--|
+  | Rust range | `1..4`, `1..`, `..4`, `..` | kept, narrowed (Python slicing rules) |
+  | stepped slice ([`slice!`] macro) | `slice!(1, 7, 2)`, `slice!(None, None, -1)` | kept, strided; a negative step reverses the axis |
+  | integer (`usize`/`isize`/`u32`/`i32`/`u64`/`i64`) | `2`, `-1` | one position selected, **axis dropped** |
+  | `None` (or [`NewAxis`]) | `None` | new axis of size 1 inserted |
+  | [`Ellipsis`] | `Ellipsis` | expands to as many `..` as needed |
 
 # Returns
 
@@ -159,58 +154,6 @@ println!("{}", m.i((.., slice!(None, None, 2))));
 // [[ 0 2]
 //  [ 4 6]
 //  [ 8 10]]
-```
-
-# Overload List
-
-The `index` argument accepts anything convertible into
-[`AxesIndex<Indexer>`]; the accepted forms are:
-
-- a single per-axis indexer, applied to the first axis: an integer (selects one
-  position, dropping the axis), a Rust range (`1..4`) or a stepped [`slice!`]
-  (narrows the axis), `None`/[`NewAxis`] (inserts a size-1 axis), or
-  [`Ellipsis`] (as many whole axes as needed);
-- a tuple of 1 to 10 per-axis indexers, one per axis, mixing any of the above
-  (trailing axes are taken whole);
-- the [`s!`] macro, producing `&[Indexer]` (runtime values and mixed indexer
-  types);
-- an array or `Vec` of one homogeneous indexer type (useful when the number of
-  indexers is known only at runtime).
-
-```rust
-# use rstsr::prelude::*;
-# let mut device = DeviceCpu::default();
-# device.set_default_order(RowMajor);
-let a = rt::arange((10, &device));
-println!("{}", a.i(2));               // integer: axis dropped
-// 2
-println!("{}", a.i(1..4));            // range: axis narrowed
-// [ 1 2 3]
-println!("{}", a.i(slice!(1, 7, 2))); // stepped slice
-// [ 1 3 5]
-
-let m = rt::arange((12, &device)).into_shape([3, 4]);
-println!("{}", m.i((1..3, ..)));      // tuple of indexers
-// [[ 4 5 6 7]
-//  [ 8 9 10 11]]
-println!("{}", m.i(s![1, 2]));        // s! macro
-// 6
-
-let b = rt::arange((24, &device)).into_shape([2, 3, 4]);
-println!("{:?}", b.i((None, 1)).shape());     // None: new axis
-// [1, 3, 4]
-println!("{:?}", b.i((Ellipsis, 2)).shape()); // Ellipsis
-// [2, 3]
-let idx: Vec<isize> = vec![1, -1, 2];
-println!("{}", b.i(idx.clone()));     // Vec of indexers (consumed by value)
-// 22
-# assert_eq!(format!("{}", a.i(2)), "2");
-# assert_eq!(format!("{}", a.i(1..4)), "[ 1 2 3]");
-# assert_eq!(format!("{}", a.i(slice!(1, 7, 2))), "[ 1 3 5]");
-# assert_eq!(m.i(s![1, 2]).to_scalar(), 6);
-# assert_eq!(b.i((None, 1)).shape(), &[1, 3, 4]);
-# assert_eq!(b.i((Ellipsis, 2)).shape(), &[2, 3]);
-# assert_eq!(b.i(idx).to_scalar(), 22);
 ```
 
 # Elaborated examples
@@ -477,7 +420,8 @@ broadcasted destination views are rejected without writing. See
 ## Indexing with runtime values
 
 Indexers do not have to be literals: tuples accept runtime values of any
-integer type directly, so computed positions plug in as-is. The [`s!`] macro
+supported integer type (`usize`, `isize`, `u32`, `i32`, `u64`, `i64`) directly,
+so computed positions plug in as-is; other integer types need a cast. The [`s!`] macro
 is equally accepted. Reach for an owned `Vec` (not `&Vec`) of one integer
 type only when the *number* of indexers is itself unknown at compile time,
 since tuple arities top out at 10:
@@ -629,13 +573,13 @@ error[E0716]: temporary value dropped while borrowed
 # Notes of API accordance
 
 - Array-API: basic indexing via `x[indices]` (`__getitem__`) ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html))
-- NumPy: basic slicing and indexing, `x[1:4]`, `x[2]`, `x[:, None]` ([`numpy basics.indexing`](https://numpy.org/doc/stable/user/basics.indexing.html#basic-slicing-and-indexing))
+- NumPy: basic slicing and indexing, `x[1:4]`, `x[2]`, `x[:, None]` ([`numpy basics.indexing`](https://numpy.org/doc/stable/user/basics.indexing.html#basic-indexing))
 - RSTSR: `tensor.i(index)` (preferred), `tensor.slice(index)`, or `rt::slice(&tensor, index)`.
 
 RSTSR implements NumPy's basic-indexing semantics (positional per-axis
 indexers, negative bounds, clamping, integer-axis removal, `None`/`Ellipsis`
-placement, fewer indexers than axes) and every rule verified against NumPy
-2.5.2 matches. The surface differs, being Rust instead of bracket syntax:
+placement, fewer indexers than axes); the rules exercised by the doc tests
+match NumPy 2.5.2. The surface differs, being Rust instead of bracket syntax:
 
 - Indexers are function arguments - a tuple of per-axis indexers, or a single
   indexer - rather than comma-separated entries inside `[]`. Stepped slices
@@ -644,8 +588,16 @@ placement, fewer indexers than axes) and every rule verified against NumPy
 - Inclusive bounds (`1..=4`) are not supported; ends are exclusive as in
   Python (`1..5`).
 - `None` is the new-axis marker and the only meaningful `Option` value: a
-  `Some(n)` indexer compiles but always panics. The named forms [`NewAxis`]
-  and [`Ellipsis`] also exist.
+  `Some(n)` indexer (an `Option<usize>`) compiles but always panics. The named
+  forms [`NewAxis`] and [`Ellipsis`] also exist.
+- Integer indexers accept `usize`, `isize`, `u32`, `i32`, `u64`, and `i64`;
+  other integer types need a cast.
+- The `[]` operator ([`Index`]) is scalar element access with one index per
+  axis (`a[[1, 2]]` reads one element), whereas NumPy's `a[[1, 2]]` selects
+  rows 1 and 2; use [`array_index`] for index-array selection. The operator
+  exists only for the host-backed tensor aliases (`Tensor`, `TensorView`,
+  `TensorViewMut`, `TensorCow` with a `Vec<T>` buffer); use
+  [`TensorAny::get_index`] on other backends.
 - Slicing returns a dynamic-dimensionality view ([`TensorView`] with `IxD`).
 
 # Panics
@@ -667,7 +619,7 @@ For a fallible version, use [`slice_f`].
 
 ## Similar function from other crates/libraries
 
-- NumPy: [basic indexing](https://numpy.org/doc/stable/user/basics.indexing.html#basic-slicing-and-indexing)
+- NumPy: [basic indexing](https://numpy.org/doc/stable/user/basics.indexing.html#basic-indexing)
 - rust `ndarray`: [`ArrayBase::slice`](https://docs.rs/ndarray/latest/ndarray/struct.ArrayBase.html#method.slice)
   (ndarray's `s![]` macro is the namesake of rstsr's [`s!`])
 

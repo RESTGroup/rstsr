@@ -1,5 +1,9 @@
-//! Advanced indexing related tensor manipulations: one-axis gathers (by an
-//! integer list or an index tensor) and whole-tensor boolean-mask selection.
+//! Advanced indexing related tensor manipulations.
+//!
+//! - One-axis gathers by a host index list: [`index_select`], [`take`], and [`bool_select`].
+//! - Along-axis gather and scatter by an index tensor: [`take_along_axis`] and [`put_along_axis`].
+//! - Whole-tensor boolean-mask selection and assignment: [`mask_select`], [`mask_fill`],
+//!   [`mask_assign`], and the host-index setter [`index_put`].
 //!
 //! Array indexing (*fancy indexing*, integer index arrays possibly mixed with
 //! basic indexers) lives in [`array_index`].
@@ -59,23 +63,27 @@ where
 ///
 /// The output has the same shape as the input except on `axis`, whose length
 /// becomes `indices.len()`. Entries may repeat, and negative values count from
-/// the back. The output is an owned tensor, contiguous in the device default
-/// order.
+/// the back.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
 /// - `axis`: the axis to index along; negative values count from the back.
-/// - `indices`: the indices to select, anything that converts into [`AxesIndex<isize>`][AxesIndex]
-///   (array, vector, or slice of integers).
+/// - `indices`: TryInto [`AxesIndex<isize>`][AxesIndex]: the positions to select along `axis`.
+///
+///   - Overloads:
+///     - An array, [`Vec`], or slice of integers: select those positions.
+///     - A single integer: select that one position along `axis`, as a one-element list does.
+///   - Negative values count from the back; a repeated entry repeats the selected slice.
+///   - `None` is not an accepted form (it panics); `Some(n)` is a single index.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, D>`][`Tensor`]: the gathered tensor, owning its data.
+/// - [`Tensor<T, B, D>`][`Tensor`]: the gathered tensor, owning its data and contiguous in the
+///   device default order.
 ///
 /// # Examples
 ///
@@ -106,34 +114,6 @@ where
 /// # assert_eq!(format!("{}", rt::index_select(&a, 0, [-1])), "[[ 8 9 10 11]]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `index_select(&tensor, axis, indices)` — an array, slice, or [`Vec`] of integers: select those
-///   positions.
-/// - `index_select(&tensor, axis, index)` — a single integer: select that one position along
-///   `axis`.
-///
-/// Negative values count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((12, &device)).into_shape([3, 4]);
-/// println!("{}", rt::index_select(&a, 0, [0, 2]));     // array of indices
-/// // [[ 0 1 2 3]
-/// //  [ 8 9 10 11]]
-/// println!("{}", rt::index_select(&a, 1, vec![3, 1])); // Vec of indices
-/// // [[ 3 1]
-/// //  [ 7 5]
-/// //  [ 11 9]]
-/// println!("{}", rt::index_select(&a, 0, -1));         // single integer
-/// // [[ 8 9 10 11]]
-/// # assert_eq!(format!("{}", rt::index_select(&a, 0, [0, 2])), "[[ 0 1 2 3]\n [ 8 9 10 11]]");
-/// # assert_eq!(format!("{}", rt::index_select(&a, 1, vec![3, 1])), "[[ 3 1]\n [ 7 5]\n [ 11 9]]");
-/// # assert_eq!(format!("{}", rt::index_select(&a, 0, -1)), "[[ 8 9 10 11]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - PyTorch: `torch.index_select(input, dim, index)` ([`torch.index_select`](https://docs.pytorch.org/docs/stable/generated/torch.index_select.html))
@@ -144,6 +124,7 @@ where
 ///
 /// - Panics if `axis` is out of range, or if any index (after resolving negative values) is out of
 ///   bound on `axis`.
+/// - Panics if `indices` is `None`.
 ///
 /// For a fallible version, use [`index_select_f`].
 ///
@@ -159,6 +140,7 @@ where
 ///
 /// - [`take`]: the same operation with NumPy's argument order.
 /// - [`bool_select`]: select by boolean mask.
+/// - [`index_put`]: the scatter that inverts this gather.
 /// - [`Tensor::i`](Tensor::i), [`slice`](slice()): basic indexing (views).
 ///
 /// ## Variants of this function
@@ -196,20 +178,25 @@ where
 /// The same operation as [`index_select`] (indices may repeat, negative values
 /// count from the back), with NumPy's argument order: `indices` before `axis`.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
-/// - `indices`: the indices to take, anything that converts into [`AxesIndex<isize>`][AxesIndex]
-///   (array, vector, or slice of integers).
+/// - `indices`: TryInto [`AxesIndex<isize>`][AxesIndex]: the positions to take along `axis`.
+///
+///   - Overloads:
+///     - An array, [`Vec`], or slice of integers: take those positions.
+///     - A single integer: take that one position along `axis`, as a one-element list does.
+///   - Negative values count from the back; a repeated entry repeats the taken slice.
+///   - `None` is not an accepted form (it panics); `Some(n)` is a single index.
 /// - `axis`: the axis to take along; negative values count from the back.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, D>`][`Tensor`]: the gathered tensor, owning its data.
+/// - [`Tensor<T, B, D>`][`Tensor`]: the gathered tensor, owning its data and contiguous in the
+///   device default order.
 ///
 /// # Examples
 ///
@@ -224,32 +211,6 @@ where
 /// # assert_eq!(format!("{}", rt::take(&a, [0, 2], 0)), "[[ 0 1 2 3]\n [ 8 9 10 11]]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `take(&tensor, indices, axis)` — an array, slice, or [`Vec`] of integers: take those
-///   positions.
-/// - `take(&tensor, index, axis)` — a single integer: take that one position along `axis`.
-///
-/// Negative values count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((12, &device)).into_shape([3, 4]);
-/// println!("{}", rt::take(&a, [0, 2], 0));      // array of indices
-/// // [[ 0 1 2 3]
-/// //  [ 8 9 10 11]]
-/// println!("{}", rt::take(&a, vec![3, 1], -1)); // Vec of indices, negative axis
-/// // [[ 3 1]
-/// //  [ 7 5]
-/// //  [ 11 9]]
-/// println!("{}", rt::take(&a, -1, 0));          // single integer
-/// // [[ 8 9 10 11]]
-/// # assert_eq!(format!("{}", rt::take(&a, vec![3, 1], -1)), "[[ 3 1]\n [ 7 5]\n [ 11 9]]");
-/// # assert_eq!(format!("{}", rt::take(&a, -1, 0)), "[[ 8 9 10 11]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `take(x, indices, /, *, axis=None)` ([`take`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.take.html))
@@ -257,10 +218,14 @@ where
 /// - RSTSR: `rt::take(&tensor, indices, axis)`; `axis` is mandatory (no flattened whole-tensor
 ///   form), and `mode`/`out` are not supported.
 ///
+/// NumPy expands n-dimensional `indices` into the result shape; RSTSR takes a one-dimensional
+/// host index list (or a single integer), so the result only grows along `axis`.
+///
 /// # Panics
 ///
 /// - Panics if `axis` is out of range, or if any index (after resolving negative values) is out of
 ///   bound on `axis`.
+/// - Panics if `indices` is `None`.
 ///
 /// For a fallible version, use [`take_f`].
 ///
@@ -309,9 +274,7 @@ where
     /// Returns a new tensor, which indexes the input tensor along dimension
     /// `axis` using the entries in `indices`.
     ///
-    /// # See also
-    ///
-    /// This function should be similar to PyTorch's [`torch.index_select`](https://docs.pytorch.org/docs/stable/generated/torch.index_select.html).
+    /// See also [`index_select`](index_select()).
     pub fn index_select<I>(&self, axis: isize, indices: I) -> Tensor<T, B, D>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -319,6 +282,9 @@ where
         index_select(self, axis, indices)
     }
 
+    /// Take elements from a tensor along an axis.
+    ///
+    /// See also [`take_f`](take_f()).
     pub fn take_f<I>(&self, indices: I, axis: isize) -> Result<Tensor<T, B, D>>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -326,11 +292,9 @@ where
         take_f(self, indices, axis)
     }
 
-    /// Take elements from an array along an axis.
+    /// Take elements from a tensor along an axis.
     ///
-    /// # See also
-    ///
-    /// [Python Array API standard: take](https://data-apis.org/array-api/latest/API_specification/generated/array_api.take.html#array_api.take)
+    /// See also [`take`](take()).
     pub fn take<I>(&self, indices: I, axis: isize) -> Tensor<T, B, D>
     where
         I: TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -371,23 +335,27 @@ where
 /// using the boolean entries in `mask`.
 ///
 /// Positions where `mask` is true are selected along `axis`; the output length
-/// on `axis` equals the number of true entries. The output is an owned tensor,
-/// contiguous in the device default order.
+/// on `axis` equals the number of true entries.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
 /// - `axis`: the axis to select along; negative values count from the back.
-/// - `mask`: boolean flags, anything that converts into [`AxesIndex<bool>`][AxesIndex] (array,
-///   vector, or slice of `bool`); each `true` entry selects its position on `axis`.
+/// - `mask`: TryInto [`AxesIndex<bool>`][AxesIndex]: the boolean flags along `axis`; each `true`
+///   entry selects its position on `axis`.
+///
+///   - Overloads:
+///     - An array, [`Vec`], or slice of `bool`: one flag per position on `axis`.
+///     - A single `bool`: one flag, selecting position `0` when true and nothing when false.
+///   - The mask is applied as an index list, so it need not fill the axis.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, D>`][`Tensor`]: the selected tensor, owning its data.
+/// - [`Tensor<T, B, D>`][`Tensor`]: the selected tensor, owning its data and contiguous in the
+///   device default order.
 ///
 /// # Examples
 ///
@@ -403,38 +371,16 @@ where
 /// # assert_eq!(format!("{}", rt::bool_select(&a, 1, [true, false, true, false])), "[[ 0 2]\n [ 4 6]\n [ 8 10]]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `bool_select(&tensor, axis, mask)` — an array, slice, or [`Vec`] of `bool`, one entry per
-///   position on `axis`.
-/// - `bool_select(&tensor, axis, flag)` — a single `bool`: one flag (position `0` when true).
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((12, &device)).into_shape([3, 4]);
-/// println!("{}", rt::bool_select(&a, 1, [true, false, true, false])); // array of bool
-/// // [[ 0 2]
-/// //  [ 4 6]
-/// //  [ 8 10]]
-/// let m: Vec<bool> = vec![true, false, false];
-/// println!("{}", rt::bool_select(&a, 0, m)); // Vec of bool
-/// // [[ 0 1 2 3]]
-/// # assert_eq!(format!("{}", rt::bool_select(&a, 0, vec![true, false, false])), "[[ 0 1 2 3]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - PyTorch: `torch.index_select` applied on a boolean mask's positions ([`torch.masked_select`](https://docs.pytorch.org/docs/stable/generated/torch.masked_select.html)
 ///   flattens instead; rstsr selects along one axis)
-/// - RSTSR: `rt::bool_select(&tensor, axis, mask)`; each `true` entry of `mask` selects its
-///   position along `axis` (the mask is applied as an index list, so it need not fill the axis).
+/// - RSTSR: `rt::bool_select(&tensor, axis, mask)`
 ///
 /// # Panics
 ///
-/// - Panics if `axis` is out of range, or if any selected position exceeds the length of `axis`
-///   (possible only when the mask is longer than the axis).
+/// - Panics if `axis` is out of range, or if any selected position is not smaller than the length
+///   of `axis` (possible only when the mask is longer than the axis).
 ///
 /// For a fallible version, use [`bool_select_f`].
 ///
@@ -447,6 +393,7 @@ where
 /// ## Related functions in RSTSR
 ///
 /// - [`index_select`] / [`take`]: select by integer indices.
+/// - [`mask_select`]: select by a boolean mask over several axes.
 ///
 /// ## Variants of this function
 ///
@@ -471,6 +418,10 @@ where
     D::SmallerOne: DimAPI,
     B: DeviceAPI<T> + DeviceIndexSelectAPI<T, D> + DeviceCreationAnyAPI<T>,
 {
+    /// Returns a new tensor, which indexes the input tensor along dimension
+    /// `axis` using the boolean entries in `mask`.
+    ///
+    /// See also [`bool_select_f`](bool_select_f()).
     pub fn bool_select_f<I>(&self, axis: isize, indices: I) -> Result<Tensor<T, B, D>>
     where
         I: TryInto<AxesIndex<bool>, Error: Into<Error>>,
@@ -480,6 +431,8 @@ where
 
     /// Returns a new tensor, which indexes the input tensor along dimension
     /// `axis` using the boolean entries in `mask`.
+    ///
+    /// See also [`bool_select`](bool_select()).
     pub fn bool_select<I>(&self, axis: isize, indices: I) -> Tensor<T, B, D>
     where
         I: TryInto<AxesIndex<bool>, Error: Into<Error>>,
@@ -612,9 +565,8 @@ where
 /// ..., j, ..., i_n], ..., i_n]`. This is the companion of [`argsort`]:
 /// gathering `x` with `argsort(x, axis)` reproduces [`sort`].
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
@@ -622,13 +574,30 @@ where
 /// - `indices`: [`&TensorAny<RI, isize, B, DI>`](TensorAny): integer indices along `axis`; same
 ///   rank, broadcast-compatible shapes outside `axis`. Negative entries count from the back of the
 ///   indexed axis.
-/// - `axis`: TryInto [`AxisIndex<isize>`]: the axis to gather along (negative counts from the
-///   back).
+/// - `axis`: TryInto [`AxisIndex<isize>`]: the axis to gather along.
+///
+///   - Overloads:
+///     - An integer: that axis (negative values count from the back).
+///     - `None` (or `()`): the default, the last axis.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, IxD>`][`Tensor`]: broadcast of the shapes outside `axis`, with `indices`'
-///   length along it.
+/// - [`Tensor<T, B, IxD>`][`Tensor`]: a new owned tensor, contiguous in the device default order,
+///   whose shape is the broadcast of the shapes outside `axis` with the length of `indices` along
+///   it.
+///
+/// Shapes outside `axis` must be broadcast-compatible: a size-1 dimension on either side
+/// broadcasts against the other, and an extent of 0 broadcasts with 1 or 0 to yield 0 (0 against a
+/// larger extent is incompatible). Every index entry is validated before an empty output is
+/// returned; a 0-vs-1 pair therefore still produces a zero-size output of the broadcast shape.
+///
+/// # Device support
+///
+/// The index tensor is read back to the host once per call (a whole-buffer read-back) to resolve
+/// negative entries and validate their range before the resolved indices are uploaded. On devices
+/// with asynchronous transfer this synchronizes the allocation stream of the index tensor; a raw
+/// foreign-stream writer must order the index buffer before the call, while standard device
+/// producers are ordered by their allocation-stream events.
 ///
 /// # Examples
 ///
@@ -645,46 +614,15 @@ where
 /// # assert_eq!(out.reshape([-1]).to_vec(), vec![30, 10, 50, 50]);
 /// ```
 ///
-/// # Overload List
-///
-/// - `take_along_axis(tensor, indices, axis)` — `axis` is an integer (negative values count from
-///   the back).
-/// - `take_along_axis(tensor, indices, None)` (or `()`) — the default: the last axis.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[10, 20, 30], [40, 50, 60]], &device);
-/// let idx = rt::tensor_from_nested!([[2, 0], [1, 1]], &device);
-/// println!("{}", rt::take_along_axis(&a, &idx, -1)); // explicit integer axis
-/// // [[ 30 10]
-/// //  [ 50 50]]
-/// println!("{}", rt::take_along_axis(&a, &idx, None)); // default: the last axis
-/// // [[ 30 10]
-/// //  [ 50 50]]
-/// # assert_eq!(format!("{}", rt::take_along_axis(&a, &idx, None)), "[[ 30 10]\n [ 50 50]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
-/// - Array-API: `take_along_axis(x, indices, /, *, axis=-1)` ([`take_along_axis`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.take_along_axis.html))
-/// - NumPy: `numpy.take_along_axis(arr, indices, axis)`
+/// - Array-API: `take_along_axis(x, indices, /, *, axis=-1)` ([`take_along_axis`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.take_along_axis.html))
+/// - NumPy: `numpy.take_along_axis(arr, indices, axis)` ([`numpy.take_along_axis`](https://numpy.org/doc/stable/reference/generated/numpy.take_along_axis.html))
 /// - RSTSR: `rt::take_along_axis(tensor, indices, axis)`
 ///
-/// Shapes outside `axis` must be broadcast-compatible: a size-1 dimension on
-/// either side broadcasts against the other, and an extent of 0 broadcasts with
-/// 1 or 0 to yield 0 (0 against a larger extent is incompatible). The output
-/// shape follows that broadcast, with `indices`' length along `axis`. Every index
-/// entry is validated before an empty output is returned; a 0-vs-1 pair
-/// therefore still produces a zero-size output of the broadcast shape.
-///
-/// Device backends read the index tensor back once per call (whole-buffer
-/// read-back, synchronizing its allocation stream) to resolve negatives and
-/// validate range before uploading resolved indices. The original index buffer
-/// is not ordered to the execution stream, so a raw foreign-stream writer must
-/// order it before the call; standard device producers are ordered by their
-/// allocation-stream events.
+/// In NumPy, `axis=None` flattens the input; in RSTSR, `None` (or `()`) selects the last axis.
+/// NumPy returns an empty result without checking out-of-range indices when the output is empty,
+/// while RSTSR validates every index entry first.
 ///
 /// # Panics
 ///
@@ -697,17 +635,20 @@ where
 ///
 /// ## Similar function from other crates/libraries
 ///
-/// - Python Array API standard: [`take_along_axis`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.take_along_axis.html)
+/// - Python Array API standard: [`take_along_axis`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.take_along_axis.html)
 /// - NumPy: [`numpy.take_along_axis`](https://numpy.org/doc/stable/reference/generated/numpy.take_along_axis.html)
 ///
 /// ## Related functions in RSTSR
 ///
 /// - [`argsort`]: produces valid index tensors.
 /// - [`take`]: a single host-side index list along one axis.
+/// - [`put_along_axis`]: the scatter that inverts this gather.
 ///
 /// ## Variants of this function
 ///
 /// - [`take_along_axis_f`]: fallible version.
+/// - Associated methods on [`TensorAny`]: [`TensorAny::take_along_axis`] /
+///   [`TensorAny::take_along_axis_f`].
 pub fn take_along_axis<T, B, DA, DI>(
     tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = DA>,
     indices: impl TensorViewAPI<Type = isize, Backend = B, Dim = DI>,
@@ -919,21 +860,14 @@ where
 ///
 /// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// The selection sequence and the result arrangement both follow the device default order:
+/// The selection sequence and the result arrangement both follow the device default order: the
+/// mask of the example above selects `[ 0 2 7 10]` under [`RowMajor`] and `[ 0 2 10 7]` under
+/// [`ColMajor`].
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::arange((12, &device)).into_shape([3, 4]);
-/// let mask = rt::tensor_from_nested!(
-///     [[true, false, true, false], [false, false, false, true], [false, false, true, false]],
-///     &device
-/// );
-/// println!("{}", rt::mask_select(&a, &mask));
-/// // [ 0 2 7 10]
-/// # assert_eq!(format!("{}", rt::mask_select(&a, &mask)), "[ 0 2 7 10]");
-///
 /// device.set_default_order(ColMajor);
 /// let a = rt::tensor_from_nested!([[0, 1, 2, 3], [4, 5, 6, 7], [8, 9, 10, 11]], &device);
 /// let mask = rt::tensor_from_nested!(
@@ -961,12 +895,13 @@ where
 /// # Notes of API accordance
 ///
 /// - Array-API: `x[mask]` ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html))
-/// - NumPy: `x[mask]` (`numpy.ndarray.__getitem__`)
+/// - NumPy: `x[mask]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#boolean-array-indexing))
 /// - RSTSR: `rt::mask_select(x, mask)`
 ///
 /// # Panics
 ///
 /// - Panics if the mask has more axes than `x`, or an axis whose size is neither `x`'s nor zero.
+/// - Panics if the mask lives on a different device.
 ///
 /// For a fallible version, use [`mask_select_f`].
 ///
@@ -974,13 +909,14 @@ where
 ///
 /// ## Similar function from other crates/libraries
 ///
-/// - NumPy: `x[mask]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html#boolean-array-indexing))
+/// - NumPy: `x[mask]` ([`numpy.ndarray.__getitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#boolean-array-indexing))
 /// - Python Array API standard: [`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html)
 ///   (`x[mask]`)
 ///
 /// ## Related functions in RSTSR
 ///
 /// - [`bool_select`]: select along one axis by a per-axis mask.
+/// - [`mask_fill`] / [`mask_assign`]: write into the elements a mask selects.
 /// - [`crate::tensor::nonzero::nonzero`]: the coordinates of the true entries.
 ///
 /// ## Variants of this function
@@ -1065,16 +1001,32 @@ where
 /// # assert_eq!(a.reshape([-1]).to_vec(), vec![0, 0, 2, 3, 0, 0]);
 /// ```
 ///
+/// A zero-dimensional mask fills every element when it is true and none when it is false:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let mut b = rt::arange((6, &device)).into_shape([3, 2]);
+/// rt::mask_fill(&mut b, &rt::full(([], true, &device)), 9);
+/// println!("{b}");
+/// // [[ 9 9]
+/// //  [ 9 9]
+/// //  [ 9 9]]
+/// # assert_eq!(format!("{b}"), "[[ 9 9]\n [ 9 9]\n [ 9 9]]");
+/// ```
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `x[mask] = value` ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html))
-/// - NumPy: `x[mask] = value`
+/// - NumPy: `x[mask] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#boolean-array-indexing))
 /// - RSTSR: `rt::mask_fill(&mut x, mask, value)`
 ///
 /// # Panics
 ///
 /// - Panics if `tensor` is a broadcasted view, the mask has more axes than `x`, or an axis whose
 ///   size is neither `x`'s nor zero.
+/// - Panics if the mask lives on a different device.
 ///
 /// For a fallible version, use [`mask_fill_f`].
 ///
@@ -1082,9 +1034,14 @@ where
 ///
 /// ## Similar function from other crates/libraries
 ///
-/// - NumPy: `x[mask] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html#boolean-array-indexing))
+/// - NumPy: `x[mask] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#boolean-array-indexing))
 /// - Python Array API standard: [`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html)
 ///   (`x[mask] = value`)
+///
+/// ## Related functions in RSTSR
+///
+/// - [`mask_select`]: gather the elements a mask selects.
+/// - [`mask_assign`]: write an array of values into the elements a mask selects.
 ///
 /// ## Variants of this function
 ///
@@ -1115,6 +1072,9 @@ where
         + DeviceRawAPI<MaybeUninit<usize>>
         + DeviceCreationAnyAPI<T>,
 {
+    /// Select the elements of `tensor` where `mask` is true.
+    ///
+    /// See also [`mask_select_f`](mask_select_f()).
     pub fn mask_select_f<DM>(
         &self,
         mask: impl TensorViewAPI<Type = bool, Backend = B, Dim = DM>,
@@ -1126,6 +1086,9 @@ where
         mask_select_f(self, mask)
     }
 
+    /// Select the elements of `tensor` where `mask` is true.
+    ///
+    /// See also [`mask_select`](mask_select()).
     pub fn mask_select<DM>(&self, mask: impl TensorViewAPI<Type = bool, Backend = B, Dim = DM>) -> Tensor<T, B, IxD>
     where
         DM: DimAPI,
@@ -1142,6 +1105,9 @@ where
     T: Clone,
     B: DeviceAPI<T> + DeviceAPI<bool> + DeviceRawAPI<MaybeUninit<T>>,
 {
+    /// Write `value` into every element of `tensor` where `mask` is true.
+    ///
+    /// See also [`mask_fill_f`](mask_fill_f()).
     pub fn mask_fill_f<DM>(
         &mut self,
         mask: impl TensorViewAPI<Type = bool, Backend = B, Dim = DM>,
@@ -1154,6 +1120,9 @@ where
         mask_fill_f(self, mask, value)
     }
 
+    /// Write `value` into every element of `tensor` where `mask` is true.
+    ///
+    /// See also [`mask_fill`](mask_fill()).
     pub fn mask_fill<DM>(&mut self, mask: impl TensorViewAPI<Type = bool, Backend = B, Dim = DM>, value: T)
     where
         DM: DimAPI,
@@ -1280,17 +1249,11 @@ where
 /// slice repeats an index, writes visit `axis` in ascending order and the last
 /// occurrence along `axis` wins; this winner rule is independent of the device
 /// default order. The destination must not be a broadcasted view; its existing
-/// layout (strided, offset, transposed, or negative-stride) is honored. Direct
-/// CUDA/HIP calls also reject non-injective (overlapping) destination layouts;
-/// the safe tensor API cannot construct them.
+/// layout (strided, offset, transposed, or negative-stride) is honored.
 ///
 /// An empty selection still validates the destination, rank, exact rest shapes,
 /// values broadcast/equality and any index entries present, then returns without
-/// device work. Device backends read the index tensor back once per call
-/// (whole-buffer read-back, synchronizing its allocation stream) to resolve
-/// negatives and validate range; the original index buffer is not ordered to the
-/// execution stream, so a raw foreign-stream writer must order it before the
-/// call.
+/// device work.
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
 ///
@@ -1303,6 +1266,21 @@ where
 /// - `values`: the values to write; broadcast to the shape of `indices` (with the order-specific
 ///   lower-rank alignment described above), then cast to `T`.
 /// - `axis`: TryInto [`AxisIndex<isize>`]: the axis to write along.
+///
+///   - Overloads:
+///     - An integer: that axis (negative values count from the back).
+///     - `None` (or `()`): the default, the last axis.
+///
+/// # Device support
+///
+/// The index tensor is read back to the host once per call (a whole-buffer read-back) to resolve
+/// negative entries and validate their range. On devices with asynchronous transfer this
+/// synchronizes the allocation stream of the index tensor; a raw foreign-stream writer must order
+/// the index buffer before the call, while standard device producers are ordered by their
+/// allocation-stream events.
+///
+/// Direct CUDA/HIP calls also reject non-injective (overlapping) destination layouts; the safe
+/// tensor API cannot construct them.
 ///
 /// # Examples
 ///
@@ -1322,8 +1300,8 @@ where
 ///
 /// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// With indices of shape `[2, 4]`, a rank-1 value tensor of length 3 aligns to
-/// the trailing axis under [`RowMajor`] and writes both rows; under [`ColMajor`]
+/// With indices of shape `[2, 3]` into a `[2, 4]` destination, a rank-1 value tensor of length 3
+/// aligns to the trailing axis under [`RowMajor`] and writes both rows; under [`ColMajor`]
 /// it aligns to the leading axis and cannot broadcast to the indices' shape. A
 /// rank-1 value tensor of length 2 is the reverse: rejected under [`RowMajor`],
 /// accepted under [`ColMajor`].
@@ -1366,34 +1344,14 @@ where
 /// let vals = rt::tensor_from_nested!([[10, 20, 30]], &device);
 /// let mut a: Tensor<i32, _> = rt::zeros(([1, 4], &device));
 /// rt::put_along_axis(&mut a, &idx, &vals, 1);
-/// assert_eq!(format!("{a}"), "[[ 20 0 30 0]]");
-/// ```
-///
-/// # Overload List
-///
-/// - `put_along_axis(&mut tensor, indices, values, axis)` — `axis` is an integer (negative values
-///   count from the back).
-/// - `put_along_axis(&mut tensor, indices, values, None)` (or `()`) — the default: the last axis.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let idx = rt::tensor_from_nested!([[2isize, 0], [1, 1]], &device);
-/// let vals = rt::tensor_from_nested!([[30, 10], [50, 50]], &device);
-/// let mut a: Tensor<i32, _> = rt::zeros(([2, 3], &device));
-/// rt::put_along_axis(&mut a, &idx, &vals, -1); // explicit integer axis
 /// println!("{a}");
-/// // [[ 10 0 30]
-/// //  [ 0 50 0]]
-/// let mut b: Tensor<i32, _> = rt::zeros(([2, 3], &device));
-/// rt::put_along_axis(&mut b, &idx, &vals, None); // default: the last axis
-/// # assert_eq!(format!("{b}"), "[[ 10 0 30]\n [ 0 50 0]]");
+/// // [[ 20 0 30 0]]
+/// # assert_eq!(format!("{a}"), "[[ 20 0 30 0]]");
 /// ```
 ///
 /// # Notes of API accordance
 ///
-/// - NumPy: `numpy.put_along_axis(arr, indices, values, axis)`
+/// - NumPy: `numpy.put_along_axis(arr, indices, values, axis)` ([`numpy.put_along_axis`](https://numpy.org/doc/stable/reference/generated/numpy.put_along_axis.html))
 /// - RSTSR: `rt::put_along_axis(&mut x, indices, values, axis)`
 ///
 /// NumPy broadcasts size-1 dimensions of `indices` against `arr` outside `axis`
@@ -1402,6 +1360,8 @@ where
 /// lower-rank `values` according to the device default order. The last-occurrence
 /// winner for duplicate indices along the indexed axis matches NumPy in both
 /// orders.
+///
+/// In NumPy, `axis=None` flattens the input; in RSTSR, `None` (or `()`) selects the last axis.
 ///
 /// # Panics
 ///
@@ -1539,8 +1499,14 @@ where
 ///
 /// - `tensor`: [`&mut TensorAny<R, T, B, D>`](TensorAny): the destination tensor.
 /// - `axis`: the axis to write along (negative counts from the back).
-/// - `indices`: the indices to write at, anything that converts into
-///   [`AxesIndex<isize>`][AxesIndex].
+/// - `indices`: TryInto [`AxesIndex<isize>`][AxesIndex]: the positions to write at along `axis`.
+///
+///   - Overloads:
+///     - An array, [`Vec`], or slice of integers: write at those positions.
+///     - A single integer: write at that one position along `axis`, as a one-element list does.
+///   - Negative values count from the back; a repeated entry is allowed and the last occurrence in
+///     `indices` wins (see above).
+///   - `None` is not an accepted form (it panics); `Some(n)` is a single index.
 /// - `value`: the values to write, broadcast to the selection shape and cast to `T`. After
 ///   broadcasting, its shape must equal the selection shape (a broadcast that would enlarge the
 ///   selection is rejected). Broadcast alignment follows the device default order (see the notice
@@ -1598,14 +1564,8 @@ where
 /// # assert_eq!(format!("{c}"), "[[ 0 0 0]\n [ 0 0 0]]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `index_put(&mut tensor, axis, indices, value)` — an array, slice, or [`Vec`] of integers:
-///   write at those positions.
-/// - `index_put(&mut tensor, axis, index, value)` — a single integer: write at that one position
-///   along `axis`.
-///
-/// Negative values count from the back.
+/// Duplicate indices are allowed, and the last occurrence in `indices` wins under either device
+/// order:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -1613,30 +1573,34 @@ where
 /// # device.set_default_order(RowMajor);
 /// let mut a: Tensor<i32, _> = rt::zeros(([3, 2], &device));
 /// let vals = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
-/// rt::index_put(&mut a, 0, [0, 2], &vals); // array of indices
+/// rt::index_put(&mut a, 0, [0, 0], &vals);
 /// println!("{a}");
-/// // [[ 1 2]
+/// // [[ 3 4]
 /// //  [ 0 0]
-/// //  [ 3 4]]
-///
-/// let mut b: Tensor<i32, _> = rt::arange((6, &device)).into_shape([3, 2]);
-/// rt::index_put(&mut b, 0, -1, &rt::tensor_from_nested!([9, 9], &device)); // single integer
-/// println!("{b}");
-/// // [[ 0 1]
-/// //  [ 2 3]
-/// //  [ 9 9]]
-/// # assert_eq!(format!("{b}"), "[[ 0 1]\n [ 2 3]\n [ 9 9]]");
+/// //  [ 0 0]]
+/// # assert_eq!(format!("{a}"), "[[ 3 4]\n [ 0 0]\n [ 0 0]]");
 /// ```
 ///
 /// # Notes of API accordance
 ///
-/// - RSTSR: `rt::index_put(&mut x, axis, indices, value)` (the inverse of [`index_select`]).
+/// - Array-API: `x[indices] = value` ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html))
+/// - NumPy: `x[indices] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#advanced-indexing))
+/// - RSTSR: `rt::index_put(&mut x, axis, indices, value)` (the inverse of [`index_select`])
+///
+/// Unlike NumPy's advanced assignment, RSTSR does not strip rank-adding leading unit axes of
+/// `value`: after broadcasting, its shape must equal the selection shape. A lower-rank or size-1
+/// `value` aligns from the last axis under [`RowMajor`] and from the first axis under
+/// [`ColMajor`], so a value accepted by one order can be rejected by the other. Repeated indices
+/// are allowed and the last occurrence in `indices` wins under either order. These differences are
+/// recorded in the
+/// [NumPy differences registry](https://github.com/RESTGroup/rstsr/blob/main/rstsr-core/tests/tracking/numpy_differences.md).
 ///
 /// # Panics
 ///
 /// - Panics if `axis` is out of range, an index is out of range, the value cannot broadcast to (or,
 ///   after broadcasting, does not match) the selection shape, the devices differ, or the
 ///   destination is a broadcasted view.
+/// - Panics if `indices` is `None`.
 ///
 /// For a fallible version, use [`index_put_f`].
 ///
@@ -1730,8 +1694,8 @@ where
 /// The mask is lowered to its `nonzero` coordinates in the device default order; for a mask of
 /// rank two or more the count-axis mapping of `value` therefore follows that visit order, so the
 /// same value can be written to different selected elements under [`ColMajor`] than under
-/// [`RowMajor`] (see the example below). Repeated selected positions also follow
-/// [`array_index_assign`]'s duplicate-write rule.
+/// [`RowMajor`] (see the example below). The coordinates of a single mask are distinct, so no
+/// selected position is written twice.
 ///
 /// # Parameters
 ///
@@ -1791,8 +1755,8 @@ where
 ///
 /// # Notes of API accordance
 ///
-/// - Array-API: `x[mask] = value`
-/// - NumPy: `x[mask] = value`
+/// - Array-API: `x[mask] = value` ([`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html))
+/// - NumPy: `x[mask] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#boolean-array-indexing))
 /// - RSTSR: `rt::mask_assign(&mut x, mask, value)`
 ///
 /// # Panics
@@ -1800,6 +1764,8 @@ where
 /// - Panics if the mask has more axes than `x`, an axis whose size is neither `x`'s nor zero, the
 ///   value cannot broadcast to (or, after broadcasting, does not match) the selected shape, the
 ///   devices differ, or the destination is a broadcasted view.
+/// - Panics if the mask is zero-dimensional (this array-valued form declines a 0-d mask; use
+///   [`mask_fill`] or [`mask_select`] for that case).
 ///
 /// For a fallible version, use [`mask_assign_f`].
 ///
@@ -1807,7 +1773,7 @@ where
 ///
 /// ## Similar function from other crates/libraries
 ///
-/// - NumPy: `x[mask] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/reference/arrays.indexing.html#boolean-array-indexing))
+/// - NumPy: `x[mask] = value` ([`numpy.ndarray.__setitem__`](https://numpy.org/doc/stable/user/basics.indexing.html#boolean-array-indexing))
 /// - Python Array API standard: [`indexing`](https://data-apis.org/array-api/2024.12/API_specification/indexing.html)
 ///   (`x[mask] = value`)
 ///

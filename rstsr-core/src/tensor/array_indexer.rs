@@ -6,11 +6,8 @@
 //! carriers (`OneDim*`) that exist to widen the conversion surface and are
 //! lowered to the array variants while parsing.
 //!
-//! [`ArrayIndexArgs`] is the argument group of
-//! [`array_index`]: a list of
-//! indexers, one per indexed axis, supplied as a single indexer, a tuple, a
-//! host slice/vector (a one-dimensional index array), or an
-//! [`AxesIndex<ArrayIndexer>`][AxesIndex].
+//! [`ArrayIndexArgs`] is the argument group of [`array_index`]; the accepted
+//! outer call forms are documented on that anchor.
 
 use crate::prelude_dev::*;
 
@@ -33,8 +30,8 @@ where
     /// Integer-array indexer: the tensor indexes one axis by its entries.
     ArrayIndex(Tensor<isize, B, IxD>),
     /// Boolean-array indexer: a mask, consuming as many axes as its rank (they
-    /// must match those axes exactly) and contributing one dimension of its
-    /// `true` count.
+    /// must each equal the indexed axis size or be zero) and contributing one
+    /// dimension of its `true` count.
     ///
     /// A zero-dimensional boolean is rejected.
     ArrayBool(Tensor<bool, B, IxD>),
@@ -49,18 +46,9 @@ where
 /// Arguments of array indexing: the per-axis indexers.
 ///
 /// One entry per indexed axis, exactly like NumPy's `x[i, j, k]`; axes not
-/// mentioned are taken in full. The argument accepts:
-///
-/// - a single indexer ([`ArrayIndexer`], an integer, a range/slice, a host integer/boolean list, or
-///   an integer/boolean tensor) — the one-entry form;
-/// - a tuple of indexers (arity up to 6) — the multi-axis form, e.g. `(1..3, [0, 1, 2], [0, 2,
-///   1])`;
-/// - host lists, as in the single-entry form, but written directly (`array_index(&a, [2, 0])`);
-/// - an [`AxesIndex<ArrayIndexer<B>>`][AxesIndex] (`AxesIndex::None` is rejected: array indexing
-///   requires an explicit index).
-///
-/// Note that a list *is* one indexer (`[2, 0]` indexes one axis by two
-/// entries), while a tuple is a group of indexers (`(2, 0)` selects two axes).
+/// mentioned are taken in full. The accepted outer call forms (and the
+/// list-versus-tuple and `None`-versus-`()` distinctions) are documented on
+/// [`array_index`].
 pub struct ArrayIndexArgs<B>
 where
     B: DeviceRawAPI<isize> + DeviceRawAPI<bool>,

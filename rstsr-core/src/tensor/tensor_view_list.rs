@@ -1,15 +1,17 @@
-//! Trait and implementations for list of tensor views.
+//! Trait and implementations for a list of tensor views ([`TensorViewListAPI`]).
 
 use crate::prelude_dev::*;
 
 /// Trait for list of tensor views.
+///
+/// This generalizes functions that take several tensors as input. The returned views borrow the
+/// list for its lifetime and never copy data.
 pub trait TensorViewListAPI<T, B>
 where
     B: DeviceRawAPI<T>,
 {
     /// Function to get a list of tensor views.
     ///
-    /// This is used to generalize functions that take multiple tensors as input.
     /// The input can be
     ///
     /// - a slice of tensors (either owned or reference);
@@ -18,7 +20,9 @@ where
     /// Note that
     ///
     /// - all tensors must have the same data type and backend;
-    /// - the dimension can be different, but will be converted to `IxD` (dynamic dimension).
+    /// - in a slice, array, or [`Vec`], the tensors must already have the dynamic dimension `IxD`;
+    ///   in a tuple, the dimensions can differ and are converted to `IxD`;
+    /// - the returned views borrow the input list; no element is copied.
     fn view_list(&'_ self) -> Vec<TensorView<'_, T, B, IxD>>;
 }
 
