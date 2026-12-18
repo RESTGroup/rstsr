@@ -2,11 +2,13 @@
 //!
 //! # Ordering and outputs
 //!
-//! Orderable dtypes (`bool`, ten integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`)
+//! CUDA/HIP orderable dtypes (`bool`, ten integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`)
 //! return unique values in ascending `ExtSortCmp` order with stable first-seen ties; NaNs are
 //! distinct entries at the tail with their raw bits, and signed zeros merge keeping the first-seen
 //! encoding. The complex pairs (`c32`/`c64`) return the CPU first-occurrence sequence over the
 //! device default-order visit sequence (NaNs are distinct, signed zeros merge first-seen).
+//! CPU-only `i128`/`u128` and custom `PartialEq` types have no CUDA/HIP `OpUniqueAPI` impl and are
+//! compile-time absent here.
 //! `indices` is the first-occurrence visit position of each unique entry; `inverse` maps every
 //! input visit position to its unique slot and keeps the input shape; counts align with values.
 //! The public wrappers derive `unique_counts`/`unique_inverse` from `unique_all`.
@@ -25,6 +27,10 @@
 //! 4. Validate `1 <= u <= n`, then emit into the caller outputs (orderable) or into sorted-slot
 //!    scratch followed by a second F25 argsort on the first-occurrence positions and reorder/remap
 //!    (complex).
+//!
+//! Complex adds `O(u)` reorder scratch (`values_sorted`, `first_pos`, `counts_sorted`, `rank`, and
+//! a second argsort on `u`) and remaps the `O(n)` inverse output in place; there is no complex
+//! `O(n)` scratch.
 //!
 //! No host fallback, output-sized readback, host-computed unique result or atomics are used;
 //! every launch runs on `self.stream()`. `n == 0` (including zero-size and huge-empty shapes)
@@ -47,10 +53,10 @@
 //!    output ordering and truncation.
 //!
 //! Direct callers must provide non-aliasing buffers: no output may overlap the input or another
-//! output. Host validation errors and a host-side invalid readback `u` write nothing and
-//! truncate nothing; on success values/indices/counts are truncated to `u` and inverse to `n`.
-//! The final emit/reorder/remap tail is asynchronous (like F25/F27): sync the output stream
-//! before reading; the readback sync only covers the gather/sort/scan prefix.
+//! output. On success values/indices/counts are truncated to `u` and inverse to `n`; output
+//! contents are unspecified on any error after readback (see *Guards and streams* for the
+//! pre/post-guard split). The final emit/reorder/remap tail is asynchronous (like F25/F27): sync
+//! the output stream before reading; the readback sync only covers the gather/sort/scan prefix.
 //!
 //! # Guards and streams
 //!
@@ -60,9 +66,15 @@
 //! output is ordered on the execution stream (`order_input`) before emit, and ordered back to
 //! its allocation stream (`order_output`) after its final write: orderable outputs after emit;
 //! complex `values`/`indices`/`counts` and `inverse` all after reorder/remap; `unique_values`
-//! only `values`. Host validation errors, allocation failures, readback failures and an invalid
-//! `u` record no output guards and write nothing, and `n == 0` returns before any guard, launch
-//! or readback.
+//! only `values`. Host validation errors, readback failures, an invalid readback `u`, and any
+//! allocation or other failure before output guards are recorded leave outputs unwritten,
+//! truncate nothing, and record no guards; `n == 0` returns before any guard, launch or readback.
+//! Once an output guard is recorded (after readback/`u` validation, before the first output write),
+//! a later failure — including complex post-emit `argsort_axes`/`rank` allocation,
+//! emit/reorder/remap, or output-guard recording — may leave outputs unwritten or partially
+//! written, may already have recorded guards, and does not truncate outputs; direct callers must
+//! treat output contents as unspecified on any error after readback. Wrapper callers receive an
+//! error and no returned outputs.
 //!
 //! The call blocks only on its count readback. A pending producer on an input stream delays that
 //! readback; a pending producer on a foreign output stream never blocks the call and only

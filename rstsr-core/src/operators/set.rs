@@ -6,13 +6,181 @@ use crate::prelude_dev::*;
 
 /// Unique-family operations over the device default-order visit sequence.
 ///
-/// Output storages are caller-allocated with the INPUT's element count `n`
-/// (the unique count is data-dependent and returned); the device impl MUST
-/// truncate every output raw Vec to its initialized prefix (values/indices/
-/// counts to the returned `u`, inverse to the input element count) before
-/// returning — the tensor level `assume_init`s the Vecs as-is.
-/// `unique_counts`/`unique_inverse` derive from `unique_all` at the tensor
-/// level, so only the two kernels below exist.
+/// # Contract
+///
+/// `unique_values` and `unique_all` are the two device kernels behind the public
+/// [`unique_values`], [`unique_counts`],
+/// [`unique_inverse`] and [`unique_all`]
+/// tensor wrappers. The derived wrappers call `unique_all` at the tensor level, so
+/// only the two kernels below exist.
+///
+/// ## Buffers, truncation and outputs
+///
+/// Caller-allocated raw output buffers have capacities of at least `n`, the input
+/// element count, in the fixed order values, indices, inverse, counts (the
+/// `unique_all` argument order is `values, indices, inverse, counts`; `unique_values`
+/// has only `values`). The unique count `u` is data-dependent and returned. On success
+/// a kernel MUST truncate every output raw Vec to the initialized prefix — values,
+/// indices and counts to `u`, inverse to `n` — before returning; the tensor level
+/// `assume_init`s the Vecs as-is. Outputs are flat in the device default-order visit
+/// sequence: `values`, `indices` and `counts` have length `u` (counts aligned with
+/// values), and `inverse` has length `n` in the same visit order; the tensor wrapper
+/// reshapes `inverse` to the input shape.
+///
+/// `n == 0` (including zero-size shapes and empty views) is accepted: both kernels
+/// truncate the outputs (inverse to `0`) and return `0` without reading data or
+/// launching. `n == 1` runs the same pipeline as larger inputs.
+///
+/// ## Ordering, stability and special values
+///
+/// The ordering is dtype-defined for orderable scalar dtypes and visit-defined for
+/// complex:
+///
+/// - **Orderable dtypes** (`bool`, the ten signed/unsigned integer types through 64 bits plus
+///   CPU-only `i128`/`u128`, `f32`/`f64`, and `f16`/`bf16` on `DeviceCpuSerial` and CUDA/HIP)
+///   return values in ascending `ExtSortCmp` order. Equal values are contiguous and appear once,
+///   with ties resolved by first occurrence. NaNs are distinct entries sorted after all non-NaN
+///   values (including `+inf`) in first-occurrence visit order, preserving their raw bit patterns.
+///   `+0.0` and `-0.0` compare equal and merge into one shared zero slot keeping the first-seen raw
+///   encoding. Integers and `bool` compare with ordinary ordering; `f32`/`f64` follow IEEE values
+///   (subnormals by value, infinities at the ends). `f16`/`bf16` are promoted exactly to `f32` for
+///   comparison; matching `DeviceCpuSerial`, values follow that order, while
+///   `DeviceFaer`/`DeviceOpenBLAS` currently return first-occurrence order for half/bf16 (a
+///   pre-existing CPU divergence, not changed here). Half/bf16 coverage is device-only
+///   (`entry_develop`; no shared-row half cells).
+/// - **Complex dtypes** (`c32`/`c64`) do not have an ascending order: values follow
+///   first-occurrence order over the visit sequence. Componentwise `+0`/`-0` compare equal and
+///   merge, keeping the first-seen component bits; a NaN-bearing value (any NaN component) is
+///   unequal to every value including itself, so each occurrence is a distinct unique entry, in
+///   visit order.
+///
+/// For orderable dtypes the finite ascending sequence is value-defined (it does not
+/// depend on the default order), while which signed-zero encoding is kept, the NaN
+/// tail order, `indices` and NaN/complex `inverse` slots follow the visit sequence.
+/// For complex dtypes the whole values sequence, `indices`, counts order and inverse
+/// slots follow the visit sequence and can differ between [`RowMajor`] and
+/// [`ColMajor`].
+///
+/// `indices[j]` is the flat visit position of the first occurrence of unique entry
+/// `j`; `counts[j]` is its multiplicity; `inverse[t]` is the unique slot of visit
+/// position `t` (so `values[inverse[t]]` reconstructs the visit value; the single
+/// shared ±0 slot keeps the first-seen encoding for signed zeros, and NaN entries
+/// keep their raw bits). Every slot `0..u` is used and `sum(counts) == n`.
+///
+/// ## Shapes, layouts and direct calls
+///
+/// Both kernels accept arbitrary valid layouts of any rank, including 0-D scalars,
+/// empty shapes, transposed, negative-stride, nonzero-offset, stepped and stride-0
+/// broadcast views; they read the input through its layout (gather into flat keys)
+/// rather than requiring a contiguous input. Outputs are fresh caller-provided
+/// buffers; no output may overlap the input or another output. The returned layouts
+/// are the tensor layer's responsibility (flat `[u]` for values/indices/counts,
+/// input shape with default-order contiguous strides for inverse, all offset 0).
+/// CUDA/HIP direct calls accept huge-empty shapes such as `[usize::MAX, 2, 0]`
+/// without multiplying dimensions; CPU direct calls and tensor construction keep
+/// their representable checked-size behavior, and CPU direct traits add no new
+/// validation.
+///
+/// ## Dtypes and compile-time absence
+///
+/// CUDA/HIP implement these kernels for the 17 `CudaSortCmp` types: `bool`, the ten
+/// signed/unsigned integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`, and
+/// `Complex<f32>`/`Complex<f64>` (including their aliases). `i128`/`u128` and
+/// custom `PartialEq` types have no CUDA/HIP impl and are compile-time absent;
+/// there is no runtime fallback. CPU devices cover their existing dtype set,
+/// including `i128`/`u128` and custom `PartialEq` types.
+///
+/// ## CUDA/HIP implementation route and costs
+///
+/// Both backends share the same source. For `n > 0`:
+///
+/// 1. Gather the logical visit order into a flat `[n]` key buffer with the shared copy helper.
+/// 2. Stable argsort the keys with F25's public `OpArgSortAPI::argsort_axes`; the pair order
+///    `(value, visit_position)` puts equal orderable groups contiguous and orders ties by first
+///    occurrence.
+/// 3. Run dedicated flags/totals and compaction-scan kernels on a fixed grid (`grid <= 256`), then
+///    read back only the `grid + 1` offsets words (`8 * (grid + 1)` bytes, at most 2056 bytes,
+///    independent of `u`) with one blocking host synchronization on the execution stream.
+/// 4. Validate `1 <= u <= n`, then emit outputs (orderable). Complex routes first emit sorted-slot
+///    scratch and run a second F25 argsort on the first-occurrence positions, then reorder
+///    values/indices/counts and remap the inverse into first-occurrence slots.
+///
+/// The readback is bounded and constant-size and never output-sized, but the call is
+/// **not** zero-sync or zero-transfer. `n == 0` performs no readback, sync, guard or launch. The
+/// blocking sync covers the gather/argsort/flag/scan prefix only; the final emit (or complex
+/// reorder/remap) tail may still be in flight on return, so direct callers must
+/// synchronize the output stream before reading, and wrapper callers must synchronize
+/// before host reads. There is no host fallback and no host-computed unique result.
+///
+/// Scratch is `O(n)` for the key buffer and flags plus the shared F25 argsort
+/// permutation and, for `n > 512`, the F25 long tier's `2n` keys and `2n` `u64`
+/// positions; compaction uses `O(grid)` offset bytes. Complex adds `O(u)` reorder
+/// scratch (`values_sorted`, `first_pos`, `counts_sorted`, `rank`, and a second
+/// argsort on `u`) and remaps the `O(n)` inverse output in place; there is no
+/// complex `O(n)` scratch. Outputs are `O(u)` for
+/// values/indices/counts and `O(n)` for inverse; the derived `unique_counts` /
+/// `unique_inverse` wrappers call `unique_all` and allocate all four output buffers
+/// transiently. No zero-allocation claim is made. The F25 long tier (`n > 512`) uses
+/// one block per line (one line here) and is correctness-first; no throughput is
+/// promised. Kernels use no atomics, CUB/Thrust/hipCUB, dynamic shared memory, PTX,
+/// cooperative groups or host fallback; the fixed-grid compaction/prefix helper
+/// uses static shared memory and warp shuffles.
+///
+/// ## Direct-call validation, errors and postconditions (CUDA/HIP)
+///
+/// Direct calls validate on the host before any scratch allocation, launch or output
+/// write, in this order:
+///
+/// 1. shape/stride structure and checked size (`n = 0` on any zero dim; otherwise the product must
+///    fit `isize::MAX`) — `InvalidLayout`;
+/// 2. for `n > 0`, stride overlap/non-representable extents — `InvalidLayout` (stride-0 broadcasts
+///    are accepted);
+/// 3. input offset `> buffer length` — `InvalidLayout`, also for empty inputs;
+/// 4. `n == 0`: truncate outputs to zero and return `0`;
+/// 5. for `n > 0`, output capacities in the fixed order values, indices, inverse, counts must each
+///    be `>= n` — `InvalidLayout`, naming the buffer;
+/// 6. input address bounds: a negative minimum is `ValueOutOfRange`; an extent outside `isize` or
+///    an upper bound beyond the buffer is `InvalidLayout`.
+///
+/// Error kinds follow the shared device convention: structural, offset, capacity and
+/// address-bound failures are `InvalidLayout`; a nonempty negative minimum is
+/// `ValueOutOfRange`; buffer/allocation failures are `MemoryError`; a readback count
+/// outside `1..=n` or a readback word-count mismatch is `DeviceError`; driver, launch
+/// and readback failures map through the existing device error mapping (no new
+/// variant). No unique validation path panics or returns `UnImplemented`, `AxisError`
+/// or `InvalidValue`. Precedence is the order above: offset errors win over capacity
+/// shortfalls, capacities win over input address bounds, and `n == 0` returns before
+/// capacity/bounds checks so zero-length outputs never fail a capacity check; a
+/// huge-empty shape within the buffer and offset passes.
+///
+/// Backend-originated messages are prefixed `"{backend} unique: ..."`, for example
+/// `"{backend} unique: output values buffer length {got} is smaller than input size {n}"`,
+/// `"{backend} unique: device returned unique count {u} for nonempty input of size {n}"`
+/// and `"{backend} unique: readback returned {got} offsets, expected {expected}"`; the
+/// shared `ValueOutOfRange` negative-minimum pattern and shared stride-overlap messages
+/// keep their unprefixed shapes. Host validation errors, readback failures, an
+/// invalid readback `u`, and any allocation or other failure before output guards
+/// are recorded leave outputs unwritten, truncate nothing, and record no guards. Once an output
+/// guard has been recorded (for `n > 0`, after readback/`u` validation and before
+/// the first output write), a later failure — including complex post-emit
+/// `argsort_axes`/`rank` allocation, emit/reorder/remap, or output-guard recording
+/// — may leave outputs unwritten or partially written, may already have recorded
+/// guards, and does not truncate outputs; direct callers must treat output contents
+/// as unspecified on any error after readback. Wrapper callers receive an error and
+/// no returned outputs. Direct callers must supply non-aliasing buffers and
+/// synchronize the output stream before reading.
+///
+/// Input ordering is helper-owned (the gather orders a nonempty input); output
+/// ordering and guards are recorded only for `n > 0`, after the readback and `u`
+/// validation, before any output write. A pending producer on an input stream
+/// delays the count readback; a pending producer on a foreign output stream does not
+/// block the call and only delays that output stream when the caller later reads or
+/// synchronizes it. Wrapper outputs and scratch are allocated on the execution
+/// stream; direct outputs are caller-owned and may live on another stream; scratch
+/// is released in stream order. With `alloc_trace`, a returned wrapper call leaves
+/// only its output buffers live (1 for `unique_values`, 2 for `unique_counts` /
+/// `unique_inverse`, 4 for `unique_all`, including empty inputs) and an error leaves
+/// the baseline live count.
 pub trait OpUniqueAPI<T, D>
 where
     D: DimAPI,

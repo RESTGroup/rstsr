@@ -287,6 +287,9 @@ pub mod core_func {
 
         #[path = "test_isin.rs"]
         pub mod test_isin;
+
+        #[path = "test_unique.rs"]
+        pub mod test_unique;
     }
     pub mod sorting {
         pub static CATEGORY: &str = "sorting";

@@ -1,4 +1,4 @@
-//! CPU-only set tests: custom PartialEq types and i128/u128 isin.
+//! CPU-only set tests: custom PartialEq types and i128/u128 unique/isin.
 
 #[allow(unused_imports)]
 use crate::test_utils::*;
@@ -34,38 +34,48 @@ mod custom_unique {
     }
 
     #[test]
-    fn test_unique_values_ascending_dtype_sweep() {
-        // the sorted fast path is unrolled per dtype (TypeId dispatch); pin
-        // ascending order across the listed scalar dtypes
-        crate::specify_test!("test_unique_values_ascending_dtype_sweep");
+    fn test_unique_i128_u128() {
+        // CPU-only: i128/u128 work through the CPU sorted fast path; the
+        // CUDA/HIP unique dtype set stops at 64-bit integers, so this cell has
+        // no CUDA/HIP row or device counterpart.
+        crate::specify_test!("test_unique_i128_u128");
 
         let mut device = TESTCFG.device.clone();
         device.set_default_order(RowMajor);
 
-        macro_rules! check {
-            ($($v:expr),* $(,)?) => {{
-                let t = rt::asarray((vec![$($v),*], &device));
-                assert_eq!(rt::unique_values(&t).to_vec(), vec![1, 2, 3]);
-            }};
-        }
-        check!(3_i8, 1_i8, 2_i8);
-        check!(3_i16, 1_i16, 2_i16);
-        check!(3_i32, 1_i32, 2_i32);
-        check!(3_i64, 1_i64, 2_i64);
-        check!(3_isize, 1_isize, 2_isize);
-        check!(3_u8, 1_u8, 2_u8);
-        check!(3_u16, 1_u16, 2_u16);
-        check!(3_u32, 1_u32, 2_u32);
-        check!(3_u64, 1_u64, 2_u64);
-        check!(3_usize, 1_usize, 2_usize);
-        check!(3_i128, 1_i128, 2_i128);
-        check!(3_u128, 1_u128, 2_u128);
-        let f32v = rt::asarray((vec![3.0_f32, 1.0, 2.0], &device));
-        assert_eq!(rt::unique_values(&f32v).to_vec(), vec![1.0_f32, 2.0, 3.0]);
-        let f64v = rt::asarray((vec![3.0_f64, 1.0, 2.0], &device));
-        assert_eq!(rt::unique_values(&f64v).to_vec(), vec![1.0_f64, 2.0, 3.0]);
-        let b = rt::asarray((vec![true, false, true], &device));
-        assert_eq!(rt::unique_values(&b).to_vec(), vec![false, true]);
+        // i128: MIN/MAX, 0/1, duplicates and unsorted order; ascending values,
+        // first-occurrence indices/inverse and counts.
+        let vals_i = vec![i128::MAX, i128::MIN, 1_i128, 0, i128::MAX, -1, i128::MIN, 1];
+        let a_i = rt::asarray((vals_i, &device));
+        let r_i = rt::unique_all(&a_i);
+        let want_i = vec![i128::MIN, -1_i128, 0, 1, i128::MAX];
+        assert_eq!(r_i.values.to_vec(), want_i);
+        assert_eq!(r_i.indices.to_vec(), vec![1usize, 5, 3, 2, 0]);
+        assert_eq!(r_i.counts.to_vec(), vec![2usize, 1, 1, 2, 2]);
+        assert_eq!(r_i.inverse_indices.to_vec(), vec![4usize, 0, 3, 2, 4, 1, 0, 3]);
+        assert_eq!(rt::unique_values(&a_i).to_vec(), want_i);
+        assert_eq!(rt::unique_counts(&a_i).counts.to_vec(), vec![2usize, 1, 1, 2, 2]);
+        assert_eq!(rt::unique_inverse(&a_i).inverse_indices.to_vec(), vec![4usize, 0, 3, 2, 4, 1, 0, 3]);
+
+        // i128: 2-D input; inverse keeps the input shape and visit slots.
+        let a_i2 = rt::tensor_from_nested!([[i128::MIN, 0_i128, i128::MAX], [0_i128, i128::MAX, i128::MIN]], &device);
+        let r_i2 = rt::unique_all(&a_i2);
+        assert_eq!(r_i2.values.to_vec(), vec![i128::MIN, 0_i128, i128::MAX]);
+        assert_eq!(r_i2.indices.to_vec(), vec![0usize, 1, 2]);
+        assert_eq!(r_i2.counts.to_vec(), vec![2usize, 2, 2]);
+        assert_eq!(r_i2.inverse_indices.shape(), &[2, 3]);
+        assert_eq!(r_i2.inverse_indices.reshape([-1]).to_vec(), vec![0usize, 1, 2, 1, 2, 0]);
+
+        // u128: MAX/0/1, duplicates; ascending order and first-occurrence fields.
+        let vals_u = vec![u128::MAX, 0_u128, 1, u128::MAX, 42, 0, 1];
+        let a_u = rt::asarray((vals_u, &device));
+        let r_u = rt::unique_all(&a_u);
+        let want_u = vec![0_u128, 1, 42, u128::MAX];
+        assert_eq!(r_u.values.to_vec(), want_u);
+        assert_eq!(r_u.indices.to_vec(), vec![1usize, 2, 4, 0]);
+        assert_eq!(r_u.counts.to_vec(), vec![2usize, 2, 1, 2]);
+        assert_eq!(r_u.inverse_indices.to_vec(), vec![3usize, 0, 1, 3, 2, 0, 1]);
+        assert_eq!(rt::unique_values(&a_u).to_vec(), want_u);
     }
 }
 

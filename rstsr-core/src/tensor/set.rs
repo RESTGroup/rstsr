@@ -7,14 +7,16 @@ use crate::prelude_dev::*;
 
 /// Output of [`unique_counts`]: unique values and their multiplicities.
 ///
+/// Both fields are fresh 1-D tensors in the device default order (offset 0); `values`
+/// follows the [`unique_values`] ordering contract and `counts` is aligned with it.
 /// Converts into and from a plain `(values, counts)` tuple (both directions
 /// through [`From`]).
 pub struct UniqueCounts<T, B>
 where
     B: DeviceAPI<T> + DeviceRawAPI<usize>,
 {
-    /// Unique values (ascending for orderable dtypes, first-occurrence
-    /// otherwise — the [`unique_values`] ordering contract).
+    /// Unique values (ascending for orderable dtypes; first-occurrence order for
+    /// complex — the [`unique_values`] ordering contract, including NaN/±0 handling).
     pub values: Tensor<T, B, IxD>,
     /// Multiplicity of each unique value, aligned with [`Self::values`].
     pub counts: Tensor<usize, B, IxD>,
@@ -40,17 +42,25 @@ where
 
 /// Output of [`unique_inverse`]: unique values and the inverse mapping.
 ///
+/// Both fields are fresh tensors in the device default order (offset 0):
+/// `values` is 1-D and `inverse_indices` has the input shape. `values` follows the
+/// [`unique_values`] ordering contract; `inverse_indices` holds, for every input
+/// element in the visit sequence, the index of its unique entry (merged ±0 map to
+/// the single shared zero slot, which keeps the first-seen encoding; NaN entries are
+/// distinct; complex slots follow first-occurrence order).
 /// Converts into and from a plain `(values, inverse_indices)` tuple (both
 /// directions through [`From`]).
 pub struct UniqueInverse<T, B>
 where
     B: DeviceAPI<T> + DeviceRawAPI<usize>,
 {
-    /// Unique values (ascending for orderable dtypes, first-occurrence
-    /// otherwise — the [`unique_values`] ordering contract).
+    /// Unique values (ascending for orderable dtypes; first-occurrence order for
+    /// complex — the [`unique_values`] ordering contract, including NaN/±0 handling).
     pub values: Tensor<T, B, IxD>,
-    /// For every input element, the index of its unique entry; shape equals
-    /// the input shape.
+    /// For every input element (in the device default-order visit sequence), the
+    /// index of its unique entry; shape equals the input shape. NaN entries are
+    /// distinct; merged ±0 map to the single shared zero slot, which keeps the
+    /// first-seen encoding; complex slots follow first-occurrence order.
     pub inverse_indices: Tensor<usize, B, IxD>,
 }
 
@@ -74,19 +84,30 @@ where
 
 /// Output of [`unique_all`].
 ///
+/// All four fields are fresh tensors in the device default order (offset 0):
+/// `values`, `indices` and `counts` are 1-D with the same length `u`, while
+/// `inverse_indices` has the input shape. `values` follows the [`unique_values`]
+/// ordering contract; `indices` holds flat visit positions of first occurrences;
+/// `inverse_indices` maps every visit position to its unique slot; `counts` is
+/// aligned with `values`. For orderable dtypes the finite ascending sequence is
+/// order-independent, while kept ±0 encoding, NaN tail order, `indices` and
+/// NaN/complex inverse slots follow the visit sequence; complex outputs follow
+/// first-occurrence visit order.
 /// Converts into and from a plain `(values, indices, inverse_indices,
 /// counts)` tuple (both directions through [`From`]).
 pub struct UniqueAll<T, B>
 where
     B: DeviceAPI<T> + DeviceRawAPI<usize>,
 {
-    /// Unique values (ascending for orderable dtypes, first-occurrence
-    /// otherwise — the [`unique_values`] ordering contract).
+    /// Unique values (ascending for orderable dtypes; first-occurrence order for
+    /// complex — the [`unique_values`] ordering contract, including NaN/±0 handling).
     pub values: Tensor<T, B, IxD>,
-    /// First-occurrence flat index of each unique value (the visit position
-    /// under the device default order).
+    /// First-occurrence flat index of each unique value (the visit position under
+    /// the device default order); `values[j]` is the value at visit position
+    /// `indices[j]`.
     pub indices: Tensor<usize, B, IxD>,
-    /// Unique-entry index for every input element (input's shape).
+    /// Unique-entry index for every input element (input's shape; visit-order
+    /// slots as in [`UniqueInverse::inverse_indices`]).
     pub inverse_indices: Tensor<usize, B, IxD>,
     /// Multiplicity of each unique value, aligned with [`Self::values`].
     pub counts: Tensor<usize, B, IxD>,
@@ -213,27 +234,68 @@ where
 
 /// Returns the unique values of the flattened tensor.
 ///
-/// The ordering depends on the dtype: orderable scalar dtypes (bool,
-/// integers, real floats) return values in **ascending order** (NumPy
-/// parity); other dtypes (e.g. complex) return values in **first-occurrence
-/// order** over the device default order visit sequence. NaNs are distinct
-/// entries (tail of the ascending order); signed zeros merge (the first-
-/// seen encoding is kept). Output shape is data-dependent (1-D).
+/// The output is a fresh 1-D tensor (offset 0, contiguous in the device default
+/// order) whose length `u` is data-dependent; the input is read through its layout
+/// and never modified. Ordering and special-value handling depend on the dtype:
+///
+/// - **Orderable dtypes** (`bool`, the ten signed/unsigned integer types through 64 bits plus
+///   CPU-only `i128`/`u128`, `f32`/`f64`, and `f16`/`bf16` on `DeviceCpuSerial` and CUDA/HIP)
+///   return values in ascending order (NumPy parity), with equal duplicates merged and ties
+///   resolved by first occurrence. NaNs are distinct entries appended after all non-NaN values in
+///   first-occurrence visit order, preserving their raw bits. Signed zeros (`+0.0`/`-0.0`) merge
+///   into a single shared zero slot, keeping the first-seen raw encoding.
+/// - **Complex dtypes** (`c32`/`c64`) have no ascending order and return values in first-occurrence
+///   order over the visit sequence. Componentwise signed zeros merge keeping the first-seen
+///   component bits; a NaN-bearing value (any NaN component) is unequal to every value including
+///   itself, so each occurrence is a distinct entry in visit order.
+///
+/// For orderable dtypes the finite ascending sequence is value-defined and identical
+/// under both default orders, while the kept signed-zero encoding and NaN tail order
+/// follow the visit sequence. For complex dtypes the values sequence itself follows
+/// the visit sequence and may differ between [`RowMajor`] and [`ColMajor`].
 ///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// For orderable dtypes the values are in ascending order (defined by value,
-/// not visit) and are identical under both orders. The first-occurrence
-/// sequence for other dtypes, and which signed-zero encoding is kept when
-/// `-0.0` and `0.0` merge, follow the device default order — row-major under
-/// [`RowMajor`], column-major under [`ColMajor`] — and may differ between the
-/// two orders.
+/// For orderable dtypes the finite ascending sequence is defined by value and is
+/// identical under both orders; the first-occurrence order for complex dtypes, and
+/// which signed-zero encoding is kept or which NaN payload appears where, follow the
+/// device default order — row-major under [`RowMajor`], column-major under
+/// [`ColMajor`] — and may differ between the two orders.
 ///
 /// </div>
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
+/// # Shapes, dtypes and backends
+///
+/// Inputs may have any rank and valid layout, including 0-D scalars, empty shapes,
+/// transposed, negative-stride, nonzero-offset, stepped and stride-0 broadcast
+/// views; an empty input returns a length-0 output. CPU devices cover `bool`, the ten
+/// signed/unsigned integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`,
+/// `i128`/`u128`, the complex pairs and custom `PartialEq` types. CUDA/HIP support
+/// the 17 `CudaSortCmp` dtypes (`bool`, ten integer types through 64 bits,
+/// `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`); `i128`/`u128` and custom `PartialEq`
+/// types are compile-time absent there with no runtime fallback. `f16`/`bf16` on
+/// CUDA/HIP match `DeviceCpuSerial` (ascending), while `DeviceFaer`/`DeviceOpenBLAS`
+/// currently return first-occurrence order for half/bf16. Half/bf16 coverage is
+/// device-only (`entry_develop`; no shared-row half cells).
+///
+/// # Costs and synchronization
+///
+/// CPU devices keep their existing unique implementation unchanged. On CUDA/HIP,
+/// `unique_values` gathers the visit order into device scratch, argsorts it, scans
+/// flags/totals, reads back one bounded count block (`8 * (grid + 1)` bytes, at most
+/// 2056 bytes, independent of `u`, never output-sized) and blocks once on the execution stream to
+/// validate `u`; `n == 0` performs no readback, sync or launch. The final emit tail
+/// may still be in flight on return, so synchronize (or host-read) outputs before
+/// relying on them. Scratch is `O(n)` plus the shared argsort and, for complex, `O(u)`
+/// reorder scratch and a second argsort on `u` (the `O(n)` inverse output is remapped
+/// in place; no complex `O(n)` scratch); see
+/// [`OpUniqueAPI`] for the full route, direct
+/// validation order, cost and postcondition contract. There is no host fallback and
+/// no throughput claim.
 ///
 /// # Parameters
 ///
@@ -285,9 +347,11 @@ where
 /// - NumPy: `numpy.unique(x)` ([`numpy.unique`](https://numpy.org/doc/stable/reference/generated/numpy.unique.html))
 /// - RSTSR: `rt::unique_values(tensor)`
 ///
-/// Ordering note: rstsr returns ascending order for orderable scalar dtypes
-/// (bool/integers/real floats) and first-occurrence order for others (e.g.
-/// complex). This matches `numpy.unique` but not the array-api aliases
+/// Ordering note: on CUDA/HIP and `DeviceCpuSerial`, rstsr returns ascending order for
+/// orderable scalar dtypes (bool/integers/real floats, including CPU-only `i128`/`u128`,
+/// and half/bf16 on those backends); `DeviceFaer`/`DeviceOpenBLAS` currently return
+/// first-occurrence order for half/bf16 (see above). Complex uses first-occurrence
+/// order. This matches `numpy.unique` but not the array-api aliases
 /// (`numpy.unique_values`/`unique_all`/...), which since NumPy 2.3 do not
 /// guarantee an order. NaNs are distinct entries (parity with the array-api
 /// aliases, which pass `equal_nan=False`; differs from `numpy.unique`, which
@@ -377,16 +441,27 @@ where
 
 /// Returns the unique values of the flattened tensor and, for each, the
 /// number of times it appears. Values follow the [`unique_values`]
-/// ordering contract; `counts` is aligned with `values`.
+/// ordering contract; `counts` is aligned with `values` (1-D, same length) and
+/// counts multiplicities in the input's device default-order visit sequence. Both
+/// outputs are fresh default-order contiguous 1-D tensors with offset 0; 0-D and
+/// empty inputs are accepted (an empty input gives two length-0 outputs).
+///
+/// `unique_counts` is derived from `unique_all` at the tensor level: it allocates all
+/// four output buffers transiently and returns `values` and `counts`, dropping
+/// `indices` and `inverse_indices`. Its device cost, bounded count readback, blocking
+/// sync and asynchronous tail therefore match [`unique_all`]; ordering, NaN/±0/
+/// complex, dtype and half/bf16 backend behavior match [`unique_values`]. See
+/// [`OpUniqueAPI`] for the full device contract.
 ///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// Values follow [`unique_values`]'s ordering behavior: ascending (identical
-/// under both orders) for orderable dtypes; the first-occurrence sequence for
-/// other dtypes follows the device default order and may differ between the
-/// two orders.
+/// For orderable dtypes the finite ascending sequence is defined by value and is
+/// identical under both orders; the kept ±0 encoding, NaN tail order and complex
+/// first-occurrence sequence (and therefore the aligned counts order) follow the
+/// device default order — row-major under [`RowMajor`], column-major under
+/// [`ColMajor`] — and may differ between the two orders.
 ///
 /// </div>
 ///
@@ -514,17 +589,34 @@ where
 
 /// Returns the unique values of the flattened tensor and, for every input
 /// element, the index of its unique entry. Values follow the [`unique_values`]
-/// ordering contract; `inverse_indices` has the input's shape.
+/// ordering contract; `inverse_indices` is a fresh tensor with the input's shape,
+/// offset 0 and default-order contiguous strides (the input's visit layout).
+///
+/// For every visit position `t`, `inverse_indices[t]` is the unique slot of that
+/// element, so `values[inverse_indices[t]]` reconstructs the visit value. NaN
+/// entries are distinct (each occurrence is its own slot); for orderable dtypes,
+/// merged ±0 map to the single shared zero slot, which keeps the first-seen encoding;
+/// for complex dtypes finite duplicates and componentwise signed zeros merge,
+/// NaN-bearing entries stay distinct, and slots follow first-occurrence visit order.
+/// `values` and the inverse slots therefore follow the dtype ordering contract of
+/// [`unique_values`].
+///
+/// `unique_inverse` is derived from `unique_all` at the tensor level: it allocates
+/// all four output buffers transiently and returns `values` and `inverse_indices`,
+/// dropping `indices` and `counts`. Its device cost, bounded count readback, blocking
+/// sync and asynchronous tail match [`unique_all`]; dtype and half/bf16 backend
+/// behavior match [`unique_values`]. See
+/// [`OpUniqueAPI`] for the full device contract.
 ///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// Values follow [`unique_values`]'s ordering behavior: ascending (identical
-/// under both orders) for orderable dtypes; the first-occurrence sequence for
-/// other dtypes follows the device default order and may differ between the
-/// two orders. The memory arrangement of `inverse_indices` follows the device
-/// default order.
+/// For orderable dtypes the finite ascending sequence of `values` is defined by
+/// value and is identical under both orders; the kept ±0 encoding, NaN slots,
+/// complex first-occurrence slots and the memory arrangement of `inverse_indices`
+/// follow the device default order — row-major under [`RowMajor`], column-major
+/// under [`ColMajor`] — and may differ between the two orders.
 ///
 /// </div>
 ///
@@ -651,21 +743,58 @@ where
     })
 }
 
-/// Returns the unique values, first-occurrence flat indices, the
-/// inverse mapping, and multiplicities in one pass. Values follow the
-/// [`unique_values`] ordering contract; `indices` is the first occurrence
-/// (flat position in the device default order) of each unique value;
-/// `inverse_indices` has the input's shape.
+/// Returns the unique values, first-occurrence flat indices, the inverse mapping,
+/// and multiplicities. The four outputs are produced by one `unique_all` device
+/// call; on CUDA/HIP that call uses multiple device passes (gather, argsort, flags,
+/// scan, emit, plus complex reorder/remap) and one bounded count readback with a
+/// blocking host sync. The readback is not output-sized. It is not a single pass and
+/// is not host-synchronization-free for nonempty inputs. `n == 0` performs no readback,
+/// sync or launch. The final emit
+/// (or complex reorder/remap) tail may still be in flight on return, so synchronize
+/// or host-read outputs before relying on them. Ordering, NaN/±0, complex, dtype and
+/// half/bf16 backend behavior match [`unique_values`]; the full CUDA/HIP route, cost,
+/// scratch and direct-call contract are on
+/// [`OpUniqueAPI`].
+///
+/// # Fields and layout
+///
+/// All four outputs are fresh default-order contiguous tensors with offset 0:
+/// `values`, `indices` and `counts` are 1-D with the same length `u` (the unique
+/// count), and `inverse_indices` has the input's shape with default-order contiguous
+/// strides. For every unique entry `j`, `values[j]` is the value at visit position
+/// `indices[j]` (its first occurrence), and `counts[j]` is its multiplicity; every
+/// input visit position `t` maps to `inverse_indices[t]`, and
+/// `values[inverse_indices[t]]` reconstructs that visit value. NaN entries are
+/// distinct; for orderable dtypes, merged ±0 map to the single shared zero slot,
+/// which keeps the first-seen encoding; for complex dtypes finite duplicates merge,
+/// componentwise signed zeros merge first-seen, and NaN-bearing entries stay
+/// distinct. 0-D and empty inputs are accepted (empty gives length-0
+/// `values`/`indices`/`counts` and an empty inverse with the input shape).
+///
+/// # Ordering and backends
+///
+/// For orderable dtypes the finite ascending sequence is value-defined and identical
+/// under both default orders, while kept ±0 encoding, NaN tail order, `indices` and
+/// NaN/complex inverse slots follow the device default-order visit sequence. For
+/// complex dtypes values, indices, counts order and inverse slots all follow
+/// first-occurrence visit order and may differ between [`RowMajor`] and [`ColMajor`].
+/// CPU and CUDA/HIP dtype sets match [`unique_values`]: the 17 CUDA/HIP types include
+/// `f16`/`bf16` and complex, while `i128`/`u128` and custom `PartialEq` types are
+/// CPU-only. `f16`/`bf16` on CUDA/HIP match `DeviceCpuSerial` (ascending), whereas
+/// `DeviceFaer`/`DeviceOpenBLAS` currently return first-occurrence order for
+/// half/bf16. Half/bf16 coverage is device-only (`entry_develop`; no shared-row half
+/// cells).
 ///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// Values follow [`unique_values`]'s ordering behavior: ascending (identical
-/// under both orders) for orderable dtypes; the first-occurrence sequence for
-/// other dtypes, and `indices` (flat position in the device default order),
-/// follow the device default order and may differ between the two orders. The
-/// memory arrangement of `inverse_indices` follows the device default order.
+/// For orderable dtypes the finite ascending sequence of `values` is defined by
+/// value and is identical under both orders; the kept ±0 encoding, NaN tail order,
+/// `indices` (flat position in the device default order), NaN/complex inverse slots,
+/// the complex first-occurrence sequence and the memory arrangement of
+/// `inverse_indices` follow the device default order — row-major under [`RowMajor`],
+/// column-major under [`ColMajor`] — and may differ between the two orders.
 ///
 /// </div>
 ///

@@ -41,6 +41,11 @@ not pin an order themselves:
 | Axis iteration | row-major traversal | column-major traversal |
 | Flattened visit order (the `reshape(-1)` sequence: [`repeat`] / [`roll`] with `axis = None`, [`nonzero`], the `unique_*` first-occurrence sequence) | row-major sequence | column-major sequence |
 
+For `unique_*`, the finite orderable ascending values are value-defined and
+order-independent; the kept ±0 encoding, NaN tail/payload order, `indices`,
+NaN/complex `inverse` slots, and complex first-occurrence output follow the
+default-order visit sequence.
+
 Layout-only manipulations ([`transpose`], slicing, [`flip`], ...) are not
 affected at all. Element-wise computations are unaffected in their results.
 Only the memory arrangement of newly allocated results follows the default
