@@ -81,6 +81,7 @@ mod test_allclose;
 mod test_device_basic;
 mod test_host_read;
 mod test_indexing;
+mod test_isin;
 mod test_kernels;
 mod test_linalg_builders;
 mod test_linalg_eig;

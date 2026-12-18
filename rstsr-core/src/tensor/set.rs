@@ -808,9 +808,18 @@ where
 
 /// Calculates the element-wise membership of `x1` in `x2`: the output is
 /// `true` where an element of `x1` appears in `x2` (and inverted with
-/// `invert = true`). Output shape equals `x1`'s shape. Membership is value
-/// equality, so a NaN (or NaN-bearing complex) element is never a member,
-/// even of a set containing NaN (NumPy parity).
+/// `invert = true`). Output shape equals `x1`'s shape; `x2` may have any shape
+/// or rank, and the operands are never broadcast against each other. Membership
+/// is value equality, so a NaN (or NaN-bearing complex) element is never a
+/// member, even of a set containing NaN (NumPy parity).
+///
+/// The result is a fresh `bool` tensor in the device default order with offset
+/// 0; it never inherits either input's layout. 0-D and empty `x1` shapes are
+/// preserved. CUDA/HIP direct device-trait calls accept huge-empty shapes without
+/// multiplying dimensions; CPU direct calls and tensor construction (including
+/// this API) require a representable checked size. Membership is
+/// order-independent: the logical output values are identical under both default
+/// orders.
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
 /// default orders. (Only the memory arrangement of the new tensor follows the
@@ -818,13 +827,31 @@ where
 ///
 /// # Parameters
 ///
-/// - `x1`: [`&TensorAny<R, T, B, D>`](TensorAny): the values to test.
-/// - `x2`: [`&TensorAny<R, T, B, D>`](TensorAny): the membership set.
-/// - `invert`: if `true`, the output is inverted.
+/// - `x1`: [`&TensorAny<R, T, B, D>`](TensorAny): the values to test, of any rank (including 0-D)
+///   and any valid layout.
+/// - `x2`: [`&TensorAny<R, T, B, D>`](TensorAny): the membership set, of any shape and rank
+///   (including 0-D and empty). Its shape does not affect the output shape, it is not broadcast
+///   against `x1`, and repeated or unsorted entries do not change the result.
+/// - `invert`: required positional `bool`; if `true`, returns the complement of the membership
+///   result (applied once to the final result). It has no default.
+///
+/// There are no `assume_unique`, `kind`, `equal_nan`, `out` or axes arguments,
+/// and no scalar or array-like coercion: wrap a scalar or array-like value as a
+/// tensor (for example with [`asarray`](asarray()) or a 0-D tensor).
 ///
 /// # Returns
 ///
-/// - [`Tensor<bool, B, IxD>`][`Tensor`]: with `x1`'s shape.
+/// - [`Tensor<bool, B, IxD>`][`Tensor`]
+///
+///   - Shape equals `x1.shape()`. A 0-D `x1` gives a 0-D output with one `bool`; a nonempty `x1`
+///     with empty `x2` gives an `x1`-shaped output filled with the constant `invert`.
+///   - Fresh storage with offset 0 and default-order contiguous layout `x1.shape().new_contig(None,
+///     device.default_order())`: C-contiguous under [`RowMajor`], F-contiguous under [`ColMajor`].
+///     The output never aliases an input and never inherits input strides or offset.
+///   - An empty `x1` (any zero dimension) preserves its shape with zero strides and a zero-length
+///     buffer; CUDA/HIP direct calls accept huge-empty shapes such as `[usize::MAX, 2, 0]` without
+///     multiplying dimensions. CPU direct calls and tensor construction require a representable
+///     checked size.
 ///
 /// # Examples
 ///
@@ -839,22 +866,168 @@ where
 /// # assert_eq!(format!("{}", rt::isin(&a, &b, false)), "[ false true false true]");
 /// ```
 ///
+/// # Value semantics
+///
+/// Membership is value equality (not bitwise equality, and not equality in any
+/// sorted order):
+///
+/// - `bool` and integer types compare with ordinary `==`; extreme values (`MIN`/`MAX`, unsigned
+///   `MAX`) are exact.
+/// - `f32` and `f64` compare with IEEE `==`: `+0.0` equals `-0.0`, `+inf` equals only `+inf`
+///   (`-inf` only `-inf`), finite values and subnormals compare by value, and any NaN is unequal to
+///   everything, including itself. A NaN element of `x1` is therefore never a member, even when
+///   `x2` contains NaN.
+/// - `f16` and `bf16` are promoted exactly to `f32` and compared there, with the same rules (`±0`
+///   equal, same-sign infinities equal, subnormals by value, NaN never a member). Subnormal and NaN
+///   handling on CUDA/HIP is measured hardware behavior, not a portable flush-to-zero guarantee.
+/// - `Complex<f32>` and `Complex<f64>` compare componentwise with IEEE `==`: components `±0` are
+///   equal, infinities compare only with the same-sign infinity per component, and a value is
+///   NaN-bearing when either component is NaN. A NaN-bearing value is never a member, even of an
+///   `x2` containing NaN-bearing values.
+///
+/// `x2` is treated as a set: duplicate values, duplicate NaNs and unsorted order
+/// do not affect the result. `invert = true` returns the complement of the
+/// membership result, applied once to the final boolean (including for NaN
+/// elements and for empty `x2`); it does not define a different membership
+/// relation. Only the boolean output is defined: nothing is promised about NaN
+/// payloads or signaling behavior, sign bits, or distinguishing `+0.0` from
+/// `-0.0`, and there is no `equal_nan` option.
+///
+/// # Dtypes
+///
+/// Both operands must have the same element type `T` and the same backend; there
+/// is no mixed-dtype support or type promotion, and no automatic device transfer
+/// (the operands must already be on the same device). The output is always
+/// `bool`.
+///
+/// - CPU devices: any supported `Clone + PartialEq` element type, including complex, `f16`/`bf16`,
+///   `i128`/`u128` and user-defined types.
+/// - CUDA/HIP: the 17 `CudaSortCmp` types — `bool`, the ten signed and unsigned integer types
+///   through 64 bits (`i8`/`i16`/`i32`/`i64`/`isize`, `u8`/`u16`/`u32`/`u64`/`usize`), `f32`/`f64`,
+///   `f16`/`bf16`, and `Complex<f32>`/`Complex<f64>`. Complex and half/bfloat16 types are supported
+///   both through this API and directly through [`OpIsinAPI`].
+///
+/// `i128`/`u128` and user-defined types are **compile-time absent** on CUDA/HIP
+/// (there is no [`OpIsinAPI`] implementation for them, so a call does not
+/// satisfy the trait bound; it is not a runtime `UnImplemented` error) and have
+/// no host fallback. The CPU devices retain them.
+///
+/// # Layouts and aliasing
+///
+/// Both inputs are read-only and may have any valid layout: C-contiguous,
+/// F-contiguous, transposed/permuted, negative or stepped strides, nonzero
+/// offset, stride-0 broadcast, 0-D, and empty shapes; CUDA/HIP direct calls also
+/// accept huge-empty shapes such as `[usize::MAX, 2, 0]` without multiplying
+/// dimensions. `x1` and `x2` may
+/// alias each other or point into the same allocation; the output is always
+/// fresh and never aliases an input. `x1` is read directly through its layout and
+/// is not materialized or copied; `x2` is gathered into a flat buffer for the
+/// sorted membership route (an `O(m)` scratch for `m = x2.size()`, with a
+/// broadcast `x2` expanded to its logical size `m`).
+///
+/// Malformed layouts are not repaired by hidden copies. Tensor-level calls with
+/// safe views always satisfy the direct-call preconditions; direct [`OpIsinAPI`]
+/// calls validate the layout as described below.
+///
+/// # Validation and device behavior
+///
+/// The public wrappers validate only that `x1` and `x2` are on the same device
+/// (`DeviceMismatch` otherwise). They do not validate layouts or shapes; valid
+/// tensor views always satisfy the direct-call layout preconditions.
+///
+/// Direct [`OpIsinAPI`] calls on CUDA/HIP validate the host-side metadata before
+/// any allocation or launch, in this order (the full contract, including error
+/// messages, is on [`OpIsinAPI`]):
+///
+/// 1. Shape/stride structure of `x1`, then `x2`: a length mismatch is `InvalidLayout`. Any zero
+///    dimension makes the input empty without multiplying dimensions, so CUDA/HIP direct calls
+///    accept huge-empty shapes; otherwise the shape product must fit `isize::MAX`
+///    (`InvalidLayout`).
+/// 2. Input offsets of `x1`, then `x2`: `offset > buffer length` is `InvalidLayout`. `offset ==
+///    buffer length` is accepted at this step: it is accepted for an empty input, and rejected by
+///    the bounds check for a readable 0-D input.
+/// 3. If `x1` is empty (`n1 == 0`), the call returns a zero-length output immediately, skipping
+///    stride-overlap, address-extent and bounds checks for both operands and reading no data.
+/// 4. For nonempty `x1`, stride-overlap and checked address range/bounds of `x1` are validated even
+///    when `x2` is empty: overlapping nonzero strides are `InvalidLayout` (shared message),
+///    stride-0 broadcasts are accepted, and the checked address range rejects an extent overflow or
+///    range outside `isize` (`InvalidLayout`), a negative minimum address (`ValueOutOfRange`,
+///    shared unprefixed error), and addresses above `buffer.len()` (`InvalidLayout`).
+/// 5. When `x1` is nonempty, `x2`'s stride-overlap and address range/bounds are validated only if
+///    `x2` is nonempty (`n2 > 0`); an empty `x2` skips them and is not read.
+///
+/// CUDA/HIP direct calls return `Err` rather than panicking on malformed layouts.
+/// Backend-originated messages are prefixed with the backend and the operand
+/// label (`isin x1` or `isin x2`); the shared stride-overlap message and the
+/// shared negative-minimum `ValueOutOfRange` keep their unprefixed forms.
+/// Allocation, compilation or launch failures propagate as `MemoryError` or the
+/// backend's mapped error, not as `InvalidLayout`: checked buffer byte-size
+/// overflow and out-of-memory map to `MemoryError`, while other driver allocation
+/// failures may surface as `DeviceError`. A valid layout with an enormous logical
+/// size (for example a huge stride-0 broadcast `x2`) can still fail at allocation
+/// when its scratch cannot be allocated. Alias inputs are accepted. The CPU direct
+/// traits remain lenient: they do not perform these host checks, and safe layouts
+/// remain the caller's precondition.
+///
+/// # Route, costs and streams
+///
+/// On CUDA/HIP, for nonempty `x1` and `x2` (`m > 0`), `x2` is gathered in the
+/// device default order into a flat buffer; when `m > 1` the buffer is sorted by
+/// value, and each `x1` element is located by binary search using the same
+/// comparator, with a NaN key handled before the search and a comparator-equality
+/// test deciding membership. `x2` is not deduplicated. The route reuses the
+/// device sort path and the lower-bound search primitive of [`searchsorted`],
+/// with no hash table, CUB/Thrust, host fallback or host readback. Launch counts
+/// are 0 for an empty `x1`, 1 for nonempty `x1` with empty `x2` (writing the
+/// constant `invert`), 2 for nonempty `x1` with `m == 1`, and 3 for nonempty
+/// `x1` with `m > 1`.
+///
+/// Work is `O(m)` gather, `O(m log^2 m)` sort comparisons and `O(n1 log m)`
+/// membership comparisons. Scratch consists of the `O(m)` gathered and sorted
+/// `x2` buffers, the sort's own long-tier transient scratch (`2m` values and `2m`
+/// `u64` positions when that tier applies), and an asynchronous `x1`
+/// layout-metadata upload of `16 * (rank1 + 1)` bytes when both operands are
+/// nonempty and `x1` has rank greater than zero, plus any transient gather
+/// metadata. The output is one fresh buffer.
+///
+/// Allocations and launches are issued on the execution stream; output ownership
+/// is recorded, and foreign-stream inputs are ordered only when actually read:
+/// with `n1 = x1.size()` and `m = x2.size()`, `x2` is read iff `n1 > 0 && m > 0`,
+/// and `x1` is read iff `n1 > 0 && m > 0` (it is not read when `x2` is empty).
+/// Transients are released in stream order, and inputs remain caller-owned. The
+/// call performs no blocking host-device transfer, no host synchronization and no
+/// host readback; only small layout metadata is uploaded asynchronously.
+/// First-use kernel compilation and cache lookup are host-side work, not a
+/// device synchronization. This is a correctness-first route; no throughput or
+/// optimality is claimed.
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `isin(x1, x2, /, *, invert=False)` (2025.12) ([`isin`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.isin.html))
-/// - NumPy: `numpy.isin(element, test_elements, invert=False)`
+/// - NumPy: `numpy.isin(element, test_elements, assume_unique=False, invert=False, *, kind=None)` ([`numpy.isin`](https://numpy.org/doc/stable/reference/generated/numpy.isin.html))
 /// - RSTSR: `rt::isin(x1, x2, invert)`
 ///
-/// Deviation from NumPy: scalar `x1`/`x2` should be wrapped with
-/// [`asarray`](asarray()); NumPy broadcasts `element` against
-/// `test_elements`, the array-api standard does not (rstsr follows the
-/// standard).
+/// Deviation from NumPy: RSTSR requires tensor operands; wrap a scalar or
+/// array-like value with [`asarray`](asarray()) (or a 0-D tensor). NumPy's
+/// `assume_unique` and `kind` parameters are not provided, and `invert` is a
+/// required positional argument rather than defaulting to `false`. Both RSTSR
+/// and NumPy preserve `x1`'s shape and neither broadcasts `element` against
+/// `test_elements`: NumPy ravels both operands internally, while RSTSR treats
+/// `x2` as a set of any shape or rank. The array-api standard also returns
+/// `x1`'s shape, accepts scalar or array-like operands, and has no
+/// `assume_unique`/`kind` parameters; it recommends integer dtypes, while RSTSR
+/// accepts any supported dtype (like NumPy). There is no `equal_nan` option;
+/// NaN is never a member (matching NumPy's default and the array-api standard).
 ///
 /// # Panics
 ///
-/// - Panics if `x1` and `x2` are on different devices.
+/// - Panics if `x1` and `x2` are on different devices (`DeviceMismatch`). Since `isin` unwraps the
+///   fallible result, it can also panic on any other error returned by the backend or an
+///   allocation.
 ///
-/// For a fallible version, use [`isin_f`].
+/// For a fallible version, use [`isin_f`]: it returns the same-device
+/// `DeviceMismatch` as well as any backend or allocation error instead of
+/// panicking.
 ///
 /// # See also
 ///

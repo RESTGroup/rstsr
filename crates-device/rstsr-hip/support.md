@@ -191,6 +191,9 @@ crates share one physical implementation; see ADR-0018):
 - **Searching**: `searchsorted` with host `sorter` over the same 17
   `CudaSortCmp` dtypes and any `x2` shape/layout; ordering, layouts,
   validation, streams and accepted costs are in *Searching* below.
+- **Set operations**: `isin` over the same 17 `CudaSortCmp` dtypes and any
+  `x1`/`x2` shape/layout (no broadcast); value/NaN semantics, layouts,
+  validation, streams and accepted costs are in *Set operations* below.
 - **Linalg**: the 26 current linalg entries and their solver routes, with the
   HIP-specific policies and refusals below; `pack_tri`/`unpack_tri` over the
   shared kernels (every supported dtype; unpack is the CPU `ComplexFloat` set).
@@ -275,11 +278,12 @@ the `alloc_trace` feature) cover device-allocation ownership of the tensor-level
 entries, including take/put along-axis (whole-buffer readback, transient resolved
 upload, zero-length empty output, and direct-call scratch release).
 
-**Absences.** The unique/isin family and the host-closure
+**Absences.** The unique family and the host-closure
 `sort_custom`/`argsort_custom` overloads are not implemented, and custom
 `ExtZero` `nonzero` predicates plus `i128`/`u128` are outside the HIP dtype set.
 Their shared tests are compile-time unselected rather than rejected at runtime.
-`searchsorted` is implemented; see *Searching* below.
+`searchsorted` and `isin` are implemented; see *Searching* and *Set operations*
+below.
 
 ## Sorting
 
@@ -472,6 +476,107 @@ pending producers (with/without sorter, 2-D metadata async, 3 rounds, watchdog)
 and alloc-trace witnesses. The GPU-free `--lib` suite shares the 19 searching
 unit tests with CUDA, including the static source invariants.
 
+## Set operations
+
+`isin` uses the shared CUDA/HIP implementation (`kernels/isin.rs` through the
+symlinked `kernels` directory and `isin_ops.rs` through a file symlink from
+`rstsr-cuda`), so values, layouts, validation, streams and costs are identical
+on both backends; HIP has no separate isin route and no `cfg(rstsr_hip)`
+exception in the isin source.
+
+The supported dtypes are the 17 `CudaSortCmp` types (`HipSortCmp` alias):
+`bool`, the ten signed and unsigned integer types through 64 bits
+(`i8`/`i16`/`i32`/`i64`/`isize`, `u8`/`u16`/`u32`/`u64`/`usize`),
+`f32`/`f64`, `f16`/`bf16`, and `Complex<f32>`/`Complex<f64>`. `i128`/`u128`,
+custom types, mixed dtypes and promotion are compile-time absent (no
+`OpIsinAPI` impl; not a runtime refusal); the CPU devices retain `i128`/`u128`
+and custom `PartialEq` types. Public `isin`/`isin_f` admit complex on HIP (and
+CUDA/CPU), unlike the public `sort`/`argsort` wrappers. `i64`/`isize` and
+`u64`/`usize` share their C names and render identical kernels.
+
+**Values.** Membership is exact value equality (`==`); there is no tolerance or
+hash/dedupe step. Integers and `bool` compare exactly. Real values follow IEEE
+`==`: `-0.0 == 0.0`, subnormals are ordinary values, and NaN is unequal to every
+value including itself, so a NaN key is never a member and a NaN in `x2` matches
+nothing. Complex values compare componentwise: signed zeros are equal and every
+NaN-bearing value is unequal to everything, including another NaN-bearing value.
+`invert` flips the final verdict once; an empty `x2` gives all `false`, or all
+`true` under `invert`. Half/bf16 behavior is measured hardware evidence, not a
+portable FTZ guarantee.
+
+**Inputs, output and empty.** `x1` may have any rank (`D1 = Ix0`, fixed ranks or
+`IxD`) and any valid layout. `x2` is treated as a flat set: any shape, rank and
+valid layout, and its shape is ignored (there is **no broadcasting** between
+the operands; the output shape always comes from `x1`). Both operands are
+read-only and may alias each other. The output is a fresh `bool` buffer with
+`x1`'s shape, offset 0 and layout `x1.shape().new_contig(None, device.default_order())`;
+logical values are identical under `RowMajor` and `ColMajor` defaults, and the
+default order changes only the physical arrangement. A 0-D `x1` gives a 0-D
+output; a 0-D `x2` is a one-value set. Direct HIP calls accept empty `x1` shapes
+including huge-empty shapes such as `[usize::MAX, 2, 0]` or `[1usize << 63, 0]`
+structurally without multiplying dimensions; an empty `x1` returns one
+zero-length output buffer and that layout with no gather, guards, metadata or
+launch. An empty `x2` with nonempty `x1` launches one membership kernel that
+reads no input and writes `invert` for every output element.
+
+**Route and costs.** `x2` is gathered into a fresh flat `[m]` buffer in device
+default order through the shared copy helper (`m > 0`), sorted with the shared
+`sort_axes` when `m > 1`, then probed by one membership launch: a grid-stride
+binary search using the shared lower-bound helper (`SEARCH_BOUND_FN`) and
+comparator equality. The route and launch count are: `n1 == 0` → no launch and
+no reads; `n1 > 0, m == 0` → one launch, no gather/sort/guards/metadata;
+`n1 > 0, m == 1` → gather plus membership (two launches); `n1 > 0, m > 1` →
+gather, sort and membership (three launches). `x1` is never materialized: the
+membership kernel addresses it through `rstsr_iter_offset` with a `LayoutPack`
+(`16 * (rank + 1)` bytes, uploaded asynchronously on the execution stream) when
+`n1 > 0`, `m > 0` and `rank > 0`; 0-D `x1` uses the offset shortcut and no
+metadata. `x2` duplicates are sorted, not deduplicated. The single membership
+launch uses `BLOCK = 256`, at most 4096 blocks and a grid-stride loop, with
+`O(log m)` comparator calls per output (`O(n1 log m)` total); the gather is
+`O(m)`, and the sort adds the shared short/long-tier costs (`O(m log^2 m)`
+comparisons; long tier also holds `2m` keys and `2m` `u64` positions). No
+kernel uses atomics, CUB/Thrust, shared memory, PTX, cooperative groups or a
+host fallback; there is no blocking transfer, host readback or host
+synchronization. These are correctness-first costs, not a performance claim.
+
+**Validation and streams.** The public wrappers keep their unchanged contract
+(argument conversion and same-device check, then the device trait). Direct HIP
+calls validate on the host before allocation, gather, upload or launch in the
+same order and with the same messages as CUDA (backend label `hip`): `x1`
+structural shape/stride length and checked size, `x2` structural checks, `x1`
+offset then `x2` offset; for empty `x1` they return after structural and offset
+checks, skipping overlap, extent and bounds for both operands; otherwise `x1`
+overlap/extent/bounds are always checked (even for empty `x2`), and `x2` checks
+run only when `x2` is nonempty. Backend messages are prefixed
+`"hip isin x1: ..."` / `"hip isin x2: ..."`; shared overlap and negative-minimum
+messages keep their unprefixed shapes. A valid layout whose allocation cannot
+succeed (for example a huge broadcast view) fails in the allocator rather than
+as `InvalidLayout`: checked buffer byte-size overflow and HIP out-of-memory map
+to `MemoryError`, while other driver allocation failures may surface as
+`DeviceError`; the CPU direct traits keep their lenient behavior. A nonempty
+`x2` is ordered on the execution stream before the gather,
+and nonempty `x1` before the membership launch; unread operands (`m == 0` or
+`n1 == 0`) are not guarded. The `x1` metadata upload precedes the `x1` guard;
+gather, sorted storage, metadata and guard events stay alive through their
+enqueue and are released stream-ordered before return. With `alloc_trace`, the
+live-buffer delta is 1 after a successful or empty call returns and 0 after a
+validation error.
+
+**Tests.** The shared row enables `test_isin` (16 cells: four NumPy-derived
+basic/invert/boolean/errors cells, nine custom cells covering basic/invert,
+`x1` shape, NaN membership, duplicates in `x2`, special floats, complex
+membership, layouts and feasible empties, and the dtype sweep; two device-order
+cells covering default-order arrangement and output layout; and one
+associated-method cell). `entry_develop::test_isin` is the same shared source as
+CUDA (10 tests, 11 with `alloc_trace`) and covers the public and associated
+forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
+special real values and half/bf16/complex membership, public and raw layouts
+with aliasing and both orders, size routes and sort-tier boundaries, direct
+validation order/errors/canaries, 0-D/huge-empty/huge-broadcast allocation
+errors, foreign streams with pending producers and alloc-trace witnesses. The
+GPU-free `--lib` suite shares the 15 `isin` unit tests with CUDA in the
+measured 420-test HIP `--lib` run.
+
 ## Compute policies on HIP
 
 The default policy is **Effective** everywhere. What the policy vocabulary
@@ -623,11 +728,11 @@ These are library limitations of the tested hipSOLVER/rocSOLVER versions, not
 permanent API decisions; they are re-examined when the vendor ships the
 missing or corrected routines.
 
-The compile-time absences (unique/isin, host-closure
+The compile-time absences (unique, host-closure
 `sort_custom`/`argsort_custom`, and custom `ExtZero`/`i128`/`u128` `nonzero`)
 have no HIP trait implementation, so no runtime refusal is reached; they are not
-vendor-library limitations. `searchsorted` is implemented over the shared
-CUDA/HIP source (see *Searching*).
+vendor-library limitations. `searchsorted` and `isin` are implemented over the
+shared CUDA/HIP sources (see *Searching* and *Set operations*).
 
 ## hipTensor availability
 
@@ -656,17 +761,18 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 ## Test surface
 
-Real entries: `entry_row_hip` (507 tests, including the shared sorting files'
-28 cells, the shared indexing files, and the searching files' 20
-`test_searchsorted` cells, plus plain and
+Real entries: `entry_row_hip` (523 tests, including the shared sorting files'
+28 cells, the shared indexing files, `test_isin` (16 cells), and the searching
+files' 20 `test_searchsorted` cells, plus plain and
 explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (406 tests; 418 with `alloc_trace`; HIP contracts:
+standard `eig`/`eigvals`), `entry_develop` (416 tests; 429 with `alloc_trace`; HIP contracts:
 expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
 contracts, direct indexing/searching and sorting hardware coverage
 (`entry_develop::test_sorting`, 13 shared tests; 14 with `alloc_trace`;
-`entry_develop::test_searching`, 8 shared tests; 9 with `alloc_trace`), GEMM workspace
+`entry_develop::test_searching`, 8 shared tests; 9 with `alloc_trace`;
+`entry_develop::test_isin`, 10 shared tests; 11 with `alloc_trace`), GEMM workspace
 selection,
 the shared `lstsq` development cells and HIP-owned `lstsq` policy coverage,
 hipTensor capability probing, and
