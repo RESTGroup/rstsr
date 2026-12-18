@@ -8,6 +8,8 @@
 //! - [`isin`]: generated `isin` membership kernel reusing the comparator and bound helpers.
 //! - [`search`]: generated `searchsorted` kernel, shared bound helper and grid geometry.
 //! - [`sort`]: generated `sort`/`argsort` kernels and their shared comparator builders.
+//! - [`unique`]: generated unique-family kernels (flags, prepass, orderable emit, rank, complex
+//!   direct final emit).
 //! - `rstsr_complex.cuh`: complex-math device header (spliced into generated sources at the marker;
 //!   see dtype.rs complex INCLUDES).
 
@@ -36,6 +38,7 @@ pub(crate) mod search;
 pub(crate) mod sort;
 pub(crate) mod transpose;
 pub(crate) mod tri;
+pub(crate) mod unique;
 
 /// Complex-math device header (include_str! keeps it a real .cuh file).
 pub(crate) const COMPLEX_HEADER: &str = include_str!("rstsr_complex.cuh");

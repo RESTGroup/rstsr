@@ -59,7 +59,7 @@ impl CompactionPlan {
 /// every tile; tail lanes carry `0` and the block total is broadcast through
 /// shared memory. The warp loop is bounded by the runtime `warpSize` so the
 /// same source covers CUDA's 32-lane warps and HIP's 32/64-lane waves.
-const PREFIX_HELPER: &str = r#"
+pub(crate) const PREFIX_HELPER: &str = r#"
 #define RSTSR_COMPACT_MAX_WARPS 8
 
 __device__ __forceinline__ rstsr_usz rstsr_compact_tile_prefix(
@@ -383,7 +383,7 @@ fn count_launch<T: CudaDType>(
     Ok(())
 }
 
-fn scan_launch(
+pub(crate) fn scan_launch(
     device: &DeviceCuda,
     totals: &CudaBuffer<usize>,
     offsets: &CudaBuffer<usize>,

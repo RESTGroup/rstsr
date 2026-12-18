@@ -193,7 +193,7 @@
 //! | indexing | `index_select`, `index_put` (the last occurrence in a host `indices` list wins on duplicates), `take_along_axis`, `put_along_axis`, `array_index` (integer and boolean-mask indexers), `array_index_assign` (including `mask_assign`), `mask_select`, `mask_fill` and `nonzero`; see *Indexing and searching* for order, dtype and accepted-cost details |
 //! | sorting | `sort`/`argsort` along any axis for the 17 `CudaSortCmp` dtypes (bool, ten integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`); see *Sorting* for ordering, layouts, validation, streams and accepted costs |
 //! | searching | `searchsorted` with host `sorter` over the same 17 `CudaSortCmp` dtypes and any `x2` shape/layout; see *Searching* for ordering, layouts, validation, streams and accepted costs |
-//! | set | `isin` over the same 17 `CudaSortCmp` dtypes and any `x1`/`x2` shape/layout (no broadcast); see *Set operations* for value/NaN semantics, layouts, validation, streams and accepted costs |
+//! | set | `unique_*` and `isin` over the same 17 `CudaSortCmp` dtypes and any valid layouts (isin treats `x2` as a flat set with no operand broadcasting); see *Set operations* for ordering, value/NaN semantics, layouts, validation, streams, accepted costs and counts |
 //! | cuTENSOR | `cutensor_wrap` (CUDA >= 12.0 pins): contraction (incl. trinary), reduction, permutation, elementwise binary/trinary — RAII descriptors and plans plus one-shot entries over raw `cudarc` enums; the machine layer under the einsum/tensordot entries, no device traits; `libcutensor` is dlopened at first use |
 //! | cuTENSOR einsum | `einsum` (CUDA >= 12.0 pins): `einsum[_f]` / `einsum_with_output[_f]` / `einsum_from` and `tensordot[_f]` / `tensordot_with_output[_f]` over the cuTENSOR engine — `opt-einsum-path` contraction paths, diagonal / broadcast operand views, a per-ordinal plan cache, compute policies from the `compute_fallback` rules, and the `trace_einsum` flag; no fallback engine, so both entries decline by name without `libcutensor` |
 //!
@@ -214,7 +214,6 @@
 //!
 //! **Absent, and why** — these are deliberate, not pending:
 //!
-//! - `unique`: future tracked work, not blocked on sort.
 //! - `sort_custom`/`argsort_custom` (`OpSortCustomAPI`): a host closure cannot cross into a kernel,
 //!   so the custom-comparator overloads are compile-time absent on CUDA/HIP (the CPU devices keep
 //!   them as the complex/user-defined escape hatch). The built-in `sort`/`argsort` device traits
@@ -479,7 +478,7 @@
 //! deferred). `--lib` has 15 sort unit tests (all 15 C names for sort/argsort rendering, assembled
 //! includes/complex/half sources, comparator/is_nan classes, static invariants, dtype aliases,
 //! 17-dtype trait instantiation, geometry thresholds and validation helpers) in the measured
-//! 430-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on hardware;
+//! 447-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on hardware;
 //! aliases render identical source and entry so they key identically);
 //! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/
 //! sNaN, signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride,
@@ -595,7 +594,7 @@
 //! sources and CNAME classes, aliases, assembled include splicing, fixed entry symbol, grid
 //! constants; search_ops shape/offset/bounds matrices, overlap, sorter, plan/grid, output layout,
 //! validation order/precedence, the 17-type × dimension trait matrix and static source invariants)
-//! in the measured 430-test
+//! in the measured 447-test
 //! lib run. `make_key` needs a `CudaOrdinalObj` GPU context; the renderer itself enforces the fixed
 //! entry symbol and the keyed load is exercised by every hardware call.
 //! `entry_develop::test_searching` (shared with HIP; 8 tests, 9 with `alloc_trace`) covers the
@@ -683,7 +682,7 @@
 //! under both defaults; and one associated-method cell). `--lib` has 15 `isin` unit tests (kernel
 //! rendering and assembled source, aliases, static no-fallback/readback invariants, planner
 //! launch counts and guards, output layout/empty handling, validation order/precedence, the
-//! 17-dtype × rank trait matrix and decision-model parity) in the measured 430-test lib run.
+//! 17-dtype × rank trait matrix and decision-model parity) in the measured 447-test lib run.
 //! `entry_develop::test_isin` (shared with HIP; 10 tests, 11 with `alloc_trace`) covers the public
 //! and associated forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
 //! special real values and half/bf16/complex membership, public and raw layouts with aliasing and
@@ -692,6 +691,125 @@
 //! validation errors and precedence with canaries, 0-D/huge-empty/huge-broadcast allocation
 //! errors, foreign streams with pending producers (both directions, async metadata, 3 rounds,
 //! watchdog) and alloc-trace witnesses/churn.
+//!
+//! **Unique-family operations (`unique_*`).** `unique_values` and `unique_all` use the shared
+//! CUDA/HIP source (`kernels/unique.rs` and `unique_ops.rs`); the tensor wrappers `unique_counts`
+//! and `unique_inverse` derive from `unique_all`, so only those two kernels exist. The supported
+//! dtypes are the 17 `CudaSortCmp` types (`bool`, the ten signed and unsigned integer types through
+//! 64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`); `i128`/`u128` and custom `PartialEq` types
+//! have no `OpUniqueAPI` impl and are compile-time absent (no runtime fallback). Public
+//! `unique_*` admit complex and half/bf16.
+//!
+//! *Ordering and special values.* For CUDA/HIP, orderable dtypes return ascending `ExtSortCmp`
+//! values with stable first-seen ties. NaNs are distinct entries appended after all non-NaN values
+//! (including `+inf`) in first-occurrence visit order, preserving raw bits; signed zeros merge
+//! keeping the first-seen raw encoding. `f16`/`bf16` are promoted exactly to `f32` for comparison;
+//! matching `DeviceCpuSerial`, values are ascending, while `DeviceFaer`/`DeviceOpenBLAS` currently
+//! return first-occurrence order for half/bf16 (a pre-existing CPU divergence; half/bf16 coverage
+//! is device-only in `entry_develop`, with no shared-row half cells). Complex pairs (`c32`/`c64`)
+//! have no ascending order and return the CPU
+//! first-occurrence sequence over the device default-order visit sequence: componentwise signed
+//! zeros merge first-seen, and NaN-bearing values are unequal to every value including themselves,
+//! so each occurrence is distinct. `indices[j]` is the flat visit position of the first occurrence
+//! of unique entry `j`; `counts[j]` is its multiplicity; `inverse_indices` maps every input visit
+//! position to its unique slot and keeps the input shape. For orderable dtypes the finite
+//! ascending sequence is value-defined and order-independent; kept ±0 encoding, NaN tail order,
+//! `indices` and NaN/complex inverse slots follow the visit sequence, and complex
+//! first-occurrence outputs follow it throughout.
+//!
+//! *Shapes, layouts and outputs.* Inputs may have any valid rank/layout, including 0-D, empty
+//! shapes, transposed, negative-stride, nonzero-offset, stepped and stride-0 broadcast views;
+//! inputs are read through their layouts via a gather into flat keys, never copied wholesale to
+//! the host. Outputs are fresh default-order contiguous tensors with offset 0: `values`,
+//! `indices` and `counts` are 1-D of length `u`, and `inverse_indices` has the input shape.
+//! Empty inputs return length-0 outputs and an empty inverse with the input shape. Huge-empty
+//! shapes such as `[usize::MAX, 2, 0]` are accepted by direct calls without multiplying
+//! dimensions. No kernel uses a host fallback or a host-computed unique result.
+//!
+//! *Route and accepted costs.* For `n > 0`: (1) gather the visit order into a flat `[n]` key
+//! buffer with `copy_same_dtype`; (2) stable argsort the keys with F25's public
+//! `OpArgSortAPI::argsort_axes`, whose pair order is `(value, visit_position)`; (3) run the
+//! dedicated flags/totals kernel and the shared fixed-grid compaction scan (`grid <= 256`), then
+//! read back only the `grid + 1` offsets words (`8 * (grid + 1)` bytes, at most 2056 bytes,
+//! independent of `u`) with **one blocking sync** on the execution stream; (4) validate
+//! `1 <= u <= n`. Orderable inputs preload the emit kernel and write outputs directly. Complex
+//! inputs run a prepass writing only the `O(u)` first-occurrence visit positions, run a second F25
+//! argsort on those positions, record `rank[old] = new` by reusing the `first_pos` buffer, release
+//! the second-argsort order, preload the final emit, and only then record output guards; the
+//! direct final emit writes values/indices/counts at their final first-occurrence slots and writes
+//! the `O(n)` inverse directly in final slots (no pre-guard inverse write or remap pass). `n == 0`
+//! returns after layout/offset validation with no scratch, readback, sync, guard or launch; `n ==
+//! 1` follows the same pipeline as larger inputs. The readback is one bounded D2H transfer, **not**
+//! zero-sync or zero-transfer and not output-sized. The blocking sync covers only the
+//! gather/argsort/flag/scan prefix: the final direct-emit tail may still be in flight on return, so
+//! callers must synchronize the output allocation stream (or execution stream) before reading
+//! wrapper outputs or direct outputs. Scratch is `O(n)` for keys and flags plus F25's argsort
+//! permutation and long-tier scratch (`2n` keys and `2n` `u64` positions for `n > 512`, whose
+//! one-block-per-line long tier is correctness-first), `O(grid)` offset words. Complex adds only
+//! `O(u)` prepass/second-argsort scratch (`first_pos` reused as `rank` plus the released
+//! second-argsort order; no `values_sorted`/`counts_sorted`) and writes the `O(n)` inverse output
+//! directly once; there is no complex `O(n)` scratch. All device buffer allocations, kernel loads,
+//! the complex prepass, second argsort and rank build occur before output guards; the scan scratch
+//! and `rank` are allocated before guards and released stream-ordered after the final emit.
+//! Orderable inputs use 5 device launches and complex inputs use 8 for both `unique_values` and
+//! `unique_all` (complex `unique_values` adds one launch over the former 7-launch route; complex
+//! `unique_all` keeps its former 8-launch count), with the same single readback and no added host
+//! sync. Outputs are `O(u)` for values/indices/counts and `O(n)` for inverse; the derived
+//! `unique_counts`/`unique_inverse` wrappers allocate all four output buffers transiently. No
+//! zero-allocation claim is made, and these are correctness-first costs, not a throughput claim.
+//! No kernel uses atomics,
+//! CUB/Thrust/hipCUB, dynamic shared memory, PTX, cooperative groups or a host fallback; the
+//! fixed-grid compaction/prefix helper uses static shared memory and warp shuffles.
+//!
+//! *Validation, ownership and streams.* Direct calls validate on the host before any scratch
+//! allocation, launch or output write: (1) shape/stride structure and checked size (`n = 0` on any
+//! zero dim; otherwise product `<= isize::MAX`); (2) for `n > 0`, stride overlap/non-representable
+//! extents (stride-0 broadcasts accepted); (3) input offset `> buffer length`, also for empty
+//! inputs; (4) `n == 0` truncates outputs to zero and returns `0`; (5) for `n > 0`, output
+//! capacities in the fixed values, indices, inverse, counts order must each be `>= n`; (6) input
+//! address bounds (negative minimum is `ValueOutOfRange`; extent outside `isize` or upper bound
+//! beyond the buffer is `InvalidLayout`). Backend-originated messages are prefixed
+//! `"cuda unique: ..."`; shared negative-minimum and stride-overlap messages keep their unprefixed
+//! shapes. Error kinds: host validation failures are `InvalidLayout` (or `ValueOutOfRange` for a
+//! nonempty negative minimum); buffer/allocation failures are `MemoryError`; a readback count
+//! outside `1..=n` is `DeviceError` (`cuda unique: device returned unique count {u} for nonempty
+//! input of size {n}`), and a readback word-count mismatch is `DeviceError` (`cuda unique: readback
+//! returned {got} offsets, expected {expected}`); driver/launch/readback failures map through the
+//! existing device error mapping, and no unique validation path panics or returns
+//! `UnImplemented`/`AxisError`/`InvalidValue`. Offset errors take precedence over capacity
+//! shortfalls, capacities over input address bounds; for `n == 0` only structural/offset checks
+//! apply, so zero-length outputs never fail a capacity check; a huge-empty shape within the buffer
+//! and offset passes. Direct callers must supply non-aliasing buffers (no output overlaps the input
+//! or another output). Host validation errors, readback failures, an invalid readback `u`, and any
+//! allocation, kernel-load, complex prepass/second-argsort/rank or other failure before output
+//! guards are recorded leave outputs unwritten, truncate nothing, and record no guards. Once an
+//! output guard has been recorded (for `n > 0`, after the readback/`u` validation and all
+//! precomputation/kernel loading, immediately before the first output write), a later failure —
+//! including the final emit launch, output-guard recording or output ordering — may leave outputs
+//! unwritten or partially written, may already have recorded guards, and does not truncate outputs;
+//! direct callers must treat output contents as unspecified on any error after readback. Wrapper
+//! callers receive an error and no returned outputs. Input ordering is helper-owned (the gather
+//! records it); output guards are recorded only for `n > 0`, after the readback/`u` validation and
+//! complex precompute/kernel preload, and immediately before the final write. A pending producer on
+//! an input stream delays the count readback; a pending producer on a foreign output stream never
+//! blocks the call and only delays that output stream when the caller later reads or synchronizes
+//! it. Wrapper outputs and scratch are allocated on the execution stream; direct outputs are
+//! caller-owned and may live on another stream; scratch is released in stream order, with the
+//! pre-guard-allocated final-source scratch released only after the final emit is enqueued. With
+//! `alloc_trace`, a returned wrapper call
+//! keeps 1/2/2/4 output buffers live for
+//! `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` (including empty inputs), and an
+//! error leaves the baseline live count.
+//!
+//! *Tests.* The shared row enables `test_unique` (27 cells; the 43 tests of the core set module are
+//! the 16 `test_isin` cells plus these 27). `entry_develop::test_unique` (shared with HIP; 18
+//! tests, 19 with `alloc_trace`) covers the public/associated/tuple forms, the 17-dtype sweep
+//! against the CPU serial oracle, orderable special bits, cross-order NaN/±0 slots, complex
+//! first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty, direct
+//! validation/canaries/truncation, compaction and long-sort tier boundaries, roundtrip consistency,
+//! foreign/pending streams and alloc-trace witnesses. `--lib` adds 17 unique unit tests (11
+//! `unique_ops` + 6 kernel rendering/plan tests) in the measured 447-test lib run.
+//! `test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
 //!
 //! # Linalg: failure reporting
 //!
@@ -721,6 +839,7 @@
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_linalg  # builders and entries on hardware: failure contract, ownership
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_kernels
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_isin
+//! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_unique
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_tiled
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_naive
 //! CUDARC_CUDA_VERSION=12060 cargo test -p rstsr-cuda --test entry_develop test_matmul_policy
@@ -849,6 +968,7 @@ pub mod sort_ops;
 pub mod stream;
 pub mod sync;
 pub mod transfer;
+pub mod unique_ops;
 
 /// Re-exported driver and NVRTC types, so a crate that depends on this crate
 /// can name `cudarc::driver::CudaFunction` at the matching version.

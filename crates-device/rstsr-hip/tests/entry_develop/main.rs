@@ -97,6 +97,7 @@ mod test_reduce_integer;
 mod test_searching;
 mod test_sorting;
 mod test_tri;
+mod test_unique;
 
 // HIP-owned modules
 mod test_eigh_manifest;

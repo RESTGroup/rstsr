@@ -191,9 +191,10 @@ crates share one physical implementation; see ADR-0018):
 - **Searching**: `searchsorted` with host `sorter` over the same 17
   `CudaSortCmp` dtypes and any `x2` shape/layout; ordering, layouts,
   validation, streams and accepted costs are in *Searching* below.
-- **Set operations**: `isin` over the same 17 `CudaSortCmp` dtypes and any
-  `x1`/`x2` shape/layout (no broadcast); value/NaN semantics, layouts,
-  validation, streams and accepted costs are in *Set operations* below.
+- **Set operations**: `unique_*` and `isin` over the same 17 `CudaSortCmp` dtypes
+  and any valid layouts (isin treats `x2` as a flat set with no operand broadcast);
+  ordering, value/NaN semantics, layouts, validation, streams, accepted costs and
+  counts are in *Set operations* below.
 - **Linalg**: the 26 current linalg entries and their solver routes, with the
   HIP-specific policies and refusals below; `pack_tri`/`unpack_tri` over the
   shared kernels (every supported dtype; unpack is the CPU `ComplexFloat` set).
@@ -278,12 +279,12 @@ the `alloc_trace` feature) cover device-allocation ownership of the tensor-level
 entries, including take/put along-axis (whole-buffer readback, transient resolved
 upload, zero-length empty output, and direct-call scratch release).
 
-**Absences.** The unique family and the host-closure
-`sort_custom`/`argsort_custom` overloads are not implemented, and custom
-`ExtZero` `nonzero` predicates plus `i128`/`u128` are outside the HIP dtype set.
-Their shared tests are compile-time unselected rather than rejected at runtime.
-`searchsorted` and `isin` are implemented; see *Searching* and *Set operations*
-below.
+**Absences.** The host-closure `sort_custom`/`argsort_custom` overloads are not
+implemented, and custom `ExtZero` `nonzero` predicates plus `i128`/`u128` are
+outside the HIP dtype set. Their shared tests are compile-time unselected rather
+than rejected at runtime. `searchsorted`, `isin` and the unique family are
+implemented over the shared CUDA/HIP sources; see *Searching* and *Set
+operations* below.
 
 ## Sorting
 
@@ -478,6 +479,148 @@ unit tests with CUDA, including the static source invariants.
 
 ## Set operations
 
+`unique_values` and `unique_all` use the shared CUDA/HIP implementation
+(`kernels/unique.rs` through the symlinked `kernels` directory and `unique_ops.rs`
+through a file symlink from `rstsr-cuda`), so ordering, layouts, validation,
+streams and costs match the shared CUDA/HIP contract; HIP has no separate unique
+route and no `cfg(rstsr_hip)` exception in the unique source.
+
+The supported dtypes are the 17 `CudaSortCmp` types (`HipSortCmp` alias):
+`bool`, the ten signed and unsigned integer types through 64 bits, `f32`/`f64`,
+`f16`/`bf16`, and `Complex<f32>`/`Complex<f64>`. `i128`/`u128`, custom
+`PartialEq` types, mixed dtypes and promotion are compile-time absent (no
+`OpUniqueAPI` impl; not a runtime refusal); the CPU devices retain `i128`/`u128`
+and custom `PartialEq` types. Public `unique_*` admit complex and half/bf16.
+
+**Ordering and special values.** CUDA/HIP orderable dtypes return ascending `ExtSortCmp`
+values with stable first-seen ties. NaNs are distinct entries appended after all
+non-NaN values (including `+inf`) in first-occurrence visit order, preserving raw
+bits; signed zeros merge keeping the first-seen raw encoding. `f16`/`bf16` are
+promoted exactly to `f32` for comparison; matching `DeviceCpuSerial`, values are
+ascending, while `DeviceFaer`/`DeviceOpenBLAS` currently return first-occurrence
+order for half/bf16 (a pre-existing CPU divergence; half/bf16 coverage is
+device-only in `entry_develop`, with no shared-row half cells). Complex pairs
+(`c32`/`c64`) have no ascending order and return the CPU
+first-occurrence sequence over the device default-order visit sequence:
+componentwise signed zeros merge first-seen, and NaN-bearing values are unequal to
+every value including themselves, so each occurrence is distinct. `indices[j]` is
+the flat visit position of the first occurrence of unique entry `j`; `counts[j]` is
+its multiplicity; `inverse_indices` maps every input visit position to its unique
+slot and keeps the input shape. For orderable dtypes the finite ascending sequence
+is value-defined and order-independent; kept ±0 encoding, NaN tail order, `indices`
+and NaN/complex inverse slots follow the visit sequence, and complex
+first-occurrence outputs follow it throughout.
+
+**Shapes, layouts and outputs.** Inputs may have any valid rank/layout, including
+0-D, empty shapes, transposed, negative-stride, nonzero-offset, stepped and
+stride-0 broadcast views; inputs are read through their layouts via a gather into
+flat keys, never copied wholesale to the host. Outputs are fresh default-order
+contiguous tensors with offset 0: `values`, `indices` and `counts` are 1-D of
+length `u`, and `inverse_indices` has the input shape. Empty inputs return length-0
+outputs and an empty inverse with the input shape. Huge-empty shapes such as
+`[usize::MAX, 2, 0]` are accepted by direct HIP calls without multiplying
+dimensions. No kernel uses a host fallback or a host-computed unique result.
+
+**Route and costs.** For `n > 0`: (1) gather the visit order into a flat `[n]` key
+buffer with `copy_same_dtype`; (2) stable argsort the keys with F25's public
+`OpArgSortAPI::argsort_axes` (`(value, visit_position)` pair order); (3) run the
+dedicated flags/totals kernel and the shared fixed-grid compaction scan
+(`grid <= 256`), then read back only the `grid + 1` offsets words
+(`8 * (grid + 1)` bytes, at most 2056 bytes, independent of `u`) with **one
+blocking sync** on the execution stream; (4) validate `1 <= u <= n`. Orderable
+inputs preload the emit kernel and write outputs directly. Complex inputs run a
+prepass writing only the `O(u)` first-occurrence visit positions, run a second F25
+argsort on those positions, record `rank[old] = new` by reusing the `first_pos`
+buffer, release the second-argsort order, preload the final emit, and only then
+record output guards; the direct final emit writes values/indices/counts at their
+final first-occurrence slots and writes the `O(n)` inverse directly in final slots
+(no pre-guard inverse write or remap pass). `n == 0` returns after layout/offset
+validation with no scratch, readback, sync, guard or launch; `n == 1` follows the
+same pipeline as larger inputs. The readback is one bounded D2H transfer, **not**
+zero-sync or zero-transfer and not output-sized. The blocking sync covers only the
+gather/argsort/flag/scan prefix: the final direct-emit tail may still be in flight
+on return, so callers must synchronize the output allocation stream (or execution
+stream) before reading wrapper outputs or direct outputs. Scratch is `O(n)` for keys
+and flags plus F25's argsort permutation and long-tier scratch (`2n` keys and `2n`
+`u64` positions for `n > 512`, whose one-block-per-line long tier is
+correctness-first), `O(grid)` offset words. Complex adds only `O(u)`
+prepass/second-argsort scratch (`first_pos` reused as `rank` plus the released
+second-argsort order; no `values_sorted`/`counts_sorted`) and writes the `O(n)`
+inverse output directly once; there is no complex `O(n)` scratch. All device buffer
+allocations, kernel loads, the complex prepass, second argsort and rank build occur
+before output guards; the scan scratch and `rank` are allocated before guards and
+released stream-ordered after the final emit. Orderable inputs use 5 device launches and
+complex inputs use 8 for both `unique_values` and `unique_all` (complex `unique_values`
+adds one launch over the former 7-launch route; complex `unique_all` keeps its former
+8-launch count), with the same single readback and no added host sync. Outputs are
+`O(u)` for values/indices/counts and `O(n)` for inverse; the derived
+`unique_counts`/`unique_inverse` wrappers allocate all four output buffers
+transiently. No zero-allocation claim is made, and these are correctness-first
+costs, not a throughput claim. No kernel uses atomics, CUB/Thrust/hipCUB, dynamic
+shared memory, PTX, cooperative groups or a host fallback; the fixed-grid
+compaction/prefix helper uses static shared memory and warp shuffles.
+
+**Validation, ownership and streams.** Direct HIP calls validate on the host before
+any scratch allocation, launch or output write, in the same order and with the same
+messages as CUDA (backend label `hip`): (1) shape/stride structure and checked size
+(`n = 0` on any zero dim; otherwise product `<= isize::MAX`); (2) for `n > 0`, stride
+overlap/non-representable extents (stride-0 broadcasts accepted); (3) input offset
+`> buffer length`, also for empty inputs; (4) `n == 0` truncates outputs to zero and
+returns `0`; (5) for `n > 0`, output capacities in the fixed values, indices,
+inverse, counts order must each be `>= n`; (6) input address bounds (negative
+minimum is `ValueOutOfRange`; extent outside `isize` or upper bound beyond the buffer
+is `InvalidLayout`). Backend-originated messages are prefixed `"hip unique: ..."`;
+shared negative-minimum and stride-overlap messages keep their unprefixed shapes.
+Error kinds: host validation failures are `InvalidLayout` (or `ValueOutOfRange` for
+a nonempty negative minimum); buffer/allocation failures are `MemoryError`; a
+readback count outside `1..=n` is `DeviceError` (`hip unique: device returned unique
+count {u} for nonempty input of size {n}`), and a readback word-count mismatch is
+`DeviceError` (`hip unique: readback returned {got} offsets, expected {expected}`);
+driver/launch/readback failures map through the existing device error mapping, and
+no unique validation path panics or returns `UnImplemented`/`AxisError`/`InvalidValue`.
+Offset errors take precedence over capacity shortfalls, capacities over input address
+bounds; for `n == 0` only structural/offset checks apply, so zero-length outputs
+never fail a capacity check; a huge-empty shape within the buffer and offset passes.
+Direct callers must supply non-aliasing buffers (no output overlaps the input or
+another output). Host validation errors, readback failures, an invalid readback `u`,
+and any allocation, kernel-load, complex prepass/second-argsort/rank or other failure
+before output guards are recorded leave outputs unwritten, truncate nothing, and
+record no guards. Once an output guard has been recorded (for `n > 0`, after the
+readback/`u` validation and all precomputation/kernel loading, immediately before the
+first output write), a later failure — including the final emit launch, output-guard
+recording or output ordering — may leave outputs unwritten or partially written, may
+already have recorded guards, and does not truncate outputs; direct callers must
+treat output contents as unspecified on any error after readback. Wrapper callers
+receive an error and no returned outputs. Input ordering is helper-owned (the gather
+records it); output guards are recorded only for `n > 0`, after the readback/`u`
+validation and complex precompute/kernel preload, and immediately before the final
+write. A pending producer on an input stream delays the count readback; a pending
+producer on a foreign output stream never blocks the call and only delays that
+output stream when the caller later reads or synchronizes it. Wrapper outputs and
+scratch are allocated on the execution stream; direct outputs are caller-owned and
+may live on another stream; scratch is released in stream order, with the
+pre-guard-allocated final-source scratch released only after the final emit is
+enqueued. With `alloc_trace`, a returned
+wrapper call keeps 1/2/2/4 output buffers live for
+`unique_values`/`unique_counts`/`unique_inverse`/`unique_all` (including empty
+inputs), and an error leaves the baseline live count.
+
+**Tests.** The shared row enables `test_unique` (27 cells: six NumPy-derived, 15
+custom, five device-order and one associated-method cell; the 43 tests of the core
+set module are the 16 `test_isin` cells plus these 27). `entry_develop::test_unique`
+is the same shared source as CUDA (18 tests, 19 with `alloc_trace`) and covers the
+public/associated/tuple forms, the 17-dtype sweep
+against the CPU serial oracle, orderable special bits, cross-order NaN/±0 slots,
+complex first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty,
+direct validation/canaries/truncation, compaction and long-sort tier boundaries,
+roundtrip consistency, foreign/pending streams and alloc-trace witnesses. The
+GPU-free `--lib` suite shares the 17 unique unit tests with CUDA (11 `unique_ops` +
+6 kernel rendering/plan tests) in the measured 437-test HIP `--lib` run;
+`test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
+`cargo package` dereferences the shared source and test symlinks: the published crate
+carries regular files for `unique_ops.rs`, `kernels/unique.rs`, `test_unique` and the
+HIP row entry, and the extracted package compiles standalone.
+
 `isin` uses the shared CUDA/HIP implementation (`kernels/isin.rs` through the
 symlinked `kernels` directory and `isin_ops.rs` through a file symlink from
 `rstsr-cuda`), so values, layouts, validation, streams and costs are identical
@@ -575,7 +718,7 @@ with aliasing and both orders, size routes and sort-tier boundaries, direct
 validation order/errors/canaries, 0-D/huge-empty/huge-broadcast allocation
 errors, foreign streams with pending producers and alloc-trace witnesses. The
 GPU-free `--lib` suite shares the 15 `isin` unit tests with CUDA in the
-measured 420-test HIP `--lib` run.
+measured 437-test HIP `--lib` run.
 
 ## Compute policies on HIP
 
@@ -728,11 +871,12 @@ These are library limitations of the tested hipSOLVER/rocSOLVER versions, not
 permanent API decisions; they are re-examined when the vendor ships the
 missing or corrected routines.
 
-The compile-time absences (unique, host-closure
+The compile-time absences (host-closure
 `sort_custom`/`argsort_custom`, and custom `ExtZero`/`i128`/`u128` `nonzero`)
 have no HIP trait implementation, so no runtime refusal is reached; they are not
-vendor-library limitations. `searchsorted` and `isin` are implemented over the
-shared CUDA/HIP sources (see *Searching* and *Set operations*).
+vendor-library limitations. `searchsorted`, `isin` and the unique family are
+implemented over the shared CUDA/HIP sources (see *Searching* and *Set
+operations*).
 
 ## hipTensor availability
 
@@ -761,18 +905,20 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 ## Test surface
 
-Real entries: `entry_row_hip` (534 tests, including the shared `test_assignment`
+Real entries: `entry_row_hip` (561 tests, including the shared `test_assignment`
 row, the shared sorting files' 28 cells, the shared indexing files, `test_isin`
-(16 cells), and the searching files' 20 `test_searchsorted` cells, plus plain and
+(16 cells), `test_unique` (27 cells), and the searching files' 20
+`test_searchsorted` cells, plus plain and
 explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (416 tests; 429 with `alloc_trace`; HIP contracts:
+standard `eig`/`eigvals`), `entry_develop` (434 tests; 448 with `alloc_trace`; HIP contracts:
 expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
 contracts, direct indexing/searching and sorting hardware coverage
 (`entry_develop::test_sorting`, 13 shared tests; 14 with `alloc_trace`;
 `entry_develop::test_searching`, 8 shared tests; 9 with `alloc_trace`;
-`entry_develop::test_isin`, 10 shared tests; 11 with `alloc_trace`), GEMM workspace
+`entry_develop::test_isin`, 10 shared tests; 11 with `alloc_trace`;
+`entry_develop::test_unique`, 18 shared tests; 19 with `alloc_trace`), GEMM workspace
 selection,
 the shared `lstsq` development cells and HIP-owned `lstsq` policy coverage,
 hipTensor capability probing, and

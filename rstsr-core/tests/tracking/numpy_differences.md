@@ -414,10 +414,14 @@ as XOR).
   `equal_nan=False` — so NaNs stay distinct — and, since NumPy 2.3, do not
   guarantee any order.
 - **rstsr:** `rt::unique_values`/`unique_counts`/`unique_inverse`/`unique_all`
-  return ascending order for orderable scalar dtypes (bool, integers, real
-  floats — the `ExtSortCmp` fast path), but **first-occurrence order** over the
-  device-default-order visit sequence for other dtypes (complex via the naive
-  path). NaNs are kept as **distinct entries**.
+  return ascending order for orderable scalar dtypes (bool, the ten integer
+  types through 64 bits plus CPU-only `i128`/`u128`, real floats; half/bfloat16
+  on `DeviceCpuSerial` and CUDA/HIP — the `ExtSortCmp` fast path), and
+  **first-occurrence order** over the device-default-order visit sequence for
+  complex. NaNs are kept as **distinct entries**. CUDA/HIP support the 17
+  `CudaSortCmp` dtypes (bool, the ten integer types through 64 bits, `f32`/`f64`,
+  `f16`/`bf16`, and `c32`/`c64`); CPU devices additionally cover custom `PartialEq`
+  types, which are compile-time absent on CUDA/HIP.
 - **tag:** intentional
 - **status:** open
 
@@ -426,10 +430,20 @@ rstsr targets the array-api aliases: distinct NaNs is parity with them
 counts `[1, 1, 1]`), and diffs from `np.unique`'s collapsing. Ascending order
 matches `np.unique` (and the pre-2.3 aliases); the naive (general-bound
 `Clone + PartialEq`) algorithm cannot order complex values without the
-`ExtSortCmp` total order, so first-occurrence order stands for them
-(substituting the sorted path for complex is a registered follow-up). Signed
-zeros merge in both paths, keeping the first-seen encoding (also NumPy's
-behavior: `np.unique([-0., 1., 0.])` → `[-0., 1.]`).
+`ExtSortCmp` total order, so first-occurrence order stands for them on both CPU
+and CUDA/HIP; CUDA/HIP implements it with a prepass, second argsort, rank build
+and direct final emit, matching the CPU first-occurrence sequence (substituting a
+sorted path for complex is a registered follow-up). `DeviceCpuSerial` and
+CUDA/HIP return ascending half/bfloat16 values, while the CPU backends `DeviceFaer` and
+`DeviceOpenBLAS` currently return first-occurrence order for half/bfloat16; this
+pre-existing CPU divergence is not changed here; half/bf16 coverage is device-only
+in `entry_develop` (no shared-row half cells). On CUDA/HIP, a nonempty call reads back
+one bounded count block and blocks once to validate the unique count (backend
+behavior; `n == 0` does no
+such work); this is not zero-sync or zero-transfer. NaN collapse and signed-zero
+normalization are unchanged. Signed zeros merge into the single shared zero slot,
+which keeps the first-seen encoding in all paths (also NumPy's behavior:
+`np.unique([-0., 1., 0.])` → `[-0., 1.]`).
 
 ## Array indexing: no grouped index tuples
 
