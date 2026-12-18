@@ -360,6 +360,13 @@ unchanged, and any drift MUST be applied doc_draft-first.
 
 ## 6. Call forms and overloads
 
+Before reworking an overloaded anchor, choose its pattern from
+[`references/overload-patterns.md`](references/overload-patterns.md). That
+reference classifies simple, parameter-level, semantic-call-form,
+signature-table, behavior-heavy, and ownership-heavy APIs; gives their canonical
+presentation and example budgets; and defines the `O0`-`O5` labels used in
+Phase-3 coverage notes. The rules below remain normative for every pattern.
+
 RSTSR overloads via tuple arguments (`rt::asarray((vec, shape, &device))`), and
 via parameter-level generic arguments (`axis: impl Into<AxesIndex<isize>>`
 accepts `None`, an integer, a tuple, a list).
