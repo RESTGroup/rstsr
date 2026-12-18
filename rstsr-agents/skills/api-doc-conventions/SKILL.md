@@ -256,10 +256,28 @@ plus: at least one example per affected mode in `# Examples` or
 `rstsr-core/src/docs/order_semantics.md`, wired as a `pub mod` like
 `api_specification`).
 
+**(c) Logically order-independent, allocation order-dependent** - use when the
+result shape and logical values are identical under both orders and only the
+memory layout of a newly allocated result changes. Use this sentence as the last
+line of prose before the first `#` section:
+
+```rust
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly allocated result follows the device default order.
+```
+
+Returns owns the concrete layout contract. No per-order value example is
+required solely for this allocation difference. Link `order_semantics` when the
+reader needs the general explanation.
+
 Rules:
 
-- Computation functions and layout-only manipulations are usually (a) - but say
-  so explicitly; never leave the topic silent.
+- Computation functions and layout-only manipulations are usually (a) or (c) -
+  but say so explicitly; never leave the topic silent.
+- Known (c) cases include operations whose logical result is fixed but whose
+  fresh allocation follows device order, such as `tril`/`triu`, `diag`,
+  `meshgrid`, `concat`/`stack` families, `tile`, `outer`, and `tensordot`. Shape
+  input or axis interpretation that changes logical values or shape remains (b);
+  do not use (c) merely because a function allocates.
 - Known (b) families: `reshape`/`into_shape`/`change_shape`/`reshape_with_args`,
   `asarray` (shape input), `broadcast` and every broadcasting function, creation
   functions with shape input (`zeros`, `ones`, `full`, `eye`, `uninit`,
