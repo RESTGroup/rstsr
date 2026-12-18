@@ -108,6 +108,9 @@ function anchors link to that detail instead of repeating it.
 - Macro-generated operator traits (`OpAddAPI`, `OpSinAPI`, ... ~200 items from
   `#[duplicate_item]` / `trait_reduction!` / `trait_unary!`). Their modules carry
   a `//!` explaining the generation pattern and pointing to the anchors (§9).
+  This exemption covers the traits only: generated public free functions and
+  associated methods remain subject to §1.1, §2, and §9, with full anchors and
+  minimal variants as those rules require.
 - Device-internal helpers that only select an output order
   (`rstsr-core/src/tensor/manipulation/output_order.rs`, the CUDA builders'
   `get_output_order`): the module keeps its doctest but has no `doc_draft` twin.
