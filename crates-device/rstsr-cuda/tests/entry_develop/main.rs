@@ -107,3 +107,4 @@ mod test_reduce_integer;
 mod test_sorting;
 mod test_statement_parity;
 mod test_tri;
+mod test_unique;

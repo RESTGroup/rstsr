@@ -638,6 +638,7 @@ pub mod sort_ops;
 pub mod stream;
 pub mod sync;
 pub mod transfer;
+pub mod unique_ops;
 
 /// Re-exported driver and NVRTC types, so a crate that depends on this crate
 /// can name `cudarc::driver::CudaFunction` at the matching version.

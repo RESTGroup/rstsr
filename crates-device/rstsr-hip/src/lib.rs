@@ -67,6 +67,7 @@ pub mod sort_ops;
 pub mod stream;
 pub mod sync;
 pub mod transfer;
+pub mod unique_ops;
 
 /// Re-exported HIP bindings (`hiprc`, and the `import_as_cuda` compatibility
 /// layer under the name the shared sources spell).

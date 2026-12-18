@@ -6,6 +6,7 @@
 //! - [`exprs`]: dtype-dispatch element-expression builders.
 //! - [`isclose`]: fused allclose reduction (planned + rank-generic).
 //! - [`sort`]: generated `sort`/`argsort` kernels and their shared comparator builders.
+//! - [`unique`]: generated unique-family kernels (flags, emit, complex reorder/remap).
 //! - `rstsr_complex.cuh`: complex-math device header (spliced into generated sources at the marker;
 //!   see dtype.rs complex INCLUDES).
 
@@ -32,6 +33,7 @@ pub(crate) mod scan;
 pub(crate) mod sort;
 pub(crate) mod transpose;
 pub(crate) mod tri;
+pub(crate) mod unique;
 
 /// Complex-math device header (include_str! keeps it a real .cuh file).
 pub(crate) const COMPLEX_HEADER: &str = include_str!("rstsr_complex.cuh");

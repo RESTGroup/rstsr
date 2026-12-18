@@ -109,7 +109,7 @@ pub trait CudaCmp: CudaDType {}
 impl CudaCmp for T {}
 
 /// Dtypes supported by the generated sorting kernels (`sort`/`argsort`) and
-/// intended for reuse by comparator-based search kernels.
+/// intended for reuse by comparator-based search and unique-family kernels.
 ///
 /// This is the `ExtSortCmp` set restricted to device-representable dtypes:
 /// `bool`, the ten signed/unsigned integer types through 64 bits, `f32`/`f64`,
