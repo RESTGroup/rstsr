@@ -153,7 +153,7 @@ rstsr_meta:
 
 `i` 和 `i_mut` 是关联方法 `slice` 和 `slice_mut` 的别名；`rt::slice` 和 `rt::slice_mut` 是它们对应的自由函数，`into_slice` 会消耗张量。`slice!(...)` 宏构造的是索引器（尤其用于指定步长），并不是 `slice` 函数。
 
-收集顺序与重复索引的胜出项均遵循设备默认顺序。
+收集顺序，以及 `array_index_assign` 与数组值 `mask_assign` 的重复索引胜出项遵循设备默认顺序；`index_put` 在任一顺序下都取 `indices` 中的最后一次出现，`put_along_axis` 则取被索引轴上的最后一次出现。
 
 ### 高级索引与数组索引
 
@@ -561,7 +561,7 @@ rstsr_meta:
 | `np.sort_complex(a)` | `a.sort_custom((-1, false, true), cmp)` | 不同：没有专门的名称；`sort` 拒绝复数，需要使用比较器 |
 | `a.sort()` in place | (none) | 无对应：最接近的是重新赋值 `a = a.sort((-1, false, true))` |
 
-设备覆盖：仅支持主机 CPU 设备（不支持 CUDA/HIP）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+设备覆盖：混合；`sort` 与 `argsort` 在 CUDA/HIP 上对可排序 dtype 有实现（公开包装仍拒绝复数）；`sort_custom` 与 `argsort_custom` 因需要 Rust 闭包而仅支持主机 CPU 设备；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
 
 `None` 或 `()` 出现在 `SortArgs` 位置时表示最后一个轴，而不是 NumPy 的 `axis=None` 展平。
 
@@ -573,7 +573,7 @@ rstsr_meta:
 | `np.nonzero(a)` | `a.nonzero()` | 不同：返回 `Vec`，按轴给出索引张量；要求 `ndim > 0` |
 | `np.diff(a, n, axis)` | `a.diff(-1, 1, None, None)`<br/>`rt::diff(&x, axis, n, prepend, append)` | 不同：位置参数顺序为 `(axis, n, prepend, append)`；`axis` 取 `None` / `()` 时表示最后一个轴，而非 NumPy 的 `axis=None` 展平 |
 
-设备覆盖：混合；`searchsorted` 仅支持主机 CPU 设备（不支持 CUDA/HIP）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+设备覆盖：混合；`searchsorted` 在 CUDA/HIP 上对可排序 dtype 有实现（包含复数，`sorter` 位于主机；`i128`/`u128` 与自定义类型仍仅支持 CPU）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
 
 ### 去重与集合
 
@@ -585,7 +585,7 @@ rstsr_meta:
 | `np.unique(a, return_index=True, ...)` | `a.unique_all()` | 不同：返回 `UniqueAll { values, indices, inverse_indices, counts }` |
 | `np.isin(a, b)` | `a.isin(&b, false)`<br/>`rt::isin(&a, &b, invert)` | 不同：`invert` 为位置参数 |
 
-设备覆盖：仅支持主机 CPU 设备（不支持 CUDA/HIP）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
+设备覆盖：混合；`unique_*` 与 `isin` 在 CUDA/HIP 上对可排序 dtype 有实现（包含复数；自定义 `PartialEq` 类型与 `i128`/`u128` 仍仅支持主机 CPU）；见 [API 文档](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)。
 
 ### 缺少的排序与集合函数
 

@@ -153,7 +153,7 @@ Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specifica
 
 `i` and `i_mut` are aliases of the associated methods `slice` and `slice_mut`; `rt::slice` and `rt::slice_mut` are their free-function equivalents, and `into_slice` is consuming. The `slice!(...)` macro constructs an indexer (notably to specify a step) and is not the `slice` function.
 
-Gather order and duplicate-index winners follow the device default order.
+Gather order, and duplicate-index winners in `array_index_assign` and array-valued `mask_assign`, follow the device default order; `index_put` takes the last occurrence in `indices` in either order, and `put_along_axis` takes the last occurrence along the indexed axis in either order.
 
 ### Advanced and array indexing
 
@@ -561,7 +561,7 @@ Device coverage: custom folds are host CPU devices only (no CUDA/HIP); see [API 
 | `np.sort_complex(a)` | `a.sort_custom((-1, false, true), cmp)` | different: no dedicated name; `sort` declines complex, a comparator is required |
 | `a.sort()` in place | (none) | not available: reassign `a = a.sort((-1, false, true))` |
 
-Device coverage: host CPU devices only (no CUDA/HIP); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+Device coverage: mixed; `sort` and `argsort` are implemented on CUDA/HIP for the sortable dtypes (public wrappers still decline complex); `sort_custom` and `argsort_custom` are host CPU devices only because they take a Rust closure; see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
 
 `None` or `()` in a `SortArgs` position means the last axis, not NumPy's `axis=None` flatten.
 
@@ -573,7 +573,7 @@ Device coverage: host CPU devices only (no CUDA/HIP); see [API docs](https://doc
 | `np.nonzero(a)` | `a.nonzero()` | different: `Vec` of per-axis index tensors; needs `ndim > 0` |
 | `np.diff(a, n, axis)` | `a.diff(-1, 1, None, None)`<br/>`rt::diff(&x, axis, n, prepend, append)` | different: positional order `(axis, n, prepend, append)`; `None` / `()` for `axis` means the last axis, not NumPy's `axis=None` flatten |
 
-Device coverage: mixed; `searchsorted` is host CPU devices only (no CUDA/HIP); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+Device coverage: mixed; `searchsorted` is implemented on CUDA/HIP for the sortable dtypes (complex included, with a host `sorter`; `i128`/`u128` and custom types remain CPU-only); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
 
 ### Unique and set
 
@@ -585,7 +585,7 @@ Device coverage: mixed; `searchsorted` is host CPU devices only (no CUDA/HIP); s
 | `np.unique(a, return_index=True, ...)` | `a.unique_all()` | different: `UniqueAll { values, indices, inverse_indices, counts }` |
 | `np.isin(a, b)` | `a.isin(&b, false)`<br/>`rt::isin(&a, &b, invert)` | different: `invert` is positional |
 
-Device coverage: host CPU devices only (no CUDA/HIP); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
+Device coverage: mixed; `unique_*` and `isin` are implemented on CUDA/HIP for the sortable dtypes (complex included; custom `PartialEq` types and `i128`/`u128` remain host CPU only); see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html).
 
 ### Missing sorting and set
 
