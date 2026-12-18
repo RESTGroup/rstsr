@@ -545,7 +545,7 @@ the caller to `to_contig` where that helps.
   metadata, 3 rounds, watchdog) and alloc-trace witnesses; the GPU-free suite
   includes grid 1024/1025 plan rows and static no-fallback/readback/sort-call/
   divergence source invariants.
-- `unique_*` implement the shared two-kernel pipeline (`kernels/unique.rs` through the symlinked
+- `unique_*` implement the shared unique pipeline (`kernels/unique.rs` through the symlinked
   `kernels` directory and `unique_ops.rs`) for the 17 `CudaSortCmp` dtypes. CUDA/HIP orderable
   dtypes (`bool`, ten integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`) return ascending
   values with stable first-seen ties; half/bf16 coverage is device-only (`entry_develop`; no
@@ -559,26 +559,35 @@ the caller to `to_contig` where that helps.
   gather (`copy_same_dtype`) → F25 stable argsort (`(value, visit_position)` pair order) → flags/
   totals and fixed-grid compaction scan → one bounded count readback of `grid + 1` offsets words
   (`8 * (grid + 1)` bytes, at most 2056 bytes, independent of `u`) with one blocking sync on the
-  execution stream → emit; complex adds a second F25 argsort on first positions plus reorder/remap.
-  `n == 0` returns without readback, sync, launch or guard; `n == 1` follows the same route. The
-  final emit/reorder/remap tail is asynchronous on return (sync before reading). Scratch is
-  `O(n)` keys/flags plus the shared F25 argsort scratch (long tier for `n > 512` uses one block per
-  line and `2n` keys + `2n` `u64` positions); complex adds `O(u)` reorder scratch
-  (`values_sorted`, `first_pos`, `counts_sorted`, `rank`, second argsort on `u`) and remaps the
-  `O(n)` inverse output in place (no complex `O(n)` scratch); there is no host fallback and no
-  throughput claim. Direct calls validate structure/size, nonempty stride
+  execution stream → validate `1 <= u <= n` → orderable preloads the emit kernel and writes
+  outputs directly; complex runs a prepass for `O(u)` first positions, a second F25 argsort,
+  records `rank[old] = new` by reusing the `first_pos` buffer, releases the second-argsort order,
+  preloads the final emit, records output guards, and writes values/indices/counts at final slots
+  plus the inverse directly once (no reorder/remap pass). `n == 0` returns without readback, sync,
+  launch or guard; `n == 1` follows the same route. The final direct-emit tail is asynchronous on
+  return (sync before reading). Scratch is `O(n)` keys/flags plus the shared F25 argsort scratch
+  (long tier for `n > 512` uses one block per line and `2n` keys + `2n` `u64` positions); complex
+  adds only `O(u)` prepass/second-argsort scratch (`first_pos` reused as `rank` plus the released
+  second-argsort order; no `values_sorted`/`counts_sorted`) and writes the `O(n)` inverse output
+  directly (no complex `O(n)` scratch); all device buffer allocations, kernel loads, prepass, second
+  argsort and rank build occur before output guards, and pre-guard-allocated final-source scratch
+  is released stream-ordered after the final emit. There is no host fallback and no
+  throughput claim. Orderable inputs use 5 device launches and complex inputs use 8 for both
+  `unique_values` and `unique_all` (complex `unique_values` adds one launch over the former
+  7-launch route; complex `unique_all` keeps its former 8-launch count), with the same single
+  readback. Direct calls validate structure/size, nonempty stride
   overlap, input offset (also empty), `n == 0` truncation, output capacities `>= n` in fixed
   values/indices/inverse/counts order and address bounds before any write; backend messages are
   prefixed `"cuda unique: ..."` and shared negative-minimum/stride messages keep their shapes.
-  Host validation errors, readback failures, invalid readback `u`, and any allocation or other
-  failure before output guards are recorded leave outputs unwritten, truncate nothing, and
-  record no guards; once an output guard is recorded (after readback/`u` validation, before first
-  write), later failures — including complex post-emit `argsort_axes`/`rank` allocation,
-  emit/reorder/remap, or
-  output-guard recording — may leave outputs unwritten or partially written, may already have
-  recorded guards, and do not truncate; direct callers must treat outputs as unspecified on any
-  error after readback. Wrapper callers receive an error and no returned outputs. Input ordering
-  delays the count readback; foreign output streams do not block the call. With `alloc_trace`,
+  Host validation errors, readback failures, invalid readback `u`, and any allocation, kernel-load,
+  complex prepass/second-argsort/rank or other failure before output guards are recorded leave
+  outputs unwritten, truncate nothing, and record no guards; once an output guard is recorded
+  (after readback/`u` validation and all precomputation/kernel loading, immediately before first
+  write), later failures — including the final emit launch, output-guard recording or output
+  ordering — may leave outputs unwritten or partially written, may already have recorded guards,
+  and do not truncate; direct callers must treat outputs as unspecified on any error after
+  readback. Wrapper callers receive an error and no returned outputs. Input ordering delays the
+  count readback; foreign output streams do not block the call. With `alloc_trace`,
   returned calls keep 1/2/2/4 output buffers live for
   `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` and errors leave
   the baseline count. The shared row enables `test_unique` (27 cells; the 43 tests of the core set
@@ -587,7 +596,8 @@ the caller to `to_contig` where that helps.
   associated forms, the 17-dtype sweep against the CPU serial oracle, orderable special bits,
   cross-order NaN/±0 slots, complex first-occurrence, arbitrary layouts, 0-D/empty/huge-empty,
   direct validation/canaries/truncation, compaction and long-sort tiers, roundtrip consistency,
-  foreign/pending streams and alloc-trace witnesses; `--lib` adds 17 `unique` unit tests (11
+  foreign/pending streams (including complex values/all for both visit orders) and alloc-trace
+  witnesses; `--lib` adds 17 `unique` unit tests (11
   `unique_ops` + 6 kernel rendering/plan tests) in the 447-test run.
 - `isin` returns a fresh `bool` tensor with `x1`'s shape (offset 0, contiguous in
   the device default order) and treats `x2` as a flat set: `x2`'s shape is

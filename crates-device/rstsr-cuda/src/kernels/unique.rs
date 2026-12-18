@@ -7,23 +7,26 @@
 //!    `cmp3(prev, k) != 0`; position 0 is always new) plus per-block new counts, using the shared
 //!    compaction tile-prefix helper;
 //! 2. the reused compaction scan (`compaction::scan_launch`) for block offsets;
-//! 3. [`UNIQUE_EMIT_ENTRY`]: reads the stored flags, consumes the block offsets, and writes
-//!    first-seen values/indices/counts (K1 local upper bound) and the visit-slot inverse. Complex
-//!    inputs write the sorted-slot scratch (`values_sorted`, `first_pos`, `counts_sorted`) and the
-//!    old slot map, then reorder by first-occurrence position;
-//! 4. [`UNIQUE_REORDER_ENTRY`] and [`UNIQUE_REMAP_ENTRY`] (complex only): a second F25 argsort of
-//!    `first_pos` gives the first-occurrence order; fixed-grid chunk loops scatter
-//!    values/indices/counts, record `rank[old] = new`, and rewrite the inverse slots to the final
-//!    first-occurrence indices.
+//! 3. orderable inputs: [`UNIQUE_EMIT_ENTRY`] reads the stored flags and block offsets and writes
+//!    first-seen values/indices/counts (K1 local upper bound) and the visit-slot inverse directly;
+//! 4. complex inputs: [`UNIQUE_PREPASS_ENTRY`] writes only the `O(u)` first-occurrence visit
+//!    positions (`first_pos[slot] = perm[j]`) without touching caller outputs; a second F25 argsort
+//!    of `first_pos` gives the first-occurrence order, [`UNIQUE_RANK_ENTRY`] records `rank[old] =
+//!    new` (reusing the `first_pos` buffer), and [`UNIQUE_FINAL_ENTRY`] writes
+//!    values/indices/counts at their final first-occurrence slots plus the inverse directly at
+//!    `inverse[perm[j]] = rank[slot]`, with no separate remap pass.
 //!
 //! No kernel uses atomics, host fallback, dynamic shared memory, CUB/Thrust/hipCUB or a
-//! host-computed result; flags, emit, reorder and remap all use the fixed compaction grid
+//! host-computed result; flags, prepass, emit, rank and final all use the fixed compaction grid
 //! (`<= MAX_BLOCKS` blocks with chunk loops) and the reused one-block scan. Outputs are written
-//! only after the caller has validated capacities and read back the unique count.
+//! only after the caller has validated capacities, read back the unique count, completed the
+//! complex prepass/argsort/rank, and recorded output guards.
 
 use core::mem::MaybeUninit;
+use std::sync::Arc;
 
 use crate::buffer::CudaBuffer;
+use crate::cudarc::driver::CudaFunction;
 use crate::dtype::CudaDType;
 use crate::kernel::{assemble_source, make_key, FlatLaunch, BLOCK};
 use crate::prelude_dev::*;
@@ -33,9 +36,10 @@ use super::reduce_unary::render;
 use super::sort::{ascending_value_cmp_code, is_nan_code, SORT_CMP3_FN, SORT_IS_NAN_FN};
 
 pub(crate) const UNIQUE_FLAGS_ENTRY: &str = "rstsr_unique_flags";
+pub(crate) const UNIQUE_PREPASS_ENTRY: &str = "rstsr_unique_prepass";
 pub(crate) const UNIQUE_EMIT_ENTRY: &str = "rstsr_unique_emit";
-pub(crate) const UNIQUE_REORDER_ENTRY: &str = "rstsr_unique_reorder";
-pub(crate) const UNIQUE_REMAP_ENTRY: &str = "rstsr_unique_remap";
+pub(crate) const UNIQUE_RANK_ENTRY: &str = "rstsr_unique_rank";
+pub(crate) const UNIQUE_FINAL_ENTRY: &str = "rstsr_unique_final";
 
 const FLAGS_ENTRY: &str = r#"
 extern "C" __global__ void rstsr_unique_flags(
@@ -76,6 +80,39 @@ extern "C" __global__ void rstsr_unique_flags(
 }
 "#;
 
+const PREPASS_ENTRY: &str = r#"
+extern "C" __global__ void rstsr_unique_prepass(
+    const rstsr_usz* __restrict__ perm,
+    const unsigned char* __restrict__ flags,
+    const rstsr_usz* __restrict__ offsets,
+    rstsr_usz n,
+    rstsr_usz chunk,
+    rstsr_usz* __restrict__ first_pos)
+{
+    __shared__ rstsr_usz warp_totals[RSTSR_COMPACT_MAX_WARPS];
+    __shared__ rstsr_usz warp_prefix[RSTSR_COMPACT_MAX_WARPS];
+    __shared__ rstsr_usz block_total;
+    const rstsr_usz b = (rstsr_usz)blockIdx.x;
+    const rstsr_usz start = b * chunk;
+    rstsr_usz end = start + chunk;
+    if (end > n) end = n;
+    const rstsr_usz base_off = offsets[b];
+    rstsr_usz running = 0;
+    for (rstsr_usz base = start; base < end; base += (rstsr_usz)blockDim.x) {
+        const rstsr_usz j = base + (rstsr_usz)threadIdx.x;
+        rstsr_usz x = 0;
+        if (j < end) {
+            x = (rstsr_usz)flags[j];
+        }
+        const rstsr_usz incl = rstsr_compact_tile_prefix(x, warp_totals, warp_prefix, &block_total);
+        if (j < end && x != 0) {
+            first_pos[base_off + running + incl - 1] = perm[j];
+        }
+        running += block_total;
+    }
+}
+"#;
+
 const EMIT_ENTRY: &str = r#"
 extern "C" __global__ void rstsr_unique_emit(
     const @T@* __restrict__ keys,
@@ -87,9 +124,7 @@ extern "C" __global__ void rstsr_unique_emit(
     @T@* __restrict__ values,
     rstsr_usz* __restrict__ indices,
     rstsr_usz* __restrict__ counts,
-    rstsr_usz* __restrict__ first_pos,
-    rstsr_usz* __restrict__ inverse,
-    int complex_mode)
+    rstsr_usz* __restrict__ inverse)
 {
     __shared__ rstsr_usz warp_totals[RSTSR_COMPACT_MAX_WARPS];
     __shared__ rstsr_usz warp_prefix[RSTSR_COMPACT_MAX_WARPS];
@@ -113,16 +148,9 @@ extern "C" __global__ void rstsr_unique_emit(
                 inverse[perm[j]] = slot;
             }
             if (x != 0) {
-                const @T@ k = keys[perm[j]];
-                values[slot] = k;
-                if (complex_mode) {
-                    if (first_pos != 0) first_pos[slot] = perm[j];
-                } else if (indices != 0) {
-                    indices[slot] = perm[j];
-                }
-                if (counts != 0) {
-                    counts[slot] = rstsr_unique_upper_bound(keys, perm, j, n);
-                }
+                values[slot] = keys[perm[j]];
+                if (indices != 0) indices[slot] = perm[j];
+                if (counts != 0) counts[slot] = rstsr_unique_upper_bound(keys, perm, j, n);
             }
         }
         running += block_total;
@@ -130,19 +158,12 @@ extern "C" __global__ void rstsr_unique_emit(
 }
 "#;
 
-const REORDER_ENTRY: &str = r#"
-extern "C" __global__ void rstsr_unique_reorder(
-    const @T@* __restrict__ values_sorted,
-    const rstsr_usz* __restrict__ first_pos,
-    const rstsr_usz* __restrict__ counts_sorted,
+const RANK_ENTRY: &str = r#"
+extern "C" __global__ void rstsr_unique_rank(
     const rstsr_usz* __restrict__ order,
-    @T@* __restrict__ values,
-    rstsr_usz* __restrict__ indices,
-    rstsr_usz* __restrict__ counts,
     rstsr_usz* __restrict__ rank,
     rstsr_usz u,
-    rstsr_usz chunk,
-    int with_all)
+    rstsr_usz chunk)
 {
     const rstsr_usz b = (rstsr_usz)blockIdx.x;
     const rstsr_usz start = b * chunk;
@@ -151,34 +172,55 @@ extern "C" __global__ void rstsr_unique_reorder(
     for (rstsr_usz base = start; base < end; base += (rstsr_usz)blockDim.x) {
         const rstsr_usz r = base + (rstsr_usz)threadIdx.x;
         if (r < end) {
-            const rstsr_usz old = order[r];
-            values[r] = values_sorted[old];
-            if (rank != 0) rank[old] = r;
-            if (with_all) {
-                if (indices != 0) indices[r] = first_pos[old];
-                if (counts != 0) counts[r] = counts_sorted[old];
-            }
+            rank[order[r]] = r;
         }
     }
 }
 "#;
 
-const REMAP_ENTRY: &str = r#"
-extern "C" __global__ void rstsr_unique_remap(
-    rstsr_usz* __restrict__ inverse,
+const FINAL_ENTRY: &str = r#"
+extern "C" __global__ void rstsr_unique_final(
+    const @T@* __restrict__ keys,
+    const rstsr_usz* __restrict__ perm,
+    const unsigned char* __restrict__ flags,
+    const rstsr_usz* __restrict__ offsets,
     const rstsr_usz* __restrict__ rank,
     rstsr_usz n,
-    rstsr_usz chunk)
+    rstsr_usz chunk,
+    @T@* __restrict__ values,
+    rstsr_usz* __restrict__ indices,
+    rstsr_usz* __restrict__ counts,
+    rstsr_usz* __restrict__ inverse)
 {
+    __shared__ rstsr_usz warp_totals[RSTSR_COMPACT_MAX_WARPS];
+    __shared__ rstsr_usz warp_prefix[RSTSR_COMPACT_MAX_WARPS];
+    __shared__ rstsr_usz block_total;
     const rstsr_usz b = (rstsr_usz)blockIdx.x;
     const rstsr_usz start = b * chunk;
     rstsr_usz end = start + chunk;
     if (end > n) end = n;
+    const rstsr_usz base_off = offsets[b];
+    rstsr_usz running = 0;
     for (rstsr_usz base = start; base < end; base += (rstsr_usz)blockDim.x) {
-        const rstsr_usz i = base + (rstsr_usz)threadIdx.x;
-        if (i < end) {
-            inverse[i] = rank[inverse[i]];
+        const rstsr_usz j = base + (rstsr_usz)threadIdx.x;
+        rstsr_usz x = 0;
+        if (j < end) {
+            x = (rstsr_usz)flags[j];
         }
+        const rstsr_usz incl = rstsr_compact_tile_prefix(x, warp_totals, warp_prefix, &block_total);
+        if (j < end) {
+            const rstsr_usz slot = base_off + running + incl - 1;
+            const rstsr_usz r = rank[slot];
+            if (inverse != 0) {
+                inverse[perm[j]] = r;
+            }
+            if (x != 0) {
+                values[r] = keys[perm[j]];
+                if (indices != 0) indices[r] = perm[j];
+                if (counts != 0) counts[r] = rstsr_unique_upper_bound(keys, perm, j, n);
+            }
+        }
+        running += block_total;
     }
 }
 "#;
@@ -215,6 +257,10 @@ pub(crate) fn unique_flags_body(cname: &str) -> String {
     comparator_source(cname, FLAGS_ENTRY)
 }
 
+pub(crate) fn unique_prepass_body() -> String {
+    format!("{PREFIX_HELPER}\n{PREPASS_ENTRY}")
+}
+
 pub(crate) fn unique_emit_body(cname: &str) -> String {
     let subs = [("@T@", cname), ("@ISNAN_FN@", SORT_IS_NAN_FN), ("@CMP3_FN@", SORT_CMP3_FN)];
     let helper = render(UPPER_BOUND_HELPER, &subs);
@@ -222,16 +268,43 @@ pub(crate) fn unique_emit_body(cname: &str) -> String {
     format!("{PREFIX_HELPER}\n{}{}\n{helper}\n{body}", is_nan_code(cname), ascending_value_cmp_code(cname))
 }
 
-pub(crate) fn unique_reorder_body(cname: &str) -> String {
-    render(REORDER_ENTRY, &[("@T@", cname)])
+pub(crate) fn unique_rank_body() -> &'static str {
+    RANK_ENTRY
 }
 
-pub(crate) fn unique_remap_body() -> &'static str {
-    REMAP_ENTRY
+pub(crate) fn unique_final_body(cname: &str) -> String {
+    let subs = [("@T@", cname), ("@ISNAN_FN@", SORT_IS_NAN_FN), ("@CMP3_FN@", SORT_CMP3_FN)];
+    let helper = render(UPPER_BOUND_HELPER, &subs);
+    let body = render(FINAL_ENTRY, &subs);
+    format!("{PREFIX_HELPER}\n{}{}\n{helper}\n{body}", is_nan_code(cname), ascending_value_cmp_code(cname))
 }
 
 fn launch_shape(grid: usize) -> ((u32, u32, u32), (u32, u32, u32)) {
     ((grid as u32, 1, 1), (BLOCK, 1, 1))
+}
+
+pub(crate) struct UniqueEmitKernel {
+    f: Arc<CudaFunction>,
+}
+
+pub(crate) struct UniqueFinalKernel {
+    f: Arc<CudaFunction>,
+}
+
+/// Load the orderable emit kernel before any output guard is recorded.
+pub(crate) fn unique_emit_preload<T: CudaDType>(device: &DeviceCuda) -> Result<UniqueEmitKernel> {
+    let source = assemble_source(T::INCLUDES, &unique_emit_body(T::CNAME));
+    let key = make_key(device.ordinal_obj(), UNIQUE_EMIT_ENTRY, &source, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    Ok(UniqueEmitKernel { f })
+}
+
+/// Load the complex final emit kernel before any output guard is recorded.
+pub(crate) fn unique_final_preload<T: CudaDType>(device: &DeviceCuda) -> Result<UniqueFinalKernel> {
+    let source = assemble_source(T::INCLUDES, &unique_final_body(T::CNAME));
+    let key = make_key(device.ordinal_obj(), UNIQUE_FINAL_ENTRY, &source, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    Ok(UniqueFinalKernel { f })
 }
 
 pub(crate) fn unique_flags_launch<T: CudaDType>(
@@ -262,9 +335,38 @@ pub(crate) fn unique_flags_launch<T: CudaDType>(
     Ok(())
 }
 
+pub(crate) fn unique_prepass_launch(
+    device: &DeviceCuda,
+    perm: &CudaBuffer<usize>,
+    flags: &CudaBuffer<u8>,
+    offsets: &CudaBuffer<usize>,
+    plan: CompactionPlan,
+    first_pos: &CudaBuffer<usize>,
+) -> Result<()> {
+    if plan.n == 0 {
+        return Ok(());
+    }
+    let exec = device.stream();
+    let source = assemble_source(&[], &unique_prepass_body());
+    let key = make_key(device.ordinal_obj(), UNIQUE_PREPASS_ENTRY, &source, &[])?;
+    let f = device.ordinal_obj().kernel_function(&key)?;
+    let ((gx, gy, gz), (bx, by, bz)) = launch_shape(plan.grid);
+    FlatLaunch::new(exec, &f, plan.grid)
+        .arg_buf(perm)
+        .arg_buf(flags)
+        .arg_buf(offsets)
+        .arg_usize(plan.n)
+        .arg_usize(plan.chunk)
+        .arg_buf(first_pos)
+        .explicit_shape((gx, gy, gz), (bx, by, bz))
+        .launch()?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn unique_emit_launch<T: CudaDType>(
     device: &DeviceCuda,
+    kernel: &UniqueEmitKernel,
     keys: &CudaBuffer<T>,
     perm: &CudaBuffer<usize>,
     flags: &CudaBuffer<u8>,
@@ -273,19 +375,14 @@ pub(crate) fn unique_emit_launch<T: CudaDType>(
     values: &CudaBuffer<MaybeUninit<T>>,
     indices: Option<&CudaBuffer<MaybeUninit<usize>>>,
     counts: Option<&CudaBuffer<MaybeUninit<usize>>>,
-    first_pos: Option<&CudaBuffer<usize>>,
     inverse: Option<&CudaBuffer<MaybeUninit<usize>>>,
-    complex_mode: bool,
 ) -> Result<()> {
     if plan.n == 0 {
         return Ok(());
     }
     let exec = device.stream();
-    let source = assemble_source(T::INCLUDES, &unique_emit_body(T::CNAME));
-    let key = make_key(device.ordinal_obj(), UNIQUE_EMIT_ENTRY, &source, &[])?;
-    let f = device.ordinal_obj().kernel_function(&key)?;
     let ((gx, gy, gz), (bx, by, bz)) = launch_shape(plan.grid);
-    let mut launch = FlatLaunch::new(exec, &f, plan.grid)
+    let mut launch = FlatLaunch::new(exec, &kernel.f, plan.grid)
         .arg_buf(keys)
         .arg_buf(perm)
         .arg_buf(flags)
@@ -301,48 +398,68 @@ pub(crate) fn unique_emit_launch<T: CudaDType>(
         Some(buf) => launch.arg_buf(buf),
         None => launch.arg_u64(0),
     };
-    launch = match first_pos {
-        Some(buf) => launch.arg_buf(buf),
-        None => launch.arg_u64(0),
-    };
     launch = match inverse {
         Some(buf) => launch.arg_buf(buf),
         None => launch.arg_u64(0),
     };
-    launch.arg_i32(complex_mode as i32).explicit_shape((gx, gy, gz), (bx, by, bz)).launch()?;
+    launch.explicit_shape((gx, gy, gz), (bx, by, bz)).launch()?;
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn unique_reorder_launch<T: CudaDType>(
+pub(crate) fn unique_rank_launch(
     device: &DeviceCuda,
-    values_sorted: &CudaBuffer<MaybeUninit<T>>,
-    first_pos: &CudaBuffer<usize>,
-    counts_sorted: Option<&CudaBuffer<MaybeUninit<usize>>>,
     order: &CudaBuffer<usize>,
-    values: &CudaBuffer<MaybeUninit<T>>,
-    indices: Option<&CudaBuffer<MaybeUninit<usize>>>,
-    counts: Option<&CudaBuffer<MaybeUninit<usize>>>,
-    rank: Option<&CudaBuffer<usize>>,
+    rank: &CudaBuffer<usize>,
     u: usize,
-    with_all: bool,
 ) -> Result<()> {
     if u == 0 {
         return Ok(());
     }
     let exec = device.stream();
-    let source = assemble_source(T::INCLUDES, &unique_reorder_body(T::CNAME));
-    let key = make_key(device.ordinal_obj(), UNIQUE_REORDER_ENTRY, &source, &[])?;
+    let source = assemble_source(&[], unique_rank_body());
+    let key = make_key(device.ordinal_obj(), UNIQUE_RANK_ENTRY, &source, &[])?;
     let f = device.ordinal_obj().kernel_function(&key)?;
     let plan = CompactionPlan::new(u);
-    let grid = plan.grid;
-    let ((gx, gy, gz), (bx, by, bz)) = launch_shape(grid);
-    let mut launch = FlatLaunch::new(exec, &f, grid).arg_buf(values_sorted).arg_buf(first_pos);
-    launch = match counts_sorted {
-        Some(buf) => launch.arg_buf(buf),
-        None => launch.arg_u64(0),
-    };
-    launch = launch.arg_buf(order).arg_buf(values);
+    let ((gx, gy, gz), (bx, by, bz)) = launch_shape(plan.grid);
+    FlatLaunch::new(exec, &f, plan.grid)
+        .arg_buf(order)
+        .arg_buf(rank)
+        .arg_usize(u)
+        .arg_usize(plan.chunk)
+        .explicit_shape((gx, gy, gz), (bx, by, bz))
+        .launch()?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn unique_final_launch<T: CudaDType>(
+    device: &DeviceCuda,
+    kernel: &UniqueFinalKernel,
+    keys: &CudaBuffer<T>,
+    perm: &CudaBuffer<usize>,
+    flags: &CudaBuffer<u8>,
+    offsets: &CudaBuffer<usize>,
+    rank: &CudaBuffer<usize>,
+    plan: CompactionPlan,
+    values: &CudaBuffer<MaybeUninit<T>>,
+    indices: Option<&CudaBuffer<MaybeUninit<usize>>>,
+    counts: Option<&CudaBuffer<MaybeUninit<usize>>>,
+    inverse: Option<&CudaBuffer<MaybeUninit<usize>>>,
+) -> Result<()> {
+    if plan.n == 0 {
+        return Ok(());
+    }
+    let exec = device.stream();
+    let ((gx, gy, gz), (bx, by, bz)) = launch_shape(plan.grid);
+    let mut launch = FlatLaunch::new(exec, &kernel.f, plan.grid)
+        .arg_buf(keys)
+        .arg_buf(perm)
+        .arg_buf(flags)
+        .arg_buf(offsets)
+        .arg_buf(rank)
+        .arg_usize(plan.n)
+        .arg_usize(plan.chunk)
+        .arg_buf(values);
     launch = match indices {
         Some(buf) => launch.arg_buf(buf),
         None => launch.arg_u64(0),
@@ -351,42 +468,11 @@ pub(crate) fn unique_reorder_launch<T: CudaDType>(
         Some(buf) => launch.arg_buf(buf),
         None => launch.arg_u64(0),
     };
-    launch = match rank {
+    launch = match inverse {
         Some(buf) => launch.arg_buf(buf),
         None => launch.arg_u64(0),
     };
-    launch
-        .arg_usize(u)
-        .arg_usize(plan.chunk)
-        .arg_i32(with_all as i32)
-        .explicit_shape((gx, gy, gz), (bx, by, bz))
-        .launch()?;
-    Ok(())
-}
-
-pub(crate) fn unique_remap_launch(
-    device: &DeviceCuda,
-    inverse: &CudaBuffer<MaybeUninit<usize>>,
-    rank: &CudaBuffer<usize>,
-    n: usize,
-) -> Result<()> {
-    if n == 0 {
-        return Ok(());
-    }
-    let exec = device.stream();
-    let source = assemble_source(&[], unique_remap_body());
-    let key = make_key(device.ordinal_obj(), UNIQUE_REMAP_ENTRY, &source, &[])?;
-    let f = device.ordinal_obj().kernel_function(&key)?;
-    let plan = CompactionPlan::new(n);
-    let grid = plan.grid;
-    let ((gx, gy, gz), (bx, by, bz)) = launch_shape(grid);
-    FlatLaunch::new(exec, &f, grid)
-        .arg_buf(inverse)
-        .arg_buf(rank)
-        .arg_usize(n)
-        .arg_usize(plan.chunk)
-        .explicit_shape((gx, gy, gz), (bx, by, bz))
-        .launch()?;
+    launch.explicit_shape((gx, gy, gz), (bx, by, bz)).launch()?;
     Ok(())
 }
 
@@ -400,7 +486,8 @@ mod tests {
 
     use super::*;
 
-    const ENTRY_NAMES: [&str; 4] = [UNIQUE_FLAGS_ENTRY, UNIQUE_EMIT_ENTRY, UNIQUE_REORDER_ENTRY, UNIQUE_REMAP_ENTRY];
+    const ENTRY_NAMES: [&str; 5] =
+        [UNIQUE_FLAGS_ENTRY, UNIQUE_PREPASS_ENTRY, UNIQUE_EMIT_ENTRY, UNIQUE_RANK_ENTRY, UNIQUE_FINAL_ENTRY];
 
     fn assert_no_forbidden_tokens(text: &str, label: &str) {
         for token in [
@@ -447,7 +534,7 @@ mod tests {
         }
     }
 
-    fn assert_reorder_remap_chunk_loops(body: &str, label: &str) {
+    fn assert_fixed_grid_chunk_loops(body: &str, label: &str) {
         assert!(body.contains("rstsr_usz chunk"), "{label}: chunk argument");
         assert!(body.contains("const rstsr_usz b = (rstsr_usz)blockIdx.x;"), "{label}: block start");
         assert!(body.contains("const rstsr_usz start = b * chunk;"), "{label}: chunk start");
@@ -466,72 +553,102 @@ mod tests {
         let includes = T::INCLUDES;
         let flags_body = unique_flags_body(cname);
         let emit_body = unique_emit_body(cname);
-        let reorder_body = unique_reorder_body(cname);
-        for (kind, body) in [("flags", &flags_body), ("emit", &emit_body), ("reorder", &reorder_body)] {
+        let final_body = unique_final_body(cname);
+        let prepass_body = unique_prepass_body();
+        let rank_body = unique_rank_body();
+        for (kind, body) in [
+            ("flags", flags_body.as_str()),
+            ("prepass", prepass_body.as_str()),
+            ("emit", emit_body.as_str()),
+            ("rank", rank_body),
+            ("final", final_body.as_str()),
+        ] {
             assert!(!body.contains('@'), "{label} {kind}: template token left");
             assert_no_forbidden_tokens(body, &format!("{label} {kind} body"));
         }
         let flags = assemble_source(includes, &flags_body);
         let emit = assemble_source(includes, &emit_body);
-        let reorder = assemble_source(includes, &reorder_body);
+        let final_src = assemble_source(includes, &final_body);
+        let prepass = assemble_source(&[], &prepass_body);
+        let rank_src = assemble_source(&[], rank_body);
         assert!(flags.contains("typedef signed char rstsr_i8;"), "{label}: CUDA prelude missing");
-        for (kind, src, entry) in [
-            ("flags", &flags, UNIQUE_FLAGS_ENTRY),
-            ("emit", &emit, UNIQUE_EMIT_ENTRY),
-            ("reorder", &reorder, UNIQUE_REORDER_ENTRY),
+        for (kind, src, entry, dtype_specific) in [
+            ("flags", &flags, UNIQUE_FLAGS_ENTRY, true),
+            ("prepass", &prepass, UNIQUE_PREPASS_ENTRY, false),
+            ("emit", &emit, UNIQUE_EMIT_ENTRY, true),
+            ("rank", &rank_src, UNIQUE_RANK_ENTRY, false),
+            ("final", &final_src, UNIQUE_FINAL_ENTRY, true),
         ] {
-            assert_include_composition::<T>(src, &format!("{label} {kind}"));
+            if dtype_specific {
+                assert_include_composition::<T>(src, &format!("{label} {kind}"));
+            } else {
+                assert!(
+                    !src.lines().any(|line| line.trim_start().starts_with("#include")),
+                    "{label} {kind}: dtype-free source must not carry includes"
+                );
+            }
             assert_entry_isolation(src, entry, &format!("{label} {kind}"));
             assert_no_forbidden_tokens(src, &format!("{label} {kind} assembled"));
         }
-        for (kind, src) in [("flags", &flags), ("emit", &emit)] {
+        for (kind, src, expected_upper) in [
+            ("flags", &flags, 0usize),
+            ("emit", &emit, 2),
+            ("final", &final_src, 2),
+            ("prepass", &prepass, 0),
+            ("rank", &rank_src, 0),
+        ] {
+            let has_cmp = kind == "flags" || kind == "emit" || kind == "final";
             assert_eq!(
                 src.matches("__device__ bool rstsr_sort_is_nan(").count(),
-                1,
-                "{label} {kind}: is_nan definition must appear once"
+                usize::from(has_cmp),
+                "{label} {kind}: is_nan definition count"
             );
             assert_eq!(
                 src.matches("__device__ int rstsr_sort_cmp3(").count(),
-                1,
-                "{label} {kind}: cmp3 definition must appear once"
+                usize::from(has_cmp),
+                "{label} {kind}: cmp3 definition count"
             );
             assert_eq!(
                 src.matches("__device__ __forceinline__ rstsr_usz rstsr_compact_tile_prefix(").count(),
-                1,
-                "{label} {kind}: prefix helper definition must appear once"
+                usize::from(kind != "rank"),
+                "{label} {kind}: prefix helper definition count"
+            );
+            assert_eq!(
+                src.matches("__device__ rstsr_usz rstsr_unique_upper_bound(").count(),
+                expected_upper / 2,
+                "{label} {kind}: upper bound definition count"
             );
         }
-        assert_eq!(
-            flags.matches("__device__ rstsr_usz rstsr_unique_upper_bound(").count(),
-            0,
-            "{label}: flags must not inline the emit upper bound"
-        );
-        assert_eq!(
-            emit.matches("__device__ rstsr_usz rstsr_unique_upper_bound(").count(),
-            1,
-            "{label}: emit upper bound definition"
-        );
-        assert_eq!(emit.matches("rstsr_unique_upper_bound(").count(), 2, "{label}: emit definition + call");
-        assert!(
-            emit.find("__device__ rstsr_usz rstsr_unique_upper_bound(").unwrap()
-                < emit.find("void rstsr_unique_emit(").unwrap(),
-            "{label}: upper bound must precede the emit entry"
-        );
-        for helper in [SORT_IS_NAN_FN, SORT_CMP3_FN, "rstsr_compact_tile_prefix", "rstsr_unique_upper_bound"] {
-            assert!(!reorder.contains(helper), "{label}: reorder must not carry {helper}");
-        }
-        assert!(!reorder_body.contains("gridDim"), "{label}: reorder must not use grid-stride");
         assert!(flags.contains("flags[j] = (unsigned char)x"), "{label}: flags store");
         assert!(flags.contains("totals[b] = running"), "{label}: block total store");
         assert!(emit.contains("x = (rstsr_usz)flags[j]"), "{label}: emit reads stored flags");
         assert!(emit.contains("counts[slot] = rstsr_unique_upper_bound(keys, perm, j, n)"), "{label}: K1 call");
-        assert!(emit.contains("inverse[perm[j]] = slot"), "{label}: orderable/complex inverse write");
-        assert!(reorder.contains("void rstsr_unique_reorder("), "{label}: reorder entry");
-        assert!(reorder.contains("values[r] = values_sorted[old]"), "{label}: reorder values");
-        assert!(reorder.contains("rank[old] = r"), "{label}: reorder rank");
-        assert!(reorder.contains("indices[r] = first_pos[old]"), "{label}: reorder indices");
-        assert!(reorder.contains("counts[r] = counts_sorted[old]"), "{label}: reorder counts");
-        assert_reorder_remap_chunk_loops(&reorder_body, &format!("{label} reorder"));
+        assert!(emit.contains("inverse[perm[j]] = slot"), "{label}: orderable inverse write");
+        assert!(emit.contains("values[slot] = keys[perm[j]]"), "{label}: orderable values write");
+        assert!(emit.contains("indices[slot] = perm[j]"), "{label}: orderable indices write");
+        assert!(!emit.contains("first_pos"), "{label}: emit is orderable-only");
+        assert!(prepass.contains("first_pos[base_off + running + incl - 1] = perm[j]"), "{label}: prepass first_pos");
+        assert!(!prepass.contains("keys["), "{label}: prepass must not read keys");
+        assert!(!prepass.contains("values["), "{label}: prepass must not write values");
+        assert!(!prepass.contains("inverse["), "{label}: prepass must not write inverse");
+        assert!(rank_src.contains("rank[order[r]] = r"), "{label}: rank entry");
+        assert!(final_src.contains("values[r] = keys[perm[j]]"), "{label}: final values");
+        assert!(final_src.contains("indices[r] = perm[j]"), "{label}: final indices");
+        assert!(final_src.contains("counts[r] = rstsr_unique_upper_bound(keys, perm, j, n)"), "{label}: final counts");
+        assert!(final_src.contains("inverse[perm[j]] = r"), "{label}: direct final inverse");
+        assert!(!final_src.contains("inverse[perm[j]] = slot"), "{label}: no old-slot inverse write");
+        assert!(!final_src.contains("first_pos"), "{label}: final does not need first_pos");
+        for (kind, body) in [("prepass", prepass_body.as_str()), ("rank", rank_body)] {
+            assert!(!body.contains("rstsr_sort_is_nan("), "{label} {kind}: must not carry is_nan");
+            assert!(!body.contains("rstsr_sort_cmp3("), "{label} {kind}: must not carry cmp3");
+            assert!(!body.contains("rstsr_unique_upper_bound("), "{label} {kind}: must not carry K1");
+            assert!(!body.contains("@T@"), "{label} {kind}: dtype-free body");
+        }
+        assert!(!rank_body.contains("rstsr_compact_tile_prefix"), "{label}: rank must not use prefix helper");
+        assert_fixed_grid_chunk_loops(&prepass_body, &format!("{label} prepass"));
+        assert_fixed_grid_chunk_loops(&emit_body, &format!("{label} emit"));
+        assert_fixed_grid_chunk_loops(rank_body, &format!("{label} rank"));
+        assert_fixed_grid_chunk_loops(&final_body, &format!("{label} final"));
         assert_eq!(
             includes.is_empty(),
             !matches!(cname, "__half" | "__nv_bfloat16" | "rstsr_c32" | "rstsr_c64"),
@@ -589,29 +706,36 @@ mod tests {
     }
 
     #[test]
-    fn remap_source_is_dtype_free_and_distinct() {
-        let remap = assemble_source(&[], unique_remap_body());
-        assert_include_composition_remap(&remap);
-        assert_entry_isolation(&remap, UNIQUE_REMAP_ENTRY, "remap");
-        assert_no_forbidden_tokens(remap.as_str(), "remap assembled");
-        assert_no_forbidden_tokens(unique_remap_body(), "remap body");
-        assert!(remap.contains("inverse[i] = rank[inverse[i]]"));
-        assert!(!remap.contains("rstsr_sort_is_nan("));
-        assert!(!remap.contains("rstsr_sort_cmp3("));
-        assert!(!remap.contains("rstsr_compact_tile_prefix"));
-        assert!(!remap.contains("rstsr_unique_upper_bound"));
-        for cname in ["bool", "double", "__half", "rstsr_c64"] {
-            assert!(!unique_remap_body().contains(cname), "remap body is dtype-free (found {cname})");
+    fn prepass_and_rank_sources_are_dtype_free_and_distinct() {
+        for (kind, body, entry) in [
+            ("prepass", unique_prepass_body(), UNIQUE_PREPASS_ENTRY),
+            ("rank", unique_rank_body().to_string(), UNIQUE_RANK_ENTRY),
+        ] {
+            let src = assemble_source(&[], &body);
+            assert!(src.contains("typedef signed char rstsr_i8;"), "{kind}: prelude missing");
+            assert!(
+                !src.lines().any(|line| line.trim_start().starts_with("#include")),
+                "{kind}: must not carry dtype includes"
+            );
+            assert_entry_isolation(&src, entry, kind);
+            assert_no_forbidden_tokens(&body, &format!("{kind} body"));
+            assert_no_forbidden_tokens(&src, &format!("{kind} assembled"));
+            assert!(!src.contains("rstsr_sort_is_nan("), "{kind}: must not carry is_nan");
+            assert!(!src.contains("rstsr_sort_cmp3("), "{kind}: must not carry cmp3");
+            assert!(!src.contains("rstsr_unique_upper_bound("), "{kind}: must not carry K1");
+            assert_fixed_grid_chunk_loops(&body, kind);
+            for cname in ["bool", "double", "__half", "rstsr_c64"] {
+                assert!(!body.contains(cname), "{kind} body is dtype-free (found {cname})");
+            }
         }
-        assert_reorder_remap_chunk_loops(unique_remap_body(), "remap");
-    }
-
-    fn assert_include_composition_remap(src: &str) {
-        assert!(src.contains("typedef signed char rstsr_i8;"));
-        assert!(
-            !src.lines().any(|line| line.trim_start().starts_with("#include")),
-            "remap must not carry dtype includes"
-        );
+        let prepass = assemble_source(&[], &unique_prepass_body());
+        assert!(prepass.contains("first_pos[base_off + running + incl - 1] = perm[j]"));
+        assert!(!unique_prepass_body().contains("order"));
+        assert!(!unique_prepass_body().contains("rank"));
+        let rank = assemble_source(&[], unique_rank_body());
+        assert!(rank.contains("rank[order[r]] = r"));
+        assert!(!rank.contains("rstsr_compact_tile_prefix"));
+        assert!(!rank.contains("first_pos"));
     }
 
     #[test]
@@ -619,16 +743,17 @@ mod tests {
         for cname in ["bool", "int", "double", "__half", "__nv_bfloat16", "rstsr_c32", "rstsr_c64"] {
             let flags = unique_flags_body(cname);
             let emit = unique_emit_body(cname);
-            let reorder = unique_reorder_body(cname);
+            let final_src = unique_final_body(cname);
             assert_no_forbidden_tokens(&flags, &format!("{cname} flags body"));
             assert_no_forbidden_tokens(&emit, &format!("{cname} emit body"));
-            assert_no_forbidden_tokens(&reorder, &format!("{cname} reorder body"));
+            assert_no_forbidden_tokens(&final_src, &format!("{cname} final body"));
             assert!(flags.contains("void rstsr_unique_flags("), "{cname}");
             assert!(emit.contains("void rstsr_unique_emit("), "{cname}");
-            assert!(reorder.contains("void rstsr_unique_reorder("), "{cname}");
+            assert!(final_src.contains("void rstsr_unique_final("), "{cname}");
             assert!(!flags.contains("rstsr_unique_upper_bound"), "{cname}: flags must not carry K1");
-            assert!(emit.contains("first_pos[slot] = perm[j]"), "{cname}: complex scratch write");
-            assert!(!reorder.contains("rstsr_unique_upper_bound"), "{cname}");
+            assert!(emit.contains("inverse[perm[j]] = slot"), "{cname}: orderable inverse write");
+            assert!(final_src.contains("inverse[perm[j]] = r"), "{cname}: direct complex inverse write");
+            assert!(!final_src.contains("first_pos"), "{cname}: final does not carry first_pos");
         }
     }
 
@@ -639,7 +764,7 @@ mod tests {
         assert_eq!(u64::CNAME, usize::CNAME);
         assert_eq!(i64::INCLUDES, isize::INCLUDES);
         assert_eq!(u64::INCLUDES, usize::INCLUDES);
-        for body in [unique_flags_body, unique_emit_body, unique_reorder_body] {
+        for body in [unique_flags_body, unique_emit_body, unique_final_body] {
             assert_eq!(body(i64::CNAME), body(isize::CNAME), "i64/isize render must match");
             assert_eq!(body(u64::CNAME), body(usize::CNAME), "u64/usize render must match");
         }
@@ -656,26 +781,38 @@ mod tests {
         assert_ne!(unique_flags_body("__half"), unique_flags_body("__nv_bfloat16"));
         assert_ne!(unique_flags_body("rstsr_c32"), unique_flags_body("rstsr_c64"));
         assert_ne!(unique_emit_body("bool"), unique_emit_body("int"));
-        assert_ne!(unique_reorder_body("rstsr_c64"), unique_reorder_body("double"));
+        assert_ne!(unique_final_body("rstsr_c64"), unique_final_body("double"));
         assert_ne!(unique_emit_body("float"), unique_emit_body("double"));
     }
 
     #[test]
-    fn emit_marks_complex_first_pos_and_orderable_indices() {
+    fn emit_and_final_mark_direct_outputs_and_direct_inverse() {
         let emit = unique_emit_body("rstsr_c64");
         assert!(emit.contains("rstsr_c64"));
-        assert!(emit.contains("if (complex_mode)"));
-        assert!(emit.contains("first_pos[slot] = perm[j]"));
         assert!(emit.contains("indices[slot] = perm[j]"));
-        assert!(emit.contains("isnan(a.re) || isnan(a.im)"));
         assert!(emit.contains("inverse[perm[j]] = slot"));
         assert!(emit.contains("__device__ rstsr_usz rstsr_unique_upper_bound("));
         assert!(emit.contains("counts[slot] = rstsr_unique_upper_bound(keys, perm, j, n)"));
+        assert!(!emit.contains("first_pos"));
         let emit_double = unique_emit_body("double");
         assert!(emit_double.contains("double"));
-        assert!(emit_double.contains("isnan(a)"));
         assert!(!emit_double.contains("isnan(a.re)"));
         assert_ne!(emit, emit_double);
+
+        let final_src = unique_final_body("rstsr_c64");
+        assert!(final_src.contains("rstsr_c64"));
+        assert!(final_src.contains("inverse[perm[j]] = r;"));
+        assert!(final_src.contains("const rstsr_usz r = rank[slot];"));
+        assert!(final_src.contains("values[r] = keys[perm[j]];"));
+        assert!(final_src.contains("indices[r] = perm[j];"));
+        assert!(final_src.contains("counts[r] = rstsr_unique_upper_bound(keys, perm, j, n);"));
+        assert!(final_src.contains("isnan(a.re) || isnan(a.im)"));
+        assert!(!final_src.contains("inverse[perm[j]] = slot"));
+        let final_double = unique_final_body("double");
+        assert!(final_double.contains("isnan(a)"));
+        assert!(!final_double.contains("isnan(a.re)"));
+        assert_ne!(final_src, final_double);
+
         let flags = unique_flags_body("rstsr_c64");
         assert!(flags.contains("isnan(a.re) || isnan(a.im)"));
         assert!(!flags.contains("isnan(a)"));
@@ -722,8 +859,8 @@ mod tests {
             }
         }
         assert_eq!(CompactionPlan::new(usize::MAX).grid, 256, "no artificial cap / no refusal arm");
-        // Orderable all/values and complex values/all use the same geometry; reorder uses
-        // CompactionPlan::new(u) and remap CompactionPlan::new(n), both fixed-grid chunk loops.
+        // Prepass/emit/final use CompactionPlan::new(n); the second argsort and rank use
+        // CompactionPlan::new(u), both fixed-grid chunk loops.
         for n in [2usize, 257, 513, 1024, 1025, 65_537, 1_048_577] {
             let plan = CompactionPlan::new(n);
             assert!(plan.grid <= 256);

@@ -524,24 +524,36 @@ offset 0. The route is gather (`copy_same_dtype`) → F25 stable argsort with
 `(value, visit_position)` pair order → flags/totals and fixed-grid compaction scan →
 one bounded readback of `grid + 1` offsets words (`8 * (grid + 1)` bytes, at most
 2056 bytes, independent of `u`) with one blocking sync on the execution stream →
-emit; complex adds a second F25 argsort on first positions plus reorder/remap.
-`n == 0` returns without readback, sync, launch or guard; `n == 1` follows the same
-route. The final emit/reorder/remap tail is asynchronous on return (synchronize the
-output stream before reading). Scratch is `O(n)` keys/flags plus shared F25 argsort
-scratch (long tier `n > 512`: one block per line with `2n` keys and `2n` `u64`
-positions); complex adds `O(u)` reorder scratch (`values_sorted`, `first_pos`,
-`counts_sorted`, `rank`, second argsort on `u`) and remaps the `O(n)` inverse output in
-place (no complex `O(n)` scratch); there is no host fallback and no throughput claim.
+validate `1 <= u <= n` → orderable preloads the emit kernel and writes outputs
+directly; complex runs a prepass for `O(u)` first positions, a second F25 argsort,
+records `rank[old] = new` by reusing the `first_pos` buffer, releases the
+second-argsort order, preloads the final emit, records output guards, and writes
+values/indices/counts at final slots plus the inverse directly once (no
+reorder/remap pass). `n == 0` returns without readback, sync, launch or guard;
+`n == 1` follows the same route. The final direct-emit tail is asynchronous on
+return (synchronize the output stream before reading). Scratch is `O(n)` keys/flags
+plus shared F25 argsort scratch (long tier `n > 512`: one block per line with `2n`
+keys and `2n` `u64` positions); complex adds only `O(u)` prepass/second-argsort
+scratch (`first_pos` reused as `rank` plus the released second-argsort order; no
+`values_sorted`/`counts_sorted`) and writes the `O(n)` inverse output directly (no
+complex `O(n)` scratch); all device buffer allocations, kernel loads, prepass, second
+argsort and rank build occur before output guards, and pre-guard-allocated
+final-source scratch is released stream-ordered after the final emit. There is no
+host fallback and no throughput claim. Orderable inputs use 5 device launches and
+complex inputs use 8 for both `unique_values` and `unique_all` (complex
+`unique_values` adds one launch over the former 7-launch route; complex `unique_all`
+keeps its former 8-launch count), with the same single readback.
 Direct HIP calls validate structure/size, nonempty stride
 overlap, input offset (also empty), `n == 0` truncation, output capacities `>= n` in
 fixed values/indices/inverse/counts order and address bounds before any write;
 backend messages are prefixed `"hip unique: ..."` and shared negative-minimum/stride
 messages keep their shapes. Host validation errors, readback failures, invalid
-readback `u`, and any allocation or other failure before output guards are recorded
-leave outputs unwritten, truncate nothing, and record no guards; once an output guard is recorded
-(after readback/`u` validation, before first write), later failures — including
-complex post-emit `argsort_axes`/`rank` allocation, emit/reorder/remap, or
-output-guard recording — may leave outputs unwritten or partially written, may
+readback `u`, and any allocation, kernel-load, complex prepass/second-argsort/rank or
+other failure before output guards are recorded leave outputs unwritten, truncate
+nothing, and record no guards; once an output guard is recorded (after
+readback/`u` validation and all precomputation/kernel loading, immediately before
+first write), later failures — including the final emit launch, output-guard
+recording or output ordering — may leave outputs unwritten or partially written, may
 already have recorded guards, and do not truncate; direct callers must treat outputs
 as unspecified on any error after readback. Wrapper callers receive an error and no
 returned outputs. Input ordering delays the count readback; foreign output streams

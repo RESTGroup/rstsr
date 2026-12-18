@@ -732,22 +732,32 @@
 //! dedicated flags/totals kernel and the shared fixed-grid compaction scan (`grid <= 256`), then
 //! read back only the `grid + 1` offsets words (`8 * (grid + 1)` bytes, at most 2056 bytes,
 //! independent of `u`) with **one blocking sync** on the execution stream; (4) validate
-//! `1 <= u <= n`, then emit outputs (orderable) or emit sorted-slot scratch, run a second F25
-//! argsort on first-occurrence positions, and reorder/remap (complex). `n == 0` returns after
-//! layout/offset validation with no scratch, readback, sync, guard or launch; `n == 1` follows the
-//! same pipeline as larger inputs. The readback is one bounded D2H transfer, **not** zero-sync or
-//! zero-transfer and not output-sized. The blocking sync covers only the gather/argsort/flag/scan
-//! prefix: the final emit (or complex reorder/remap) tail may still be in flight on return, so
+//! `1 <= u <= n`. Orderable inputs preload the emit kernel and write outputs directly. Complex
+//! inputs run a prepass writing only the `O(u)` first-occurrence visit positions, run a second F25
+//! argsort on those positions, record `rank[old] = new` by reusing the `first_pos` buffer, release
+//! the second-argsort order, preload the final emit, and only then record output guards; the
+//! direct final emit writes values/indices/counts at their final first-occurrence slots and writes
+//! the `O(n)` inverse directly in final slots (no pre-guard inverse write or remap pass). `n == 0`
+//! returns after layout/offset validation with no scratch, readback, sync, guard or launch; `n ==
+//! 1` follows the same pipeline as larger inputs. The readback is one bounded D2H transfer, **not**
+//! zero-sync or zero-transfer and not output-sized. The blocking sync covers only the
+//! gather/argsort/flag/scan prefix: the final direct-emit tail may still be in flight on return, so
 //! callers must synchronize the output allocation stream (or execution stream) before reading
 //! wrapper outputs or direct outputs. Scratch is `O(n)` for keys and flags plus F25's argsort
 //! permutation and long-tier scratch (`2n` keys and `2n` `u64` positions for `n > 512`, whose
-//! one-block-per-line long tier is correctness-first), `O(grid)` offset words. Complex adds
-//! `O(u)` reorder scratch (`values_sorted`, `first_pos`, `counts_sorted`, `rank`, and a second
-//! argsort on `u`) and remaps the `O(n)` inverse output in place; there is no complex `O(n)`
-//! scratch. Outputs are `O(u)` for
-//! values/indices/counts and `O(n)` for inverse; the derived `unique_counts`/`unique_inverse`
-//! wrappers allocate all four output buffers transiently. No zero-allocation claim is made, and
-//! these are correctness-first costs, not a throughput claim. No kernel uses atomics,
+//! one-block-per-line long tier is correctness-first), `O(grid)` offset words. Complex adds only
+//! `O(u)` prepass/second-argsort scratch (`first_pos` reused as `rank` plus the released
+//! second-argsort order; no `values_sorted`/`counts_sorted`) and writes the `O(n)` inverse output
+//! directly once; there is no complex `O(n)` scratch. All device buffer allocations, kernel loads,
+//! the complex prepass, second argsort and rank build occur before output guards; the scan scratch
+//! and `rank` are allocated before guards and released stream-ordered after the final emit.
+//! Orderable inputs use 5 device launches and complex inputs use 8 for both `unique_values` and
+//! `unique_all` (complex `unique_values` adds one launch over the former 7-launch route; complex
+//! `unique_all` keeps its former 8-launch count), with the same single readback and no added host
+//! sync. Outputs are `O(u)` for values/indices/counts and `O(n)` for inverse; the derived
+//! `unique_counts`/`unique_inverse` wrappers allocate all four output buffers transiently. No
+//! zero-allocation claim is made, and these are correctness-first costs, not a throughput claim.
+//! No kernel uses atomics,
 //! CUB/Thrust/hipCUB, dynamic shared memory, PTX, cooperative groups or a host fallback; the
 //! fixed-grid compaction/prefix helper uses static shared memory and warp shuffles.
 //!
@@ -771,19 +781,22 @@
 //! apply, so zero-length outputs never fail a capacity check; a huge-empty shape within the buffer
 //! and offset passes. Direct callers must supply non-aliasing buffers (no output overlaps the input
 //! or another output). Host validation errors, readback failures, an invalid readback `u`, and any
-//! allocation or other failure before output guards are recorded leave outputs unwritten, truncate
-//! nothing, and record no guards. Once an output guard has been recorded (for `n > 0`, after the
-//! readback/`u` validation and before the first output write), a later failure — including complex
-//! post-emit `argsort_axes`/`rank` allocation, emit/reorder/remap, or output-guard recording — may
-//! leave outputs unwritten or partially written, may already have recorded guards, and does not
-//! truncate outputs; direct callers must treat output contents as unspecified on any error after
-//! readback. Wrapper callers receive an error and no returned outputs. Input ordering is
-//! helper-owned (the gather records it); output guards are recorded only for `n > 0`, after the
-//! readback/`u` validation, before any output write. A pending producer on an input stream delays
-//! the count readback; a pending producer on a foreign output stream never blocks the call and only
-//! delays that output stream when the caller later reads or synchronizes it. Wrapper outputs and
-//! scratch are allocated on the execution stream; direct outputs are caller-owned and may live on
-//! another stream; scratch is released in stream order. With `alloc_trace`, a returned wrapper call
+//! allocation, kernel-load, complex prepass/second-argsort/rank or other failure before output
+//! guards are recorded leave outputs unwritten, truncate nothing, and record no guards. Once an
+//! output guard has been recorded (for `n > 0`, after the readback/`u` validation and all
+//! precomputation/kernel loading, immediately before the first output write), a later failure —
+//! including the final emit launch, output-guard recording or output ordering — may leave outputs
+//! unwritten or partially written, may already have recorded guards, and does not truncate outputs;
+//! direct callers must treat output contents as unspecified on any error after readback. Wrapper
+//! callers receive an error and no returned outputs. Input ordering is helper-owned (the gather
+//! records it); output guards are recorded only for `n > 0`, after the readback/`u` validation and
+//! complex precompute/kernel preload, and immediately before the final write. A pending producer on
+//! an input stream delays the count readback; a pending producer on a foreign output stream never
+//! blocks the call and only delays that output stream when the caller later reads or synchronizes
+//! it. Wrapper outputs and scratch are allocated on the execution stream; direct outputs are
+//! caller-owned and may live on another stream; scratch is released in stream order, with the
+//! pre-guard-allocated final-source scratch released only after the final emit is enqueued. With
+//! `alloc_trace`, a returned wrapper call
 //! keeps 1/2/2/4 output buffers live for
 //! `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` (including empty inputs), and an
 //! error leaves the baseline live count.

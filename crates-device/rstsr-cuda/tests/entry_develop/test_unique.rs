@@ -2228,7 +2228,7 @@ fn unique_large_complex_tiers() {
 
         // 262,145 dedup-heavy c64: first occurrences appear in reverse sorted order in the
         // first 257 positions, followed by cyclic repeats. u = 257, first_pos is descending, so
-        // the second argsort/reorder/remap path does real work at a large n.
+        // the second argsort/rank/direct-final path does real work at a large n.
         let n = 262_145usize;
         let input: Vec<c64> = (0..n)
             .map(|p| {
@@ -3187,6 +3187,8 @@ fn unique_pending_input_blocks_and_releases() {
 
 fn check_foreign_output_nonblocking<T>(
     input: Vec<T>,
+    shape: Vec<usize>,
+    order: FlagOrder,
     fill: T,
     expected: (Vec<T>, Vec<usize>, Vec<usize>, Vec<usize>),
     with_all: bool,
@@ -3213,9 +3215,10 @@ fn check_foreign_output_nonblocking<T>(
     let flag = Arc::new(AtomicBool::new(false));
     let flag_thread = flag.clone();
     let handle = std::thread::spawn(move || {
-        let d1 = DeviceCuda::new(0);
+        let mut d1 = DeviceCuda::new(0);
+        d1.set_default_order(order);
         let d2 = d1.new_stream_f().unwrap();
-        let a = rt::asarray((input, [n], &d2));
+        let a = rt::asarray((input, shape, &d2));
         let la = a.layout().clone();
         // Warm up kernels/plans before the held producer so the timing observed below is
         // stream ordering, not first-launch compilation.
@@ -3328,7 +3331,9 @@ fn unique_foreign_output_streams_do_not_block() {
     let visit = vec![5_i32, 2, 5, 1, 5, 2, 0, 1];
     let (want_v, want_i, want_inv, want_c) = host_orderable_i32_expected(&visit);
     check_foreign_output_nonblocking(
-        visit,
+        visit.clone(),
+        vec![visit.len()],
+        RowMajor,
         -777_i32,
         (want_v, want_i, want_inv, want_c),
         true,
@@ -3338,13 +3343,16 @@ fn unique_foreign_output_streams_do_not_block() {
     let visit = vec![5_i32, 2, 5, 1, 5, 2, 0, 1];
     let (want_v, _, _, _) = host_orderable_i32_expected(&visit);
     check_foreign_output_nonblocking(
-        visit,
+        visit.clone(),
+        vec![visit.len()],
+        RowMajor,
         -777_i32,
         (want_v, vec![], vec![], vec![]),
         false,
         "foreign output i32 unique_values",
     );
-    // Complex route: scratch/reorder/remap must also not sync the foreign output stream.
+    // Complex route: prepass, second argsort, rank reuse and direct final emit must also not
+    // sync the foreign output stream.
     let input: Vec<c64> = vec![
         c64::new(2.0, 0.0),
         c64::new(1.0, 0.0),
@@ -3354,7 +3362,66 @@ fn unique_foreign_output_streams_do_not_block() {
         c64::new(1.0, 0.0),
     ];
     let expected = host_complex_first_occurrence(&input);
-    check_foreign_output_nonblocking(input, c64::new(-999.0, -999.0), expected, true, "foreign output c64 unique_all");
+    check_foreign_output_nonblocking(
+        input.clone(),
+        vec![input.len()],
+        RowMajor,
+        c64::new(-999.0, -999.0),
+        expected.clone(),
+        true,
+        "foreign output c64 unique_all",
+    );
+    let input_len = input.len();
+    let expected_values = host_complex_first_occurrence(&input).0;
+    check_foreign_output_nonblocking(
+        input,
+        vec![input_len],
+        RowMajor,
+        c64::new(-999.0, -999.0),
+        (expected_values, vec![], vec![], vec![]),
+        false,
+        "foreign output c64 unique_values",
+    );
+    // Both default visit orders on a 2-D input: row-major and column-major memory differ, so
+    // the first-occurrence sequence exercises different complex prepass/rank/final work.
+    let logical: Vec<c64> = vec![
+        c64::new(2.0, 0.0),
+        c64::new(1.0, 0.0),
+        c64::new(2.0, 0.0),
+        c64::new(0.0, 0.0),
+        c64::new(-0.0, 0.0),
+        c64::new(1.0, 0.0),
+        c64::new(3.0, 1.0),
+        c64::new(0.0, 0.0),
+    ];
+    let shape = vec![2usize, 4];
+    for order in [RowMajor, ColMajor] {
+        let mem = logical_to_memory(&logical, &shape, order);
+        let expected = host_complex_first_occurrence(&mem);
+        let expected_values = expected.0.clone();
+        let (all_ctx, values_ctx) = match order {
+            RowMajor => ("foreign output c64 row-major unique_all", "foreign output c64 row-major unique_values"),
+            ColMajor => ("foreign output c64 col-major unique_all", "foreign output c64 col-major unique_values"),
+        };
+        check_foreign_output_nonblocking(
+            mem.clone(),
+            shape.clone(),
+            order,
+            c64::new(-999.0, -999.0),
+            expected,
+            true,
+            all_ctx,
+        );
+        check_foreign_output_nonblocking(
+            mem,
+            shape.clone(),
+            order,
+            c64::new(-999.0, -999.0),
+            (expected_values, vec![], vec![], vec![]),
+            false,
+            values_ctx,
+        );
+    }
     #[cfg(feature = "alloc_trace")]
     assert_eq!(crate::witness_live(), live_before, "foreign-output cases retained live buffers");
 }

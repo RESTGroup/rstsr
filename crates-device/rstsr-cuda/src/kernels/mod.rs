@@ -8,7 +8,8 @@
 //! - [`isin`]: generated `isin` membership kernel reusing the comparator and bound helpers.
 //! - [`search`]: generated `searchsorted` kernel, shared bound helper and grid geometry.
 //! - [`sort`]: generated `sort`/`argsort` kernels and their shared comparator builders.
-//! - [`unique`]: generated unique-family kernels (flags, emit, complex reorder/remap).
+//! - [`unique`]: generated unique-family kernels (flags, prepass, orderable emit, rank, complex
+//!   direct final emit).
 //! - `rstsr_complex.cuh`: complex-math device header (spliced into generated sources at the marker;
 //!   see dtype.rs complex INCLUDES).
 

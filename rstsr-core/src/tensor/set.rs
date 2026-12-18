@@ -288,11 +288,17 @@ where
 /// `unique_values` gathers the visit order into device scratch, argsorts it, scans
 /// flags/totals, reads back one bounded count block (`8 * (grid + 1)` bytes, at most
 /// 2056 bytes, independent of `u`, never output-sized) and blocks once on the execution stream to
-/// validate `u`; `n == 0` performs no readback, sync or launch. The final emit tail
-/// may still be in flight on return, so synchronize (or host-read) outputs before
-/// relying on them. Scratch is `O(n)` plus the shared argsort and, for complex, `O(u)`
-/// reorder scratch and a second argsort on `u` (the `O(n)` inverse output is remapped
-/// in place; no complex `O(n)` scratch); see
+/// validate `u`; `n == 0` performs no readback, sync or launch. The final direct-emit
+/// tail may still be in flight on return, so synchronize (or host-read) outputs before
+/// relying on them. Scratch is `O(n)` plus the shared argsort and, for complex, only
+/// `O(u)` prepass/second-argsort scratch (`first_pos` reused as `rank`; the `O(n)`
+/// inverse output is written directly once; no complex `O(n)` scratch); all device buffer
+/// allocations, kernel loads, and complex prepass/second argsort/rank occur before
+/// output guards, and pre-guard final-source scratch is released stream-ordered after
+/// the final emit. Orderable inputs use 5 device launches and complex inputs use 8 for
+/// both `unique_values` and `unique_all` (complex `unique_values` adds one launch over
+/// the former 7-launch route; `unique_all` keeps its former 8-launch count), with the
+/// same single readback and no added host sync; see
 /// [`OpUniqueAPI`] for the full route, direct
 /// validation order, cost and postcondition contract. There is no host fallback and
 /// no throughput claim.
@@ -746,11 +752,11 @@ where
 /// Returns the unique values, first-occurrence flat indices, the inverse mapping,
 /// and multiplicities. The four outputs are produced by one `unique_all` device
 /// call; on CUDA/HIP that call uses multiple device passes (gather, argsort, flags,
-/// scan, emit, plus complex reorder/remap) and one bounded count readback with a
-/// blocking host sync. The readback is not output-sized. It is not a single pass and
-/// is not host-synchronization-free for nonempty inputs. `n == 0` performs no readback,
-/// sync or launch. The final emit
-/// (or complex reorder/remap) tail may still be in flight on return, so synchronize
+/// scan, orderable emit or complex prepass/second argsort/rank/direct final emit) and
+/// one bounded count readback with a blocking host sync. The readback is not
+/// output-sized. It is not a single pass and is not host-synchronization-free for
+/// nonempty inputs. `n == 0` performs no readback, sync or launch. The final
+/// direct-emit tail may still be in flight on return, so synchronize
 /// or host-read outputs before relying on them. Ordering, NaN/±0, complex, dtype and
 /// half/bf16 backend behavior match [`unique_values`]; the full CUDA/HIP route, cost,
 /// scratch and direct-call contract are on

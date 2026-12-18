@@ -24,13 +24,28 @@
 //!    grid, scan the block totals with the shared `compaction::scan_launch`, and read back only the
 //!    `grid + 1` offsets words (`8 * (grid + 1)` bytes, at most 2056 bytes because `grid <= 256`)
 //!    with one blocking sync on the execution stream.
-//! 4. Validate `1 <= u <= n`, then emit into the caller outputs (orderable) or into sorted-slot
-//!    scratch followed by a second F25 argsort on the first-occurrence positions and reorder/remap
-//!    (complex).
+//! 4. Validate `1 <= u <= n`; then preload and, for complex inputs, complete all precomputation
+//!    before output guards are recorded:
+//!    - Orderable: preload the emit kernel and write values/indices/counts and the visit-slot
+//!      inverse directly into the caller outputs after their guards.
+//!    - Complex: preload/run a prepass that writes only the `O(u)` first-occurrence visit positions
+//!      (`first_pos`; no caller output is touched), run a second F25 argsort on `first_pos` to get
+//!      the first-occurrence order, record `rank[old] = new` by reusing the `first_pos` buffer as
+//!      `rank`, release the second-argsort `order`, and preload the final emit. After output
+//!      guards, the final emit writes values/indices/counts at their final slots and writes the
+//!      `O(n)` inverse directly in final first-occurrence slots (counts use the K1 upper bound; no
+//!      pre-guard inverse write and no separate remap pass).
 //!
-//! Complex adds `O(u)` reorder scratch (`values_sorted`, `first_pos`, `counts_sorted`, `rank`, and
-//! a second argsort on `u`) and remaps the `O(n)` inverse output in place; there is no complex
-//! `O(n)` scratch.
+//! Complex adds only `O(u)` prepass/second-argsort scratch (`first_pos` reused as `rank` plus the
+//! released second-argsort `order`); `values_sorted`/`counts_sorted` are gone and there is no
+//! complex `O(n)` scratch. The scan scratch (`keys`, `perm`, `flags`, `offsets`) and `rank` are
+//! allocated before output guards and released stream-ordered after the final emit. All device
+//! buffer allocations, kernel loads, the second argsort and the rank build occur before output
+//! guards; no device buffer allocation or kernel load occurs after a guard is recorded.
+//! Launch counts: orderable inputs use 5 device launches and complex inputs use 8 for both
+//! `unique_values` and `unique_all`; complex `unique_values` therefore adds one launch over the
+//! former 7-launch route, while complex `unique_all` keeps its former 8-launch count. The single
+//! readback and host-sync count are unchanged.
 //!
 //! No host fallback, output-sized readback, host-computed unique result or atomics are used;
 //! every launch runs on `self.stream()`. `n == 0` (including zero-size and huge-empty shapes)
@@ -49,40 +64,43 @@
 //! 6. For `n > 0`, output capacities `>= n` in the fixed order values, indices, inverse, counts.
 //! 7. Input address bounds (`ValueOutOfRange` for a negative minimum, `InvalidLayout` for an extent
 //!    outside `isize` or an upper bound beyond the buffer).
-//! 8. Scratch allocation, output ordering, launches, readback/`u` validation, emit/reorder/remap,
-//!    output ordering and truncation.
+//! 8. Scratch allocation, output guards after complex precompute/preload, launches, readback/`u`
+//!    validation, direct emit, output ordering and truncation.
 //!
 //! Direct callers must provide non-aliasing buffers: no output may overlap the input or another
 //! output. On success values/indices/counts are truncated to `u` and inverse to `n`; output
 //! contents are unspecified on any error after readback (see *Guards and streams* for the
-//! pre/post-guard split). The final emit/reorder/remap tail is asynchronous (like F25/F27): sync
-//! the output stream before reading; the readback sync only covers the gather/sort/scan prefix.
+//! pre/post-guard split). The final direct-emit tail is asynchronous (like F25/F27): sync the
+//! output stream before reading; the readback sync only covers the gather/sort/scan prefix.
 //!
 //! # Guards and streams
 //!
 //! Input ordering is helper-owned: `copy_same_dtype` records its input ordering before the
-//! gather, and every later kernel reads exec-resident scratch. Output guards are recorded only
-//! for `n > 0`, after the readback/`u` validation and before any output write. Each written
-//! output is ordered on the execution stream (`order_input`) before emit, and ordered back to
-//! its allocation stream (`order_output`) after its final write: orderable outputs after emit;
-//! complex `values`/`indices`/`counts` and `inverse` all after reorder/remap; `unique_values`
-//! only `values`. Host validation errors, readback failures, an invalid readback `u`, and any
-//! allocation or other failure before output guards are recorded leave outputs unwritten,
-//! truncate nothing, and record no guards; `n == 0` returns before any guard, launch or readback.
-//! Once an output guard is recorded (after readback/`u` validation, before the first output write),
-//! a later failure — including complex post-emit `argsort_axes`/`rank` allocation,
-//! emit/reorder/remap, or output-guard recording — may leave outputs unwritten or partially
-//! written, may already have recorded guards, and does not truncate outputs; direct callers must
-//! treat output contents as unspecified on any error after readback. Wrapper callers receive an
-//! error and no returned outputs.
+//! gather, and every later kernel reads exec-resident scratch. All device buffer allocations,
+//! kernel loads, the complex prepass, second argsort and rank build happen before output guards
+//! are recorded. Output guards are recorded only for `n > 0`, after the readback/`u` validation and
+//! all precomputation/kernel loading, immediately before the first output write. Each written
+//! output is ordered on the execution stream (`order_input`) before the direct emit, and
+//! ordered back to its allocation stream (`order_output`) after its final write: orderable
+//! outputs after emit; complex `values`/`indices`/`counts` and `inverse` all after the final
+//! direct emit; `unique_values` only `values`. Host validation errors, readback failures, an
+//! invalid readback `u`, and any allocation, kernel-load, prepass, second-argsort or rank failure
+//! before output guards are recorded leave outputs unwritten, truncate nothing, and record no
+//! guards; `n == 0` returns before any guard, launch or readback. Once an output guard is
+//! recorded (after readback/`u` validation and precompute/preload, before the first output
+//! write), a later failure — the final emit launch, output-guard recording, or output ordering —
+//! may leave outputs unwritten or partially written, may already have recorded guards, and does
+//! not truncate outputs; direct callers must treat output contents as unspecified on any error
+//! after readback. Wrapper callers receive an error and no returned outputs.
 //!
 //! The call blocks only on its count readback. A pending producer on an input stream delays that
 //! readback; a pending producer on a foreign output stream never blocks the call and only
 //! delays that output stream when the caller later reads or synchronizes it. Wrapper outputs
 //! and unique scratch are allocated on the execution stream; direct outputs are caller-owned
-//! and may live on another stream. Scratch is released stream-ordered on the execution stream.
-//! The final emit/reorder/remap tail may still be in flight on return; synchronize the output's
-//! allocation stream (or the execution stream) before reading it.
+//! and may live on another stream. Scratch is released stream-ordered on the execution stream;
+//! the pre-guard-allocated final-source scratch is released only after the final emit is
+//! enqueued. The final direct-emit tail may still be in flight on return; synchronize the
+//! output's allocation stream (or the execution stream) before reading it.
 
 #![allow(clippy::type_complexity)]
 
@@ -93,7 +111,10 @@ use crate::buffer::CudaBuffer;
 use crate::dtype::{is_complex_cname, CudaSortCmp};
 use crate::kernel::{order_input, order_output};
 use crate::kernels::compaction::{scan_launch, CompactionPlan};
-use crate::kernels::unique::{unique_emit_launch, unique_flags_launch, unique_remap_launch, unique_reorder_launch};
+use crate::kernels::unique::{
+    unique_emit_launch, unique_emit_preload, unique_final_launch, unique_final_preload, unique_flags_launch,
+    unique_prepass_launch, unique_rank_launch,
+};
 use crate::kernels_ops::copy_same_dtype;
 use crate::prelude_dev::*;
 use crate::sort_ops::{check_input_offset, check_input_range_fits, check_shape_meta};
@@ -147,10 +168,10 @@ pub(crate) enum UniquePhase {
     Flags,
     Scan,
     Readback,
-    Emit,
+    Prepass,
     ArgsortFirstPos,
-    Reorder,
-    Remap,
+    Rank,
+    Emit,
 }
 
 /// Host plan for a unique call: fixed compaction geometry plus the route phase list.
@@ -161,20 +182,12 @@ pub(crate) struct UniquePlan {
     pub chunk: usize,
     pub readback_words: usize,
     pub complex: bool,
-    pub with_all: bool,
 }
 
 impl UniquePlan {
-    pub(crate) fn new(n: usize, complex: bool, with_all: bool) -> Self {
+    pub(crate) fn new(n: usize, complex: bool) -> Self {
         let plan = CompactionPlan::new(n);
-        Self {
-            n,
-            grid: plan.grid,
-            chunk: plan.chunk,
-            readback_words: if n == 0 { 0 } else { plan.grid + 1 },
-            complex,
-            with_all,
-        }
+        Self { n, grid: plan.grid, chunk: plan.chunk, readback_words: if n == 0 { 0 } else { plan.grid + 1 }, complex }
     }
 
     pub(crate) fn compaction(&self) -> CompactionPlan {
@@ -194,33 +207,19 @@ impl UniquePlan {
             UniquePhase::Readback,
             UniquePhase::Emit,
         ];
-        const COMPLEX_VALUES: [UniquePhase; 8] = [
+        const COMPLEX: [UniquePhase; 9] = [
             UniquePhase::Gather,
             UniquePhase::ArgsortKeys,
             UniquePhase::Flags,
             UniquePhase::Scan,
             UniquePhase::Readback,
-            UniquePhase::Emit,
+            UniquePhase::Prepass,
             UniquePhase::ArgsortFirstPos,
-            UniquePhase::Reorder,
-        ];
-        const COMPLEX_ALL: [UniquePhase; 9] = [
-            UniquePhase::Gather,
-            UniquePhase::ArgsortKeys,
-            UniquePhase::Flags,
-            UniquePhase::Scan,
-            UniquePhase::Readback,
+            UniquePhase::Rank,
             UniquePhase::Emit,
-            UniquePhase::ArgsortFirstPos,
-            UniquePhase::Reorder,
-            UniquePhase::Remap,
         ];
         if self.complex {
-            if self.with_all {
-                &COMPLEX_ALL
-            } else {
-                &COMPLEX_VALUES
-            }
+            &COMPLEX
         } else {
             &ORDERABLE
         }
@@ -308,40 +307,44 @@ where
 {
     let exec = device.stream();
     let complex = is_complex_cname(T::CNAME);
-    let route = UniquePlan::new(n, complex, false);
+    let route = UniquePlan::new(n, complex);
     let sc = unique_scan(device, a, la, route)?;
     let u = sc.u;
     let perm = sc.perm();
 
     if complex {
-        let values_sorted = CudaBuffer::<MaybeUninit<T>>::new_f(exec, u)?;
         let first_pos = CudaBuffer::<usize>::new_f(exec, u)?;
+        unique_prepass_launch(device, perm, &sc.flags, &sc.offsets, sc.plan, &first_pos)?;
+        let u_layout = vec![u].new_contig(None, device.default_order());
+        let (order_st, _) =
+            <DeviceCuda as OpArgSortAPI<usize, IxD>>::argsort_axes(device, &first_pos, &u_layout, 0, false, true)?;
+        let rank = first_pos;
+        unique_rank_launch(device, order_st.raw(), &rank, u)?;
+        drop(order_st);
+        let final_kernel = unique_final_preload::<T>(device)?;
         let _gv = order_input(&*values, exec)?;
-        unique_emit_launch(
+        unique_final_launch(
             device,
+            &final_kernel,
             &sc.keys,
             perm,
             &sc.flags,
             &sc.offsets,
+            &rank,
             sc.plan,
-            &values_sorted,
+            &*values,
             None,
             None,
-            Some(&first_pos),
             None,
-            true,
         )?;
-        let u_layout = vec![u].new_contig(None, device.default_order());
-        let (order_st, _) =
-            <DeviceCuda as OpArgSortAPI<usize, IxD>>::argsort_axes(device, &first_pos, &u_layout, 0, false, true)?;
-        let order = order_st.raw();
-        unique_reorder_launch(device, &values_sorted, &first_pos, None, order, &*values, None, None, None, u, false)?;
         let _go = order_output(&*values, exec)?;
         values.truncate(u);
     } else {
+        let emit_kernel = unique_emit_preload::<T>(device)?;
         let _gv = order_input(&*values, exec)?;
         unique_emit_launch(
             device,
+            &emit_kernel,
             &sc.keys,
             perm,
             &sc.flags,
@@ -351,8 +354,6 @@ where
             None,
             None,
             None,
-            None,
-            false,
         )?;
         let _go = order_output(&*values, exec)?;
         values.truncate(u);
@@ -381,52 +382,39 @@ where
 {
     let exec = device.stream();
     let complex = is_complex_cname(T::CNAME);
-    let route = UniquePlan::new(n, complex, true);
+    let route = UniquePlan::new(n, complex);
     let sc = unique_scan(device, a, la, route)?;
     let u = sc.u;
     let perm = sc.perm();
 
     if complex {
-        let values_sorted = CudaBuffer::<MaybeUninit<T>>::new_f(exec, u)?;
         let first_pos = CudaBuffer::<usize>::new_f(exec, u)?;
-        let counts_sorted = CudaBuffer::<MaybeUninit<usize>>::new_f(exec, u)?;
+        unique_prepass_launch(device, perm, &sc.flags, &sc.offsets, sc.plan, &first_pos)?;
+        let u_layout = vec![u].new_contig(None, device.default_order());
+        let (order_st, _) =
+            <DeviceCuda as OpArgSortAPI<usize, IxD>>::argsort_axes(device, &first_pos, &u_layout, 0, false, true)?;
+        let rank = first_pos;
+        unique_rank_launch(device, order_st.raw(), &rank, u)?;
+        drop(order_st);
+        let final_kernel = unique_final_preload::<T>(device)?;
         let _gv = order_input(&*values, exec)?;
         let _gi = order_input(&*indices, exec)?;
         let _ginv = order_input(&*inverse, exec)?;
         let _gc = order_input(&*counts, exec)?;
-        unique_emit_launch(
+        unique_final_launch(
             device,
+            &final_kernel,
             &sc.keys,
             perm,
             &sc.flags,
             &sc.offsets,
+            &rank,
             sc.plan,
-            &values_sorted,
-            None,
-            Some(&counts_sorted),
-            Some(&first_pos),
-            Some(&*inverse),
-            true,
-        )?;
-        let u_layout = vec![u].new_contig(None, device.default_order());
-        let (order_st, _) =
-            <DeviceCuda as OpArgSortAPI<usize, IxD>>::argsort_axes(device, &first_pos, &u_layout, 0, false, true)?;
-        let order = order_st.raw();
-        let rank = CudaBuffer::<usize>::new_f(exec, u)?;
-        unique_reorder_launch(
-            device,
-            &values_sorted,
-            &first_pos,
-            Some(&counts_sorted),
-            order,
             &*values,
             Some(&*indices),
             Some(&*counts),
-            Some(&rank),
-            u,
-            true,
+            Some(&*inverse),
         )?;
-        unique_remap_launch(device, &*inverse, &rank, n)?;
         let _go_v = order_output(&*values, exec)?;
         let _go_i = order_output(&*indices, exec)?;
         let _go_inv = order_output(&*inverse, exec)?;
@@ -436,12 +424,14 @@ where
         counts.truncate(u);
         inverse.truncate(n);
     } else {
+        let emit_kernel = unique_emit_preload::<T>(device)?;
         let _gv = order_input(&*values, exec)?;
         let _gi = order_input(&*indices, exec)?;
         let _ginv = order_input(&*inverse, exec)?;
         let _gc = order_input(&*counts, exec)?;
         unique_emit_launch(
             device,
+            &emit_kernel,
             &sc.keys,
             perm,
             &sc.flags,
@@ -450,9 +440,7 @@ where
             &*values,
             Some(&*indices),
             Some(&*counts),
-            None,
             Some(&*inverse),
-            false,
         )?;
         let _go_v = order_output(&*values, exec)?;
         let _go_i = order_output(&*indices, exec)?;
@@ -660,8 +648,8 @@ mod tests {
                 assert_eq!(covered, n, "blocks cover n={n}");
             }
         }
-        // Reorder uses CompactionPlan::new(u) and remap CompactionPlan::new(n); u == n is a
-        // valid all-unique boundary and must map to the same fixed-grid plan.
+        // The second argsort and rank use CompactionPlan::new(u); u == n is a valid all-unique
+        // boundary and must map to the same fixed-grid plan.
         for n in [1usize, 2, 255, 256, 257, 511, 512, 513, 1024, 1025, 65_535, 65_536, 65_537, 1_048_577] {
             let plan_n = CompactionPlan::new(n);
             let plan_all_unique = CompactionPlan::new(n);
@@ -888,8 +876,8 @@ mod tests {
         }
     }
 
-    /// Complex route: sorted-slot flags/counts, second argsort of first positions, reorder and
-    /// rank remap must match the CPU first-occurrence contract for both visit orders.
+    /// Complex route: prepass first positions, second argsort, rank reuse and the direct final
+    /// emit must match the CPU first-occurrence contract for both visit orders.
     fn check_complex_host<T: ExtSortCmp + Clone + core::fmt::Debug + HostBits>(
         logical: &[T],
         rows: usize,
@@ -899,28 +887,11 @@ mod tests {
         let n = logical.len();
         for order in [FlagOrder::RowMajor, FlagOrder::ColMajor] {
             let visit = host_visit_2d(logical, rows, cols, order);
-            let (sorted_values, first_pos, counts_sorted, inverse_old, perm) = host_flags_and_emit(&visit);
-            let keys: Vec<T> = perm.iter().map(|&i| visit[i].clone()).collect();
+            let keys = host_sorted_keys(&visit);
             assert_predicate_and_upper_bound(&keys, &format!("{label} {order:?}"));
-            let u = sorted_values.len();
-            assert_eq!(counts_sorted.iter().sum::<usize>(), n, "{label} {order:?}: sorted count sum");
-
-            let mut order_slots: Vec<usize> = (0..u).collect();
-            order_slots.sort_by_key(|&slot| first_pos[slot]);
-            let mut values = Vec::with_capacity(u);
-            let mut indices = Vec::with_capacity(u);
-            let mut counts = Vec::with_capacity(u);
-            let mut rank = vec![0usize; u];
-            for (r, &old) in order_slots.iter().enumerate() {
-                values.push(sorted_values[old].clone());
-                indices.push(first_pos[old]);
-                counts.push(counts_sorted[old]);
-                rank[old] = r;
-            }
-            let mut inverse = inverse_old;
-            for slot in &mut inverse {
-                *slot = rank[*slot];
-            }
+            let (values, indices, counts, inverse, rank, first_pos, order_slots) = host_complex_route(&visit);
+            let u = values.len();
+            assert_eq!(counts.iter().sum::<usize>(), n, "{label} {order:?}: sorted count sum");
             let (want_values, want_indices, want_counts, want_inverse) = host_naive_first_occurrence(&visit);
             assert_eq!(u, want_values.len(), "{label} {order:?}: u vs first-occurrence count");
             assert_eq!(
@@ -930,13 +901,78 @@ mod tests {
             );
             assert_eq!(indices, want_indices, "{label} {order:?}: first-occurrence indices");
             assert_eq!(counts, want_counts, "{label} {order:?}: first-occurrence counts");
-            assert_eq!(inverse, want_inverse, "{label} {order:?}: remapped inverse");
+            assert_eq!(inverse, want_inverse, "{label} {order:?}: direct final inverse");
+            let mut expected_order: Vec<usize> = (0..u).collect();
+            expected_order.sort_by_key(|&slot| first_pos[slot]);
+            assert_eq!(order_slots, expected_order, "{label} {order:?}: second argsort order");
+            for (r, &old) in order_slots.iter().enumerate() {
+                assert_eq!(rank[old], r, "{label} {order:?}: rank inverse of order");
+            }
             let mut seen = vec![false; u];
             for &r in &rank {
                 assert!(r < u && !seen[r], "{label} {order:?}: rank must be a permutation");
                 seen[r] = true;
             }
         }
+    }
+
+    fn host_sorted_keys<T: ExtSortCmp + Clone>(input: &[T]) -> Vec<T> {
+        let mut perm: Vec<usize> = (0..input.len()).collect();
+        perm.sort_by(|&i, &j| input[i].ext_total_cmp(&input[j]).then(i.cmp(&j)));
+        perm.iter().map(|&i| input[i].clone()).collect()
+    }
+
+    /// Host mirror of the complex route: prepass `first_pos` in sorted-slot order, second argsort,
+    /// rank reuse, then the direct final emit (values/indices/counts at `rank[slot]`, inverse
+    /// directly at `inverse[perm[j]] = rank[slot]`).
+    fn host_complex_route<T: ExtSortCmp + Clone>(
+        input: &[T],
+    ) -> (Vec<T>, Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>, Vec<usize>) {
+        let n = input.len();
+        if n == 0 {
+            return (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        }
+        let mut perm: Vec<usize> = (0..n).collect();
+        perm.sort_by(|&i, &j| input[i].ext_total_cmp(&input[j]).then(i.cmp(&j)));
+        let keys: Vec<T> = perm.iter().map(|&i| input[i].clone()).collect();
+        let mut flags = vec![0usize; n];
+        for j in 0..n {
+            if j == 0 || host_new_flag(&keys[j - 1], &keys[j]) {
+                flags[j] = 1;
+            }
+        }
+        // Prepass: first_pos[old_slot] = perm[j] for every new flag.
+        let mut first_pos = Vec::new();
+        for j in 0..n {
+            if flags[j] == 1 {
+                first_pos.push(perm[j]);
+            }
+        }
+        let u = first_pos.len();
+        let mut order: Vec<usize> = (0..u).collect();
+        order.sort_by_key(|&slot| first_pos[slot]);
+        let mut rank = vec![0usize; u];
+        for (r, &old) in order.iter().enumerate() {
+            rank[old] = r;
+        }
+        // Direct final emit over stored flags/offsets/rank.
+        let mut values = vec![keys[0].clone(); u];
+        let mut indices = vec![0usize; u];
+        let mut counts = vec![0usize; u];
+        let mut inverse = vec![0usize; n];
+        let mut slot = 0usize;
+        for j in 0..n {
+            let old = if flags[j] == 1 { slot } else { slot - 1 };
+            let r = rank[old];
+            inverse[perm[j]] = r;
+            if flags[j] == 1 {
+                values[r] = keys[j].clone();
+                indices[r] = perm[j];
+                counts[r] = host_upper_bound(&keys, j);
+                slot += 1;
+            }
+        }
+        (values, indices, counts, inverse, rank, first_pos, order)
     }
 
     fn host_naive_first_occurrence<T: ExtSortCmp>(input: &[T]) -> (Vec<T>, Vec<usize>, Vec<usize>, Vec<usize>) {
@@ -991,10 +1027,10 @@ mod tests {
         (values, first_pos, counts, inverse, perm)
     }
 
-    /// Host simulation of the complex route: sorted-slot emit, second position argsort,
-    /// scatter reorder and inverse remap, checked against the CPU first-occurrence contract.
+    /// Host simulation of the complex route: prepass, second position argsort, rank reuse and
+    /// direct final emit, checked against the CPU first-occurrence contract.
     #[test]
-    fn complex_reorder_host_simulation_matches_first_occurrence() {
+    fn complex_direct_final_route_matches_first_occurrence() {
         let input = vec![
             Complex::new(1.0_f64, 0.0),
             Complex::new(-0.0, 0.0),
@@ -1009,27 +1045,9 @@ mod tests {
             Complex::new(f64::NAN, 0.0),
         ];
         let (want_values, want_indices, want_counts, want_inverse) = host_naive_first_occurrence(&input);
-        let (sorted_values, first_pos, counts_sorted, inverse_old, _perm) = host_flags_and_emit(&input);
-        let u = sorted_values.len();
+        let (values, indices, counts, inverse, rank, first_pos, order) = host_complex_route(&input);
+        let u = values.len();
         assert_eq!(u, want_values.len());
-
-        // second argsort on first_pos (all distinct positions, so order is unique).
-        let mut order: Vec<usize> = (0..u).collect();
-        order.sort_by_key(|&slot| first_pos[slot]);
-        let mut values = vec![input[0]; u];
-        let mut indices = vec![0usize; u];
-        let mut counts = vec![0usize; u];
-        let mut rank = vec![0usize; u];
-        for (r, &old) in order.iter().enumerate() {
-            values[r] = sorted_values[old];
-            indices[r] = first_pos[old];
-            counts[r] = counts_sorted[old];
-            rank[old] = r;
-        }
-        let mut inverse = inverse_old;
-        for slot in inverse.iter_mut() {
-            *slot = rank[*slot];
-        }
 
         assert_eq!(indices, want_indices);
         assert_eq!(counts, want_counts);
@@ -1038,11 +1056,16 @@ mod tests {
             assert_eq!(got.re.to_bits(), want.re.to_bits());
             assert_eq!(got.im.to_bits(), want.im.to_bits());
         }
-        // the reorder leaves every old slot ranked exactly once.
+        let mut expected_order: Vec<usize> = (0..u).collect();
+        expected_order.sort_by_key(|&slot| first_pos[slot]);
+        assert_eq!(order, expected_order);
         let mut seen = vec![false; u];
         for &r in &rank {
             assert!(r < u && !seen[r]);
             seen[r] = true;
+        }
+        for (r, &old) in order.iter().enumerate() {
+            assert_eq!(rank[old], r);
         }
     }
 
@@ -1232,20 +1255,13 @@ mod tests {
     fn unique_plan_phases_and_launch_counts() {
         use UniquePhase::*;
         let orderable: &[UniquePhase] = &[Gather, ArgsortKeys, Flags, Scan, Readback, Emit];
-        let complex_values: &[UniquePhase] =
-            &[Gather, ArgsortKeys, Flags, Scan, Readback, Emit, ArgsortFirstPos, Reorder];
-        let complex_all: &[UniquePhase] =
-            &[Gather, ArgsortKeys, Flags, Scan, Readback, Emit, ArgsortFirstPos, Reorder, Remap];
-        let cases: [(bool, bool, &[UniquePhase], usize); 4] = [
-            (false, false, orderable, 5),
-            (false, true, orderable, 5),
-            (true, false, complex_values, 7),
-            (true, true, complex_all, 8),
-        ];
-        for (complex, with_all, want_phases, want_launches) in cases {
+        let complex: &[UniquePhase] =
+            &[Gather, ArgsortKeys, Flags, Scan, Readback, Prepass, ArgsortFirstPos, Rank, Emit];
+        let cases: [(bool, &[UniquePhase], usize); 2] = [(false, orderable, 5), (true, complex, 8)];
+        for (complex_route, want_phases, want_launches) in cases {
             for n in [1usize, 2, 255, 256, 257, 513, 1025, 65_536, 1_048_577] {
-                let plan = UniquePlan::new(n, complex, with_all);
-                assert_eq!(plan.phases(), want_phases, "complex={complex} with_all={with_all} n={n}");
+                let plan = UniquePlan::new(n, complex_route);
+                assert_eq!(plan.phases(), want_phases, "complex={complex_route} n={n}");
                 assert_eq!(plan.launch_count(), want_launches, "launch count n={n}");
                 assert_eq!(
                     plan.launch_count(),
@@ -1255,16 +1271,12 @@ mod tests {
                 assert_eq!(plan.phases().iter().filter(|phase| **phase == Readback).count(), 1);
                 assert_eq!(plan.phases().first(), Some(&Gather));
                 assert_eq!(plan.phases().get(4), Some(&Readback));
-                assert_eq!(
-                    plan.phases().last(),
-                    Some(if with_all && complex {
-                        &Remap
-                    } else if complex {
-                        &Reorder
-                    } else {
-                        &Emit
-                    })
-                );
+                assert_eq!(plan.phases().last(), Some(&Emit));
+                if complex_route {
+                    assert_eq!(plan.phases().get(5), Some(&Prepass));
+                    assert_eq!(plan.phases().get(6), Some(&ArgsortFirstPos));
+                    assert_eq!(plan.phases().get(7), Some(&Rank));
+                }
                 assert_eq!(plan.compaction(), CompactionPlan::new(n));
                 assert_eq!((plan.grid, plan.chunk), (CompactionPlan::new(n).grid, CompactionPlan::new(n).chunk));
                 assert_eq!(plan.readback_words, plan.grid + 1);
@@ -1274,25 +1286,24 @@ mod tests {
         }
         // Empty input: production returns before guards/launch/readback; the plan has no phases.
         for complex in [false, true] {
-            for with_all in [false, true] {
-                let plan = UniquePlan::new(0, complex, with_all);
-                assert!(plan.phases().is_empty());
-                assert_eq!(plan.launch_count(), 0);
-                assert_eq!(plan.readback_words, 0);
-                assert_eq!(plan.readback_bytes(), 0);
-                assert_eq!(plan.compaction(), CompactionPlan::new(0));
-                assert_eq!((plan.grid, plan.chunk), (0, 0));
-            }
+            let plan = UniquePlan::new(0, complex);
+            assert!(plan.phases().is_empty());
+            assert_eq!(plan.launch_count(), 0);
+            assert_eq!(plan.readback_words, 0);
+            assert_eq!(plan.readback_bytes(), 0);
+            assert_eq!(plan.compaction(), CompactionPlan::new(0));
+            assert_eq!((plan.grid, plan.chunk), (0, 0));
         }
         // No value-dependent shortcut: n > 0 always schedules the full route (e.g. all-unique
         // u == n and all-equal u == 1 still take every launch of their route).
-        for (complex, with_all, _, want_launches) in cases {
+        for (complex, _, want_launches) in cases {
             for n in [1usize, 2, 257, 513, 1025] {
-                assert_eq!(UniquePlan::new(n, complex, with_all).launch_count(), want_launches, "n={n}");
+                assert_eq!(UniquePlan::new(n, complex).launch_count(), want_launches, "n={n}");
             }
         }
-        // Reorder geometry is CompactionPlan::new(u), remap CompactionPlan::new(n); both stay on
-        // the fixed <=256-block chunk plan for u == n and u < n boundaries.
+        // Prepass/final emit use CompactionPlan::new(n); the second argsort and rank use
+        // CompactionPlan::new(u); both stay on the fixed <=256-block chunk plan for u == n and
+        // u < n boundaries.
         for (n, u) in [
             (2usize, 1usize),
             (2, 2),
@@ -1306,17 +1317,21 @@ mod tests {
             (1025, 1025),
             (1_048_577, 1_048_577),
         ] {
-            let reorder = CompactionPlan::new(u);
-            let remap = CompactionPlan::new(n);
+            let full = CompactionPlan::new(n);
+            let unique = CompactionPlan::new(u);
             assert!(u <= n);
-            assert!(reorder.grid <= 256 && remap.grid <= 256, "fixed grid n={n} u={u}");
-            assert_eq!(reorder.chunk, u.div_ceil(reorder.grid));
-            assert_eq!(remap.chunk, n.div_ceil(remap.grid));
+            assert!(full.grid <= 256 && unique.grid <= 256, "fixed grid n={n} u={u}");
+            assert_eq!(full.chunk, n.div_ceil(full.grid));
+            assert_eq!(unique.chunk, u.div_ceil(unique.grid));
         }
     }
 
     fn strip_line_comments(src: &str) -> String {
         src.lines().filter(|line| !line.trim_start().starts_with("//")).collect::<Vec<_>>().join("\n")
+    }
+
+    fn find_at(seg: &str, needle: &str, label: &str) -> usize {
+        seg.find(needle).unwrap_or_else(|| panic!("{label}: missing {needle:?}"))
     }
 
     #[test]
@@ -1326,7 +1341,13 @@ mod tests {
         let ops = ops_full.split("#[cfg(test)]").next().expect("unique_ops production split");
         let kernels = kernels_full.split("#[cfg(test)]").next().expect("kernels production split");
         let ops_code = strip_line_comments(ops);
-        let kernels_code = strip_line_comments(kernels);
+        let kernels_code_raw = strip_line_comments(kernels);
+        assert_eq!(
+            kernels_code_raw.matches("use std::sync::Arc;").count(),
+            1,
+            "single Arc import for loaded kernel handles"
+        );
+        let kernels_code = kernels_code_raw.replace("use std::sync::Arc;", "");
 
         // FORMAT_VERSION stays 6 (kernel.rs is not part of the unique change).
         let kernel_rs = include_str!("kernel.rs");
@@ -1389,6 +1410,137 @@ mod tests {
         assert!(ops.contains("UniquePlan::new("), "production uses the host plan");
         assert!(ops.contains("plan.readback_words"));
 
+        // Complex route split: prepass -> second argsort -> rank reuse -> preload final ->
+        // guards -> direct final emit. No allocation, kernel load, second argsort or transient
+        // free may occur after the first output guard.
+        let values_fn = ops
+            .split("fn unique_values_device")
+            .nth(1)
+            .expect("unique_values_device body")
+            .split("fn unique_all_device")
+            .next()
+            .expect("unique_values_device boundary");
+        let all_fn = ops
+            .split("fn unique_all_device")
+            .nth(1)
+            .expect("unique_all_device body")
+            .split("impl<T, D> OpUniqueAPI")
+            .next()
+            .expect("unique_all_device boundary");
+        let split_branches = |body: &str, label: &str| -> (usize, usize) {
+            let complex_start = find_at(body, "if complex {", label);
+            let else_start = complex_start + find_at(&body[complex_start..], "} else {", label);
+            (complex_start, else_start)
+        };
+        for (label, body, guard_count) in
+            [("unique_values_device", values_fn, 1usize), ("unique_all_device", all_fn, 4)]
+        {
+            let (complex_start, else_start) = split_branches(body, label);
+            let complex_seg = &body[complex_start..else_start];
+            assert_eq!(
+                complex_seg.matches("CudaBuffer::<").count(),
+                1,
+                "{label}: complex pre-guard scratch allocation count"
+            );
+            assert_eq!(complex_seg.matches("order_input(").count(), guard_count, "{label}: complex guards");
+            assert_eq!(complex_seg.matches("order_output(").count(), guard_count, "{label}: complex outputs");
+            let prepass = find_at(complex_seg, "unique_prepass_launch(", label);
+            let argsort2 = find_at(complex_seg, "argsort_axes(", label);
+            let rank = find_at(complex_seg, "unique_rank_launch(", label);
+            let drop_order = find_at(complex_seg, "drop(order_st)", label);
+            let preload = find_at(complex_seg, "unique_final_preload", label);
+            let first_guard = find_at(complex_seg, "order_input(", label);
+            let final_launch = find_at(complex_seg, "unique_final_launch(", label);
+            assert!(prepass < argsort2, "{label}: prepass before second argsort");
+            assert!(argsort2 < rank, "{label}: second argsort before rank");
+            assert!(rank < drop_order, "{label}: rank before dropping second-argsort order");
+            assert!(drop_order < preload, "{label}: transient order release before final preload");
+            assert!(preload < first_guard, "{label}: final kernel load before output guards");
+            assert!(first_guard < final_launch, "{label}: output guards before direct final emit");
+            assert!(complex_seg.contains("let rank = first_pos;"), "{label}: first_pos reused as rank");
+            assert!(complex_seg.contains("unique_rank_launch(device, order_st.raw(), &rank, u)?;"));
+            assert!(!complex_seg.contains("unique_emit_launch("), "{label}: complex must not use orderable emit");
+            assert!(!complex_seg.contains("unique_emit_preload"), "{label}: complex must not preload emit");
+            let after_guard = &complex_seg[first_guard..];
+            for forbidden in [
+                "CudaBuffer::<",
+                "argsort_axes(",
+                "unique_prepass_launch(",
+                "unique_rank_launch(",
+                "unique_final_preload",
+                "unique_emit_preload",
+                "drop(order_st)",
+            ] {
+                assert!(
+                    !after_guard.contains(forbidden),
+                    "{label}: {forbidden:?} must not occur after the first output guard"
+                );
+            }
+            assert!(
+                final_launch < find_at(complex_seg, "order_output(", label),
+                "{label}: direct final emit before output ordering"
+            );
+
+            let orderable_seg = &body[else_start..];
+            assert_eq!(orderable_seg.matches("CudaBuffer::<").count(), 0, "{label}: orderable pre-guard allocs");
+            assert_eq!(orderable_seg.matches("order_input(").count(), guard_count, "{label}: orderable guards");
+            assert_eq!(orderable_seg.matches("order_output(").count(), guard_count, "{label}: orderable outputs");
+            let preload = find_at(orderable_seg, "unique_emit_preload", label);
+            let first_guard = find_at(orderable_seg, "order_input(", label);
+            let emit = find_at(orderable_seg, "unique_emit_launch(", label);
+            assert!(preload < first_guard, "{label}: orderable emit kernel load before guards");
+            assert!(first_guard < emit, "{label}: orderable guards before emit");
+            assert!(emit < find_at(orderable_seg, "order_output(", label), "{label}: emit before output ordering");
+            for forbidden in [
+                "argsort_axes(",
+                "unique_prepass_launch(",
+                "unique_rank_launch(",
+                "unique_final_preload",
+                "unique_final_launch(",
+            ] {
+                assert!(
+                    !orderable_seg.contains(forbidden),
+                    "{label}: orderable segment must not contain {forbidden:?}"
+                );
+            }
+        }
+        assert_eq!(ops_code.matches("unique_prepass_launch(").count(), 2, "complex prepass launches");
+        assert_eq!(ops_code.matches("unique_rank_launch(").count(), 2, "complex rank launches");
+        assert_eq!(ops_code.matches("unique_final_launch(").count(), 2, "complex final launches");
+        assert_eq!(ops_code.matches("unique_emit_launch(").count(), 2, "orderable emit launches");
+        assert_eq!(ops_code.matches("unique_emit_preload::<T>(device)?").count(), 2, "orderable kernel preloads");
+        assert_eq!(ops_code.matches("unique_final_preload::<T>(device)?").count(), 2, "complex kernel preloads");
+        assert_eq!(ops_code.matches("order_input(").count(), 10, "total output guards");
+        assert_eq!(ops_code.matches("order_output(").count(), 10, "total output ordering");
+        for token in [
+            "values_sorted",
+            "counts_sorted",
+            "unique_reorder_launch",
+            "unique_remap_launch",
+            "unique_reorder_preload",
+            "unique_remap_preload",
+            "::Reorder",
+            "::Remap",
+        ] {
+            assert!(!ops_code.contains(token), "obsolete unique route token {token:?}");
+        }
+        assert!(ops_code.contains("::Prepass") && ops_code.contains("::Rank"), "plan phases match route");
+        for token in [
+            "unique_emit_body",
+            "unique_prepass_body",
+            "unique_rank_body",
+            "unique_final_body",
+            "UNIQUE_PREPASS_ENTRY",
+            "UNIQUE_RANK_ENTRY",
+            "UNIQUE_FINAL_ENTRY",
+        ] {
+            assert!(kernels_code.contains(token), "kernels/unique missing {token:?}");
+        }
+        for token in ["UNIQUE_REORDER_ENTRY", "UNIQUE_REMAP_ENTRY", "rstsr_unique_reorder", "rstsr_unique_remap"] {
+            assert!(!kernels_code.contains(token), "obsolete unique kernel token {token:?}");
+        }
+        assert_eq!(ops_code.matches("unique_emit_body").count(), 0, "unique_ops does not render kernels");
+
         // Forbidden device-code batteries (code lines, so explanatory doc sentences do not
         // false-positive): CUB/Thrust/hipCUB, PTX/asm, dynamic shared memory, atomics, the
         // hardcoded 32-lane scan.rs pattern and host fallback.
@@ -1419,14 +1571,14 @@ mod tests {
         }
         assert_eq!(
             kernels_code.matches("device.ordinal_obj().kernel_function(&key)?").count(),
-            4,
-            "four inlined loaders"
+            5,
+            "five inlined loaders"
         );
 
         // Fixed grid and readback bounds.
         assert_eq!(crate::kernels::compaction::MAX_BLOCKS, 256);
         for n in [1usize, 2, 255, 256, 257, 511, 512, 513, 1024, 1025, 65_535, 65_536, 65_537, 1_048_577, usize::MAX] {
-            let plan = UniquePlan::new(n, false, false);
+            let plan = UniquePlan::new(n, false);
             assert!(plan.grid <= 256, "grid cap n={n}");
             assert!(plan.readback_bytes() <= 2056, "readback cap n={n}");
             assert_eq!(plan.readback_words, plan.grid + 1);
