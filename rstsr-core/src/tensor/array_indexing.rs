@@ -1010,11 +1010,13 @@ where
 ///
 /// This is the assignment form of [`array_index`]: the index selects the same
 /// elements (`tensor.array_index(indexer)`), `value` is cast to `tensor`'s
-/// element type, and the selected elements are overwritten in place. For
-/// array-valued indexing, `value` must broadcast to the selection shape; a
-/// basic indexer (one with no array indexer) makes it an ordinary slice
-/// assignment. A boolean mask in the index selects the positions it keeps (an
-/// array-valued `x[mask] = value`).
+/// element type, and the selected elements are overwritten in place. Both
+/// forms are destination-bound and never resize `tensor` or create a temporary
+/// destination. A basic indexer (one with no array indexer) makes this an
+/// ordinary slice assignment through [`assign_f`], including its order-frontier
+/// normalization of rank-adding unit source axes. For array-valued indexing,
+/// `value` must broadcast to exactly the selection shape. A boolean mask in the
+/// index selects the positions it keeps (an array-valued `x[mask] = value`).
 ///
 /// <div class="warning">
 ///
@@ -1036,11 +1038,18 @@ where
 /// shape and must not enlarge it: after broadcasting, its shape must equal the
 /// selection shape, and a mismatch is rejected before any element is written.
 /// For an empty array-valued selection, any value broadcastable to it is accepted
-/// and nothing is written. A **basic indexer** (integers, slices/ranges,
-/// `NewAxis`, with no array indexer) routes to ordinary slice assignment through
-/// [`assign_f`], keeping that path's symmetric broadcasting between the
-/// destination slice and the value; the strict equality rule above does not apply
-/// there.
+/// and nothing is written.
+///
+/// A **basic indexer** (integers, slices/ranges, `NewAxis`, with no array
+/// indexer) routes to ordinary slice assignment through [`assign_f`] and is
+/// destination-bound in the same way: rank-adding extent-1 source axes at the
+/// order's alignment frontier are ignored before broadcasting (leading unit
+/// axes under [`RowMajor`], trailing unit axes under [`ColMajor`]), and the
+/// broadcast result must then equal the destination slice shape. Extra axes or
+/// any enlargement of the selection are rejected before any element is written;
+/// a stride-0 source view is a valid source, while a broadcasted destination is
+/// rejected. Under [`ColMajor`], which rank-adding sources are accepted is
+/// therefore order-specific.
 ///
 /// # Overloads Table
 ///
@@ -1065,8 +1074,12 @@ where
 /// - `value`: [`impl TensorViewAPI<Type = U, Backend = B>`][TensorViewAPI]: the source; any tensor
 ///   (view or owned), cast from `U` to `T`. For array-valued indexing it is broadcast to the shape
 ///   of `tensor.array_index(indexer)` and must match that shape after broadcasting (a broadcast
-///   that would enlarge the selection is rejected); basic indexers follow [`assign`]'s broadcasting
-///   into the destination slice.
+///   that would enlarge the selection is rejected); for basic indexers it is normalized and
+///   broadcast as in [`assign`], and must match the destination slice shape after broadcasting.
+///
+/// # Returns
+///
+/// `()`; the selected elements of `tensor` are overwritten in place.
 ///
 /// # Examples
 ///
@@ -1132,6 +1145,44 @@ where
 /// # assert_eq!(format!("{b}"), "[[ 4 2]]");
 /// ```
 ///
+/// A basic selection is a destination-bound slice assignment. Under
+/// [`RowMajor`], the leading unit axis of `[1, 2, 1]` is stripped; under
+/// [`ColMajor`], the trailing unit axis of `[2, 1, 1]` is stripped:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let mut a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+/// let v = rt::tensor_from_nested!([[[10], [20]]], &device);
+/// a.array_index_assign((.., slice!(0, 1)), &v);
+/// println!("{a}");
+/// // [[ 10 1 2]
+/// //  [ 20 4 5]]
+/// # assert_eq!(format!("{a}"), "[[ 10 1 2]\n [ 20 4 5]]");
+///
+/// device.set_default_order(ColMajor);
+/// let mut b = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+/// let v = rt::tensor_from_nested!([[[10]], [[20]]], &device);
+/// b.array_index_assign((.., slice!(0, 1)), &v);
+/// println!("{b}");
+/// // [[ 10 1 2]
+/// //  [ 20 4 5]]
+/// # assert_eq!(format!("{b}"), "[[ 10 1 2]\n [ 20 4 5]]");
+/// ```
+///
+/// A value that would enlarge the basic selection is rejected without writing:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let mut a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+/// let bad = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+/// assert!(a.array_index_assign_f((.., slice!(0, 1)), &bad).is_err());
+/// assert_eq!(format!("{a}"), "[[ 0 1 2]\n [ 3 4 5]]");
+/// ```
+///
 /// # Overload List
 ///
 /// The `indexer` argument is overloaded exactly as in [`array_index`]:
@@ -1148,8 +1199,9 @@ where
 ///
 /// The `value` argument takes any tensor (owned or a view/reference) and is cast to the destination
 /// dtype. For an array-valued indexer it must broadcast to exactly the selection shape (enlarging
-/// the selection is rejected); for a basic indexer it is broadcast into the destination slice as in
-/// [`assign`]. Scalars are not accepted.
+/// the selection is rejected); for a basic indexer it follows [`assign`]'s destination-bound
+/// frontier normalization and must match the destination slice shape after broadcasting. Scalars
+/// are not accepted.
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -1184,11 +1236,24 @@ where
 /// - RSTSR: `rt::array_index_assign(&mut x, indexers, value)` or method
 ///   `x.array_index_assign(indexers, value)`.
 ///
+/// Basic (non-array) indexers route through [`assign`]: under [`RowMajor`] they
+/// accept NumPy's legacy leading-unit source axes and reject any broadcast
+/// result larger than the selection; under [`ColMajor`] the unit-axis frontier
+/// is the trailing end and lower-rank sources align from the first axis (RSTSR
+/// extensions). Array-valued indexers keep a strict post-broadcast equality
+/// rule without frontier stripping, so some rank-adding unit sources that
+/// NumPy accepts for advanced assignment are rejected here. A 0-d scalar
+/// element selection or 0-d `()` selection also accepts an all-unit RHS (for
+/// example `[1]` or `z[()] <- [1]`), where NumPy's scalar-element path rejects
+/// any non-0-d RHS. These residual differences are recorded in the
+/// [NumPy differences registry](https://github.com/RESTGroup/rstsr/blob/main/rstsr-core/tests/tracking/numpy_differences.md).
+///
 /// # Panics
 ///
 /// - Panics if the index is invalid (as [`array_index`]), if `value` cannot be broadcast or does
-///   not match the selected shape under the array-valued rule above (basic indexers follow
-///   [`assign`]), if the devices differ, or if the destination is a broadcasted (read-only) view.
+///   not match the selected shape under the array-valued rule above (basic indexers are
+///   destination-bound after order-frontier unit-axis normalization), if the devices differ, or if
+///   the destination is a broadcasted (read-only) view.
 ///
 /// For a fallible version, use [`array_index_assign_f`].
 ///

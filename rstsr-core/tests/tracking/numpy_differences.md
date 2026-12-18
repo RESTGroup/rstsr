@@ -476,17 +476,109 @@ under both orders writes the same selection slices and the same values (the last
 array-valued shape rule, so `index_put` is not unconditionally order-independent.
 
 For **array-valued indexing** (an indexer containing at least one array indexer or boolean mask),
-the value shape rule matches NumPy: the value broadcasts against the selection shape and, after
-broadcasting, must equal it; a broadcast that would enlarge the selection is rejected before any
-element is written. An empty array-valued selection accepts any value broadcastable to it and
-writes nothing. **Basic indexers** (integers, slices/ranges, `NewAxis`, with no array indexer)
-route to ordinary slice assignment through `assign_f`'s symmetric broadcasting; that path is
-unchanged, and the strict post-broadcast equality rule does not apply to it. Under `ColMajor` the
-array-valued broadcast aligns from the first axis, so which values satisfy the rule can differ from
-row-major (order-specific broadcasting). An array-valued `mask_assign` with a mask of rank two or
-more also carries the mask's `nonzero` visit order on its count axis, so its value mapping can
-differ under `ColMajor`; the both-order tests cover 2-D broadcast duplicate winners and the
-`mask_assign` value mapping.
+the value broadcasts against the selection shape and, after broadcasting, must equal it; a
+broadcast that would enlarge the selection is rejected before any element is written. An empty
+array-valued selection accepts any value broadcastable to it and writes nothing. **Basic
+indexers** (integers, slices/ranges, `NewAxis`, with no array indexer) route to ordinary slice
+assignment through `assign_f`, which is destination-bound: rank-adding extent-1 source axes at
+the order's alignment frontier are ignored (leading axes under `RowMajor`; trailing axes under
+`ColMajor`), and the broadcast result must equal the destination slice shape; extra axes or
+enlargement are rejected before writing (see "Assignment broadcast: RowMajor leading-unit strip,
+ColMajor opposite-end mirror, residual differences"). Under `ColMajor` the array-valued broadcast
+aligns from the first axis, so which values satisfy the rule can differ from row-major
+(order-specific broadcasting). An array-valued `mask_assign` with a mask of rank two or more also
+carries the mask's `nonzero` visit order on its count axis, so its value mapping can differ under
+`ColMajor`; the both-order tests cover 2-D broadcast duplicate winners and the `mask_assign` value
+mapping.
+
+The array-valued rule matches NumPy for same-rank and lower-rank sources, but not for rank-adding
+unit sources: NumPy also strips leading unit source axes for fancy assignment (for example
+`a[[0, 1]] = ones((1, 2, 3))` is accepted), whereas RSTSR's array-valued path keeps strict
+post-broadcast equality without frontier stripping (pre-existing, out of scope here).
+
+## Assignment broadcast: RowMajor leading-unit strip, ColMajor opposite-end mirror, residual differences
+
+- **numpy:** `numpy/_core/src/multiarray/array_assign_array.c:403-415` (v2.5.1 checkout; repo parity
+  pins v2.5.2; end-to-end wheel probes on NumPy 2.5.4)
+- **rstsr:** entry_row_cpu::core_func::operators::test_assignment::custom_assignment (shared
+  `test_assignment` row; also in the CUDA/HIP rows);
+  entry_row_cpu::core_func::indexing::test_array_index_assign::custom_array_index_assign::test_basic_*
+  (also in the CUDA/HIP rows); entry_row_cpu::core_func::linalg::test_tensordot::custom_tensordot::test_zero_dimensional_empty_sum
+- **tag:** intentional
+- **status:** open
+
+The ColMajor acceptance is the assignment-side mirror of the `col-major-transfer`-class
+extension registered under "ColMajor broadcast applies from the left (rstsr extension)".
+
+Whole-tensor assignment (`assign` / `assign_f`, slice assignment, and basic-indexer
+`array_index_assign`) is **destination-bound**. The destination is never resized, reinterpreted,
+or copied; its shape, strides, offset, and storage are unchanged. Before broadcasting, rank-adding
+extent-1 source axes at the alignment frontier are ignored:
+
+- **RowMajor:** strip leading unit source axes while the source has more axes than the destination
+  (NumPy's "special case for backwards compatibility", `array_assign_array.c:403-415`).
+- **ColMajor:** strip trailing unit source axes instead, the opposite-end mirror required by
+  RSTSR's established first-axis broadcast alignment.
+
+The remaining source is then broadcast, and the broadcast result must have exactly the
+destination shape; otherwise the call fails with `InvalidLayout` before any element is written.
+This rejects destination enlargement (including the former aliasing where the old expanded write
+layout had stride-0 axes, such as `[2, 1] <- [2, 2]` and `[2, 1] <- [2]` under `RowMajor`), a
+source whose post-trim result is still larger or not equal, and any stride-0 destination. A
+stride-0 source view is valid; no temporary destination buffer or data copy is allocated, and the
+source metadata normalization is `O(rank)`.
+
+Under `RowMajor`, an end-to-end `rstsr-faer-py` wheel run against NumPy 2.5.4 matched NumPy's
+`a[...] = ones(src)` acceptance and written values with **0 mismatches** across all 93,025 shape
+pairs with rank <= 4, dimensions in `{0, 1, 2, 3}`, and product <= 12 (owned contiguous
+destinations). A basic-selection matrix over `(2, 3)`, `(3, 2)`, and `(2, 3, 4)` parents matched
+NumPy in 7,930 cases with 0 mismatches and 8 expected scalar-element residuals (residual written
+values also match). Examples: `(2, 3) <- (1, 2, 3)` and `(1, 1, 2, 3)` (leading units stripped),
+`(2, 3) <- (1, 2, 1)` (stripped to `(2, 1)` then broadcast), `(0, 2) <- (1, 0, 2)`, and
+`(2, 0) <- (1, 2, 1)` are accepted; `(2, 3) <- (2, 3, 1)` fails broadcasting (NumPy also rejects
+trailing units); `(1, 3) <- (1, 2, 3)` is rejected descriptively after stripping to `(2, 3)`;
+static-rank destinations such as `Ix2`/`Ix1`/`Ix0` now succeed for these normalized sources.
+
+Under `ColMajor`, the mirror accepts `(2, 3) <- (2, 3, 1)` and `(2, 3) <- (2, 3, 1, 1)`,
+`(3, 2) <- (3, 2, 1, 1)`, `(3) <- (3, 1, 1)`, and `(2, 0) <- (2, 1, 1)`; it rejects
+`(2, 3) <- (1, 2, 3)`, `(2, 3) <- (1, 1, 2, 3)`, `(2, 3) <- (1, 2, 1)`, and `(3) <- (1, 3)`.
+Those trailing-unit cases are rejected under `RowMajor`, while the RowMajor-only leading-unit
+cases above are rejected under `ColMajor`. ColMajor also accepts lower-rank sources aligned from
+the first axis, including `(2, 3) <- (2)` and `(2, 1) <- (2)`; NumPy rejects both. NumPy has no
+order parameter and rejects all trailing-unit sources; the ColMajor side is an RSTSR order
+extension, registered together with the general left-alignment rule.
+
+Residual differences:
+
+1. **ColMajor alignment extension:** which rank-adding unit sources are accepted is order-specific
+   (see the examples above and the existing "ColMajor broadcast applies from the left" entry).
+   ColMajor also accepts lower-rank sources aligned from the first axis, for example
+   `(2, 3) <- (2)` and `(2, 1) <- (2)`, which NumPy rejects.
+2. **0-d and scalar-element residual:** NumPy's whole-array selections `a[...]` (and `a[()]` on a
+   positive-rank array) accept all-unit RHS shapes such as `(1,)`, `(1, 1)`, and `(1, 1, 1)`. In
+   contrast, a 0-d `z[()]` or scalar-element `a[0, 0]` rejects **any** non-0-d RHS (including
+   all-unit shapes and non-unit shapes such as `(2,)` or `(1, 2)`), raising `ValueError: setting
+   an array element with a sequence`. RSTSR routes `...`, `()`, and integer element selections to
+   the same 0-d assignment view, so the normalized rule accepts an all-unit RHS for all of them
+   (for example `z[()] <- [1]`, `(0, 0) <- [1]`, and `[] <- [1, 1]`). This is intentional:
+   special-casing by key would complicate the basic path and make 0-d tensors inconsistent with
+   the 0-d `fill_zeros` source.
+3. **Array-valued assignment and derived setters remain strict:** NumPy strips leading units for
+   fancy assignment too (`a[[0, 1]] = ones((1, 2, 3))` is accepted), while RSTSR's array-valued
+   `array_index_assign`, `index_put`, `mask_assign`, and `put_along_axis` keep strict
+   post-broadcast equality without frontier stripping. This is pre-existing and out of scope;
+   the write-order paragraph above qualifies the earlier "matches NumPy" wording.
+4. **Array API deviation:** the Array API standard forbids shape-changing in-place operations.
+   RSTSR deliberately accepts, under `RowMajor`, a rank-adding unit RHS such as `x[1, ...] =
+   ones((1, 3, 4))` for a `(3, 4)` selection, matching NumPy rather than the standard's example.
+   The conformance suite's setitem tests use exact-shape or scalar/0-d values, so they remain
+   green.
+
+**Note on `fill_zeros` (not a difference):** 0-d empty-sum zerofill matches NumPy (both produce
+0-d `0.0`) and relies on the accepted `[] <- [1]` normalization; production `fill_zeros` code is
+unchanged. The shared CPU sentinel `test_zero_dimensional_empty_sum` pins this; no device-specific
+0-d `fill_zeros` runtime test was added (device coverage of `[] <- [1]` comes through `assign_f`
+in the assignment rows).
 
 ## `put_along_axis` requires indices to match the tensor outside `axis`
 
