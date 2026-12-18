@@ -43,5 +43,40 @@ mod doc_assign_fill {
         // [[ 7 7]
         //  [ 7 7]]
         assert_eq!(format!("{d}"), "[[ 7 7]\n [ 7 7]]");
+
+        // destination-bound: rank-adding leading unit axes are stripped under RowMajor
+        let mut e: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        let unit = rt::tensor_from_nested!([[[10, 20, 30], [40, 50, 60]]], &device);
+        e.assign(&unit);
+        println!("{e}");
+        // [[ 10 20 30]
+        //  [ 40 50 60]]
+        assert_eq!(format!("{e}"), "[[ 10 20 30]\n [ 40 50 60]]");
+
+        // a broadcast that would enlarge the destination is rejected without writing
+        let mut f: Tensor<i32, _> = rt::zeros(([2, 1], &device));
+        let bad = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        let err = f.assign_f(&bad).unwrap_err();
+        assert!(format!("{err}").contains("cannot assign source shape"));
+        assert_eq!(format!("{f}"), "[[ 0]\n [ 0]]");
+
+        // ColMajor mirrors the frontier: trailing unit axes are stripped, and a
+        // lower-rank source aligns from the first axis
+        device.set_default_order(ColMajor);
+        let mut g: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        let unit_col = rt::tensor_from_nested!([[[10], [20], [30]], [[40], [50], [60]]], &device);
+        g.assign(&unit_col);
+        println!("{g}");
+        // [[ 10 20 30]
+        //  [ 40 50 60]]
+        assert_eq!(format!("{g}"), "[[ 10 20 30]\n [ 40 50 60]]");
+
+        let mut h: Tensor<i32, _> = rt::zeros(([2, 3], &device));
+        let col = rt::tensor_from_nested!([10, 20], &device);
+        h.assign(&col);
+        println!("{h}");
+        // [[ 10 10 10]
+        //  [ 20 20 20]]
+        assert_eq!(format!("{h}"), "[[ 10 10 10]\n [ 20 20 20]]");
     }
 }

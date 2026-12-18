@@ -15,14 +15,14 @@ issue-regression entry:
 
 | Target | Body | Notes |
 |---|---|---|
-| `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_cumulative`, `test_tri`, the indexing files and `test_searchsorted` |
+| `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_assignment`, `test_cumulative`, `test_tri`, the indexing files and `test_searchsorted` |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, `lstsq` policy coverage, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 507 tests, including the shared
-`test_reduce_dtype` (5), `test_reduce_args` (9) and `test_unraveled_arg` (6)
-bodies, plus the shared
+The enabled `entry_row_hip` subset is 518 tests, including the shared
+`test_assignment` row and `test_reduce_dtype` (5), `test_reduce_args` (9) and
+`test_unraveled_arg` (6) bodies, plus the shared
 indexing/searching files (`test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`,
 `test_nonzero`, `test_put_along_axis`, `test_searchsorted` and

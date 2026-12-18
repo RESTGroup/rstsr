@@ -212,6 +212,9 @@ pub mod core_func {
 
         #[path = "test_tri.rs"]
         pub mod test_tri;
+
+        #[path = "test_assignment.rs"]
+        pub mod test_assignment;
     }
     pub mod reduction {
         pub static CATEGORY: &str = "reduction";

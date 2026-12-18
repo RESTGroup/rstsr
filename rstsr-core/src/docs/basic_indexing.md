@@ -465,8 +465,14 @@ println!("{b}");
 //  [ 13 14 15]]
 ```
 
-As in NumPy, slicing can overwrite regions but never grows a tensor; the
-written values must be broadcastable to the sliced shape.
+As in NumPy, slicing can overwrite regions but never grows a tensor. Assignment
+into a slice is destination-bound: rank-adding extent-1 source axes at the
+alignment frontier are ignored (leading axes under [`RowMajor`], trailing axes
+under [`ColMajor`]), and the remaining source must broadcast to exactly the
+sliced shape. Extra axes, broadcasts that would enlarge the sliced shape, and
+broadcasted destination views are rejected without writing. See
+[`assign`](crate::tensor::assignment::assign()) and
+[`order_semantics`](crate::order_semantics) for details.
 
 ## Indexing with runtime values
 

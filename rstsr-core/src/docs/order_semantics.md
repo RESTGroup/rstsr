@@ -41,6 +41,14 @@ not pin an order themselves:
 | Axis iteration | row-major traversal | column-major traversal |
 | Flattened visit order (the `reshape(-1)` sequence: [`repeat`] / [`roll`] with `axis = None`, [`nonzero`], the `unique_*` first-occurrence sequence) | row-major sequence | column-major sequence |
 
+[`assign`](crate::tensor::assignment::assign()) and slice assignment are
+destination-bound: the destination shape is fixed. Before broadcasting,
+rank-adding extent-1 source axes at the alignment frontier are ignored —
+leading axes under [`RowMajor`] (NumPy's legacy leading-unit rule) and trailing
+axes under [`ColMajor`] — and the broadcast must then yield exactly the
+destination shape. The equality requirement is order-independent, while which
+rank-adding sources are accepted is order-specific.
+
 Layout-only manipulations ([`transpose`], slicing, [`flip`], ...) are not
 affected at all. Element-wise computations are unaffected in their results.
 Only the memory arrangement of newly allocated results follows the default
