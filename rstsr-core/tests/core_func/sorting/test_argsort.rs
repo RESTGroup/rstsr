@@ -144,19 +144,22 @@ mod custom_argsort {
 
     #[test]
     fn test_argsort_gather_roundtrip() {
-        // a[i, argsort[i, j]] is non-decreasing along j (ascending sort)
+        // a[i, argsort[i, j]] is non-decreasing along j and equals sort
         crate::specify_test!("test_argsort_gather_roundtrip");
 
         let mut device = TESTCFG.device.clone();
         device.set_default_order(RowMajor);
 
-        let a = (rt::arange((20, &device)) * 7).mapv(|x| x % 11).into_shape([4, 5]);
+        let raw: Vec<i32> = (0..20).map(|x| (x * 7) % 11).collect();
+        let a = rt::asarray((raw, [4, 5], &device));
         let idx = a.argsort(1);
+        let sorted = rt::sort(&a, 1);
         for i in 0..4 {
             let mut prev = i32::MIN;
             for j in 0..5 {
                 let v = a.i((i, idx.i((i, j)).to_scalar())).to_scalar();
                 assert!(v >= prev);
+                assert_eq!(v, sorted.i((i, j)).to_scalar());
                 prev = v;
             }
         }

@@ -5,6 +5,7 @@
 //!   parameterized, and rank-generic variants.
 //! - [`exprs`]: dtype-dispatch element-expression builders.
 //! - [`isclose`]: fused allclose reduction (planned + rank-generic).
+//! - [`sort`]: generated `sort`/`argsort` kernels and their shared comparator builders.
 //! - `rstsr_complex.cuh`: complex-math device header (spliced into generated sources at the marker;
 //!   see dtype.rs complex INCLUDES).
 
@@ -28,6 +29,7 @@ pub(crate) mod reduce_pair;
 pub(crate) mod reduce_plan;
 pub(crate) mod reduce_unary;
 pub(crate) mod scan;
+pub(crate) mod sort;
 pub(crate) mod transpose;
 pub(crate) mod tri;
 

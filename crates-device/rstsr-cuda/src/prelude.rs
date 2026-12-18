@@ -38,7 +38,8 @@ pub mod rstsr_traits {
     pub use crate::dtype::{
         CudaArith as HipArith, CudaBitwise as HipBitwise, CudaBlasFloat as HipBlasFloat, CudaCmp as HipCmp,
         CudaComplexFrom as HipComplexFrom, CudaDType as HipDType, CudaEqCmp as HipEqCmp, CudaFloat as HipFloat,
-        CudaInt as HipInt, CudaQuery as HipQuery, CudaReal as HipReal, CudaTranscend as HipTranscend,
+        CudaInt as HipInt, CudaQuery as HipQuery, CudaReal as HipReal, CudaSortCmp as HipSortCmp,
+        CudaTranscend as HipTranscend,
     };
     #[cfg(all(rstsr_hip, cutensor_bindings))]
     pub use crate::einsum::TensorCudaEinsumFromAPI as TensorHipEinsumFromAPI;
