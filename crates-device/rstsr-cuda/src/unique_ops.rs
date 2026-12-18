@@ -64,8 +64,8 @@
 //! 6. For `n > 0`, output capacities `>= n` in the fixed order values, indices, inverse, counts.
 //! 7. Input address bounds (`ValueOutOfRange` for a negative minimum, `InvalidLayout` for an extent
 //!    outside `isize` or an upper bound beyond the buffer).
-//! 8. Scratch allocation, output guards after complex precompute/preload, launches, readback/`u`
-//!    validation, direct emit, output ordering and truncation.
+//! 8. Scratch allocation, launches, readback/`u` validation, complex precompute/kernel preload,
+//!    output guards, direct emit, output ordering and truncation.
 //!
 //! Direct callers must provide non-aliasing buffers: no output may overlap the input or another
 //! output. On success values/indices/counts are truncated to `u` and inverse to `n`; output

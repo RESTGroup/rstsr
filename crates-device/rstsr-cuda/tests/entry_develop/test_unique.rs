@@ -2,9 +2,9 @@
 //!
 //! Device tests cover the 17 `CudaSortCmp` dtypes, CPU-authoritative ordering and
 //! first-occurrence semantics, raw-bit specials, arbitrary layouts/broadcast/0-D/empty inputs,
-//! direct validation/capacity/truncation contracts, tier/grid boundaries, complex position
-//! reordering, stream guards, pending producers and `alloc_trace` buffer counts. Shared with HIP
-//! by symlink.
+//! direct validation/capacity/truncation contracts, tier/grid boundaries, complex first-occurrence
+//! mapping (prepass, second argsort, rank, direct final emit), stream guards, pending producers and
+//! `alloc_trace` buffer counts. Shared with HIP by symlink.
 
 #![allow(clippy::type_complexity)]
 
@@ -76,6 +76,10 @@ fn assert_bits_eq<T: RawBits>(got: &[T], want: &[T], ctx: &str) {
     for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
         assert_eq!(g.raw_bits(), w.raw_bits(), "{ctx}: value[{i}] bits");
     }
+}
+
+fn raw_bits_of<T: RawBits>(xs: &[T]) -> Vec<Vec<u64>> {
+    xs.iter().map(RawBits::raw_bits).collect()
 }
 
 fn host_visit<T: Clone + CudaDType>(t: &Tensor<T, DeviceCuda, IxD>, order: FlagOrder) -> Vec<T> {
@@ -1398,7 +1402,7 @@ fn unique_complex_first_occurrence_and_specials() {
     }
 
     // Second-argsort position boundaries: u = 2 and 511/512/513/1025 with first occurrences in
-    // descending visit order, so the reorder pass genuinely reorders sorted slots.
+    // descending visit order, so the rank mapping genuinely differs from the sorted-slot order.
     for u in [2usize, 511, 512, 513, 1025] {
         let n = u + u / 2 + 1;
         let input: Vec<c64> = (0..n)
@@ -1408,7 +1412,8 @@ fn unique_complex_first_occurrence_and_specials() {
             })
             .collect();
         for order in [RowMajor, ColMajor] {
-            let (v, _, _, _) = check_gpu_against_cpu(&input, order, &format!("c64 reorder u={u} {order:?}"));
+            let (v, _, _, _) =
+                check_gpu_against_cpu(&input, order, &format!("c64 first-occurrence mapping u={u} {order:?}"));
             assert_eq!(v.len(), u);
         }
     }
@@ -3194,7 +3199,7 @@ fn check_foreign_output_nonblocking<T>(
     with_all: bool,
     ctx: &'static str,
 ) where
-    T: CudaSortCmp + Clone + PartialEq + core::fmt::Debug + Send + Sync + 'static,
+    T: CudaSortCmp + Clone + PartialEq + core::fmt::Debug + Send + Sync + 'static + RawBits,
     DeviceCuda: DeviceAPI<T>
         + DeviceAPI<usize>
         + DeviceRawAPI<T, Raw = CudaBuffer<T>>
@@ -3282,8 +3287,17 @@ fn check_foreign_output_nonblocking<T>(
                         != (want_v.len(), want_v.len(), n, want_v.len())
                     {
                         Err("truncation mismatch".to_string())
-                    } else if got_v != want_v || got_i != want_i || got_inv != want_inv || got_c != want_c {
-                        Err(format!("output mismatch v={got_v:?} i={got_i:?} inv={got_inv:?} c={got_c:?}"))
+                    } else if raw_bits_of(&got_v) != raw_bits_of(&want_v) {
+                        // Raw bits require exact first-seen ±0 and NaN payload encodings.
+                        Err(format!(
+                            "value bits mismatch v={got_v:?} want_v={want_v:?} (got {:?}, want {:?})",
+                            raw_bits_of(&got_v),
+                            raw_bits_of(&want_v)
+                        ))
+                    } else if got_i != want_i || got_inv != want_inv || got_c != want_c {
+                        Err(format!(
+                            "output mismatch v={got_v:?} i={got_i:?} inv={got_inv:?} c={got_c:?} want_i={want_i:?} want_inv={want_inv:?} want_c={want_c:?}"
+                        ))
                     } else if !std::sync::Arc::ptr_eq(v.device().stream(), d1.stream()) {
                         Err("output buffer not on d1".to_string())
                     } else {
@@ -3293,8 +3307,12 @@ fn check_foreign_output_nonblocking<T>(
                     let got = raw_host(&v);
                     if u != want_v.len() {
                         Err(format!("values u {u} != {}", want_v.len()))
-                    } else if got != want_v {
-                        Err(format!("values {got:?} != {want_v:?}"))
+                    } else if raw_bits_of(&got) != raw_bits_of(&want_v) {
+                        Err(format!(
+                            "values bits mismatch got={got:?} want={want_v:?} (got {:?}, want {:?})",
+                            raw_bits_of(&got),
+                            raw_bits_of(&want_v)
+                        ))
                     } else if v.raw().len() != u {
                         Err(format!("values raw len {} != u {u}", v.raw().len()))
                     } else if !std::sync::Arc::ptr_eq(v.device().stream(), d1.stream()) {

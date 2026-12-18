@@ -431,10 +431,10 @@ counts `[1, 1, 1]`), and diffs from `np.unique`'s collapsing. Ascending order
 matches `np.unique` (and the pre-2.3 aliases); the naive (general-bound
 `Clone + PartialEq`) algorithm cannot order complex values without the
 `ExtSortCmp` total order, so first-occurrence order stands for them on both CPU
-and CUDA/HIP; CUDA/HIP implements it with a sorted-keys pass plus reorder,
-matching the CPU first-occurrence sequence (substituting a sorted path for
-complex is a registered follow-up). `DeviceCpuSerial` and CUDA/HIP return
-ascending half/bfloat16 values, while the CPU backends `DeviceFaer` and
+and CUDA/HIP; CUDA/HIP implements it with a prepass, second argsort, rank build
+and direct final emit, matching the CPU first-occurrence sequence (substituting a
+sorted path for complex is a registered follow-up). `DeviceCpuSerial` and
+CUDA/HIP return ascending half/bfloat16 values, while the CPU backends `DeviceFaer` and
 `DeviceOpenBLAS` currently return first-occurrence order for half/bfloat16; this
 pre-existing CPU divergence is not changed here; half/bf16 coverage is device-only
 in `entry_develop` (no shared-row half cells). On CUDA/HIP, a nonempty call reads back
