@@ -15,18 +15,19 @@ issue-regression entry:
 
 | Target | Body | Notes |
 |---|---|---|
-| `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_cumulative`, `test_tri` and the indexing/searching files |
+| `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_cumulative`, `test_tri`, the indexing files and `test_searchsorted` |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, `lstsq` policy coverage, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 487 tests, including the shared
+The enabled `entry_row_hip` subset is 507 tests, including the shared
 `test_reduce_dtype` (5), `test_reduce_args` (9) and `test_unraveled_arg` (6)
 bodies, plus the shared
 indexing/searching files (`test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`,
-`test_nonzero`, `test_put_along_axis` and `test_take_along_axis`) and the
-sorting files (`test_argsort`, `test_sort`). The CPU-general `test_unraveled_arg_cpu` file stays
+`test_nonzero`, `test_put_along_axis`, `test_searchsorted` and
+`test_take_along_axis`) and the sorting files (`test_argsort`, `test_sort`).
+The CPU-general `test_unraveled_arg_cpu` file stays
 CPU-only because its unsorted/gapped/transposed layouts are outside the shared
 caller-order gate; compile-time exclusions are described below.
 
@@ -57,13 +58,13 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --doc -- --test-threads=1
 
 ### Shared development modules
 
-Eighteen backend-neutral development tests are symlinked one file at a time
+Nineteen backend-neutral development tests are symlinked one file at a time
 from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclose`,
 `test_device_basic`, `test_host_read`, `test_indexing`, `test_kernels`,
 `test_linalg_builders`, `test_linalg_entries`, `test_linalg_eig`,
 `test_linalg_lstsq`, `test_matmul_forms`, `test_matmul_naive`,
 `test_matmul_tiled`, `test_ops_wave`, `test_pinned`, `test_reduce_complex`,
-`test_reduce_integer`, `test_sorting` and `test_tri`. They reference
+`test_reduce_integer`, `test_searching`, `test_sorting` and `test_tri`. They reference
 their own crate only through the seams each entry's `main.rs` provides
 (`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
 `crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
@@ -187,14 +188,14 @@ C-contiguous 3-D tensor are outside the HIP reduce planner's one-contiguous-bloc
 - **left/both-sided and generalized `eig`/`eigvals`**: only standard right
   eigenvectors and the standard spectrum are implemented; these requests are
   refused with `UnImplemented` before any vendor call.
-- **Indexing/searching compile-time absences**: `searchsorted`, the unique/isin
-  family and the host-closure `sort_custom`/`argsort_custom` overloads have no
-  HIP trait implementation; their shared files are unselected rather than
-  rejected at runtime (the sort-dependent take cases live in
-  `test_take_along_axis_sort`, which stays CPU/Faer-only because it uses host
-  `mapv`; GPU enablement is deferred). Custom `ExtZero` `nonzero` predicates and
-  `i128`/`u128` are outside the HIP dtype set. See *Indexing and searching* and
-  *Sorting* above for the implemented surface.
+- **Compile-time absences**: the unique/isin family and the host-closure
+  `sort_custom`/`argsort_custom` overloads have no HIP trait implementation;
+  their shared files are unselected rather than rejected at runtime (the
+  sort-dependent take cases live in `test_take_along_axis_sort`, which stays
+  CPU/Faer-only because it uses host `mapv`; GPU enablement is deferred). Custom
+  `ExtZero` `nonzero` predicates and `i128`/`u128` are outside the HIP dtype
+  set. `searchsorted` is implemented over the shared CUDA/HIP source; see
+  *Indexing and searching*, *Sorting* and *Searching* below.
 - hipTensor is optional (off by default). The ordinal slot performs one cached baseline probe:
   real descriptors for a minimal f32 1x1 contraction, a plan preference and a workspace-free plan,
   with no device buffer or launch. A descriptor, preference or plan failure (`ARCH_MISMATCH`,
@@ -229,7 +230,7 @@ on f32/f64, GESVD rule-gate refusals for `Reduced(Tf32)`, `Emulated`,
 `Performant` and `Pedantic`, `Effective` rescue of each refused head, f32
 `Emulated` and `verify_compute` first-family refusals, with ownership/padding
 and no-poison assertions. Refusals are named `UnImplemented` errors before any
-vendor call. At this head `entry_develop` lists 398 tests (409 with
+vendor call. At this head `entry_develop` lists 406 tests (418 with
 `alloc_trace`), covering the shared cells and the HIP-owned policy test.
 
 Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
@@ -329,7 +330,8 @@ use tolerance-based parity rather than a fixed left-to-right order.
 
 `entry_row_hip` enables the shared `test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select` and
-`test_nonzero` files, plus `test_put_along_axis` and `test_take_along_axis`;
+`test_nonzero` files, plus `test_put_along_axis`, `test_take_along_axis` and
+`test_searchsorted` (covered under *Searching* below);
 `entry_develop::test_indexing` is the same shared source
 as CUDA. Together they cover `index_select`, `index_put`, `array_index` (integer
 and boolean-mask indexers), `array_index_assign` (with `mask_assign`),
@@ -342,9 +344,10 @@ and exact-bit same-dtype copies.
 `test_take_along_axis_sort` is compile-time unselected because its tests use
 host `mapv`; GPU enablement is deferred even though `sort`/`argsort` are now
 implemented. `test_nonzero_custom` is unselected because custom `ExtZero`
-predicates (and `i128`/`u128`) are outside the HIP dtype set; `test_searchsorted`,
-the unique/isin family and the host-closure custom sort overloads remain
-unimplemented and their files are unselected.
+predicates (and `i128`/`u128`) are outside the HIP dtype set; the unique/isin
+family and the host-closure custom sort overloads remain unimplemented and
+their files are unselected. `test_searchsorted` is enabled; see *Searching*
+below.
 
 Ordering and shape rules match CUDA (one shared implementation): `nonzero`
 coordinates follow the device default order; `mask_select` follows that order
@@ -401,6 +404,8 @@ foreign-stream execution in both directions.
 
 `entry_row_hip` enables the shared `test_argsort` and `test_sort` files (28
 cells), and `entry_develop::test_sorting` is the same shared source as CUDA.
+`entry_develop::test_searching` is the analogous shared searching probe (see
+*Searching*).
 `sort`/`argsort` run over the 17 `CudaSortCmp` dtypes (bool, ten integer types
 through 64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`) along any axis; the
 public wrappers still decline complex with `UnImplemented`, while direct
@@ -437,6 +442,52 @@ shared guards: foreign-stream inputs are ordered before launch, output ownership
 is recorded, and long-tier scratch plus the packed metadata argument buffer are
 released before return (scratch stream-ordered, metadata as a transient logical
 buffer).
+
+## Searching
+
+`entry_row_hip` enables the shared `test_searchsorted` file (20 cells: six
+NumPy-derived and 14 custom cells), and `entry_develop::test_searching` is the
+same shared source as CUDA. `searchsorted` uses the shared CUDA/HIP
+implementation (`kernels/search.rs` and `search_ops.rs`) with no HIP exception,
+so ordering, layouts, validation, streams and costs match the CUDA contract
+above (see also [`../support.md`](../support.md)).
+
+The supported dtypes are the 17 `CudaSortCmp` types (bool, ten integers through
+64 bits, `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`); `i128`/`u128` and custom
+types are compile-time absent. There is no mixed-dtype or promotion impl, no
+custom comparator, and `sorter` is host data; public `searchsorted` admits
+complex, while the public `sort`/`argsort` wrappers still decline complex, so a
+complex sorter must be caller-supplied. `sorter` must be a length-`n1`
+permutation sorting `x1` ascending, with only length and entry range validated
+(no uniqueness/permutation/sortedness check), and positions index
+`x1[sorter[j]]`. Upstream of the kernel, `x1` must be sorted ascending under
+`ExtSortCmp`; sortedness is a precondition and is not validated, while `x2` need
+not be sorted. Real NaN values compare equal and last, complex values order
+finite before NaN-bearing with part-wise NaN-last, and `-0.0`/`0.0` compare
+equal. `x1` is rank 1 with arbitrary valid strides (including negative,
+stepped, broadcast and offset); `x2` may have any rank and any valid layout and
+is read directly with no materialization. The fresh `usize` output has `x2`'s
+shape, offset 0 and default-order contiguous layout; 0-D and empty `x2` are
+supported, and an empty output performs no launch/upload/guards. Host `sorter`
+upload is a blocking sync on the execution stream; the nonempty rank > 0 `x2`
+metadata pack (`16 * (rank + 1)` bytes) is uploaded asynchronously. Direct
+HIP calls perform the full structural/offset/sorter/overlap/extent/bounds
+validation on the host (same order and error messages as CUDA, with backend
+label `hip`); empty outputs skip nonempty-input bounds; the CPU direct traits
+stay lenient. One `BLOCK = 256` grid-stride launch does `O(n2 log n1)`
+comparisons with no shared memory, atomics, CUB/Thrust, PTX or host fallback;
+no performance claim is made. The shared `test_searching` develop source covers
+the wrapper surface (including nonempty 3-D `x2`), the 17-dtype CPU-oracle
+matrix (integers, bool, ±inf/±0/±subnormals, qNaN sign/payload variants and
+genuine sNaN for f32/f64/f16/bf16, complex signed zeros and ExtSortCmp-sorted
+NaN tails), direct `Ix0`/`Ix1`/`Ix2`/`IxD` calls, arbitrary raw layouts and
+both orders, strided/offset `x1` with sorter, aliasing, sorter
+ties/NaN/complex/empty/duplicates, validation order/errors/canaries, huge-empty
+(including `[1usize << 63, 0]`)/0-D/bounds cells, grid-stride `1,048,577`,
+foreign streams in both directions with pending producers (with/without sorter,
+async metadata, 3 rounds, watchdog) and alloc-trace witnesses (one live output
+buffer after success/empty, zero after errors). The GPU-free suite shares the
+19 searching unit tests with CUDA, including static source invariants.
 
 ## GEMM workspace selection
 

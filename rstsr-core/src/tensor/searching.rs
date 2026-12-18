@@ -52,18 +52,72 @@ where
 /// the corresponding elements in `x2` were inserted before the indices, the
 /// order of `x1` would be preserved.
 ///
-/// Output dtype is [`usize`] and the output shape equals `x2`'s shape.
-/// Elements of `x2` are searched as-is (they need not be sorted). Real NaN
-/// values land after all finite elements of `x1`, consistent with the sort
-/// order of [`ExtSortCmp`]. Complex keys containing a NaN component are an
-/// edge: the binary search hoists any NaN-bearing key after all finite
-/// entries, which deviates from the part-wise lexicographic order of
-/// [`ExtSortCmp`] (and NumPy); complex `searchsorted` remains a registered
-/// follow-up.
+/// Output dtype is [`usize`] and the output shape equals `x2`'s shape. The
+/// result is freshly allocated with offset 0 and a contiguous layout in the
+/// device default order (`shape.new_contig(None, device.default_order())`); it
+/// never aliases or inherits the strides/offset of `x2`. `x2` may have any
+/// shape and any valid layout, and its elements are searched as-is (they need
+/// not be sorted). A 0-D `x2` gives a 0-D output; an empty `x2` gives an empty
+/// output with the same shape. Only the memory arrangement of the new tensor
+/// follows the default order. This function behaves identically under
+/// [`RowMajor`] and [`ColMajor`] device default orders.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// # Ordering and sortedness
+///
+/// Comparisons use the total order of [`ExtSortCmp`]. For real integers,
+/// bools and floats this is the natural order with all NaN values equal and
+/// after every non-NaN value (including infinities); `-0.0` and `0.0` compare
+/// equal and subnormals are ordinary values. For complex values, every finite
+/// value is before every NaN-bearing value, and NaN-bearing values compare
+/// part-wise lexicographically with a NaN component after a finite component
+/// (NumPy-compatible, the same [`ExtSortCmp`] order). No raw input bits are copied or
+/// canonicalized: the output is a position tensor.
+///
+/// `x1` must already be sorted ascending under this order. `searchsorted`
+/// does **not** validate sortedness; unsorted `x1` yields unspecified
+/// positions. Sort `x1` first with [`sort`], or pass the permutation from
+/// [`argsort`] as `sorter` to search an unsorted `x1`. The public [`sort`] and
+/// [`argsort`] wrappers decline complex dtypes, so a complex `x1` must be
+/// sorted through the direct [`OpSortAPI`] trait (or by the caller) and a
+/// complex `sorter` built as a host permutation; `searchsorted` itself accepts
+/// complex. The insertion side is defined by the same order:
+///
+/// - `'left'` returns the first index `i` with `x1[i] >= v` (`x1[i-1] < v <= x1[i]`);
+/// - `'right'` returns the first index `i` with `x1[i] > v` (`x1[i-1] <= v < x1[i]`).
+///
+/// # Sorter
+///
+/// With `sorter`, the searched sequence is `x1[sorter[j]]`, and returned
+/// positions index that permuted sequence (NumPy-compatible). `sorter` must be
+/// a permutation of `0..x1.size()` that sorts `x1` ascending; only its length
+/// and entry range are validated (the public wrappers check both, including
+/// when `x2` is empty), never uniqueness, permutation or sortedness.
+/// In-range duplicate entries are therefore accepted but lie outside the
+/// permutation precondition and give unspecified results. On CUDA/HIP the host
+/// sorter is copied to a device buffer before the launch (a blocking upload on
+/// the execution stream) and released before the call returns; there is no
+/// host fallback. The CPU devices read the host slice directly.
+///
+/// # Validation and device behavior
+///
+/// The public wrappers validate argument conversion, that `x1` and `x2` share
+/// a device, sorter length/range, and that `x1` is one-dimensional
+/// (`InvalidLayout`). They do not validate sortedness, `x2`'s layout, or the
+/// stricter direct-call layout rules. Valid tensor views always satisfy the
+/// direct layout preconditions. Direct [`OpSearchSortedAPI`] calls on CUDA/HIP
+/// validate `x1` rank, `x1`/`x2` shape and stride structure, offsets, overlap
+/// and checked address bounds on the host before any allocation, upload or
+/// launch; the CPU direct trait keeps the shared kernel's lenient
+/// direct-call behavior. An empty
+/// output still validates structural, offset and sorter inputs but skips
+/// overlap and bounds for nonempty inputs. See the CUDA/HIP device
+/// documentation for the exact error table and costs.
+///
+/// The full [`ExtSortCmp`] dtype set is supported: `bool`, signed/unsigned
+/// integers through 64 bits, `f32`/`f64`, `f16`/`bf16` (with the core `half`
+/// feature, default-enabled) and `Complex<f32>`/`Complex<f64>`. The CPU
+/// devices also support `i128`/`u128`; `i128`/`u128` are compile-time absent on
+/// CUDA/HIP.
 ///
 /// # Parameters
 ///
@@ -162,7 +216,8 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if `x1` is not one-dimensional, or the devices differ.
+/// - Panics if `args` conversion fails (invalid side), `x1` and `x2` are on different devices, the
+///   sorter length/range is invalid, or `x1` is not one-dimensional.
 ///
 /// For a fallible version, use [`searchsorted_f`].
 ///

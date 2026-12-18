@@ -278,6 +278,9 @@ pub mod core_func {
 
         #[path = "test_nonzero.rs"]
         pub mod test_nonzero;
+
+        #[path = "test_searchsorted.rs"]
+        pub mod test_searchsorted;
     }
     pub mod sorting {
         pub static CATEGORY: &str = "sorting";

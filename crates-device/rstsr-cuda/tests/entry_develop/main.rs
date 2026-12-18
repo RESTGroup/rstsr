@@ -104,6 +104,7 @@ mod test_path_parity;
 mod test_pinned;
 mod test_reduce_complex;
 mod test_reduce_integer;
+mod test_searching;
 mod test_sorting;
 mod test_statement_parity;
 mod test_tri;
