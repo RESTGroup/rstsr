@@ -313,3 +313,156 @@ every device, which is a deliberate divergence from NumPy
 `matrix_power((a, n))` takes an `isize` exponent, so an exponent of another
 integer type is a compile-time error rather than a run-time one, and there is
 no two-argument spelling.
+
+## `eig` / `eigvals`: side selection, generalized problem and homogeneous spectrum
+
+- **numpy / scipy:** `numpy.linalg.eig(a)` and `numpy.linalg.eigvals(a)` return the
+  right eigenvectors and the spectrum only; `scipy.linalg.eig(a, b=None,
+  left=False, right=True, overwrite_a=False, overwrite_b=False,
+  check_finite=True, homogeneous_eigvals=False)` and `scipy.linalg.eigvals(a,
+  b=None, overwrite_a=False, overwrite_b=False, check_finite=True,
+  homogeneous_eigvals=False)` take the two flags, the second matrix and the
+  homogeneous switch (SciPy commit `dcd1437`, `scipy/linalg/_decomp.py:72-73`,
+  `:830-831`; NumPy v2.5.2, `numpy/linalg/_linalg.py:1367`, `:1182`).
+- **rstsr:** `eig` and `eigvals` anchors, `tests/doc_draft/eig.rs`,
+  `tests/doc_draft/eigvals.rs` (`doc_eig_side_forms_openblas`,
+  `doc_eig_generalized_openblas`, `doc_eigvals_homogeneous_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR replaces SciPy's two booleans by one side value (`EigSide`, plus the
+`"none"`/`"left"`/`"right"`/`"both"` strings and `FlagSide::L`/`FlagSide::R`),
+takes `b` as the second tuple element of the generalized form, and exposes
+SciPy's `homogeneous_eigvals=True` as the `Homogeneous` marker. The generalized
+form and the left/both sides exist on the six CPU BLAS devices only: `DeviceFaer`
+implements the bare standard form and CUDA/HIP refuse the other forms at run
+time with `UnImplemented`. Neither family has a `check_finite` equivalent, and
+the spectrum dtype is complex on every device, which matches NumPy, the Array
+API and SciPy 2.0 and later (NumPy's docstring still says otherwise).
+
+## `eig` / `eigvals`: single-precision inputs are solved in their own precision
+
+- **numpy / scipy:** NumPy computes a single-precision input in double precision
+  and casts the result back (NumPy v2.5.2, `numpy/linalg/_linalg.py:201-222`).
+- **rstsr:** `eig` and `eigvals` anchors, `tests/doc_draft/eig.rs`
+  (`doc_eig_f32_both`), `tests/doc_draft/eigvals.rs` (`doc_eigvals_f32_both`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR runs the native `f32`/`c32` solver on every device, so a single-precision
+result can differ from NumPy's double-precision round trip in the last bits.
+
+## `svd` / `svdvals`: no `compute_uv` or `hermitian`, and per-device drivers
+
+- **numpy / scipy:** `numpy.linalg.svd(a, full_matrices=True, compute_uv=True,
+  hermitian=False)` and `numpy.linalg.svdvals(a)`;
+  `scipy.linalg.svd(a, full_matrices=True, compute_uv=True, overwrite_a=False,
+  check_finite=True, lapack_driver='gesdd')` (SciPy commit `dcd1437`).
+- **rstsr:** `svd` and `svdvals` anchors and the `SVDArgs` builder,
+  `tests/doc_draft/svd.rs` (`doc_svd_builder_openblas`,
+  `doc_svd_shapes_faer`), `tests/doc_draft/svdvals.rs`
+  (`doc_svdvals_builder_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR has no `compute_uv` flag (`svdvals` is the values-only entry, and the
+builder form selects it with `full_matrices = None`) and no Hermitian fast path.
+The driver names come from the builder: `"gesdd"` (default) and `"gesvd"` on the
+CPU BLAS devices, `"gesvd"` only on CUDA/HIP, where `"gesdd"` is refused with
+`UnImplemented`. The builder is 2-D only and does not exist on `DeviceFaer`. The
+input is never written through, so there is no counterpart of SciPy's
+`overwrite_a`, and there is no `check_finite`.
+
+## `svd`: complex `vt` is `Vᵀ` on `DeviceFaer` and `Vᴴ` elsewhere
+
+- **numpy / scipy:** NumPy returns `vh = Vᴴ`, SciPy returns `Vh`, and LAPACK
+  `?GESVD`/`?GESDD` return `VT = Vᴴ` (Netlib LAPACK commit `6ec7f2bc4`,
+  `SRC/cgesvd.f:45-53`).
+- **rstsr:** `svd` anchor and `SVDResult`, `tests/doc_draft/svd.rs`
+  (`doc_svd_complex_faer`, `doc_svd_complex_openblas`)
+- **tag:** bug
+- **status:** open
+
+For a complex input the CPU BLAS devices and CUDA/HIP satisfy
+`A = U diag(s) vt`, while `DeviceFaer` satisfies `A = U diag(s) conj(vt)`,
+because `src/faer_impl/svd.rs` reverses the axes of Faer's unconjugated `V`. The
+docstrings state the device-specific reconstruction instead of promising one
+formula. `svdvals`, `pinv` and `matrix_rank` do not read this field and are
+unaffected. A code fix is out of scope for the documentation group.
+
+## `lstsq`: default cutoff, options and residual rule
+
+- **numpy / scipy:** `numpy.linalg.lstsq(a, b, rcond=None)` defaults to
+  `eps * max(m, n)` and returns empty residuals whenever `rank != n` or
+  `m <= n` (NumPy v2.5.2, `numpy/linalg/_linalg.py:2525-2526`, `:2552-2558`);
+  `scipy.linalg.lstsq(a, b, cond=None, overwrite_a=False, overwrite_b=False,
+  check_finite=True, lapack_driver=None)` defaults `cond=None` to bare `eps`
+  and returns `NaN` residuals for a tall rank-deficient slice (SciPy commit
+  `dcd1437`, `scipy/linalg/_basic.py:1476`, `:1499-1503`).
+- **rstsr:** `lstsq` anchor and `LstsqResult`, `tests/doc_draft/lstsq.rs`
+  (`doc_lstsq_rcond_openblas`, `doc_lstsq_rank_deficient_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR follows NumPy's `eps * max(M, N)` default and SciPy's residual rule, so the
+two references disagree with each other and RSTSR matches one of them per item.
+The third argument is `rcond` only: there is no driver choice (the CPU BLAS
+devices always run `?GELSD` and CUDA/HIP a thin-`GESVD` composite), no
+`overwrite_a`/`overwrite_b` flag (the Rust ownership of the argument decides) and
+no `check_finite`. RSTSR also accepts a stacked `a` and a batched vector
+right-hand side, which NumPy (2-D only) and SciPy (1-D vector only) do not.
+
+## `matrix_rank`: no Hermitian fast path and a batch-shaped array tolerance
+
+- **numpy / scipy:** `numpy.linalg.matrix_rank(A, tol=None, hermitian=False, *,
+  rtol=None)` takes `hermitian`, accepts an input with fewer than two dimensions
+  and may expand the returned shape with an array tolerance (NumPy v2.5.2,
+  `numpy/linalg/_linalg.py:2126-2141`); SciPy has no `matrix_rank`.
+- **rstsr:** `matrix_rank` anchor and `MatrixRankRtol`,
+  `tests/doc_draft/matrix_rank.rs` (`doc_matrix_rank_rtol_faer`,
+  `doc_matrix_rank_stack_orders_faer`, `doc_matrix_rank_refusals_faer`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR ranks every matrix from its singular values, requires at least two
+dimensions, returns an unsigned `usize` tensor of the batch shape, and requires
+an array tolerance to broadcast to that batch shape rather than expanding it.
+
+## `pinv`: default cutoff, tolerance spelling and the reported rank
+
+- **numpy / scipy:** `numpy.linalg.pinv(a, rcond=1e-15, hermitian=False, *,
+  rtol=<no value>)` keeps the legacy `rcond = 1e-15` default and returns the
+  pseudoinverse alone (NumPy v2.5.2, `numpy/linalg/_linalg.py:2154-2254`);
+  `scipy.linalg.pinv(a, *, atol=None, rtol=None, return_rank=False,
+  check_finite=True)` defaults `rtol` to `max(M, N) * eps`, rejects a negative
+  tolerance and returns one rank per matrix (SciPy commit `dcd1437`,
+  `scipy/linalg/_basic.py:1615-1640`).
+- **rstsr:** `pinv` anchor, `PinvResult` and `PinvRtol`,
+  `tests/doc_draft/pinv.rs` (`doc_pinv_basic_faer`, `doc_pinv_cutoff_openblas`,
+  `doc_pinv_stack_faer`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR follows SciPy and the Array API with `max(M, N) * eps`, takes the two
+scalars of `pinv((a, atol, rtol))` on every device but the single-tolerance form
+only on `DeviceFaer`, does not validate a negative tolerance, and reports one
+`usize` rank, the maximum over the stack, instead of SciPy's per-matrix array.
+`matrix_rank` is the per-matrix counterpart.
+
+## `schur`: a SciPy-only family with a fixed form and no sorting
+
+- **numpy / scipy:** `scipy.linalg.schur(a, output='real', lwork=_NoValue,
+  overwrite_a=False, sort=None, check_finite=True)` selects the real or complex
+  form, can sort the eigenvalues and then returns `sdim` (SciPy commit `dcd1437`,
+  `scipy/linalg/_decomp_schur.py:32-33`; `lwork` is deprecated since SciPy 2.0.0
+  and SciPy 1.18.1 still spells that default `lwork=None`); NumPy and the Array
+  API have no `schur`.
+- **rstsr:** `schur` anchor and `SchurResult`, `tests/doc_draft/schur.rs`
+  (`doc_schur_printed_openblas`, `doc_schur_refusals_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR derives the form from the input dtype, never sorts (so `sdim` is always
+`None`), has no `overwrite_a` or `check_finite`, and is implemented by the six
+CPU BLAS devices only: `DeviceFaer`, `DeviceCuda`, `DeviceHip` and
+`DeviceCpuSerial` do not implement it, so the call is a compile-time error there.

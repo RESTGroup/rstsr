@@ -40,9 +40,9 @@ duplicate! {
    [CosmAPI           ] [cosm            ] [cosm_f            ] [];
    [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
    [DetAPI            ] [det             ] [det_f             ] [#[doc = "Computes the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`det`]."]];
-   [EigAPI            ] [eig             ] [eig_f             ] [];
+   [EigAPI            ] [eig             ] [eig_f             ] [#[doc = "Returns the eigenvalues and the requested eigenvectors of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eig`]."]];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
-   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
+   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [#[doc = "Returns the eigenvalues of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eigvals`]."]];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = "Returns the eigenvalues of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigvalsh`]."]];
    [ExpmAPI           ] [expm            ] [expm_f            ] [];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
@@ -50,16 +50,16 @@ duplicate! {
    [InvAPI            ] [inv             ] [inv_f             ] [#[doc = "Computes the inverse of a square matrix, or of every matrix of a stack.\n\nSee also [`inv`]."]];
    [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = "Computes the LDL factorization of a symmetric or Hermitian matrix, or a stack of such matrices.\n\nSee also [`ldl`]."]];
    [LogmAPI           ] [logm            ] [logm_f            ] [];
-   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [#[doc = "Solves a linear least-squares problem for a matrix, or for every matrix of a stack.\n\nSee also [`lstsq`]."]];
    [LuAPI             ] [lu              ] [lu_f             ] [#[doc = "Computes the LU decomposition with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu`]."]];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = "Computes the packed LU factorization with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu_factor`]."]];
    [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [#[doc = "Solves a linear system from an LU factorization produced by [`lu_factor`] or [`lu`].\n\nSee also [`lu_solve`]."]];
    [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [#[doc = "Computes the norm of a matrix, or of every matrix of a stack.\n\nSee also [`matrix_norm`]."]];
    [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [#[doc = "Raises a square matrix to an integer power, or every matrix of a stack to that power.\n\nSee also [`matrix_power`]."]];
-   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
-   [PinvAPI           ] [pinv            ] [pinv_f            ] [];
+   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [#[doc = "Computes the numerical rank of a matrix, or of every matrix of a stack.\n\nSee also [`matrix_rank`]."]];
+   [PinvAPI           ] [pinv            ] [pinv_f            ] [#[doc = "Computes the Moore-Penrose pseudoinverse of a matrix, or of every matrix of a stack.\n\nSee also [`pinv`]."]];
    [QrAPI             ] [qr              ] [qr_f              ] [#[doc = "Computes the QR factorization of a matrix, or of every matrix of a stack.\n\nSee also [`qr`]."]];
-   [SchurAPI          ] [schur           ] [schur_f           ] [];
+   [SchurAPI          ] [schur           ] [schur_f           ] [#[doc = "Computes the Schur decomposition of a square matrix, or of every matrix of a stack.\n\nSee also [`schur`]."]];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = "Computes the sign and the natural logarithm of the absolute value of the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`slogdet`]."]];
    [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
    [SinmAPI           ] [sinm            ] [sinm_f            ] [];
@@ -67,8 +67,8 @@ duplicate! {
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = "Solves a symmetric or Hermitian system `A x = b`, or a stack of such systems.\n\nSee also [`solve_symmetric`]."]];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = "Solves a triangular linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_triangular`]."]];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
-   [SVDAPI            ] [svd             ] [svd_f             ] [];
-   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
+   [SVDAPI            ] [svd             ] [svd_f             ] [#[doc = "Computes the singular value decomposition of a matrix, or of every matrix of a stack.\n\nSee also [`svd`]."]];
+   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [#[doc = "Computes the singular values of a matrix, or of every matrix of a stack.\n\nSee also [`svdvals`]."]];
    [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
    [TanmAPI           ] [tanm            ] [tanm_f            ] [];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = "Computes the vector norm of a tensor along the chosen axes.\n\nSee also [`vector_norm`]."]];
@@ -95,9 +95,9 @@ duplicate! {
    [CosmAPI           ] [cosm            ] [cosm_f            ] [];
    [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
    [DetAPI            ] [det             ] [det_f             ] [#[doc = "Computes the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`det`]."]];
-   [EigAPI            ] [eig             ] [eig_f             ] [];
+   [EigAPI            ] [eig             ] [eig_f             ] [#[doc = "Returns the eigenvalues and the requested eigenvectors of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eig`]."]];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
-   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
+   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [#[doc = "Returns the eigenvalues of a general (non-Hermitian) square matrix, or a stack of such matrices.\n\nSee also [`eigvals`]."]];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = "Returns the eigenvalues of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigvalsh`]."]];
    [ExpmAPI           ] [expm            ] [expm_f            ] [];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
@@ -105,16 +105,16 @@ duplicate! {
    [InvAPI            ] [inv             ] [inv_f             ] [#[doc = "Computes the inverse of a square matrix, or of every matrix of a stack.\n\nSee also [`inv`]."]];
    [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = "Computes the LDL factorization of a symmetric or Hermitian matrix, or a stack of such matrices.\n\nSee also [`ldl`]."]];
    [LogmAPI           ] [logm            ] [logm_f            ] [];
-   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [#[doc = "Solves a linear least-squares problem for a matrix, or for every matrix of a stack.\n\nSee also [`lstsq`]."]];
    [LuAPI             ] [lu              ] [lu_f             ] [#[doc = "Computes the LU decomposition with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu`]."]];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = "Computes the packed LU factorization with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu_factor`]."]];
    [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [#[doc = "Solves a linear system from an LU factorization produced by [`lu_factor`] or [`lu`].\n\nSee also [`lu_solve`]."]];
    [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [#[doc = "Computes the norm of a matrix, or of every matrix of a stack.\n\nSee also [`matrix_norm`]."]];
    [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [#[doc = "Raises a square matrix to an integer power, or every matrix of a stack to that power.\n\nSee also [`matrix_power`]."]];
-   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
-   [PinvAPI           ] [pinv            ] [pinv_f            ] [];
+   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [#[doc = "Computes the numerical rank of a matrix, or of every matrix of a stack.\n\nSee also [`matrix_rank`]."]];
+   [PinvAPI           ] [pinv            ] [pinv_f            ] [#[doc = "Computes the Moore-Penrose pseudoinverse of a matrix, or of every matrix of a stack.\n\nSee also [`pinv`]."]];
    [QrAPI             ] [qr              ] [qr_f              ] [#[doc = "Computes the QR factorization of a matrix, or of every matrix of a stack.\n\nSee also [`qr`]."]];
-   [SchurAPI          ] [schur           ] [schur_f           ] [];
+   [SchurAPI          ] [schur           ] [schur_f           ] [#[doc = "Computes the Schur decomposition of a square matrix, or of every matrix of a stack.\n\nSee also [`schur`]."]];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = "Computes the sign and the natural logarithm of the absolute value of the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`slogdet`]."]];
    [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
    [SinmAPI           ] [sinm            ] [sinm_f            ] [];
@@ -122,8 +122,8 @@ duplicate! {
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = "Solves a symmetric or Hermitian system `A x = b`, or a stack of such systems.\n\nSee also [`solve_symmetric`]."]];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = "Solves a triangular linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_triangular`]."]];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
-   [SVDAPI            ] [svd             ] [svd_f             ] [];
-   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
+   [SVDAPI            ] [svd             ] [svd_f             ] [#[doc = "Computes the singular value decomposition of a matrix, or of every matrix of a stack.\n\nSee also [`svd`]."]];
+   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [#[doc = "Computes the singular values of a matrix, or of every matrix of a stack.\n\nSee also [`svdvals`]."]];
    [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
    [TanmAPI           ] [tanm            ] [tanm_f            ] [];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = "Computes the vector norm of a tensor along the chosen axes.\n\nSee also [`vector_norm`]."]];
@@ -146,9 +146,9 @@ duplicate! {
    [CosmAPI           ] [cosm            ] [cosm_f            ] [];
    [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
    [DetAPI            ] [det             ] [det_f             ] [#[doc = include_str!("docs/det.md")]];
-   [EigAPI            ] [eig             ] [eig_f             ] [];
+   [EigAPI            ] [eig             ] [eig_f             ] [#[doc = include_str!("docs/eig.md")]];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = include_str!("docs/eigh.md")]];
-   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
+   [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [#[doc = include_str!("docs/eigvals.md")]];
    [EigvalshAPI       ] [eigvalsh        ] [eigvalsh_f        ] [#[doc = include_str!("docs/eigvalsh.md")]];
    [ExpmAPI           ] [expm            ] [expm_f            ] [];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
@@ -156,16 +156,16 @@ duplicate! {
    [InvAPI            ] [inv             ] [inv_f             ] [#[doc = include_str!("docs/inv.md")]];
    [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = include_str!("docs/ldl.md")]];
    [LogmAPI           ] [logm            ] [logm_f            ] [];
-   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
+   [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [#[doc = include_str!("docs/lstsq.md")]];
    [LuAPI             ] [lu              ] [lu_f             ] [#[doc = include_str!("docs/lu.md")]];
    [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = include_str!("docs/lu_factor.md")]];
    [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [#[doc = include_str!("docs/lu_solve.md")]];
    [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [#[doc = include_str!("docs/matrix_norm.md")]];
    [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [#[doc = include_str!("docs/matrix_power.md")]];
-   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
-   [PinvAPI           ] [pinv            ] [pinv_f            ] [];
+   [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [#[doc = include_str!("docs/matrix_rank.md")]];
+   [PinvAPI           ] [pinv            ] [pinv_f            ] [#[doc = include_str!("docs/pinv.md")]];
    [QrAPI             ] [qr              ] [qr_f              ] [#[doc = include_str!("docs/qr.md")]];
-   [SchurAPI          ] [schur           ] [schur_f           ] [];
+   [SchurAPI          ] [schur           ] [schur_f           ] [#[doc = include_str!("docs/schur.md")]];
    [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = include_str!("docs/slogdet.md")]];
    [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
    [SinmAPI           ] [sinm            ] [sinm_f            ] [];
@@ -173,8 +173,8 @@ duplicate! {
    [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = include_str!("docs/solve_symmetric.md")]];
    [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = include_str!("docs/solve_triangular.md")]];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
-   [SVDAPI            ] [svd             ] [svd_f             ] [];
-   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
+   [SVDAPI            ] [svd             ] [svd_f             ] [#[doc = include_str!("docs/svd.md")]];
+   [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [#[doc = include_str!("docs/svdvals.md")]];
    [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
    [TanmAPI           ] [tanm            ] [tanm_f            ] [];
    [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = include_str!("docs/vector_norm.md")]];
@@ -195,22 +195,52 @@ duplicate! {
 /// Result of a general (non-Hermitian) eigenproblem: the eigenvalues `W` and
 /// the left (`VL`) and right (`VR`) eigenvector blocks of the requested sides.
 ///
-/// One type describes every form of [`eig`]: `W` is the spectrum (the
-/// homogeneous form carries `(alpha, beta)` instead), and `VL`/`VR` are
-/// whatever the form returns. `left` is `None` on the faer device (right
-/// eigenvectors only), and every side that was not requested is `None`. The fields are
-/// public, and the conversions below destructure the common shapes:
+/// One type describes every form of [`eig`]:
 ///
-/// - `(W, VL, VR)` — always available, type-preserving.
-/// - `(W, T)` — from `EigResult<W, Option<T>, Option<T>>` when exactly one side is present (the
-///   default form gives `(w, vr)`); panics otherwise.
-/// - `(W, T, T)` — from `EigResult<W, Option<T>, Option<T>>` when both sides are present; panics
-///   otherwise.
+/// - `eigenvalues` holds the spectrum of every matrix of the input. Its dtype is always the complex
+///   counterpart of the input's real dtype (`Complex<f64>` for an `f64` and for a `c64` input),
+///   because a real matrix can have a complex spectrum. The eigenvalues come in the backend's order
+///   and are not sorted. For a single matrix the field is 1-D with one entry per eigenvalue; for a
+///   stack it carries the batch axes plus one eigenvalue axis, which is the last axis under a
+///   [`RowMajor`](rstsr_common::flags::RowMajor) device and the first axis under a
+///   [`ColMajor`](rstsr_common::flags::ColMajor) one. The [`Homogeneous`] form replaces that
+///   eigenvalue axis by the two axes of the `(alpha, beta)` pair, so the field keeps the rank of
+///   the input.
+/// - `left` holds the left eigenvectors and `right` the right ones. A side that the form did not
+///   request is `None`: [`EigSide::None`] requests neither side, [`EigSide::Left`] and
+///   [`EigSide::Right`] request one, [`EigSide::Both`] requests both, and the bare `eig(a)` form
+///   requests [`EigSide::Right`]. `DeviceFaer` never returns a left block, and `DeviceCuda` and
+///   `DeviceHip` refuse a left or a both-sided request, so on those devices `left` is always
+///   `None`.
+/// - A present block has the dtype of `eigenvalues` and the shape of the input, with the matrix
+///   axes in the same position as in the input. For a single matrix, `right[[i, j]]` is component
+///   `i` of the eigenvector belonging to `eigenvalues[[j]]`, and `left` is indexed the same way.
+///   [`eig`] documents the normalization and the non-uniqueness of these columns.
 ///
-/// See also [`eig`], [`eigvals`], [`EigSide`].
+/// Ownership: every field is freshly allocated, and none of them aliases an input. The inputs of
+/// [`eig`] are scratch, so a mutable or owned input may be destroyed by the driver; the fields
+/// never write back into it.
+///
+/// # Tuple conversions
+///
+/// - `EigResult<W, VL, VR>` converts to and from the tuple `(W, VL, VR)` in both directions. Both
+///   conversions are infallible and keep the `Option` fields as they are.
+/// - `EigResult<W, Option<T>, Option<T>>` converts to `(W, T)`. This panics when both sides are
+///   present (convert to `(W, T, T)` instead) and when neither is (read `.eigenvalues` directly).
+///   The default form, which returns the right block only, gives `(w, vr)`.
+/// - `EigResult<W, Option<T>, Option<T>>` converts to `(W, T, T)`. This panics unless both sides
+///   are present.
+///
+/// The struct has no derives of its own; its fields are public.
+///
+/// See also [`eig`], [`eigvals`], [`EigSide`], [`Homogeneous`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct EigResult<W, VL, VR> {
+    /// The spectrum of every input matrix, complex dtype, backend order.
     pub eigenvalues: W,
+    /// The left eigenvector block, or `None` when it was not requested.
     pub left: VL,
+    /// The right eigenvector block, or `None` when it was not requested.
     pub right: VR,
 }
 
@@ -263,14 +293,22 @@ impl<W, T> From<EigResult<W, Option<T>, Option<T>>> for (W, T, T) {
 
 /// Which eigenvector blocks [`eig`] returns.
 ///
-/// The default is [`EigSide::Right`] (the NumPy `eig` convention
-/// `A v = λ v`). [`EigSide::Left`] returns `u` with
-/// `uᴴ A = λ uᴴ` (the SciPy `left=True, right=False` form),
-/// [`EigSide::Both`] returns the two blocks, and [`EigSide::None`] returns the
-/// spectrum alone. On the BLAS devices [`eig`] accepts the enum, the
-/// `"none"`/`"left"`/`"right"`/`"both"` strings, and [`FlagSide::L`]/
-/// [`FlagSide::R`] in the side slot; the faer device takes the bare `eig(a)`
-/// (right eigenvectors) only.
+/// The default is [`EigSide::Right`], the NumPy `eig` convention `A v = λ v`.
+/// [`EigSide::Left`] returns `u` with `uᴴ A = λ uᴴ` (the SciPy
+/// `left=True, right=False` form), [`EigSide::Both`] returns the two blocks, and
+/// [`EigSide::None`] returns the spectrum alone, as [`eigvals`] does.
+///
+/// The side slot of [`eig`] accepts the enum, the strings `"none"`, `"left"`,
+/// `"right"` and `"both"` (any other string is refused with `InvalidValue`), and
+/// [`FlagSide::L`] / [`FlagSide::R`], which convert to [`EigSide::Left`] and
+/// [`EigSide::Right`]. [`eigvals`] has no side slot: it always runs with
+/// [`EigSide::None`].
+///
+/// Availability: the six CPU BLAS devices implement every side. `DeviceFaer`
+/// takes the bare `eig(a)` form only, which returns the right block and leaves
+/// `left` as `None`. `DeviceCuda` and `DeviceHip` implement [`EigSide::Right`]
+/// and [`EigSide::None`] and refuse [`EigSide::Left`] and [`EigSide::Both`] at
+/// run time with `UnImplemented`.
 ///
 /// `#[non_exhaustive]`: further sides (if any) can be added without a
 /// breaking change.
@@ -332,16 +370,29 @@ impl From<FlagSide> for EigSide {
 }
 
 /// Marker for the SciPy `homogeneous_eigvals=True` form of [`eig`] and
-/// [`eigvals`] (BLAS devices only): the eigenvalues come as the `(alpha,
-/// beta)` pair stacked on a new second-to-last axis (shape `(..., 2, M)`,
-/// `(2, M, ...)` under a column-major device), so that
-/// `lambda = alpha / beta` is never divided out.
+/// [`eigvals`]: the eigenvalues come as the `(alpha, beta)` pair instead of the
+/// quotient, so that `lambda = alpha / beta` is never divided out.
 ///
-/// For the standard problem `beta` is identically `1`; for the generalized
+/// The pair takes the place of the eigenvalue axis: with `N` the matrix size the
+/// spectrum has the two inner axes `(2, N)`, which are the last two axes under a
+/// [`RowMajor`](rstsr_common::flags::RowMajor) device and the first two under a
+/// [`ColMajor`](rstsr_common::flags::ColMajor) one, so the field keeps the rank
+/// of the input. The first of the two axes holds `alpha` and the second `beta`.
+/// For a single matrix under [`RowMajor`](rstsr_common::flags::RowMajor),
+/// `w[[0, j]]` is `alpha(j)` and `w[[1, j]]` is `beta(j)`.
+///
+/// For the standard problem `beta` is identically `1`. For the generalized
 /// problem `A v = lambda B v` the pair is the LAPACK `(alpha, beta)`
-/// representation (a singular `B` gives `beta(j) = 0` for some `j`, without an `inf` appearing).
+/// representation, where a singular `b` gives `beta(j) = 0` for some `j`; the
+/// non-homogeneous form then reports `inf` or `NaN` instead, as [`eig`]
+/// documents.
+///
+/// The marker is a unit struct, so it is passed by value:
+/// `eig((a, Homogeneous))` and `eigvals((a, Homogeneous))`. It is implemented by
+/// the CPU BLAS devices and by CUDA/HIP, and it has no `DeviceFaer` form.
 ///
 /// See also [`eig`], [`eigvals`], [`EigResult`].
+#[allow(rustdoc::redundant_explicit_links)]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Homogeneous;
 
@@ -515,8 +566,37 @@ pub type EighArgs<'a, 'b, B, T> = EighArgs_Builder<'a, 'b, B, T>;
 
 /* #region pinv */
 
+/// Result of [`pinv`]: the Moore-Penrose pseudoinverse and the numerical rank
+/// that the cutoff produced.
+///
+/// One type describes every form of [`pinv`]:
+///
+/// - `pinv` holds the pseudoinverse of every matrix of the input, in the dtype of the input. With
+///   `M`-by-`N` slices it has shape `(..., N, M)` under a
+///   [`RowMajor`](rstsr_common::flags::RowMajor) device and `(N, M, ...)` under a
+///   [`ColMajor`](rstsr_common::flags::ColMajor) one, so the matrix axes are transposed against the
+///   input and the batch axes keep their position.
+/// - `rank` is a plain `usize`, not a tensor: it is the largest per-matrix rank of the stack, so a
+///   stack whose slices have different ranks reports their maximum. For a single matrix it is that
+///   matrix's rank. [`pinv`] documents the cutoff that defines it, and a zero-size matrix axis
+///   gives `rank = 0` with a zero-filled `pinv`.
+///
+/// Ownership: `pinv` is freshly allocated and never aliases the input, which [`pinv`] never writes
+/// through.
+///
+/// # Tuple conversions
+///
+/// `PinvResult<T>` converts to and from the tuple `(T, usize)` in both directions. Both conversions
+/// are infallible.
+///
+/// The struct has no derives of its own; its fields are public.
+///
+/// See also [`pinv`], [`PinvRtol`], [`matrix_rank`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct PinvResult<T> {
+    /// The pseudoinverse of every input matrix, input dtype, transposed matrix axes.
     pub pinv: T,
+    /// The largest per-matrix numerical rank of the stack.
     pub rank: usize,
 }
 
@@ -532,25 +612,47 @@ impl<T> From<PinvResult<T>> for (T, usize) {
     }
 }
 
-/// Relative tolerance for [`pinv`]: singular values at
-/// or below `atol + rtol * s_max` are set to zero.
+/// Relative tolerance of the two-argument form of [`pinv`]: a singular value at
+/// or below `atol + rtol * s_max` is treated as zero, where `s_max` is the
+/// largest singular value of that matrix and `atol` is `0` in this form.
 ///
-/// A scalar carries no device; an array does — so the two cannot share one
-/// representation, and the array's device is checked against the input's before
-/// the pseudoinverse is computed. `None` selects the default `max(M, N) * eps`.
+/// This enum is the tolerance type of `pinv((a, rtol))`, which only `DeviceFaer`
+/// implements. The CPU BLAS devices and CUDA/HIP take the two scalars of
+/// `pinv((a, atol, rtol))` instead, with the same cutoff rule and the same
+/// default; [`pinv`] documents the forms of each device.
 ///
-/// **Order notice.** The matrix axes are the last two under `RowMajor` and the
-/// first two under `ColMajor`; all remaining axes form the batch. The batch shape
-/// is therefore `shape(x)[:-2]` under `RowMajor` and `shape(x)[2:]` under
-/// `ColMajor`. An [`Array`](PinvRtol::Array) tolerance broadcasts to that batch
-/// shape with right alignment under `RowMajor` (NumPy's rule) and left alignment
-/// under `ColMajor`.
+/// - [`None`](PinvRtol::None), the default, which `()` and `None` also produce: the default
+///   relative tolerance `max(M, N) * eps`, with `eps` the machine epsilon of the input's real
+///   dtype.
+/// - [`Float`](PinvRtol::Float): one relative tolerance for every matrix, a scalar of the input's
+///   own real type.
+/// - [`Array`](PinvRtol::Array): one tolerance per matrix. A 0-d tensor applies to every matrix;
+///   any other shape must broadcast to the batch shape in device order. The tensor must live on the
+///   same device as the input, which is checked with `DeviceMismatch`, and both checks run before
+///   an empty input can skip them. On `DeviceFaer` an unbatched input with a zero-size matrix axis
+///   returns before the tolerance shape is compared with the batch, so a tolerance that does not
+///   fit that batch is not reported there.
+///
+/// A scalar carries no device; an array does, so the two cannot share one
+/// representation.
+///
+/// **Order notice.** The matrix axes are the last two under
+/// [`RowMajor`](rstsr_common::flags::RowMajor) and the first two under
+/// [`ColMajor`](rstsr_common::flags::ColMajor); all remaining axes form the batch. The batch shape
+/// is therefore `shape(x)[:-2]` under [`RowMajor`](rstsr_common::flags::RowMajor) and `shape(x)[2:]`
+/// under [`ColMajor`](rstsr_common::flags::ColMajor). An [`Array`](PinvRtol::Array) tolerance
+/// broadcasts to that batch shape with right alignment under
+/// [`RowMajor`](rstsr_common::flags::RowMajor), which is NumPy's rule, and left alignment under
+/// [`ColMajor`](rstsr_common::flags::ColMajor).
 ///
 /// `TR` is the input's real scalar type (`T::Real`) and `B` its device. `From`
-/// converts the scalar, array, `()`, and `None` forms, so `pinv((x, 1e-8))` (an
-/// `f64` input), `pinv((x, rtol_array))`, and `pinv((x, None))` all resolve. A
-/// scalar is taken as the input's own real type — with an `f32` input write
-/// `1e-8_f32` (a bare `1e-8` is `f64` and does not convert).
+/// converts the scalar, array, `()`, and `None` forms, so `pinv((x, 1e-8))`,
+/// `pinv((x, rtol_array))`, and `pinv((x, None))` all resolve. A scalar is taken
+/// as the input's own real type: with an `f32` input a bare literal such as
+/// `1e-8` infers to `f32`, while a typed `f64` value does not convert.
+///
+/// See also [`pinv`], [`PinvResult`], [`MatrixRankRtol`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub enum PinvRtol<TR, B>
 where
     B: DeviceRawAPI<TR>,
@@ -631,33 +733,47 @@ where
 /// sum-of-squares per right-hand side, the numerical rank and the singular
 /// values.
 ///
-/// The shapes follow SciPy. With a matrix right-hand side `b` of shape
-/// `(..., M, K)` the solution is `(..., N, K)`, `s` is `(..., min(M, N))`,
-/// `rank` is `(...)` and `residuals` is `(..., K)`; a vector `b` of shape
-/// `(..., M)` squeezes the last axis of `x`, and its `residuals` take the
-/// batch shape (0-d when unbatched).
+/// One type describes every form of [`lstsq`]. With `M`-by-`N` slices of `a`
+/// and a matrix right-hand side `b` of `K` columns:
 ///
-/// `residuals` are real even for complex inputs (the NumPy dtype rule). They
-/// are the column sums of squares of `b - a x` only for a tall full-rank
-/// slice (`M > N` and `rank == N`): a slice with `rank < N` gives `NaN`, a
-/// slice with `M <= N` an empty array (the SciPy rule; NumPy gives an empty
-/// array in both cases).
+/// - `x` holds the solution, in the dtype of the input. It has shape `(..., N, K)` under a
+///   [`RowMajor`](rstsr_common::flags::RowMajor) device and `(N, K, ...)` under a
+///   [`ColMajor`](rstsr_common::flags::ColMajor) one. A vector right-hand side of shape `(..., M)`
+///   squeezes the right-hand-side axis, so `x` has shape `(..., N)` or `(N, ...)`.
+/// - `s` holds the singular values of `a` in the real counterpart of the input dtype, in descending
+///   order, with shape `(..., min(M, N))` or `(min(M, N), ...)`.
+/// - `rank` holds one numerical rank per matrix, of dtype `usize`, with the batch shape of the
+///   broadcast inputs (a 0-d tensor for a single matrix).
+/// - `residuals` holds the column sums of squares of `b - a x`, in the real counterpart of the
+///   input dtype. It has shape `(..., K)` for a matrix right-hand side and the batch shape for a
+///   vector right-hand side, and it is empty, with a zero-length axis in the right-hand-side
+///   position, when `M <= N`.
 ///
-/// # Device notes
+/// A slice contributes residuals only when it is tall and full rank (`M > N` and `rank == N`): a
+/// tall slice with `rank < N` gives `NaN` in every entry, and a slice with `M <= N` contributes
+/// nothing because the axis is empty. The SciPy rule applies, while NumPy returns an empty array in
+/// both cases.
 ///
-/// On CUDA/HIP, `lstsq` is a normal-range composite of a thin `GESVD` and the
-/// device matmul rather than a CPU BLAS device's LAPACK `GELSD` driver, with no
-/// scaling of `a` or `b`. Each non-zero slice reads `s` to the host once (four
-/// host reads under `linalg_check_info`, including the GESVD `info` read-backs);
-/// zero-size slices and empty batches perform no GESVD or host copy. See *The
-/// `lstsq` composite route* in the `rstsr-cuda` linalg documentation for the
-/// normal-range contract, cutoff/guard rules, ownership and exclusions.
+/// Ownership: all four fields are freshly allocated and never alias an input. `b` is only read. An
+/// owned or mutable `a` may be consumed in place, as [`lstsq`] documents.
 ///
-/// See also [`lstsq`], [`LstsqAPI`].
+/// # Tuple conversions
+///
+/// `LstsqResult<X, Res, Rank, S>` converts to and from the tuple `(X, Res, Rank, S)` in both
+/// directions. Both conversions are infallible.
+///
+/// The struct has no derives of its own; its fields are public.
+///
+/// See also [`lstsq`], [`LstsqAPI`], [`pinv`], [`matrix_rank`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct LstsqResult<X, Res, Rank, S> {
+    /// The least-squares solution of every slice, input dtype.
     pub x: X,
+    /// The column sums of squares of `b - a x`, real dtype, empty when `M <= N`.
     pub residuals: Res,
+    /// The numerical rank of every slice, dtype `usize`.
     pub rank: Rank,
+    /// The singular values of every slice, real dtype, descending.
     pub s: S,
 }
 
@@ -982,9 +1098,45 @@ impl<S, L> From<SLogDetResult<S, L>> for (S, L) {
 
 /* #region svd */
 
+/// Result of a singular value decomposition: the left singular vectors `u`,
+/// the singular values `s` and the transposed right singular vectors `vt`.
+///
+/// One type describes every form of [`svd`]. With `M`-by-`N` slices and
+/// `K = min(M, N)`:
+///
+/// - `u` has shape `(..., M, M)` in the full mode and `(..., M, K)` in the thin mode, in the dtype
+///   of the input;
+/// - `s` has shape `(..., K)` in the real counterpart of the input dtype, in descending order;
+/// - `vt` has shape `(..., N, N)` in the full mode and `(..., K, N)` in the thin mode, in the dtype
+///   of the input.
+///
+/// Under a [`ColMajor`](rstsr_common::flags::ColMajor) device the matrix axes lead and the
+/// singular-value axis leads with them. The builder form of [`svd`] takes a 2-D operand, so its
+/// fields are a 2-D `u`, a 1-D `s` and a 2-D `vt`; [`svdvals`] returns the singular values alone.
+///
+/// What `vt` holds for a complex input is device-specific: the CPU BLAS devices and CUDA/HIP return
+/// the conjugate transpose `Vᴴ`, so that `A = U diag(s) vt`, while `DeviceFaer` returns the plain
+/// transpose `Vᵀ`, so that `A = U diag(s) conj(vt)`. For a real input the two agree. [`svd`]
+/// documents the reconstruction to use per device.
+///
+/// Ownership: all three fields are freshly allocated and never alias the input, which [`svd`] never
+/// writes through.
+///
+/// # Tuple conversions
+///
+/// `SVDResult<U, S, Vt>` converts to and from the tuple `(U, S, Vt)` in both directions. Both
+/// conversions are infallible.
+///
+/// The struct has no derives of its own; its fields are public.
+///
+/// See also [`svd`], [`svdvals`], [`SVDArgs`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct SVDResult<U, S, Vt> {
+    /// The left singular vectors, input dtype.
     pub u: U,
+    /// The singular values, real dtype, descending.
     pub s: S,
+    /// The transposed right singular vectors, input dtype.
     pub vt: Vt,
 }
 
@@ -1000,6 +1152,35 @@ impl<U, S, Vt> From<SVDResult<U, S, Vt>> for (U, S, Vt) {
     }
 }
 
+/// Built argument record of the [`SVDArgs`] builder, consumed by the `svd`
+/// and `svdvals` dispatch families.
+///
+/// A typical call is `SVDArgs::default().a(a.view()).full_matrices(false).build()?`. The record
+/// holds a borrowed tensor reference, an immutable or a mutable view but never an owned tensor, so
+/// it cannot outlive the tensor it borrows: `'a` is the lifetime of `a`. The operand is 2-D; the
+/// record has no stacked form. [`svd`] returns a 2-D `u`, a 1-D `s` and a 2-D `vt` for it, and
+/// [`svdvals`] returns the 1-D `s` alone.
+///
+/// - `a` (required): the matrix. Omitting it fails at build time with a builder error; every other
+///   field has a default.
+/// - `full_matrices` (default `Some(true)`): `Some(true)` computes the full `U` and `VT`,
+///   `Some(false)` the thin ones, and `None` computes the singular values alone. [`svd`] requires
+///   `Some(_)` and refuses `None` at run time with `InvalidValue`, because it must return `U` and
+///   `VT`; [`svdvals`] requires `None` and refuses `Some(_)` at run time with `InvalidValue`,
+///   because it must not compute them. Acceptance by the builder is not implementation: the refusal
+///   is raised by the entry, not by `build`.
+/// - `driver` (default `None`): the LAPACK driver name. The CPU BLAS devices accept `"gesdd"` (the
+///   default) and `"gesvd"`. CUDA/HIP accept `"gesvd"` (the default) and refuse `"gesdd"` at run
+///   time with `UnImplemented`, because cuSOLVER and hipSOLVER have no divide-and-conquer driver.
+///   Any other name is refused at run time with `InvalidValue`.
+///
+/// Ownership: the record never writes through `a`. [`svd`] and [`svdvals`] hand the driver a
+/// read-only view of it, so a mutable view passed here keeps its values after the call.
+///
+/// The `svd` and `svdvals` dispatch accepts this record and the [`SVDArgs`] builder on the CPU BLAS
+/// devices and on CUDA/HIP; the Faer device provides no builder form.
+///
+/// See also [`SVDArgs`], [`svd`], [`svdvals`], [`SVDResult`].
 #[derive(Builder)]
 #[builder(pattern = "owned", no_std, build_fn(error = "Error"))]
 pub struct SVDArgs_<'a, B, T>
@@ -1007,13 +1188,51 @@ where
     B: DeviceAPI<T>,
 {
     #[builder(setter(into))]
+    /// The matrix (required).
     pub a: TensorReference<'a, T, B, Ix2>,
     #[builder(setter(into), default = "Some(true)")]
+    /// `Some(true)` full, `Some(false)` thin, `None` singular values only.
     pub full_matrices: Option<bool>,
     #[builder(setter(into), default = "None")]
+    /// LAPACK driver name; `None` selects the device default.
     pub driver: Option<&'static str>,
 }
 
+/// Builder for the argument record [`SVDArgs_`] of the `svd` and `svdvals`
+/// families.
+///
+/// `SVDArgs` is the user-facing alias of the builder type that `derive_builder`
+/// generates from [`SVDArgs_`], which is named `SVDArgs_Builder`. Assemble the
+/// arguments with `SVDArgs::default()`, set fields with the owned-pattern
+/// setters, and finish with `build()`, which returns the [`SVDArgs_`] record
+/// or a builder error when the required field `a` is missing. The `svd` and
+/// `svdvals` dispatch also accepts the builder itself, which builds the record
+/// internally.
+///
+/// Field defaults, accepted values, the build-time and run-time distinction,
+/// and the per-device driver names are documented on [`SVDArgs_`]. The operand
+/// is 2-D, and neither family writes through it.
+///
+/// This example uses `DeviceOpenBLAS` with the `rstsr` facade features `linalg`
+/// and `openblas`.
+///
+/// ```rust
+/// # use rstsr::prelude::linalg::SVDArgs;
+/// # use rstsr::prelude::*;
+/// # let device = DeviceOpenBLAS::default();
+/// let a = rt::asarray((vec![1.0_f64, 0.0, 0.0, 2.0, 0.0, 0.0], [3, 2].c(), &device)).into_dim::<Ix2>();
+/// let record = SVDArgs::default().a(a.view()).build().unwrap();
+/// let full = rt::linalg::svd(record);
+/// println!("builder default: u {:?}, s {:?}, vt {:?}; s = {}", full.u.shape(), full.s.shape(), full.vt.shape(), full.s);
+/// // builder default: u [3, 3], s [2], vt [2, 2]; s = [ 2 1]
+/// let thin = rt::linalg::svd(SVDArgs::default().a(a.view()).full_matrices(false).build().unwrap());
+/// println!("builder thin: u {:?}, s {:?}, vt {:?}; s = {}", thin.u.shape(), thin.s.shape(), thin.vt.shape(), thin.s);
+/// // builder thin: u [3, 2], s [2], vt [2, 2]; s = [ 2 1]
+/// # assert_eq!(format!("{}", full.s), "[ 2 1]");
+/// # assert_eq!(thin.u.shape().as_slice(), [3usize, 2].as_slice());
+/// ```
+///
+/// See also [`svd`], [`svdvals`], [`SVDArgs_`], [`SVDResult`].
 pub type SVDArgs<'a, B, T> = SVDArgs_Builder<'a, B, T>;
 
 /* #endregion */
@@ -1119,19 +1338,42 @@ impl FromStr for QrMode {
 /// Schur decomposition result: the Schur form `t` and the Schur vectors
 /// `z`, with `A = z t zᴴ` (or `A = z t zᵀ` for a real input's real form).
 ///
-/// For a real input the form is the real Schur form: `t` is upper
-/// quasi-triangular with standardized 2x2 blocks for the complex-conjugate
-/// pairs, and `z` is real orthogonal; for a complex input `t` is upper
-/// triangular and `z` unitary. `sdim` is `None` unless eigenvalues are
-/// sorted (no current form sorts).
+/// One type describes every form of [`schur`]:
 ///
-/// The fields are public; `(T, Z)` converts both ways (`sdim` is dropped /
-/// set to `None`), as does `(T, Z, Sdim)`.
+/// - `t` holds the Schur form of every matrix of the input, in the shape and dtype of the input:
+///   `(..., N, N)` under a [`RowMajor`](rstsr_common::flags::RowMajor) device and `(N, N, ...)`
+///   under a [`ColMajor`](rstsr_common::flags::ColMajor) one. For a real input it is the real Schur
+///   form, upper quasi-triangular with standardized 2x2 blocks for the complex-conjugate eigenvalue
+///   pairs; for a complex input it is upper triangular. The eigenvalues are not returned
+///   separately: in a complex form they are the diagonal of `t`; in a real form a 1x1 block holds
+///   its eigenvalue on the diagonal, and a 2x2 block `[[a, b], [c, a]]` holds the conjugate pair `a
+///   ± i·√(-b·c)`, which is not read off the diagonal.
+/// - `z` holds the Schur vectors, with the shape and dtype of `t`. It is orthogonal for a real
+///   input and unitary for a complex one, so that `A = z t zᵀ` (real) or `A = z t zᴴ` (complex).
+/// - `sdim` is `None` in every current form: no form of [`schur`] sorts the eigenvalues, so there
+///   is no count of eigenvalues in a selected part of the spectrum.
 ///
-/// See also [`schur`].
+/// Ownership: `t` and `z` are freshly allocated and never alias the input. The input of [`schur`]
+/// is scratch, so an in-order owned or mutable input may be destroyed by the driver.
+///
+/// # Tuple conversions
+///
+/// - `SchurResult<T, Z, Sdim>` converts to and from the tuple `(T, Z, Sdim)` in both directions.
+/// - `(T, Z)` converts to `SchurResult<T, Z, Option<usize>>` with `sdim = None`.
+/// - `SchurResult<T, Z, Sdim>` converts to `(T, Z)`, which drops `sdim`.
+///
+/// None of these conversions can panic.
+///
+/// The struct has no derives of its own; its fields are public.
+///
+/// See also [`schur`], [`eig`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct SchurResult<T, Z, Sdim> {
+    /// The Schur form, input shape and dtype.
     pub t: T,
+    /// The Schur vectors, input shape and dtype.
     pub z: Z,
+    /// Always `None`: no form sorts the eigenvalues.
     pub sdim: Sdim,
 }
 
@@ -1535,26 +1777,42 @@ impl FromStr for VectorNormArgs {
 
 /* #region matrix_rank */
 
-/// The relative tolerance handed to [`matrix_rank`] — the entry's argument type.
+/// The relative tolerance handed to [`matrix_rank`], the argument type of its
+/// two-argument form: the rank of a matrix is the number of its singular values
+/// strictly greater than `rtol * s_max`, where `s_max` is its largest singular
+/// value.
 ///
-/// A scalar carries no device; an array does — so the two cannot share one
-/// representation, and the array's device is checked against the input's before
-/// the rank is computed. `None` selects the default `max(M, N) * eps`.
+/// - [`None`](MatrixRankRtol::None), the default, which `()` and `None` also produce: the default
+///   tolerance `max(M, N) * eps`, with `eps` the machine epsilon of the input's real dtype.
+/// - [`Float`](MatrixRankRtol::Float): one relative tolerance for every matrix, a scalar of the
+///   input's own real type.
+/// - [`Array`](MatrixRankRtol::Array): one tolerance per matrix. A 0-d tensor applies to every
+///   matrix; any other shape must broadcast to the batch shape in device order. The tensor must
+///   live on the same device as the input, which is checked with `DeviceMismatch`, and both checks
+///   run before an empty input can skip them. On `DeviceFaer` an unbatched input with a zero-size
+///   matrix axis returns before the tolerance shape is compared with the batch, so a tolerance that
+///   does not fit that batch is not reported there.
+///
+/// A scalar carries no device; an array does, so the two cannot share one
+/// representation.
 ///
 /// **Order notice.** The input's two matrix axes are its *trailing* axes under a
-/// row-major device but its *leading* axes under a column-major one; the batch
-/// is whatever remains, and an [`Array`](MatrixRankRtol::Array) tolerance is
-/// broadcast against the batch in that same device order. On a row-major device
-/// this is NumPy's trailing alignment against `shape(x)[:-2]`; on a
-/// column-major device the matrix axes are the left-most and the tolerance
-/// aligns from the opposite end.
+/// [`RowMajor`](rstsr_common::flags::RowMajor) device but its *leading* axes under a
+/// [`ColMajor`](rstsr_common::flags::ColMajor) one; the batch is whatever remains, and an
+/// [`Array`](MatrixRankRtol::Array) tolerance is broadcast against the batch in that same device
+/// order. On a [`RowMajor`](rstsr_common::flags::RowMajor) device this is NumPy's trailing alignment
+/// against `shape(x)[:-2]`; on a [`ColMajor`](rstsr_common::flags::ColMajor) device the matrix axes
+/// are the left-most and the tolerance aligns from the opposite end.
 ///
 /// `TR` is the input's real scalar type (`T::Real`) and `B` its device. `From`
 /// converts the scalar, array, `()`, and `None` forms, so
-/// `matrix_rank((x, 1e-8))` (an `f64` input), `matrix_rank((x, rtol_array))`,
-/// and `matrix_rank((x, None))` all resolve. A scalar is taken as the input's
-/// own real type — with an `f32` input write `1e-8_f32` (a bare `1e-8` is `f64`
-/// and does not convert).
+/// `matrix_rank((x, 1e-8))`, `matrix_rank((x, rtol_array))`, and
+/// `matrix_rank((x, None))` all resolve. A scalar is taken as the input's own
+/// real type: with an `f32` input a bare literal such as `1e-8` infers to
+/// `f32`, while a typed `f64` value does not convert.
+///
+/// See also [`matrix_rank`], [`PinvRtol`], [`pinv`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub enum MatrixRankRtol<TR, B>
 where
     B: DeviceRawAPI<TR>,
