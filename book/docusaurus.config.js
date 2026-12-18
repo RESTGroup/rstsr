@@ -168,6 +168,17 @@ const config = {
             label: 'User Document',
           },
           {
+            type: 'dropdown',
+            label: 'API',
+            position: 'left',
+            items: [
+              {label: 'API map', to: '/docs/reference'},
+              {label: 'Full API (docs.rs)', href: 'https://docs.rs/rstsr'},
+              {label: 'Core API (docs.rs)', href: 'https://docs.rs/rstsr-core'},
+              {label: 'Linalg API (docs.rs)', href: 'https://docs.rs/rstsr-linalg-traits'},
+            ],
+          },
+          {
             type: 'docSidebar',
             sidebarId: 'devDocSidebar',
             docsPluginId: 'dev',

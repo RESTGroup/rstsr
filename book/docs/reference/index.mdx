@@ -1,0 +1,46 @@
+---
+sidebar_label: Reference
+sidebar_position: 8
+rstsr_meta:
+  date: 2026-12-18
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# Reference
+
+This page routes you to the documentation that answers a specific question. It does not restate the API.
+
+## API map {#api-map}
+
+| Surface | What you find there | Where |
+| --- | --- | --- |
+| `rstsr` | The integration crate: the prelude, the `rt::` alias, and the cargo features that switch the sub-libraries on. | [docs.rs/rstsr](https://docs.rs/rstsr) |
+| `rstsr-core` | Tensor types, storage, layout, device traits, and the core operations: creation, indexing, arithmetic, broadcasting, reductions, and manipulation. | [docs.rs/rstsr-core](https://docs.rs/rstsr-core) |
+| `rstsr-linalg-traits` | Dense linear algebra, reachable as `rt::linalg` with the `linalg` feature. | [docs.rs/rstsr-linalg-traits](https://docs.rs/rstsr-linalg-traits) |
+
+Device backends are separate crates, and their device types are defined in those crates. The [device table in the repository README](https://github.com/RESTGroup/rstsr#features) lists the backends and the feature that enables each of them.
+
+## Full API {#full-api}
+
+Guide pages inside the facade rustdoc:
+
+- [API specification](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)
+- [Array API standard status](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html)
+- [Crate cheatsheet](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html)
+
+The facade build on docs.rs enables the default features plus `openblas`,
+`linalg`, `sci`, `tblis`, and `dlpack`. It leaves out the other CPU BLAS
+backends and the CUDA and HIP device crates, so it is not a map of every device.
+
+## Book reference {#book-reference}
+
+Lookup pages in this book:
+
+- [NumPy-RSTSR Cheatsheet](../numpy-cheatsheet.mdx)
+- [RSTSR for NumPy Users](../for-numpy.mdx)
+- [Row/Column Major Order Issues](../order-issue.mdx)
+- [Tensor Structure and Ownership](../fundamentals/02-structure_and_ownership.mdx)
+
+## Scope {#scope}
+
+This book teaches and orients: it explains the concepts, shows worked examples, and maps NumPy habits onto RSTSR. Rustdoc owns the API-local lookup and the exact contract of each item. This page only routes between the two.

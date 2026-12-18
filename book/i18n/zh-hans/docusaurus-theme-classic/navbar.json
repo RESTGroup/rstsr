@@ -7,6 +7,26 @@
     "message": "用户文档",
     "description": "Navbar item with label User Document"
   },
+  "item.label.API": {
+    "message": "API",
+    "description": "Navbar item with label API"
+  },
+  "item.label.API map": {
+    "message": "API 导航",
+    "description": "Navbar item with label API map"
+  },
+  "item.label.Full API (docs.rs)": {
+    "message": "完整 API（docs.rs）",
+    "description": "Navbar item with label Full API (docs.rs)"
+  },
+  "item.label.Core API (docs.rs)": {
+    "message": "核心 API（docs.rs）",
+    "description": "Navbar item with label Core API (docs.rs)"
+  },
+  "item.label.Linalg API (docs.rs)": {
+    "message": "线性代数 API（docs.rs）",
+    "description": "Navbar item with label Linalg API (docs.rs)"
+  },
   "item.label.GitHub": {
     "message": "GitHub",
     "description": "Navbar item with label GitHub"

@@ -1,54 +1,17 @@
 ---
 sidebar_label: 基本使用文档
-sidebar_position: 3
+sidebar_position: 4
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-18
   rstsr_version: "0.11.0-alpha.1"
 ---
 
-# 用户文档：基本使用文档
+# 基本使用文档
+
+下面的页面覆盖 RSTSR 日常张量运算所需的内容，从安装到常用函数。可以按顺序阅读，也可以直接跳到所需的主题。
 
 import DocCardList from '@theme/DocCardList';
 
 <DocCardList />
 
-# 欢迎来到 RSTSR
-
-欢迎来到 [RSTSR](https://github.com/RESTGroup/rstsr)，基于 Rust 发展的张量 (亦有称为 n-D 向量或 n-D 数组) 库。
-
-作为最初的例子，您可以尝试运行下述代码：
-
-```rust
-use rstsr::prelude::*;
-
-// 3x2 matrix with c-contiguous memory layout
-let a = rt::asarray((vec![6., 2., 7., 4., 8., 5.], [3, 2].c()));
-
-// 2x4x3 matrix by arange and reshaping
-let b = rt::arange(24.);
-let b = b.reshape((-1, 4, 3));
-// in one line, you can also
-// let b = rt::arange(24.).into_shape((-1, 4, 3));
-
-// broadcasted matrix multiplication
-let c = &b % &a;
-
-// print the result
-println!("{:6.1}", c)
-// output:
-// [[[   23.0   14.0]
-//   [   86.0   47.0]
-//   [  149.0   80.0]
-//   [  212.0  113.0]]
-//
-//  [[  275.0  146.0]
-//   [  338.0  179.0]
-//   [  401.0  212.0]
-//   [  464.0  245.0]]]
-
-// print layout of the result
-println!("{:?}", c.layout());
-// output:
-// 3-Dim (dyn), contiguous: Cc
-// shape: [2, 4, 2], stride: [8, 2, 1], offset: 0
-```
+初次接触 RSTSR？先看 [快速入门](../quickstart.mdx)，那里有一个完整的第一份程序。

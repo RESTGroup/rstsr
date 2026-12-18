@@ -1,0 +1,44 @@
+---
+sidebar_label: 参考
+sidebar_position: 8
+rstsr_meta:
+  date: 2026-12-18
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# 参考
+
+本页把您导向能回答具体问题的文档，而不复述 API。
+
+## API 导航 {#api-map}
+
+| 库 | 可以在其中找到什么 | 位置 |
+| --- | --- | --- |
+| `rstsr` | 整合库：prelude、`rt::` 别名，以及开启各子库的 cargo feature。 | [docs.rs/rstsr](https://docs.rs/rstsr) |
+| `rstsr-core` | 张量类型、存储、layout、设备接口，以及核心运算：创建、索引、算术、广播、归约与张量操作。 | [docs.rs/rstsr-core](https://docs.rs/rstsr-core) |
+| `rstsr-linalg-traits` | 稠密线性代数，开启 `linalg` feature 后可通过 `rt::linalg` 使用。 | [docs.rs/rstsr-linalg-traits](https://docs.rs/rstsr-linalg-traits) |
+
+各设备后端是独立的 crate，其设备类型定义在各自的 crate 中。[仓库 README 的设备表格](https://github.com/RESTGroup/rstsr#features) 列出了各后端以及开启它所需的 feature。
+
+## 完整 API {#full-api}
+
+门面 rustdoc 内部的指南页面：
+
+- [API 规范](https://docs.rs/rstsr/latest/rstsr/api_specification/index.html)
+- [Array API 标准实现状态](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html)
+- [crate 速查模块](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html)
+
+docs.rs 上的门面构建启用默认 feature，以及 `openblas`、`linalg`、`sci`、`tblis` 和 `dlpack`。它不包含其他 CPU BLAS 后端，也不包含 CUDA 与 HIP 设备 crate，因此并不是所有设备的导航。
+
+## 本书中的参考 {#book-reference}
+
+本书中可供查阅的页面：
+
+- [NumPy-RSTSR 速查表](../numpy-cheatsheet.mdx)
+- [面向 NumPy 用户的 RSTSR](../for-numpy.mdx)
+- [行/列优先问题](../order-issue.mdx)
+- [张量结构与所有权](../fundamentals/02-structure_and_ownership.mdx)
+
+## 范围 {#scope}
+
+本书承担教学与导览：解释概念、给出可运行的例子，并把 NumPy 的习惯对应到 RSTSR。rustdoc 承担 API 层面的查阅，以及每个条目准确的约定。本页只负责在两者之间导航。

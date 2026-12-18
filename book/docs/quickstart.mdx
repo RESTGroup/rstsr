@@ -1,0 +1,52 @@
+---
+sidebar_label: Quickstart
+sidebar_position: 3
+rstsr_meta:
+  date: 2026-12-18
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# Quickstart
+
+This page walks through one complete first run: add the dependency, build a small program, and check its result.
+
+## Install {#install}
+
+Add RSTSR to the `Cargo.toml` of your project:
+
+```toml
+rstsr = { version = "0.11.0-alpha.1" }
+```
+
+Version 0.11 is currently a pre-release, so the requirement names it in full. Then import the prelude in your program with `use rstsr::prelude::*;`, and call functions through `rt::`, for example `rt::asarray` or `rt::arange`.
+
+The example below needs nothing else. The default cargo features provide the default Faer CPU device, so you do not need an explicit device, a BLAS feature, or a `build.rs` for it.
+
+For backend and feature configuration, see [Installation and Prelude Import](./fundamentals/00-installation.mdx#getting-started).
+
+## First result {#first-result}
+
+The program below is complete, and it is compiled and tested as part of this book's code listings. The output in its comments is the real output.
+
+```rust file=welcome anchor=quickstart
+```
+
+Save it as `src/main.rs` in a binary crate and run it with `cargo run`.
+
+Three things to notice:
+
+- `reshape((-1, 4, 3))` infers the leading axis as size 2.
+- `%` is matrix multiplication; `rt::rem` is the remainder operation. Here,
+  each 4×3 matrix in `b` is multiplied by the 3×2 matrix `a`, producing two
+  4×2 results and shape `[2, 4, 2]`.
+- `&b % &a` borrows both operands, so `a` and `b` remain usable.
+
+The layout print previews shape, stride, and memory order. The assertions
+verify the displayed result; they are not needed merely to print it.
+The example assumes the default row-major features.
+
+## Next steps {#next-steps}
+
+- [Tensor creation](./fundamentals/01-tensor_creation.mdx): build tensors from Rust data, ranges, and other tensors.
+- [Tensor Structure and Ownership](./fundamentals/02-structure_and_ownership.mdx): how shape, layout, and ownership decide what an operation returns.
+- Coming from NumPy? [RSTSR for NumPy Users](./for-numpy.mdx) maps NumPy habits onto RSTSR.

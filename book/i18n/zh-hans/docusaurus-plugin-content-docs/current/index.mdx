@@ -1,0 +1,41 @@
+---
+sidebar_label: 开始使用
+sidebar_position: 0
+pagination_next: quickstart
+rstsr_meta:
+  date: 2026-12-18
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# 开始使用
+
+RSTSR 是面向原生 Rust 科学计算的 n 维张量工具库。本页说明从哪里开始、接下来读什么，以及去哪里查阅。
+
+## 快速入门 {#quickstart}
+
+从空项目到第一个结果，最短的路径是：
+
+1. [安装与库导入](./fundamentals/00-installation.mdx#getting-started)：添加依赖并导入 prelude。
+2. [快速入门](./quickstart.mdx)：运行一个完整的程序，并看到它的真实输出。
+3. [张量创建](./fundamentals/01-tensor_creation.mdx)：得到第一个结果之后要读的下一个概念。
+
+## RSTSR 是否适合您 {#fit}
+
+- [为何选择 RSTSR](./why-rstsr.mdx)：设计目标、与 NumPy 相近的功能，以及 RSTSR 的优势所在。
+- [为什么不使用 RSTSR](./warning.mdx)：哪些部分仍在变化，以及在哪些情况下其他库可能更合适。
+
+使用这些页面评估 RSTSR 是否适合您的项目。
+
+## 学习基本使用 {#learn}
+
+[基本使用文档](./fundamentals/index.mdx) 是核心的用户文档：安装、张量创建、张量结构与所有权、张量与 Rust 类型的相互转换、索引、算术运算与广播，以及常用函数。这些页面按顺序编写，供依次阅读。
+
+## 参考 {#reference}
+
+- [参考](./reference/index.mdx)：从各个 API 表面到其文档的导航。
+- [面向 NumPy 用户的 RSTSR](./for-numpy.mdx)：面向 NumPy 用户的迁移指南。
+- [NumPy-RSTSR 速查表](./numpy-cheatsheet.mdx)：以表格为主的速查，从 NumPy/SciPy 写法查到 RSTSR 调用。
+
+## 开发 {#development}
+
+希望从源码构建 RSTSR，或参与贡献？请先阅读 [安装指南（开发者）](/dev/dev-install)。

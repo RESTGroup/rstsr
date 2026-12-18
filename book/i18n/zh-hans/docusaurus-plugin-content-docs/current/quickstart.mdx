@@ -1,0 +1,51 @@
+---
+sidebar_label: 快速入门
+sidebar_position: 3
+rstsr_meta:
+  date: 2026-12-18
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# 快速入门
+
+本页完整地走一遍第一次运行：添加依赖、构建一个小的程序，并检查它的结果。
+
+## 安装 {#install}
+
+在您的项目的 `Cargo.toml` 中加入 RSTSR：
+
+```toml
+rstsr = { version = "0.11.0-alpha.1" }
+```
+
+0.11 目前是预发布版本，因此依赖要求中需要完整写出该版本号。随后在程序中以 `use rstsr::prelude::*;` 导入 prelude，并通过 `rt::` 调用函数，例如 `rt::asarray` 或 `rt::arange`。
+
+下面的例子不需要其他设置。默认的 cargo feature 提供了默认的 Faer CPU 设备，因此不需要显式指定设备、BLAS feature 或 `build.rs`。
+
+后端与 feature 的配置见 [安装与库导入](./fundamentals/00-installation.mdx#getting-started)。
+
+## 第一个结果 {#first-result}
+
+下面的程序是完整的，并且作为本书代码清单的一部分被编译与测试。其注释中的输出是真实的输出。
+
+```rust file=welcome anchor=quickstart
+```
+
+将其保存为二进制 crate 的 `src/main.rs`，然后用 `cargo run` 运行。
+
+阅读这段代码时，请注意三点：
+
+- `reshape((-1, 4, 3))` 会将写成 `-1` 的首维推断为大小 2。
+- `%` 是矩阵乘法，`rt::rem` 是求余运算。这里，`b` 中每个 4×3 矩阵都与
+  3×2 的矩阵 `a` 相乘，得到两个 4×2 的结果，因此输出形状为 `[2, 4, 2]`。
+- `&b % &a` 借用两个操作数，因此 `a` 与 `b` 之后仍可使用。
+
+打印 layout 可以预览形状、stride 和内存顺序。断言验证所显示的结果；
+仅为了打印结果并不需要这些断言。
+该例子假定使用默认的行优先 feature。
+
+## 下一步 {#next-steps}
+
+- [张量创建](./fundamentals/01-tensor_creation.mdx)：由 Rust 数据、range 与其他张量创建张量。
+- [张量结构与所有权](./fundamentals/02-structure_and_ownership.mdx)：形状、layout 与所有权如何决定运算的返回结果。
+- 来自 NumPy？[面向 NumPy 用户的 RSTSR](./for-numpy.mdx) 把 NumPy 的习惯对应到 RSTSR。
