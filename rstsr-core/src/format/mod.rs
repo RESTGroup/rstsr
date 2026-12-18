@@ -1,5 +1,5 @@
-//! Tensor formatting: [`Display`](core::fmt::Display), [`Debug`],
-//! [`LowerExp`](core::fmt::LowerExp) and [`UpperExp`](core::fmt::UpperExp)
+//! Tensor formatting: [`Display`], [`Debug`],
+//! [`LowerExp`] and [`UpperExp`]
 //! implementations for tensor types.
 //!
 //! Formatting is dispatched to the device's [`DeviceFormatAPI`] implementation;

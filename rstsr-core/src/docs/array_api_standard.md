@@ -1,6 +1,17 @@
 # Array API standard Fulfillment
 
-Array API compliance is testified by the [`rstsr-faer-py`](https://pypi.org/project/rstsr-faer-py/) package on PyPI, which exposes the faer backend as a Python `array_api` namespace and is run against the official [`array-api-tests`](https://github.com/data-apis/array-api-tests) conformance suite.
+RSTSR targets the Python Array API standard 2025.12, as reported by
+`rstsr_faer.api.__array_api_version__`.
+
+Conformance evidence comes from the faer-backed `rstsr_faer.api` namespace in
+[`rstsr-faer-py`](https://pypi.org/project/rstsr-faer-py/), validated with the
+official [`array-api-tests`](https://github.com/data-apis/array-api-tests)
+suite. RSTSR's `rstsr-faer-py-tests` harness owns the suite and specification
+pins. The Python package is a validation tool, not a general-use library.
+
+Conformance is partial. The status columns below map RSTSR's Rust surface to
+the standard; they are not a full-conformance verdict. The `/latest/` Python
+API links are navigation references and do not define the conformance target.
 
 For column status:
 - Y: Implemented in rstsr (may not be fully functional like numpy or Python array API specification, but should be enough);

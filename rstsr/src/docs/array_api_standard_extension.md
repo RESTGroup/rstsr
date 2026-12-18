@@ -33,47 +33,68 @@
 - `solve` is fulfilled by `rt::linalg::solve_general` (general square `A`), which
   matches the Array API `solve`. `rt::linalg::solve_symmetric` and
   `rt::linalg::solve_triangular` additionally exploit matrix structure and can be
-  faster; `solve_symmetric` is implemented by the BLAS devices only.
-- `eigh` / `eig` / `eigvalsh` / `eigvals` fulfill the standard (non-generalized) form; the
-  generalized eigenvalue problem is an RSTSR extension via `eigh((a, b, uplo, type))` for
-  Hermitian pencils, and via `eig((a, b, side))` / `eigvals((a, b))` (`A v = λ B v`) for
-  general ones (BLAS devices only).
+  faster; `solve_symmetric` is implemented by the CPU BLAS devices and CUDA/HIP
+  (not `DeviceFaer`; HIP refuses `f64`/`c64`/`c32` solves with a right-hand side).
+- `eigh` / `eig` / `eigvalsh` / `eigvals` fulfill the standard (non-generalized) form on
+  `DeviceFaer`, the CPU BLAS devices, and CUDA/HIP; the generalized eigenvalue problem is
+  an RSTSR extension. `DeviceKML` accepts 2-D inputs only for both standard and generalized
+  `eigvalsh`. Generalized `eigh((a, b, uplo, type))` works on all three device
+  families; generalized `eigvalsh((a, b, uplo, type))` exists on the CPU BLAS devices
+  and CUDA/HIP, not `DeviceFaer`; generalized `eig((a, b, side))` / `eigvals((a, b))`
+  (`A v = λ B v`) exist on the CPU BLAS devices only (CUDA/HIP return `UnImplemented`).
 - `eig` / `eigvals` always return complex eigenvalues (and, for `eig`, the requested
-  `EigSide::Left` / `EigSide::Right` eigenvector blocks, `EigSide::Right` by default),
-  in backend order (unsorted). `eigvals((a, Homogeneous))` returns the `(α, β)` pair
-  stacked as `(..., 2, n)` instead of `λ = α / β`. The `EigSide` and `Homogeneous` forms
-  are available on the BLAS devices only.
+  `EigSide` eigenvector blocks, `EigSide::Right` by default), in backend order (unsorted).
+  `eigvals((a, Homogeneous))` returns the `(α, β)` pair stacked as `(..., 2, n)` on a
+  row-major device (`(2, n, ...)` on a column-major one) instead of `λ = α / β`; the
+  standard form has `β = 1`. On the CPU BLAS devices all `EigSide` values and both the
+  standard and generalized `Homogeneous` forms are available; on CUDA/HIP only `Right` /
+  `None` and the standard `Homogeneous` form (`β = 1`) are implemented (left/both and
+  generalized requests return `UnImplemented`); `DeviceFaer` provides only `eig(a)`
+  (right eigenvectors) and `eigvals(a)`. The CUDA/HIP standard forms additionally require
+  a vendor runtime that exports `Xgeev`.
 - `rt::linalg::lstsq` (NumPy/SciPy least squares, returning `(x, residuals, rank, s)`)
-  is an RSTSR extension outside the standard; it is implemented by the BLAS
-  devices (on CUDA and HIP as a normal-range thin-`GESVD` + matmul composite,
-  not a vendor `GELSD` driver; see the CUDA linalg docs for its contract).
+  is an RSTSR extension outside the standard; it is implemented by the CPU BLAS
+  devices and CUDA/HIP, with no `DeviceFaer` entry. On CUDA/HIP it uses a
+  normal-range thin-`GESVD` + matmul composite, not a vendor `GELSD` driver;
+  see the CUDA linalg docs for its contract.
 - `rt::linalg::lu` (SciPy `lu` with `p_indices=True`, `A = L[P] @ U`) and the
   factor-reuse pair `rt::linalg::lu_factor` / `rt::linalg::lu_solve` (SciPy
   `lu_factor` / `lu_solve`) are RSTSR extensions beyond the Array API and
-  NumPy; they are implemented by the BLAS devices only.
+  NumPy; they are implemented by the CPU BLAS devices and CUDA/HIP (there are no
+  `DeviceFaer` entries).
 - `rt::linalg::ldl` (SciPy `ldl`, the pivoted block `L D Lᴴ` factorization)
   is an RSTSR extension beyond the Array API and NumPy; it is implemented by
-  the BLAS devices only.
+  the CPU BLAS devices and CUDA/HIP (there is no `DeviceFaer` entry; HIP refuses
+  the complex Hermitian form, and CUDA's complex Hermitian form needs
+  `Xhetrf`/`Xhetrs`).
 - `rt::linalg::schur` (SciPy `schur` with its default `output` and no `sort`,
   the standard Schur decomposition `A = Z T Zᴴ`) is an RSTSR extension beyond
-  the Array API and NumPy; it is implemented by the BLAS devices only.
+  the Array API and NumPy; it is implemented by the CPU BLAS devices only (there
+  is no `DeviceFaer` or CUDA/HIP entry).
 - `rt::linalg::sqrtm` / `logm` / `funm` / `fractional_matrix_power` (SciPy
   `sqrtm` / `logm` / `funm` / `fractional_matrix_power`, the matrix
   functions through the Schur form) are RSTSR extensions beyond the Array
-  API and NumPy; they are implemented by the BLAS devices only.
+  API and NumPy; they are implemented by the CPU BLAS devices only (there is no
+  `DeviceFaer` or CUDA/HIP entry).
 - `rt::linalg::expm` (SciPy `expm`, the matrix exponential by
   scaling-and-squaring) is an RSTSR extension beyond the Array API and
-  NumPy; it is implemented by the BLAS devices only.
+  NumPy; it is implemented by the CPU BLAS devices only (there is no
+  `DeviceFaer` or CUDA/HIP entry).
 - `rt::linalg::cosm` / `sinm` / `tanm` / `coshm` / `sinhm` / `tanhm` (SciPy
   `cosm` / `sinm` / `tanm` / `coshm` / `sinhm` / `tanhm`, the
   trigonometric and hyperbolic matrix functions composed over `expm`) are
-  RSTSR extensions beyond the Array API and NumPy; they are implemented by
-  the BLAS devices only.
+  RSTSR extensions beyond the Array API and NumPy; they are implemented by the
+  CPU BLAS devices only (there is no `DeviceFaer` or CUDA/HIP entry).
 - `rt::linalg::cho_factor` / `rt::linalg::cho_solve` (SciPy `cho_factor` /
   `cho_solve`, the packed Cholesky factor and its triangular solves) are
-  RSTSR extensions beyond the Array API and NumPy; they are implemented by
-  the BLAS devices only.
-- The `rt::linalg::*` functions require the `linalg` cargo feature.
+  RSTSR extensions beyond the Array API and NumPy; they are implemented by the
+  CPU BLAS devices and CUDA/HIP (there are no `DeviceFaer` entries).
+- The builder forms `EighArgs` (`eigh` / `eigvalsh`) and `SVDArgs` (`svd` / `svdvals`)
+  are available on the CPU BLAS devices and CUDA/HIP, not `DeviceFaer`; they take
+  2-D operands only.
+- The `rt::linalg::*` functions require the `linalg` cargo feature together with the
+  corresponding device feature (`faer`, `openblas`, `mkl`, `blis`, `aocl`, `kml`,
+  `accelerate`, `cuda`, or `hip`).
 
 ## Fast Fourier Transform (extensions)
 

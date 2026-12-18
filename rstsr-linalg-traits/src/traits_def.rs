@@ -518,20 +518,19 @@ impl<T> From<PinvResult<T>> for (T, usize) {
     }
 }
 
-/// Relative tolerance for [`pinv`](crate::traits_def::pinv): singular values at
+/// Relative tolerance for [`pinv`]: singular values at
 /// or below `atol + rtol * s_max` are set to zero.
 ///
 /// A scalar carries no device; an array does — so the two cannot share one
 /// representation, and the array's device is checked against the input's before
 /// the pseudoinverse is computed. `None` selects the default `max(M, N) * eps`.
 ///
-/// **Order notice.** The input's two matrix axes are its *leading* axes under a
-/// row-major device but its *trailing* axes under a column-major one; the batch
-/// is whatever remains, and an [`Array`](PinvRtol::Array) tolerance is broadcast
-/// against the batch in that same device order. On a row-major device this is
-/// NumPy's trailing alignment against `shape(x)[:-2]`; on a column-major device
-/// the matrix axes are the right-most and the tolerance aligns from the opposite
-/// end.
+/// **Order notice.** The matrix axes are the last two under `RowMajor` and the
+/// first two under `ColMajor`; all remaining axes form the batch. The batch shape
+/// is therefore `shape(x)[:-2]` under `RowMajor` and `shape(x)[2:]` under
+/// `ColMajor`. An [`Array`](PinvRtol::Array) tolerance broadcasts to that batch
+/// shape with right alignment under `RowMajor` (NumPy's rule) and left alignment
+/// under `ColMajor`.
 ///
 /// `TR` is the input's real scalar type (`T::Real`) and `B` its device. `From`
 /// converts the scalar, array, `()`, and `None` forms, so `pinv((x, 1e-8))` (an
@@ -546,7 +545,8 @@ where
     None,
     /// One tolerance for every matrix — a scalar of the input's real type.
     Float(TR),
-    /// One tolerance per matrix, broadcast against the batch in device order.
+    /// A 0-d tolerance applies to every matrix; any other shape must broadcast
+    /// to the batch shape in device order.
     Array(Tensor<TR, B, IxD>),
 }
 
