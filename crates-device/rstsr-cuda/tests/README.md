@@ -48,7 +48,7 @@ A shared file references its own crate only through the seams each entry's
 (the `Display` device prefix), `crate::host_nd` (row-major host gather) and
 `crate::witness_live`.
 Shared files: `test_allclose`, `test_device_basic`, `test_host_read`,
-`test_indexing`, `test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
+`test_indexing`, `test_isin`, `test_kernels`, `test_linalg_builders`, `test_linalg_entries`,
 `test_linalg_eig`, `test_linalg_lstsq`, `test_matmul_forms`, `test_matmul_naive`,
 `test_matmul_tiled`, `test_ops_wave`, `test_pinned`, `test_reduce_complex`,
 `test_reduce_integer`, `test_searching`, `test_sorting`, `test_tri`.
@@ -62,6 +62,14 @@ tensordot cells run
 on the tensor-contraction engine, so on CUDA they fail hard when `libcutensor`
 is absent; only the HIP build (`rstsr_hip`) compiles in the baseline-probe skip
 for devices whose hipTensor probe declines.
+
+`test_isin` covers the 17-dtype membership sweep against the CPU serial oracle,
+special real values and half/bf16/complex membership, arbitrary public and raw
+layouts with aliasing and both default orders, size routes and sort-tier
+boundaries, grid-stride and broadcast expansion, direct validation errors and
+precedence with canaries, 0-D/huge-empty/huge-broadcast allocation errors,
+foreign streams with pending producers and alloc-trace witnesses. It is shared
+with the HIP entry.
 
 `test_reduce_integer` covers all ten integer dtypes through 64 bits, wrapping
 sum/product (including both split-combine shapes), exact min/max identities,
@@ -184,8 +192,8 @@ nonfinite-`A` cell pins the measured path split by device label: measured CUDA
 toolkits route the eight 2x2 matrix and vector cases through the invalid-`S`
 guard (`guard=8`, `info=12`), while measured HIP sends all 20 cases through
 GESVD `info > 0` (`guard=0`, `info=20`); per-case output, poison and error
-assertions stay strict. At the integrated head `entry_develop` lists 494 tests
-(506 with `alloc_trace`), `entry_linalg_cuda` lists 256 and `--lib` lists 415.
+assertions stay strict. At the integrated head `entry_develop` lists 504 tests
+(517 with `alloc_trace`), `entry_linalg_cuda` lists 256 and `--lib` lists 430.
 
 The symmetric eigensolver files carry no device hook: their cells
 are the BLAS devices' fingerprint values (1024 x 1024; the c64 generalized
@@ -225,7 +233,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (507 tests)
+## Enabled subset (523 tests)
 
 | Category | Shared files |
 |---|---|
@@ -239,6 +247,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
 | `operators` | `test_arithmetic`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_args`, `test_reduce_dtype`, `test_std`, `test_sum`, `test_unraveled_arg`, `test_var` |
 | `searching` | `test_nonzero`, `test_searchsorted` |
+| `set` | `test_isin` |
 | `sorting` | `test_argsort`, `test_sort` |
 | `test_issues` | `issue_83` (`vstack` regression, declared inline in `entry_row_cuda.rs`) |
 | real file | `core_api_get_index`: `get_index`/`get_index_f`/`to_vec` (contiguous, strided, offset) smoke test on CUDA |
@@ -267,7 +276,7 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | `reduction` | `test_unraveled_arg_cpu` | CPU-general layouts (unsorted/gapped caller axes, transposed full reductions, multi-axis negative strides) are outside the CUDA caller-order gate; the enabled `test_unraveled_arg` file covers the common accepted matrix and the hardware suite covers refusals |
 | `indexing` | `test_take_along_axis_sort` | the sort-dependent take tests use host `mapv` and remain in this CPU/Faer-only file so the rest of `test_take_along_axis` is enabled; GPU enablement is deferred even though `sort`/`argsort` are now implemented |
 | `searching` | `test_nonzero_custom` | custom `ExtZero` predicates and `i128`/`u128` are outside the CUDA dtype set; `searchsorted` is implemented and enabled |
-| `set` | all files | `unique_*` and `isin` are not implemented |
+| `set` | `test_unique`, `test_set_custom` | `unique` is not implemented; the custom tests cover CPU-only types (`i128`/`u128` and custom `PartialEq`), while `test_isin` is enabled |
 | `sorting` | `test_sort_custom` | custom-comparator overloads take a host closure; the custom sort tests stay CPU/Faer-only, while the built-in `sort`/`argsort` row files are enabled |
 | `test_issues` | `issue_7`, `issue_77` | not backend-parameterized: `issue_77` hardcodes `DeviceCpuSerial`, `issue_7` uses the device-less `asarray` overloads (`DeviceCpu`); neither exercises the entry device |
 
@@ -404,8 +413,9 @@ the caller to `to_contig` where that helps.
   CPU/Faer-only because its tests use host `mapv`; GPU enablement is deferred
   even though `sort`/`argsort` are implemented; `test_nonzero_custom` is
   excluded because custom `ExtZero` predicates (and `i128`/`u128`) are outside
-  the CUDA dtype set; unique/isin and the host-closure custom sort overloads
-  remain unimplemented. `nonzero` returns coordinates in the device default order;
+  the CUDA dtype set; `unique` and the host-closure custom sort overloads
+  remain unimplemented, while `isin` uses `isin_ops` and is enabled. `nonzero`
+  returns coordinates in the device default order;
   `mask_select` follows that order and writes canonical device-order placement.
 - `index_put` allows repeated indices and keeps the last occurrence in the host
   `indices` list, independent of the device default order; `array_index_assign`
@@ -526,6 +536,30 @@ the caller to `to_contig` where that helps.
   metadata, 3 rounds, watchdog) and alloc-trace witnesses; the GPU-free suite
   includes grid 1024/1025 plan rows and static no-fallback/readback/sort-call/
   divergence source invariants.
+- `isin` returns a fresh `bool` tensor with `x1`'s shape (offset 0, contiguous in
+  the device default order) and treats `x2` as a flat set: `x2`'s shape is
+  ignored and there is no broadcasting. It supports the 17 `CudaSortCmp` dtypes
+  (including complex through the public wrapper); `i128`/`u128` and custom types
+  are compile-time absent. Membership is exact equality: real NaN is unequal to
+  everything, `-0.0 == 0.0`, and complex values compare componentwise so
+  NaN-bearing values never match; `invert` flips the final verdict. `x2` is
+  gathered in device default order through `copy_same_dtype`, sorted with
+  `sort_axes` when `m > 1`, then probed by one `BLOCK = 256` grid-stride binary
+  search using the shared lower-bound helper and comparator equality (0/1/2/3
+  launches for `n1 == 0`, `m == 0`, `m == 1`, `m > 1`). Direct calls validate
+  shape/stride structure, offsets, overlap/extents/bounds and output layout on
+  the host; empty `x1` skips nonempty-input overlap/bounds, and empty `x2` skips
+  `x2` bounds while `x1` is still checked. Huge-empty shapes are accepted by
+  CUDA direct calls; a valid huge broadcast view fails at allocation, with
+  checked byte-size overflow and CUDA out-of-memory mapped to `MemoryError`
+  (other driver allocation failures may surface as `DeviceError`). Nonempty `x2`
+  is ordered before the gather and nonempty `x1`
+  before membership; metadata (`16 * (rank + 1)` bytes) is uploaded
+  asynchronously and unread operands are not guarded. No host fallback, readback,
+  atomics, shared memory, CUB/Thrust or PTX is used. The shared row enables
+  `test_isin` (16 cells); `entry_develop::test_isin` (10 tests, 11 with
+  `alloc_trace`) covers the dtype/layout/route/validation/stream matrix;
+  `--lib` adds 15 `isin` unit tests in the 430-test run.
 - Plain `cumulative_sum`/`cumulative_prod` support integer, `f32`/`f64`, and
   `c32`/`c64` inputs, including `include_initial`. Complex parity is claimed for
   ordinary finite, in-range values with explicit component tolerances for

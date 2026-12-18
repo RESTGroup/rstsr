@@ -282,6 +282,12 @@ pub mod core_func {
         #[path = "test_searchsorted.rs"]
         pub mod test_searchsorted;
     }
+    pub mod set {
+        pub static CATEGORY: &str = "set";
+
+        #[path = "test_isin.rs"]
+        pub mod test_isin;
+    }
     pub mod sorting {
         pub static CATEGORY: &str = "sorting";
 
