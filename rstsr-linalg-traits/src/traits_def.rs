@@ -34,12 +34,12 @@ use rstsr_core::prelude_dev::*;
 duplicate! {
     [
             LinalgAPI            func               func_f             docs;
-   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [];
-   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [];
-   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [];
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix in the packed form that [`cho_solve`] takes.\n\nSee also [`cho_factor`]."]];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [#[doc = "Solves a Hermitian (or real symmetric) positive-definite system `A x = b` from the Cholesky factor produced by [`cho_factor`].\n\nSee also [`cho_solve`]."]];
+   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix, or a stack of such matrices.\n\nSee also [`cholesky`]."]];
    [CosmAPI           ] [cosm            ] [cosm_f            ] [];
    [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
-   [DetAPI            ] [det             ] [det_f             ] [];
+   [DetAPI            ] [det             ] [det_f             ] [#[doc = "Computes the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`det`]."]];
    [EigAPI            ] [eig             ] [eig_f             ] [];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
@@ -47,31 +47,31 @@ duplicate! {
    [ExpmAPI           ] [expm            ] [expm_f            ] [];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
    [FunmAPI           ] [funm            ] [funm_f            ] [];
-   [InvAPI            ] [inv             ] [inv_f             ] [];
-   [LdlAPI            ] [ldl             ] [ldl_f             ] [];
+   [InvAPI            ] [inv             ] [inv_f             ] [#[doc = "Computes the inverse of a square matrix, or of every matrix of a stack.\n\nSee also [`inv`]."]];
+   [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = "Computes the LDL factorization of a symmetric or Hermitian matrix, or a stack of such matrices.\n\nSee also [`ldl`]."]];
    [LogmAPI           ] [logm            ] [logm_f            ] [];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
-   [LuAPI             ] [lu              ] [lu_f             ] [];
-   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [];
-   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [];
-   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [];
-   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [];
+   [LuAPI             ] [lu              ] [lu_f             ] [#[doc = "Computes the LU decomposition with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu`]."]];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = "Computes the packed LU factorization with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu_factor`]."]];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [#[doc = "Solves a linear system from an LU factorization produced by [`lu_factor`] or [`lu`].\n\nSee also [`lu_solve`]."]];
+   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [#[doc = "Computes the norm of a matrix, or of every matrix of a stack.\n\nSee also [`matrix_norm`]."]];
+   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [#[doc = "Raises a square matrix to an integer power, or every matrix of a stack to that power.\n\nSee also [`matrix_power`]."]];
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
    [PinvAPI           ] [pinv            ] [pinv_f            ] [];
-   [QrAPI             ] [qr              ] [qr_f              ] [];
+   [QrAPI             ] [qr              ] [qr_f              ] [#[doc = "Computes the QR factorization of a matrix, or of every matrix of a stack.\n\nSee also [`qr`]."]];
    [SchurAPI          ] [schur           ] [schur_f           ] [];
-   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [];
+   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = "Computes the sign and the natural logarithm of the absolute value of the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`slogdet`]."]];
    [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
    [SinmAPI           ] [sinm            ] [sinm_f            ] [];
-   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [];
-   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [];
-   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [];
+   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [#[doc = "Solves a general square linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_general`]."]];
+   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = "Solves a symmetric or Hermitian system `A x = b`, or a stack of such systems.\n\nSee also [`solve_symmetric`]."]];
+   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = "Solves a triangular linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_triangular`]."]];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
    [SVDAPI            ] [svd             ] [svd_f             ] [];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
    [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
    [TanmAPI           ] [tanm            ] [tanm_f            ] [];
-   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [];
+   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = "Computes the vector norm of a tensor along the chosen axes.\n\nSee also [`vector_norm`]."]];
     ]
     docs
     pub trait LinalgAPI<Inp> {
@@ -89,12 +89,12 @@ duplicate! {
 duplicate! {
     [
             LinalgAPI            func               func_f             docs;
-   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [];
-   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [];
-   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [];
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix in the packed form that [`cho_solve`] takes.\n\nSee also [`cho_factor`]."]];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [#[doc = "Solves a Hermitian (or real symmetric) positive-definite system `A x = b` from the Cholesky factor produced by [`cho_factor`].\n\nSee also [`cho_solve`]."]];
+   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [#[doc = "Computes the Cholesky factorization of a Hermitian (or real symmetric) positive-definite matrix, or a stack of such matrices.\n\nSee also [`cholesky`]."]];
    [CosmAPI           ] [cosm            ] [cosm_f            ] [];
    [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
-   [DetAPI            ] [det             ] [det_f             ] [];
+   [DetAPI            ] [det             ] [det_f             ] [#[doc = "Computes the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`det`]."]];
    [EigAPI            ] [eig             ] [eig_f             ] [];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = "Returns the eigenvalues and eigenvectors of a real symmetric or complex Hermitian matrix, or a stack of such matrices.\n\nSee also [`eigh`]."]];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
@@ -102,31 +102,31 @@ duplicate! {
    [ExpmAPI           ] [expm            ] [expm_f            ] [];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
    [FunmAPI           ] [funm            ] [funm_f            ] [];
-   [InvAPI            ] [inv             ] [inv_f             ] [];
-   [LdlAPI            ] [ldl             ] [ldl_f             ] [];
+   [InvAPI            ] [inv             ] [inv_f             ] [#[doc = "Computes the inverse of a square matrix, or of every matrix of a stack.\n\nSee also [`inv`]."]];
+   [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = "Computes the LDL factorization of a symmetric or Hermitian matrix, or a stack of such matrices.\n\nSee also [`ldl`]."]];
    [LogmAPI           ] [logm            ] [logm_f            ] [];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
-   [LuAPI             ] [lu              ] [lu_f             ] [];
-   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [];
-   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [];
-   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [];
-   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [];
+   [LuAPI             ] [lu              ] [lu_f             ] [#[doc = "Computes the LU decomposition with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu`]."]];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = "Computes the packed LU factorization with partial pivoting of a matrix, or of every matrix of a stack.\n\nSee also [`lu_factor`]."]];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [#[doc = "Solves a linear system from an LU factorization produced by [`lu_factor`] or [`lu`].\n\nSee also [`lu_solve`]."]];
+   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [#[doc = "Computes the norm of a matrix, or of every matrix of a stack.\n\nSee also [`matrix_norm`]."]];
+   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [#[doc = "Raises a square matrix to an integer power, or every matrix of a stack to that power.\n\nSee also [`matrix_power`]."]];
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
    [PinvAPI           ] [pinv            ] [pinv_f            ] [];
-   [QrAPI             ] [qr              ] [qr_f              ] [];
+   [QrAPI             ] [qr              ] [qr_f              ] [#[doc = "Computes the QR factorization of a matrix, or of every matrix of a stack.\n\nSee also [`qr`]."]];
    [SchurAPI          ] [schur           ] [schur_f           ] [];
-   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [];
+   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = "Computes the sign and the natural logarithm of the absolute value of the determinant of a square matrix, or of every matrix of a stack.\n\nSee also [`slogdet`]."]];
    [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
    [SinmAPI           ] [sinm            ] [sinm_f            ] [];
-   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [];
-   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [];
-   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [];
+   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [#[doc = "Solves a general square linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_general`]."]];
+   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = "Solves a symmetric or Hermitian system `A x = b`, or a stack of such systems.\n\nSee also [`solve_symmetric`]."]];
+   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = "Solves a triangular linear system `A x = b`, or a stack of such systems.\n\nSee also [`solve_triangular`]."]];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
    [SVDAPI            ] [svd             ] [svd_f             ] [];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
    [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
    [TanmAPI           ] [tanm            ] [tanm_f            ] [];
-   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [];
+   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = "Computes the vector norm of a tensor along the chosen axes.\n\nSee also [`vector_norm`]."]];
     ]
     docs
     pub fn func_f<Args, Inp>(args: Args) -> Result<<Args as LinalgAPI<Inp>>::Out>
@@ -140,12 +140,12 @@ duplicate! {
 duplicate! {
     [
             LinalgAPI            func               func_f             docs;
-   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [];
-   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [];
-   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [];
+   [ChoFactorAPI      ] [cho_factor      ] [cho_factor_f      ] [#[doc = include_str!("docs/cho_factor.md")]];
+   [ChoSolveAPI       ] [cho_solve       ] [cho_solve_f       ] [#[doc = include_str!("docs/cho_solve.md")]];
+   [CholeskyAPI       ] [cholesky        ] [cholesky_f        ] [#[doc = include_str!("docs/cholesky.md")]];
    [CosmAPI           ] [cosm            ] [cosm_f            ] [];
    [CoshmAPI          ] [coshm           ] [coshm_f           ] [];
-   [DetAPI            ] [det             ] [det_f             ] [];
+   [DetAPI            ] [det             ] [det_f             ] [#[doc = include_str!("docs/det.md")]];
    [EigAPI            ] [eig             ] [eig_f             ] [];
    [EighAPI           ] [eigh            ] [eigh_f            ] [#[doc = include_str!("docs/eigh.md")]];
    [EigvalsAPI        ] [eigvals         ] [eigvals_f         ] [];
@@ -153,31 +153,31 @@ duplicate! {
    [ExpmAPI           ] [expm            ] [expm_f            ] [];
    [FractionalMatrixPowerAPI] [fractional_matrix_power] [fractional_matrix_power_f] [];
    [FunmAPI           ] [funm            ] [funm_f            ] [];
-   [InvAPI            ] [inv             ] [inv_f             ] [];
-   [LdlAPI            ] [ldl             ] [ldl_f             ] [];
+   [InvAPI            ] [inv             ] [inv_f             ] [#[doc = include_str!("docs/inv.md")]];
+   [LdlAPI            ] [ldl             ] [ldl_f             ] [#[doc = include_str!("docs/ldl.md")]];
    [LogmAPI           ] [logm            ] [logm_f            ] [];
    [LstsqAPI          ] [lstsq           ] [lstsq_f           ] [];
-   [LuAPI             ] [lu              ] [lu_f             ] [];
-   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [];
-   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [];
-   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [];
-   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [];
+   [LuAPI             ] [lu              ] [lu_f             ] [#[doc = include_str!("docs/lu.md")]];
+   [LuFactorAPI       ] [lu_factor       ] [lu_factor_f       ] [#[doc = include_str!("docs/lu_factor.md")]];
+   [LuSolveAPI        ] [lu_solve        ] [lu_solve_f        ] [#[doc = include_str!("docs/lu_solve.md")]];
+   [MatrixNormAPI     ] [matrix_norm     ] [matrix_norm_f     ] [#[doc = include_str!("docs/matrix_norm.md")]];
+   [MatrixPowerAPI    ] [matrix_power    ] [matrix_power_f    ] [#[doc = include_str!("docs/matrix_power.md")]];
    [MatrixRankAPI     ] [matrix_rank     ] [matrix_rank_f     ] [];
    [PinvAPI           ] [pinv            ] [pinv_f            ] [];
-   [QrAPI             ] [qr              ] [qr_f              ] [];
+   [QrAPI             ] [qr              ] [qr_f              ] [#[doc = include_str!("docs/qr.md")]];
    [SchurAPI          ] [schur           ] [schur_f           ] [];
-   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [];
+   [SLogDetAPI        ] [slogdet         ] [slogdet_f         ] [#[doc = include_str!("docs/slogdet.md")]];
    [SinhmAPI          ] [sinhm           ] [sinhm_f           ] [];
    [SinmAPI           ] [sinm            ] [sinm_f            ] [];
-   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [];
-   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [];
-   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [];
+   [SolveGeneralAPI   ] [solve_general   ] [solve_general_f   ] [#[doc = include_str!("docs/solve_general.md")]];
+   [SolveSymmetricAPI ] [solve_symmetric ] [solve_symmetric_f ] [#[doc = include_str!("docs/solve_symmetric.md")]];
+   [SolveTriangularAPI] [solve_triangular] [solve_triangular_f] [#[doc = include_str!("docs/solve_triangular.md")]];
    [SqrtmAPI          ] [sqrtm           ] [sqrtm_f           ] [];
    [SVDAPI            ] [svd             ] [svd_f             ] [];
    [SVDvalsAPI        ] [svdvals         ] [svdvals_f         ] [];
    [TanhmAPI          ] [tanhm           ] [tanhm_f           ] [];
    [TanmAPI           ] [tanm            ] [tanm_f            ] [];
-   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [];
+   [VectorNormAPI     ] [vector_norm     ] [vector_norm_f     ] [#[doc = include_str!("docs/vector_norm.md")]];
     ]
     docs
     pub fn func<Args, Inp>(args: Args) -> <Args as LinalgAPI<Inp>>::Out
@@ -680,21 +680,46 @@ impl<X, Res, Rank, S> From<LstsqResult<X, Res, Rank, S>> for (X, Res, Rank, S) {
 /// Result of an LDL factorization: the permuted unit triangular outer factor
 /// `lu`, the block diagonal `d` and the row permutation `perm`.
 ///
-/// The SciPy `ldl` convention: `A = lu @ d @ luᴴ` (or `lu @ d @ luᵀ` for a
-/// complex symmetric input, `hermitian = false`) and `lu[perm, :]` is unit
-/// lower (or upper) triangular. With `N` the matrix size, `lu` and `d` have
-/// shape `(..., N, N)` and `perm` `(..., N)`, 0-based; under a column-major
-/// device the matrix axes lead. `d` carries 1x1 and 2x2 blocks (Hermitian,
-/// or symmetric for `hermitian = false`) in factored order. A slice whose
-/// `D` has an exactly-zero pivot factors completely: the result is
-/// singular, not an error.
+/// One type describes the result of [`ldl`] in the SciPy `ldl` convention:
+/// `A = lu @ d @ luᴴ`, or `A = lu @ d @ luᵀ` for a complex symmetric input
+/// (`hermitian = false`). `lu[perm, :]` is the unit triangular outer factor:
+/// lower triangular when `uplo` is [`Lower`](rstsr_common::flags::Lower), upper triangular when it
+/// is [`Upper`](rstsr_common::flags::Upper), and zero outside that triangle. `lu` itself is dense;
+/// before the row permutation is applied it is in general neither unit-diagonal
+/// nor triangular.
 ///
-/// The fields are public; `(LU, D, Perm)` converts both ways.
+/// With `N` the matrix size, `lu` and `d` have the shape of the input: `(..., N,
+/// N)` under a [`RowMajor`](rstsr_common::flags::RowMajor) device and `(N, N, ...)` under a
+/// [`ColMajor`](rstsr_common::flags::ColMajor) one. `perm` has one axis fewer than the input: `(..., N)`
+/// under [`RowMajor`](rstsr_common::flags::RowMajor) and `(N, ...)` under [`ColMajor`](rstsr_common::flags::ColMajor). It holds
+/// 0-based row indices of dtype `usize`.
+///
+/// `d` is dense and zero outside its blocks. It carries 1x1 and 2x2 blocks in
+/// factored order: Hermitian blocks (real diagonal, conjugate off-diagonals)
+/// for a complex Hermitian input, and symmetric blocks for a complex symmetric
+/// one.
+///
+/// Ownership: all three fields are freshly allocated, and none of them aliases
+/// the input. The input `a` of [`ldl`] is scratch: a read-only input is copied,
+/// an owned or in-order mutable input is overwritten, and an off-order mutable
+/// input is left untouched.
+///
+/// A slice whose `d` has an exactly-zero pivot factors completely: the result
+/// is singular, not an error.
+///
+/// # Tuple conversions
+///
+/// `LdlResult<LU, D, Perm>` converts to and from the tuple `(LU, D, Perm)` in
+/// both directions. Both conversions are infallible.
 ///
 /// See also [`ldl`], [`solve_symmetric`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct LdlResult<LU, D, Perm> {
+    /// The permuted outer factor; `lu[perm, :]` is unit triangular.
     pub lu: LU,
+    /// The block diagonal factor, dense and zero outside its 1x1 and 2x2 blocks.
     pub d: D,
+    /// The 0-based row permutation, dtype `usize`.
     pub perm: Perm,
 }
 
@@ -717,22 +742,43 @@ impl<LU, D, Perm> From<LdlResult<LU, D, Perm>> for (LU, D, Perm) {
 /// Result of an LU decomposition: the row permutation, the unit lower
 /// trapezoidal factor `L` and the upper trapezoidal `U`.
 ///
-/// `A = L[P] @ U`, equivalently `A = Π L U` where `Π` is the permutation
-/// matrix with `Π[i, p[i]] = 1` (the SciPy `lu(a, p_indices=True)`
-/// convention). With `K = min(M, N)`, `p` has shape `(..., M)`, `l` `(..., M,
-/// K)` and `u` `(..., K, N)` under a row-major device; under a column-major
-/// device the matrix axes lead.
+/// One type describes every form of [`lu`]: `A = L[P] @ U`, equivalently
+/// `A = Π L U` where `Π` is the permutation matrix with `Π[i, p[i]] = 1` (the
+/// SciPy `lu(a, p_indices=True)` convention). With `K = min(M, N)`, `p` has
+/// shape `(..., M)`, `l` `(..., M, K)` and `u` `(..., K, N)` under a
+/// [`RowMajor`](rstsr_common::flags::RowMajor) device; under a [`ColMajor`](rstsr_common::flags::ColMajor) device the matrix
+/// axes lead and `p` has shape `(M, ...)`.
 ///
-/// One type describes every form of [`lu`]: `p` is `None` for the `permute_l`
-/// form, whose `l` is the already permuted `Π L`, so that `A = L @ U`. The
-/// fields are public; the struct converts into `(P, L, U)` when `p` is
-/// present and into `(L, U)` when it is `None` (each panics on the other
-/// input).
+/// - `p` holds 0-based row indices of dtype `usize`. Row `i` of `Π L` is row `p[i]` of `L`.
+/// - `l` is unit lower trapezoidal: the diagonal entries are `1`, and the rows beyond `K` hold the
+///   multipliers of the eliminated rows.
+/// - `u` is upper trapezoidal.
+/// - In the `permute_l` form of [`lu`], `p` is `None` and `l` is the already permuted `Π L`, so
+///   that `A = L @ U`. `Π L` is not triangular in general.
+///
+/// Ownership: all three fields are freshly allocated, and none of them aliases
+/// the input. The input `a` of [`lu`] is scratch: a read-only input is left
+/// untouched, an owned or in-order mutable input is overwritten with the packed
+/// factors, and an off-order mutable input is left untouched.
+///
+/// # Tuple conversions
+///
+/// - `LuResult<P, L, U>` converts to and from `(P, L, U)` in both directions, infallibly.
+/// - `LuResult<Option<P>, L, U>` converts to `(P, L, U)`. This panics when `p` is `None` (the
+///   `permute_l` form); convert to `(L, U)` instead.
+/// - `LuResult<Option<P>, L, U>` converts to `(L, U)`. This panics when `p` is present, because the
+///   two-tuple would drop the permutation; convert to `(P, L, U)` instead.
+///
+/// The struct has no derives of its own; its fields are public.
 ///
 /// See also [`lu`], [`LuFactorResult`], [`lu_solve`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct LuResult<P, L, U> {
+    /// The 0-based row permutation, or `None` for the `permute_l` form.
     pub p: P,
+    /// The unit lower trapezoidal factor, or `Π L` for the `permute_l` form.
     pub l: L,
+    /// The upper trapezoidal factor.
     pub u: U,
 }
 
@@ -782,17 +828,38 @@ impl<P, L, U> From<LuResult<Option<P>, L, U>> for (L, U) {
 
 /// Result of a packed LU factorization: the factors `lu` in one matrix and the pivot indices `piv`.
 ///
-/// The SciPy `lu_factor` convention. `lu` has shape `(..., M, N)` and holds
-/// `U` in its upper triangle (diagonal included) and the multipliers of the
-/// unit lower trapezoidal `L` below it. `piv` has shape `(..., min(M, N))`
-/// and lists, 0-based, the row that was interchanged with row `i` at step
-/// `i`. Together they are the packed factor form that [`lu_solve`] takes.
+/// One type describes the result of [`lu_factor`] in the SciPy `lu_factor`
+/// convention. Together the two fields are the packed factor form that
+/// [`lu_solve`] takes.
 ///
-/// The fields are public; `(LU, Piv)` converts both ways.
+/// - `lu` has the shape and dtype of the input, `(..., M, N)` under a
+///   [`RowMajor`](rstsr_common::flags::RowMajor) device and `(M, N, ...)` under a
+///   [`ColMajor`](rstsr_common::flags::ColMajor) one. It holds `U` in its upper triangle (diagonal
+///   included) and the multipliers of the unit lower trapezoidal `L` strictly below it; the unit
+///   diagonal of `L` is not stored.
+/// - `piv` holds 0-based indices of dtype `usize`, `K = min(M, N)` per slice: `(..., K)` under
+///   [`RowMajor`](rstsr_common::flags::RowMajor) and `(K, ...)` under
+///   [`ColMajor`](rstsr_common::flags::ColMajor). Entry `i` is the row that was interchanged with
+///   row `i` at step `i`. This is a swap sequence, not the row permutation `p` of [`LuResult`].
+///
+/// Ownership: `piv` is always freshly allocated. `lu` is freshly allocated for a
+/// read-only input; for an owned or mutable input it is that input, factored in
+/// place or through a work buffer that is written back.
+///
+/// A singular input is not an error: the factorization completes and `lu`
+/// carries an exactly zero pivot.
+///
+/// # Tuple conversions
+///
+/// `LuFactorResult<LU, Piv>` converts to and from the tuple `(LU, Piv)` in both
+/// directions. Both conversions are infallible.
 ///
 /// See also [`lu_factor`], [`lu_solve`], [`LuResult`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct LuFactorResult<LU, Piv> {
+    /// The packed factors: `U` on and above the diagonal, the multipliers of `L` below it.
     pub lu: LU,
+    /// The 0-based pivot swap sequence, dtype `usize`.
     pub piv: Piv,
 }
 
@@ -814,18 +881,38 @@ impl<LU, Piv> From<LuFactorResult<LU, Piv>> for (LU, Piv) {
 
 /// The packed result of [`cho_factor`], the SciPy `cho_factor` object.
 ///
-/// `c` has shape `(..., N, N)` (row-major device) or `(N, N, ...)`
-/// (column-major device); the Cholesky factor of each square slice sits in
-/// its `uplo` triangle, and `uplo` says which. The other triangle is zero for
-/// an immutable input (the SciPy default), and keeps the input's values when
-/// an owned or mutable input was factored in place. [`cho_solve`] reads only
-/// the `uplo` triangle of `c`.
+/// One type describes the result of [`cho_factor`], which [`cho_solve`] takes
+/// directly.
 ///
-/// The fields are public; `(C, FlagUpLo)` converts both ways.
+/// - `c` has the shape and dtype of the input: `(..., N, N)` under a
+///   [`RowMajor`](rstsr_common::flags::RowMajor) device and `(N, N, ...)` under a
+///   [`ColMajor`](rstsr_common::flags::ColMajor) one. The Cholesky factor of each square slice sits
+///   in its `uplo` triangle. The other triangle is zero when the input was read-only, and keeps the
+///   input's values when an owned or mutable input was factored (in place or through a work
+///   buffer).
+/// - `uplo` is the resolved triangle, [`Lower`](rstsr_common::flags::Lower) or
+///   [`Upper`](rstsr_common::flags::Upper), never an absent value: it is the flag that was passed,
+///   or the device-order default of [`cho_factor`].
+///
+/// [`cho_solve`] reads only the `uplo` triangle of `c`, so the content of the
+/// other triangle never affects a solve.
+///
+/// Ownership: `c` is freshly allocated, and contiguous in device order, for a
+/// read-only input. For an owned or mutable input, `c` is that input, factored
+/// in place or through a work buffer that is written back, and it keeps the
+/// caller's layout.
+///
+/// # Tuple conversions
+///
+/// `ChoFactorResult<C>` converts to and from the tuple `(C, FlagUpLo)` in both
+/// directions. Both conversions are infallible.
 ///
 /// See also [`cho_factor`], [`cho_solve`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct ChoFactorResult<C> {
+    /// The packed factor, with the factor in the `uplo` triangle.
     pub c: C,
+    /// The triangle that holds the factor.
     pub uplo: FlagUpLo,
 }
 
@@ -845,8 +932,37 @@ impl<C> From<ChoFactorResult<C>> for (C, FlagUpLo) {
 
 /* #region slogdet */
 
+/// Result of [`slogdet`]: the sign of the determinant and the natural
+/// logarithm of its absolute value.
+///
+/// The two fields satisfy `det = sign * exp(logabsdet)`.
+///
+/// - `sign` has the dtype of the input: `1`, `-1` or `0` for a real input, and a unit-modulus
+///   complex number (the phase of the determinant) or `0` for a complex input.
+/// - `logabsdet` has the real dtype of the input, for a real and for a complex input alike.
+///
+/// Both fields have the batch shape of the input: a 0-d tensor for a single
+/// matrix, and one value per stack element otherwise. They are freshly
+/// allocated, and neither aliases the input, which [`slogdet`] never modifies.
+///
+/// A singular matrix is reported differently by the devices: Faer gives
+/// `sign = 0` and `logabsdet = -inf` when a pivot is exactly zero, a CPU BLAS
+/// device raises, and CUDA/HIP poison the failed slice by default. [`slogdet`]
+/// documents the conditions.
+///
+/// # Tuple conversions
+///
+/// `SLogDetResult<S, L>` converts to and from the tuple `(S, L)` in both
+/// directions. Both conversions are infallible.
+///
+/// The struct has no derives of its own; its fields are public.
+///
+/// See also [`slogdet`], [`det`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct SLogDetResult<S, L> {
+    /// The sign (real) or phase (complex) of the determinant.
     pub sign: S,
+    /// The natural logarithm of the absolute value of the determinant.
     pub logabsdet: L,
 }
 
@@ -904,9 +1020,40 @@ pub type SVDArgs<'a, B, T> = SVDArgs_Builder<'a, B, T>;
 
 /* #region qr */
 
-/// QR factorization result: the orthogonal/unitary `Q` and upper-triangular `R`.
+/// Result of [`qr`]: the orthogonal (or unitary) factor `Q` and the
+/// upper-trapezoidal factor `R`, with `A = Q R`.
+///
+/// With `M`-by-`N` slices and `K = min(M, N)`:
+///
+/// - in the reduced mode, `q` has shape `(..., M, K)` and `r` `(..., K, N)`;
+/// - in the complete mode, `q` has shape `(..., M, M)` and `r` `(..., M, N)`.
+///
+/// Under a [`ColMajor`](rstsr_common::flags::ColMajor) device the matrix axes lead. For a wide or
+/// square matrix the two modes have the same shapes. For a tall matrix, the
+/// complete `q` has `M - K` additional orthonormal columns and the complete `r`
+/// has `M - K` zero rows below the first `K`.
+///
+/// `q` and `r` have the dtype of the input and are always freshly allocated;
+/// neither aliases the input.
+///
+/// `Q` is not unique: the sign of a real column of `Q`, the phase of a complex
+/// one, and the additional columns of the complete mode are backend choices, and
+/// the diagonal of `R` is not normalized. [`qr`] documents how to compare
+/// factors.
+///
+/// # Tuple conversions
+///
+/// `QrResult<Q, R>` converts to and from the tuple `(Q, R)` in both directions.
+/// Both conversions are infallible.
+///
+/// The struct has no derives of its own; its fields are public.
+///
+/// See also [`qr`], [`QrMode`].
+#[allow(rustdoc::redundant_explicit_links)]
 pub struct QrResult<Q, R> {
+    /// The orthogonal (real) or unitary (complex) factor.
     pub q: Q,
+    /// The upper-trapezoidal factor.
     pub r: R,
 }
 
@@ -923,11 +1070,20 @@ impl<Q, R> From<QrResult<Q, R>> for (Q, R) {
 }
 
 /// The [`qr`] factorization mode, named by the array-API string `'reduced'`
-/// (default) or `'complete'`. Both the faer device and the BLAS devices
-/// implement these two modes.
+/// (default) or `'complete'`.
+///
+/// `DeviceFaer`, the CPU BLAS devices and CUDA/HIP implement both modes. The
+/// shapes of `q` and `r` in each mode are documented on [`QrResult`].
+///
+/// `QrMode` also parses from a string, which [`qr`] accepts in place of the
+/// enum: `"reduced"` and `"complete"`, in lower case. Any other string, such as
+/// `"full"`, `"economic"` or `"r"`, is refused with `InvalidValue`. The
+/// `R`-only, raw and pivoting modes of NumPy and SciPy have no counterpart.
 ///
 /// `#[non_exhaustive]`: only these two modes exist today, but further modes can
 /// be added without a breaking change.
+///
+/// See also [`qr`], [`QrResult`].
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum QrMode {
@@ -1079,6 +1235,16 @@ where
 /// (`'fro'` for [`matrix_norm`], `2` for [`vector_norm`]), so the same value
 /// names different orders in the two operations. `P` holds a numeric order;
 /// `vector_norm` accepts any real `p`, `matrix_norm` only `±1`/`±2`.
+///
+/// The string forms accept exactly `"fro"` and `"nuc"`, in lower case; `"inf"`
+/// is not a valid string. Write the infinite orders as `f64::INFINITY`,
+/// `f64::NEG_INFINITY`, [`NormOrd::Inf`] or [`NormOrd::NegInf`]. A numeric
+/// order given as an `isize` (a bare integer literal infers `isize`) or an
+/// `f64` (including the two infinities) converts to the enum through
+/// `TryFrom`; an integer of another type does not. `()`, `None` and `Some(())`
+/// convert to [`NormOrd::None`]. `FromStr` parses the two strings.
+///
+/// See also [`MatrixNormArgs`], [`VectorNormArgs`].
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub enum NormOrd {
     /// The operation's own default order (`'fro'` for matrices, `2` for vectors).
@@ -1098,7 +1264,7 @@ pub enum NormOrd {
 
 impl NormOrd {
     /// Resolve to a [`matrix_norm`] order: `None` becomes [`NormOrd::Fro`], and a
-    /// numeric order outside `±1`/`±2` is rejected.
+    /// numeric order outside `±1`/`±2` is rejected with `InvalidValue`.
     pub fn resolve_matrix(self) -> Result<Self> {
         match self {
             NormOrd::None => Ok(NormOrd::Fro),
@@ -1109,7 +1275,7 @@ impl NormOrd {
     }
 
     /// Resolve to a [`vector_norm`] order: `None` becomes the `2`-norm, and the
-    /// matrix-only orders (`'fro'`/`'nuc'`) are rejected.
+    /// matrix-only orders (`'fro'`/`'nuc'`) are rejected with `InvalidValue`.
     pub fn resolve_vector(self) -> Result<Self> {
         match self {
             NormOrd::None => Ok(NormOrd::P(2.0)),
@@ -1173,18 +1339,49 @@ impl TryFrom<f64> for NormOrd {
 }
 
 /// Arguments for [`matrix_norm`]: the norm order and `keepdims`.
+///
+/// `matrix_norm((a, args))` accepts any type that converts into this struct:
+/// `()` and `None` for the defaults, a bare `bool` as `keepdims`, a [`NormOrd`]
+/// or the `&str`, `isize` and `f64` spellings of an order (a bare integer
+/// literal infers `isize`), any of those paired with a `bool` in a tuple, and
+/// this struct itself. There is no axis field: the matrix axes follow the
+/// device default order. `FromStr` parses `"fro"` and `"nuc"`.
+///
+/// `Default` is the Frobenius norm without `keepdims`.
+///
+/// See also [`matrix_norm`], [`NormOrd`], [`VectorNormArgs`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MatrixNormArgs {
+    /// The norm order; `None` resolves to the Frobenius norm.
     pub ord: NormOrd,
+    /// Whether the two matrix axes are kept as size-one axes.
     pub keepdims: bool,
 }
 
 /// Arguments for [`vector_norm`]: the norm order, the axis or axes to reduce
 /// (`AxesIndex::None` reduces all of them), and `keepdims`.
+///
+/// `vector_norm((a, args))` accepts any type that converts into this struct:
+/// `()` and `None` for the defaults, a bare `bool` as `keepdims`, a [`NormOrd`]
+/// or the `&str`, `isize` and `f64` spellings of an order (a bare integer
+/// literal infers `isize`), any of those paired with a `bool`, any of those
+/// paired with an `AxesIndex<isize>`, any of those in a three-tuple with an
+/// `AxesIndex<isize>` and a `bool`, and this struct itself. The axes element
+/// must already be an `AxesIndex<isize>` value such as
+/// `AxesIndex::Val(0)`, `AxesIndex::from([0, 2])` or `AxesIndex::None`; a bare
+/// integer or list does not convert in that position. `FromStr` parses `"fro"`
+/// and `"nuc"`, which the call then refuses.
+///
+/// `Default` is the 2-norm over all axes without `keepdims`.
+///
+/// See also [`vector_norm`], [`NormOrd`], [`MatrixNormArgs`].
 #[derive(Debug, Clone)]
 pub struct VectorNormArgs {
+    /// The norm order; `None` resolves to the 2-norm.
     pub ord: NormOrd,
+    /// The axes to reduce; `AxesIndex::None` reduces all of them.
     pub axes: AxesIndex<isize>,
+    /// Whether each reduced axis is kept as a size-one axis.
     pub keepdims: bool,
 }
 

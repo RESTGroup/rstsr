@@ -149,3 +149,167 @@ diagonal. No uniform diagonal rule is claimed for Faer's standard forms or
 CUDA. HIP zeroes the imaginary part of the packed `a` diagonal before both
 standard and generalized solves; generalized `b` is not canonicalized. Callers
 must pass a matrix whose referenced triangle is exactly symmetric or Hermitian.
+
+## `cholesky` / `cho_factor` / `solve_symmetric` / `solve_triangular`: default triangle follows the device order
+
+- **numpy / scipy:** `numpy.linalg.cholesky(a, /, *, upper=False)` defaults to
+  the lower factor; `scipy.linalg.cholesky(a, lower=False)`,
+  `scipy.linalg.cho_factor(a, lower=False)`, `scipy.linalg.solve(..., lower=False)`
+  and `scipy.linalg.solve_triangular(a, b, lower=False)` default to the upper
+  one (NumPy v2.5.2, `numpy/linalg/_linalg.py`; SciPy commit `dcd1437`,
+  `scipy/linalg/_decomp_cholesky.py` and `scipy/linalg/_basic.py`).
+- **rstsr:** `cholesky`, `cho_factor`, `solve_symmetric` and `solve_triangular`
+  anchors, `tests/doc_draft/cholesky.rs` (`doc_cholesky_default_uplo_faer`),
+  `tests/doc_draft/cho_factor.rs` (`doc_cho_factor_stack_orders_openblas`),
+  `tests/doc_draft/solve_symmetric.rs` (`doc_solve_symmetric_uplo_orders_openblas`),
+  `tests/doc_draft/solve_triangular.rs` (`doc_solve_triangular_default_uplo_by_order_faer`)
+- **tag:** intentional
+- **status:** accepted
+
+An omitted `uplo` resolves to `Lower` on a `RowMajor` device and `Upper` on a
+`ColMajor` one (`src/ref_impl_blas.rs`, `src/blas_impl/cho_factor.rs`,
+`src/faer_impl/cholesky.rs`, `src/faer_impl/solve_triangular.rs`). A port that
+relies on the NumPy or SciPy default must pass `uplo` explicitly on a
+column-major device. `solve_triangular` has no NumPy or Array API counterpart;
+it is an RSTSR extension.
+
+## `ldl`: the default triangle is always lower
+
+- **numpy / scipy:** `scipy.linalg.ldl(A, lower=True, hermitian=True, ...)`
+  defaults to the lower triangle (SciPy commit `dcd1437`,
+  `scipy/linalg/_decomp_ldl.py`).
+- **rstsr:** `ldl` anchor, `tests/doc_draft/ldl.rs`
+  (`doc_ldl_stacked_orders_openblas`, `doc_ldl_complex_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+Unlike the other symmetric families, an omitted `uplo` is `Lower` under both
+device orders (`src/blas_impl/ldl.rs`). For a complex Hermitian input with a
+nonzero imaginary part on the diagonal, SciPy issues a `ComplexWarning` and
+RSTSR ignores the imaginary part silently. `ldl` has no NumPy or Array API
+counterpart.
+
+## `det` / `slogdet` / `inv` / `matrix_power`: a singular matrix is not uniformly zero or an error
+
+- **numpy / scipy:** `numpy.linalg.det` returns `0` and `numpy.linalg.slogdet`
+  returns `(0, -inf)` for a singular matrix; `numpy.linalg.inv` and
+  `numpy.linalg.matrix_power` with a negative exponent raise `LinAlgError`
+  (NumPy v2.5.2, `numpy/linalg/_linalg.py` and
+  `numpy/linalg/tests/test_linalg.py::TestDet.test_zero`).
+- **rstsr:** `det`, `slogdet`, `inv` and `matrix_power` anchors,
+  `tests/doc_draft/det.rs` (`doc_det_singular_faer`, `doc_det_refusals`),
+  `tests/doc_draft/slogdet.rs` (`doc_slogdet_singular_faer`, `doc_slogdet_refusals`),
+  `tests/doc_draft/inv.rs` (`doc_inv_singular_devices`),
+  `tests/doc_draft/matrix_power.rs` (`doc_matrix_power_singular_devices`)
+- **tag:** intentional
+- **status:** accepted
+
+On CPU BLAS devices an exactly singular matrix is reported as `InvalidValue`
+from LAPACK `GETRF`. On Faer it is not an error: `det` can return zero, a
+negative zero or `NaN`, `slogdet` usually returns `(0, -inf)` (an all-zero
+matrix gives `(NaN, NaN)`), and `inv` and a negative `matrix_power` return
+non-finite entries. On CUDA/HIP the failed slice is NaN-filled and recorded in
+the stream poison slot by default, and raises only with `linalg_check_info`.
+The docstrings state the per-device behavior instead of promising a uniform
+rule.
+
+## `cho_solve` / `lu_solve` / `solve_general` / `solve_symmetric` / `solve_triangular`: the right-hand side form is rank-relative on CPU BLAS devices
+
+- **numpy / scipy:** NumPy 2.x and SciPy fix the core rank of `b` (one axis for a
+  vector, two for a matrix) and broadcast the remaining batch axes, so a 2-D
+  `b` is one matrix shared by every stacked `a` and a 1-D `b` broadcasts over
+  the stack (NumPy v2.5.2, `numpy/linalg/_linalg.py`; SciPy commit `dcd1437`,
+  `scipy/linalg/_decomp_cholesky.py`, `scipy/linalg/_decomp_lu.py`,
+  `scipy/linalg/_basic.py`).
+- **rstsr:** `cho_solve`, `lu_solve`, `solve_general`, `solve_symmetric` and
+  `solve_triangular` anchors, `tests/doc_draft/cho_solve.rs`
+  (`doc_cho_solve_stack_orders_openblas`), `tests/doc_draft/lu_solve.rs`
+  (`doc_lu_solve_stack_openblas`), `tests/doc_draft/solve_general.rs`
+  (`doc_solve_general_backend_rhs_rank_rules`),
+  `tests/doc_draft/solve_triangular.rs` (`doc_solve_triangular_backend_rhs_rank_rules`)
+- **tag:** intentional
+- **status:** accepted
+
+On CPU BLAS devices and CUDA/HIP, `b` must have the rank of `a` (matrix form) or
+one axis fewer (vector form) (`src/stack.rs`). Next to stacked factors a 2-D `b`
+is therefore a batch of vectors, and a 1-D `b` is refused; sharing one matrix
+needs a size-one batch axis. On Faer only a 1-D `b` is the vector form, and it
+broadcasts over a stacked `a` (`src/faer_impl/batch.rs`). The docstrings name
+the forms that mean the same thing on every device.
+
+## `lu` / `lu_factor` / `lu_solve`: a SciPy-only family with RSTSR-specific forms
+
+- **numpy / scipy:** SciPy has `lu(a, permute_l=False, overwrite_a=False,
+  check_finite=True, p_indices=False)`, `lu_factor(a, overwrite_a=False,
+  check_finite=True)` and `lu_solve(lu_and_piv, b, trans=0, overwrite_b=False,
+  check_finite=True)` (SciPy commit `dcd1437`, `scipy/linalg/_decomp_lu.py`).
+  NumPy and the Array API have none of them.
+- **rstsr:** `lu`, `lu_factor` and `lu_solve` anchors, `tests/doc_draft/lu.rs`
+  (`doc_lu_primary_openblas`, `doc_lu_permute_l_openblas`),
+  `tests/doc_draft/lu_factor.rs` (`doc_lu_factor_singular_openblas`),
+  `tests/doc_draft/lu_solve.rs` (`doc_lu_solve_matrix_and_trans_openblas`)
+- **tag:** intentional
+- **status:** accepted
+
+`lu` returns row indices only, which is SciPy's `p_indices=True` form. The
+`p` of `lu` is a row permutation while the `piv` of `lu_factor` is a swap
+sequence. `lu_factor` is silent on a singular matrix where SciPy issues a
+`LinAlgWarning`. `lu_solve` applies the pivot swaps and two `?TRSM` solves
+instead of LAPACK `?GETRS`, takes a `FlagTrans` value instead of `0`/`1`/`2`,
+and refuses the conjugate-only variant. None of the three is implemented on
+`DeviceFaer`.
+
+## `qr`: mode names and default differ from SciPy
+
+- **numpy / scipy:** `numpy.linalg.qr(a, mode='reduced')` and the Array API
+  `qr(x, /, *, mode='reduced')` use `'reduced'` and `'complete'` (NumPy v2.5.2;
+  Array API 2025.12 extension). `scipy.linalg.qr(a, ..., mode='full',
+  pivoting=False, ...)` uses `'full'`, `'economic'`, `'r'` and `'raw'`, and
+  defaults to `'full'` (SciPy commit `dcd1437`, `scipy/linalg/_decomp_qr.py`).
+- **rstsr:** `qr` anchor and `QrMode`, `tests/doc_draft/qr.rs`
+  (`doc_qr_primary_faer`, `doc_qr_tall_modes_faer`, `doc_qr_modes_and_conversions`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR follows NumPy and the Array API: `'reduced'` (the default) and
+`'complete'`. It has no `R`-only, raw or pivoting mode, and returns a
+`QrResult` instead of a tuple. The diagonal of `R` is not normalized, so `Q`
+is unique only up to a sign or phase per column, as in NumPy and SciPy.
+
+## `matrix_norm` / `vector_norm`: order spellings and empty inputs
+
+- **numpy / scipy:** `numpy.linalg.matrix_norm(x, /, *, keepdims=False,
+  ord='fro')` accepts `'f'`, `'fro'`, `'nuc'`, `±1`, `±2` and `±inf`, and raises
+  for the minimum-based orders of an empty matrix;
+  `numpy.linalg.vector_norm(x, /, *, axis=None, keepdims=False, ord=2)` takes
+  `axis` and `ord` independently, and raises for `-inf` on an empty input
+  (NumPy v2.5.2, `numpy/linalg/_linalg.py` and
+  `numpy/linalg/tests/test_linalg.py`).
+- **rstsr:** `matrix_norm` and `vector_norm` anchors, `NormOrd`,
+  `MatrixNormArgs` and `VectorNormArgs`, `tests/doc_draft/matrix_norm.rs`
+  (`doc_matrix_norm_orders_faer`, `doc_matrix_norm_refusals_faer`),
+  `tests/doc_draft/vector_norm.rs` (`doc_vector_norm_orders_faer`,
+  `doc_vector_norm_spellings_faer`)
+- **tag:** intentional
+- **status:** accepted
+
+RSTSR accepts only `"fro"` and `"nuc"` as strings (no `'f'`, no `"inf"`), and
+an explicit axis of `vector_norm` needs an `AxesIndex<isize>` value together
+with an order. An input with a zero-size axis returns zero for every order on
+every device, which is a deliberate divergence from NumPy
+(`src/faer_impl/norm.rs`, `src/blas_impl/norm.rs`). The matrix axes of
+`matrix_norm` follow the device default order.
+
+## `matrix_power`: the exponent is an `isize` and the call is a tuple
+
+- **numpy / scipy:** `numpy.linalg.matrix_power(a, n)` takes an arbitrary
+  Python integer and raises `TypeError` at run time for a non-integer exponent
+  (NumPy v2.5.2, `numpy/linalg/_linalg.py`).
+- **rstsr:** `matrix_power` anchor, `tests/doc_draft/matrix_power.rs`
+  (`doc_matrix_power_basic_faer`)
+- **tag:** intentional
+- **status:** accepted
+
+`matrix_power((a, n))` takes an `isize` exponent, so an exponent of another
+integer type is a compile-time error rather than a run-time one, and there is
+no two-argument spelling.

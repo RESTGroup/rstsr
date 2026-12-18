@@ -1,7 +1,41 @@
 #![cfg(feature = "faer")]
 
+#[path = "doc_draft/cho_factor.rs"]
+mod cho_factor;
+#[path = "doc_draft/cho_solve.rs"]
+mod cho_solve;
+#[path = "doc_draft/cholesky.rs"]
+mod cholesky;
+#[path = "doc_draft/det.rs"]
+mod det;
 #[path = "doc_draft/eigh.rs"]
 mod eigh;
 
 #[path = "doc_draft/eigvalsh.rs"]
 mod eigvalsh;
+#[path = "doc_draft/inv.rs"]
+mod inv;
+#[path = "doc_draft/ldl.rs"]
+mod ldl;
+#[path = "doc_draft/lu.rs"]
+mod lu;
+#[path = "doc_draft/lu_factor.rs"]
+mod lu_factor;
+#[path = "doc_draft/lu_solve.rs"]
+mod lu_solve;
+#[path = "doc_draft/matrix_norm.rs"]
+mod matrix_norm;
+#[path = "doc_draft/matrix_power.rs"]
+mod matrix_power;
+#[path = "doc_draft/qr.rs"]
+mod qr;
+#[path = "doc_draft/slogdet.rs"]
+mod slogdet;
+#[path = "doc_draft/solve_general.rs"]
+mod solve_general;
+#[path = "doc_draft/solve_symmetric.rs"]
+mod solve_symmetric;
+#[path = "doc_draft/solve_triangular.rs"]
+mod solve_triangular;
+#[path = "doc_draft/vector_norm.rs"]
+mod vector_norm;
