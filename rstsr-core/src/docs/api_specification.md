@@ -191,8 +191,8 @@ Device is designed to be able extended by other crates. The above devices [`Devi
 | Type | Identifier | Minimal Description |
 |--|--|--|
 | module | [error][rstsr_common::error] | Error handling in RSTSR. |
-| enum | [`Error`] | Error type in RSTSR. |
-| alias | [`Result<E>`][rstsr_common::error::Result] | Result type in RSTSR. |
+| struct | [`Error`] | Error type in RSTSR. |
+| alias | [`Result<T>`][rstsr_common::error::Result] | Result type in RSTSR. |
 
 ### Flags
 

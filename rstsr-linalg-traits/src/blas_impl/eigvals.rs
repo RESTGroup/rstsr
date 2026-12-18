@@ -10,9 +10,8 @@
 //! unsorted, shaped `(..., M)` — or `(..., 2, M)` holding `(alpha, beta)` with
 //! the [`Homogeneous`] marker (`beta` identically `1` for the standard
 //! problem; the generalized eigenvalues are `alpha / beta`). This follows
-//! SciPy's `eigvals`, except that the result is complex in every case: SciPy
-//! and NumPy return real-typed eigenvalues when a real input has a real
-//! spectrum. A vanishing `beta` gives `inf` (`nan` for `alpha = beta = 0`).
+//! SciPy's `eigvals`. A vanishing `beta` gives `inf` (`nan` for
+//! `alpha = beta = 0`).
 //!
 //! The drivers run with both eigenvector flags off (`GEEV`/`GGEV` values
 //! only). The inputs are consumed as scratch (see [`eig`](crate::linalg_auto_impl::eig) for the

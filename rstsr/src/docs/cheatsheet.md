@@ -42,7 +42,7 @@ use rstsr::prelude::*;
 | `a.flags.c_contiguous` | `a.c_contig()` | Row-major contiguous |
 | `a.flags.f_contiguous` | `a.f_contig()` | Column-major contiguous |
 | `a.size` | `a.size()` | Total number of elements |
-| `a.dtype` | `a.dtype()` | Element data type |
+| `a.dtype` | (none) | Not available: dtype is the generic parameter `T` of `Tensor<T, B, D>`; there is no runtime dtype method |
 | `a.ctypes.data` | `a.raw().as_ptr().add(a.offset())` | Pointer to the first element |
 
 ## Tensor creation
@@ -274,7 +274,7 @@ given axes; the `_with_args` suffix takes a `ReduceArgs` group `(axes, keepdims)
 | NumPy | RSTSR | Description |
 |--|--|--|
 | `np.allclose(a, b)` | `a.allclose(&b, None)` | Element-wise closeness within a tolerance |
-| `np.array_equal(a, b)` | `a == b` (on `1`-element views) | Exact equality of contents |
+| `np.array_equal(a, b)` | (none) | Not available: compare 1-D `to_vec()` values, or use `allclose` with zero tolerances |
 
 ## Where to go next
 

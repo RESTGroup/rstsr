@@ -14,9 +14,9 @@
 //! given (`beta` is identically `1` for the standard problem; the generalized
 //! eigenvalues are `alpha / beta`).
 //!
-//! This follows SciPy's `eig`, except that the result is complex in every
-//! case: SciPy and NumPy return real-typed eigenvalues and eigenvectors when a
-//! real input has a real spectrum. Standard eigenvectors are `GEEV`'s (unit
+//! This follows SciPy's `eig`, except that the eigenvectors are always
+//! complex: SciPy casts them to a real dtype when a real input has a real
+//! spectrum. Standard eigenvectors are `GEEV`'s (unit
 //! 2-norm, largest component real); generalized ones are rescaled to unit
 //! 2-norm on both sides. A vanishing `beta` gives `inf` (`nan` for
 //! `alpha = beta = 0`; its form is decided per matrix slice).

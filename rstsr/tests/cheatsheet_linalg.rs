@@ -183,4 +183,7 @@ fn matrix_power_rank_norm() {
     let v = rt::tensor_from_nested!([3.0, 4.0], &device);
     let vnorm: f64 = rt::linalg::vector_norm(&v).to_scalar();
     assert!((vnorm - 5.0).abs() < 1e-12);
+    // infinity norm of [3, 4] is max(|3|, |4|) = 4
+    let vnorm_inf: f64 = rt::linalg::vector_norm((&v, f64::INFINITY)).to_scalar();
+    assert!((vnorm_inf - 4.0).abs() < 1e-12);
 }

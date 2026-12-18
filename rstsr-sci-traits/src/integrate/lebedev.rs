@@ -19,7 +19,7 @@ use rstsr_core::prelude_dev::*;
 
 /// Lebedev quadrature rule generation.
 ///
-/// This function should be called in this way: `lebedev_rule::<SomeDevice>(n)`.
+/// This function should be called in this way: `lebedev_rule(n, &device)`.
 ///
 /// # Arguments
 ///
@@ -71,7 +71,7 @@ use rstsr_core::prelude_dev::*;
 /// | 113 | 4334 |
 /// | 119 | 4802 |
 /// | 125 | 5294 |
-/// | 131 | 5802 |
+/// | 131 | 5810 |
 pub fn lebedev_rule<B>(n: usize, device: &B) -> LebedevQuad<B>
 where
     B: DeviceAPI<f64> + LebedevRuleAPI,

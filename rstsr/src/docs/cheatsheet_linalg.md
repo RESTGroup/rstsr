@@ -83,7 +83,7 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
 | `np.linalg.matrix_power(a, 2)` | `rt::linalg::matrix_power((&a, 2))` | Integer matrix power |
 | `np.linalg.matrix_rank(a)` | `rt::linalg::matrix_rank(&a)` | Rank (number of non-zero singular values) |
 | `np.linalg.matrix_norm(a, ord)` | `rt::linalg::matrix_norm((&a, ord))` | Matrix norm (`'fro'`, `1`, `2`, `'nuc'`, ...) |
-| `np.linalg.norm(a, ord)` (vector) | `rt::linalg::vector_norm((&a, ord))` | Vector norm (`1`, `2`, `'inf'`, ...) |
+| `np.linalg.norm(a, ord)` (vector) | `rt::linalg::vector_norm((&a, ord))` | Vector norm (`1`, `2`, `f64::INFINITY`, ...; numeric infinity, not `'inf'`) |
 
 ## `DeviceFaer` backend notes
 
@@ -175,10 +175,9 @@ Note `A` is the **first** argument (RSTSR solves `A x = B`), matching SciPy.
   (`eig((&a, &b, side))`, `eigvals((&a, &b))`), the `EigSide` selections
   (`EigSide::Left` / `Both` / `None`) and the `Homogeneous` `(α, β)` spectrum are
   **BLAS-only**. The eigenvalues are always complex and unsorted on both
-  backends (NumPy and SciPy return real arrays for a real spectrum); the
-  generalized eigenvectors are rescaled to unit 2-norm (as SciPy does). On the
-  BLAS devices the inputs are consumed as scratch: an in-order owned or
-  mutable input is destroyed when its batch needs no broadcast.
+  backends; the generalized eigenvectors are rescaled to unit 2-norm (as SciPy
+  does). On the BLAS devices the inputs are consumed as scratch: an in-order
+  owned or mutable input is destroyed when its batch needs no broadcast.
 - **`schur`** (SciPy `schur` with its default `output` and no `sort`, LAPACK
   `GEES`) is **BLAS-only**: there is no `DeviceFaer` entry. `schur(&a)` returns
   `SchurResult { t, z, sdim }` with `A = z t zᴴ` (real input: the real Schur

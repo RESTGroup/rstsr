@@ -165,7 +165,8 @@ def linalg_blocks():
           matrix_power=np.linalg.matrix_power(np.array([[1.0, 2.0], [3.0, 4.0]]), 2),
           rank=np.linalg.matrix_rank(np.array([[1.0, 2.0], [2.0, 4.0]])),
           frobenius=np.linalg.norm(np.array([[1.0, 2.0], [3.0, 4.0]]), "fro"),
-          vector_norm=np.linalg.norm(np.array([3.0, 4.0])))
+          vector_norm=np.linalg.norm(np.array([3.0, 4.0])),
+          vector_norm_inf=np.linalg.norm(np.array([3.0, 4.0]), np.inf))
 
 
 def main():
