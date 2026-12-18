@@ -1,3 +1,6 @@
+//! Reshape a tensor to a compatible shape without copying: [`to_compatible_shape`] and its
+//! variants.
+
 use crate::prelude_dev::*;
 
 /* #region into_compatible_shape */
@@ -71,6 +74,10 @@ where
 ///
 /// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
 ///
+/// Which shapes are compatible depends on the order: it is the `order` argument when one is
+/// given, and the device default order when `order` is `None`. Because this function never
+/// copies, an incompatible pair of shape and order is an error rather than a rearrangement.
+///
 /// </div>
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
@@ -93,8 +100,8 @@ where
 /// - `shape`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - The new shape of the tensor.
-///   - Can be a single integer, or a list/tuple of integers.
-///   - Negative values are supported and indicate counting dimensions from the back.
+///   - At most one entry may be `-1`, which is inferred from the total number of elements. No other
+///     negative value is accepted.
 ///   - Overloads:
 ///
 ///     - integer: 1-D shape with a single dimension.
@@ -105,13 +112,15 @@ where
 ///
 ///   - The indexing order for reading and writing the tensor.
 ///   - [`RowMajor`] and [`ColMajor`] are supported.
-///   - By default, the device's default order is used.
+///   - `None`: the device default order is used.
 ///
 /// # Returns
 ///
 /// - [`TensorView<'_, T, B, IxD>`]
 ///
 ///   - A view of the tensor with the new shape.
+///   - The view keeps the offset of the input and may alias a larger backing buffer; it is not
+///     required to be contiguous.
 ///
 /// # Examples
 ///
@@ -125,10 +134,10 @@ where
 /// let a = rt::arange((24, &device)).into_shape([4, 6]);
 /// // Split a dimension: (4, 6) -> (2, 2, 6) - layout compatible
 /// let b = a.to_compatible_shape([2, 2, 6], RowMajor);
-/// assert_eq!(b.shape(), &[2, 2, 6]);
+/// # assert_eq!(b.shape(), &[2, 2, 6]);
 /// ```
 ///
-/// Reshape a tensor when the layout is not compatible will panic (or use the falling variant
+/// Reshape a tensor when the layout is not compatible will panic (or use the fallible variant
 /// `to_compatible_shape_f` to handle the error):
 ///
 /// ```rust
@@ -143,26 +152,23 @@ where
 /// assert!(a.to_compatible_shape_f([4 * 6, 9], RowMajor).is_err());
 /// ```
 ///
-/// # Overload List
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// Both `shape` and `order` accept several input kinds:
-///
-/// - `shape`: a single integer — a 1-D shape; or a list/tuple of integers (`[2, 2, 6]` / `(2, 2,
-///   6)`) — an N-D shape. Negative values count dimensions from the back.
-/// - `order`: a [`FlagOrder`] ([`RowMajor`] / [`ColMajor`]) or `None` — the device default order
-///   (no order argument applied).
+/// On a column-major device, the same tensor is compatible with the other shape, and an explicit
+/// [`RowMajor`] argument on it is compatible with neither:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((6, &device));
-/// println!("{:?}", a.to_compatible_shape([2, 3], RowMajor).shape()); // list shape, explicit order
-/// // [2, 3]
-/// println!("{:?}", a.to_compatible_shape(6, None).shape()); // integer shape, order = None (device default)
-/// // [6]
-/// # assert_eq!(a.to_compatible_shape([2, 3], RowMajor).shape(), &[2, 3]);
-/// # assert_eq!(a.to_compatible_shape(6, None).shape(), &[6]);
+/// # device.set_default_order(ColMajor);
+/// let a = rt::arange((288, &device)).into_shape([4, 8, 9]).into_slice((.., 0..6, ..));
+/// // layout compatible under ColMajor
+/// assert!(a.to_compatible_shape_f([4 * 6, 9], ColMajor).is_ok());
+/// // layout incompatible under ColMajor
+/// assert!(a.to_compatible_shape_f([4, 6 * 9], ColMajor).is_err());
+/// // neither merge is compatible when reading in the other order
+/// assert!(a.to_compatible_shape_f([4, 6 * 9], RowMajor).is_err());
+/// assert!(a.to_compatible_shape_f([4 * 6, 9], RowMajor).is_err());
 /// ```
 ///
 /// # Notes of API accordance
@@ -178,8 +184,11 @@ where
 ///
 /// # Panics
 ///
-/// Panics if the tensor cannot be reshaped to the specified shape with the given order
-/// without copying data.
+/// - Panics if the tensor cannot be reshaped to the specified shape with the given order without
+///   copying data.
+/// - Panics if the shape is invalid: more than one `-1`, a negative value other than `-1`, a `-1`
+///   that does not divide the total number of elements, or a shape whose size differs from the size
+///   of the input.
 ///
 /// For a fallible version, use [`to_compatible_shape_f`].
 ///
@@ -272,7 +281,7 @@ where
 
 /* #region reshape_assume_contig (deprecated) */
 
-/// Assuming contiguous array, reshapes an array without changing its data (falling variant).
+/// Assuming contiguous array, reshapes an array without changing its data (fallible variant).
 ///
 /// See also [`to_shape_assume_contig`].
 #[deprecated(since = "0.6.2", note = "Use `into_compatible_shape_f` instead with explicit order argument")]
@@ -308,8 +317,8 @@ where
 /// Assuming contiguous array, reshapes an array without changing its data.
 ///
 /// Returns a view of the tensor with the new shape, assuming the tensor is contiguous.
-/// This function may return c-contiguous or f-contiguous array depending on
-/// crate feature `col_major`.
+/// This function returns a c-contiguous or f-contiguous view depending on the default order of
+/// the device.
 ///
 /// <div class="warning">
 ///
@@ -323,8 +332,8 @@ where
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
 ///
-///   - The input tensor. Must be contiguous (c-contiguous or f-contiguous depending on crate
-///     feature `col_major`).
+///   - The input tensor. Must be contiguous in the default order of the device (c-contiguous under
+///     [`RowMajor`], f-contiguous under [`ColMajor`]).
 ///
 /// - `shape`: `D2`
 ///
@@ -342,10 +351,9 @@ where
 /// Panics if
 ///
 /// - The number of elements in the new shape does not match the original tensor.
-/// - The tensor is not contiguous in the expected order (c-contiguous by default, or f-contiguous
-///   if `col_major` feature is enabled).
+/// - The tensor is not contiguous in the default order of the device.
 ///
-/// # Migration Guide
+/// # Migration guide
 ///
 /// ```ignore
 /// // Before
@@ -373,7 +381,7 @@ where
     into_shape_assume_contig_f(tensor.view(), shape).rstsr_unwrap()
 }
 
-/// Assuming contiguous array, reshapes an array without changing its data (falling variant).
+/// Assuming contiguous array, reshapes an array without changing its data (fallible variant).
 ///
 /// See also [`to_shape_assume_contig`].
 #[deprecated(since = "0.6.2", note = "Use `to_compatible_shape_f` instead with explicit order argument")]
@@ -431,7 +439,7 @@ where
         into_shape_assume_contig(self.view(), shape)
     }
 
-    /// Assuming contiguous array, reshapes an array without changing its data (falling variant).
+    /// Assuming contiguous array, reshapes an array without changing its data (fallible variant).
     ///
     /// See also [`to_shape_assume_contig`].
     #[deprecated(since = "0.6.2", note = "Use `to_compatible_shape_f` instead with explicit order argument")]
@@ -455,7 +463,7 @@ where
         into_shape_assume_contig(self.view(), shape)
     }
 
-    /// Assuming contiguous array, reshapes an array without changing its data (falling variant).
+    /// Assuming contiguous array, reshapes an array without changing its data (fallible variant).
     ///
     /// See also [`to_shape_assume_contig`].
     #[deprecated(since = "0.6.2", note = "Use `to_compatible_shape_f` instead with explicit order argument")]
@@ -479,7 +487,7 @@ where
         into_shape_assume_contig(self, shape)
     }
 
-    /// Assuming contiguous array, reshapes an array without changing its data (falling variant).
+    /// Assuming contiguous array, reshapes an array without changing its data (fallible variant).
     ///
     /// See also [`to_shape_assume_contig`].
     #[deprecated(since = "0.6.2", note = "Use `into_compatible_shape_f` instead with explicit order argument")]

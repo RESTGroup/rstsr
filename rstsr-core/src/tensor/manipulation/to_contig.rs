@@ -1,3 +1,6 @@
+//! Convert a tensor to a contiguous or preferred layout: [`to_contig`], [`to_prefer`], and their
+//! variants.
+
 use crate::prelude_dev::*;
 
 /* #region to_contig */
@@ -53,6 +56,8 @@ where
 /// padded-singleton tensor is returned as a view; the singleton-axis strides of
 /// a viewed result are reset, making the layout the usual contiguous one.
 ///
+/// The `order` argument, not the device default order, decides the layout of the result.
+///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
 /// # Parameters
@@ -82,13 +87,13 @@ where
 /// // Create a non-contiguous tensor to contiguous
 /// let a = rt::arange((12, &device)).into_shape([3, 4]);
 /// let sliced = a.i((.., slice!(None, None, 2))); // Every other column
-/// println!("layout of sliced tensor: {:?}", sliced.layout());
+/// println!("{:?}", sliced.layout());
 /// // 2-Dim (dyn), contiguous: Custom
 /// // shape: [3, 2], stride: [4, 2], offset: 0
 ///
 /// // Convert to C-contiguous
 /// let contig = sliced.to_contig(RowMajor);
-/// println!("Contiguous layout: {:?}", contig.layout());
+/// println!("{:?}", contig.layout());
 /// // 2-Dim (dyn), contiguous: Cc
 /// // shape: [3, 2], stride: [2, 1], offset: 0
 /// ```
@@ -103,12 +108,12 @@ where
 /// let reshaped = rt::arange((15, &device)).into_shape([3, 5]);
 /// let parent = reshaped.to_contig(ColMajor);
 /// let a = parent.i((.., 0..1)); // shape [3, 1], stride [1, 3]
-/// println!("a layout: {:?}", a.layout());
+/// println!("{:?}", a.layout());
 /// // 2-Dim (dyn), contiguous: CcFf
 /// // shape: [3, 1], stride: [1, 3], offset: 0
 ///
 /// let b = a.to_contig(RowMajor); // no copy; stride reset to [1, 1]
-/// println!("b layout: {:?}", b.layout());
+/// println!("{:?}", b.layout());
 /// // 2-Dim (dyn), contiguous: CcFf
 /// // shape: [3, 1], stride: [1, 1], offset: 0
 /// # assert!(!b.is_owned());
@@ -121,6 +126,18 @@ where
 ///   allocation error).
 ///
 /// For a fallible version, use [`to_contig_f`].
+///
+/// # Notes of API accordance
+///
+/// - NumPy: `ascontiguousarray(a, dtype=None, ...)` ([`numpy.ascontiguousarray`](https://numpy.org/doc/stable/reference/generated/numpy.ascontiguousarray.html))
+/// - NumPy: `asfortranarray(a, dtype=None, ...)` ([`numpy.asfortranarray`](https://numpy.org/doc/stable/reference/generated/numpy.asfortranarray.html))
+/// - RSTSR: `tensor.to_contig(order)` or `rt::to_contig(&tensor, order)`
+///
+/// NumPy selects C or Fortran order by the function called, while RSTSR takes the order as a
+/// [`FlagOrder`] argument. RSTSR returns a [`TensorCow`], which borrows the input when the input
+/// is already contiguous in the requested order and owns a fresh copy otherwise. NumPy's
+/// `ascontiguousarray` and `asfortranarray` also pass `ndmin=1`, so a zero-dimensional input
+/// becomes one-dimensional there, while RSTSR keeps the shape.
 ///
 /// # See also
 ///
@@ -293,7 +310,7 @@ where
 
 /* #region to_prefer */
 
-/// Convert tensor to preferred layout if not already contiguous.
+/// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
 ///
 /// See also [`to_prefer`].
 pub fn change_prefer_f<'a, R, T, B, D>(
@@ -312,11 +329,17 @@ where
     }
 }
 
-/// Convert tensor to preferred layout if not already contiguous.
+/// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
 ///
-/// This function checks if the tensor is already contiguous with the specified order.
-/// If it is, a view is returned without copying data. Otherwise, data is copied to
-/// a new contiguous layout.
+/// This function checks whether the layout of the tensor already prefers the specified order
+/// ([`TensorBase::c_prefer`] for [`RowMajor`], [`TensorBase::f_prefer`] for [`ColMajor`]). If it
+/// does, a view of the input is returned without copying data and without changing its strides.
+/// Otherwise, data is copied to a new contiguous layout in the specified order.
+///
+/// Preference is weaker than contiguity: it only requires the strides of the non-singleton axes
+/// to be ordered for an iteration in the specified order, with a unit innermost stride, so a
+/// layout with gaps between rows still prefers that order. Use [`to_contig`] when the result must
+/// be contiguous.
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
@@ -334,7 +357,8 @@ where
 ///
 /// - [`TensorCow<'_, T, B, D>`](TensorCow)
 ///
-///   - A view (if already contiguous) or an owned tensor (if data was copied).
+///   - A view of the input if its layout already prefers the requested order; otherwise a newly
+///     allocated contiguous copy.
 ///
 /// # Examples
 ///
@@ -342,15 +366,22 @@ where
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// // C-contiguous tensor stays as view
-/// let a = rt::tensor_from_nested!([[1, 2], [3, 4], [5, 6]], &device);
-/// let result = rt::to_prefer(&a, RowMajor);
-/// assert!(!result.is_owned());
+/// let a = rt::arange((12, &device)).into_shape([4, 3]);
+/// let rows = a.i((slice!(None, None, 2), ..)); // every other row
+/// println!("{:?}", rows.stride());
+/// // [6, 1]
 ///
-/// // Transposed (non-contiguous) tensor gets copied
-/// let transposed = a.t();
-/// let result = rt::to_prefer(&transposed, RowMajor);
-/// assert!(result.is_owned());
+/// // the strides are already ordered for row-major iteration: no copy
+/// let preferred = rows.to_prefer(RowMajor);
+/// println!("{:?}", preferred.stride());
+/// // [6, 1]
+///
+/// // the layout has gaps, so contiguity requires a copy
+/// let contig = rows.to_contig(RowMajor);
+/// println!("{:?}", contig.stride());
+/// // [3, 1]
+/// # assert!(!preferred.is_owned());
+/// # assert!(contig.is_owned());
 /// ```
 ///
 /// # Panics
@@ -359,6 +390,15 @@ where
 ///   allocation error).
 ///
 /// For a fallible version, use [`to_prefer_f`].
+///
+/// # Notes of API accordance
+///
+/// - NumPy: `ascontiguousarray(a, dtype=None, ...)` ([`numpy.ascontiguousarray`](https://numpy.org/doc/stable/reference/generated/numpy.ascontiguousarray.html))
+/// - NumPy: `asfortranarray(a, dtype=None, ...)` ([`numpy.asfortranarray`](https://numpy.org/doc/stable/reference/generated/numpy.asfortranarray.html))
+/// - RSTSR: `tensor.to_prefer(order)` or `rt::to_prefer(&tensor, order)`
+///
+/// The preference test is RSTSR's own notion of a layout that iterates well in the requested
+/// order; NumPy has no direct counterpart of the weaker-than-contiguous check.
 ///
 /// # See also
 ///
@@ -372,7 +412,7 @@ where
 /// - [`reshape`]: Change the shape of a tensor without changing its data layout (returns
 ///   copy-on-write tensor, view or necessarily clone). Reshape function inputs shape instead of
 ///   layout.
-/// - [`to_contig`]: Always converts to contiguous layout regardless of current layout.
+/// - [`to_contig`]: Always converts to a contiguous layout in the requested order.
 ///
 /// ## Variants of this function
 ///
@@ -395,7 +435,7 @@ where
     to_prefer_f(tensor, order).rstsr_unwrap()
 }
 
-/// Convert tensor to preferred layout if not already contiguous.
+/// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
 ///
 /// See also [`to_prefer`].
 pub fn to_prefer_f<R, T, B, D>(tensor: &TensorAny<R, T, B, D>, order: FlagOrder) -> Result<TensorCow<'_, T, B, D>>
@@ -407,7 +447,7 @@ where
     change_prefer_f(tensor.view(), order)
 }
 
-/// Convert tensor to preferred layout if not already contiguous.
+/// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
 ///
 /// See also [`to_prefer`].
 pub fn into_prefer_f<'a, R, T, B, D>(tensor: TensorAny<R, T, B, D>, order: FlagOrder) -> Result<Tensor<T, B, D>>
@@ -425,7 +465,7 @@ where
     change_prefer_f(tensor, order).map(|v| v.into_owned())
 }
 
-/// Convert tensor to preferred layout if not already contiguous.
+/// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
 ///
 /// See also [`to_prefer`].
 pub fn change_prefer<'a, R, T, B, D>(tensor: TensorAny<R, T, B, D>, order: FlagOrder) -> TensorCow<'a, T, B, D>
@@ -437,7 +477,7 @@ where
     change_prefer_f(tensor, order).rstsr_unwrap()
 }
 
-/// Convert tensor to preferred layout if not already contiguous.
+/// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
 ///
 /// See also [`to_prefer`].
 pub fn into_prefer<'a, R, T, B, D>(tensor: TensorAny<R, T, B, D>, order: FlagOrder) -> Tensor<T, B, D>
@@ -462,7 +502,7 @@ where
     T: Clone,
     B: DeviceAPI<T> + DeviceCreationAnyAPI<T>,
 {
-    /// Convert tensor to preferred layout if not already contiguous.
+    /// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
     ///
     /// See also [`to_prefer`].
     pub fn to_prefer(&self, order: FlagOrder) -> TensorCow<'_, T, B, D>
@@ -472,7 +512,7 @@ where
         to_prefer(self, order)
     }
 
-    /// Convert tensor to preferred layout if not already contiguous.
+    /// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
     ///
     /// See also [`to_prefer`].
     pub fn to_prefer_f(&self, order: FlagOrder) -> Result<TensorCow<'_, T, B, D>>
@@ -482,7 +522,7 @@ where
         to_prefer_f(self, order)
     }
 
-    /// Convert tensor to preferred layout if not already contiguous.
+    /// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
     ///
     /// See also [`to_prefer`].
     pub fn into_prefer_f(self, order: FlagOrder) -> Result<Tensor<T, B, D>>
@@ -493,7 +533,7 @@ where
         into_prefer_f(self, order)
     }
 
-    /// Convert tensor to preferred layout if not already contiguous.
+    /// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
     ///
     /// See also [`to_prefer`].
     pub fn into_prefer(self, order: FlagOrder) -> Tensor<T, B, D>
@@ -504,7 +544,7 @@ where
         into_prefer(self, order)
     }
 
-    /// Convert tensor to preferred layout if not already contiguous.
+    /// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
     ///
     /// See also [`to_prefer`].
     pub fn change_prefer_f(self, order: FlagOrder) -> Result<TensorCow<'a, T, B, D>>
@@ -514,7 +554,7 @@ where
         change_prefer_f(self, order)
     }
 
-    /// Convert tensor to preferred layout if not already contiguous.
+    /// Convert tensor to a contiguous layout, unless the input already prefers the requested order.
     ///
     /// See also [`to_prefer`].
     pub fn change_prefer(self, order: FlagOrder) -> TensorCow<'a, T, B, D>

@@ -11,6 +11,8 @@ pub mod tensordot;
 pub mod vecdot;
 
 pub mod exports {
+    //! Re-exports of the promotion-compatible linear algebra functions.
+
     use super::*;
 
     pub use cross::*;

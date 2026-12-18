@@ -1,3 +1,5 @@
+//! Vector dot product along specified axes: [`vecdot`] and its variants.
+
 use crate::prelude_dev::*;
 use core::mem::transmute;
 
@@ -39,7 +41,20 @@ where
 /// where the sum is over the axis or axes specified by `axes_pair` (default:
 /// last axis) and where $\overline{a_i}$ denotes the complex conjugate if $a_i$
 /// is complex and the identity otherwise.
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// When both operands have the same number of free (non-contracted) axes, the result is identical
+/// under both orders. When they differ in rank, the free axes are aligned from the last axis
+/// under [`RowMajor`] and from the first axis under [`ColMajor`], so which axes broadcast, and
+/// whether they broadcast at all, depends on the device default order. See
+/// [`order_semantics`](crate::order_semantics) for the general rule.
+///
+/// </div>
 ///
 /// # Parameters
 ///
@@ -60,17 +75,23 @@ where
 ///   - If an axis is negative, it is counted from the last axis of the corresponding input array.
 ///   - Overloads:
 ///     - integer: contract that axis in both `a` and `b`.
-///     - `None`: same as `-1`.
+///     - `None` or `()`: same as `-1`.
 ///     - `(axes_a, axes_b)`: contract `axes_a` of `a` with `axes_b` of `b`, where each side is an
 ///       integer or a collection of integers.
 ///     - `axes`: shorthand for `(axes, axes)`, contracting the same axes in both inputs. Use a
 ///       collection (`[0, 1]`, `vec![0, 1]`, a slice); a 2-tuple is the pair overload above.
+///     - A nested list of two axis lists (`[[0, 1], [0, 1]]`) is not accepted; write the pair as
+///       `([0, 1], [0, 1])`.
 ///
 /// # Returns
 ///
-/// [`Tensor<T::Output, B, DA::Max>`]
+/// [`Tensor<TA::Output, B, IxD>`]
 ///
 /// - The result shape is the broadcast of the input shapes with the contracted axis removed.
+/// - A new owned tensor is returned; the inputs are not modified.
+/// - The element type is the product type of the two inputs: no dtype promotion is applied, so
+///   mixed primitive dtypes (such as `i32` and `f64`) do not compile. Use [`ext_vecdot`] for
+///   Array-API promotion.
 ///
 /// # Examples
 ///
@@ -85,33 +106,21 @@ where
 /// let result = rt::vecdot(&a, &b, None);
 /// println!("{result}");
 /// // 32
+/// # assert_eq!(format!("{result}"), "32");
 /// ```
 ///
-/// 2-dim dot product:
+/// 2-dim dot product with a broadcast vector operand:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
-/// let b = rt::tensor_from_nested!([[5, 6], [7, 8]], &device);
-/// let result = rt::vecdot(&a, &b, None);
-/// println!("{result}");
-/// // [ 17 53]
-/// ```
-///
-/// 2-dim broadcasted dot product (note in this case, the following two tensors only can be
-/// broadcasted row-major):
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// device.set_default_order(RowMajor);
 /// let a = rt::tensor_from_nested!([[0., 5., 0.], [0., 0., 10.], [0., 6., 8.]], &device);
 /// let b = rt::tensor_from_nested!([0., 0.6, 0.8], &device);
 /// let result = rt::vecdot(&a, &b, None);
 /// println!("{result}");
 /// // [ 3 8 10]
+/// # assert_eq!(format!("{result}"), "[ 3 8 10]");
 /// ```
 ///
 /// Complex vector dot product (conjugates first argument):
@@ -126,6 +135,7 @@ where
 /// let result = rt::vecdot(&a, &b, None);
 /// println!("{result}");
 /// // 14+5i
+/// # assert_eq!(format!("{result}"), "14+5i");
 /// ```
 ///
 /// Same axes in both inputs (`[0, 1]` is shorthand for `([0, 1], [0, 1])`):
@@ -137,40 +147,43 @@ where
 /// let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
 /// let b = rt::tensor_from_nested!([[5, 6], [7, 8]], &device);
 /// let result = rt::vecdot(&a, &b, [0, 1]);
-/// assert!(rt::allclose(&result, rt::vecdot(&a, &b, ([0, 1], [0, 1])), None));
 /// println!("{result}");
 /// // 70
+/// # assert!(rt::allclose(&result, rt::vecdot(&a, &b, ([0, 1], [0, 1])), None));
+/// # assert_eq!(format!("{result}"), "70");
 /// ```
 ///
-/// # Overload List
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// `axes_pair` accepts:
-///
-/// - `None` (or `()`): contract the last axis of both operands (the default; the same as `-1`).
-/// - an integer: contract that axis in both operands; negative values count from the back.
-/// - a pair `(axes_a, axes_b)`: contract `axes_a` of `a` against `axes_b` of `b`, where each side
-///   is an integer or a collection of integers.
-/// - a bare collection (`[axes]`, a slice, a `Vec`): shorthand for `(axes, axes)`, the same axes in
-///   both operands. A 2-tuple is the pair form above, not this one.
+/// When the free axes differ in rank, the result depends on the device default order. The free
+/// axes `[3]` of `a` and `[2, 3]` of `b` are aligned from the last axis under [`RowMajor`]:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
-/// let b = rt::tensor_from_nested!([[5, 6], [7, 8]], &device);
-/// println!("{}", rt::vecdot(&a, &b, None));
-/// // [ 17 53]
-/// println!("{}", rt::vecdot(&a, &b, 0));
-/// // [ 26 44]
-/// println!("{}", rt::vecdot(&a, &b, ([0, 1], [0, 1])));
-/// // 70
-/// println!("{}", rt::vecdot(&a, &b, [0, 1]));
-/// // 70
-/// # assert_eq!(format!("{}", rt::vecdot(&a, &b, None)), "[ 17 53]");
-/// # assert_eq!(format!("{}", rt::vecdot(&a, &b, 0)), "[ 26 44]");
-/// # assert_eq!(format!("{}", rt::vecdot(&a, &b, ([0, 1], [0, 1]))), "70");
-/// # assert_eq!(format!("{}", rt::vecdot(&a, &b, [0, 1])), "70");
+/// let a = rt::arange((12, &device)).into_shape([3, 4]);
+/// let b = rt::arange((24, &device)).into_shape([2, 3, 4]);
+/// let result = rt::vecdot(&a, &b, (1, 2));
+/// println!("{:?}", result.shape());
+/// // [2, 3]
+/// println!("{result}");
+/// // [[ 14 126 366]
+/// //  [ 86 390 822]]
+/// # assert_eq!(result.shape(), &[2, 3]);
+/// # assert_eq!(format!("{result}"), "[[ 14 126 366]\n [ 86 390 822]]");
+/// ```
+///
+/// The same call under [`ColMajor`] aligns the free axes from the first axis, where the shapes
+/// are incompatible, so it panics:
+///
+/// ```rust,should_panic
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::arange((12, &device)).into_shape([3, 4]);
+/// let b = rt::arange((24, &device)).into_shape([2, 3, 4]);
+/// let result = rt::vecdot(&a, &b, (1, 2));
 /// ```
 ///
 /// # Notes of API accordance
@@ -179,10 +192,22 @@ where
 /// - NumPy: `vecdot(x1, x2, /, out=None, *, casting='same_kind', order='K', dtype=None, subok=True[, signature, axes, axis])` ([`numpy.vecdot`](https://numpy.org/doc/stable/reference/generated/numpy.vecdot.html))
 /// - RSTSR: `rt::vecdot(a, b, axes_pair)`
 ///
+/// NumPy always aligns the non-contracted axes from the last axis, which is the [`RowMajor`]
+/// behavior; under [`ColMajor`] a rank-differing pair broadcasts differently or fails, as shown
+/// above.
+///
+/// The `axes` spelling also differs: NumPy's gufunc form takes `axes=[1, 2]` as one list per
+/// operand, while a bare collection here is the same-axes shorthand and the per-operand form is
+/// the pair `(axes_a, axes_b)`. A nested list of two axis lists (`[[0, 1], [0, 1]]`) does not
+/// compile; write `([0, 1], [0, 1])`.
+///
 /// # Panics
 ///
-/// - The contracted axis dimensions do not match.
-/// - The input tensors cannot be broadcast together.
+/// - Panics if the contracted axis dimensions do not match.
+/// - Panics if the input tensors cannot be broadcast together in the device default order.
+/// - Panics if an axis is out of bounds, if a pair side contains duplicated axes, or if the two
+///   sides of a pair have different numbers of axes.
+/// - Panics if the two inputs are on different devices.
 ///
 /// For a fallible version, use [`vecdot_f`].
 ///
@@ -205,6 +230,11 @@ where
 ///
 /// - [`vecdot`] / [`vecdot_f`]: Returning a new tensor.
 /// - [`vecdot_from`] / [`vecdot_from_f`]: Writing result to existing tensor.
+/// - [`ext_vecdot`] / [`ext_vecdot_f`]: Array-API dtype promotion.
+/// - Associated methods on [`TensorAny`]:
+///
+///   - [`TensorAny::vecdot`] / [`TensorAny::vecdot_f`]
+///   - [`TensorAny::vecdot_from`] / [`TensorAny::vecdot_from_f`]
 pub fn vecdot<TA, TB, DA, DB, B>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,
     b: impl TensorViewAPI<Type = TB, Backend = B, Dim = DB>,

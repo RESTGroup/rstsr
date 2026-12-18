@@ -1,3 +1,5 @@
+//! Convert a tensor to a specified layout: [`to_layout`] and its variants.
+
 use crate::prelude_dev::*;
 
 /* #region to_layout */
@@ -46,13 +48,25 @@ where
 /// Convert tensor to a specified layout.
 ///
 /// This function takes a reference to a tensor and a target layout, returning a [`TensorCow`]
-/// that is either a view (if the layout matches or both are contiguous) or a newly allocated
-/// copy with the requested layout.
+/// that is either a view of the input, when the input layout already equals the target layout, or
+/// a newly allocated copy with the requested layout.
 ///
 /// The layout can differ from the original in shape, strides, or even dimensionality,
 /// as long as the total number of elements remains the same.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// When the target layout has the same shape as the input, the result is order-independent: every
+/// element keeps its multi-index. When the target layout changes the shape, the copy pairs the
+/// input and the target by traversal in the device default order, the same order that
+/// [`reshape`](reshape()) uses, so the element order of the result follows the device default
+/// order. See [`order_semantics`](crate::order_semantics) for the general rule.
+///
+/// </div>
 ///
 /// # Parameters
 ///
@@ -63,12 +77,16 @@ where
 /// - `layout`: [`Layout<D2>`](Layout)
 ///
 ///   - The target layout for the output tensor (shape, strides, offset, and dimensionality).
+///   - Its dimensionality type `D2` is the dimensionality type of the result, which may differ from
+///     the dimensionality type of the input.
 ///
 /// # Returns
 ///
 /// - [`TensorCow<'_, T, B, D2>`](TensorCow)
 ///
-///   - A view (if no copy is needed) or an owned tensor with the specified layout.
+///   - A view of the input if its layout already equals the target layout (same shape, offset, and
+///     strides of the axes of size other than 0 or 1); otherwise a newly allocated owned tensor
+///     with the specified layout.
 ///
 /// # Examples
 ///
@@ -78,42 +96,66 @@ where
 /// # device.set_default_order(RowMajor);
 /// // Convert tensor to a different layout
 /// let a = rt::arange((12, &device)).into_shape([3, 4]);
-/// println!("a layout: {:?}", a.layout());
+/// println!("{:?}", a.layout());
 /// // 2-Dim (dyn), contiguous: Cc
 /// // shape: [3, 4], stride: [4, 1], offset: 0
 ///
 /// // Convert to F-contiguous layout
 /// let layout_f = [3, 4].f();
 /// let b = a.to_layout(layout_f);
-/// println!("b layout: {:?}", b.layout());
+/// println!("{:?}", b.layout());
 /// // 2-Dim, contiguous: Ff
 /// // shape: [3, 4], stride: [1, 3], offset: 0
-/// assert!(b.f_contig());
+/// # assert!(b.f_contig());
+/// # assert!(b.is_owned());
 /// ```
+///
+/// A target layout with another shape reads the input and fills the result in the device default
+/// order, like [`reshape`](reshape()):
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// // Using to_layout to reshape tensor
 /// let a = rt::arange((12, &device)).into_shape([3, 4]);
+/// let b = a.to_layout([2, 6].c());
+/// println!("{b}");
+/// // [[ 0 1 2 3 4 5]
+/// //  [ 6 7 8 9 10 11]]
+/// # assert_eq!(b.shape(), &[2, 6]);
+/// ```
 ///
-/// // Flatten to 1D
-/// let layout_1d = [12].c();
-/// let b = a.to_layout(layout_1d);
-/// assert_eq!(b.shape(), &[12]);
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// // Reshape to different 2D
-/// let layout_2d = [2, 6].c();
-/// let c = b.to_layout(layout_2d);
-/// assert_eq!(c.shape(), &[2, 6]);
+/// The same call on a device with the other default order fills the result in that order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::arange((12, &device)).into_shape([3, 4]);
+/// let b = a.to_layout([2, 6].c());
+/// println!("{b}");
+/// // [[ 0 2 4 6 8 10]
+/// //  [ 1 3 5 7 9 11]]
+/// # assert_eq!(b.shape(), &[2, 6]);
 /// ```
 ///
 /// # Panics
 ///
 /// - Panics if the layout size does not match the tensor size.
+/// - Panics if the internal copy path fails (e.g. a device allocation error).
 ///
 /// For a fallible version, use [`to_layout_f`].
+///
+/// # Notes of API accordance
+///
+/// - ndarray: `as_standard_layout(self)` ([`ArrayBase::as_standard_layout`](https://docs.rs/ndarray/latest/ndarray/struct.ArrayBase.html#method.as_standard_layout))
+/// - RSTSR: `tensor.to_layout(layout)` or `rt::to_layout(&tensor, layout)`
+///
+/// ndarray's `as_standard_layout` only produces the standard (row-major) layout of the same
+/// shape, while RSTSR takes an arbitrary target layout, including one with another shape or
+/// dimensionality type.
 ///
 /// # See also
 ///

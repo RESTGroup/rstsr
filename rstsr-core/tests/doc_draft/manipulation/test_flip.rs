@@ -103,6 +103,54 @@ mod doc_flip {
     }
 
     #[test]
+    fn test_doc_examples() {
+        // Examples from the consolidated `flip` docstring
+        crate::specify_test!("test_doc_examples");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::arange((8, &device)).into_shape([2, 2, 2]);
+
+        // flip(0) is equivalent to slicing with step -1 along axis 0
+        let b = a.flip(0);
+        println!("{b}");
+        let flip0_out = format!("{b}");
+        assert!(rt::allclose(a.i(slice!(None, None, -1)), &b, None));
+
+        // None flips all axes, () flips none
+        let b = a.flip(None);
+        println!("{b}");
+        let flip_all_out = format!("{b}");
+        let c = a.flip(());
+        println!("{c}");
+        let flip_empty_out = format!("{c}");
+
+        // [[[ 4 5]
+        //   [ 6 7]]
+        //
+        //  [[ 0 1]
+        //   [ 2 3]]]
+        assert_eq!(flip0_out, "[[[ 4 5]\n  [ 6 7]]\n\n [[ 0 1]\n  [ 2 3]]]");
+        // [[[ 7 6]
+        //   [ 5 4]]
+        //
+        //  [[ 3 2]
+        //   [ 1 0]]]
+        assert_eq!(flip_all_out, "[[[ 7 6]\n  [ 5 4]]\n\n [[ 3 2]\n  [ 1 0]]]");
+        // [[[ 0 1]
+        //   [ 2 3]]
+        //
+        //  [[ 4 5]
+        //   [ 6 7]]]
+        assert_eq!(flip_empty_out, "[[[ 0 1]\n  [ 2 3]]\n\n [[ 4 5]\n  [ 6 7]]]");
+
+        let expected = rt::tensor_from_nested!([[[7, 6], [5, 4]], [[3, 2], [1, 0]]], &device);
+        assert!(rt::allclose(&b, &expected, None));
+        assert!(rt::allclose(&c, &a, None));
+    }
+
+    #[test]
     fn overload_list() {
         crate::specify_test!("overload_list");
 

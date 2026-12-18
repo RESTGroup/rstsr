@@ -1,3 +1,5 @@
+//! Sum along a diagonal of a tensor: [`trace`], [`trace_with_dtype`], and their variants.
+
 use crate::prelude_dev::*;
 
 /* #region helpers */
@@ -57,6 +59,15 @@ where
 /// the leading axes under [`RowMajor`] (last two consumed) and the trailing ones under
 /// [`ColMajor`] (first two consumed).
 ///
+/// # Call forms
+///
+/// - `trace(tensor, ())` or `trace(tensor, None)`: the main diagonal over the device-default axes
+///   (the last two under [`RowMajor`], the first two under [`ColMajor`]).
+/// - `trace(tensor, offset)`: a diagonal shifted by an integer offset, over the same device-default
+///   axes.
+/// - `trace(tensor, (offset, axis1, axis2))`: an explicit diagonal over the named axes; naming both
+///   axes makes the result order-independent.
+///
 /// # Parameters
 ///
 /// - `tensor`: impl [`TensorViewAPI`]
@@ -65,15 +76,15 @@ where
 ///
 /// - `offset`: impl [`Into<DiagonalArgs>`][DiagonalArgs]
 ///
-///   - Which diagonal and over which axes; accepts `()` or `None` (main diagonal, device-default
-///     axes), an integer offset (same axes), or `(offset, axis1, axis2)`. Naming both axes makes
-///     the result order-independent.
+///   - Which diagonal and over which axes, as listed in the call forms above. Negative axes count
+///     from the back.
 ///
 /// # Returns
 ///
 /// - [`Tensor<B::TOut, B, IxD>`][`Tensor`]: the summed diagonal. The element type is the backend's
 ///   accumulation type `B::TOut`, the same choice as [`sum`]; use [`trace_with_dtype`] to request a
 ///   specific dtype.
+/// - A new owned tensor is returned; the input is not modified.
 ///
 /// # Examples
 ///
@@ -122,15 +133,7 @@ where
 /// # assert!(rt::allclose(&t, &expected, None));
 /// ```
 ///
-/// # Overload List
-///
-/// `offset` accepts:
-///
-/// - `()` or `None`: the main diagonal, over the device-default axes (the last two under
-///   [`RowMajor`], the first two under [`ColMajor`]).
-/// - an integer: a shifted diagonal, over the same device-default axes.
-/// - a triple `(offset, axis1, axis2)`: an explicit diagonal over the named axes; naming both axes
-///   makes the result order-independent.
+/// An integer offset selects a shifted diagonal, here on a two-dimensional input:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -141,12 +144,8 @@ where
 /// // 15
 /// println!("{}", rt::trace(&a, 1));
 /// // 8
-/// let s = rt::tensor_from_nested!([[[1, 2], [3, 4]], [[5, 6], [7, 8]]], &device);
-/// println!("{}", rt::trace(&s, (0, -2, -1)));
-/// // [ 5 13]
 /// # assert_eq!(format!("{}", rt::trace(&a, None)), "15");
 /// # assert_eq!(format!("{}", rt::trace(&a, 1)), "8");
-/// # assert_eq!(format!("{}", rt::trace(&s, (0, -2, -1))), "[ 5 13]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -164,6 +163,7 @@ where
 ///
 /// - Panics if the input has fewer than two dimensions.
 /// - Panics if `axis1` and `axis2` name the same axis.
+/// - Panics if an explicitly named axis is out of bounds.
 ///
 /// For a fallible version, use [`trace_f`].
 ///
@@ -184,6 +184,10 @@ where
 /// - [`trace`] / [`trace_f`]: Returning a new tensor.
 /// - [`trace_with_dtype`] / [`trace_with_dtype_f`]: Requesting an explicit output dtype (the
 ///   Array-API `dtype` keyword).
+/// - Associated methods on [`TensorAny`]:
+///
+///   - [`TensorAny::trace`] / [`TensorAny::trace_f`]
+///   - [`TensorAny::trace_with_dtype`] / [`TensorAny::trace_with_dtype_f`]
 pub fn trace<T, B, D>(
     tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
     offset: impl Into<DiagonalArgs>,

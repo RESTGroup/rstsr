@@ -30,6 +30,7 @@ mod doc_transpose {
         let result = a.transpose(None);
         println!("{result}");
         // [ 1 2 3 4]
+        assert_eq!(format!("{result}"), "[ 1 2 3 4]");
         let target = rt::tensor_from_nested!([1, 2, 3, 4], &device);
         assert!(rt::allclose(&result, &target, None));
 
@@ -39,10 +40,12 @@ mod doc_transpose {
         println!("{:?}", result.shape());
         // [3, 2, 1]
         assert_eq!(result.shape(), &[3, 2, 1]);
+        assert_eq!(format!("{:?}", result.shape()), "[3, 2, 1]");
         let result = a.transpose([1, 0, 2]);
         println!("{:?}", result.shape());
         // [2, 1, 3]
         assert_eq!(result.shape(), &[2, 1, 3]);
+        assert_eq!(format!("{:?}", result.shape()), "[2, 1, 3]");
 
         // 4-D full reverse order
         let a: Tensor<i32, _> = rt::ones(([2, 3, 4, 5], &device));
@@ -50,6 +53,7 @@ mod doc_transpose {
         println!("{:?}", result.shape());
         // [5, 4, 3, 2]
         assert_eq!(result.shape(), &[5, 4, 3, 2]);
+        assert_eq!(format!("{:?}", result.shape()), "[5, 4, 3, 2]");
 
         // negative axes
         let a: Tensor<i32, _> = rt::arange((3 * 4 * 5, &device)).into_shape([3, 4, 5]);
@@ -57,6 +61,24 @@ mod doc_transpose {
         println!("{:?}", result.shape());
         // [5, 3, 4]
         assert_eq!(result.shape(), &[5, 3, 4]);
+        assert_eq!(format!("{:?}", result.shape()), "[5, 3, 4]");
+    }
+
+    #[test]
+    fn test_doc_negative_axes() {
+        // Negative axes count from the back
+        crate::specify_test!("test_doc_negative_axes");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a: Tensor<i32, _> = rt::ones(([1, 2, 3], &device));
+        let result = a.transpose([-1, 0, -2]);
+        println!("{:?}", result.shape());
+        let shape_out = format!("{:?}", result.shape());
+        // [3, 1, 2]
+        assert_eq!(shape_out, "[3, 1, 2]");
+        assert_eq!(result.shape(), &[3, 1, 2]);
     }
 
     #[test]
@@ -113,6 +135,7 @@ mod doc_swapaxes {
         // [[ 1]
         //  [ 2]
         //  [ 3]]
+        assert_eq!(format!("{result}"), "[[ 1]\n [ 2]\n [ 3]]");
         let target = rt::tensor_from_nested!([[1], [2], [3]], &device);
         assert!(rt::allclose(&result, &target, None));
 
@@ -125,6 +148,7 @@ mod doc_swapaxes {
         //
         //  [[ 1 5]
         //   [ 3 7]]]
+        assert_eq!(format!("{result}"), "[[[ 0 4]\n  [ 2 6]]\n\n [[ 1 5]\n  [ 3 7]]]");
         let target = rt::tensor_from_nested!([[[0, 4], [2, 6]], [[1, 5], [3, 7]]], &device);
         assert!(rt::allclose(&result, &target, None));
 
@@ -176,8 +200,9 @@ mod doc_reverse_axes {
         let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
         let result = a.reverse_axes();
         println!("{result}");
-        // [[ 1  3]
-        //  [ 2  4]]
+        // [[ 1 3]
+        //  [ 2 4]]
+        assert_eq!(format!("{result}"), "[[ 1 3]\n [ 2 4]]");
         let target = rt::tensor_from_nested!([[1, 3], [2, 4]], &device);
         assert!(rt::allclose(&result, &target, None));
 
@@ -185,7 +210,8 @@ mod doc_reverse_axes {
         let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
         let result = a.reverse_axes();
         println!("{result}");
-        // [ 1  2  3  4]
+        // [ 1 2 3 4]
+        assert_eq!(format!("{result}"), "[ 1 2 3 4]");
         let target = rt::tensor_from_nested!([1, 2, 3, 4], &device);
         assert!(rt::allclose(&result, &target, None));
 
@@ -207,5 +233,6 @@ mod doc_reverse_axes {
         println!("{:?}", result.shape());
         // [5, 4, 3, 2]
         assert_eq!(result.shape(), &[5, 4, 3, 2]);
+        assert_eq!(format!("{:?}", result.shape()), "[5, 4, 3, 2]");
     }
 }

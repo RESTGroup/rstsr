@@ -60,6 +60,12 @@ mod doc_to_layout {
         // b shape: [12]
         assert_eq!(b.shape(), &[12]);
         assert_eq!(format!("b shape: {:?}", b.shape()), "b shape: [12]");
+        // Displayed flattening example: row-major element order is kept
+        println!("{b}");
+        // [ 0 1 2 ... 9 10 11]
+        assert_eq!(format!("{b}"), "[ 0 1 2 ... 9 10 11]");
+        let b_expected = rt::arange((12, &device));
+        assert!(rt::allclose(&b, &b_expected, None));
 
         // Reshape to different 2D
         let layout_2d = [2, 6].c();
@@ -68,6 +74,80 @@ mod doc_to_layout {
         // c shape: [2, 6]
         assert_eq!(c.shape(), &[2, 6]);
         assert_eq!(format!("c shape: {:?}", c.shape()), "c shape: [2, 6]");
+        let c_expected = rt::arange((12, &device)).into_shape([2, 6]);
+        assert!(rt::allclose(&c, &c_expected, None));
+    }
+
+    #[test]
+    fn test_doc_order_difference() {
+        // Shape-changing to_layout follows the device default order
+        crate::specify_test!("test_doc_order_difference");
+
+        let mut row_device = TESTCFG.device.clone();
+        row_device.set_default_order(RowMajor);
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+
+        let a_row = rt::arange((12, &row_device)).into_shape([3, 4]);
+        let a_col = rt::arange((12, &col_device)).into_shape([3, 4]);
+        let b_row = a_row.to_layout([2, 6].c());
+        let b_col = a_col.to_layout([2, 6].c());
+        println!("{b_row}");
+        println!("{b_col}");
+        let row_out = format!("{b_row}");
+        let col_out = format!("{b_col}");
+
+        // [[ 0 1 2 3 4 5]
+        //  [ 6 7 8 9 10 11]]
+        assert_eq!(row_out, "[[ 0 1 2 3 4 5]\n [ 6 7 8 9 10 11]]");
+        // [[ 0 2 4 6 8 10]
+        //  [ 1 3 5 7 9 11]]
+        assert_eq!(col_out, "[[ 0 2 4 6 8 10]\n [ 1 3 5 7 9 11]]");
+        assert_eq!(b_row.shape(), &[2, 6]);
+        assert_eq!(b_col.shape(), &[2, 6]);
+    }
+
+    #[test]
+    fn test_doc_flatten_same_sequence() {
+        // For the 1-D `[12].c()` target both default orders print the same values:
+        // the ColMajor `into_shape` input is F-contiguous with the 0..11 memory sequence.
+        crate::specify_test!("test_doc_flatten_same_sequence");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::arange((12, &device)).into_shape([3, 4]);
+        let b = a.to_layout([12].c());
+        println!("{b}");
+        let row_out = format!("{b}");
+        // [ 0 1 2 ... 9 10 11]
+
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+
+        let a = rt::arange((12, &col_device)).into_shape([3, 4]);
+        let b = a.to_layout([12].c());
+        println!("{b}");
+        let col_out = format!("{b}");
+        // [ 0 1 2 ... 9 10 11]
+
+        assert_eq!(row_out, "[ 0 1 2 ... 9 10 11]");
+        assert_eq!(col_out, "[ 0 1 2 ... 9 10 11]");
+    }
+
+    #[test]
+    fn test_doc_c_layout_flatten_col_major() {
+        // A C-layout input flattened under a ColMajor device reads in column-major order
+        crate::specify_test!("test_doc_c_layout_flatten_col_major");
+
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &col_device);
+        let b = a.to_layout([6].c());
+        println!("{b}");
+        // [ 0 3 1 4 2 5]
+        assert_eq!(format!("{b}"), "[ 0 3 1 4 2 5]");
+        assert_eq!(b.shape(), &[6]);
     }
 
     #[test]

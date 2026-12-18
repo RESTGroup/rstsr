@@ -1,3 +1,5 @@
+//! Transpose the last two axes of a tensor: [`matrix_transpose`] and its variants.
+
 use crate::prelude_dev::*;
 
 /* #region matrix_transpose */
@@ -49,6 +51,7 @@ where
 /// println!("{result}");
 /// // [[ 1 3]
 /// //  [ 2 4]]
+/// # assert_eq!(format!("{result}"), "[[ 1 3]\n [ 2 4]]");
 /// ```
 ///
 /// For a 3-D array (a stack of matrices), each matrix is transposed independently:
@@ -62,8 +65,10 @@ where
 /// println!("{result}");
 /// // [[[ 1 3]
 /// //   [ 2 4]]
+/// //
 /// //  [[ 5 7]
 /// //   [ 6 8]]]
+/// # assert_eq!(format!("{result}"), "[[[ 1 3]\n  [ 2 4]]\n\n [[ 5 7]\n  [ 6 8]]]");
 /// ```
 ///
 /// # Notes of API accordance

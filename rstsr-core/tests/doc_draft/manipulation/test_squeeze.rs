@@ -73,6 +73,31 @@ mod doc_squeeze {
     }
 
     #[test]
+    fn test_doc_examples() {
+        // Examples from the consolidated `squeeze` docstring
+        crate::specify_test!("test_doc_examples");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4], &device));
+        let b = a.squeeze(0);
+        println!("{:?}", b.shape());
+        let b_shape = format!("{:?}", b.shape());
+        let c = a.squeeze(None);
+        println!("{:?}", c.shape());
+        let c_shape = format!("{:?}", c.shape());
+
+        // [3, 1, 4]
+        assert_eq!(b_shape, "[3, 1, 4]");
+        // [3, 4]
+        assert_eq!(c_shape, "[3, 4]");
+
+        assert_eq!(a.squeeze([0, 2]).shape(), &[3, 4]);
+        assert_eq!(a.squeeze(()).shape(), &[1, 3, 1, 4]);
+    }
+
+    #[test]
     fn overload_list() {
         crate::specify_test!("overload_list");
 

@@ -1,3 +1,6 @@
+//! Reshape a tensor, with borrowing, owning, and copy-controlled variants: [`reshape`],
+//! [`into_shape`], [`change_shape`], and their `_with_args` forms.
+
 use crate::prelude_dev::*;
 
 /* #region reshape args */
@@ -266,17 +269,18 @@ where
 ///
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
 /// # Parameters
 ///
-/// - `tensor`: [`TensorAny<R, T, B, D>`]
+/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
 ///
 ///   - The input tensor to be reshaped.
 ///
 /// - `shape`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - The new shape of the tensor.
-///   - Can be a single integer, or a list/tuple of integers.
-///   - Negative values are supported and indicate counting dimensions from the back.
+///   - At most one entry may be `-1`, which is inferred from the total number of elements. No other
+///     negative value is accepted.
 ///   - Overloads:
 ///
 ///     - integer: 1-D shape with a single dimension.
@@ -288,7 +292,7 @@ where
 ///   - `order`: The indexing order for **reading** (similar to changing the default-order of
 ///     device). This also affects the order for writing. [`RowMajor`] and [`ColMajor`] are
 ///     supported. By default, the device's default order is used.
-///   
+///
 ///   - `copy`: Whether to clone data when the new shape is not compatible with the original shape.
 ///
 ///     - True: The tensor will always be copied. The output tensor will be contiguous with the
@@ -297,7 +301,7 @@ where
 ///     - None (default): The tensor will be copied only if necessary. If copied, the output tensor
 ///       will be contiguous with the specified order. Copy will be avoided if the new shape is
 ///       compatible with the original layout, even if the tensor is not contiguous.
-///   
+///
 ///   - Overloads:
 ///
 ///     - copy: [`bool`]
@@ -310,48 +314,21 @@ where
 ///
 /// - [`TensorCow<'a, T, B, IxD>`](TensorCow)
 ///
-///   - The reshaped tensor. A view is returned when the new shape is layout-compatible with the
-///     input; otherwise the data is copied into an owned contiguous tensor (in the requested
-///     order).
+///   - The reshaped tensor. A view is returned when `copy` is `None` (or `false`) and the new shape
+///     is layout-compatible with the input; otherwise the data is copied into an owned contiguous
+///     tensor (in the requested order). With `copy = true` the data is always copied.
+///
+/// # Panics
+///
+/// - Panics if the shape is invalid: more than one `-1`, a negative value other than `-1`, a `-1`
+///   that does not divide the total number of elements, or a shape whose size differs from the size
+///   of the input.
+/// - Panics if `copy` is `false` and the new shape is not layout-compatible with the input.
+/// - Panics if the internal copy path fails (e.g. a device allocation error).
+///
+/// For a fallible version, use [`reshape_with_args_f`].
 ///
 /// # Examples
-///
-/// You can specify the order for reading the tensor by argument `order`.
-///
-/// Following is an example of row-major reshape. This is independent to the original default-layout
-/// of device.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
-/// println!("{a}");
-/// // [[ 0 1 2]
-/// //  [ 3 4 5]]
-/// let a_row = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &device);
-/// println!("{a_row}");
-/// // [[ 0 1]
-/// //  [ 2 3]
-/// //  [ 4 5]]
-/// ```
-///
-/// And here is an example of col-major reshape.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
-/// println!("{a}");
-/// // [[ 0 1 2]
-/// //  [ 3 4 5]]
-/// let a_col = rt::tensor_from_nested!([[0, 4], [3, 2], [1, 5]], &device);
-/// println!("{a_col}");
-/// // [[ 0 4]
-/// //  [ 3 2]
-/// //  [ 1 5]]
-/// ```
 ///
 /// The following example shows that if `copy = false`, then an error will be raised when the new
 /// shape is not compatible with the original shape. Given a strided tensor:
@@ -402,42 +379,36 @@ where
 /// assert!(a.reshape_with_args_f([12, 2, 9], false).is_err()); // (4, 6, 9) -> (4 * [3, 2], 9)
 /// ```
 ///
-/// # Overload List
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// - `reshape_with_args(tensor, shape, args)` — `shape` is a single integer (1-D result), a
-///   tuple/list/[`Vec`]/slice of integers (N-D result), or contains a `-1` entry (infer the
-///   remaining dimension).
-/// - `args`: [`ReshapeArgs`]-convertible — `order: TensorOrder`, `copy` as `bool` / `Option<bool>`,
-///   or a tuple `(order, copy: bool)` / `(order, copy: Option<bool>)`.
+/// The `order` argument decides the reading order, independently of the device default order.
+/// Here `copy = true` forces the copy, so the result is contiguous in the requested order:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
 /// let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
-/// println!("{}", a.reshape_with_args([3, 2], RowMajor)); // order only
+/// let r = a.reshape_with_args([3, 2], RowMajor);
+/// println!("{r}");
 /// // [[ 0 1]
 /// //  [ 2 3]
 /// //  [ 4 5]]
-/// println!("{}", a.reshape_with_args([3, 2], true)); // copy only (always copy)
-/// // [[ 0 1]
-/// //  [ 2 3]
-/// //  [ 4 5]]
-/// println!("{}", a.reshape_with_args([3, 2], (ColMajor, true))); // (order, copy)
+/// let c = a.reshape_with_args([3, 2], (ColMajor, true));
+/// println!("{c}");
 /// // [[ 0 4]
 /// //  [ 3 2]
 /// //  [ 1 5]]
-/// # assert_eq!(format!("{}", a.reshape_with_args([3, 2], RowMajor)), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
-/// # assert_eq!(format!("{}", a.reshape_with_args([3, 2], true)), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
-/// # assert_eq!(format!("{}", a.reshape_with_args([3, 2], (ColMajor, true))), "[[ 0 4]\n [ 3 2]\n [ 1 5]]");
+/// # assert_eq!(format!("{r}"), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+/// # assert_eq!(format!("{c}"), "[[ 0 4]\n [ 3 2]\n [ 1 5]]");
+/// # assert!(c.is_owned());
 /// ```
 ///
 /// # Notes of API accordance
 ///
 /// - Array-API: `reshape(x, /, shape, *, copy=None)` ([`reshape`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.reshape.html))
-/// - NumPy: `reshape(a, /, shape, order='C', *, copy=False)` ([`numpy.reshape`](https://numpy.org/doc/stable/reference/generated/numpy.reshape.html)):
+/// - NumPy: `reshape(a, /, shape, order='C', *, copy=False)` ([`numpy.reshape`](https://numpy.org/doc/stable/reference/generated/numpy.reshape.html))
 /// - RSTSR: `rt::reshape_with_args(tensor, shape, (order, copy))`
-/// - RSTSR: `rt::reshape(tensor, shape)`
 ///
 /// Please note that the `order` argument in RSTSR does not support NumPy's `'A'` (order='A' means
 /// 'F' if the array is Fortran contiguous, 'C' otherwise in NumPy).
@@ -634,6 +605,7 @@ where
 ///
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`TensorAny<R, T, B, D>`]
@@ -644,8 +616,12 @@ where
 /// - `shape`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - The new shape of the tensor.
-///   - Can be a single integer, or a list/tuple of integers.
-///   - Negative values are supported and indicate counting dimensions from the back.
+///   - At most one entry may be `-1`, which is inferred from the total number of elements. No other
+///     negative value is accepted.
+///   - Overloads:
+///     - integer: 1-D shape with a single dimension.
+///     - vector/array/tuple of integers: N-D shape with N dimensions. For tuples,
+///       mixed-signed/unsigned integers are supported.
 ///
 /// # Returns
 ///
@@ -657,7 +633,7 @@ where
 ///     - If layout-compatible, depending on whether the input tensor is owned or other cases,
 ///       either a view or owned tensor will be returned.
 ///     - If layout-not-compatible, an owned tensor will be returned, cloning the data.
-///     - Cow (Clone-on-Write) semantics is used for representing either view or owned tensor.
+///     - Cow (copy-on-write) semantics is used for representing either view or owned tensor.
 ///
 /// This function is different to [`reshape`], in that it takes ownership of the input
 /// tensor.
@@ -665,12 +641,16 @@ where
 /// This function is also different to [`into_shape`], in that it may return a view, if the input
 /// tensor also have the ownership of tensor view, and the layout is compatible.
 ///
-/// # Overload List
+/// # Panics
 ///
-/// - `change_shape(tensor, shape)` — `shape` is a single integer: a 1-D result.
-/// - `change_shape(tensor, shape)` — `shape` is a tuple/list/[`Vec`]/slice of integers: an N-D
-///   result.
-/// - A `-1` entry in the shape infers the remaining dimension.
+/// - Panics if the shape is invalid: more than one `-1`, a negative value other than `-1`, a `-1`
+///   that does not divide the total number of elements, or a shape whose size differs from the size
+///   of the input.
+/// - Panics if the internal copy path fails (e.g. a device allocation error).
+///
+/// For a fallible version, use [`change_shape_f`].
+///
+/// # Examples
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -686,6 +666,46 @@ where
 /// //  [ 4 5]]
 /// # assert_eq!(format!("{}", a), "[ 0 1 2 3 4 5]");
 /// # assert_eq!(format!("{}", b), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The device default order decides the reading order of the input:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::arange((6, &device)).into_shape([2, 3]);
+/// let b = a.change_shape([3, 2]);
+/// println!("{b}");
+/// // [[ 0 1]
+/// //  [ 2 3]
+/// //  [ 4 5]]
+/// println!("{:?}", b.layout());
+/// // 2-Dim (dyn), contiguous: Cc
+/// // shape: [3, 2], stride: [2, 1], offset: 0
+/// # assert_eq!(format!("{b}"), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+/// # assert_eq!(format!("{:?}", b.layout()), "2-Dim (dyn), contiguous: Cc\nshape: [3, 2], stride: [2, 1], offset: 0");
+/// ```
+///
+/// On a device whose default order is [`ColMajor`], the same call reads the input in that order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::arange((6, &device)).into_shape([2, 3]);
+/// let b = a.change_shape([3, 2]);
+/// println!("{b}");
+/// // [[ 0 3]
+/// //  [ 1 4]
+/// //  [ 2 5]]
+/// println!("{:?}", b.layout());
+/// // 2-Dim (dyn), contiguous: Ff
+/// // shape: [3, 2], stride: [1, 3], offset: 0
+/// # assert_eq!(format!("{b}"), "[[ 0 3]\n [ 1 4]\n [ 2 5]]");
+/// # assert_eq!(format!("{:?}", b.layout()), "2-Dim (dyn), contiguous: Ff\nshape: [3, 2], stride: [1, 3], offset: 0");
 /// ```
 ///
 /// # See also
@@ -736,6 +756,7 @@ where
 ///
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`TensorAny<R, T, B, D>`]
@@ -746,8 +767,8 @@ where
 /// - `shape`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - The new shape of the tensor.
-///   - Can be a single integer, or a list/tuple of integers.
-///   - Negative values are supported and indicate counting dimensions from the back.
+///   - At most one entry may be `-1`, which is inferred from the total number of elements. No other
+///     negative value is accepted.
 ///   - Overloads:
 ///     - integer: 1-D shape with a single dimension.
 ///     - vector/array/tuple of integers: N-D shape with N dimensions. For tuples,
@@ -768,19 +789,16 @@ where
 /// This function is different to [`change_shape`](change_shape()) and [`reshape`], in
 /// that it takes ownership of the input tensor, and always returns an owned tensor.
 ///
+/// # Panics
+///
+/// - Panics if the shape is invalid: more than one `-1`, a negative value other than `-1`, a `-1`
+///   that does not divide the total number of elements, or a shape whose size differs from the size
+///   of the input.
+/// - Panics if the internal copy path fails (e.g. a device allocation error).
+///
+/// For a fallible version, use [`into_shape_f`].
+///
 /// # Examples
-///
-/// ```rust
-/// use rstsr::prelude::*;
-/// let a = rt::arange(6).into_shape([2, 3]);
-/// ```
-///
-/// # Overload List
-///
-/// - `into_shape(tensor, shape)` — `shape` is a single integer: a 1-D result.
-/// - `into_shape(tensor, shape)` — `shape` is a tuple/list/[`Vec`]/slice of integers: an N-D
-///   result.
-/// - A `-1` entry in the shape infers the remaining dimension.
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -796,6 +814,38 @@ where
 /// //  [ 4 5]]
 /// # assert_eq!(format!("{}", a), "[ 0 1 2 3 4 5]");
 /// # assert_eq!(format!("{}", b), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The device default order decides the reading order of the input:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::arange((6, &device)).into_shape([2, 3]);
+/// let b = a.into_shape([3, 2]);
+/// println!("{b}");
+/// // [[ 0 1]
+/// //  [ 2 3]
+/// //  [ 4 5]]
+/// # assert_eq!(format!("{b}"), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+/// ```
+///
+/// On a column-major device, the same logical reshape produces a different value sequence:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::arange((6, &device)).into_shape([2, 3]);
+/// let b = a.into_shape([3, 2]);
+/// println!("{b}");
+/// // [[ 0 3]
+/// //  [ 1 4]
+/// //  [ 2 5]]
+/// # assert_eq!(format!("{b}"), "[[ 0 3]\n [ 1 4]\n [ 2 5]]");
 /// ```
 ///
 /// # Elaborated examples
@@ -902,6 +952,7 @@ where
 ///
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
@@ -911,8 +962,8 @@ where
 /// - `shape`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - The new shape of the tensor.
-///   - Can be a single integer, or a list/tuple of integers.
-///   - Negative values are supported and indicate counting dimensions from the back.
+///   - At most one entry may be `-1`, which is inferred from the total number of elements. No other
+///     negative value is accepted.
 ///   - Overloads:
 ///     - integer: 1-D shape with a single dimension.
 ///     - vector/array/tuple of integers: N-D shape with N dimensions. For tuples,
@@ -926,8 +977,17 @@ where
 ///   - This function will try to avoid data cloning if possible.
 ///
 ///     - If layout-compatible, a view will be returned.
-///     - If shape-not-compatible, an owned tensor will be returned, cloning the data.
-///     - Cow (Clone-on-Write) semantics is used for representing either view or owned tensor.
+///     - If layout-not-compatible, an owned tensor will be returned, cloning the data.
+///     - Cow (copy-on-write) semantics is used for representing either view or owned tensor.
+///
+/// # Panics
+///
+/// - Panics if the shape is invalid: more than one `-1`, a negative value other than `-1`, a `-1`
+///   that does not divide the total number of elements, or a shape whose size differs from the size
+///   of the input.
+/// - Panics if the internal copy path fails (e.g. a device allocation error).
+///
+/// For a fallible version, use [`reshape_f`].
 ///
 /// # Examples
 ///
@@ -941,6 +1001,8 @@ where
 /// println!("{result}");
 /// // [[ 0 1 2]
 /// //  [ 3 4 5]]
+/// # let expected = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+/// # assert!(rt::allclose(&result, &expected, None));
 /// ```
 ///
 /// You can also use negative dimension, where -1 means "infer this dimension":
@@ -956,34 +1018,11 @@ where
 /// // [[ 0 1]
 /// //  [ 2 3]
 /// //  [ 4 5]]
+/// # let expected = rt::tensor_from_nested!([[0, 1], [2, 3], [4, 5]], &device);
+/// # assert!(rt::allclose(&result, &expected, None));
 /// ```
 ///
-/// # Overload List
-///
-/// - `reshape(tensor, shape)` — `shape` is a single integer: a 1-D result.
-/// - `reshape(tensor, shape)` — `shape` is a tuple/list/[`Vec`]/slice of integers: an N-D result.
-/// - A `-1` entry in the shape infers the remaining dimension.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((6, &device));
-/// println!("{}", a.reshape(6)); // integer shape: 1-D
-/// // [ 0 1 2 3 4 5]
-/// println!("{}", a.reshape([2, 3])); // list shape: 2-D
-/// // [[ 0 1 2]
-/// //  [ 3 4 5]]
-/// println!("{}", a.reshape([3, -1])); // -1 infers the dimension
-/// // [[ 0 1]
-/// //  [ 2 3]
-/// //  [ 4 5]]
-/// # assert_eq!(format!("{}", a.reshape(6)), "[ 0 1 2 3 4 5]");
-/// # assert_eq!(format!("{}", a.reshape([2, 3])), "[[ 0 1 2]\n [ 3 4 5]]");
-/// # assert_eq!(format!("{}", a.reshape([3, -1])), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
-/// ```
-///
-/// # Ownership Semantics between [`reshape`], [`into_shape`] and [`change_shape`]
+/// # Ownership semantics between [`reshape`], [`into_shape`] and [`change_shape`]
 ///
 /// [`into_shape`] and [`change_shape`] take ownership of the input tensor. They are important
 /// variants to this function [`reshape`].
@@ -995,7 +1034,7 @@ where
 /// | [`into_shape`] | Owned <br> [`Tensor`] | Owned <br> [`Tensor`] | not cloned (layout-compatible, input tensor owns data, input tensor is compact) |
 /// | | | Owned <br> [`Tensor`] | cloned (otherwise) |
 /// | | Otherwise <br> [`TensorAny`] | Owned <br> [`Tensor`] | cloned (always) |
-/// | [`change_shape`] | Owned <br> [`Tensor`] | Owned <br> [`TensorCow`] with [`DataCow::Owned`] | not cloned (layout-compatible, input tensor owns data, input tensor is compact) |
+/// | [`change_shape`] | Owned <br> [`Tensor`] | Owned <br> [`TensorCow`] with [`DataCow::Owned`] | not cloned (layout-compatible, input tensor owns data) |
 /// | | | Owned <br> [`TensorCow`] with [`DataCow::Owned`] | cloned (otherwise) |
 /// | | Otherwise <br> [`TensorAny`] | View <br> [`TensorCow`] with [`DataCow::Ref`] | not cloned (layout-compatible) |
 /// | | | Owned <br> [`TensorCow`] with [`DataCow::Owned`] | cloned (layout-not-compatible) |
@@ -1015,18 +1054,21 @@ where
 /// The compiler may give an error like:
 ///
 /// ```text
-/// 704 |    let a = rt::arange((6, &device)).reshape([2, 3]);
-///     |            ^^^^^^^^^^^^^^^^^^^^^^^^                - temporary value is freed at the end of this statement
-///     |            |
-///     |            creates a temporary value which is freed while still in use
-/// 705 |    println!("a: {:?}", a);
-///     |                        - borrow later used here
-///     |
+/// error[E0716]: temporary value dropped while borrowed
+///  --> src/main.rs:5:13
+///   |
+/// 5 |     let a = rt::arange((6, &device)).reshape([2, 3]);
+///   |             ^^^^^^^^^^^^^^^^^^^^^^^^                - temporary value is freed at the end of this statement
+///   |             |
+///   |             creates a temporary value which is freed while still in use
+/// 6 |     println!("a: {:?}", a);
+///   |                         - borrow later used here
+///   |
 /// help: consider using a `let` binding to create a longer lived value
-///     |
-/// 704 ~    let binding = rt::arange((6, &device));
-/// 705 ~    let a = binding.reshape([2, 3]);
-///     |
+///   |
+/// 5 ~     let binding = rt::arange((6, &device));
+/// 6 ~     let a = binding.reshape([2, 3]);
+///   |
 /// ```
 ///
 /// The suggestion by compiler is correct. However, you have another simpler way to solve this
@@ -1038,16 +1080,6 @@ where
 /// # device.set_default_order(RowMajor);
 /// let a = rt::arange((6, &device)).into_shape([2, 3]);
 /// ```
-///
-/// # Notes of API accordance
-///
-/// - Array-API: `reshape(x, /, shape, *, copy=None)` ([`reshape`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.reshape.html))
-/// - NumPy: `reshape(a, /, shape, order='C', *, copy=False)` ([`numpy.reshape`](https://numpy.org/doc/stable/reference/generated/numpy.reshape.html)):
-/// - RSTSR: `rt::reshape_with_args(tensor, shape, (order, copy))`
-/// - RSTSR: `rt::reshape(tensor, shape)`
-///
-/// Please note this function does not support `order` and `copy` arguments in NumPy's `reshape`.
-/// You can use function [`reshape_with_args`] to specify these arguments.
 ///
 /// # Elaborated examples
 ///
@@ -1215,6 +1247,16 @@ where
 ///
 /// Also, you can use function [`reshapeable_without_copy`] to check whether the tensor can be
 /// reshaped to the new shape without copying data.
+///
+/// # Notes of API accordance
+///
+/// - Array-API: `reshape(x, /, shape, *, copy=None)` ([`reshape`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.reshape.html))
+/// - NumPy: `reshape(a, /, shape, order='C', *, copy=False)` ([`numpy.reshape`](https://numpy.org/doc/stable/reference/generated/numpy.reshape.html))
+/// - RSTSR: `rt::reshape_with_args(tensor, shape, (order, copy))`
+/// - RSTSR: `rt::reshape(tensor, shape)`
+///
+/// Please note this function does not support `order` and `copy` arguments in NumPy's `reshape`.
+/// You can use function [`reshape_with_args`] to specify these arguments.
 ///
 /// # See also
 ///

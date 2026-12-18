@@ -86,32 +86,38 @@ where
 ///
 /// The result has dimensionality `max(ndim(x), len(repetitions))`: if
 /// `repetitions` is shorter than `ndim(x)`, ones are prepended to it; if it is
-/// longer, singleton axes are prepended to `x`. Only the memory arrangement of
-/// the new tensor follows the device default order.
+/// longer, singleton axes are prepended to `x`.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
 ///
 ///   - The input tensor.
+///   - Only a view of it is read; the input is not modified.
 ///
 /// - `repetitions`: TryInto [`AxesIndex<usize>`]
 ///
 ///   - The number of repetitions of `x` along each axis.
-///   - A single integer tiles along a new last axis (`repetitions = [n]`).
-///   - A tuple/list gives the repetition count per axis, promoted as described above. Repetitions
-///     may be zero (empty output axis).
-///   - `None`: empty repetitions (all ones) — returns a copy of the input.
+///   - Repetitions may be zero (empty output axis).
+///   - Overloads:
+///     - An integer `n`: the same as `[n]`, which repeats the last axis `n` times.
+///     - A tuple, array, [`Vec`], or slice: the repetition count per axis, promoted as described
+///       above.
+///     - `None`, `()`, or an empty list: no repetitions (all ones), which returns a copy of the
+///       input.
 ///
 /// # Returns
 ///
 /// - [`Tensor<T, B, IxD>`][`Tensor`]
 ///
 ///   - A new owned tensor of shape `repetitions[i] * x.shape[i]` (after rank promotion); the input
-///     is not modified. rstsr functions always return fresh data, so a fully-ones `repetitions`
-///     also produces a copy (NumPy copies in that case too, since its gh4679 fix).
+///     is not modified.
+///   - The new tensor is contiguous in the device default order. rstsr functions always return
+///     fresh data, so a fully-ones `repetitions` also produces a copy (NumPy copies in that case
+///     too, since its gh4679 fix).
 ///
 /// # Examples
 ///
@@ -155,32 +161,6 @@ where
 /// # assert_eq!(format!("{b}"), "[[ 1 2 1 2]\n [ 3 4 3 4]]");
 /// ```
 ///
-/// # Overload List
-///
-/// `repetitions` accepts three input kinds with distinct results:
-///
-/// - `tile(tensor, n)` — a single integer `n`: tiles along a new last axis (`repetitions = [n]`).
-/// - `tile(tensor, reps)` — a list/tuple of per-axis counts (`Vec<usize>` / `&[usize]` / `[usize;
-///   N]`), rank-promoted as described above.
-/// - `tile(tensor, None)` — empty repetitions (all ones): returns a copy of the input.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((3, &device));
-/// println!("{}", rt::tile(&a, 2));       // integer: a new trailing axis
-/// // [ 0 1 2 0 1 2]
-/// println!("{}", rt::tile(&a, [2, 2]));  // per-axis counts
-/// // [[ 0 1 2 0 1 2]
-/// //  [ 0 1 2 0 1 2]]
-/// println!("{}", rt::tile(&a, None));    // empty repetitions: a copy
-/// // [ 0 1 2]
-/// # assert_eq!(format!("{}", rt::tile(&a, 2)), "[ 0 1 2 0 1 2]");
-/// # assert_eq!(format!("{}", rt::tile(&a, [2, 2])), "[[ 0 1 2 0 1 2]\n [ 0 1 2 0 1 2]]");
-/// # assert_eq!(format!("{}", rt::tile(&a, None)), "[ 0 1 2]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `tile(x, repetitions, /)` ([`tile`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.tile.html))
@@ -189,8 +169,10 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if the repetition counts cannot combine with the input shape (only possible through
-///   internal errors; all shapes are valid inputs).
+/// - Panics if a repetition count is negative. A negative count in an integer, array, [`Vec`], or
+///   slice is reported by [`tile_f`] as an error; a negative element of a tuple panics during
+///   argument conversion, in [`tile_f`] as well.
+/// - Panics if the internal copy path fails (e.g. a device allocation error).
 ///
 /// For a fallible version, use [`tile_f`].
 ///

@@ -52,4 +52,18 @@ mod doc_repeat {
         //  [ 3 3 4 4 5 5]]
         assert_eq!(format!("{}", rt::repeat(&c, (2, 1))), "[[ 0 0 1 1 2 2]\n [ 3 3 4 4 5 5]]");
     }
+
+    #[test]
+    fn test_doc_order_row_major() {
+        crate::specify_test!("test_doc_order_row_major");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::repeat(&a, ([2, 1, 1, 1, 1, 1], None));
+        println!("{b}");
+        // [ 0 0 1 2 3 4 5]
+        assert_eq!(format!("{b}"), "[ 0 0 1 2 3 4 5]");
+    }
 }

@@ -1,3 +1,5 @@
+//! Move axes of a tensor to new positions: [`moveaxis`] and its variants.
+
 use crate::prelude_dev::*;
 
 /// Moves array axes (dimensions) to new positions, while leaving other axes in their original
@@ -64,15 +66,18 @@ where
 /// - `source`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - Original positions of the axes to move. These must be unique.
-///   - Can be a single axis index or a sequence of axis indices.
 ///   - Negative values are supported and indicate counting dimensions from the back.
+///   - Overloads: an integer for one axis, or a tuple, array, [`Vec`], or slice of integers for
+///     several axes. The empty axis list `()` is accepted and, together with an empty
+///     `destination`, returns a view of the input tensor. `None` is not supported.
 ///
 /// - `destination`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - Destination positions for each of the original axes. These must also be unique.
-///   - Can be a single axis index or a sequence of axis indices.
 ///   - Negative values are supported and indicate counting dimensions from the back.
 ///   - Must have the same number of elements as `source`.
+///   - Overloads: the same kinds as `source`. The two arguments are converted independently, so a
+///     single integer may be paired with a one-element sequence.
 ///
 /// # Returns
 ///
@@ -93,6 +98,7 @@ where
 /// let result = x.moveaxis(0, -1);
 /// println!("{:?}", result.shape());
 /// // [4, 5, 3]
+/// # assert_eq!(result.shape(), &[4, 5, 3]);
 /// ```
 ///
 /// Move multiple axes to new positions:
@@ -105,46 +111,8 @@ where
 /// let result = x.moveaxis([0, 1], [-1, -2]);
 /// println!("{:?}", result.shape());
 /// // [5, 4, 3]
-/// ```
-///
-/// Using negative indices:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let x: Tensor<f64, _> = rt::zeros(([3, 4, 5], &device));
-/// let result = x.moveaxis(-1, 0);
-/// println!("{:?}", result.shape());
-/// // [5, 3, 4]
-/// ```
-///
-/// # Overload List
-///
-/// `source` and `destination` are both [`AxesIndex<isize>`]-convertible and must have the same
-/// number of elements:
-///
-/// - `moveaxis(tensor, source, destination)` — both a single integer: move one axis.
-/// - `moveaxis(tensor, source, destination)` — both a tuple/list/[`Vec`]/slice of integers: move
-///   several axes at once.
-///
-/// Negative values count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let x = rt::arange((6, &device)).into_shape([2, 3]);
-/// println!("{}", rt::moveaxis(&x, 0, 1)); // single integer source/destination
-/// // [[ 0 3]
-/// //  [ 1 4]
-/// //  [ 2 5]]
-///
-/// let y: Tensor<f64, _> = rt::zeros(([3, 4, 5], &device));
-/// println!("{:?}", rt::moveaxis(&y, [0, 1], [-1, -2]).shape()); // list source/destination
-/// // [5, 4, 3]
-/// # assert_eq!(format!("{}", rt::moveaxis(&x, 0, 1)), "[[ 0 3]\n [ 1 4]\n [ 2 5]]");
-/// # assert_eq!(rt::moveaxis(&y, [0, 1], [-1, -2]).shape(), &[5, 4, 3]);
+/// # assert_eq!(result.shape(), &[5, 4, 3]);
+/// # assert_eq!(x.moveaxis(-1, 0).shape(), &[5, 3, 4]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -155,8 +123,10 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if any axis index is out of range.
+/// - Panics if any axis index is out of range, that is, outside `[-ndim, ndim-1]`.
 /// - Panics if `source` and `destination` do not have the same number of elements.
+/// - Panics if `source` or `destination` contains duplicated values.
+/// - Panics if `source` or `destination` is `None`.
 ///
 /// For a fallible version, use [`moveaxis_f`].
 ///

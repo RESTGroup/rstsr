@@ -18,6 +18,8 @@ pub mod to_layout;
 pub mod transpose;
 
 pub mod exports {
+    //! Re-exports of the manipulation functions.
+
     use super::*;
 
     pub use broadcast::*;

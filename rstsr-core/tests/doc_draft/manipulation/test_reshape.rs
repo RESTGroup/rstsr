@@ -380,4 +380,95 @@ mod doc_reshape {
         //  [ 4 5]]
         assert_eq!(format!("{}", e), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
     }
+
+    #[test]
+    fn test_doc_with_args_order() {
+        crate::specify_test!("test_doc_with_args_order");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let r = a.reshape_with_args([3, 2], RowMajor);
+        println!("{r}");
+        // [[ 0 1]
+        //  [ 2 3]
+        //  [ 4 5]]
+        assert_eq!(format!("{r}"), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+        let c = a.reshape_with_args([3, 2], (ColMajor, true));
+        println!("{c}");
+        // [[ 0 4]
+        //  [ 3 2]
+        //  [ 1 5]]
+        assert_eq!(format!("{c}"), "[[ 0 4]\n [ 3 2]\n [ 1 5]]");
+        assert!(c.is_owned());
+    }
+
+    #[test]
+    fn test_doc_change_shape_col_major() {
+        crate::specify_test!("test_doc_change_shape_col_major");
+
+        // Row-major device
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+        let a = rt::arange((6, &device)).into_shape([2, 3]);
+        let b = a.change_shape([3, 2]);
+        println!("{b}");
+        // [[ 0 1]
+        //  [ 2 3]
+        //  [ 4 5]]
+        println!("{:?}", b.layout());
+        // 2-Dim (dyn), contiguous: Cc
+        // shape: [3, 2], stride: [2, 1], offset: 0
+        assert_eq!(format!("{b}"), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+        assert_eq!(
+            format!("{:?}", b.layout()),
+            "2-Dim (dyn), contiguous: Cc\nshape: [3, 2], stride: [2, 1], offset: 0"
+        );
+
+        // Column-major device
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let a = rt::arange((6, &col_device)).into_shape([2, 3]);
+        let b = a.change_shape([3, 2]);
+        println!("{b}");
+        // [[ 0 3]
+        //  [ 1 4]
+        //  [ 2 5]]
+        println!("{:?}", b.layout());
+        // 2-Dim (dyn), contiguous: Ff
+        // shape: [3, 2], stride: [1, 3], offset: 0
+        assert_eq!(format!("{b}"), "[[ 0 3]\n [ 1 4]\n [ 2 5]]");
+        assert_eq!(
+            format!("{:?}", b.layout()),
+            "2-Dim (dyn), contiguous: Ff\nshape: [3, 2], stride: [1, 3], offset: 0"
+        );
+    }
+
+    #[test]
+    fn test_doc_into_shape_col_major() {
+        crate::specify_test!("test_doc_into_shape_col_major");
+
+        // Row-major device
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+        let a = rt::arange((6, &device)).into_shape([2, 3]);
+        let b = a.into_shape([3, 2]);
+        println!("{b}");
+        // [[ 0 1]
+        //  [ 2 3]
+        //  [ 4 5]]
+        assert_eq!(format!("{b}"), "[[ 0 1]\n [ 2 3]\n [ 4 5]]");
+
+        // Column-major device
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let a = rt::arange((6, &col_device)).into_shape([2, 3]);
+        let b = a.into_shape([3, 2]);
+        println!("{b}");
+        // [[ 0 3]
+        //  [ 1 4]
+        //  [ 2 5]]
+        assert_eq!(format!("{b}"), "[[ 0 3]\n [ 1 4]\n [ 2 5]]");
+    }
 }

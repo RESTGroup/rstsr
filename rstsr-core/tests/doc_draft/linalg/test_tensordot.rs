@@ -67,10 +67,21 @@ mod doc_tensordot_overload {
         // 70
         assert_eq!(format!("{}", rt::tensordot(&a, &b, None)), "70");
 
+        // () is accepted as the same default n = 2 (full contraction)
+        println!("{}", rt::tensordot(&a, &b, ()));
+        // 70
+        assert_eq!(format!("{}", rt::tensordot(&a, &b, ())), "70");
+
         // (axes_a, axes_b): contract different axes of each operand
         println!("{}", rt::tensordot(&a, &b, ([1, 0], [0, 1])));
         // 69
         assert_eq!(format!("{}", rt::tensordot(&a, &b, ([1, 0], [0, 1]))), "69");
+
+        // a pair of integers: contract a's axis 1 with b's axis 0 (the matrix product here)
+        println!("{}", rt::tensordot(&a, &b, (1, 0)));
+        // [[ 19 22]
+        //  [ 43 50]]
+        assert_eq!(format!("{}", rt::tensordot(&a, &b, (1, 0))), "[[ 19 22]\n [ 43 50]]");
 
         // bare collection: shorthand for the same axes in both operands
         println!("{}", rt::tensordot(&a, &b, [0, 1]));

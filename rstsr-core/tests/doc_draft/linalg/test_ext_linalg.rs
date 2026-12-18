@@ -17,11 +17,14 @@ mod doc_ext_matmul {
 
         let a = rt::tensor_from_nested!([[1u8, 2], [3, 4]], &device);
         let b = rt::tensor_from_nested!([[5u16, 6], [7, 8]], &device);
-        let c = rt::ext_matmul(&a, &b);
+        let c: Tensor<u16, _, _> = rt::ext_matmul(&a, &b);
         println!("{c}");
         // [[ 19 22]
         //  [ 43 50]]
         assert_eq!(format!("{c}"), "[[ 19 22]\n [ 43 50]]");
+        let v: Vec<u16> = c.view().iter().copied().collect();
+        println!("{v:?}");
+        assert_eq!(v, vec![19u16, 22, 43, 50]);
 
         // RowMajor: the matrix dimensions are the last two axes, so the leading axes are batch
         let a = rt::arange((24, &device)).into_shape([2, 3, 4]);
@@ -53,10 +56,49 @@ mod doc_ext_vecdot {
 
         let a = rt::tensor_from_nested!([1u8, 2, 3], &device);
         let b = rt::tensor_from_nested!([4u16, 5, 6], &device);
-        let c = rt::ext_vecdot(&a, &b, None);
+        let c: Tensor<u16, _, _> = rt::ext_vecdot(&a, &b, None);
         println!("{c}");
         // 32
         assert_eq!(format!("{c}"), "32");
+        let v: Vec<u16> = c.view().iter().copied().collect();
+        println!("{v:?}");
+        assert_eq!(v, vec![32u16]);
+    }
+
+    #[test]
+    fn test_doc_rank_differing_order() {
+        crate::specify_test!("test_doc_rank_differing_order");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // free axes: a has [3], b has [2, 3]; RowMajor broadcasts trailing axes to [2, 3]
+        let a = rt::asarray((vec![0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [3, 4], &device));
+        let b = rt::asarray((
+            vec![0u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+            [2, 3, 4],
+            &device,
+        ));
+        let result = rt::ext_vecdot(&a, &b, (1, 2));
+        println!("{:?}", result.shape());
+        println!("{result}");
+        assert_eq!(format!("{:?}", result.shape()), "[2, 3]");
+        assert_eq!(format!("{result}"), "[[ 14 126 366]\n [ 86 390 822]]");
+        let v: Vec<u16> = result.view().iter().copied().collect();
+        println!("{v:?}");
+        assert_eq!(v, vec![14u16, 126, 366, 86, 390, 822]);
+
+        // ColMajor aligns the leading free axes (3 vs 2), so broadcasting fails
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let a_col = rt::asarray((vec![0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [3, 4], &col_device));
+        let b_col = rt::asarray((
+            vec![0u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+            [2, 3, 4],
+            &col_device,
+        ));
+        let r = rt::ext_vecdot_f(&a_col, &b_col, (1, 2));
+        println!("{}", r.is_err());
+        assert!(r.is_err());
     }
 }
 
@@ -73,11 +115,14 @@ mod doc_ext_tensordot {
 
         let a = rt::tensor_from_nested!([[1u8, 2], [3, 4]], &device);
         let b = rt::tensor_from_nested!([[5u16, 6], [7, 8]], &device);
-        let c = rt::ext_tensordot(&a, &b, 1);
+        let c: Tensor<u16, _, _> = rt::ext_tensordot(&a, &b, 1);
         println!("{c}");
         // [[ 19 22]
         //  [ 43 50]]
         assert_eq!(format!("{c}"), "[[ 19 22]\n [ 43 50]]");
+        let v: Vec<u16> = c.view().iter().copied().collect();
+        println!("{v:?}");
+        assert_eq!(v, vec![19u16, 22, 43, 50]);
     }
 }
 
@@ -94,12 +139,15 @@ mod doc_ext_outer {
 
         let a = rt::tensor_from_nested!([1u8, 2, 3], &device);
         let b = rt::tensor_from_nested!([4u16, 5], &device);
-        let c = rt::ext_outer(&a, &b);
+        let c: Tensor<u16, _, _> = rt::ext_outer(&a, &b);
         println!("{c}");
         // [[ 4 5]
         //  [ 8 10]
         //  [ 12 15]]
         assert_eq!(format!("{c}"), "[[ 4 5]\n [ 8 10]\n [ 12 15]]");
+        let v: Vec<u16> = c.view().iter().copied().collect();
+        println!("{v:?}");
+        assert_eq!(v, vec![4u16, 5, 8, 10, 12, 15]);
     }
 }
 
@@ -126,6 +174,47 @@ mod doc_ext_cross {
         // the same-dtype form agrees when the operands already share a dtype
         let a2 = rt::tensor_from_nested!([1i16, 2, 3], &device);
         assert_eq!(c.to_vec(), rt::cross(&a2, &b, -1).to_vec());
+    }
+
+    #[test]
+    fn test_doc_rank_differing_order() {
+        crate::specify_test!("test_doc_rank_differing_order");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1i8, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([4i16, 5, 6], &device);
+        let c = rt::ext_cross(&a, &b, 1);
+        println!("{c}");
+        println!("{:?}", c.shape());
+        assert_eq!(format!("{c}"), "[[ -3 6 -3]\n [ 0 0 0]]");
+        assert_eq!(format!("{:?}", c.shape()), "[2, 3]");
+
+        // ColMajor aligns the rank-1 operand to the leading axis, so axis 1 is not shared
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let a_col = rt::tensor_from_nested!([[1i8, 2, 3], [4, 5, 6]], &col_device);
+        let b_col = rt::tensor_from_nested!([4i16, 5, 6], &col_device);
+        let r = rt::ext_cross_f(&a_col, &b_col, 1);
+        println!("{}", r.is_err());
+        assert!(r.is_err());
+
+        // working ColMajor case: axis 0 is shared by the [3, 2] and [3] operands
+        let a_col = rt::tensor_from_nested!([[1i8, 4], [2, 5], [3, 6]], &col_device);
+        let b_col = rt::tensor_from_nested!([4i16, 5, 6], &col_device);
+        let c = rt::ext_cross(&a_col, &b_col, 0);
+        println!("{c}");
+        println!("{:?}", c.shape());
+        assert_eq!(format!("{c}"), "[[ -3 0]\n [ 6 0]\n [ -3 0]]");
+        assert_eq!(format!("{:?}", c.shape()), "[3, 2]");
+        // default iteration follows the device default order (ColMajor) here
+        let v_f: Vec<i16> = c.view().iter().copied().collect();
+        println!("{v_f:?}");
+        assert_eq!(v_f, vec![-3i16, 6, -3, 0, 0, 0]);
+        // logical row-major order, as displayed above
+        let v: Vec<i16> = c.view().iter_with_order(TensorIterOrder::C).copied().collect();
+        println!("{v:?}");
+        assert_eq!(v, vec![-3i16, 0, 6, 0, -3, 0]);
     }
 }
 

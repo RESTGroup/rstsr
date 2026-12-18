@@ -29,16 +29,18 @@ pub trait AsArrayAPI<Inp> {
 ///
 /// **Row/Column Major Notice**
 ///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
 /// When passing shape into this function, the layout of output tensor will be different on default
 /// orders ([`RowMajor`] and [`ColMajor`]) of device.
 ///
 /// </div>
 ///
-///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
-/// Note that this function always returns a dynamic-dimensional ([`IxD`]) tensor. To convert it
-/// into a fixed-dimensional tensor, you can use [`.into_dim::<D>()`](Tensor::into_dim) method on
-/// the output tensor without explicit data copy.
+/// Note that the raw-data forms (vector, slice, scalar) return a dynamic-dimensional ([`IxD`])
+/// tensor; to convert such a result into a fixed-dimensional tensor, you can use the
+/// [`.into_dim::<D>()`](Tensor::into_dim) method on the output tensor without explicit data copy.
+/// The tensor-input forms keep the dimensionality type of the input.
 ///
 /// # Overloads Table
 ///
@@ -55,6 +57,9 @@ pub trait AsArrayAPI<Inp> {
 ///
 /// Input scalar `T` as raw data:
 ///
+/// The supported scalar types are `i8`, `i16`, `i32`, `i64`, `i128`, `isize`, `u8`, `u16`, `u32`,
+/// `u64`, `u128`, `usize`, `f32`, `f64`, `Complex32`, and `Complex64`.
+///
 /// - `asarray((input: T, device: &B)) -> Tensor<T, B, IxD>`
 /// - `asarray(input: T) -> Tensor<T, DeviceCpu, IxD>`
 ///
@@ -66,6 +71,11 @@ pub trait AsArrayAPI<Inp> {
 /// - `asarray(input: &TensorAny<R, T, B, D>) -> Tensor<T, B, D>`
 /// - `asarray(input: TensorView<'_, T, B, D>) -> Tensor<T, B, D>`
 /// - `asarray(input: Tensor<T, B, D>) -> Tensor<T, B, D>`
+///
+/// A borrowed tensor input always allocates new storage. An owned [`Tensor`] input with an
+/// explicit `order` moves its storage without copying when it already has the requested layout.
+/// The forms without `order` use [`TensorIterOrder::default()`], which is not the device default
+/// order.
 ///
 /// ## Output tensor view [`TensorView`]
 ///
@@ -95,17 +105,18 @@ pub trait AsArrayAPI<Inp> {
 /// `[2, 3]` corresponds to a row-major layout `[2, 3].c()`.
 ///
 /// ```rust
-/// use rstsr::prelude::*;
-/// let mut device = DeviceCpu::default();
-/// device.set_default_order(RowMajor);
-///
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
 /// // vector as input, row-major layout by default
 /// let input = vec![1, 2, 3, 4, 5, 6];
 /// let a = rt::asarray((input, [2, 3], &device));
-/// println!("{a:?}");
-/// // [[1, 2, 3],
-/// //  [4, 5, 6]]
-/// // 2-Dim (dyn), contiguous: Cc, shape: [2, 3], stride: [3, 1], offset: 0
+/// println!("{a}");
+/// // [[ 1 2 3]
+/// //  [ 4 5 6]]
+/// println!("{:?}", a.layout());
+/// // 2-Dim (dyn), contiguous: Cc
+/// // shape: [2, 3], stride: [3, 1], offset: 0
 /// # let expected = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
 /// # assert!(rt::allclose(&a, &expected, None));
 /// ```
@@ -120,10 +131,12 @@ pub trait AsArrayAPI<Inp> {
 /// // vector as input, column-major layout
 /// let input = vec![1, 2, 3, 4, 5, 6];
 /// let a = rt::asarray((input, [2, 3].f(), &device));
-/// println!("{a:?}");
+/// println!("{a}");
 /// // [[ 1 3 5]
 /// //  [ 2 4 6]]
-/// // 2-Dim (dyn), contiguous: Ff, shape: [2, 3], stride: [1, 2], offset: 0
+/// println!("{:?}", a.layout());
+/// // 2-Dim (dyn), contiguous: Ff
+/// // shape: [2, 3], stride: [1, 2], offset: 0
 /// # let expected = rt::tensor_from_nested!([[1, 3, 5], [2, 4, 6]], &device);
 /// # assert!(rt::allclose(&a, &expected, None));
 /// ```
@@ -139,10 +152,12 @@ pub trait AsArrayAPI<Inp> {
 /// device.set_default_order(ColMajor);
 /// let input = vec![1, 2, 3, 4, 5, 6];
 /// let a = rt::asarray((input, [2, 3], &device));
-/// println!("{a:?}");
+/// println!("{a}");
 /// // [[ 1 3 5]
 /// //  [ 2 4 6]]
-/// // 2-Dim (dyn), contiguous: Ff, shape: [2, 3], stride: [1, 2], offset: 0
+/// println!("{:?}", a.layout());
+/// // 2-Dim (dyn), contiguous: Ff
+/// // shape: [2, 3], stride: [1, 2], offset: 0
 /// # let expected = rt::tensor_from_nested!([[1, 3, 5], [2, 4, 6]], &device);
 /// # assert!(rt::allclose(&a, &expected, None));
 /// ```
@@ -155,10 +170,12 @@ pub trait AsArrayAPI<Inp> {
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
 /// let input = vec![1, 2, 3, 4, 5, 6];
-/// let a = rt::asarray(input);;
-/// println!("{a:?}");
+/// let a = rt::asarray(input);
+/// println!("{a}");
 /// // [ 1 2 3 4 5 6]
-/// // 1-Dim (dyn), contiguous: Cc, shape: [6], stride: [1], offset: 0
+/// println!("{:?}", a.layout());
+/// // 1-Dim (dyn), contiguous: CcFf
+/// // shape: [6], stride: [1], offset: 0
 /// # let expected = rt::tensor_from_nested!([1, 2, 3, 4, 5, 6]);
 /// # assert!(rt::allclose(&a, &expected, None));
 /// ```
@@ -166,7 +183,7 @@ pub trait AsArrayAPI<Inp> {
 /// ## `&[T]` or `&mut [T]` as input
 ///
 /// You can also convert a slice into a tensor view. Please note, `asarray` accepts `&[T]` and
-/// `&Vec<T>`, but do not accept other slice-like types such as `&[T; N]`. You may need to convert
+/// `&Vec<T>`, but does not accept other slice-like types such as `&[T; N]`. You may need to convert
 /// them by `.as_ref()` first.
 ///
 /// ```rust
@@ -176,7 +193,7 @@ pub trait AsArrayAPI<Inp> {
 /// // Slice &[T] as input
 /// let input = &[1, 2, 3, 4, 5, 6];
 /// let a = rt::asarray((input.as_ref(), [2, 3].c(), &device));
-/// println!("{a:?}");
+/// println!("{a}");
 /// // [[ 1 2 3]
 /// //  [ 4 5 6]]
 /// # let expected = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
@@ -195,7 +212,7 @@ pub trait AsArrayAPI<Inp> {
 /// let mut a = rt::asarray((&mut input, [2, 3].c(), &device));
 /// // change `input` via tensor view `a`
 /// a[[0, 0]] = 10;
-/// println!("{a:2?}");
+/// println!("{a:2}");
 /// // [[ 10  2  3]
 /// //  [  4  5  6]]
 /// # let expected = rt::tensor_from_nested!([[10, 2, 3], [4, 5, 6]], &device);
@@ -214,15 +231,13 @@ pub trait AsArrayAPI<Inp> {
 /// let input = (0..30).collect::<Vec<i32>>();
 /// let layout = Layout::new([3, 2], [2, 7], 5).unwrap();
 /// let a = rt::asarray((&input, layout, &device));
-/// println!("{a:2?}");
+/// println!("{a:2}");
 /// // [[  5 12]
 /// //  [  7 14]
 /// //  [  9 16]]
 /// # let expected = rt::tensor_from_nested!([[5, 12], [7, 14], [9, 16]], &device);
 /// # assert!(rt::allclose(&a, &expected, None));
 /// ```
-///
-/// Finally, you can also omit the device argument to use the default CPU device.
 ///
 /// ## Scalar as input
 ///
@@ -232,10 +247,12 @@ pub trait AsArrayAPI<Inp> {
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::asarray((42, &device));
-/// println!("{a:?}");
+/// let a: Tensor<i32, _> = rt::asarray((42, &device));
+/// println!("{a}");
 /// // 42
-/// // 0-Dim (dyn), contiguous: CcFf, shape: [], stride: [], offset: 0
+/// println!("{:?}", a.layout());
+/// // 0-Dim (dyn), contiguous: CcFf
+/// // shape: [], stride: [], offset: 0
 /// ```
 ///
 /// ## Tensor or its view as input
@@ -257,33 +274,71 @@ pub trait AsArrayAPI<Inp> {
 /// // Generate a strided, non-row-or-col-prefer tensor view
 /// let a_raw = rt::arange((96, &device)).into_shape([4, 6, 4]);
 /// let a = a_raw.i((..2, slice!(2, 6, 2), 2..)).into_transpose([1, 0, 2]);
-/// println!("{a:2?}");
-/// // [[[10, 11], [34, 35]], [[18, 19], [42, 43]]]
+/// println!("{a}");
+/// // [[[ 10 11]
+/// //   [ 34 35]]
+/// //
+/// //  [[ 18 19]
+/// //   [ 42 43]]]
+/// println!("{:?}", a.layout());
+/// // 3-Dim (dyn), contiguous: Custom
 /// // shape: [2, 2, 2], stride: [8, 24, 1], offset: 10
 /// # let expected = rt::tensor_from_nested!([[[10, 11], [34, 35]], [[18, 19], [42, 43]]], &device);
 /// # assert!(rt::allclose(&a, &expected, None));
 ///
 /// // shrink useful memory space, with preserved layout
 /// let b = rt::asarray((&a, TensorIterOrder::K));
-/// println!("{b:2?}");
+/// println!("{:?}", b.layout());
+/// // 3-Dim (dyn), contiguous: Custom
 /// // shape: [2, 2, 2], stride: [2, 4, 1], offset: 0
 /// # assert!(rt::allclose(&b, &expected, None));
 /// # assert_eq!(b.stride(), &[2, 4, 1]);
 ///
 /// // convert to row-major layout
 /// let b = rt::asarray((&a, TensorIterOrder::C));
-/// println!("{b:2?}");
+/// println!("{:?}", b.layout());
+/// // 3-Dim (dyn), contiguous: Cc
 /// // shape: [2, 2, 2], stride: [4, 2, 1], offset: 0
 /// # assert!(rt::allclose(&b, &expected, None));
 /// # assert_eq!(b.stride(), &[4, 2, 1]);
 ///
 /// // convert to column-major layout
 /// let b = rt::asarray((&a, TensorIterOrder::F));
-/// println!("{b:2?}");
+/// println!("{:?}", b.layout());
+/// // 3-Dim (dyn), contiguous: Ff
 /// // shape: [2, 2, 2], stride: [1, 2, 4], offset: 0
 /// # assert!(rt::allclose(&b, &expected, None));
 /// # assert_eq!(b.stride(), &[1, 2, 4]);
 /// ```
+///
+/// # Panics
+///
+/// - Panics if the input is shorter than the given shape or [`Layout`] requires; a longer input is
+///   accepted and its surplus elements are unreachable.
+/// - Panics if the given [`Layout`] addresses elements outside the input.
+///
+/// For a fallible version, use [`asarray_f`].
+///
+/// # Notes of API accordance
+///
+/// - Array-API: `asarray(obj, /, *, dtype=None, device=None, copy=None)` ([`asarray`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.asarray.html))
+/// - NumPy: `numpy.asarray(a, dtype=None, order=None, *, device=None, copy=None, like=None)` ([`numpy.asarray`](https://numpy.org/doc/stable/reference/generated/numpy.asarray.html))
+/// - RSTSR: `rt::asarray(input)`, `rt::asarray((input, shape, &device))`, `rt::asarray((input,
+///   layout, &device))`, and the tensor-input forms `rt::asarray((tensor, order))`
+///
+/// Differences a caller porting code should know:
+///
+/// - The shape, layout, and device are passed as one tuple instead of keyword arguments, and the
+///   device-less forms create the tensor on [`DeviceCpu`].
+/// - The dtype is always inferred from the input; there is no `dtype` argument. The scalar forms
+///   cover the integer, floating-point, and complex types listed above.
+/// - Raw-data inputs return a dynamic-dimensional ([`IxD`]) tensor, while tensor inputs keep their
+///   dimensionality type.
+/// - A `&[T]` or `&mut [T]` input returns a view or a mutable view over the caller's buffer, which
+///   NumPy's `asarray` does not offer for host slices.
+/// - The tensor-input forms take a [`TensorIterOrder`] (`K`, `C`, or `F`) instead of NumPy's
+///   `order` and `copy` keywords; a borrowed tensor input always allocates, and an owned input with
+///   an explicit order moves its storage when it already has the requested layout.
 ///
 /// # See also
 ///

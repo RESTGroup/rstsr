@@ -16,14 +16,18 @@ mod doc_matmul {
 
         let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
         let b = rt::tensor_from_nested!([[1, 0], [1, 1]], &device);
-        println!("{}", rt::matmul(&a, &b));
+        let ab = rt::matmul(&a, &b);
+        println!("{ab}");
         // [[ 3 2]
         //  [ 7 4]]
+        assert_eq!(format!("{ab}"), "[[ 3 2]\n [ 7 4]]");
         let v = rt::tensor_from_nested!([1, 2], &device);
-        println!("{}", rt::matmul(&a, &v));
+        let av = rt::matmul(&a, &v);
+        println!("{av}");
         // [ 5 11]
-        crate::test_utils::assert_equal(rt::matmul(&a, &b), rt::tensor_from_nested!([[3, 2], [7, 4]], &device), None);
-        crate::test_utils::assert_equal(rt::matmul(&a, &v), rt::tensor_from_nested!([5, 11], &device), None);
+        assert_eq!(format!("{av}"), "[ 5 11]");
+        crate::test_utils::assert_equal(ab, rt::tensor_from_nested!([[3, 2], [7, 4]], &device), None);
+        crate::test_utils::assert_equal(av, rt::tensor_from_nested!([5, 11], &device), None);
 
         // %-operator is matrix multiplication
         println!("{}", &a % &b);
@@ -38,6 +42,50 @@ mod doc_matmul {
         println!("{}", d);
         // 32
         assert_eq!(format!("{d}"), "32");
+        assert_eq!(format!("{}", rt::matmul(&x, &y)), "32");
+    }
+
+    #[test]
+    fn test_doc_col_major() {
+        crate::specify_test!("test_doc_col_major");
+
+        // RowMajor: the matrix dimensions are the last two axes, so the leading axes batch
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+        let a = rt::arange((24, &device)).into_shape([2, 3, 4]);
+        let b = rt::arange((40, &device)).into_shape([2, 4, 5]);
+        let result = rt::matmul(&a, &b);
+        println!("{:?}", result.shape());
+        println!("{result}");
+        assert_eq!(format!("{:?}", result.shape()), "[2, 3, 5]");
+        assert_eq!(
+            format!("{result}"),
+            "[[[ 70 76 82 88 94]\n  [ 190 212 234 256 278]\n  [ 310 348 386 424 462]]\n\n [[ 1510 1564 1618 1672 1726]\n  [ 1950 2020 2090 2160 2230]\n  [ 2390 2476 2562 2648 2734]]]"
+        );
+
+        // ColMajor: the matrix dimensions are the first two axes, so the same shapes are
+        // rejected (the contract lengths 3 and 2 differ; the trailing batch axes 4 and 5 also
+        // disagree)
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let a = rt::arange((24, &col_device)).into_shape([2, 3, 4]);
+        let b = rt::arange((40, &col_device)).into_shape([2, 4, 5]);
+        let r = rt::matmul_f(&a, &b);
+        println!("{}", r.is_err());
+        assert!(r.is_err());
+        println!("{:?}", r.as_ref().unwrap_err().inner);
+
+        // ColMajor-compatible stacked shapes: trailing axes are batch axes
+        let a = rt::arange((24, &col_device)).into_shape([3, 4, 2]);
+        let b = rt::arange((40, &col_device)).into_shape([4, 5, 2]);
+        let result = rt::matmul(&a, &b);
+        println!("{:?}", result.shape());
+        println!("{result}");
+        assert_eq!(format!("{:?}", result.shape()), "[3, 5, 2]");
+        assert_eq!(
+            format!("{result}"),
+            "[[[ 42 1434]\n  [ 114 1698]\n  [ 186 1962]\n  [ 258 2226]\n  [ 330 2490]]\n\n [[ 48 1520]\n  [ 136 1800]\n  [ 224 2080]\n  [ 312 2360]\n  [ 400 2640]]\n\n [[ 54 1606]\n  [ 158 1902]\n  [ 262 2198]\n  [ 366 2494]\n  [ 470 2790]]]"
+        );
     }
 }
 
@@ -108,6 +156,55 @@ mod doc_matmul_from {
         //  [ 28 40]]
         assert_eq!(format!("{d}"), "[[ 10 13]\n [ 28 40]]");
     }
+
+    #[test]
+    fn test_doc_col_major() {
+        crate::specify_test!("test_doc_col_major");
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+
+        // 2-D: the matrix dimensions coincide under either order; c is allocated in the
+        // column-major default order
+        let a = rt::linspace((0.0, 11.0, 12, &col_device)).into_shape([3, 4]);
+        let b = rt::linspace((0.0, 7.0, 8, &col_device)).into_shape([4, 2]);
+        let mut c: Tensor<f64, _> = rt::zeros(([3, 2], &col_device));
+        rt::matmul_from(&mut c, &a, &b, 2.0, 0.0);
+        println!("{c}");
+        println!("{:?}", c.layout());
+        assert_eq!(format!("{c}"), "[[ 84 228]\n [ 96 272]\n [ 108 316]]");
+        assert_eq!(
+            format!("{:?}", c.layout()),
+            "2-Dim (dyn), contiguous: Ff\nshape: [3, 2], stride: [1, 3], offset: 0"
+        );
+
+        // stacked: under ColMajor the first two axes are the matrix dimensions and the
+        // trailing axes are batch
+        let a = rt::arange((24, &col_device)).into_shape([3, 4, 2]);
+        let b = rt::arange((40, &col_device)).into_shape([4, 5, 2]);
+        let mut c: Tensor<i32, _> = rt::ones(([3, 5, 2], &col_device));
+        rt::matmul_from(&mut c, &a, &b, 2, 1);
+        println!("{c}");
+        assert_eq!(
+            format!("{c}"),
+            "[[[ 85 2869]\n  [ 229 3397]\n  [ 373 3925]\n  [ 517 4453]\n  [ 661 4981]]\n\n [[ 97 3041]\n  [ 273 3601]\n  [ 449 4161]\n  [ 625 4721]\n  [ 801 5281]]\n\n [[ 109 3213]\n  [ 317 3805]\n  [ 525 4397]\n  [ 733 4989]\n  [ 941 5581]]]"
+        );
+    }
+
+    #[test]
+    fn test_doc_with_output_col_major() {
+        crate::specify_test!("test_doc_with_output_col_major");
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+
+        // 2-D: the same operands as `test_doc_col_major`, with `matmul_with_output`
+        // writing the plain product a @ b
+        let a = rt::linspace((0.0, 11.0, 12, &col_device)).into_shape([3, 4]);
+        let b = rt::linspace((0.0, 7.0, 8, &col_device)).into_shape([4, 2]);
+        let mut c: Tensor<f64, _> = rt::zeros(([3, 2], &col_device));
+        rt::matmul_with_output(&a, &b, &mut c);
+        println!("{c}");
+        assert_eq!(format!("{c}"), "[[ 42 114]\n [ 48 136]\n [ 54 158]]");
+    }
 }
 
 mod doc_matrix_transpose {
@@ -124,5 +221,24 @@ mod doc_matrix_transpose {
         println!("{:?}", a.matrix_transpose().shape());
         // [2, 2, 3]
         assert_eq!(a.matrix_transpose().shape(), &[2, 2, 3]);
+
+        // 2-D: standard matrix transpose
+        let x = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let result = x.matrix_transpose();
+        println!("{result}");
+        // [[ 1 3]
+        //  [ 2 4]]
+        assert_eq!(format!("{result}"), "[[ 1 3]\n [ 2 4]]");
+
+        // 3-D: each matrix in the stack is transposed independently
+        let x = rt::tensor_from_nested!([[[1, 2], [3, 4]], [[5, 6], [7, 8]]], &device);
+        let result = x.matrix_transpose();
+        println!("{result}");
+        // [[[ 1 3]
+        //   [ 2 4]]
+        //
+        //  [[ 5 7]
+        //   [ 6 8]]]
+        assert_eq!(format!("{result}"), "[[[ 1 3]\n  [ 2 4]]\n\n [[ 5 7]\n  [ 6 8]]]");
     }
 }

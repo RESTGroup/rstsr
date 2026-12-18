@@ -814,3 +814,20 @@ Array API also declares them implementation-defined).
 `astype` from a complex tensor to a real dtype does not compile. NumPy allows it,
 discarding the imaginary part with a warning; the Array API explicitly forbids it, and
 the intended explicit form is `mapv` with `real` or `imag`.
+
+## `vecdot` free axes align by the device default order
+
+- **numpy:** `numpy.vecdot` (always aligns the non-contracted axes from the last
+  axis; NumPy is row-major only).
+- **rstsr:** doc_draft::linalg::test_vecdot::doc_vecdot::test_doc_rank_differing_order
+- **tag:** col-major-transfer
+- **status:** open
+
+`rt::vecdot` / `rt::ext_vecdot` broadcast the non-contracted axes like every
+broadcasting operation: from the last axis under `RowMajor` (NumPy and the
+array-API contract) and from the first axis under `ColMajor`. For operands whose
+free parts differ in rank the conventions disagree: `vecdot(&a, &b, (1, 2))` with
+`a: [3, 4]`, `b: [2, 3, 4]` gives shape `[2, 3]` on a row-major device and raises
+`InvalidLayout` (3 vs 2) on a column-major one. For equal free ranks the values
+coincide and only the result layout follows the order. Same class as the
+`matmul` and `trace` entries.

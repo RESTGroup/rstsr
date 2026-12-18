@@ -46,6 +46,9 @@ use num::{One, Zero};
 /// # Returns
 ///
 /// - [`Tensor<TC, B, DC>`][`Tensor`]: the matrix product, owning its data.
+/// - No dtype promotion is applied: the element type `TC` is the product type of the two inputs, so
+///   mixed primitive dtypes (such as `i32` and `f64`) do not compile. Use [`ext_matmul`] for
+///   Array-API promotion.
 ///
 /// # Examples
 ///
@@ -97,6 +100,24 @@ use num::{One, Zero};
 /// # assert_eq!(format!("{c}"), "[[[ 10 13]\n  [ 28 40]]\n\n [[ 46 67]\n  [ 64 94]]]");
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// Under [`ColMajor`] the shapes are read with all axes reversed: the [`ColMajor`] spelling
+/// `[3, 4, 2] @ [4, 5, 2]` of the `[2, 3, 4] @ [2, 4, 5]` case gives `[3, 5, 2]` instead of
+/// `[2, 3, 5]`:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::arange((24, &device)).into_shape([3, 4, 2]);
+/// let b = rt::arange((40, &device)).into_shape([4, 5, 2]);
+/// let c = rt::matmul(&a, &b);
+/// println!("{:?}", c.shape());
+/// // [3, 5, 2]
+/// # assert_eq!(c.shape(), &[3, 5, 2]);
+/// ```
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `matmul(x1, x2, /)` ([`matmul`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.matmul.html))
@@ -107,6 +128,7 @@ use num::{One, Zero};
 ///
 /// - Panics if the operand shapes do not fit the rule table (for example, mismatching matrix
 ///   dimensions, or a 0-dimensional operand).
+/// - Panics if the two operands are not on the same device.
 ///
 /// For a fallible version, use [`matmul_f`].
 ///
@@ -128,6 +150,7 @@ use num::{One, Zero};
 /// ## Variants of this function
 ///
 /// - [`matmul_f`]: fallible version.
+/// - [`ext_matmul`] / [`ext_matmul_f`]: Array-API dtype promotion.
 /// - Associated methods on [`TensorAny`]: [`TensorAny::matmul`] / [`TensorAny::matmul_f`].
 /// - Operator [`Rem`]: `a % b` calls this function.
 pub fn matmul<TA, TB, TC, DA, DB, DC, B>(
@@ -153,8 +176,8 @@ where
 /// `c = beta * c + alpha * (a @ b)`.
 ///
 /// The shapes follow the same rules as [`matmul`]; the output `c` must have
-/// the resulting shape (its batch axes may already be broadcast-shaped). This
-/// is the direct analogue of BLAS `GEMM` with arbitrary strides on the
+/// the resulting shape, be dense (not a broadcast view), and is written through its own layout.
+/// This is the direct analogue of BLAS `GEMM` with arbitrary strides on the
 /// matrix dimensions.
 ///
 /// <div class="warning">
@@ -170,8 +193,8 @@ where
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
 ///
 /// When `beta` is zero, the previous contents of `c` are not read (the BLAS
-/// `beta = 0` non-read convention). This holds on every device implementation,
-/// so non-finite values in `c` do not propagate into the result in that case.
+/// `beta = 0` non-read convention). This is the convention of the CPU serial, faer, and CUDA
+/// implementations, so non-finite values in `c` do not propagate into the result in that case.
 ///
 /// # Parameters
 ///
@@ -179,6 +202,9 @@ where
 /// - `a` / `b`: the operands.
 /// - `alpha`: scaling factor of the matrix product.
 /// - `beta`: scaling factor of the existing `c`.
+///
+/// The element type of the result is the element type of `c`, `alpha`, and `beta`; no dtype
+/// promotion is applied.
 ///
 /// # Examples
 ///
@@ -196,16 +222,40 @@ where
 /// # assert_eq!(format!("{c}"), "[[ 21.5 27.5]\n [ 57.5 81.5]]");
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// On a column-major device, this example writes `c` with a column-major layout:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::linspace((0.0, 11.0, 12, &device)).into_shape([3, 4]);
+/// let b = rt::linspace((0.0, 7.0, 8, &device)).into_shape([4, 2]);
+/// let mut c: Tensor<f64, _> = rt::zeros(([3, 2], &device));
+/// rt::matmul_from(&mut c, &a, &b, 2.0, 0.0);
+/// println!("{c}");
+/// // [[ 84 228]
+/// //  [ 96 272]
+/// //  [ 108 316]]
+/// println!("{:?}", c.layout());
+/// // 2-Dim (dyn), contiguous: Ff
+/// // shape: [3, 2], stride: [1, 3], offset: 0
+/// # assert_eq!(format!("{c}"), "[[ 84 228]\n [ 96 272]\n [ 108 316]]");
+/// # assert_eq!(format!("{:?}", c.layout()), "2-Dim (dyn), contiguous: Ff\nshape: [3, 2], stride: [1, 3], offset: 0");
+/// ```
+///
 /// # Notes of API accordance
 ///
-/// - BLAS: `GEMM` / `GEMV` family (`C := alpha * A @ B + beta * C`)
+/// - BLAS: [`GEMM` / `GEMV`](https://www.netlib.org/blas/#_blas_routines) family (`C := alpha * A @
+///   B + beta * C`)
 /// - RSTSR: `rt::matmul_from(&mut c, &a, &b, alpha, beta)`; method form `c.matmul_from(&a, &b,
 ///   alpha, beta)`.
 ///
 /// # Panics
 ///
 /// - Panics if the operands' shapes do not follow the [`matmul`] rules, if `c` mismatches the
-///   resulting shape, or if the devices differ.
+///   resulting shape, if `c` is a broadcast view, or if the devices differ.
 ///
 /// For a fallible version, use [`matmul_from_f`].
 ///
@@ -350,6 +400,9 @@ where
 ///
 /// - `a` / `b`: the operands.
 /// - `c`: the output tensor (mutable view or owned tensor), filled with `a @ b`.
+///   - It must have the resulting shape and be dense (not a broadcast view), and is written through
+///     its own layout.
+///   - The element type of `c` is the element type of the result; no dtype promotion is applied.
 ///
 /// # Examples
 ///
@@ -367,6 +420,26 @@ where
 /// # assert_eq!(format!("{d}"), "[[ 10 13]\n [ 28 40]]");
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// On a column-major device, this example writes the plain product into `c` with
+/// column-major layout:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::linspace((0.0, 11.0, 12, &device)).into_shape([3, 4]);
+/// let b = rt::linspace((0.0, 7.0, 8, &device)).into_shape([4, 2]);
+/// let mut c: Tensor<f64, _> = rt::zeros(([3, 2], &device));
+/// rt::matmul_with_output(&a, &b, &mut c);
+/// println!("{c}");
+/// // [[ 42 114]
+/// //  [ 48 136]
+/// //  [ 54 158]]
+/// # assert_eq!(format!("{c}"), "[[ 42 114]\n [ 48 136]\n [ 54 158]]");
+/// ```
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `matmul(x1, x2, /)` with an explicit `out` ([`matmul`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.matmul.html))
@@ -376,7 +449,7 @@ where
 /// # Panics
 ///
 /// - Panics if the operands' shapes do not follow the [`matmul`] rules, if `c` mismatches the
-///   resulting shape, or if the devices differ.
+///   resulting shape, if `c` is a broadcast view, or if the devices differ.
 ///
 /// For a fallible version, use [`matmul_with_output_f`].
 ///

@@ -1,18 +1,41 @@
 //! Present a 2-D operand of a BLAS/LAPACK-style call in one memory order.
+//!
+//! [`flip_trans`] is a helper for device and BLAS-wrapper implementations, not a user-facing
+//! manipulation function: it is not exported by the user prelude.
 
 use crate::prelude_dev::*;
 
-/// Present the 2-D `view` in the memory `order` a BLAS/LAPACK-style call runs
-/// in, as the trans flag to pass together with the operand. The BLAS layout
-/// rule: a view already in `order` is returned unchanged; any other view is
-/// returned with reversed axes (the same storage read as the transpose) and
-/// its preference changed to `order`, the flag flipped by
-/// [`FlagTrans::flip`] (`N` becomes `T`, or `C` when `hermi`). Where the
-/// flipped operand would be conjugated (`C`, and `N` with `hermi`), the
-/// conjugate is materialized instead — the only case that copies.
+/// Present the 2-D `view` in the memory `order` a BLAS/LAPACK-style call runs in, as the trans
+/// flag to pass together with the operand.
+///
+/// The BLAS layout rule: a view whose layout already prefers `order` ([`TensorBase::c_prefer`] for
+/// [`RowMajor`], [`TensorBase::f_prefer`] for [`ColMajor`]) is returned unchanged, with the
+/// original flag. Any other view is returned with reversed axes (the same storage read as the
+/// transpose) and its preference changed to `order`, and the flag is flipped by
+/// [`FlagTrans::flip`]: `N` becomes `T`, or `C` when `hermi` is set, while `T` and `C` become `N`.
+///
+/// The reversed view is copied only when it is not preferred in `order`. Where the flipped operand
+/// has to be conjugated (`C`, and `N` with `hermi`), the conjugate is materialized in a freshly
+/// allocated tensor.
+///
+/// The explicit `order` argument decides the result; the device default order is not consulted.
+///
+/// # Parameters
+///
+/// - `order`: the memory order the call runs in ([`RowMajor`] or [`ColMajor`]).
+/// - `trans`: the transposition flag of the operand as the caller requested it.
+/// - `view`: the 2-D operand.
+/// - `hermi`: whether an untransposed operand (`N`) is to be treated as Hermitian, so that the
+///   flipped flag becomes `C` and the result is conjugated.
+///
+/// # Returns
+///
+/// The flag to pass to the BLAS/LAPACK call, together with the operand to pass with it.
 ///
 /// # Errors
-/// `InvalidValue` for `ConjNoTrans` on a view not in `order`.
+///
+/// `InvalidValue` when `trans` is [`FlagTrans::CN`] and the view does not already prefer `order`;
+/// a `CN` view that already prefers `order` is returned unchanged.
 pub fn flip_trans<T, B>(
     order: FlagOrder,
     trans: FlagTrans,

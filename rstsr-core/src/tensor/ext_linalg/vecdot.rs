@@ -31,14 +31,33 @@ use crate::tensor::linalg::vecdot::vecdot_result_layout;
 /// [`vecdot`] instead requires the operands to share one dtype; this function is the
 /// array-API-fulfilment form, like the `ext_*` element-wise arithmetic functions. The axes and
 /// broadcasting rules are those of [`vecdot`].
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// When both operands have the same number of free (non-contracted) axes, the result is identical
+/// under both orders. When they differ in rank, the free axes are aligned from the last axis
+/// under [`RowMajor`] and from the first axis under [`ColMajor`], so which axes broadcast, and
+/// whether they broadcast at all, depends on the device default order. See
+/// [`order_semantics`](crate::order_semantics) for the general rule.
+///
+/// </div>
 ///
 /// # Parameters
 ///
 /// - `a`: the first operand (conjugated; views and owned tensors both accepted).
 /// - `b`: the second operand (views and owned tensors both accepted).
-/// - `axes_pair`: the axis or axes over which to compute the dot product (see [`vecdot`] for the
-///   overloads). Default: `-1`.
+/// - `axes_pair`: the axis or axes over which to compute the dot product. Default: `-1`.
+///   - Overloads:
+///     - `None` or `()`: the last axis of both operands.
+///     - An integer: that axis in both operands; negative values count from the back.
+///     - `(axes_a, axes_b)`: `axes_a` of `a` against `axes_b` of `b`, where each side is an integer
+///       or a collection of integers.
+///     - A bare collection (`[0, 1]`, a slice, a [`Vec`]): the same axes in both operands. A
+///       2-tuple is the pair form above, and a nested list of two axis lists is not accepted.
 ///
 /// # Returns
 ///
@@ -60,33 +79,46 @@ use crate::tensor::linalg::vecdot::vecdot_result_layout;
 /// # assert_eq!(format!("{c}"), "32");
 /// ```
 ///
-/// # Overload List
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// `axes_pair` accepts the same forms as [`vecdot`]:
-///
-/// - `None` (or `()`): contract the last axis of both operands (the default; the same as `-1`).
-/// - an integer: contract that axis in both operands; negative values count from the back.
-/// - a pair `(axes_a, axes_b)`: contract `axes_a` of `a` against `axes_b` of `b`.
-/// - a bare collection (`[axes]`, a slice, a `Vec`): shorthand for the same axes in both operands.
+/// When the free axes differ in rank, the result depends on the device default order. The free
+/// axes `[3]` of `a` and `[2, 3]` of `b` are aligned from the last axis under [`RowMajor`]:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[1u8, 2], [3, 4]], &device);
-/// let b = rt::tensor_from_nested!([[5u16, 6], [7, 8]], &device);
-/// println!("{}", rt::ext_vecdot(&a, &b, None));
-/// // [ 17 53]
-/// println!("{}", rt::ext_vecdot(&a, &b, 0));
-/// // [ 26 44]
-/// println!("{}", rt::ext_vecdot(&a, &b, ([0, 1], [0, 1])));
-/// // 70
-/// println!("{}", rt::ext_vecdot(&a, &b, [0, 1]));
-/// // 70
-/// # assert_eq!(format!("{}", rt::ext_vecdot(&a, &b, None)), "[ 17 53]");
-/// # assert_eq!(format!("{}", rt::ext_vecdot(&a, &b, 0)), "[ 26 44]");
-/// # assert_eq!(format!("{}", rt::ext_vecdot(&a, &b, ([0, 1], [0, 1]))), "70");
-/// # assert_eq!(format!("{}", rt::ext_vecdot(&a, &b, [0, 1])), "70");
+/// let a = rt::asarray((vec![0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [3, 4], &device));
+/// let b = rt::asarray((
+///     vec![0u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+///     [2, 3, 4],
+///     &device,
+/// ));
+/// let result = rt::ext_vecdot(&a, &b, (1, 2));
+/// println!("{:?}", result.shape());
+/// // [2, 3]
+/// println!("{result}");
+/// // [[ 14 126 366]
+/// //  [ 86 390 822]]
+/// # let v: Vec<u16> = result.view().iter().copied().collect();
+/// # assert_eq!(v, vec![14u16, 126, 366, 86, 390, 822]);
+/// # assert_eq!(format!("{result}"), "[[ 14 126 366]\n [ 86 390 822]]");
+/// ```
+///
+/// The same call under [`ColMajor`] aligns the free axes from the first axis, where the shapes
+/// are incompatible, so it panics:
+///
+/// ```rust,should_panic
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::asarray((vec![0u8, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], [3, 4], &device));
+/// let b = rt::asarray((
+///     vec![0u16, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+///     [2, 3, 4],
+///     &device,
+/// ));
+/// let result = rt::ext_vecdot(&a, &b, (1, 2));
 /// ```
 ///
 /// # Notes of API accordance
@@ -100,7 +132,10 @@ use crate::tensor::linalg::vecdot::vecdot_result_layout;
 /// # Panics
 ///
 /// - Panics if the contracted axis dimensions do not match, or the non-contracted parts cannot be
-///   broadcast together.
+///   broadcast together in the device default order.
+/// - Panics if an axis is out of bounds, if a pair side contains duplicated axes, or if the two
+///   sides of a pair have different numbers of axes.
+/// - Panics if the two inputs are on different devices.
 ///
 /// For a fallible version, use [`ext_vecdot_f`].
 ///
@@ -119,6 +154,7 @@ use crate::tensor::linalg::vecdot::vecdot_result_layout;
 /// ## Variants of this function
 ///
 /// - [`ext_vecdot_f`]: fallible version.
+/// - [`vecdot`] / [`vecdot_f`]: the same-dtype entry, without promotion.
 /// - Associated methods on [`TensorAny`]: [`TensorAny::ext_vecdot`] / [`TensorAny::ext_vecdot_f`].
 pub fn ext_vecdot<TA, TB, TC, DA, DB, B>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,

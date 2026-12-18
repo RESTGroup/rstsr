@@ -65,8 +65,9 @@ impl<const N: usize> From<&[usize; N]> for RepeatArg {
 ///
 /// - `repeats`: a single count or a list of counts; the tensor is flattened first
 ///   ([`AxesIndex::None`]) and a 1-D tensor is returned;
-/// - `(repeats, axis)`: a tuple combining the counts with the axis (`axis = None`/`()` means the
-///   flattened form).
+/// - `(repeats, axis)`: a tuple combining the counts with the axis. [`AxesIndex::None`] selects the
+///   flattened form, an integer selects one axis, and any other axis kind is rejected by
+///   [`repeat`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepeatArgs {
     /// Repeat counts (see [`RepeatArg`]).
@@ -290,46 +291,47 @@ where
 ///
 /// **Row/Column Major Notice**
 ///
-/// With an explicit `axis`, this function behaves identically under [`RowMajor`]
-/// and [`ColMajor`] device default orders (only the memory arrangement of the
-/// new tensor follows the device default order). The flattened form
-/// (`axis = None`) visits elements in the device default order — the
-/// `reshape(-1)` order: row-major under [`RowMajor`], column-major under
-/// [`ColMajor`] — and per-element counts follow that visit sequence; its
-/// results may differ between the two orders.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// With an explicit `axis`, the values of the result are identical under both orders, and only
+/// the memory arrangement of the new tensor follows the device default order. The flattened form
+/// (`axis = None`) visits elements in the device default order, the `reshape(-1)` order: row-major
+/// under [`RowMajor`], column-major under [`ColMajor`]. Per-element counts follow that visit
+/// sequence, so its results may differ between the two orders.
 ///
 /// </div>
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
 ///
-/// # Overloads Table
+/// # Call forms
 ///
-/// Output is [`Tensor<T, B, IxD>`][`Tensor`].
-///
-/// - `repeat(tensor, repeats) -> Tensor<T, B, IxD>` (implicit `axis = None`, flattened)
-/// - `repeat(tensor, (repeats, axis)) -> Tensor<T, B, IxD>` where `axis` is any
-///   `TryInto<AxesIndex<isize>>` form (integer, tuple, list, `None`)
+/// - `repeat(tensor, repeats)`: counts only. The tensor is flattened in the device default order
+///   and a 1-D tensor is returned.
+/// - `repeat(tensor, (repeats, axis))`: counts with an axis. An integer repeats along that axis
+///   only and preserves the rank; `None` selects the flattened form of the bare call. Every other
+///   axis kind (a tuple, array, [`Vec`], slice, or `()`, even with a single element) is rejected at
+///   runtime, because this function accepts at most one axis.
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
+/// - `tensor`: [`TensorAny<R, T, B, D>`](TensorAny), by reference, as a view, or by value
 ///
 ///   - The input tensor.
+///   - Only a view of it is read; the input is not modified.
 ///
 /// - `repeats`: TryInto [`RepeatArg`]
 ///
 ///   - A single count (`usize`): every element repeats this many times.
-///   - A list of counts (`Vec<usize>` or slice): per-element counts. Its length must be `1`
-///     (treated as the single-count form), the size of the selected axis, or the total size when
-///     `axis` is `None`.
+///   - A list of counts ([`Vec<usize>`], slice, or array): per-element counts. Its length must be
+///     `1` (treated as the single-count form), the size of the selected axis, or the total size
+///     when `axis` is `None`.
 ///   - A count of zero drops the element (or empties the selected axis).
 ///
 /// - `axis`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - A single axis: only elements along that axis are repeated; other dimensions are preserved.
-///   - `None` (default): the tensor is flattened in the device default order (row-major under
-///     [`RowMajor`], column-major under [`ColMajor`]), elements are repeated, and a 1-D tensor is
-///     returned.
+///   - `None`: the tensor is flattened in the device default order, elements are repeated, and a
+///     1-D tensor is returned.
 ///   - Negative values count from the back.
 ///
 /// # Returns
@@ -339,6 +341,7 @@ where
 ///   - A new owned tensor; the input is not modified.
 ///   - Shape is the input shape with the selected axis replaced by the sum of the repeat counts
 ///     (1-D when `axis` is `None`).
+///   - The new tensor is contiguous in the device default order.
 ///
 /// # Examples
 ///
@@ -368,18 +371,6 @@ where
 /// # assert_eq!(format!("{}", rt::repeat(&a, ([2, 1], 0))), "[[ 0 1 2]\n [ 0 1 2]\n [ 3 4 5]]");
 /// ```
 ///
-/// Flattening repeat (`axis = None`):
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((6, &device)).into_shape([2, 3]);
-/// println!("{}", rt::repeat(&a, (1, None)));
-/// // [ 0 1 2 3 4 5]
-/// # assert_eq!(format!("{}", rt::repeat(&a, (1, None))), "[ 0 1 2 3 4 5]");
-/// ```
-///
 /// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
 /// The flattened form (`axis = None`) visits elements in the device default
@@ -400,55 +391,22 @@ where
 /// # assert_eq!(format!("{}", rt::repeat(&a, ([2, 1, 1, 1, 1, 1], None))), "[ 0 0 3 1 4 2 5]");
 /// ```
 ///
-/// # Overload List
-///
-/// The bare `repeats` form flattens the tensor (`axis = None`) and returns a 1-D
-/// tensor; the tuple form selects the axis:
-///
-/// - `repeat(tensor, repeats)` — `repeats` is a single count (`usize`) applied to every element, or
-///   a list of per-element counts (`Vec<usize>` / `&[usize]` / `[usize; N]`); the tensor is
-///   flattened (device default order) and a 1-D tensor is returned.
-/// - `repeat(tensor, (repeats, axis))` — `axis` is an integer (repeat only along that axis, rank
-///   preserved) or `None`/`()` (the flattened form); `repeats` is a single count or a list of
-///   counts.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((3, &device));
-/// println!("{}", rt::repeat(&a, 2));            // scalar count: flattened
-/// // [ 0 0 1 1 2 2]
-/// println!("{}", rt::repeat(&a, [3, 1, 2]));    // per-element counts: flattened
-/// // [ 0 0 0 1 2 2]
-///
-/// let b = rt::arange((6, &device)).into_shape([2, 3]);
-/// println!("{}", rt::repeat(&b, ([2, 1], 0)));  // integer axis
-/// // [[ 0 1 2]
-/// //  [ 0 1 2]
-/// //  [ 3 4 5]]
-/// println!("{}", rt::repeat(&b, (1, None)));    // axis = None: flattened
-/// // [ 0 1 2 3 4 5]
-/// # assert_eq!(format!("{}", rt::repeat(&a, 2)), "[ 0 0 1 1 2 2]");
-/// # assert_eq!(format!("{}", rt::repeat(&a, [3, 1, 2])), "[ 0 0 0 1 2 2]");
-/// # assert_eq!(format!("{}", rt::repeat(&b, ([2, 1], 0))), "[[ 0 1 2]\n [ 0 1 2]\n [ 3 4 5]]");
-/// # assert_eq!(format!("{}", rt::repeat(&b, (1, None))), "[ 0 1 2 3 4 5]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `repeat(x, repeats, /, *, axis=None)` ([`repeat`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.repeat.html))
 /// - NumPy: `numpy.repeat(a, repeats, axis=None)` ([`numpy.repeat`](https://numpy.org/doc/stable/reference/generated/numpy.repeat.html))
-/// - RSTSR: `rt::repeat(tensor, (repeats, axis))`
+/// - RSTSR: `rt::repeat(tensor, repeats)` or `rt::repeat(tensor, (repeats, axis))`
 ///
-/// RSTSR's behavior matches NumPy and Array-API; `repeats` of an integer
-/// array should be passed as host-side counts (`Vec<usize>`), mirroring
-/// rstsr's convention that index-like host arguments are plain sequences.
+/// RSTSR's behavior matches NumPy and Array-API, with two differences: `repeats` of an integer
+/// array should be passed as host-side counts (`Vec<usize>`), mirroring rstsr's convention that
+/// index-like host arguments are plain sequences; and the flattened form follows the device
+/// default order, so its element order differs from row-major NumPy under [`ColMajor`].
 ///
 /// # Panics
 ///
-/// - Panics if `axis` (after normalization) is not within range, if more than one axis is given, or
-///   if the number of repeat counts matches neither `1` nor the repeated axis size.
+/// - Panics if `axis` (after normalization) is not within range.
+/// - Panics if `axis` is given as a list, tuple, array, or `()`, even with a single element.
+/// - Panics if the number of repeat counts matches neither `1` nor the repeated axis size.
 ///
 /// For a fallible version, use [`repeat_f`].
 ///

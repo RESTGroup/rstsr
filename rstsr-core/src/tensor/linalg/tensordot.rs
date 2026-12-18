@@ -1,3 +1,5 @@
+//! Tensor contraction over specified axes: [`tensordot`] and its variants.
+
 use crate::prelude_dev::*;
 use core::mem::transmute;
 
@@ -67,14 +69,18 @@ where
 /// (see the `axes` parameter below); the result holds the non-contracted axes of
 /// `a` (in order) followed by the non-contracted axes of `b` (in order). No
 /// conjugation is applied, unlike [`vecdot`].
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// <div class="warning">
 ///
 /// **Efficiency Notice**
 ///
-/// General axis pairs fall back to a naive kernel with no BLAS-backed path; `tensordot` is
-/// therefore not recommended when efficiency matters. Prefer
+/// On the CPU serial device, a contraction that can be expressed as one matrix multiplication
+/// over reshaped operands uses a GEMM-backed path, and every other axis pair on that device
+/// falls back to a naive kernel with no BLAS-backed path; `tensordot` is therefore not
+/// recommended for those when efficiency matters. Prefer
 /// [`rt::tblis::einsum`](https://docs.rs/rstsr-tblis/latest/rstsr_tblis/einsum_impl/fn.einsum.html),
 /// which requires the user to build and install the TBLIS library themselves.
 ///
@@ -99,10 +105,18 @@ where
 ///     - a bare collection (`[0, 1]`, `vec![0, 1]`): shorthand for the *same* axes on both sides
 ///       (rstsr extension; note a 2-tuple is the pair overload — this differs from NumPy, where
 ///       `tensordot(a, b, [0, 1])` means `a` axis 0 against `b` axis 1).
+///     - A nested list of two axis lists (`[[0, 1], [0, 1]]`) is not accepted; write the pair as
+///       `([0, 1], [0, 1])`.
 ///
 /// # Returns
 ///
-/// [`Tensor`] — the contraction result.
+/// [`Tensor<TC, B, IxD>`]: the contraction result.
+///
+/// - A new owned tensor is returned, contiguous in the device default order; the inputs are not
+///   modified.
+/// - No dtype promotion is applied: the element type `TC` is the product type of the two inputs, so
+///   mixed primitive dtypes (such as `i32` and `f64`) do not compile. Use [`ext_tensordot`] for
+///   Array-API promotion.
 ///
 /// # Examples
 ///
@@ -115,10 +129,11 @@ where
 /// let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
 /// let b = rt::tensor_from_nested!([[5, 6], [7, 8]], &device);
 /// let c = rt::tensordot(&a, &b, 1);
-/// assert_eq!(c.shape(), &[2, 2]);
 /// println!("{c}");
 /// // [[ 19 22]
 /// //  [ 43 50]]
+/// # assert_eq!(c.shape(), &[2, 2]);
+/// # assert_eq!(format!("{c}"), "[[ 19 22]\n [ 43 50]]");
 /// ```
 ///
 /// Outer product (`axes = 0`):
@@ -133,20 +148,11 @@ where
 /// println!("{c}");
 /// // [[ 3 4]
 /// //  [ 6 8]]
+/// # assert_eq!(format!("{c}"), "[[ 3 4]\n [ 6 8]]");
 /// ```
 ///
-/// # Overload List
-///
-/// `axes` accepts:
-///
-/// - an integer `n`: contract the last `n` axes of `a` with the first `n` axes of `b`, in order
-///   (`n` must be non-negative and at most the smaller dimensionality; `0` is the outer product).
-/// - `None` (or `()`): the default `n = 2`.
-/// - a pair `(axes_a, axes_b)`: contract `axes_a` of `a` against `axes_b` of `b`, each an integer
-///   or a collection of integers; negative axes count from the back.
-/// - a bare collection (`[axes]`, a slice, a `Vec`): shorthand for the *same* axes on both operands
-///   (rstsr extension; a 2-tuple is the pair form above — this differs from NumPy, where
-///   `tensordot(a, b, [0, 1])` is the pair `(0, 1)`).
+/// The order of the axes inside a pair matters, and a bare collection means the same axes on both
+/// sides:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -154,17 +160,10 @@ where
 /// # device.set_default_order(RowMajor);
 /// let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
 /// let b = rt::tensor_from_nested!([[5, 6], [7, 8]], &device);
-/// println!("{}", rt::tensordot(&a, &b, 1));
-/// // [[ 19 22]
-/// //  [ 43 50]]
-/// println!("{}", rt::tensordot(&a, &b, None));
-/// // 70
 /// println!("{}", rt::tensordot(&a, &b, ([1, 0], [0, 1])));
 /// // 69
 /// println!("{}", rt::tensordot(&a, &b, [0, 1]));
 /// // 70
-/// # assert_eq!(format!("{}", rt::tensordot(&a, &b, 1)), "[[ 19 22]\n [ 43 50]]");
-/// # assert_eq!(format!("{}", rt::tensordot(&a, &b, None)), "70");
 /// # assert_eq!(format!("{}", rt::tensordot(&a, &b, ([1, 0], [0, 1]))), "69");
 /// # assert_eq!(format!("{}", rt::tensordot(&a, &b, [0, 1])), "70");
 /// ```
@@ -181,8 +180,11 @@ where
 ///
 /// # Panics
 ///
-/// - The paired contracted axes do not have equal sizes.
-/// - An integer `axes` is negative or exceeds the dimensionality of either input.
+/// - Panics if the paired contracted axes do not have equal sizes.
+/// - Panics if an integer `axes` is negative or exceeds the dimensionality of either input.
+/// - Panics if the two sides of a pair have different numbers of axes, or if a side contains
+///   duplicated or out-of-range axes.
+/// - Panics if the two inputs are on different devices.
 ///
 /// For a fallible version, use [`tensordot_f`].
 ///
@@ -204,6 +206,11 @@ where
 ///
 /// - [`tensordot`] / [`tensordot_f`]: Returning a new tensor.
 /// - [`tensordot_from`] / [`tensordot_from_f`]: Writing result to existing tensor.
+/// - [`ext_tensordot`] / [`ext_tensordot_f`]: Array-API dtype promotion.
+/// - Associated methods on [`TensorAny`]:
+///
+///   - [`TensorAny::tensordot`] / [`TensorAny::tensordot_f`]
+///   - [`TensorAny::tensordot_from`] / [`TensorAny::tensordot_from_f`]
 pub fn tensordot<TA, TB, TC, DA, DB, B>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,
     b: impl TensorViewAPI<Type = TB, Backend = B, Dim = DB>,
@@ -260,6 +267,9 @@ where
 }
 
 /// Tensor contraction over specified axes, writing into `c`.
+///
+/// The destination must have the expected output shape and initialized, non-broadcasted storage.
+/// Every logical output element is overwritten.
 ///
 /// See also [`tensordot`].
 pub fn tensordot_from<TA, TB, TC, DA, DB, DC, B>(

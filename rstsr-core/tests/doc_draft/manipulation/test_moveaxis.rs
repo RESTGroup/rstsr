@@ -22,6 +22,7 @@ mod doc_moveaxis {
         println!("{:?}", result.shape());
         // [4, 5, 3]
         assert_eq!(result.shape(), &[4, 5, 3]);
+        assert_eq!(format!("{:?}", result.shape()), "[4, 5, 3]");
 
         // Move multiple axes to new positions
         let x: Tensor<f64, _> = rt::zeros(([3, 4, 5], &device));
@@ -29,6 +30,7 @@ mod doc_moveaxis {
         println!("{:?}", result.shape());
         // [5, 4, 3]
         assert_eq!(result.shape(), &[5, 4, 3]);
+        assert_eq!(format!("{:?}", result.shape()), "[5, 4, 3]");
 
         // Using negative indices
         let x: Tensor<f64, _> = rt::zeros(([3, 4, 5], &device));
@@ -36,6 +38,21 @@ mod doc_moveaxis {
         println!("{:?}", result.shape());
         // [5, 3, 4]
         assert_eq!(result.shape(), &[5, 3, 4]);
+        assert_eq!(format!("{:?}", result.shape()), "[5, 3, 4]");
+    }
+
+    #[test]
+    fn test_doc_shapes() {
+        // Shape assertions for the documented examples
+        crate::specify_test!("test_doc_shapes");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let x: Tensor<f64, _> = rt::zeros(([3, 4, 5], &device));
+        assert_eq!(x.moveaxis(0, -1).shape(), &[4, 5, 3]);
+        assert_eq!(x.moveaxis([0, 1], [-1, -2]).shape(), &[5, 4, 3]);
+        assert_eq!(x.moveaxis(-1, 0).shape(), &[5, 3, 4]);
     }
 
     #[test]

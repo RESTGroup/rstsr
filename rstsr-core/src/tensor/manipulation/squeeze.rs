@@ -1,3 +1,5 @@
+//! Remove size-1 axes from a tensor: [`squeeze`] and its variants.
+
 use crate::prelude_dev::*;
 
 /// Removes singleton dimensions (axes) from a tensor.
@@ -65,6 +67,12 @@ where
 
 /// Removes singleton dimensions (axes) from a tensor.
 ///
+/// Removing an axis only changes the layout: the result is a view over the same elements. The
+/// dimensionality type of the result is always dynamic ([`IxD`]), whatever the dimensionality type
+/// of the input.
+///
+/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
@@ -76,14 +84,13 @@ where
 /// - `axes`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - The axis (or axes) to squeeze.
-///   - If `axes` is a single integer, squeezing is performed along that axis.
-///   - If `axes` is a tuple/list of integers, squeezing is performed on all specified axes.
-///   - If `axes` is `None`, the function will squeeze all axes with size 1.
-///   - If `axes` is an empty tuple `()`, no axes are squeezed.
 ///   - Negative values are supported and indicate counting dimensions from the back.
 ///   - Each axis in `axes` must have size 1; otherwise an error is raised.
-///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///   - Overloads:
+///     - An integer: remove that size-1 axis.
+///     - A tuple, array, [`Vec`], or slice of integers: remove each listed size-1 axis.
+///     - `None`: remove every axis with size 1.
+///     - `()`: an empty axis list, which removes no axis and returns a view of the input tensor.
 ///
 /// # Returns
 ///
@@ -96,9 +103,7 @@ where
 ///
 /// # Examples
 ///
-/// ## Squeezing a single axis
-///
-/// Squeeze a tensor along axis 0:
+/// A single axis removes only that axis, while `None` removes every axis with size 1:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -106,109 +111,15 @@ where
 /// # device.set_default_order(RowMajor);
 /// let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4], &device));
 /// let b = a.squeeze(0);
-/// assert_eq!(b.shape(), &[3, 1, 4]);
-/// ```
-///
-/// Squeeze a tensor along the axis 2 (third axis with size 1):
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// # let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4], &device));
-/// let b = a.squeeze(2);
-/// assert_eq!(b.shape(), &[1, 3, 4]);
-/// ```
-///
-/// Squeeze using negative index (-2 refers to the axis with size 1):
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// # let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4], &device));
-/// let b = a.squeeze(-2);
-/// assert_eq!(b.shape(), &[1, 3, 4]);
-/// ```
-///
-/// ## Squeezing multiple axes
-///
-/// Squeeze multiple axes at once:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// # let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4, 1], &device));
-/// let b = a.squeeze([0, 2]);
-/// assert_eq!(b.shape(), &[3, 4, 1]);
-/// ```
-///
-/// Use negative indices to squeeze from the back:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// # let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4, 1], &device));
-/// let b = a.squeeze([0, -1]);
-/// assert_eq!(b.shape(), &[3, 1, 4]);
-/// ```
-///
-/// ## Squeezing all singleton axes
-///
-/// Use `None` to squeeze all axes with size 1:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4, 1], &device));
-/// let b = a.squeeze(None);
-/// assert_eq!(b.shape(), &[3, 4]);
-/// ```
-///
-/// ## No squeezing (empty axes)
-///
-/// Use an empty tuple `()` to squeeze no axes (returns a view of the original tensor):
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// # let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4, 1], &device));
-/// let b = a.squeeze(());
-/// assert_eq!(b.shape(), &[1, 3, 1, 4, 1]);
-/// ```
-///
-/// # Overload List
-///
-/// - `squeeze(tensor, axis)` — a single integer: remove that size-1 axis.
-/// - `squeeze(tensor, axes)` — a tuple/list/[`Vec`]/slice of integers: remove each listed size-1
-///   axis.
-/// - `squeeze(tensor, None)` — remove all size-1 axes.
-/// - `squeeze(tensor, ())` — remove no axes (returns a view of the input; `()` is an empty axis
-///   list).
-///
-/// Each listed axis must have size 1; negative values count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a: Tensor<f64, _> = rt::zeros(([1, 3, 1, 4], &device));
-/// println!("{:?}", a.squeeze(0).shape()); // single integer axis
+/// println!("{:?}", b.shape());
 /// // [3, 1, 4]
-/// println!("{:?}", a.squeeze([0, 2]).shape()); // list of axes
+/// let c = a.squeeze(None);
+/// println!("{:?}", c.shape());
 /// // [3, 4]
-/// println!("{:?}", a.squeeze(None).shape()); // all size-1 axes
-/// // [3, 4]
-/// println!("{:?}", a.squeeze(()).shape()); // no axes
-/// // [1, 3, 1, 4]
-/// # assert_eq!(format!("{:?}", a.squeeze(0).shape()), "[3, 1, 4]");
-/// # assert_eq!(format!("{:?}", a.squeeze([0, 2]).shape()), "[3, 4]");
-/// # assert_eq!(format!("{:?}", a.squeeze(None).shape()), "[3, 4]");
-/// # assert_eq!(format!("{:?}", a.squeeze(()).shape()), "[1, 3, 1, 4]");
+/// # assert_eq!(b.shape(), &[3, 1, 4]);
+/// # assert_eq!(c.shape(), &[3, 4]);
+/// # assert_eq!(a.squeeze([0, 2]).shape(), &[3, 4]);
+/// # assert_eq!(a.squeeze(()).shape(), &[1, 3, 1, 4]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -223,9 +134,9 @@ where
 ///
 /// # Panics
 ///
-/// - If an axis specified does not have size 1.
-/// - If an axis is out of bounds.
-/// - If `axes` has duplicated values.
+/// - Panics if an axis specified does not have size 1.
+/// - Panics if an axis is out of bounds, that is, outside `[-ndim, ndim-1]`.
+/// - Panics if `axes` has duplicated values.
 ///
 /// For a fallible version, use [`squeeze_f`].
 ///

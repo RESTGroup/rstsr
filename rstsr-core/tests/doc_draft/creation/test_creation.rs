@@ -513,6 +513,18 @@ mod doc_empty_uninit {
             format!("{:?}", u.layout()),
             "2-Dim (dyn), contiguous: Cc\nshape: [2, 3], stride: [3, 1], offset: 0"
         );
+
+        // uninit on a column-major device: the device default order decides the layout
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let u: Tensor<core::mem::MaybeUninit<i32>, _> = rt::uninit(([2, 3], &col_device));
+        println!("{:?}", u.layout());
+        // 2-Dim (dyn), contiguous: Ff
+        // shape: [2, 3], stride: [1, 2], offset: 0
+        assert_eq!(
+            format!("{:?}", u.layout()),
+            "2-Dim (dyn), contiguous: Ff\nshape: [2, 3], stride: [1, 2], offset: 0"
+        );
     }
 }
 

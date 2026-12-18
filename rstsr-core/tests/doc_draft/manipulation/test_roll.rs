@@ -54,4 +54,35 @@ mod doc_roll {
         //  [ 5 3 4]]
         assert_eq!(format!("{}", rt::roll(&b, (1, [0, 1]))), "[[ 8 6 7]\n [ 2 0 1]\n [ 5 3 4]]");
     }
+
+    #[test]
+    fn test_doc_order_row_major() {
+        crate::specify_test!("test_doc_order_row_major");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::roll(&a, (1, None));
+        println!("{b}");
+        // [[ 5 0 1]
+        //  [ 2 3 4]]
+        assert_eq!(format!("{b}"), "[[ 5 0 1]\n [ 2 3 4]]");
+    }
+
+    #[test]
+    fn test_doc_flattened_shape_preserved() {
+        crate::specify_test!("test_doc_flattened_shape_preserved");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::arange((10, &device)).into_shape([2, 5]);
+        let b = rt::roll(&a, (1, None));
+        println!("{b}");
+        // [[ 9 0 1 2 3]
+        //  [ 4 5 6 7 8]]
+        assert_eq!(format!("{b}"), "[[ 9 0 1 2 3]\n [ 4 5 6 7 8]]");
+        assert_eq!(b.shape(), &[2, 5]);
+    }
 }

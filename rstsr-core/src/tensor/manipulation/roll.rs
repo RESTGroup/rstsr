@@ -10,7 +10,9 @@ use crate::prelude_dev::*;
 ///
 /// - `shift`: the shift alone; the tensor is flattened in the device default order, rolled, and
 ///   reshaped back;
-/// - `(shift, axis)`: a tuple combining both (`axis = None`/`()` means the flattened form).
+/// - `(shift, axis)`: a tuple combining both. [`AxesIndex::None`] selects the flattened form, an
+///   integer or a list of axes selects the axes to roll along, and an empty axis list rolls
+///   nothing.
 ///
 /// The bare `shift` accepts `isize` (so plain integer literals), arrays,
 /// slices and `Vec`s of any integer type, and [`AxesIndex<isize>`]; other
@@ -340,25 +342,30 @@ where
 ///
 /// **Row/Column Major Notice**
 ///
-/// Per-axis rolls behave identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders (the new tensor's memory arrangement follows the device
-/// default order). The flattened form (`axis = None`) visits elements in the
-/// device default order — the `reshape(-1)` order: row-major under
-/// [`RowMajor`], column-major under [`ColMajor`] — and reinterprets the result
-/// to the input shape in that same order; its results may differ between the
-/// two orders.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// Rolls with an explicit axis behave identically under both orders, and only the memory
+/// arrangement of the new tensor follows the device default order. The flattened form
+/// (`axis = None`) visits elements in the device default order, the `reshape(-1)` order: row-major
+/// under [`RowMajor`], column-major under [`ColMajor`], and reinterprets the result to the input
+/// shape in that same order; its results may differ between the two orders.
 ///
 /// </div>
 ///
 /// See [`order_semantics`](crate::order_semantics) for the two device default orders.
 ///
-/// # Overloads Table
+/// # Call forms
 ///
-/// Output is [`Tensor<T, B, D>`][`Tensor`] (same shape as the input).
-///
-/// - `roll(tensor, shift) -> Tensor<T, B, D>` (implicit `axis = None`, flattened)
-/// - `roll(tensor, (shift, axis)) -> Tensor<T, B, D>` where `shift` and `axis` are any
-///   `TryInto<AxesIndex<isize>>` forms (integer, tuple, list, `None`)
+/// - `roll(tensor, shift)`: a shift without an axis. `shift` is an integer, or an array, [`Vec`],
+///   or slice of integers whose entries are summed. The tensor is flattened in the device default
+///   order, rolled, and restored to its shape.
+/// - `roll(tensor, (shift, axis))`: a shift with an axis.
+///   - `axis` is `None`: the flattened form of the bare call.
+///   - `axis` is an integer: only that axis is rolled; a list `shift` is summed onto it.
+///   - `axis` is a tuple, array, [`Vec`], or slice of axes: every listed axis is rolled, and
+///     duplicates are allowed and applied once per occurrence. `shift` is then an integer or a
+///     one-element list (the same shift for every axis), or a list as long as `axis`.
+///   - `axis` is `()`: an empty axis list, which rolls nothing and returns a copy of the input.
 ///
 /// # Parameters
 ///
@@ -369,19 +376,12 @@ where
 /// - `shift`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - Number of positions by which elements are shifted.
-///   - A single integer, or a tuple/list matching the length of `axis` (a tuple shift on a single
-///     axis is summed, NumPy-compatible).
-///   - A single integer with a tuple of axes shifts every listed axis by the same amount
-///     (NumPy-compatible).
 ///   - Shifts larger than the axis length wrap (modulo arithmetic); negative values shift in the
 ///     opposite direction.
 ///
 /// - `axis`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - The axis or axes along which elements are shifted.
-///   - `None` (default): the tensor is flattened (in the device default order), rolled, and
-///     restored to the input shape.
-///   - Duplicate axes are allowed (the roll is applied once per occurrence).
 ///   - Negative values count from the back.
 ///
 /// # Returns
@@ -389,6 +389,7 @@ where
 /// - [`Tensor<T, B, D>`][`Tensor`]
 ///
 ///   - A new owned tensor with the same shape as the input; the input is not modified.
+///   - The new tensor is contiguous in the device default order.
 ///
 /// # Examples
 ///
@@ -458,55 +459,24 @@ where
 /// # assert_eq!(format!("{}", rt::roll(&a, (1, None))), "[[ 5 3 4]\n [ 0 1 2]]");
 /// ```
 ///
-/// # Overload List
-///
-/// The bare `shift` form flattens the tensor (`axis = None`) and rolls it; the
-/// tuple form selects the axis:
-///
-/// - `roll(tensor, shift)` — `shift` is an integer, a tuple/list of integers, or `None`; the tensor
-///   is flattened (device default order), rolled, and restored to its shape.
-/// - `roll(tensor, (shift, axis))` — `axis` is an integer, a tuple/list of axes, or `None`; `shift`
-///   is an integer or a tuple/list broadcastable to `axis`.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((6, &device));
-/// println!("{}", rt::roll(&a, 2));         // bare integer shift: flattened
-/// // [ 4 5 0 1 2 3]
-/// println!("{}", rt::roll(&a, (2, None))); // tuple form, axis = None: flattened
-/// // [ 4 5 0 1 2 3]
-///
-/// let b = rt::arange((9, &device)).into_shape([3, 3]);
-/// println!("{}", rt::roll(&b, (1, 0)));    // integer axis
-/// // [[ 6 7 8]
-/// //  [ 0 1 2]
-/// //  [ 3 4 5]]
-/// println!("{}", rt::roll(&b, ((1, 1), (0, 1)))); // tuple shift with tuple axis
-/// // [[ 8 6 7]
-/// //  [ 2 0 1]
-/// //  [ 5 3 4]]
-/// # assert_eq!(format!("{}", rt::roll(&a, 2)), "[ 4 5 0 1 2 3]");
-/// # assert_eq!(format!("{}", rt::roll(&a, (2, None))), "[ 4 5 0 1 2 3]");
-/// # assert_eq!(format!("{}", rt::roll(&b, (1, 0))), "[[ 6 7 8]\n [ 0 1 2]\n [ 3 4 5]]");
-/// # assert_eq!(format!("{}", rt::roll(&b, ((1, 1), (0, 1)))), "[[ 8 6 7]\n [ 2 0 1]\n [ 5 3 4]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `roll(x, /, shift, *, axis=None)` ([`roll`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.roll.html))
 /// - NumPy: `numpy.roll(a, shift, axis=None)` ([`numpy.roll`](https://numpy.org/doc/stable/reference/generated/numpy.roll.html))
-/// - RSTSR: `rt::roll(tensor, (shift, axis))`
+/// - RSTSR: `rt::roll(tensor, shift)` or `rt::roll(tensor, (shift, axis))`
 ///
-/// RSTSR's behavior matches NumPy and Array-API, including the tuple-shift /
-/// tuple-axis combinations, same-axis repeats, and the tuple-shift-on-single-axis
-/// summing behavior.
+/// RSTSR's behavior matches NumPy and Array-API for the integer, one-element, and paired
+/// tuple-shift / tuple-axis forms, including repeated axes and summing a shift list onto a single
+/// integer axis. A shift list longer than one element paired with a one-element axis list is
+/// rejected, where NumPy sums it onto that axis. The flattened form follows the device default
+/// order, so its element order differs from row-major NumPy under [`ColMajor`].
 ///
 /// # Panics
 ///
-/// - Panics if any axis is out of range, if the lengths of a tuple `shift` and tuple `axis` differ,
-///   or if the tensor is 0-dimensional and an axes tuple is given.
+/// - Panics if any axis is out of range.
+/// - Panics if a list `shift` is not broadcastable to a list `axis`, that is, unless it has one
+///   element or as many elements as `axis`.
+/// - Panics if the tensor is 0-dimensional and an empty axes list is given.
 ///
 /// For a fallible version, use [`roll_f`].
 ///

@@ -175,4 +175,32 @@ mod doc_to_prefer {
         let result = transposed.to_prefer(RowMajor);
         assert!(result.is_owned());
     }
+
+    #[test]
+    fn test_doc_prefer_not_contig() {
+        // Example: a strided tensor that prefers row-major without being contiguous
+        crate::specify_test!("test_doc_prefer_not_contig");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::arange((12, &device)).into_shape([4, 3]);
+        let rows = a.i((slice!(None, None, 2), ..));
+        println!("{:?}", rows.stride());
+        let rows_stride = format!("{:?}", rows.stride());
+
+        let preferred = rows.to_prefer(RowMajor);
+        println!("{:?}", preferred.stride());
+        let preferred_stride = format!("{:?}", preferred.stride());
+
+        let contig = rows.to_contig(RowMajor);
+        println!("{:?}", contig.stride());
+        let contig_stride = format!("{:?}", contig.stride());
+
+        assert_eq!(rows_stride, "[6, 1]");
+        assert_eq!(preferred_stride, "[6, 1]");
+        assert_eq!(contig_stride, "[3, 1]");
+        assert!(!preferred.is_owned());
+        assert!(contig.is_owned());
+    }
 }

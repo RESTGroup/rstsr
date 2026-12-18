@@ -44,6 +44,7 @@ use num::{One, Zero};
 /// # Returns
 ///
 /// - [`Tensor<TC, B, DC>`][`Tensor`]: the matrix product in the promoted dtype, owning its data.
+/// - The new tensor is contiguous in the device default order; the inputs are not modified.
 ///
 /// # Examples
 ///
@@ -101,6 +102,7 @@ use num::{One, Zero};
 /// # Panics
 ///
 /// - Panics if the operand shapes do not fit the [`matmul`] rule table.
+/// - Panics if the two operands are not on the same device.
 ///
 /// For a fallible version, use [`ext_matmul_f`].
 ///
@@ -120,6 +122,7 @@ use num::{One, Zero};
 /// ## Variants of this function
 ///
 /// - [`ext_matmul_f`]: fallible version.
+/// - [`matmul`] / [`matmul_f`]: the same-dtype entry, without promotion.
 /// - Associated methods on [`TensorAny`]: [`TensorAny::ext_matmul`] / [`TensorAny::ext_matmul_f`].
 pub fn ext_matmul<TA, TB, TC, DA, DB, DC, B>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,

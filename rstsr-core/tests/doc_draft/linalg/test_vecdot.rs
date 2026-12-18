@@ -66,6 +66,41 @@ mod doc_vecdot {
         assert_eq!(format!("{result}"), "70");
         assert_eq!(result.to_scalar(), 70);
     }
+
+    #[test]
+    fn test_doc_rank_differing_order() {
+        crate::specify_test!("test_doc_rank_differing_order");
+
+        // RowMajor: the free axes of the operands have different ranks ([3] and [2, 3]),
+        // so broadcasting aligns them from the trailing axis
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+        let a = rt::arange((12, &device)).into_shape([3, 4]);
+        let b = rt::arange((24, &device)).into_shape([2, 3, 4]);
+        let result = rt::vecdot(&a, &b, (1, 2));
+        println!("{:?}", result.shape());
+        println!("{result}");
+        assert_eq!(format!("{:?}", result.shape()), "[2, 3]");
+        assert_eq!(format!("{result}"), "[[ 14 126 366]\n [ 86 390 822]]");
+
+        // ColMajor: free axes align from the leading axis, so the free shapes [3] and
+        // [2, 3] cannot be broadcast together
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+        let a_col = rt::arange((12, &col_device)).into_shape([3, 4]);
+        let b_col = rt::arange((24, &col_device)).into_shape([2, 3, 4]);
+        let r = rt::vecdot_f(&a_col, &b_col, (1, 2));
+        println!("{}", r.is_err());
+        assert!(r.is_err());
+        println!("{:?}", r.as_ref().unwrap_err().inner);
+
+        // the broadcast example whose free axes are [3] and [] is order-independent
+        let a = rt::tensor_from_nested!([[0., 5., 0.], [0., 0., 10.], [0., 6., 8.]], &col_device);
+        let b = rt::tensor_from_nested!([0., 0.6, 0.8], &col_device);
+        let result = rt::vecdot(&a, &b, None);
+        println!("{result}");
+        assert_eq!(format!("{result}"), "[ 3 8 10]");
+    }
 }
 
 // # Overload List snippet: one call per distinct axes_pair behavior

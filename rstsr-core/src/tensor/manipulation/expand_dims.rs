@@ -1,3 +1,5 @@
+//! Insert size-1 axes into a tensor: [`expand_dims`] and its variants.
+
 use crate::prelude_dev::*;
 
 /// Expands the shape of an array by inserting a new axis (dimension) of size one at the position
@@ -28,6 +30,10 @@ where
 
 /// Expands the shape of an array by inserting a new axis (dimension) of size one at the position
 /// specified by `axis`.
+///
+/// Inserting an axis only changes the layout: the result is a view over the same elements. The
+/// dimensionality type of the result is always dynamic ([`IxD`]), whatever the dimensionality type
+/// of the input.
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
 /// # Parameters
@@ -41,8 +47,15 @@ where
 /// - `axes`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - Position in the expanded axes where the new axis (or axes) is placed.
-///   - Can be a single integer, or a list/tuple of integers.
 ///   - Negative values are supported and indicate counting dimensions from the back.
+///   - Overloads:
+///     - An integer: insert one size-1 axis at that position of the result.
+///     - A tuple, array, [`Vec`], or slice of `k` integers: insert `k` size-1 axes. The positions
+///       refer to the axes of the result, so for an input with `N` axes every position in
+///       `0..=N+k-1` is valid.
+///     - `()`: an empty axis list, which inserts no axis and returns a view of the same shape.
+///   - `None` is not supported by this function and panics before any validation, in the fallible
+///     variant as well.
 ///
 /// # Returns
 ///
@@ -66,44 +79,11 @@ where
 /// // [[ 0 1]]
 /// println!("y shape: {:?}", y.shape());
 /// // y shape: [1, 2]
-/// assert_eq!(y.shape(), &[1, 2]);
-/// assert_eq!(x.i(None).shape(), y.shape());
+/// # assert_eq!(y.shape(), &[1, 2]);
+/// # assert_eq!(x.i(None).shape(), y.shape());
 /// ```
 ///
-/// Expand dims at axis -1 (last axis), which is equivalent to `x.i((Ellipsis, None))`:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let x = rt::arange((2, &device));
-/// let y = x.expand_dims(-1);
-/// println!("{y}");
-/// // [[ 0]
-/// //  [ 1]]
-/// println!("y shape: {:?}", y.shape());
-/// // y shape: [2, 1]
-/// assert_eq!(y.shape(), &[2, 1]);
-/// assert_eq!(x.i((Ellipsis, None)).shape(), &[2, 1]);
-/// ```
-///
-/// Expand dims at axes 0 and 1, which is equivalent to `x.i((None, None))`:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let x = rt::arange((2, &device));
-/// let y = x.expand_dims([0, 1]);
-/// println!("{y}");
-/// // [[[ 0 1]]]
-/// println!("y shape: {:?}", y.shape());
-/// // y shape: [1, 1, 2]
-/// assert_eq!(y.shape(), &[1, 1, 2]);
-/// assert_eq!(x.i((None, None)).shape(), &[1, 1, 2]);
-/// ```
-///
-/// Expand dims at axes 0 and 2, which is equivalent to `x.i((None, Ellipsis, None))`:
+/// Several axes can be inserted at once; the positions refer to the axes of the result:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -112,34 +92,12 @@ where
 /// let x = rt::arange((2, &device));
 /// let y = x.expand_dims([0, 2]);
 /// println!("{y}");
-/// // [[[ 0]]
-/// //  [[ 1]]]
+/// // [[[ 0]
+/// //   [ 1]]]
 /// println!("y shape: {:?}", y.shape());
 /// // y shape: [1, 2, 1]
-/// assert_eq!(y.shape(), &[1, 2, 1]);
-/// assert_eq!(x.i((None, Ellipsis, None)).shape(), &[1, 2, 1]);
-/// ```
-///
-/// # Overload List
-///
-/// - `expand_dims(tensor, axis)` — a single integer: insert one size-1 axis at that position.
-/// - `expand_dims(tensor, axes)` — a tuple/list/[`Vec`]/slice of integers: insert several size-1
-///   axes; positions refer to the result axes. Negative values count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let x = rt::arange((3, &device));
-/// println!("{:?}", x.expand_dims(0).shape()); // single integer axis
-/// // [1, 3]
-/// println!("{:?}", x.expand_dims([0, 2]).shape()); // list of axes
-/// // [1, 3, 1]
-/// println!("{:?}", x.expand_dims(-1).shape()); // negative index counts from the back
-/// // [3, 1]
-/// # assert_eq!(x.expand_dims(0).shape(), &[1, 3]);
-/// # assert_eq!(x.expand_dims([0, 2]).shape(), &[1, 3, 1]);
-/// # assert_eq!(x.expand_dims(-1).shape(), &[3, 1]);
+/// # assert_eq!(y.shape(), &[1, 2, 1]);
+/// # assert_eq!(x.i((None, Ellipsis, None)).shape(), &[1, 2, 1]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -150,7 +108,9 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if `axis` is greater than the number of axes in the original tensor.
+/// - Panics if `axes` is `None`.
+/// - Panics if an insertion position is out of bounds, that is, outside `[-N-k, N+k-1]` for `k`
+///   inserted axes and an input with `N` axes.
 /// - Panics if the expanded axes contain duplicated values.
 ///
 /// For a fallible version, use [`expand_dims_f`].
@@ -170,7 +130,7 @@ where
 ///
 /// ## Variants of this function
 ///
-/// - [expand_dims] / [`expand_dims_f`]: Returning a view.
+/// - [`expand_dims`] / [`expand_dims_f`]: Returning a view.
 /// - [`into_expand_dims`] / [`into_expand_dims_f`]: Consuming version.
 /// - [`unsqueeze`] / [`unsqueeze_f`]: Alias of [`expand_dims`] / [`expand_dims_f`].
 /// - [`into_unsqueeze`] / [`into_unsqueeze_f`]: Alias of [`into_expand_dims`] /

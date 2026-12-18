@@ -1,3 +1,6 @@
+//! Axis permutations of a tensor: [`transpose`], [`reverse_axes`], [`swapaxes`], and their
+//! variants.
+
 use crate::prelude_dev::*;
 
 /* #region permute_dims */
@@ -42,12 +45,14 @@ where
 ///
 /// - `axes`: TryInto [`AxesIndex<isize>`]
 ///
-///   - The permutation of axes. If `None`, reverses the order of all axes (equivalent to
-///     [`reverse_axes`]).
-///   - Otherwise, `axes[i]` specifies the new position of axis `i` in the output.
+///   - The permutation of axes. Output axis `i` is input axis `axes[i]`, as in NumPy.
 ///   - The length of `axes` must match the number of dimensions of the input tensor.
 ///   - Each axis must appear exactly once in `axes`.
 ///   - Negative values are supported and indicate counting dimensions from the back.
+///   - Overloads:
+///     - `None`: reverses the order of all axes (equivalent to [`reverse_axes`]).
+///     - An integer: a one-element permutation, valid only for a 1-D input.
+///     - A tuple, array, [`Vec`], or slice of integers: an explicit permutation.
 ///
 /// # Returns
 ///
@@ -69,18 +74,8 @@ where
 /// println!("{result}");
 /// // [[ 1 3]
 /// //  [ 2 4]]
-/// ```
-///
-/// For a 1-D array, this returns an unchanged view:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
-/// let result = a.transpose(None);
-/// println!("{result}");
-/// // [ 1 2 3 4]
+/// # let expected = rt::tensor_from_nested!([[1, 3], [2, 4]], &device);
+/// # assert!(rt::allclose(&result, &expected, None));
 /// ```
 ///
 /// For an n-D array, you can specify a custom permutation, or None for reverse order:
@@ -97,56 +92,8 @@ where
 /// let result = a.transpose([1, 0, 2]);
 /// println!("{:?}", result.shape());
 /// // [2, 1, 3]
-///
-/// // 4-D tensor
-/// let a: Tensor<i32, _> = rt::ones(([2, 3, 4, 5], &device));
-/// let result = a.transpose(None);
-/// println!("{:?}", result.shape());
-/// // [5, 4, 3, 2]
-/// ```
-///
-/// Negative indices are also supported:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a: Tensor<i32, _> = rt::arange((3 * 4 * 5, &device)).into_shape([3, 4, 5]);
-/// let result = a.transpose([-1, 0, -2]);
-/// println!("{:?}", result.shape());
-/// // [5, 3, 4]
-/// ```
-///
-/// # Overload List
-///
-/// - `transpose(tensor, None)` — reverse the order of all axes (equivalent to [`reverse_axes`]).
-/// - `transpose(tensor, axis)` — a single integer: a one-element permutation (valid for a 1-D
-///   input).
-/// - `transpose(tensor, axes)` — a tuple/list/[`Vec`]/slice of integers, each axis exactly once;
-///   negative values count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
-/// println!("{}", rt::transpose(&a, None)); // reverse all axes
-/// // [[ 1 3]
-/// //  [ 2 4]]
-///
-/// let v = rt::arange((4, &device));
-/// println!("{:?}", rt::transpose(&v, 0).shape()); // single integer axis
-/// // [4]
-///
-/// let x = rt::arange((24, &device)).into_shape([2, 3, 4]);
-/// println!("{:?}", rt::transpose(&x, [1, 0, 2]).shape()); // explicit permutation
-/// // [3, 2, 4]
-/// println!("{:?}", rt::transpose(&x, [-1, -3, -2]).shape()); // negative indices
-/// // [4, 2, 3]
-/// # assert_eq!(format!("{}", rt::transpose(&a, None)), "[[ 1 3]\n [ 2 4]]");
-/// # assert_eq!(rt::transpose(&v, 0).shape(), &[4]);
-/// # assert_eq!(rt::transpose(&x, [1, 0, 2]).shape(), &[3, 2, 4]);
-/// # assert_eq!(rt::transpose(&x, [-1, -3, -2]).shape(), &[4, 2, 3]);
+/// # assert_eq!(a.transpose(None).shape(), &[3, 2, 1]);
+/// # assert_eq!(a.transpose([1, 0, 2]).shape(), &[2, 1, 3]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -185,11 +132,16 @@ where
 ///
 /// - [`transpose`] / [`transpose_f`]: Returning a view.
 /// - [`into_transpose`] / [`into_transpose_f`]: Consuming version.
+/// - [`permute_dims`] / [`permute_dims_f`]: Aliases of [`transpose`] / [`transpose_f`].
+/// - [`into_permute_dims`] / [`into_permute_dims_f`]: Aliases of [`into_transpose`] /
+///   [`into_transpose_f`].
 ///
 /// - Associated methods on `TensorAny`:
 ///
 ///   - [`TensorAny::transpose`] / [`TensorAny::transpose_f`]
 ///   - [`TensorAny::into_transpose`] / [`TensorAny::into_transpose_f`]
+///   - [`TensorAny::permute_dims`] / [`TensorAny::permute_dims_f`]
+///   - [`TensorAny::into_permute_dims`] / [`TensorAny::into_permute_dims_f`]
 ///   - [`TensorAny::t`] as shorthand for [`reverse_axes`]
 pub fn transpose<I, R, T, B, D>(tensor: &TensorAny<R, T, B, D>, axes: I) -> TensorView<'_, T, B, D>
 where
@@ -381,18 +333,8 @@ where
 /// println!("{result}");
 /// // [[ 1 3]
 /// //  [ 2 4]]
-/// ```
-///
-/// For a 1-D array, this returns an unchanged view:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
-/// let result = a.reverse_axes();
-/// println!("{result}");
-/// // [ 1 2 3 4]
+/// # let expected = rt::tensor_from_nested!([[1, 3], [2, 4]], &device);
+/// # assert!(rt::allclose(&result, &expected, None));
 /// ```
 ///
 /// For higher-dimensional arrays, the axis order is reversed:
@@ -401,20 +343,11 @@ where
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// // 3-D array: reverse_axes reverses all axis order
-/// let a = rt::tensor_from_nested!([[[1, 2], [3, 4]], [[5, 6], [7, 8]]], &device);
-/// println!("{:?}", a.shape());
-/// // [2, 2, 2]
-/// let result = a.reverse_axes();
-/// println!("{:?}", result.shape());
-/// // [2, 2, 2]
-/// // For [2,2,2] shape, reverse doesn't change shape but changes axis order
-///
-/// // 4-D array: reverse_axes shows clear shape change
 /// let a: Tensor<i32, _> = rt::ones(([2, 3, 4, 5], &device));
 /// let result = a.reverse_axes();
 /// println!("{:?}", result.shape());
 /// // [5, 4, 3, 2]
+/// # assert_eq!(result.shape(), &[5, 4, 3, 2]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -552,6 +485,8 @@ where
 /// // [[ 1]
 /// //  [ 2]
 /// //  [ 3]]
+/// # let expected = rt::tensor_from_nested!([[1], [2], [3]], &device);
+/// # assert!(rt::allclose(&result, &expected, None));
 /// ```
 ///
 /// For a 3-D array, swapping axes 0 and 2:
@@ -565,40 +500,12 @@ where
 /// println!("{result}");
 /// // [[[ 0 4]
 /// //   [ 2 6]]
+/// //
 /// //  [[ 1 5]
 /// //   [ 3 7]]]
-/// ```
-///
-/// Using negative indices to swap axes:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let x = rt::tensor_from_nested!([[[0, 1], [2, 3]], [[4, 5], [6, 7]]], &device);
-/// let result = x.swapaxes(-1, -3);
-/// println!("{:?}", result.shape());
-/// // [2, 2, 2]
-/// ```
-///
-/// # Overload List
-///
-/// - `swapaxes(tensor, axis1, axis2)` — each axis is an integer (any integer type); negative values
-///   count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let x = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
-/// println!("{}", rt::swapaxes(&x, 0, 1)); // positive axis indices
-/// // [[ 1 4]
-/// //  [ 2 5]
-/// //  [ 3 6]]
-/// println!("{:?}", rt::swapaxes(&x, -1, 0).shape()); // negative indices
-/// // [3, 2]
-/// # assert_eq!(format!("{}", rt::swapaxes(&x, 0, 1)), "[[ 1 4]\n [ 2 5]\n [ 3 6]]");
-/// # assert_eq!(rt::swapaxes(&x, -1, 0).shape(), &[3, 2]);
+/// # let expected = rt::tensor_from_nested!([[[0, 4], [2, 6]], [[1, 5], [3, 7]]], &device);
+/// # assert!(rt::allclose(&result, &expected, None));
+/// # assert!(rt::allclose(&x.swapaxes(-1, -3), &x.swapaxes(2, 0), None));
 /// ```
 ///
 /// # Notes of API accordance

@@ -29,7 +29,8 @@ use crate::prelude_dev::*;
 /// [`outer`] instead requires the operands to share one dtype; this function is the
 /// array-API-fulfilment form, like the `ext_*` element-wise arithmetic functions. The shape
 /// contract is that of [`outer`]: both operands must be one-dimensional.
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
@@ -40,6 +41,7 @@ use crate::prelude_dev::*;
 ///
 /// - [`Tensor<TC, B, Ix2>`][`Tensor`]: the outer product in the promoted dtype, of shape `(a.size,
 ///   b.size)`, owning its data.
+/// - The new tensor is contiguous in the device default order; the inputs are not modified.
 ///
 /// # Examples
 ///
@@ -70,6 +72,7 @@ use crate::prelude_dev::*;
 /// # Panics
 ///
 /// - Panics if either operand is not one-dimensional.
+/// - Panics if the two operands are not on the same device.
 ///
 /// For a fallible version, use [`ext_outer_f`].
 ///
@@ -88,6 +91,7 @@ use crate::prelude_dev::*;
 /// ## Variants of this function
 ///
 /// - [`ext_outer_f`]: fallible version.
+/// - [`outer`] / [`outer_f`]: the same-dtype entry, without promotion.
 /// - Associated methods on [`TensorAny`]: [`TensorAny::ext_outer`] / [`TensorAny::ext_outer_f`].
 pub fn ext_outer<TA, TB, TC, DA, DB, B>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,

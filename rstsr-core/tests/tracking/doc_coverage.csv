@@ -11,38 +11,45 @@
 #         todo    — (near-)zero documentation
 #         na      — out of campaign scope
 # batch:  campaign batch number (plan §Batches), 0 for foundations, P for the postfix pass, na for out-of-campaign
-# Overload-example pass (2026-10-12): every full-tier anchor with any overload carries a `# Overload List`
-#   (bullets + minimal tested snippet, skill §6); doc_draft twins exercise every Overloads-Table form.
+# Overload presentation: every full-tier anchor with any overload carries exactly one canonical
+#   call-form presentation (an `# Overloads Table`, a `# Call forms` section, or parameter-level
+#   `Overloads:` sub-bullets; skill §6 and references/overload-patterns.md). Visible examples teach
+#   behavior (order, ownership, placement) rather than repeat the forms; doc_draft twins may
+#   exercise every accepted form.
 module,category,tier,status,batch,notes
-tensor/manipulation/transpose.rs,manipulation,full,done,P,order one-liner added (postfix)
-tensor/manipulation/reshape.rs,manipulation,full,done,P,bare links fixed; order_semantics linked (postfix)
-tensor/manipulation/broadcast.rs,manipulation,full,done,P,bare links fixed; order_semantics linked (postfix); broadcast_arrays reference overloads return TensorView (see numpy_differences_resolved.md)
-tensor/manipulation/expand_dims.rs,manipulation,full,done,P,order one-liner added (postfix)
-tensor/manipulation/flip.rs,manipulation,full,done,P,order one-liner added; Panics placement verified after Examples (postfix)
-tensor/manipulation/into_compatible_shape.rs,manipulation,full,done,P,order_semantics linked (postfix)
-tensor/manipulation/into_dim.rs,manipulation,full,done,P,variants remain minimal per §2 (postfix)
-tensor/manipulation/moveaxis.rs,manipulation,full,done,P,order one-liner added (postfix)
-tensor/manipulation/squeeze.rs,manipulation,full,done,P,order one-liner added; Panics moved after Examples (postfix)
-tensor/manipulation/to_contig.rs,manipulation,full,done,P,# Arguments renamed; order one-liner added (postfix); view check aligned with c_contig()/f_contig() + singleton stride reset (see numpy_differences_resolved.md)
+tensor/manipulation/transpose.rs,manipulation,full,done,P3-C1,adaptive; overload=O1 (axes: None / integer / list in Parameters); Overload List removed; axes[i] is the input axis of output axis i (NumPy convention); swapaxes and reverse_axes O0
+tensor/manipulation/reshape.rs,manipulation,full,done,P3-C1,adaptive; overload=O5 (reshape / into_shape / change_shape and _with_args); Overload Lists removed; -1-only shape rule on every page; ownership table corrected for change_shape; Panics added; per-mode examples on reshape_with_args / change_shape / into_shape; Notes moved after Elaborated examples; compile-fail transcript recaptured
+tensor/manipulation/broadcast.rs,manipulation,full,done,P3-C1,adaptive; overload=O3 (broadcast_arrays table) and O1 (broadcast_shapes; to_broadcast); Overload List removed; non-function elaborated examples removed; broadcast_shapes notice uses the explicit order argument; compile-fail transcript recaptured
+tensor/manipulation/expand_dims.rs,manipulation,full,done,P3-C1,adaptive; overload=O1 (axes: integer / list / ()); None panics (also in _f) documented; Panics bound corrected to result-axis positions
+tensor/manipulation/flip.rs,manipulation,full,done,P3-C1,adaptive; overload=O1 (axes: integer / list / None / ()); Overload List removed
+tensor/manipulation/into_compatible_shape.rs,manipulation,full,done,P3-C1,adaptive; overload=O1 (shape / order in Parameters); -1-only shape rule; Overload List removed; per-mode example; visible to_compatible_shape_f calls; deprecated assume_contig docs corrected to the device default order
+tensor/manipulation/into_dim.rs,manipulation,full,done,P3-C1,adaptive; overload=O0; Panics wording (rank) and accordance section added
+tensor/manipulation/moveaxis.rs,manipulation,full,done,P3-C1,adaptive; overload=O1 (independent source / destination kinds); None rejected; Overload List removed
+tensor/manipulation/squeeze.rs,manipulation,full,done,P3-C1,adaptive; overload=O1 (axes: integer / list / None / ()); order one-liner moved before Parameters; Overload List removed
+tensor/manipulation/to_contig.rs,manipulation,full,done,P3-C1,adaptive; overload=O0; to_prefer documented as c_prefer / f_prefer (weaker than contiguity) with aligned variant titles; NumPy ndmin=1 difference; accordance sections added
 tensor/manipulation/output_order.rs,manipulation,na,na,na,device-internal order helper (rstsr-cuda builders): a doctest, no doc_draft twin - exemption in api-doc-conventions §1.3
-tensor/manipulation/to_layout.rs,manipulation,full,done,P,headings renamed; stale example output corrected; order one-liner added (postfix)
-tensor/manipulation/repeat.rs,manipulation,full,done,na,anchor full; Overloads Table before Parameters + Overload List; doc_draft twin doc_repeat
-tensor/manipulation/roll.rs,manipulation,full,done,na,anchor full; Overloads Table before Parameters + Overload List; doc_draft twin doc_roll
-tensor/manipulation/tile.rs,manipulation,full,done,na,anchor full + Overload List; doc_draft twin doc_tile
-tensor/asarray.rs,creation,full,done,P,order_semantics linked (postfix)
-tensor/linalg/vecdot.rs,linalg,full,done,P,See also fixed (batch 3); order one-liner added (postfix)
-tensor/linalg/matrix_transpose.rs,linalg,full,done,P,order one-liner added (postfix)
-tensor/linalg/matmul.rs,linalg,full,done,3,matmul/matmul_from/matmul_with_output full; %-as-matmul documented; _f and methods minimal; vecdot See-Also drift fixed; matmul_from/matmul_with_output row/col notice corrected to order-dependent (§4b)
-tensor/linalg/outer.rs,linalg,full,done,na,outer anchor full (1-d contract, order one-liner, accordance, panics, see-also); doc_draft twin doc_outer; outer_f and methods minimal
-tensor/linalg/trace.rs,linalg,full,done,na,trace anchor full (Row/Column Major Notice div + per-order examples + order_semantics link, offset/axes overloads, accordance, panics, see-also); doc_draft twin doc_trace; trace_f/trace_with_dtype and methods minimal
-tensor/linalg/cross.rs,linalg,full,done,na,cross anchor full (shared-axis + size-3 contract, broadcast, order one-liner, accordance, panics, see-also); doc_draft twin doc_cross; cross_f and methods minimal
-tensor/ext_linalg/matmul.rs,linalg,full,done,na,ext_matmul anchor full (promotion contract, accordance, panics, see-also); doc_draft twin doc_ext_matmul; ext_matmul_f and methods minimal
-tensor/ext_linalg/vecdot.rs,linalg,full,done,na,ext_vecdot anchor full (first-operand conjugation noted); doc_draft twin doc_ext_vecdot; ext_vecdot_f and methods minimal
-tensor/ext_linalg/tensordot.rs,linalg,full,done,na,ext_tensordot anchor full; doc_draft twin doc_ext_tensordot; ext_tensordot_f and methods minimal
-tensor/ext_linalg/outer.rs,linalg,full,done,na,ext_outer anchor full (promotion contract, 1-d contract); doc_draft twin doc_ext_outer; ext_outer_f and methods minimal
-tensor/ext_linalg/cross.rs,linalg,full,done,na,ext_cross anchor full (promotion contract, shared-axis + size-3 contract); doc_draft twin doc_ext_cross; ext_cross_f and methods minimal
-tensor/creation.rs,creation,full,done,1,uplifted (anchors+overloads+row/col notices+examples+accordance); eye col-major shape divergence fixed (see numpy_differences_resolved.md)
-tensor/creation_from_tensor.rs,creation,full,done,1,uplifted; concat link typo fixed; API traits documented minimally; meshgrid copy=false view semantics fixed (see numpy_differences_resolved.md)
+tensor/manipulation/to_layout.rs,manipulation,full,done,P3-C1,adaptive; overload=O0; order-dependent notice and per-order examples for shape-changing targets; view condition corrected to layout equality; accordance section added
+tensor/manipulation/repeat.rs,manipulation,full,done,P3-C1,adaptive; overload=O2 (# Call forms); Overloads Table and Overload List removed; list / tuple / () axis rejected at runtime; () no longer documented as the flattened form; RowMajor pair output asserted in doc_draft
+tensor/manipulation/roll.rs,manipulation,full,done,P3-C1,adaptive; overload=O2 (# Call forms); Overloads Table and Overload List removed; empty axis list and shift / axis broadcast rules stated; RowMajor pair and flattened outputs asserted in doc_draft
+tensor/manipulation/tile.rs,manipulation,full,done,P3-C1,adaptive; overload=O1 (repetitions); single integer repeats the last axis; negative counts documented; Overload List removed; policy (c) order sentence with layout in Returns
+tensor/asarray.rs,creation,full,done,P3-C1,adaptive; overload=O3, ownership=O5 (signature table is canonical); IxD claim narrowed to raw inputs; scalar types listed; tensor-form default order noted; Panics state shorter / longer input behavior; Notes of API accordance added; examples switched to Display / layout output with new doc_draft twin test_asarray
+tensor/linalg/vecdot.rs,linalg,full,done,P3-C1,adaptive; overload=O1 (axes_pair in Parameters); Overload List removed; order-dependent notice and per-order examples for rank-differing free axes (registry entry in numpy_differences.md); Returns type and Panics corrected; NumPy axes spelling difference in accordance; ext_vecdot listed; module //! header added
+tensor/linalg/matrix_transpose.rs,linalg,full,done,P3-C1,adaptive; overload=O0; visible outputs now string-asserted in doc_draft; module //! header added
+tensor/linalg/matmul.rs,linalg,full,done,P3-C1,adaptive; overload=O0; ColMajor examples on matmul / matmul_from / matmul_with_output; dtype rule, device-mismatch and broadcast-c panics added; matmul_from c-layout and beta=0 wording corrected; GEMM / GEMV Netlib link; ext_matmul listed
+tensor/linalg/outer.rs,linalg,full,done,P3-C1,adaptive; overload=O0; dtype rule, result layout and device-mismatch panic added; policy (c) order sentence; ext / base variant listed; module //! header added
+tensor/linalg/trace.rs,linalg,full,done,P3-C1,adaptive; overload=O2 (# Call forms); Overload List removed; out-of-range-axis panic added; ColMajor and trace_with_dtype doc_draft coverage added; module //! header added
+tensor/linalg/cross.rs,linalg,full,done,P3-C1,adaptive; overload=O1 (axis); Overload List removed; per-order examples added; verbatim order template; dtype rule and Panics completed; ext_cross listed
+tensor/ext_linalg/matmul.rs,linalg,full,done,P3-C1,adaptive; overload=O0; result layout, device-mismatch panic and base listed in Variants
+tensor/ext_linalg/vecdot.rs,linalg,full,done,P3-C1,adaptive; overload=O1 (axes_pair forms listed locally in Parameters); Overload List removed; own Row/Column Major Notice with per-mode examples; Panics completed
+tensor/ext_linalg/tensordot.rs,linalg,full,done,P3-C1,adaptive; overload=O1 (axes forms listed locally in Parameters); Overload List removed; efficiency notice scoped to the CPU serial device; Panics completed
+tensor/ext_linalg/outer.rs,linalg,full,done,P3-C1,adaptive; overload=O0; dtype rule, result layout and device-mismatch panic added; policy (c) order sentence; ext / base variant listed
+tensor/ext_linalg/cross.rs,linalg,full,done,P3-C1,adaptive; overload=O1 (axis in Parameters); Overload List removed; own Row/Column Major Notice with per-mode examples; typed output example; NumPy shared-axis difference; Panics completed
+tensor/linalg/tensordot.rs,linalg,full,done,P3-C1,new row (was untracked); adaptive; overload=O1 (axes in Parameters); Overload List removed; dtype rule, result layout, CPU-serial-scoped efficiency notice and completed Panics; policy (c) order sentence; ext_tensordot listed; tensordot_from overwrite contract stated; module //! header added
+tensor/manipulation/flip_trans.rs,utility,minimal,done,P3-C1,tracker decision: internal BLAS / device helper (pub; not in the user prelude; reachable as rt::blas::flip_trans under feature use_blas_traits); no doc_draft twin; doc corrected (FlagTrans::CN error; copy cases; hermi)
+tensor/manipulation/mod.rs,modules,na,done,P3-C1,exports header added; //! headers added to the touched submodules
+tensor/ext_linalg/mod.rs,modules,na,done,P3-C1,exports header added
+tensor/creation.rs,creation,full,done,P3-C1,adaptive; overload=O3 (signature tables); Overload Lists removed (snippets kept as examples where behavior-relevant); tril diagonal wording and eye / uninit panics corrected; uninit per-order example moved to its own page; policy (c) order sentence on tril / triu; *_like order one-liner placement fixed
+tensor/creation_from_tensor.rs,creation,full,done,P3-C1,adaptive; overload=O3 (diag, meshgrid, concat, stack, unstack signature tables; hstack / vstack / atleast_1d / 2d / 3d keep their forms in Parameters and Returns, pattern O0); Overload Lists removed; container forms incl. &Vec<TensorAny> and join rules moved to Parameters / Returns; meshgrid storage reuse qualified; policy (c) order sentence; concat panics completed
 tensor/indexing.rs,indexing,full,done,2,slice anchor doc expanded into src/docs/basic_indexing.md (include_str; tuple + .i() forms); diagonal unchanged; twins doc_slice* in doc_draft/indexing
 tensor/adv_indexing.rs,indexing,full,done,2,index_select/take/bool_select/take_along_axis/mask_select/mask_fill/mask_assign/index_put/put_along_axis full tier anchors (scalar-returning anchors omit # Returns); _f and method forms minimal; Overload Lists on the index-argument anchors; bool_select mask-length Notes claim fixed
 tensor/array_indexing.rs,indexing,full,done,8,array_index + array_index_assign full tier (overloads tables, placement rule, API accordance, duplicate-index note); the _f twins + methods minimal
@@ -69,7 +76,7 @@ tensorbase.rs,types,na,done,0,type floor done (module //! + TensorBase/TensorAny
 tensor/mod.rs,modules,na,done,0,//! added
 tensor/reduction.rs#mod,modules,na,done,0,//! added (same file as reduction row above)
 tensor/indexing.rs#mod,modules,na,done,0,//! added
-tensor/linalg/mod.rs,modules,na,done,0,//! added
+tensor/linalg/mod.rs,modules,na,done,P3-C1,//! header updated (cross; tensordot; ext_linalg pointer); exports header added
 tensor/operators/mod.rs,modules,na,done,0,//! added (generation-pattern doc; anchors come in batch 5)
 operators/ops/mod.rs,modules,na,done,0,//! added (generation-pattern doc)
 format/mod.rs,modules,na,done,1,//! added; example doctest + twin in doc_draft/docs/test_format.rs
@@ -83,4 +90,4 @@ feature_rayon/,internals,minimal,done,na,module //! present; item docs stay oppo
 format/,internals,minimal,done,na,module //! added (format/mod.rs); item docs stay opportunistic
 src/docs/api_specification.md,docs,na,na,na,API index; maintained on API-surface change only
 src/docs/array_api_standard.md,docs,na,na,na,conformance matrix; maintained on API-surface change only
-tensor/astype.rs,dtype,full,done,na,new API (astype/astype_f + TensorAny methods); doc_draft twin doc_astype
+tensor/astype.rs,dtype,full,done,P3-C1,adaptive; overload=O0; supported dtype pairs (no cast to or from i128 / u128) and conversion semantics corrected

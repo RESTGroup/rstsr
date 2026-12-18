@@ -31,7 +31,8 @@ pub trait DiagAPI<Inp> {
 /// - If the input is a 1-D tensor, return a new two-dimensional tensor with the input on its k-th
 ///   diagonal (the rest is filled with `T::default()`).
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Overloads Table
 ///
@@ -42,7 +43,8 @@ pub trait DiagAPI<Inp> {
 ///
 /// # Parameters
 ///
-/// - `tensor`: input tensor; must be 1-D or 2-D.
+/// - `tensor`: input tensor; must be 1-D or 2-D. The dimensionality selects the behavior: a 2-D
+///   input extracts its diagonal, and a 1-D input constructs a diagonal matrix.
 /// - `offset`: diagonal index: `0` the main diagonal, positive above it, negative below it.
 ///   Defaults to `0` if omitted.
 ///
@@ -50,6 +52,8 @@ pub trait DiagAPI<Inp> {
 ///
 /// - [`Tensor<T, B, IxD>`][`Tensor`]: the extracted diagonal (2-D input), or the constructed
 ///   diagonal matrix (1-D input). The result always owns its data.
+///   - An extracted diagonal is one-dimensional and contiguous; a constructed diagonal matrix is
+///     contiguous in the device default order.
 ///
 /// # Examples
 ///
@@ -79,36 +83,6 @@ pub trait DiagAPI<Inp> {
 /// //  [ 0 0 0 0]
 /// //  [ 0 1 0 0]
 /// //  [ 0 0 2 0]]
-/// # assert_eq!(format!("{}", rt::diag((&v, -1))), "[[ 0 0 0 0]\n [ 0 0 0 0]\n [ 0 1 0 0]\n [ 0 0 2 0]]");
-/// ```
-///
-/// # Overload List
-///
-/// The input's dimensionality selects the behavior (extract vs construct); `offset` defaults to
-/// `0`:
-///
-/// - `diag(tensor)` — a 2-D input extracts the main diagonal; a 1-D input constructs a diagonal
-///   matrix.
-/// - `diag((tensor, offset))` — a tuple adding the `isize` `offset` (`0` the main diagonal,
-///   positive above it, negative below it).
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((9, &device)).into_shape([3, 3]);
-/// println!("{}", rt::diag(&a)); // 2-D input: extract
-/// // [ 0 4 8]
-/// println!("{}", rt::diag((&a, 1)));
-/// // [ 1 5]
-/// let v = rt::arange((3, &device));
-/// println!("{}", rt::diag((&v, -1))); // 1-D input: construct
-/// // [[ 0 0 0 0]
-/// //  [ 0 0 0 0]
-/// //  [ 0 1 0 0]
-/// //  [ 0 0 2 0]]
-/// # assert_eq!(format!("{}", rt::diag(&a)), "[ 0 4 8]");
-/// # assert_eq!(format!("{}", rt::diag((&a, 1))), "[ 1 5]");
 /// # assert_eq!(format!("{}", rt::diag((&v, -1))), "[[ 0 0 0 0]\n [ 0 0 0 0]\n [ 0 1 0 0]\n [ 0 0 2 0]]");
 /// ```
 ///
@@ -245,7 +219,8 @@ pub trait MeshgridAPI<Inp> {
 ///   For consumed owned inputs (`Vec<Tensor>`, ...), the grids are owned tensors whose stride-0
 ///   layouts alias the inputs' own storage.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Overloads Table
 ///
@@ -261,7 +236,8 @@ pub trait MeshgridAPI<Inp> {
 ///
 /// Also, overloads of `&Vec<...>` and `[&TensorAny; N]` behave the same.
 /// Consumed owned inputs (`Vec<Tensor<T, B, D>>` and `[Tensor<T, B, D>; N]`) output
-/// `Vec<Tensor<T, B, IxD>>` instead (the inputs' storages are reused):
+/// `Vec<Tensor<T, B, IxD>>` instead (with `copy = false` the inputs' storages are reused, while
+/// `copy = true` allocates fresh contiguous storage):
 ///
 /// - `meshgrid(tensors: Vec<Tensor<T, B, D>>) -> Vec<Tensor<T, B, IxD>>` (implicit `"xy"`, `copy =
 ///   true`)
@@ -284,8 +260,9 @@ pub trait MeshgridAPI<Inp> {
 /// # Returns
 ///
 /// - `Vec<TensorCow<'a, T, B, IxD>>` (reference inputs) or `Vec<Tensor<T, B, IxD>>` (owned inputs):
-///   one grid tensor per input. With `copy = true` the grids are owned fresh copies; with `copy =
-///   false` they share the inputs' memory (views for reference inputs).
+///   one grid tensor per input. With `copy = true` the grids are owned fresh copies, contiguous in
+///   the device default order; with `copy = false` they share the inputs' memory (views for
+///   reference inputs) and keep the input layout.
 ///
 /// # Examples
 ///
@@ -327,18 +304,8 @@ pub trait MeshgridAPI<Inp> {
 /// # assert!(grids.iter().all(|grid| !grid.is_owned()));
 /// ```
 ///
-/// # Overload List
-///
-/// Reference inputs (`Vec<&TensorAny>`, `&Vec<&TensorAny>`, `[&TensorAny; N]`) return
-/// `Vec<TensorCow>`; owned inputs (`Vec<TensorAny>`, `&Vec<TensorAny>`, `[TensorAny; N]`) return
-/// `Vec<Tensor>`. Both `indexing` and `copy` default:
-///
-/// - `meshgrid(tensors)` — implicit `indexing = "xy"`, `copy = true`.
-/// - `meshgrid((tensors, indexing))` — `indexing` is `&str` (`"ij"` or `"xy"`), `copy = true`.
-/// - `meshgrid((tensors, copy))` — `copy: bool`, `indexing = "xy"`.
-/// - `meshgrid((tensors, indexing, copy))` — the full form, for owned `Vec<Tensor<T, B, D>>` and
-///   `[Tensor<T, B, D>; N]` inputs as well as reference inputs; `copy = false` yields broadcast
-///   views for reference inputs and stride-0 owned grids for owned inputs.
+/// The implicit `"xy"` indexing, owned inputs, and owned `copy = false` grids are also
+/// supported:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -346,11 +313,6 @@ pub trait MeshgridAPI<Inp> {
 /// # device.set_default_order(RowMajor);
 /// let x = rt::arange((3, &device));
 /// let y = rt::arange((2, &device));
-/// let g = rt::meshgrid(([&x, &y], "ij"));  // indexing = "ij"
-/// println!("{}", g[0]);
-/// // [[ 0 0]
-/// //  [ 1 1]
-/// //  [ 2 2]]
 /// let g = rt::meshgrid(([&x, &y], false)); // copy = false: views
 /// println!("{:?}", g[0].layout());
 /// // 2-Dim (dyn), contiguous: Custom
@@ -363,7 +325,6 @@ pub trait MeshgridAPI<Inp> {
 /// println!("{:?}", g[0].layout()); // owned, copy = false: stride-0 owned grids
 /// // 2-Dim (dyn), contiguous: Custom
 /// // shape: [3, 2], stride: [1, 0], offset: 0
-/// # assert_eq!(format!("{}", rt::meshgrid(([&x, &y], "ij"))[0]), "[[ 0 0]\n [ 1 1]\n [ 2 2]]");
 /// # assert_eq!(format!("{}", rt::meshgrid(vec![rt::arange((3, &device)), rt::arange((2, &device))])[0]), "[[ 0 1 2]\n [ 0 1 2]]");
 /// # assert_eq!(format!("{}", rt::meshgrid((vec![rt::arange((3, &device)), rt::arange((2, &device))], "ij", false))[0]), "[[ 0 0]\n [ 1 1]\n [ 2 2]]");
 /// ```
@@ -697,7 +658,8 @@ pub trait ConcatAPI<Inp> {
 /// live on the same device. The result is an owned tensor, contiguous in the
 /// device default order.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Overloads Table
 ///
@@ -710,12 +672,15 @@ pub trait ConcatAPI<Inp> {
 /// # Parameters
 ///
 /// - `tensors`: the tensors to join; at least one is required.
+///   - Owned (`Vec<TensorAny>`, `&Vec<TensorAny>`, `[TensorAny; N]`) and reference
+///     (`Vec<&TensorAny>`, `&Vec<&TensorAny>`, `[&TensorAny; N]`) containers behave the same.
 /// - `axis`: the axis along which to join; negative values count from the back. Defaults to `0` if
 ///   omitted.
 ///
 /// # Returns
 ///
 /// - [`Tensor<T, B, IxD>`][`Tensor`]: the joined tensor, owning its data.
+/// - The new tensor is contiguous in the device default order.
 ///
 /// # Examples
 ///
@@ -745,32 +710,6 @@ pub trait ConcatAPI<Inp> {
 /// //  [ 3 4 5 9 9]]
 /// ```
 ///
-/// # Overload List
-///
-/// `tensors` accepts owned (`Vec<TensorAny>` / `[TensorAny; N]`) and reference (`Vec<&TensorAny>`
-/// / `&Vec<&TensorAny>` / `[&TensorAny; N]`) forms, all behaving the same:
-///
-/// - `concat(tensors)` — implicit `axis = 0`.
-/// - `concat((tensors, axis))` — `axis` is `isize`, `usize`, or `i32`; negative values count from
-///   the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((3, &device));
-/// let b = rt::arange((3, 6, &device));
-/// println!("{}", rt::concat([&a, &b])); // implicit axis = 0
-/// // [ 0 1 2 3 4 5]
-/// let m = rt::arange((6, &device)).into_shape([2, 3]);
-/// let n = rt::full(([2, 2], 9, &device));
-/// println!("{}", rt::concat(([&m, &n], 1))); // explicit axis = 1
-/// // [[ 0 1 2 9 9]
-/// //  [ 3 4 5 9 9]]
-/// # assert_eq!(format!("{}", rt::concat([&a, &b])), "[ 0 1 2 3 4 5]");
-/// # assert_eq!(format!("{}", rt::concat(([&m, &n], 1))), "[[ 0 1 2 9 9]\n [ 3 4 5 9 9]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `concat(arrays, /, *, axis=0)` ([`concat`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.concat.html))
@@ -781,6 +720,7 @@ pub trait ConcatAPI<Inp> {
 ///
 /// - Panics if `tensors` is empty, or if the inputs have mismatching ndim, shape (outside `axis`),
 ///   or device.
+/// - Panics if an input has no axis, or if `axis` is out of bounds.
 ///
 /// For a fallible version, use [`concat_f`].
 ///
@@ -989,22 +929,22 @@ pub trait HStackAPI<Inp> {
 /// Equivalent to NumPy `hstack`: each input is promoted with [`atleast_1d`] (0-D ->
 /// 1-D), then concatenated along axis 0 for 1-D inputs, or along axis 1 otherwise.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
-///
-/// # Overloads Table
-///
-/// Output is [`Tensor<T, B, IxD>`][`Tensor`]; `tensors` also accepts owned
-/// `Vec<TensorAny>` / `[TensorAny; N]` forms.
-///
-/// - `hstack(tensors: Vec<&TensorAny<R, T, B, D>>) -> Tensor<T, B, IxD>`
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
-/// - `tensors`: the tensors to join; at least one is required.
+/// - `tensors`: the tensors to join; at least one is required. The accepted containers are listed
+///   under Returns.
+///   - 1-D inputs are joined along axis 0; inputs with `ndim >= 2` are joined along axis 1.
 ///
 /// # Returns
 ///
 /// - [`Tensor<T, B, IxD>`][`Tensor`]: the joined tensor, owning its data.
+///   - Overloads: `Vec<&TensorAny>`, `&Vec<&TensorAny>`, and `[&TensorAny; N]` are the reference
+///     forms; `Vec<TensorAny>`, `&Vec<TensorAny>`, and `[TensorAny; N]` are accepted as well and
+///     behave the same.
+/// - The new tensor is contiguous in the device default order.
 ///
 /// # Examples
 ///
@@ -1031,30 +971,6 @@ pub trait HStackAPI<Inp> {
 /// // [[ 0 1 9]
 /// //  [ 2 3 9]]
 /// # assert_eq!(format!("{}", rt::hstack([&a, &b])), "[[ 0 1 9]\n [ 2 3 9]]");
-/// ```
-///
-/// # Overload List
-///
-/// `tensors` accepts owned (`Vec<TensorAny>` / `[TensorAny; N]`) and reference (`Vec<&TensorAny>`
-/// / `&Vec<&TensorAny>` / `[&TensorAny; N]`) forms, all behaving the same:
-///
-/// - `hstack(tensors)` — joins along axis 0 for 1-D inputs, else along axis 1.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((3, &device));
-/// let b = rt::arange((3, 6, &device));
-/// println!("{}", rt::hstack([&a, &b])); // 1-D inputs: axis 0
-/// // [ 0 1 2 3 4 5]
-/// let m = rt::arange((4, &device)).into_shape([2, 2]);
-/// let n = rt::full(([2, 1], 9, &device));
-/// println!("{}", rt::hstack([&m, &n])); // 2-D inputs: axis 1
-/// // [[ 0 1 9]
-/// //  [ 2 3 9]]
-/// # assert_eq!(format!("{}", rt::hstack([&a, &b])), "[ 0 1 2 3 4 5]");
-/// # assert_eq!(format!("{}", rt::hstack([&m, &n])), "[[ 0 1 9]\n [ 2 3 9]]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -1159,22 +1075,22 @@ pub trait VStackAPI<Inp> {
 /// `(1, 1)`, 1-D `(N,)` -> `(1, N)`) and concatenated along axis 0, so the result is
 /// always at least 2-D.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
-///
-/// # Overloads Table
-///
-/// Output is [`Tensor<T, B, IxD>`][`Tensor`]; `tensors` also accepts owned
-/// `Vec<TensorAny>` / `[TensorAny; N]` forms.
-///
-/// - `vstack(tensors: Vec<&TensorAny<R, T, B, D>>) -> Tensor<T, B, IxD>`
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
-/// - `tensors`: the tensors to join; at least one is required.
+/// - `tensors`: the tensors to join; at least one is required. The accepted containers are listed
+///   under Returns.
+///   - Each input is promoted with [`atleast_2d`] and the inputs are joined along axis 0.
 ///
 /// # Returns
 ///
 /// - [`Tensor<T, B, IxD>`][`Tensor`]: the joined tensor (at least 2-D), owning its data.
+///   - Overloads: `Vec<&TensorAny>`, `&Vec<&TensorAny>`, and `[&TensorAny; N]` are the reference
+///     forms; `Vec<TensorAny>`, `&Vec<TensorAny>`, and `[TensorAny; N]` are accepted as well and
+///     behave the same.
+/// - The new tensor is contiguous in the device default order.
 ///
 /// # Examples
 ///
@@ -1190,22 +1106,12 @@ pub trait VStackAPI<Inp> {
 /// # assert_eq!(format!("{}", rt::vstack([&a, &b])), "[[ 0 1 2]\n [ 3 4 5]]");
 /// ```
 ///
-/// # Overload List
-///
-/// `tensors` accepts owned (`Vec<TensorAny>` / `[TensorAny; N]`) and reference (`Vec<&TensorAny>`
-/// / `&Vec<&TensorAny>` / `[&TensorAny; N]`) forms, all behaving the same:
-///
-/// - `vstack(tensors)` — promotes each input with [`atleast_2d`] and joins along axis 0.
+/// Two-dimensional inputs are joined along axis 0:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::arange((3, &device));
-/// let b = rt::arange((3, 6, &device));
-/// println!("{}", rt::vstack([&a, &b])); // 1-D inputs -> rows
-/// // [[ 0 1 2]
-/// //  [ 3 4 5]]
 /// let m = rt::arange((4, &device)).into_shape([2, 2]);
 /// let n = rt::full(([2, 2], 9, &device));
 /// println!("{}", rt::vstack([&m, &n])); // 2-D inputs: axis 0
@@ -1213,7 +1119,6 @@ pub trait VStackAPI<Inp> {
 /// //  [ 2 3]
 /// //  [ 9 9]
 /// //  [ 9 9]]
-/// # assert_eq!(format!("{}", rt::vstack([&a, &b])), "[[ 0 1 2]\n [ 3 4 5]]");
 /// # assert_eq!(format!("{}", rt::vstack([&m, &n])), "[[ 0 1]\n [ 2 3]\n [ 9 9]\n [ 9 9]]");
 /// ```
 ///
@@ -1316,7 +1221,8 @@ pub trait StackAPI<Inp> {
 /// input, then the results are concatenated along that axis. 0-D inputs are supported
 /// (they stack into a 1-D tensor). All inputs must have the same shape and device.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Overloads Table
 ///
@@ -1328,13 +1234,16 @@ pub trait StackAPI<Inp> {
 ///
 /// # Parameters
 ///
-/// - `tensors`: the tensors to join; at least one is required.
+/// - `tensors`: the tensors to join; at least one is required. Owned (`Vec<TensorAny>`,
+///   `&Vec<TensorAny>`, `[TensorAny; N]`) and reference (`Vec<&TensorAny>`, `&Vec<&TensorAny>`,
+///   `[&TensorAny; N]`) containers behave the same.
 /// - `axis`: the position of the new axis; valid range is `0..=ndim` (negative values count from
 ///   the back). Defaults to `0` if omitted.
 ///
 /// # Returns
 ///
 /// - [`Tensor<T, B, IxD>`][`Tensor`]: the stacked tensor, owning its data.
+/// - The new tensor is contiguous in the device default order.
 ///
 /// # Examples
 ///
@@ -1350,24 +1259,12 @@ pub trait StackAPI<Inp> {
 /// # assert_eq!(format!("{}", rt::stack([&a, &b])), "[[ 0 1 2 3]\n [ 9 9 9 9]]");
 /// ```
 ///
-/// # Overload List
-///
-/// `tensors` accepts owned (`Vec<TensorAny>` / `[TensorAny; N]`) and reference (`Vec<&TensorAny>`
-/// / `&Vec<&TensorAny>` / `[&TensorAny; N]`) forms, all behaving the same:
-///
-/// - `stack(tensors)` — implicit `axis = 0`.
-/// - `stack((tensors, axis))` — `axis` is `isize`, `usize`, or `i32`; the valid range is `0..=ndim`
-///   (the new axis is inserted, not replaced).
+/// The new axis may be inserted at an explicit position:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::arange((4, &device));
-/// let b = rt::full(([4], 9, &device));
-/// println!("{}", rt::stack([&a, &b])); // implicit axis = 0
-/// // [[ 0 1 2 3]
-/// //  [ 9 9 9 9]]
 /// let c = rt::arange((4, &device));
 /// let d = rt::full(([4], 9, &device));
 /// println!("{}", rt::stack(([&c, &d], 1))); // explicit axis = 1
@@ -1375,7 +1272,6 @@ pub trait StackAPI<Inp> {
 /// //  [ 1 9]
 /// //  [ 2 9]
 /// //  [ 3 9]]
-/// # assert_eq!(format!("{}", rt::stack([&a, &b])), "[[ 0 1 2 3]\n [ 9 9 9 9]]");
 /// # assert_eq!(format!("{}", rt::stack(([&c, &d], 1))), "[[ 0 9]\n [ 1 9]\n [ 2 9]\n [ 3 9]]");
 /// ```
 ///
@@ -1594,27 +1490,16 @@ pub trait UnstackAPI<Inp> {
 /// # assert_eq!(format!("{}", v[1]), "[ 3 4 5]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `unstack(tensor)` — implicit `axis = 0`; `tensor` is a [`TensorAny`] reference or a
-///   [`TensorView`] (both yield views).
-/// - `unstack((tensor, axis))` — `axis` is an `isize`; negative values count from the back.
+/// The axis to split along may be given explicitly:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
 /// let a = rt::arange((6, &device)).into_shape([2, 3]);
-/// let v = rt::unstack(&a); // implicit axis = 0
-/// println!("{}", v.len());
-/// // 2
-/// println!("{}", v[1]);
-/// // [ 3 4 5]
 /// let w = rt::unstack((&a, 1)); // explicit axis = 1
 /// println!("{}", w.len());
 /// // 3
-/// # assert_eq!(v.len(), 2);
-/// # assert_eq!(format!("{}", v[1]), "[ 3 4 5]");
 /// # assert_eq!(w.len(), 3);
 /// # assert_eq!(format!("{}", w[0]), "[ 0 3]");
 /// ```
@@ -1845,22 +1730,17 @@ where
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
-/// # Overloads Table
-///
-/// Output is [`TensorView<'_, T, B, IxD>`][`TensorView`].
-///
-/// - `atleast_1d(tensor: &TensorAny<R, T, B, D>) -> TensorView<'_, T, B, IxD>`
-///
-/// Also, ownership-consuming forms [`into_atleast_1d`] / [`into_atleast_1d_f`] behave
-/// the same for any [`TensorBase`] input and preserve its ownership.
-///
 /// # Parameters
 ///
-/// - `tensor`: the input tensor.
+/// - `tensor`: the input tensor. A 0-D input is promoted to shape `(1,)`; inputs with `ndim >= 1`
+///   are returned unchanged, as a view.
 ///
 /// # Returns
 ///
-/// - [`TensorView<'_, T, B, IxD>`][`TensorView`]: view of the input with at least 1 dimension.
+/// - [`TensorView<'_, T, B, IxD>`][`TensorView`]: view of the input with at least 1 dimension. The
+///   borrowing form `atleast_1d(tensor: &TensorAny)` is the anchor; the ownership-consuming forms
+///   [`into_atleast_1d`] / [`into_atleast_1d_f`] behave the same for any [`TensorBase`] input and
+///   preserve its ownership.
 ///
 /// # Examples
 ///
@@ -1874,11 +1754,7 @@ where
 /// # assert_eq!(format!("{}", rt::atleast_1d(&a)), "[ 0 1 2]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `atleast_1d(tensor)` — `tensor` is any [`TensorAny`]: a 0-D input is promoted to `(1,)`,
-///   tensors with `ndim >= 1` are returned unchanged (as a view). The ownership-consuming
-///   [`into_atleast_1d`] forms behave the same for any [`TensorBase`] input.
+/// A 0-D input is promoted to `(1,)`, and other inputs are returned unchanged:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -1950,22 +1826,17 @@ where
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
-/// # Overloads Table
-///
-/// Output is [`TensorView<'_, T, B, IxD>`][`TensorView`].
-///
-/// - `atleast_2d(tensor: &TensorAny<R, T, B, D>) -> TensorView<'_, T, B, IxD>`
-///
-/// Also, ownership-consuming forms [`into_atleast_2d`] / [`into_atleast_2d_f`] behave
-/// the same for any [`TensorBase`] input and preserve its ownership.
-///
 /// # Parameters
 ///
-/// - `tensor`: the input tensor.
+/// - `tensor`: the input tensor. A 0-D input is promoted to shape `(1, 1)` and a 1-D `(N,)` input
+///   to `(1, N)`; inputs with `ndim >= 2` are returned unchanged, as a view.
 ///
 /// # Returns
 ///
-/// - [`TensorView<'_, T, B, IxD>`][`TensorView`]: view of the input with at least 2 dimensions.
+/// - [`TensorView<'_, T, B, IxD>`][`TensorView`]: view of the input with at least 2 dimensions. The
+///   borrowing form `atleast_2d(tensor: &TensorAny)` is the anchor; the ownership-consuming forms
+///   [`into_atleast_2d`] / [`into_atleast_2d_f`] behave the same for any [`TensorBase`] input and
+///   preserve its ownership.
 ///
 /// # Examples
 ///
@@ -1979,12 +1850,7 @@ where
 /// # assert_eq!(format!("{}", rt::atleast_2d(&a)), "[[ 0 1 2]]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `atleast_2d(tensor)` — `tensor` is any [`TensorAny`]: a 0-D input is promoted to `(1, 1)`, a
-///   1-D `(N,)` input to `(1, N)`, and tensors with `ndim >= 2` are returned unchanged (as a view).
-///   The ownership-consuming [`into_atleast_2d`] forms behave the same for any [`TensorBase`]
-///   input.
+/// Inputs with fewer dimensions are promoted:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -2061,22 +1927,18 @@ where
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
-/// # Overloads Table
-///
-/// Output is [`TensorView<'_, T, B, IxD>`][`TensorView`].
-///
-/// - `atleast_3d(tensor: &TensorAny<R, T, B, D>) -> TensorView<'_, T, B, IxD>`
-///
-/// Also, ownership-consuming forms [`into_atleast_3d`] / [`into_atleast_3d_f`] behave
-/// the same for any [`TensorBase`] input and preserve its ownership.
-///
 /// # Parameters
 ///
-/// - `tensor`: the input tensor.
+/// - `tensor`: the input tensor. A 0-D input is promoted to shape `(1, 1, 1)`, a 1-D `(N,)` input
+///   to `(1, N, 1)`, and a 2-D `(M, N)` input to `(M, N, 1)`; inputs with `ndim >= 3` are returned
+///   unchanged, as a view.
 ///
 /// # Returns
 ///
-/// - [`TensorView<'_, T, B, IxD>`][`TensorView`]: view of the input with at least 3 dimensions.
+/// - [`TensorView<'_, T, B, IxD>`][`TensorView`]: view of the input with at least 3 dimensions. The
+///   borrowing form `atleast_3d(tensor: &TensorAny)` is the anchor; the ownership-consuming forms
+///   [`into_atleast_3d`] / [`into_atleast_3d_f`] behave the same for any [`TensorBase`] input and
+///   preserve its ownership.
 ///
 /// # Examples
 ///
@@ -2092,12 +1954,7 @@ where
 /// # assert_eq!(format!("{}", rt::atleast_3d(&a)), "[[[ 0]\n  [ 1]\n  [ 2]]]");
 /// ```
 ///
-/// # Overload List
-///
-/// - `atleast_3d(tensor)` — `tensor` is any [`TensorAny`]: a 0-D input is promoted to `(1, 1, 1)`,
-///   a 1-D `(N,)` input to `(1, N, 1)`, and a 2-D `(M, N)` input to `(M, N, 1)`; tensors with `ndim
-///   >= 3` are returned unchanged (as a view). The ownership-consuming [`into_atleast_3d`] forms
-///   behave the same for any [`TensorBase`] input.
+/// Inputs with fewer dimensions are promoted:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;

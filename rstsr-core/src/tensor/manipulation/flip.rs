@@ -1,3 +1,5 @@
+//! Reverse the order of elements along axes: [`flip`] and its variants.
+
 use crate::prelude_dev::*;
 
 /// Reverses the order of elements in an array along the given axis.
@@ -40,12 +42,12 @@ where
 /// - `axes`: TryInto [`AxesIndex<isize>`]
 ///
 ///   - Axis or axes along which to flip over.
-///   - If `axes` is a single integer, flipping is performed along that axis.
-///   - If `axes` is a tuple/list of integers, flipping is performed on all specified axes.
-///   - If `axes` is `None`, the function will flip over all axes.
-///   - If `axes` is an empty tuple `()`, no axes are flipped (returns a view of the original
-///     tensor).
 ///   - Negative values are supported and indicate counting dimensions from the back.
+///   - Overloads:
+///     - An integer: flip along that axis.
+///     - A tuple, array, [`Vec`], or slice of integers: flip along each listed axis.
+///     - `None`: flip along all axes.
+///     - `()`: an empty axis list, which flips no axis and returns a view of the input tensor.
 ///
 /// # Returns
 ///
@@ -59,22 +61,7 @@ where
 ///
 /// # Examples
 ///
-/// ## Flipping along a single axis
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((8, &device)).into_shape([2, 2, 2]);
-/// println!("{a}");
-/// // [[[ 0 1]
-/// //   [ 2 3]]
-/// //
-/// //  [[ 4 5]
-/// //   [ 6 7]]]
-/// ```
-///
-/// Flipping the first (0) axis (which is equivalent to slicing with step -1 along that axis):
+/// Flipping one axis is equivalent to slicing that axis with step -1:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -88,47 +75,10 @@ where
 /// //
 /// //  [[ 0 1]
 /// //   [ 2 3]]]
-/// assert!(rt::allclose(a.i(slice!(None, None, -1)), &b, None));
+/// # assert!(rt::allclose(a.i(slice!(None, None, -1)), &b, None));
 /// ```
 ///
-/// Flipping the second (1) axis:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((8, &device)).into_shape([2, 2, 2]);
-/// let b = a.flip(1);
-/// println!("{b}");
-/// // [[[ 2 3]
-/// //   [ 0 1]]
-/// //
-/// //  [[ 6 7]
-/// //   [ 4 5]]]
-/// assert!(rt::allclose(a.i((.., slice!(None, None, -1))), &b, None));
-/// ```
-///
-/// ## Flipping along multiple axes
-///
-/// Flipping the first (0) and last (-1 or in this specific case, 2) axes:
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((8, &device)).into_shape([2, 2, 2]);
-/// let b = a.flip([0, -1]);
-/// println!("{b}");
-/// // [[[ 5 4]
-/// //   [ 7 6]]
-/// //
-/// //  [[ 1 0]
-/// //   [ 3 2]]]
-/// ```
-///
-/// ## Flipping all axes
-///
-/// You can specify `None` to flip all axes:
+/// `None` flips every axis, while the empty axis list `()` flips none:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -142,56 +92,16 @@ where
 /// //
 /// //  [[ 3 2]
 /// //   [ 1 0]]]
-/// ```
-///
-/// ## No flipping (empty axes)
-///
-/// You can specify an empty tuple `()` to flip no axes (returns a view of the original tensor):
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((8, &device)).into_shape([2, 2, 2]);
-/// let b = a.flip(());
-/// println!("{b}");
+/// let c = a.flip(());
+/// println!("{c}");
 /// // [[[ 0 1]
 /// //   [ 2 3]]
 /// //
 /// //  [[ 4 5]
 /// //   [ 6 7]]]
-/// ```
-///
-/// # Overload List
-///
-/// - `flip(tensor, axis)` — a single integer: flip that axis.
-/// - `flip(tensor, axes)` — a tuple/list/[`Vec`]/slice of integers: flip each listed axis.
-/// - `flip(tensor, None)` — flip all axes.
-/// - `flip(tensor, ())` — flip no axes (returns a view of the input; `()` is an empty axis list).
-///
-/// Negative axis values count from the back.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::arange((6, &device)).into_shape([2, 3]);
-/// println!("{}", a.flip(0)); // single axis
-/// // [[ 3 4 5]
-/// //  [ 0 1 2]]
-/// println!("{}", a.flip([0, 1])); // multiple axes
-/// // [[ 5 4 3]
-/// //  [ 2 1 0]]
-/// println!("{}", a.flip(None)); // all axes
-/// // [[ 5 4 3]
-/// //  [ 2 1 0]]
-/// println!("{}", a.flip(())); // no axes
-/// // [[ 0 1 2]
-/// //  [ 3 4 5]]
-/// # assert_eq!(format!("{}", a.flip(0)), "[[ 3 4 5]\n [ 0 1 2]]");
-/// # assert_eq!(format!("{}", a.flip([0, 1])), "[[ 5 4 3]\n [ 2 1 0]]");
-/// # assert_eq!(format!("{}", a.flip(None)), "[[ 5 4 3]\n [ 2 1 0]]");
-/// # assert_eq!(format!("{}", a.flip(())), "[[ 0 1 2]\n [ 3 4 5]]");
+/// # let expected = rt::tensor_from_nested!([[[7, 6], [5, 4]], [[3, 2], [1, 0]]], &device);
+/// # assert!(rt::allclose(&b, &expected, None));
+/// # assert!(rt::allclose(&c, &a, None));
 /// ```
 ///
 /// # Notes of API accordance
@@ -206,7 +116,7 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if some index in `axes` is greater than the number of axes in the original tensor.
+/// - Panics if an index in `axes` is out of bounds, that is, outside `[-ndim, ndim-1]`.
 /// - Panics if `axes` has duplicated values.
 ///
 /// For a fallible version, use [`flip_f`].

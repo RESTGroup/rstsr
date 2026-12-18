@@ -1,3 +1,5 @@
+//! Convert the dimensionality type of a tensor: [`to_dim`] and its variants.
+
 use crate::prelude_dev::*;
 
 /// Convert layout to the other dimension.
@@ -45,7 +47,7 @@ where
 ///   - A view of the input tensor with the layout converted to the target dimension type.
 ///   - The underlying data is not copied; only the layout of the view is modified.
 ///   - If you want to convert the tensor itself (taking the ownership instead of returning view),
-///     use [`into_dim`](TensorAny::into_dim) instead.
+///     use [`TensorAny::into_dim`] instead.
 ///
 /// # Examples
 ///
@@ -62,7 +64,7 @@ where
 /// # device.set_default_order(RowMajor);
 /// let a = rt::arange((6, &device)).into_shape([2, 3]); // shape: (2, 3), IxD
 /// // `const_ndim()` returns `None` for a dynamic dimension
-/// assert_eq!(a.shape().const_ndim(), None);
+/// # assert_eq!(a.shape().const_ndim(), None);
 ///
 /// let b = a.to_dim::<Ix2>(); // shape: (2, 3), Ix2
 /// println!("{b}");
@@ -76,7 +78,7 @@ where
 ///
 /// # Panics
 ///
-/// - Panics if the shape of the tensor is not compatible with the target dimension type.
+/// - Panics if the number of dimensions of the tensor does not match the target dimension type.
 ///
 /// ```rust,should_panic
 /// # use rstsr::prelude::*;
@@ -86,6 +88,15 @@ where
 /// ```
 ///
 /// For a fallible version, use [`to_dim_f`].
+///
+/// # Notes of API accordance
+///
+/// - ndarray: `into_dimensionality::<D>(self)` ([`into_dimensionality`](https://docs.rs/ndarray/latest/ndarray/struct.ArrayBase.html#method.into_dimensionality))
+/// - ndarray: `into_dyn(self)` ([`into_dyn`](https://docs.rs/ndarray/latest/ndarray/struct.ArrayBase.html#method.into_dyn))
+/// - RSTSR: `tensor.to_dim::<D2>()` or `rt::to_dim::<_, _, _, _, D2>(&tensor)`
+///
+/// ndarray only offers the consuming forms, while RSTSR also offers the borrowing forms
+/// ([`to_dim`] and [`to_dyn`]).
 ///
 /// # See also
 ///
@@ -103,7 +114,7 @@ where
 ///
 /// - [`to_dim`] / [`to_dim_f`]: Returning a view.
 /// - [`into_dim`] / [`into_dim_f`]: Consuming version.
-/// - [`to_dyn`]: Convert to dynamic dimension, returning a view (infallable by definition).
+/// - [`to_dyn`]: Convert to dynamic dimension, returning a view (infallible by definition).
 /// - [`into_dyn`]: Convert to dynamic dimension, consuming version (infallible by definition).
 /// - Associated methods on [`TensorAny`]:
 ///

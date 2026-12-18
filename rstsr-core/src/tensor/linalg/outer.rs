@@ -1,3 +1,5 @@
+//! Outer product of two one-dimensional tensors: [`outer`] and its variants.
+
 use crate::prelude_dev::*;
 use core::mem::transmute;
 
@@ -12,7 +14,8 @@ use core::mem::transmute;
 ///
 /// without any conjugation. Both operands must be one-dimensional, following the Array-API
 /// `linalg.outer` contract, and the result is always two-dimensional of shape $(N, M)$.
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
@@ -29,6 +32,11 @@ use core::mem::transmute;
 /// [`Tensor<TA::Output, B, Ix2>`]
 ///
 /// - The outer product, of shape `(a.size, b.size)`.
+/// - A new owned tensor is returned, contiguous in the device default order; the inputs are not
+///   modified.
+/// - No dtype promotion is applied: the element type is the product type of the two inputs, so
+///   mixed primitive dtypes (such as `i32` and `f64`) do not compile. Use [`ext_outer`] for
+///   Array-API promotion.
 ///
 /// # Examples
 ///
@@ -61,6 +69,7 @@ use core::mem::transmute;
 /// # Panics
 ///
 /// - Panics if either operand is not one-dimensional.
+/// - Panics if the two operands are not on the same device.
 ///
 /// For a fallible version, use [`outer_f`].
 ///
@@ -80,6 +89,11 @@ use core::mem::transmute;
 ///
 /// - [`outer`] / [`outer_f`]: Returning a new tensor.
 /// - [`outer_from`] / [`outer_from_f`]: Writing the result into an existing tensor.
+/// - [`ext_outer`] / [`ext_outer_f`]: Array-API dtype promotion.
+/// - Associated methods on [`TensorAny`]:
+///
+///   - [`TensorAny::outer`] / [`TensorAny::outer_f`]
+///   - [`TensorAny::outer_from`] / [`TensorAny::outer_from_f`]
 pub fn outer<TA, TB, DA, DB, B>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,
     b: impl TensorViewAPI<Type = TB, Backend = B, Dim = DB>,

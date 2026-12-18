@@ -1,3 +1,6 @@
+//! Broadcasting: shape computation ([`broadcast_shapes`]) and broadcast views ([`to_broadcast`],
+//! [`broadcast_arrays`]).
+
 use crate::prelude_dev::*;
 
 /* #region broadcast_shapes */
@@ -8,15 +11,9 @@ use crate::prelude_dev::*;
 /// shapes against one another according to the standard broadcasting rules.
 /// It does not require actual tensor data, only the shapes.
 ///
-/// <div class="warning">
-///
-/// **Row/Column Major Notice**
-///
-/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
-///
-/// </div>
-///
-/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+/// The `order` argument, not the device default order, decides how shapes are aligned:
+/// [`RowMajor`] aligns them from the last axis, [`ColMajor`] from the first axis. No device is
+/// consulted. See [`order_semantics`](crate::order_semantics) for the two orders.
 ///
 /// # Parameters
 ///
@@ -27,6 +24,7 @@ use crate::prelude_dev::*;
 /// # Returns
 ///
 /// - `IxD`: The resulting shape after broadcasting all input shapes together.
+///   - An empty `shapes` gives an empty shape, and a single shape is returned unchanged.
 ///
 /// # Examples
 ///
@@ -43,7 +41,7 @@ use crate::prelude_dev::*;
 /// let result = rt::broadcast_shapes(&[shape1, shape2], RowMajor);
 /// println!("{:?}", result);
 /// // [8, 7, 6, 5]
-/// assert_eq!(result, vec![8, 7, 6, 5]);
+/// # assert_eq!(result, vec![8, 7, 6, 5]);
 /// ```
 ///
 /// In col-major order, the broadcasting is applied from the left instead of right:
@@ -59,7 +57,7 @@ use crate::prelude_dev::*;
 /// let result = rt::broadcast_shapes(&[shape1, shape2], ColMajor);
 /// println!("{:?}", result);
 /// // [5, 6, 7, 8]
-/// assert_eq!(result, vec![5, 6, 7, 8]);
+/// # assert_eq!(result, vec![5, 6, 7, 8]);
 /// ```
 ///
 /// Broadcast multiple shapes:
@@ -71,7 +69,7 @@ use crate::prelude_dev::*;
 /// let result = rt::broadcast_shapes(&shapes, RowMajor);
 /// println!("{:?}", result);
 /// // [3, 4]
-/// assert_eq!(result, vec![3, 4]);
+/// # assert_eq!(result, vec![3, 4]);
 /// ```
 ///
 /// # Notes of API accordance
@@ -80,9 +78,13 @@ use crate::prelude_dev::*;
 /// - NumPy: `numpy.broadcast_shapes(*shapes)` ([`numpy.broadcast_shapes`](https://numpy.org/doc/stable/reference/generated/numpy.broadcast_shapes.html))
 /// - RSTSR: `rt::broadcast_shapes(shapes, order)`
 ///
+/// RSTSR takes the shapes as a slice and requires the `order` argument. NumPy and the Array API
+/// align shapes from the last axis, which is RSTSR's [`RowMajor`] behavior; [`ColMajor`] aligns
+/// them from the first axis.
+///
 /// # Panics
 ///
-/// Panics if the shapes cannot be broadcast together.
+/// Panics if the shapes cannot be broadcast together in the given order.
 ///
 /// For a fallible version, use [`broadcast_shapes_f`].
 ///
@@ -155,7 +157,7 @@ pub fn broadcast_shapes_f(shapes: &[IxD], order: FlagOrder) -> Result<IxD> {
 ///   IxD>>`
 ///
 /// By-value forms consume the inputs and output `Vec<TensorAny<R, T, B, IxD>>` (owned stride-0
-/// tensors aliasing the inputs' own storages):
+/// tensors when the inputs own their data, aliasing the inputs' own storages):
 ///
 /// - `broadcast_arrays(tensors: Vec<TensorAny<R, T, B, IxD>>) -> Vec<TensorAny<R, T, B, IxD>>`
 /// - `broadcast_arrays(tensors: [TensorAny<R, T, B, IxD>; N]) -> Vec<TensorAny<R, T, B, IxD>>`
@@ -164,14 +166,19 @@ pub fn broadcast_shapes_f(shapes: &[IxD], order: FlagOrder) -> Result<IxD> {
 ///
 /// # Parameters
 ///
-/// - `tensors`: the tensors to be broadcasted; all must share one device and dtype.
+/// - `tensors`: the tensors to be broadcasted.
+///   - All must have the same dtype (enforced by the types) and be on the same device (checked
+///     against the device of the first tensor).
+///   - The default order of that device decides how the shapes are aligned.
+///   - A single tensor is returned unchanged, without any broadcasting check.
 ///
 /// # Returns
 ///
 /// - By-value inputs: [`Vec<TensorAny<R, T, B, IxD>>`](TensorAny)
 ///
 ///   - A vector of broadcasted tensors. Each tensor has the same shape after broadcasting.
-///   - The ownership of the underlying data is moved from the input tensors to the output tensors.
+///   - Each output keeps the ownership of its input: an owned input stays owned, and a view input
+///     stays a view. No data is copied.
 ///   - The tensors are typically not contiguous (with zero strides at the broadcasted axes).
 ///     Writing values to broadcasted tensors is dangerous, but RSTSR will generally not panic on
 ///     this behavior. Perform [`to_contig`] afterwards if requires owned contiguous tensors.
@@ -248,41 +255,6 @@ pub fn broadcast_shapes_f(shapes: &[IxD], order: FlagOrder) -> Result<IxD> {
 /// let result = rt::broadcast_arrays_f(vec![a, b]);
 /// ```
 ///
-/// # Overload List
-///
-/// The input kind decides the output ownership:
-///
-/// - `broadcast_arrays(tensors)` with references (`Vec<&TensorAny>`, `&Vec<&TensorAny>` or
-///   `[&TensorAny; N]`): returns `Vec<TensorView<'_, T, B, IxD>>`, stride-0 views over the inputs'
-///   memory (no data copied).
-/// - `broadcast_arrays(tensors)` with owned tensors (`Vec<TensorAny>` or `[TensorAny; N]`): returns
-///   `Vec<TensorAny<R, T, B, IxD>>`, owned stride-0 tensors aliasing the inputs' own storages.
-///
-/// All forms accept only dynamic-shape ([`IxD`]) tensors.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// // reference inputs -> views (no copy)
-/// let a = rt::asarray((vec![1, 2, 3], &device)).into_shape([3]);
-/// let b = rt::asarray((vec![4, 5], &device)).into_shape([2, 1]);
-/// let views = rt::broadcast_arrays([&a, &b]);
-/// println!("{}", views[0]);
-/// // [[ 1 2 3]
-/// //  [ 1 2 3]]
-///
-/// // owned inputs -> owned stride-0 tensors
-/// let a = rt::asarray((vec![1, 2, 3], &device)).into_shape([3]);
-/// let b = rt::asarray((vec![4, 5], &device)).into_shape([2, 1]);
-/// let owned = rt::broadcast_arrays(vec![a, b]);
-/// println!("{}", owned[1]);
-/// // [[ 4 4 4]
-/// //  [ 5 5 5]]
-/// # assert_eq!(format!("{}", views[0]), "[[ 1 2 3]\n [ 1 2 3]]");
-/// # assert_eq!(format!("{}", owned[1]), "[[ 4 4 4]\n [ 5 5 5]]");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `broadcast_arrays(*arrays)` ([`broadcast_arrays`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.broadcast_arrays.html))
@@ -291,7 +263,8 @@ pub fn broadcast_shapes_f(shapes: &[IxD], order: FlagOrder) -> Result<IxD> {
 ///
 /// # Panics
 ///
-/// Panics if the tensors cannot be broadcast together, or if tensors are on different devices.
+/// Panics if the tensors cannot be broadcast together in the default order of their device, or if
+/// a tensor is on a different device than the first one.
 ///
 /// For a fallible version, use [`broadcast_arrays_f`].
 ///
@@ -479,12 +452,14 @@ where
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
 ///
 ///   - The input tensor to be broadcasted.
-///   - Note on variant [`into_broadcast`]: This takes ownership [`Tensor<R, T, B, D>`] of input
-///     tensor, and will not perform change to underlying data, only layout changes.
+///   - Note on variant [`into_broadcast`]: it takes the input tensor by value and keeps its
+///     ownership, and will not perform change to underlying data, only layout changes.
 ///
 /// - `shape`: impl [`DimAPI`]
 ///
 ///   - The shape of the desired output tensor after broadcasting.
+///   - It must be exactly the shape that broadcasting the input produces; a shape of lower rank or
+///     with an incompatible size is rejected.
 ///   - Please note [`IxD`] (`Vec<usize>`) and [`Ix<N>`] (`[usize; N]`) behaves differently here.
 ///     [`IxD`] will give dynamic shape tensor, while [`Ix<N>`] will give static shape tensor.
 ///     Unless you are handling static-shape tensors, always use [`IxD`] (`Vec<usize>`) to specify
@@ -546,137 +521,8 @@ where
 /// //  [ 3 3]]
 /// ```
 ///
-/// # Elaborated examples
-///
-/// ## Broadcasting behavior (in row-major)
-///
-/// This example does not directly call this function `to_broadcast`, but demonstrates the
-/// broadcasting behavior.
-///
-/// ```rust
-/// use rstsr::prelude::*;
-/// let mut device = DeviceCpu::default();
-/// device.set_default_order(RowMajor);
-///
-/// // A      (4d tensor):  8 x 1 x 6 x 1
-/// // B      (3d tensor):      7 x 1 x 5
-/// // ----------------------------------
-/// // Result (4d tensor):  8 x 7 x 6 x 5
-/// let a = rt::arange((48, &device)).into_shape([8, 1, 6, 1]);
-/// let b = rt::arange((35, &device)).into_shape([7, 1, 5]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[8, 7, 6, 5]);
-///
-/// // A      (2d tensor):  5 x 4
-/// // B      (1d tensor):      1
-/// // --------------------------
-/// // Result (2d tensor):  5 x 4
-/// let a = rt::arange((20, &device)).into_shape([5, 4]);
-/// let b = rt::arange((1, &device)).into_shape([1]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[5, 4]);
-///
-/// // A      (2d tensor):  5 x 4
-/// // B      (1d tensor):      4
-/// // --------------------------
-/// // Result (2d tensor):  5 x 4
-/// let a = rt::arange((20, &device)).into_shape([5, 4]);
-/// let b = rt::arange((4, &device)).into_shape([4]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[5, 4]);
-///
-/// // A      (3d tensor):  15 x 3 x 5
-/// // B      (3d tensor):  15 x 1 x 5
-/// // -------------------------------
-/// // Result (3d tensor):  15 x 3 x 5
-/// let a = rt::arange((225, &device)).into_shape([15, 3, 5]);
-/// let b = rt::arange((75, &device)).into_shape([15, 1, 5]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[15, 3, 5]);
-///
-/// // A      (3d tensor):  15 x 3 x 5
-/// // B      (2d tensor):       3 x 5
-/// // -------------------------------
-/// // Result (3d tensor):  15 x 3 x 5
-/// let a = rt::arange((225, &device)).into_shape([15, 3, 5]);
-/// let b = rt::arange((15, &device)).into_shape([3, 5]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[15, 3, 5]);
-///
-/// // A      (3d tensor):  15 x 3 x 5
-/// // B      (2d tensor):       3 x 1
-/// // -------------------------------
-/// // Result (3d tensor):  15 x 3 x 5
-/// let a = rt::arange((225, &device)).into_shape([15, 3, 5]);
-/// let b = rt::arange((3, &device)).into_shape([3, 1]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[15, 3, 5]);
-/// ```
-///
-/// ## Broadcasting behavior (in col-major)
-///
-/// This example does not directly call this function `to_broadcast`, but demonstrates the
-/// broadcasting behavior.
-///
-/// ```rust
-/// use rstsr::prelude::*;
-/// let mut device = DeviceCpu::default();
-/// device.set_default_order(ColMajor);
-///
-/// // A      (4d tensor):  1 x 6 x 1 x 8
-/// // B      (3d tensor):  5 x 1 x 7
-/// // ----------------------------------
-/// // Result (4d tensor):  5 x 6 x 7 x 8
-/// let a = rt::arange((48, &device)).into_shape([1, 6, 1, 8]);
-/// let b = rt::arange((35, &device)).into_shape([5, 1, 7]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[5, 6, 7, 8]);
-///
-/// // A      (2d tensor):  4 x 5
-/// // B      (1d tensor):  1
-/// // --------------------------
-/// // Result (2d tensor):  4 x 5
-/// let a = rt::arange((20, &device)).into_shape([4, 5]);
-/// let b = rt::arange((1, &device)).into_shape([1]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[4, 5]);
-///
-/// // A      (2d tensor):  4 x 5
-/// // B      (1d tensor):  4
-/// // --------------------------
-/// // Result (2d tensor):  4 x 5
-/// let a = rt::arange((20, &device)).into_shape([4, 5]);
-/// let b = rt::arange((4, &device)).into_shape([4]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[4, 5]);
-///
-/// // A      (3d tensor):  5 x 3 x 15
-/// // B      (3d tensor):  5 x 1 x 15
-/// // -------------------------------
-/// // Result (3d tensor):  5 x 3 x 15
-/// let a = rt::arange((225, &device)).into_shape([5, 3, 15]);
-/// let b = rt::arange((75, &device)).into_shape([5, 1, 15]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[5, 3, 15]);
-///
-/// // A      (3d tensor):  5 x 3 x 15
-/// // B      (2d tensor):  5 x 3
-/// // -------------------------------
-/// // Result (3d tensor):  5 x 3 x 15
-/// let a = rt::arange((225, &device)).into_shape([5, 3, 15]);
-/// let b = rt::arange((15, &device)).into_shape([5, 3]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[5, 3, 15]);
-///
-/// // A      (3d tensor):  5 x 3 x 15
-/// // B      (2d tensor):  1 x 3
-/// // -------------------------------
-/// // Result (3d tensor):  5 x 3 x 15
-/// let a = rt::arange((225, &device)).into_shape([5, 3, 15]);
-/// let b = rt::arange((3, &device)).into_shape([1, 3]);
-/// let result = &a + &b;
-/// assert_eq!(result.shape(), &[5, 3, 15]);
-/// ```
+/// The alignment rule that decides which shapes broadcast into each other is documented once in
+/// [`order_semantics`](crate::order_semantics).
 ///
 /// # Tips on common compilation errors
 ///
@@ -691,20 +537,22 @@ where
 /// ```
 ///
 /// ```text
-///  33 |         let result = rt::broadcast_to(&input_array, [3]);
-///     |                      ---------------- ^^^^^^^^^^^^ expected `[usize; 1]`, found `Vec<usize>`
-///     |                      |
-///     |                      required by a bound introduced by this call
+/// error[E0271]: type mismatch resolving `<Vec<usize> as DimMaxAPI<[usize; 1]>>::Max == [usize; 1]`
+///    --> src/main.rs:6:35
+///     |
+///   6 |     let result = rt::broadcast_to(&input_array, [3]);
+///     |                  ---------------- ^^^^^^^^^^^^ expected `[usize; 1]`, found `Vec<usize>`
+///     |                  |
+///     |                  required by a bound introduced by this call
 ///     |
 ///     = note: expected array `[usize; 1]`
 ///               found struct `std::vec::Vec<usize>`
-/// note: required by a bound in `rstsr_core::prelude_dev::to_broadcast`
-///    --> rstsr-core/src/tensor/manipulation/broadcast.rs:427:31
+/// note: required by a bound in `broadcast_to`
+///    --> rstsr-core/src/tensor/manipulation/broadcast.rs:613:31
 ///     |
-/// 425 | pub fn to_broadcast<R, T, B, D, D2>(tensor: &TensorAny<R, T, B, D>, shape: D2) -> TensorView<'_, T, B, D2>
-///     |        ------------ required by a bound in this function
-/// 426 | where
-/// 427 |     D: DimAPI + DimMaxAPI<D2, Max = D2>,
+/// 611 | pub fn to_broadcast<R, T, B, D, D2>(tensor: &TensorAny<R, T, B, D>, shape: D2) -> TensorView<'_, T, B, D2>
+/// 612 | where
+/// 613 |     D: DimAPI + DimMaxAPI<D2, Max = D2>,
 ///     |                               ^^^^^^^^ required by this bound in `to_broadcast`
 /// ```
 ///
@@ -729,7 +577,8 @@ where
 ///
 /// # Panics
 ///
-/// Panics if the tensor cannot be broadcast to the given shape.
+/// Panics if the tensor cannot be broadcast to exactly the given shape in the default order of
+/// its device.
 ///
 /// For a fallible version, use [`to_broadcast_f`].
 ///
@@ -739,8 +588,8 @@ where
 ///
 /// - NumPy: [`numpy.broadcast_to`](https://numpy.org/doc/stable/reference/generated/numpy.broadcast_to.html)
 /// - ndarray: [`ArrayBase::broadcast`](https://docs.rs/ndarray/latest/ndarray/struct.ArrayBase.html#method.broadcast)
-/// - Array-API: [Broadcasting rules](https://data-apis.org/array-api/latest/API_specification/broadcasting.html)
-/// - NumPy: [Broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html)
+/// - Array-API: [`Broadcasting rules`](https://data-apis.org/array-api/latest/API_specification/broadcasting.html)
+/// - NumPy: [`Broadcasting`](https://numpy.org/doc/stable/user/basics.broadcasting.html)
 ///
 /// ## Related functions in RSTSR
 ///
@@ -750,7 +599,10 @@ where
 ///
 /// - [`to_broadcast`] / [`to_broadcast_f`]: Non-consuming version.
 /// - [`into_broadcast`] / [`into_broadcast_f`]: Consuming version.
-/// - [`broadcast_to`]: Alias for `to_broadcast` (name of Python Array API standard).
+/// - [`broadcast_to`] / [`broadcast_to_f`]: Aliases for [`to_broadcast`] / [`to_broadcast_f`] (name
+///   of Python Array API standard).
+/// - [`broadcast_into`] / [`broadcast_into_f`]: Aliases for [`into_broadcast`] /
+///   [`into_broadcast_f`].
 /// - Associated methods on [`TensorAny`]:
 ///
 ///   - [`TensorAny::to_broadcast`] / [`TensorAny::to_broadcast_f`]

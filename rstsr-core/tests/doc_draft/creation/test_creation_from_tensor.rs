@@ -201,6 +201,33 @@ mod doc_concat {
         let n4 = rt::full(([2, 2], 9, &device));
         assert_eq!(format!("{}", rt::concat(([m4, n4], 1i32))), "[[ 0 1 2 9 9]\n [ 3 4 5 9 9]]");
     }
+
+    #[test]
+    fn test_doc_container_forms() {
+        crate::specify_test!("test_doc_container_forms");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // `&Vec<TensorAny>`: owned tensors behind a shared reference
+        let owned = vec![rt::arange((3, &device)), rt::arange((3, &device))];
+        println!("{}", rt::concat(&owned));
+        // [ 0 1 2 0 1 2]
+        assert_eq!(format!("{}", rt::concat(&owned)), "[ 0 1 2 0 1 2]");
+        println!("{}", rt::concat((&owned, 0)));
+        // [ 0 1 2 0 1 2]
+        assert_eq!(format!("{}", rt::concat((&owned, 0))), "[ 0 1 2 0 1 2]");
+
+        // `&Vec<&TensorAny>`: shared tensor references behind a shared reference
+        let a = rt::arange((3, &device));
+        let b = rt::arange((3, &device));
+        let refs = vec![&a, &b];
+        println!("{}", rt::concat(&refs));
+        // [ 0 1 2 0 1 2]
+        assert_eq!(format!("{}", rt::concat(&refs)), "[ 0 1 2 0 1 2]");
+        println!("{}", rt::concat((&refs, 0)));
+        // [ 0 1 2 0 1 2]
+        assert_eq!(format!("{}", rt::concat((&refs, 0))), "[ 0 1 2 0 1 2]");
+    }
 }
 
 #[cfg(test)]

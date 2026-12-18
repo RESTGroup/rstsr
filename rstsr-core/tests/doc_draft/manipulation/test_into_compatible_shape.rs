@@ -57,4 +57,42 @@ mod doc_into_compatible_shape {
         assert_eq!(a.to_compatible_shape(6, None).shape(), &[6]);
         assert_eq!(format!("{:?}", a.to_compatible_shape(6, None).shape()), "[6]");
     }
+
+    #[test]
+    fn test_doc_col_major() {
+        crate::specify_test!("test_doc_col_major");
+
+        let mut col_device = TESTCFG.device.clone();
+        col_device.set_default_order(ColMajor);
+
+        // shape: (4, 6, 9), stride: (1, 4, 32), f-preferred but not compact
+        let a = rt::arange((288, &col_device)).into_shape([4, 8, 9]).into_slice((.., 0..6, ..));
+
+        // Explicit ColMajor order: the first two dimensions are contiguous.
+        // [4, 6 * 9] is layout-incompatible, [4 * 6, 9] is layout-compatible.
+        println!("{}", a.to_compatible_shape_f([4, 6 * 9], ColMajor).is_ok());
+        // false
+        assert!(!a.to_compatible_shape_f([4, 6 * 9], ColMajor).is_ok());
+        println!("{}", a.to_compatible_shape_f([4 * 6, 9], ColMajor).is_err());
+        // false
+        assert!(!a.to_compatible_shape_f([4 * 6, 9], ColMajor).is_err());
+
+        // Explicit RowMajor order on the same ColMajor-device tensor:
+        // neither merge is compatible.
+        println!("{}", a.to_compatible_shape_f([4, 6 * 9], RowMajor).is_ok());
+        // false
+        assert!(!a.to_compatible_shape_f([4, 6 * 9], RowMajor).is_ok());
+        println!("{}", a.to_compatible_shape_f([4 * 6, 9], RowMajor).is_err());
+        // true
+        assert!(a.to_compatible_shape_f([4 * 6, 9], RowMajor).is_err());
+
+        // Complementary checks for the mirrored ColMajor example:
+        // [4, 6 * 9] errors, [4 * 6, 9] succeeds under ColMajor order.
+        println!("{}", a.to_compatible_shape_f([4, 6 * 9], ColMajor).is_err());
+        // true
+        assert!(a.to_compatible_shape_f([4, 6 * 9], ColMajor).is_err());
+        println!("{}", a.to_compatible_shape_f([4 * 6, 9], ColMajor).is_ok());
+        // true
+        assert!(a.to_compatible_shape_f([4 * 6, 9], ColMajor).is_ok());
+    }
 }

@@ -26,14 +26,18 @@ use crate::tensor::linalg::tensordot::{resolve_tensordot_axes, split_tensordot_f
 ///
 /// [`tensordot`] instead requires the operands to share one dtype; this function is the
 /// array-API-fulfilment form. The axes and shape rules are those of [`tensordot`].
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// <div class="warning">
 ///
 /// **Efficiency Notice**
 ///
-/// General axis pairs fall back to a naive kernel with no BLAS-backed path; `ext_tensordot` is
-/// therefore not recommended when efficiency matters. Prefer
+/// On the CPU serial device, a contraction that can be expressed as one matrix multiplication
+/// over reshaped operands uses a GEMM-backed path, and every other axis pair on that device
+/// falls back to a naive kernel with no BLAS-backed path; `ext_tensordot` is therefore not
+/// recommended for those when efficiency matters. Prefer
 /// [`rt::tblis::einsum`](https://docs.rs/rstsr-tblis/latest/rstsr_tblis/einsum_impl/fn.einsum.html),
 /// which requires the user to build and install the TBLIS library themselves.
 ///
@@ -43,12 +47,20 @@ use crate::tensor::linalg::tensordot::{resolve_tensordot_axes, split_tensordot_f
 ///
 /// - `a`, `b`: the input operands (views and owned tensors both accepted). Corresponding contracted
 ///   axes must have equal sizes.
-/// - `axes`: the number of axes to contract, or the pair of explicit axis sequences (see
-///   [`tensordot`] for the overloads). Default: `2`.
+/// - `axes`: the number of axes to contract, or the pair of explicit axis sequences. Default: `2`.
+///   - Overloads:
+///     - An integer `n`: the last `n` axes of `a` with the first `n` axes of `b`, in order.
+///     - `None` or `()`: the same as `2`.
+///     - `(axes_a, axes_b)`: `axes_a` of `a` against `axes_b` of `b`, where each side is an integer
+///       or a collection of integers; negative axes count from the back.
+///     - A bare collection (`[0, 1]`, a slice, a [`Vec`]): the same axes on both sides (rstsr
+///       extension). A 2-tuple is the pair form above, and a nested list of two axis lists is not
+///       accepted.
 ///
 /// # Returns
 ///
 /// - [`Tensor<TC, B, IxD>`][`Tensor`]: the contraction in the promoted dtype, owning its data.
+/// - The new tensor is contiguous in the device default order; the inputs are not modified.
 ///
 /// # Examples
 ///
@@ -67,37 +79,6 @@ use crate::tensor::linalg::tensordot::{resolve_tensordot_axes, split_tensordot_f
 /// # assert_eq!(format!("{c}"), "[[ 19 22]\n [ 43 50]]");
 /// ```
 ///
-/// # Overload List
-///
-/// `axes` accepts the same forms as [`tensordot`]:
-///
-/// - an integer `n`: contract the last `n` axes of `a` with the first `n` axes of `b`.
-/// - `None` (or `()`): the default `n = 2`.
-/// - a pair `(axes_a, axes_b)`: contract `axes_a` of `a` against `axes_b` of `b`.
-/// - a bare collection (`[axes]`, a slice, a `Vec`): shorthand for the same axes on both operands
-///   (rstsr extension).
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[1u8, 2], [3, 4]], &device);
-/// let b = rt::tensor_from_nested!([[5u16, 6], [7, 8]], &device);
-/// println!("{}", rt::ext_tensordot(&a, &b, 1));
-/// // [[ 19 22]
-/// //  [ 43 50]]
-/// println!("{}", rt::ext_tensordot(&a, &b, None));
-/// // 70
-/// println!("{}", rt::ext_tensordot(&a, &b, ([1, 0], [0, 1])));
-/// // 69
-/// println!("{}", rt::ext_tensordot(&a, &b, [0, 1]));
-/// // 70
-/// # assert_eq!(format!("{}", rt::ext_tensordot(&a, &b, 1)), "[[ 19 22]\n [ 43 50]]");
-/// # assert_eq!(format!("{}", rt::ext_tensordot(&a, &b, None)), "70");
-/// # assert_eq!(format!("{}", rt::ext_tensordot(&a, &b, ([1, 0], [0, 1]))), "69");
-/// # assert_eq!(format!("{}", rt::ext_tensordot(&a, &b, [0, 1])), "70");
-/// ```
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `tensordot(x1, x2, /, *, axes=2)` ([`tensordot`](https://data-apis.org/array-api/2024.12/API_specification/generated/array_api.tensordot.html)),
@@ -110,6 +91,9 @@ use crate::tensor::linalg::tensordot::{resolve_tensordot_axes, split_tensordot_f
 ///
 /// - Panics if the paired contracted axes do not have equal sizes, or an integer `axes` is negative
 ///   or exceeds the dimensionality of either input.
+/// - Panics if the two sides of a pair have different numbers of axes, or if a side contains
+///   duplicated or out-of-range axes.
+/// - Panics if the two inputs are on different devices.
 ///
 /// For a fallible version, use [`ext_tensordot_f`].
 ///
@@ -128,6 +112,7 @@ use crate::tensor::linalg::tensordot::{resolve_tensordot_axes, split_tensordot_f
 /// ## Variants of this function
 ///
 /// - [`ext_tensordot_f`]: fallible version.
+/// - [`tensordot`] / [`tensordot_f`]: the same-dtype entry, without promotion.
 /// - Associated methods on [`TensorAny`]: [`TensorAny::ext_tensordot`] /
 ///   [`TensorAny::ext_tensordot_f`].
 pub fn ext_tensordot<TA, TB, TC, DA, DB, B>(

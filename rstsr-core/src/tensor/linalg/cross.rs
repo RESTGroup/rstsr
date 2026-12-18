@@ -21,12 +21,13 @@ use crate::prelude_dev::*;
 ///
 /// **Row/Column Major Notice**
 ///
-/// For operands of **equal rank** this function behaves identically under [`RowMajor`] and
-/// [`ColMajor`] (only the result's memory arrangement differs). For operands of **different
-/// ranks** it does not: the lower-rank operand is aligned to the **trailing** axes under
-/// [`RowMajor`] (the NumPy rule) and to the **leading** axes under [`ColMajor`] (rstsr's
-/// convention, as in every broadcasting operation), so which axes broadcast — and hence whether
-/// `axis` is shared by both operands at all — depends on the default order.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// For operands of equal rank the result is identical under both orders, and only its memory
+/// arrangement differs. For operands of different ranks, the lower-rank operand is aligned to the
+/// trailing axes under [`RowMajor`] (the NumPy rule) and to the leading axes under [`ColMajor`]
+/// (rstsr's convention, as in every broadcasting operation), so which axes broadcast, and hence
+/// whether `axis` is shared by both operands at all, depends on the default order.
 ///
 /// </div>
 ///
@@ -45,12 +46,21 @@ use crate::prelude_dev::*;
 /// - `axis`: impl `TryInto<`[`AxisIndex<isize>`]`>`
 ///
 ///   - The axis along which to compute the cross product; defaults to the last axis.
+///   - Overloads:
+///     - `None` or `()`: the last axis.
+///     - An integer: an explicit axis shared by both operands; negative values count from the back.
+///     - A collection of axes is not accepted.
 ///
 /// # Returns
 ///
 /// [`Tensor<TA::Output, B, DC>`]
 ///
 /// - The cross product, with the broadcast shape of the inputs.
+/// - A new owned tensor is returned, contiguous in the device default order; the inputs are not
+///   modified.
+/// - No dtype promotion is applied: the element type is the product type of the two inputs, so
+///   mixed primitive dtypes (such as `i32` and `f64`) do not compile. Use [`ext_cross`] for
+///   Array-API promotion.
 ///
 /// # Examples
 ///
@@ -75,30 +85,42 @@ use crate::prelude_dev::*;
 /// let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
 /// let b = rt::tensor_from_nested!([4, 5, 6], &device);
 /// let c = rt::cross(&a, &b, 1);
-/// assert_eq!(c.shape(), &[2, 3]);
+/// println!("{c}");
+/// // [[ -3 6 -3]
+/// //  [ 0 0 0]]
+/// # assert_eq!(c.shape(), &[2, 3]);
+/// # assert_eq!(format!("{c}"), "[[ -3 6 -3]\n [ 0 0 0]]");
 /// ```
 ///
-/// # Overload List
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// `axis` accepts:
+/// The example above uses operands of different ranks. Under [`ColMajor`] the same call fails,
+/// because the lower-rank operand is aligned to the leading axes and no longer shares `axis`:
 ///
-/// - `()` or `None`: the last axis (the Array-API default `axis = -1`).
-/// - an integer: an explicit axis, shared by both operands; negative values count from the back.
+/// ```rust,should_panic
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+/// let b = rt::tensor_from_nested!([4, 5, 6], &device);
+/// let c = rt::cross(&a, &b, 1);
+/// ```
+///
+/// With the column-major layout of the same values, `axis = 0` is the shared axis:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([1, 2, 3], &device);
+/// # device.set_default_order(ColMajor);
+/// let a = rt::tensor_from_nested!([[1, 4], [2, 5], [3, 6]], &device);
 /// let b = rt::tensor_from_nested!([4, 5, 6], &device);
-/// println!("{}", rt::cross(&a, &b, None));
-/// // [ -3 6 -3]
-/// let m = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
-/// println!("{}", rt::cross(&m, &b, 1));
-/// // [[ -3 6 -3]
-/// //  [ 0 0 0]]
-/// # assert_eq!(format!("{}", rt::cross(&a, &b, None)), "[ -3 6 -3]");
-/// # assert_eq!(format!("{}", rt::cross(&m, &b, 1)), "[[ -3 6 -3]\n [ 0 0 0]]");
+/// let c = rt::cross(&a, &b, 0);
+/// println!("{c}");
+/// // [[ -3 0]
+/// //  [ 6 0]
+/// //  [ -3 0]]
+/// # assert_eq!(c.shape(), &[3, 2]);
+/// # assert_eq!(format!("{c}"), "[[ -3 0]\n [ 6 0]\n [ -3 0]]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -112,8 +134,10 @@ use crate::prelude_dev::*;
 ///
 /// # Panics
 ///
-/// - Panics if the two operands are not on the same device, if `axis` is out of bounds for either
-///   operand, or if `axis` does not have length 3 in both operands.
+/// - Panics if the two operands are not on the same device.
+/// - Panics if `axis` is out of bounds, or if `axis` does not have length 3 in both operands.
+/// - Panics if `axis` is not an axis of both operands after broadcasting.
+/// - Panics if either operand has no axis, or if the operands cannot be broadcast together.
 ///
 /// For a fallible version, use [`cross_f`].
 ///
@@ -133,6 +157,10 @@ use crate::prelude_dev::*;
 /// ## Variants of this function
 ///
 /// - [`cross`] / [`cross_f`]: Returning a new tensor.
+/// - [`ext_cross`] / [`ext_cross_f`]: Array-API dtype promotion.
+/// - Associated methods on [`TensorAny`]:
+///
+///   - [`TensorAny::cross`] / [`TensorAny::cross_f`]
 pub fn cross<TA, TB, DA, DB, DC, B>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,
     b: impl TensorViewAPI<Type = TB, Backend = B, Dim = DB>,

@@ -53,14 +53,20 @@ where
 /// `order='K'` convention).
 ///
 /// The element conversion is provided by the device backend through
-/// `DTypeCastAPI`; every real/bool/complex pair is implemented except
-/// complex-to-real, which the Array API forbids outright (convert through
-/// `real` or `imag` first to state which component is meant). The cast follows
-/// Rust's `as` semantics: float-to-int saturates, integer-to-integer
-/// conversions wrap, and out-of-range values are implementation-defined by the
-/// Array API.
+/// `DTypeCastAPI`. Most real/bool/complex pairs are implemented, with these exceptions: a
+/// complex-to-real cast is not provided, which the Array API forbids outright (convert through
+/// `real` or `imag` first to state which component is meant); complex-to-bool is implemented, as
+/// the Array API requires; cross-casts between `usize` and `isize` are not provided; and there is
+/// no cast to or from `i128` or `u128` at all.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// The cast follows Rust's `as` semantics for numbers: float-to-int truncates toward zero and
+/// then saturates (a `NaN` becomes zero), and integer-to-integer conversions wrap. The Array API
+/// leaves out-of-range float-to-int values, including `NaN` and infinity, implementation-defined;
+/// RSTSR's rule is the saturating one above. Bool and complex conversions are truthiness and
+/// component-wise conversions rather than a literal `as` cast.
+///
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
