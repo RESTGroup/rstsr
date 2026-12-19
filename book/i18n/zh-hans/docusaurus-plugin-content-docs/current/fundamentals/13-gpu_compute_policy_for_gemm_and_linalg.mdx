@@ -1,0 +1,208 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# CUDA 与 HIP 的 GEMM 与 linalg 计算策略
+
+GPU 上的 GEMM 或 linalg 调用必须回答一个 CPU 调用不必回答的问题：允许厂商库使用哪种算术？降精度会改变库所使用的算术，仿真可以让原本不支持的类型在缺少相应硬件的机器上工作，两者都是调用者有意做出的取舍。RSTSR 把这个选择做成一条显式、可检查的规则，而不是一个隐藏的默认值；对于无法满足的规则，它会拒绝，而不是悄悄算出别的结果。
+
+本页讲解如何选择策略、每种策略向厂商库要求什么、有序回退如何解析、如何在启动之前询问设备会怎么做，以及 CUDA 与 HIP 的差异所在。本页不承诺精度，也不承诺速度，更不描述任何主机回退：无法服务的 GPU 调用是一个错误，绝不会在 CPU 上悄悄计算。
+
+本页经过实际运行的调用都使用 GEMM。同样的设备级回退规则适用于每一次 linalg 驱动调用，与 linalg 相关的具体条件链接在页面末尾。
+
+:::info 本页示例的验证方式
+
+本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0-alpha.1 构建。本页的 10 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_compute_policy -- --test-threads=1`。连同[流与事件页](./12-gpu_streams_events_and_pinned_memory.mdx) 的 11 个测试，共 21 个实际执行的运行时测试。本页有两个示例只属于 HIP，正文在它们出现的位置说明了这一点。CUDA 配置只做编译检查，`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_compute_policy --no-run`；没有执行任何 CUDA 测试，因为撰写本页时无法连接到 NVIDIA 设备。本页关于 CUDA、关于 BLAS-3、cuSOLVER 与 cuTENSOR 函数族、以及关于 HIP 数值差异的全部内容，都来自源码与 HIP 支持声明的阅读，而不是来自实际执行的示例。
+
+:::
+
+## 什么是计算策略 {#what-is-a-compute-policy}
+
+计算策略是一条运行时规则，而不是一个类型。它从不转换您的数据：输入 dtype、厂商库内部使用的计算类型与输出 dtype 仍然是三件不同的事，策略只命名中间那一步允许厂商库做什么。
+
+由此得到三条性质。
+
+- 规则按运算的**输出存储类型**索引，而不是按输入类型，也不是按调用位置。
+- 规则是一个**请求**。如果已加载的库与硬件无法满足它，这条规则就被拒绝，接着尝试下一条。
+- 解析过程可以检查。您可以预先询问设备对一次调用会怎么做，也可以通过 trace 标志读出一次调用的每一次尝试。
+
+## 词汇表 {#vocabulary}
+
+本页的每个示例都基于这两行别名书写，因此同一个示例同时服务于两个后端：
+
+```rust file=gpu_compute_policy anchor=policy_backend_alias
+```
+
+每个示例都自带所需的导入，示例文件每次只选择一个后端 feature。这是示例脚手架的限制而不是 RSTSR 的限制：门面库的 `cuda` 与 `hip` feature 可以同时开启。
+
+```rust file=gpu_compute_policy anchor=policy_vocabulary_01
+```
+
+- `OutputType` 命名一条规则适用的输出存储类型：`F32`、`F64`、`C32`、`C64`、`F16`、`BF16`。整数与布尔输出没有输出类型，它们运行在朴素内核上，并把策略规则作为配置错误拒绝。
+- `ComputePolicy` 是策略本身：`Effective`、`Performant`、`Pedantic`、`Reduced(Reduction)`、`Emulated`。
+- `Reduction` 命名 `Reduced` 内部的降精度家族：`Tf32`、`Fp16`、`Bf16`、`Acc16F`。
+- `ComputeMode` 是一个结构体而不是枚举：它携带策略，以及一个只在 `Emulated` 下才合法的可选 `FixedMantissaBits` 请求。
+- `ComputeRule` 把一个输出类型与一个模式配成一对。
+- `ComputeOpFamily` 命名规则所对照的函数族：`Gemm`、`Blas3`、`Cusolver`、`Cutensor`。
+
+准确的定义在 [`compute_mode` 模块文档](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/index.html) 中。
+
+## 算术策略与过程策略 {#arithmetic-vs-procedure}
+
+五种策略按它们承诺的内容分成两组。
+
+**算术策略** (`Pedantic`、`Reduced`、`Emulated`) 命名一个可观察的算术结果。无法给出该结果的调用不满足该策略，于是这条规则被拒绝，回退列表继续前进。厂商库返回成功的控制状态从来不足以证明该策略适用：crate 会自行检查能力。
+
+**过程策略** (`Effective`、`Performant`) 不承诺任何算术结果。`Effective` 完全不触碰厂商控制项，因此厂商的环境变量仍然生效。`Performant` 则在存在相应策略时显式选择厂商的高性能策略，于是环境无法覆盖它。在没有这种策略的地方结果取决于函数族：在 GEMM 路径上，普通的非仿真乘积是可接受的结果；在句柄模式的函数族 (BLAS-3 与 cuSOLVER) 上，该策略作用于仿真的数学模式，因此需要仿真能力；而 cuTENSOR 完全没有这种策略，因此 `Performant` 在那里永不适用。
+
+读到一条拒绝时，这个区分很重要：算术策略被拒绝，是因为结果无法给出；过程策略被拒绝，是因为该函数族没有这样的过程，或者该过程所需要的能力缺失。
+
+## 有序回退与耗尽 {#fallback}
+
+设备在运行时标志的 `compute_fallback` 字段中持有一个有序的 `ComputeRule` 列表。没有专门的 setter；您通过 `flags()`、`with_flags` 或 `set_flags_override` 配置它，与其他运行时标志完全一样。
+
+解析过程如下：
+
+1. 收集输出类型等于该运算输出存储类型的规则。不存在从实数到复数的继承：`F32` 规则不覆盖 `C32` 输出。
+2. 按声明顺序尝试。第一条已启用的路径能够满足的规则胜出。
+3. 如果没有任何规则匹配，则使用内置的 `[Effective]` 规则，并报告没有使用任何已配置的规则。
+4. 非空的匹配列表绝不会隐式追加 `Effective`。列表耗尽时，调用以 `RSTSRError::UnImplemented` 失败，消息会写明每一条尝试过的规则以及各自被拒绝的原因。
+
+```rust file=gpu_compute_policy anchor=policy_default_builtin_01
+```
+
+接下来的两个示例只属于 HIP，因为它们展示的拒绝是 HIP 上的事实：这台主机没有浮点仿真控制项，因此仿真规则被拒绝，下一条规则胜出。
+
+```rust file=gpu_compute_policy anchor=policy_ordered_fallback_hip_01
+```
+
+耗尽错误是特性而不是缺陷：它告诉您您请求了哪种算术，以及设备为什么无法提供该算术。解决办法是追加一条接受另一种算术的规则，或者在单次调用的策略列表中传入一条。
+
+```rust file=gpu_compute_policy anchor=policy_exhaustion_hip_01
+```
+
+在 linalg 家族中有一处例外：`geev` 的规则按**输入**标量类型索引，因为实数输入会写出复数结果，若按输出类型索引就会掩盖这个请求。
+
+## 单次调用的替换 {#per-call}
+
+张量层面的入口会为单次调用替换设备规则，只作用于该调用的输出类型，并且遵守同样的耗尽规则。
+
+```rust file=gpu_compute_policy anchor=policy_per_call_01
+```
+
+带分配的入口返回一个 `MatMulWithPolicy` 值，在您用 `out::<TC>()` (或 `out_f`) 指明输出存储类型并完成它之前什么都不会执行；混合存储的乘积 (例如 `f16 @ f16 -> f32`) 正是这样指定输出类型的。单次调用的列表既不继承设备列表，也不会被追加 `Effective`，因此只含一条策略的单次调用列表，就是对那一条策略的请求。其他标志 (例如工作区策略与驱动选择) 仍然来自设备。
+
+准确的入口记录在 [`TensorCudaMatMulAPI`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/tensor/trait.TensorCudaMatMulAPI.html) 与 [`MatMulWithPolicy`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/tensor/struct.MatMulWithPolicy.html) 上。
+
+## 配置错误 {#configuration-errors}
+
+两类失败被有意区分开。**配置**错误在解析阶段失败并指明字段，例如在非 `Emulated` 的策略上请求尾数位数，或者为整数输出指定非 `Effective` 的策略。**能力**拒绝则让回退列表继续前进，只有在列表耗尽时才变成错误。
+
+```rust file=gpu_compute_policy anchor=policy_config_error_01
+```
+
+## 每种策略要求什么 {#policies}
+
+| 策略 | 请求的内容 | 必须具备的条件 | 否则 |
+| --- | --- | --- | --- |
+| `Effective` | 什么都不请求；厂商自身的控制项与环境生效 | 一条已启用的路径 | 总是适用 |
+| `Pedantic` | 厂商的 pedantic 数学模式或 pedantic 计算类型 | 该函数族上相应的数学模式控制项 | 被拒绝 |
+| `Performant` | 显式设置厂商的高性能策略 | 该函数族上存在策略控制项；在句柄模式的函数族上，该策略作用于仿真的数学模式，因此还需要仿真能力 | GEMM 路径在存在厂商策略时使用它，否则按普通方式运行；cuTENSOR 没有这种策略，因此该策略永不适用 |
+| `Reduced(Tf32)` | TF32 计算 | `f32` 或 `c32` 输出，以及降精度控制项 | 被拒绝 |
+| `Reduced(Fp16)` / `Reduced(Bf16)` | FP16 或 BF16 降精度转换 | `f32` 输出，以及相应控制项 | 被拒绝 |
+| `Reduced(Acc16F)` | 16 位累加 | `f16` 输出 (在 cuTENSOR 上还包括 `bf16`) | 被拒绝 |
+| `Emulated` | 急切仿真：`f32` 输出使用 BF16x9，`f64` 与 `c64` 使用定点仿真 | 已加载库与硬件的仿真能力，以及 GEMM 的非零工作区 | 被拒绝 |
+
+这张表背后的能力条件与版本和硬件相关：定点仿真路径需要 8.0 或更高的计算能力，以及提供该能力的 cuBLAS；BF16x9 路径适用于一组枚举出来的计算能力 (10.0 与 10.3) 和更新的 cuBLAS；cuSOLVER 与 cuTENSOR 各自还有版本与能力条件。这些条件会随工具链变化，因此本页不把它们重述成一张矩阵。请在 [`compute_mode` 文档](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/index.html) 与 [GEMM 模块文档](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/index.html) 中阅读。
+
+有两条推论值得直说：
+
+- `Performant` 并不意味着"使用仿真"。在 GEMM 路径上，非仿真的乘积也是可接受的结果。
+- `Pedantic` 不是跨设备逐位 IEEE 等价的承诺，`Emulated` 也不是任何特定误差界的承诺。
+
+## 工作区 {#workspace}
+
+仿真的 GEMM 与基于 Lt 的路径可能需要临时缓冲区，设备决定它最多能用多少；解析结果会报告该路径实际需要的数量。
+
+```rust file=gpu_compute_policy anchor=policy_workspace_01
+```
+
+`WorkspacePolicy` 有三种形态：`Auto { cap }`，这是默认值，上限为 512 MiB，它是上限而不是一次分配；`Fixed(bytes)`；以及 `None`，它不提供 RSTSR 的用户工作区，因此需要工作区的路径会被拒绝。当设备自身的分配失败时，`WorkspaceOom` 决定怎么办：`Fail` 报告一个写明各个开关的内存错误，`Shrink` 则沿一条阶梯逐次折半。缓冲区按流划分且只增不减，也可以显式释放。
+
+有两条限定值得注意。工作区策略只管理 GEMM 与 cuTENSOR 的临时缓冲区；cuSOLVER 的 LAPACK 工作缓冲区是独立的，因此 `WorkspacePolicy::None` 绝不会拒绝一条 cuSOLVER 规则。此外，仿真的 GEMM 需要非零工作区，因此在 `None` 下这条规则会被拒绝：在没有用户缓冲区的情况下，厂商库会按原生算术运行，而这正是这套设计所要拒绝的替换。
+
+## 验证 {#verification}
+
+`verify_compute` 是一个需要显式开启的标志。当它开启且策略是定点仿真时，crate 会为单次启动把一个整数回读槽接入仿真控制项，同步一次流，然后回读该槽。这能证明仿真的乘积确实使用了仿真；出现哨兵值或计数不匹配则是运行时错误。
+
+```rust file=gpu_compute_policy anchor=policy_verify_01
+```
+
+这个标志**不**覆盖什么，和它覆盖什么同样重要：
+
+- `f32` 输出的 BF16x9 路径没有回读，它只由能力检查把关。
+- cuSOLVER 在开启验证时会拒绝仿真规则，因为它既没有回读也没有能力位。
+- cuTENSOR 出于同样的原因拒绝。
+- `Performant` 接受两种结果，从不被该标志拒绝。
+
+在未开启该标志时，一次成功的调用只证明路径接受了这条规则，并不证明算术真的生效。设置 `trace_matmul` 或 `trace_linalg` 时，设备 crate 会打印每一次尝试，这是了解一次调用做了什么的另一种方式。
+
+## 在启动之前提问 {#capabilities}
+
+有两个问题可以在不启动任何工作的情况下回答。
+
+```rust file=gpu_compute_policy anchor=policy_capabilities_01
+```
+
+`compute_capabilities()` 报告设备名称、架构、计算能力、已加载厂商库的版本，以及函数族、输出类型与策略的每一种组合各一条记录。`supports(op, output, policy)` 回答门槛是否放行该组合。`true` 的含义是这条规则不会因为能力原因被拒绝；它不是仿真一定生效的承诺，也不是关于速度的承诺。
+
+不启动的解析入口 (`resolve_matmul`、`resolve_matmul_as`、`resolve_matmul_with_policies`、`resolve_matmul_shapes` 及其 `_f` 形式) 以值的形式给出同样的结论：一个针对您即将发起的调用的 `MatMulResolution`，其中包含被选中或最后一次尝试的规则、路径、该路径会需要的工作区，以及一个结论。它是当前调用的解析结果，而不是此前某次调用的记录。每次尝试的明细只出现在 `trace_matmul` 的输出或耗尽消息中，`MatMulResolution::trace_line(m, k, n, batch)` 则给出 trace 标志所打印的那一行：
+
+```rust file=gpu_compute_policy anchor=policy_trace_01
+```
+
+## CUDA 与 HIP {#cuda-and-hip}
+
+策略词汇、有序回退、工作区策略、验证标志与能力报告都是共享源码：`rstsr-hip` 通过 `hiprc` 编译 `rstsr-cuda` 的源码。两个后端默认都是 `Effective`。
+
+不同之处在于厂商究竟提供了哪些控制项。
+
+| 函数族 | CUDA | HIP |
+| --- | --- | --- |
+| GEMM | 五种策略全部可用，受能力门槛限制 | `Effective`、`Pedantic` 与 `Performant`；`Reduced` 与 `Emulated` 被拒绝 |
+| BLAS-3 | 五种策略全部可用，受能力门槛限制 | 仅 `Effective` 与 `Pedantic` |
+| cuSOLVER | 五种策略全部可用，受能力门槛限制 | 仅 `Effective` |
+| cuTENSOR / hipTensor | `Effective`、`Pedantic`、`Reduced` 与 `Emulated`，受能力门槛限制；`Performant` 永不适用 | 仅 `Effective` 与 `Pedantic` |
+
+HIP 上被拒绝的规则会写明原因，例如 hipBLAS 没有浮点仿真控制项，或者 hipSOLVER 没有数学模式控制项。HIP 是否接受某条规则同样取决于已加载的库：例如 classic GEMM 路径上的 `Pedantic` 需要 `hipblasSetMathMode` 符号。拒绝机制与 CUDA 相同：规则被拒绝，列表前进，列表耗尽时是一个 `UnImplemented` 错误。普通算术绝不会被悄悄替换，`Effective` 也绝不会被悄悄追加。
+
+按函数族、按策略列出全部拒绝情形与准确原因字符串的内容属于设备 crate：请阅读 [HIP 支持声明](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md) 与 `rstsr-cuda` 的各个 gate 模块，而不是在这里照抄。
+
+调用者还应当知道的其他 HIP 差异：
+
+- **工作区。** HIP 的 classic 与 GemmEx 路径报告并使用零用户工作区，而 hipBLASLt 保留自己的工作区。
+- **复数厄米 `eigh`。** LAPACK 会忽略厄米对角线上的虚部，而 HIP 的求解器不会，因此一个仅 HIP 使用的内核会在调用前把这些元素清零。结果是同一个数学对象；中间的规范化是 HIP 专有的。
+- **`eig`。** hipSOLVER 会保持可变输入不变，这是调用者事后所见的一种差异；该输入仍是草稿空间，必须视为已被销毁。
+- **非有限的 `info` 值。** HIP 的 GESVD 接缝没有固定非有限 `info` 的取值，它们取决于工具链。
+
+绝不要从一个后端的行为推断另一个后端。共享源码只能确立设计，只有在具名后端上的运行才能确立行为。
+
+## 本页不承诺什么 {#limits}
+
+- 不承诺精度。`Pedantic` 不是逐位 IEEE 等价，可解析的记录也不是误差界。
+- 不承诺性能。本页的任何策略都不是速度开关，更低的定点尾数位数请求可能既更慢也更不准。
+- 不提供主机回退。无法服务的 GPU 调用是一个错误。
+- 不声称能力分类在工具链升级后保持稳定。门槛在运行时探测已加载的库。
+- 不声称具体的拒绝情形在每台机器上都相同：它们取决于加载了哪些库。
+
+## 下一步 {#next-steps}
+
+- [CUDA 与 HIP 的流、事件与锁页内存](./12-gpu_streams_events_and_pinned_memory.mdx)：策略解析所依托的执行模型。
+- [设备的选择与配置](./07-device_selection.mdx)：设备类型、feature 与 `same_device`。
+- [docs.rs 上的 `compute_mode`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/index.html)：[`ComputePolicy`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/enum.ComputePolicy.html)、[`ComputeMode`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/struct.ComputeMode.html)、[`ComputeRule`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/struct.ComputeRule.html)、[`OutputType`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/enum.OutputType.html)、[`Reduction`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/enum.Reduction.html) 与 [`ComputeCapabilities`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/struct.ComputeCapabilities.html)。
+- [`CudaRuntimeFlags`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/flags/struct.CudaRuntimeFlags.html) 与 [`DeviceCuda`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/device/struct.DeviceCuda.html)：规则与工作区开关所在之处。
+- `rstsr-cuda` 的 [GEMM 模块](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/index.html) 与 [linalg 模块](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/linalg/index.html)：按路径给出的条件，包括本页有意不重述的那些。
+- [GitHub 上的 `rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)：HIP 的 readme 与支持声明。

@@ -1,0 +1,208 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# CUDA and HIP GEMM and Linalg Compute Policy
+
+A GEMM or linalg call on a GPU has to answer a question that a CPU call does not: which arithmetic is the vendor library allowed to use? Reduced precision changes the arithmetic the library uses, emulation can make an otherwise unsupported type work on hardware that lacks it, and both are deliberate trades a caller makes. RSTSR makes that choice an explicit, inspectable rule instead of a hidden default, and it refuses a rule it cannot honor rather than quietly computing something else.
+
+This page teaches how to choose a policy, what each policy asks the vendor library for, how the ordered fallback resolves, how to ask what a device would do before you launch, and where CUDA and HIP differ. It does not promise accuracy or speed, and it does not describe a host fallback: a GPU call that cannot be served is an error, never a silent computation on the CPU.
+
+The worked calls on this page use GEMM. The same device-level fallback rules apply to every linalg driver call, and the linalg-specific conditions are linked at the end of the page.
+
+:::info How the listings on this page were verified
+
+The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0-alpha.1 from the working tree. All ten listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_compute_policy -- --test-threads=1`. Together with the eleven tests of [the streams page](./12-gpu_streams_events_and_pinned_memory.mdx), that is 21 executed runtime tests. Two listings on this page are HIP-only, and the text says so where they appear. The CUDA configuration is compile-only, `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_compute_policy --no-run`; no CUDA test was executed, because no NVIDIA device was reachable when this page was written. Everything this page says about CUDA, about the BLAS-3, cuSOLVER, and cuTENSOR families, and about HIP numerical differences is read from the source and the HIP support statement, not from an executed listing.
+
+:::
+
+## What a compute policy is {#what-is-a-compute-policy}
+
+A compute policy is a runtime rule, not a type. It never casts your data: the input dtype, the compute type the vendor library uses internally, and the output dtype stay separate things, and the policy only names what the library is allowed to do in the middle.
+
+Three properties follow from that.
+
+- A rule is keyed by the **output storage type** of the operation, not by the input type and not by the call site.
+- A rule is a *request*. If the loaded libraries and the hardware cannot honor it, the rule is declined and the next rule is tried.
+- The resolution is inspectable. You can preflight what a device would do for a call, and you can read every attempt of a call through the trace flags.
+
+## The vocabulary {#vocabulary}
+
+Every listing on this page is written against this two-line alias, so one listing serves both backends:
+
+```rust file=gpu_compute_policy anchor=policy_backend_alias
+```
+
+Each anchor carries its own imports, and the listing file selects exactly one backend feature at a time. That is a restriction of the listing harness, not of RSTSR: the `cuda` and `hip` features of the facade can be enabled together.
+
+```rust file=gpu_compute_policy anchor=policy_vocabulary_01
+```
+
+- `OutputType` names the output storage type a rule applies to: `F32`, `F64`, `C32`, `C64`, `F16`, `BF16`. Integer and boolean outputs have no output type; they run on the naive kernel and reject policy rules as a configuration error.
+- `ComputePolicy` is the policy itself: `Effective`, `Performant`, `Pedantic`, `Reduced(Reduction)`, `Emulated`.
+- `Reduction` names the reduced-precision family inside `Reduced`: `Tf32`, `Fp16`, `Bf16`, `Acc16F`.
+- `ComputeMode` is a struct, not an enum: it carries the policy and an optional `FixedMantissaBits` request that is valid only with `Emulated`.
+- `ComputeRule` pairs one output type with one mode.
+- `ComputeOpFamily` names the family a rule is checked against: `Gemm`, `Blas3`, `Cusolver`, `Cutensor`.
+
+The exact definitions live in the [`compute_mode` module documentation](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/index.html).
+
+## Arithmetic policies and procedure policies {#arithmetic-vs-procedure}
+
+The five policies split into two groups by what they promise.
+
+**Arithmetic policies** (`Pedantic`, `Reduced`, `Emulated`) name an observable arithmetic outcome. A call that cannot deliver that outcome does not fit, so the rule is declined and the fallback list advances. A successful control status from the vendor library is never sufficient proof of fit: the crate checks the capability itself.
+
+**Procedure policies** (`Effective`, `Performant`) commit to no arithmetic outcome. `Effective` touches no vendor control at all, so the vendor environment variables still apply. `Performant` selects the vendor's performant strategy explicitly where one exists, so the environment cannot override it. What happens where no such strategy exists depends on the family: on the GEMM routes a plain, non-emulated product is an acceptable outcome; on the handle-mode families (BLAS-3 and cuSOLVER) the strategy applies to an emulated math mode, so the emulation capability is needed; and cuTENSOR offers no strategy at all, so `Performant` never fits there.
+
+The distinction matters when you read a refusal: an arithmetic policy is refused because the outcome cannot be delivered, a procedure policy because that family offers no such procedure or because the capability the procedure needs is missing.
+
+## Ordered fallback and exhaustion {#fallback}
+
+The device holds an ordered list of `ComputeRule` entries in the `compute_fallback` field of its runtime flags. There is no dedicated setter; you configure it through `flags()`, `with_flags`, or `set_flags_override`, exactly like the other runtime flags.
+
+Resolution works like this:
+
+1. Collect the rules whose output type equals the operation's output storage type. There is no real-to-complex inheritance: an `F32` rule does not cover a `C32` output.
+2. Try them in declared order. The first one an enabled route can honor wins.
+3. If nothing matches, use the built-in `[Effective]` rule and report that no configured rule was used.
+4. A non-empty matching list never gets `Effective` appended implicitly. If the list is exhausted, the call fails with `RSTSRError::UnImplemented`, and the message names every attempted rule and the reason each one declined.
+
+```rust file=gpu_compute_policy anchor=policy_default_builtin_01
+```
+
+The next two listings are HIP-only, because the decline they show is a HIP fact: this host has no floating-point emulation controls, so an emulated rule is declined and the next rule wins.
+
+```rust file=gpu_compute_policy anchor=policy_ordered_fallback_hip_01
+```
+
+The exhaustion error is the feature, not a defect: it tells you which arithmetic you asked for and why the device would not provide it. The fix is to append a rule that accepts another arithmetic, or to pass one in the per-call list.
+
+```rust file=gpu_compute_policy anchor=policy_exhaustion_hip_01
+```
+
+One exception to the output-type key exists in the linalg family: `geev` keys its rules on the **input** scalar type, because a real input writes a complex result whose type would otherwise hide the request.
+
+## Per-call replacement {#per-call}
+
+The tensor-level entries replace the device rules for a single call, for that call's output type only, and they obey the same exhaustion rule.
+
+```rust file=gpu_compute_policy anchor=policy_per_call_01
+```
+
+The allocating entries return a `MatMulWithPolicy` value that does nothing until you complete it with `out::<TC>()` (or `out_f`), naming the output storage type; that is how a mixed-storage product such as `f16 @ f16 -> f32` names its output. The per-call list never inherits the device list and never gets `Effective` appended, so a per-call list of one policy is a request for exactly that policy. Other flags, such as the workspace policy and the driver selection, still come from the device.
+
+The exact entry points are documented on [`TensorCudaMatMulAPI`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/tensor/trait.TensorCudaMatMulAPI.html) and [`MatMulWithPolicy`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/tensor/struct.MatMulWithPolicy.html).
+
+## Configuration errors {#configuration-errors}
+
+Two kinds of failure are separated on purpose. A *configuration* error fails at resolution and names the field, for example a mantissa request on a policy that is not `Emulated`, or a non-`Effective` policy for an integer output. A *capability* decline advances the fallback list and only becomes an error when the list is exhausted.
+
+```rust file=gpu_compute_policy anchor=policy_config_error_01
+```
+
+## What each policy asks for {#policies}
+
+| Policy | What it requests | What must be present | Otherwise |
+| --- | --- | --- | --- |
+| `Effective` | nothing; the vendor's own controls and environment apply | an enabled route | always fits |
+| `Pedantic` | the vendor's pedantic math mode or pedantic compute types | the corresponding math-mode control on that family | declined |
+| `Performant` | the vendor's performant strategy, explicitly | a strategy control on that family; on the handle-mode families the strategy applies to an emulated math mode, so the emulation capability is needed too | GEMM routes run with the vendor strategy where one exists and plain otherwise; cuTENSOR offers none, so it never fits |
+| `Reduced(Tf32)` | TF32 compute | an `f32` or `c32` output and the reduced-precision control | declined |
+| `Reduced(Fp16)` / `Reduced(Bf16)` | FP16 or BF16 down-conversion | an `f32` output and the control | declined |
+| `Reduced(Acc16F)` | 16-bit accumulation | an `f16` output (and `bf16` on cuTENSOR) | declined |
+| `Emulated` | eager emulation: BF16x9 for an `f32` output, fixed-point for `f64` and `c64` | the emulation capability of the loaded library and the hardware, plus a non-zero workspace for GEMM | declined |
+
+The capability conditions behind that table are version- and hardware-specific: the fixed-point emulation path needs a compute capability of 8.0 or newer and a cuBLAS that provides it; the BF16x9 path applies to an enumerated set of compute capabilities (10.0 and 10.3) and a newer cuBLAS; cuSOLVER and cuTENSOR have their own version and capability conditions. Those conditions change with the toolkit, so this page does not restate them as a matrix. Read them in the [`compute_mode` documentation](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/index.html) and in the [GEMM module documentation](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/index.html).
+
+Two consequences are worth stating plainly:
+
+- `Performant` does not mean "uses emulation". On the GEMM routes a non-emulated product is an acceptable outcome.
+- `Pedantic` is not a promise of bitwise IEEE equivalence across devices, and `Emulated` is not a promise of any particular error bound.
+
+## Workspace {#workspace}
+
+Emulated GEMM and the Lt-based routes can require scratch space, and the device decides how much it may use; the resolved route reports the requirement it actually has.
+
+```rust file=gpu_compute_policy anchor=policy_workspace_01
+```
+
+`WorkspacePolicy` has three shapes: `Auto { cap }`, which is the default with a 512 MiB ceiling and is a ceiling rather than an allocation; `Fixed(bytes)`; and `None`, which provides no RSTSR user workspace, so a route that requires one declines. `WorkspaceOom` decides what happens when the device's own allocation fails: `Fail` reports a memory error naming the knobs, and `Shrink` halves along a ladder. The buffer is per stream and grow-only, and it can be released explicitly.
+
+Two qualifications matter. The workspace policy governs the GEMM and cuTENSOR scratch buffers only; the LAPACK work buffers of cuSOLVER are independent, so `WorkspacePolicy::None` never refuses a cuSOLVER rule. And an emulated GEMM needs a non-zero workspace, so its rule declines under `None`: with no user buffer the vendor library would run native arithmetic, which is exactly the substitution this design refuses.
+
+## Verification {#verification}
+
+`verify_compute` is an opt-in flag. When it is on and the policy is a fixed-point emulated one, the crate wires a one-integer readback slot into the emulation controls for a single launch, synchronizes the stream once, and reads the slot back. That proves the emulated product really emulated; a sentinel value or a count mismatch is a runtime error.
+
+```rust file=gpu_compute_policy anchor=policy_verify_01
+```
+
+What the flag does not cover is as important as what it covers:
+
+- The BF16x9 path for an `f32` output has no readback; it is guarded by capability checks only.
+- cuSOLVER refuses an emulated rule under verification, because it provides no readback or capability bit.
+- cuTENSOR declines for the same reason.
+- `Performant` accepts either outcome and is never refused by the flag.
+
+Without the flag, a passing call proves that the route accepted the rule, not that the arithmetic engaged. The device crate traces every attempt when `trace_matmul` or `trace_linalg` is set, which is the other way to see what a call did.
+
+## Asking before you launch {#capabilities}
+
+Two questions can be answered without launching anything.
+
+```rust file=gpu_compute_policy anchor=policy_capabilities_01
+```
+
+`compute_capabilities()` reports the device name, the architecture, the compute capability, the versions of the loaded vendor libraries, and one entry for every family, output type, and policy combination. `supports(op, output, policy)` answers whether the gate admits that combination. A `true` answer means the rule would not be refused for capability reasons; it is not a promise that emulation engages, and it is not a promise about speed.
+
+The non-launching resolution entries (`resolve_matmul`, `resolve_matmul_as`, `resolve_matmul_with_policies`, `resolve_matmul_shapes`, and the `_f` forms) report the same decision as a value: one `MatMulResolution` for the call you are about to make, carrying the selected or final attempted rule, the route, the workspace the route would want, and one verdict. It is a resolution of the current call, not a record of an earlier one. The per-attempt lines exist only as the `trace_matmul` output or inside the exhaustion message, and `MatMulResolution::trace_line(m, k, n, batch)` formats the single line the trace flag prints:
+
+```rust file=gpu_compute_policy anchor=policy_trace_01
+```
+
+## CUDA and HIP {#cuda-and-hip}
+
+The policy vocabulary, the ordered fallback, the workspace policy, the verification flag, and the capability report are shared source: `rstsr-hip` compiles the `rstsr-cuda` sources through `hiprc`. Both backends default to `Effective`.
+
+What differs is which vendor controls exist at all.
+
+| Family | CUDA | HIP |
+| --- | --- | --- |
+| GEMM | all five policies, gated by capability | `Effective`, `Pedantic`, and `Performant`; `Reduced` and `Emulated` are declined |
+| BLAS-3 | all five policies, gated by capability | `Effective` and `Pedantic` only |
+| cuSOLVER | all five policies, gated by capability | `Effective` only |
+| cuTENSOR / hipTensor | `Effective`, `Pedantic`, `Reduced`, and `Emulated`, gated by capability; `Performant` never fits | `Effective` and `Pedantic` only |
+
+A declined rule on HIP names its reason, for example that hipBLAS has no floating-point emulation controls, or that hipSOLVER has no math-mode controls. HIP acceptance is also subject to the loaded libraries: for example `Pedantic` on the classic GEMM route needs the `hipblasSetMathMode` symbol. The refusal mechanism is the same as on CUDA: the rule declines, the list advances, and an exhausted list is an `UnImplemented` error. The plain arithmetic is never silently substituted, and `Effective` is never silently appended.
+
+The exhaustive per-family, per-policy refusal list with the exact reason strings belongs to the device crate: read the [HIP support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md) and the gate modules of `rstsr-cuda` rather than copying them here.
+
+Other HIP differences a caller should know:
+
+- **Workspace.** The classic and GemmEx HIP routes report and use no user workspace, while hipBLASLt keeps its own.
+- **Complex Hermitian `eigh`.** LAPACK ignores the imaginary part of a Hermitian diagonal, and the HIP solver does not, so a HIP-only kernel zeroes those entries before the call. The result is the same mathematical object; the intermediate canonicalization is HIP-specific.
+- **`eig`.** hipSOLVER leaves the mutable input intact, which is a difference in what the caller sees afterwards; the input is still scratch and must be treated as destroyed.
+- **Non-finite `info` values.** The HIP GESVD seam does not pin the non-finite `info` values; they are toolkit-dependent.
+
+Never infer a HIP behavior from a CUDA one or the reverse. The shared source establishes the design; only a run on the named backend establishes the behavior.
+
+## What this page does not promise {#limits}
+
+- No accuracy promise. `Pedantic` is not bitwise IEEE equivalence, and a resolvable entry is not an error bound.
+- No performance promise. No policy on this page is a speed knob, and a lower fixed-mantissa request can be slower as well as less accurate.
+- No host fallback. A GPU call that cannot be served is an error.
+- No claim that a capability classification is stable across toolkit upgrades. The gates probe the loaded libraries at run time.
+- No claim that the concrete refusals are identical on every machine: they depend on which libraries are loaded.
+
+## Where to look next {#next-steps}
+
+- [CUDA and HIP Streams, Events, and Pinned Memory](./12-gpu_streams_events_and_pinned_memory.mdx): the execution model the policy resolution runs on.
+- [Choosing and Configuring a Device](./07-device_selection.mdx): the device types, features, and `same_device`.
+- [`compute_mode` on docs.rs](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/index.html): [`ComputePolicy`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/enum.ComputePolicy.html), [`ComputeMode`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/struct.ComputeMode.html), [`ComputeRule`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/struct.ComputeRule.html), [`OutputType`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/enum.OutputType.html), [`Reduction`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/enum.Reduction.html), and [`ComputeCapabilities`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/compute_mode/struct.ComputeCapabilities.html).
+- [`CudaRuntimeFlags`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/flags/struct.CudaRuntimeFlags.html) and [`DeviceCuda`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/device/struct.DeviceCuda.html): where the rules and the workspace knobs live.
+- The [GEMM module](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/matmul/index.html) and the [linalg module](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/linalg/index.html) of `rstsr-cuda`: the per-route conditions, including the ones this page deliberately does not restate.
+- [`rstsr-hip` on GitHub](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip): the HIP readme and support statement.

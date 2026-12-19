@@ -27,3 +27,14 @@ rt::cuda::synchronize(&device);
 
 For the facade, enable the `cuda` (and optionally `cutensor`) feature on `rstsr`; see the
 `rstsr-cuda` crate documentation for the device API.
+
+## Book guides
+
+The RSTSR book has two task-oriented guides for this backend:
+
+- [CUDA and HIP Streams, Events, and Pinned Memory](https://restgroup.github.io/rstsr/docs/fundamentals/gpu_streams_events_and_pinned_memory):
+  the execution model, why `same_device` ignores the stream, event ordering, the synchronization
+  scopes, and pinned transfers.
+- [CUDA and HIP GEMM and Linalg Compute Policy](https://restgroup.github.io/rstsr/docs/fundamentals/gpu_compute_policy_for_gemm_and_linalg):
+  how a GEMM or linalg call chooses its arithmetic, what each policy asks the vendor library for,
+  and what is refused.

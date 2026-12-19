@@ -71,4 +71,15 @@ current refusals (f64/c32/c64 solve-with-RHS, complex Hermitian `ldl`, and left/
 generalized standard `eig`/`eigvals`), and [`tests/README.md`](tests/README.md) for the test
 surface and expected refusals.
 
+## Book guides
+
+The RSTSR book has two task-oriented guides for this backend:
+
+- [CUDA and HIP Streams, Events, and Pinned Memory](https://restgroup.github.io/rstsr/docs/fundamentals/gpu_streams_events_and_pinned_memory):
+  the execution model, why `same_device` ignores the stream, event ordering, the synchronization
+  scopes, and pinned transfers.
+- [CUDA and HIP GEMM and Linalg Compute Policy](https://restgroup.github.io/rstsr/docs/fundamentals/gpu_compute_policy_for_gemm_and_linalg):
+  how a GEMM or linalg call chooses its arithmetic, what each policy asks the vendor library for,
+  and what is refused.
+
 [adr-0018]: https://github.com/RESTGroup/rstsr/blob/main/rstsr-agents/adr/adr-0018-cuda-hip-shared-source.md

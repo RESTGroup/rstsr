@@ -282,6 +282,8 @@ rstsr = { version = "0.11.0-alpha.1", features = ["hip", "linalg"] }
 
 HIP 后端支持什么、拒绝什么的权威说明，是它的[支持文档](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md)。
 
+GPU 环境可以运行之后，[CUDA 与 HIP 的流、事件与锁页内存](./12-gpu_streams_events_and_pinned_memory.mdx) 讲解执行模型与锁页传输，[CUDA 与 HIP 的 GEMM 与 linalg 计算策略](./13-gpu_compute_policy_for_gemm_and_linalg.mdx) 讲解 GEMM 或 linalg 调用如何选择算术。
+
 :::info 本节不作出的声明
 
 以上内容是构建与加载层面的要求，并不是在声明某个 GPU、驱动或工具链组合已经实际运行并验证过；那属于设备库文档的内容。

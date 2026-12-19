@@ -1,0 +1,212 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# CUDA and HIP Streams, Events, and Pinned Memory
+
+A GPU device value owns an execution stream, and almost everything you do on a GPU tensor is enqueued on that stream and returns before the work has finished. This page teaches what that means in practice: how streams are created and shared, what `same_device` does and does not compare, how events order work between streams, what each `synchronize` actually waits for, and when a transfer blocks the host. The second half covers pinned (page-locked) host memory, which decides whether a host/device transfer can be asynchronous.
+
+The same source implements both backends. `rstsr-hip` compiles the `rstsr-cuda` sources through `hiprc`, so the stream, event, synchronization, and pinned-memory code you call is literally the same code on both. Where the two differ, this page says so explicitly, and a difference on one backend is never evidence for the other.
+
+:::info How the listings on this page were verified
+
+The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0-alpha.1 from the working tree. All eleven listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_streams_events -- --test-threads=1`. The CUDA configuration is compile-only, `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events --no-run`; no CUDA test was executed, because no NVIDIA device was reachable when this page was written. No anchor on this page is HIP-only. The backend differences listed in [CUDA and HIP side by side](#cuda-and-hip) are read from the source and were not exercised by these listings.
+
+:::
+
+Every listing on this page is written against this two-line alias, so one listing serves both backends:
+
+```rust file=gpu_streams_events anchor=stream_backend_alias
+```
+
+The listing file also brings `rstsr::prelude::*`, `std::sync::Arc`, and the synchronization and pinned host-view traits into scope (`use gpu::{CudaSyncAPI, TensorPinnedHostViewAPI, TensorPinnedHostViewMutAPI};`), because those are trait methods. These teaching listings select exactly one backend feature at a time, which is a restriction of the listing harness and not of RSTSR: the `cuda` and `hip` features of the facade can be enabled together.
+
+## The execution model {#execution-model}
+
+Three rules describe the whole model.
+
+1. An operation enqueues work on the stream of the device value it is given, and returns.
+2. Reading data on the host synchronizes first. A value you print or compare is a value whose work has completed.
+3. A device buffer is freed in stream order on the stream that allocated it, so a buffer that goes out of scope while a kernel still reads it is ordered correctly rather than freed early.
+
+The device value, not the tensor, carries the stream. Cloning a device value shares its stream; a tensor remembers the device value it was created with, and moving a tensor to a different stream is an explicit operation.
+
+## One ordinal, many streams {#streams}
+
+Every GPU ordinal has one registry-canonical context and one default stream. That default stream is created with the driver's non-blocking stream constructor; it is not the legacy null stream, so the usual legacy-default-stream ordering rules do not apply to it. `DeviceCuda::new(ordinal)` and `device_f(ordinal)` put the new device value on that default stream.
+
+An explicit stream is a second stream on the same ordinal:
+
+```rust file=gpu_streams_events anchor=stream_default_and_explicit_01
+```
+
+`new_stream()` keeps the flags override and the default order of the device it came from; `new_stream_with_ordinal(ordinal)` starts from the defaults instead. `with_stream` and `set_stream` attach an existing `Arc<CudaStreamObj>` to a device value, and `set_stream_f` refuses a stream that belongs to another ordinal with `DeviceMismatch`.
+
+A stream carries per-stream state: the cuBLAS and cuSOLVER handles, the GEMM and cuTENSOR workspaces, and the linalg poison slot. Choosing a stream therefore also chooses which per-stream state a call uses.
+
+Because a tensor carries its own device value, changing the stream of a device does not retag the tensors you already have. To move work to another stream, clone the device, attach the stream, and re-tag the tensors:
+
+```rust file=gpu_streams_events anchor=stream_retag_tensors_01
+```
+
+On one ordinal `to_device` is a relabel, not a copy: the same buffer is described by a different device value.
+
+## Why `same_device` ignores the stream {#same-device}
+
+`same_device` answers whether two device values are interchangeable for an operation that combines tensors. On both GPU backends it compares three things:
+
+- the identity of the per-ordinal object (two device values built for one ordinal share it),
+- the runtime flags as stored, so an unset override and an explicit override that resolves to the same values are still different,
+- the default order.
+
+The execution stream is not compared.
+
+```rust file=gpu_streams_events anchor=stream_same_device_01
+```
+
+This is deliberate. Two tensors on two different streams of one ordinal can be combined, because an operation orders a foreign-stream input before it launches and orders its output afterwards. Stream differences are an ordering concern at the operation level, not a type-level gate. The device guide states the same rule in its [own `same_device` section](./07-device_selection.mdx#same-device); the API documentation of [`DeviceCuda`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/device/struct.DeviceCuda.html) is the exact contract.
+
+A second ordinal is a different device. Its context, its default stream, and its pinned endpoint are all separate objects:
+
+```rust file=gpu_streams_events anchor=stream_two_devices_01
+```
+
+This listing needs two visible devices and returns early when the machine has fewer.
+
+## Explicit events {#events}
+
+Automatic ordering covers tensors that RSTSR knows about. The example below makes an already-supported tensor dependency visible; an event becomes necessary for raw driver work that RSTSR does not know about, or when you want to express a dependency explicitly:
+
+```rust file=gpu_streams_events anchor=event_orders_work_01
+```
+
+An event is created on the device context with `CudaEvent::new_f(&device)`. `record(stream)` captures the work already enqueued on that stream and nothing after it. `wait(stream)` makes the other stream wait for that point without blocking the host. `synchronize()` blocks the host until the event completes, and `is_complete()` polls without waiting; an event that was never recorded counts as complete.
+
+The tensor operations in the example would be ordered by RSTSR even without the event, because an operation orders a foreign-stream input and its own output. The listing therefore demonstrates the event API, not a case that only an event can fix.
+
+Events are created with timing disabled and the crate exposes no elapsed-time API. An event is an ordering and completion primitive here, not a profiler.
+
+## What each `synchronize` waits for {#synchronization}
+
+`synchronize` is a method on several types, and they do not wait for the same thing.
+
+| Call | Waits for |
+| --- | --- |
+| `device.synchronize()` | the execution stream of that device value, nothing else |
+| a device tensor's `synchronize()` | its execution stream and the allocation stream of its buffer |
+| a pinned tensor's `synchronize()` | the event of its pinned buffer |
+| `DeviceCudaPinned::synchronize()` | nothing; it is a no-op that succeeds |
+
+```rust file=gpu_streams_events anchor=sync_scopes_01
+```
+
+The free functions `synchronize`, `synchronize_f`, `synchronize_tensor`, and `synchronize_tensor_f` in the backend namespace are the same operations in function form, and they are reachable as `rt::cuda::*` and `rt::hip::*`.
+
+## Blocking and non-blocking transfers {#transfers}
+
+Whether a transfer returns before the copy has happened depends on the memory on the host side.
+
+| Route | Host behavior |
+| --- | --- |
+| pageable host memory to device, device to pageable host memory, single-element host reads and writes (`get_index`, `set_index`, `to_scalar`) | the call synchronizes |
+| pinned to device with the borrowing `to_device` | enqueues the copy and returns |
+| pinned to device with `into_device` or `change_device` | enqueues, then blocks while the consumed pinned buffer's drop waits for its event |
+| device to pinned with `to_device`, `change_device`, or `into_device` | enqueues and returns; the bytes are host-ready only after a host accessor or `synchronize` syncs the buffer event |
+| pinned to CPU serial, CPU serial to pinned | an ordinary host copy |
+
+The surprising row is the third one: the consuming forms look asynchronous, but dropping the pinned source waits for the copy it was still feeding. If you want the enqueue-and-return behavior, keep the pinned tensor alive and use the borrowing form.
+
+```rust file=gpu_streams_events anchor=pinned_transfer_01
+```
+
+The two free functions behind this table, `h2d_pinned_async` and `d2h_pinned_async`, are not re-exported by the facade prelude; reach them through the backend crate (`rstsr_cuda::pinned::transfer` or `rstsr_hip::pinned::transfer`), or read their contract in the [`pinned` module documentation](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/index.html).
+
+## Pinned memory {#pinned-memory}
+
+`DeviceCudaPinned` is the host-side endpoint of a GPU ordinal. It owns no stream and implements none of the operation traits; its job is to allocate page-locked host memory and to be the other end of a transfer. `PinnedBuffer<T>` is the allocation itself: a host pointer, a length, and one event that orders every copy that touches it.
+
+```rust file=gpu_streams_events anchor=pinned_allocation_01
+```
+
+Three rules govern the allocation.
+
+- `zeros_f`, `full_f`, and `from_vec_f` give you initialized memory. `alloc_f` and `PinnedBuffer::new_f` do not, and they are `unsafe` for exactly that reason: reading the result as `T` before writing every element is undefined behavior.
+- Each buffer has exactly one event. A copy waits for that event, is enqueued, and then records it again. Every safe host accessor syncs the event first, so reading a buffer is always a completed read.
+- Dropping a buffer syncs its event and then frees the page-locked memory. That is why the consuming conversion forms block, and why a destination buffer dropped immediately after an enqueued device-to-host copy is still safe.
+
+Sequential use of one buffer by several streams is safe, because the event serializes it. Simultaneous use by two streams is not safe, and nothing detects it.
+
+The flag constants `DEFAULT`, `PORTABLE`, `MAPPED`, and `WRITE_COMBINED` select the allocation properties of `PinnedBuffer::with_flags_f`:
+
+```rust file=gpu_streams_events anchor=pinned_flags_01
+```
+
+`WRITE_COMBINED` is a driver allocation flag whose host reads are uncached. The listing checks only the flag values and the length of an allocated buffer; it never reads a write-combined buffer on the host. RSTSR never forms a device pointer from pinned pages, and `PORTABLE` and `MAPPED` exist only as constants on the RSTSR side.
+
+## Host views {#host-views}
+
+A pinned tensor can be viewed as an ordinary host tensor without copying:
+
+```rust file=gpu_streams_events anchor=pinned_host_view_01
+```
+
+`host_view` and `host_view_mut` return a `TensorView` or `TensorMut` on `DeviceCpuSerial` that preserves the layout of the pinned tensor; `host_view_on` and `host_view_mut_on` render the same bytes on any device whose raw storage is a `Vec<T>`. The view borrows the pinned buffer for its lifetime, syncs the buffer event before it hands you the bytes, and never reallocates or resizes them. A host operation on the view writes straight into pinned memory, which is the direct way to fill a transfer buffer.
+
+The borrow rules are the safety contract: `host_view` needs `&self` and `host_view_mut` needs `&mut self`, so a mutable host view and another user of the same buffer cannot coexist.
+
+## A three-stream pipeline {#pipeline}
+
+The pieces above combine into the usual shape of a GPU pipeline: pinned input, a few streams that each take a chunk, pinned output, and an explicit synchronization point before the host reads anything. The order of operations is: enqueue the producer work, record an event on the producer's stream, wait for that event on the consuming stream, then enqueue the consumer work. Ordinary RSTSR tensor operations perform their own input and output ordering.
+
+<details>
+<summary>The complete three-stream pipeline listing</summary>
+
+```rust file=gpu_streams_events anchor=stream_pipeline_01
+```
+
+</details>
+
+## CUDA and HIP side by side {#cuda-and-hip}
+
+The stream, event, synchronization, and pinned code is shared source, and the caller-visible API is shared as well. Most same-ordinal recipes therefore differ only in spelling; the behavioral exceptions follow.
+
+| Concept | CUDA spelling | HIP spelling |
+| --- | --- | --- |
+| device | `DeviceCuda` | `DeviceHip` |
+| stream | `CudaStreamObj` | `HipStreamObj` |
+| event | `CudaEvent` | `HipEvent` |
+| runtime flags | `CudaRuntimeFlags` | `HipRuntimeFlags` |
+| pinned device | `DeviceCudaPinned` | `DeviceHipPinned` |
+| buffer | `CudaBuffer` | `HipBuffer` |
+| synchronization trait | `CudaSyncAPI` | `HipSyncAPI` |
+| namespace | `rt::cuda` | `rt::hip` |
+
+The HIP prelude exports both the shared `Cuda*` names and the canonical `Hip*` aliases, so code written against the shared names compiles unchanged on HIP. Under the hood the CUDA crate binds to `cudarc` and the HIP crate binds to `hiprc`, which presents the same API surface under the name the shared sources spell.
+
+The following differences are read from the source of the two crates. The listings on this page exercise none of them, and the CUDA half was not executed at all:
+
+- **Cross-ordinal events.** On HIP, `record_f` and `wait_f` check the ordinals first and return `DeviceMismatch` with a named message. CUDA has no such pre-check in RSTSR and passes the request to the binding; by the binding's source, `record` on a stream of another context is rejected before the driver call, while `wait` is left to the driver. This CUDA path was not executed for this page. Neither backend makes cross-ordinal events a supported pattern.
+- **Cross-ordinal device-to-device copies.** Both use a peer path, but HIP synchronizes source and destination around the peer copy, while CUDA uses context events and a peer-enable retry.
+- **Event flag encoding.** The two bindings take different flag types, and the shared source adapts them.
+- **Everything else in this page** (stream creation, `same_device`, the synchronization scopes, pinned allocation, the buffer event, and the host views) has no HIP-specific arm.
+
+The HIP crate publishes its own [support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md), which is the authoritative list of what the HIP backend supports and refuses.
+
+## What this page does not promise {#limits}
+
+- No elapsed-time measurement. Events are created with timing disabled.
+- No guarantee that dropping a stream, a device, or an event with work still pending is safe. Synchronize before you drop.
+- No cross-ordinal pinned transfers and no cross-ordinal event ordering as a supported pattern.
+- No claim that every operation is asynchronous. Pageable transfers, single-element host reads and writes, and several device-crate operations synchronize; the scope of this page is the stream, event, and pinned layer.
+- No performance statement of any kind. The listings assert values and ordering, never speed.
+
+## Where to look next {#next-steps}
+
+- [Choosing and Configuring a Device](./07-device_selection.mdx): the device types, the feature flags, and the `same_device` rule in the wider context.
+- [Installation and Prelude Import](./00-installation.mdx): the CUDA and HIP build and loading requirements.
+- [CUDA and HIP GEMM and Linalg Compute Policy](./13-gpu_compute_policy_for_gemm_and_linalg.mdx): the arithmetic and procedure policies that a GEMM or linalg call resolves on the same device.
+- [`rstsr-cuda` on docs.rs](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/): the exact contracts of [`CudaStreamObj`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/stream/struct.CudaStreamObj.html), [`CudaEvent`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/event/struct.CudaEvent.html), [`CudaSyncAPI`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/sync/trait.CudaSyncAPI.html), [`DeviceCudaPinned`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/device/struct.DeviceCudaPinned.html), [`PinnedBuffer`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/buffer/struct.PinnedBuffer.html), and the [pinned host-view traits](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/view/trait.TensorPinnedHostViewAPI.html).
+- [`rstsr-hip` on GitHub](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip): the HIP crate, its readme, and its support statement.

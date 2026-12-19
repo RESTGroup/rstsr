@@ -1,0 +1,19 @@
+# Independent workspace: the GPU listings build against the current in-tree
+# `rstsr` sources, not the crates.io release the CPU-only book workspace pins.
+# It is deliberately NOT a member of `book/Cargo.toml`, so the default book
+# build and its test suite never require a CUDA or HIP toolchain.
+[workspace]
+
+[package]
+name = "gpu-current"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+rstsr = { path = "../../../rstsr", default-features = false }
+
+[features]
+default = []
+cuda = ["rstsr/cuda", "rstsr/linalg"]
+hip = ["rstsr/hip", "rstsr/linalg"]

@@ -286,6 +286,8 @@ rstsr = { version = "0.11.0-alpha.1", features = ["hip", "linalg"] }
 
 The authoritative statement of what the HIP backend supports and refuses is its [support document](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).
 
+Once your GPU setup is working, [CUDA and HIP Streams, Events, and Pinned Memory](./12-gpu_streams_events_and_pinned_memory.mdx) covers the execution model and pinned transfers, and [CUDA and HIP GEMM and Linalg Compute Policy](./13-gpu_compute_policy_for_gemm_and_linalg.mdx) covers how a GEMM or linalg call chooses its arithmetic.
+
 :::info What this section does not claim
 
 The requirements above are build and loading requirements. They are not a statement that a given GPU, driver or toolkit combination has been run and validated; that belongs to the device crate documentation.

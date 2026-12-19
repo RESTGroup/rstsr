@@ -112,6 +112,8 @@ RSTSR 提供的设备类型如下：
 - [张量结构与所有权](./02-structure_and_ownership.mdx)：存储、layout 与所有权如何决定一个运算的返回结果。
 - [在列优先程序中调用行优先算法](./08-device_order_interoperability.mdx)：在算法边界上，`set_default_order`、`change_device` 与 layout 转换各自改变什么。
 - [CPU 线程与并行 BLAS 调用](./10-cpu_threading_and_parallel_blas.mdx)：设备线程池、BLAS 库的线程池，以及在并行迭代中调用 BLAS。
+- [CUDA 与 HIP 的流、事件与锁页内存](./12-gpu_streams_events_and_pinned_memory.mdx)：GPU 执行模型、为什么 `same_device` 不比较流、事件排序与锁页传输。
+- [CUDA 与 HIP 的 GEMM 与 linalg 计算策略](./13-gpu_compute_policy_for_gemm_and_linalg.mdx)：GPU 上的 GEMM 或 linalg 调用如何选择算术，以及它会拒绝什么。
 - 函数的 API 文档会写明哪些设备实现了它，例如参见 [`eigh`](https://docs.rs/rstsr/latest/rstsr/prelude/linalg/fn.eigh.html)。
 - 上表中链接的各设备 crate 文档，提供与具体后端相关的调用路径、要求与数值行为。
 - [参考](../reference/index.mdx)：本书与 API 文档之间的导航。

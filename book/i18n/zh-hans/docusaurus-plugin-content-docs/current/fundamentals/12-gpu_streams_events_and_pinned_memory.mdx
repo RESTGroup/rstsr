@@ -1,0 +1,212 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# CUDA 与 HIP 的流、事件与锁页内存
+
+一个 GPU 设备值持有一条执行流 (stream)，而您在 GPU 张量上做的几乎所有事情都会把工作排入这条流，并在工作真正完成之前就返回。本页讲解这在实践中意味着什么：流如何创建与共享，`same_device` 比较什么、不比较什么，事件如何在流之间建立顺序，各个 `synchronize` 究竟在等待什么，以及一次传输在什么情况下会阻塞主机。后半部分讨论锁页 (pinned) 主机内存，它决定了主机与设备之间的传输能否异步。
+
+两个后端由同一份源码实现。`rstsr-hip` 通过 `hiprc` 编译 `rstsr-cuda` 的源码，因此您调用的流、事件、同步与锁页内存代码在两个后端上就是同一份代码。两者的差异之处，本页会明确指出；一个后端上的差异不能作为另一个后端的证据。
+
+:::info 本页示例的验证方式
+
+本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0-alpha.1 构建。本页的 11 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_streams_events -- --test-threads=1`。CUDA 配置只做编译检查，`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events --no-run`；没有执行任何 CUDA 测试，因为撰写本页时无法连接到 NVIDIA 设备。本页没有任何只属于 HIP 的示例。[CUDA 与 HIP 对照](#cuda-and-hip) 一节列出的后端差异来自源码阅读，未被这些示例实际验证。
+
+:::
+
+本页的每个示例都基于这两行别名书写，因此同一个示例同时服务于两个后端：
+
+```rust file=gpu_streams_events anchor=stream_backend_alias
+```
+
+示例文件还会引入 `rstsr::prelude::*`、`std::sync::Arc`，以及同步与锁页主机视图的 trait (`use gpu::{CudaSyncAPI, TensorPinnedHostViewAPI, TensorPinnedHostViewMutAPI};`)，因为它们是 trait 方法。这些教学示例每次只选择一个后端 feature，这是示例脚手架的限制而不是 RSTSR 的限制：门面库的 `cuda` 与 `hip` feature 可以同时开启。
+
+## 执行模型 {#execution-model}
+
+整个模型可以概括为三条规则。
+
+1. 运算把工作排入您传入的设备值所对应的那条流，然后立即返回。
+2. 在主机上读取数据会先做同步。您打印或比较的数值，一定是工作已经完成之后的数值。
+3. 设备缓冲区在分配它的那条流上按流顺序释放，因此当某个缓冲区在内核仍在读取它时离开作用域，释放会被正确排序，而不会提前发生。
+
+携带流的是设备值，而不是张量。克隆一个设备值会共享它的流；张量记住的是创建它时的那个设备值，把张量移到另一条流上是一次显式操作。
+
+## 一个 ordinal，多条流 {#streams}
+
+每个 GPU ordinal 都有一个由注册表统一管理的上下文和一条默认流。这条默认流由驱动的非阻塞流构造函数创建，它不是传统的空流 (legacy null stream)，因此通常关于传统默认流的顺序规则对它并不适用。`DeviceCuda::new(ordinal)` 与 `device_f(ordinal)` 会把新的设备值放到这条默认流上。
+
+显式流是同一个 ordinal 上的第二条流：
+
+```rust file=gpu_streams_events anchor=stream_default_and_explicit_01
+```
+
+`new_stream()` 保留原设备值的标志覆盖与默认顺序；`new_stream_with_ordinal(ordinal)` 则从默认值重新开始。`with_stream` 与 `set_stream` 把一个已有的 `Arc<CudaStreamObj>` 挂到设备值上，而 `set_stream_f` 会拒绝属于其他 ordinal 的流并返回 `DeviceMismatch`。
+
+流还携带按流划分的状态：cuBLAS 与 cuSOLVER 的句柄、GEMM 与 cuTENSOR 的工作区，以及 linalg 的 poison 槽位。因此选择哪条流，也同时选择了这次调用使用哪一份按流状态。
+
+由于张量携带自己的设备值，改变设备的流并不会给已有张量重新打标签。要把工作移到另一条流上，请克隆设备、挂上新的流，再给张量重新打标签：
+
+```rust file=gpu_streams_events anchor=stream_retag_tensors_01
+```
+
+在同一个 ordinal 上，`to_device` 只是重新归属，并不复制：同一块缓冲区由另一个设备值来描述。
+
+## 为什么 `same_device` 不比较流 {#same-device}
+
+`same_device` 回答的是：对于需要组合张量的运算，两个设备值能否互换？在两个 GPU 后端上，它比较三项：
+
+- 按 ordinal 管理的那个对象的身份 (为同一个 ordinal 构造的两个设备值共享它)；
+- 运行时标志的存储值，因此"未设置覆盖"与"设置了覆盖但解析结果相同"仍然不同；
+- 默认顺序。
+
+执行流不参与比较。
+
+```rust file=gpu_streams_events anchor=stream_same_device_01
+```
+
+这是有意为之。位于同一 ordinal 的两条不同流上的两个张量可以参与同一个运算，因为运算会在启动前为来自其他流的输入建立顺序，并在结束后为输出建立顺序。流的差异是运算层面的顺序问题，而不是类型层面的门槛。设备指南的 [`same_device` 一节](./07-device_selection.mdx#same-device) 说明了同样的规则；[`DeviceCuda`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/device/struct.DeviceCuda.html) 的 API 文档是准确的约定。
+
+第二个 ordinal 是另一个设备。它的上下文、默认流与锁页端点都是彼此独立的对象：
+
+```rust file=gpu_streams_events anchor=stream_two_devices_01
+```
+
+该示例需要两个可见的设备，设备不足时会提前返回。
+
+## 显式事件 {#events}
+
+自动排序覆盖的是 RSTSR 自己了解的张量。下面的示例让一个本来就被支持的张量依赖变得可见；当您亲自排入 RSTSR 并不了解的原始驱动工作，或者希望显式表达一个依赖时，才需要事件：
+
+```rust file=gpu_streams_events anchor=event_orders_work_01
+```
+
+事件通过 `CudaEvent::new_f(&device)` 在设备上下文上创建。`record(stream)` 捕获的是该流上已经排入的工作，之后排入的工作不在其中。`wait(stream)` 让另一条流等待这一时刻，但不会阻塞主机。`synchronize()` 阻塞主机直到事件完成，`is_complete()` 只查询而不等待；从没记录过的事件视为已完成。
+
+示例中的张量运算即使没有事件也会被 RSTSR 正确排序，因为运算会为来自其他流的输入以及自己的输出建立顺序。因此该示例演示的是事件 API，而不是只有事件才能解决的情形。
+
+事件在创建时关闭了计时功能，本 crate 也不提供耗时 API。在这里，事件是排序与完成状态的原语，而不是性能分析工具。
+
+## 各个 `synchronize` 在等待什么 {#synchronization}
+
+`synchronize` 是多个类型上的方法，但它们等待的并不是同一件事。
+
+| 调用 | 等待的对象 |
+| --- | --- |
+| `device.synchronize()` | 该设备值的执行流，仅此而已 |
+| 设备张量的 `synchronize()` | 它的执行流，以及其缓冲区的分配流 |
+| 锁页张量的 `synchronize()` | 其锁页缓冲区的事件 |
+| `DeviceCudaPinned::synchronize()` | 什么都不等待；它是一个直接成功的空操作 |
+
+```rust file=gpu_streams_events anchor=sync_scopes_01
+```
+
+后端命名空间中的自由函数 `synchronize`、`synchronize_f`、`synchronize_tensor` 与 `synchronize_tensor_f` 是同样操作的函数形式，可以通过 `rt::cuda::*` 与 `rt::hip::*` 使用。
+
+## 阻塞传输与非阻塞传输 {#transfers}
+
+一次传输是否在拷贝完成前就返回，取决于主机一侧用的是什么内存。
+
+| 路径 | 主机行为 |
+| --- | --- |
+| 可分页主机内存与设备之间的双向传输，以及单元素的主机读写 (`get_index`、`set_index`、`to_scalar`) | 调用会同步 |
+| 锁页到设备，使用借用的 `to_device` | 排入拷贝后立即返回 |
+| 锁页到设备，使用 `into_device` 或 `change_device` | 排入拷贝，随后在消耗掉的锁页缓冲区析构时阻塞，因为它要等待自己的事件 |
+| 设备到锁页，使用 `to_device`、`change_device` 或 `into_device` | 排入后返回；只有在主机访问器或 `synchronize` 同步了缓冲区事件之后，数据才可在主机上读取 |
+| 锁页与 CPU serial 之间的双向转换 | 普通的主机拷贝 |
+
+令人意外的是第三行：消耗式的写法看起来是异步的，但被消耗的锁页源在析构时会等待它仍在供给的那次拷贝。如果您希望"排入即返回"，请让锁页张量保持存活并使用借用形式。
+
+```rust file=gpu_streams_events anchor=pinned_transfer_01
+```
+
+这张表背后的两个自由函数 `h2d_pinned_async` 与 `d2h_pinned_async` 没有被门面库的 prelude 重新导出；请通过后端 crate (`rstsr_cuda::pinned::transfer` 或 `rstsr_hip::pinned::transfer`) 使用它们，或者阅读 [`pinned` 模块文档](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/index.html) 中的约定。
+
+## 锁页内存 {#pinned-memory}
+
+`DeviceCudaPinned` 是某个 GPU ordinal 在主机一侧的端点。它不持有流，也不实现任何运算 trait；它的职责是分配锁页主机内存，并作为传输的另一端。`PinnedBuffer<T>` 则是这块内存本身：一个主机指针、一个长度，以及一个为所有涉及它的拷贝建立顺序的事件。
+
+```rust file=gpu_streams_events anchor=pinned_allocation_01
+```
+
+分配由三条规则约束。
+
+- `zeros_f`、`full_f` 与 `from_vec_f` 给您已初始化的内存。`alloc_f` 与 `PinnedBuffer::new_f` 则不会，它们之所以是 `unsafe` 正是这个原因：在写满每个元素之前把结果当作 `T` 读取是未定义行为。
+- 每个缓冲区恰好有一个事件。拷贝先等待该事件，然后排入，最后重新记录它。每个安全的主机访问器都会先同步该事件，因此读取缓冲区一定读到的是已完成的拷贝。
+- 缓冲区析构时会同步它的事件，然后释放锁页内存。这就是消耗式转换会阻塞的原因，也是为什么在排入一次设备到主机拷贝之后立刻丢弃目标缓冲区仍然是安全的。
+
+一个缓冲区被多条流顺序使用是安全的，因为事件会把它串行化。被两条流同时使用则不安全，而且不会被检测出来。
+
+标志常量 `DEFAULT`、`PORTABLE`、`MAPPED` 与 `WRITE_COMBINED` 用于选择 `PinnedBuffer::with_flags_f` 的分配属性：
+
+```rust file=gpu_streams_events anchor=pinned_flags_01
+```
+
+`WRITE_COMBINED` 是一个驱动分配标志，其主机读取不走缓存。示例只检查标志的取值与已分配缓冲区的长度，从不在主机上读取 write-combined 缓冲区。RSTSR 从不通过锁页内存构造设备指针，而 `PORTABLE` 与 `MAPPED` 在 RSTSR 一侧只是常量。
+
+## 主机视图 {#host-views}
+
+锁页张量可以在不复制的情况下被当作普通主机张量来查看：
+
+```rust file=gpu_streams_events anchor=pinned_host_view_01
+```
+
+`host_view` 与 `host_view_mut` 返回 `DeviceCpuSerial` 上的 `TensorView` 或 `TensorMut`，并保留锁页张量的 layout；`host_view_on` 与 `host_view_mut_on` 则把同样的字节渲染到任何原始存储为 `Vec<T>` 的设备上。视图在其生命周期内借用锁页缓冲区，在交出字节之前先同步缓冲区事件，并且从不重新分配或改变其长度。在视图上做主机运算会直接写入锁页内存，这是填充传输缓冲区最直接的方式。
+
+借用规则就是安全约定：`host_view` 需要 `&self`，`host_view_mut` 需要 `&mut self`，因此一个可变主机视图与同一缓冲区的其他使用者不能同时存在。
+
+## 三条流的流水线 {#pipeline}
+
+以上各部分组合起来，就是 GPU 流水线常见的形状：锁页输入、几条各取一块数据的流、锁页输出，以及在主机读取之前的显式同步点。操作顺序是：先排入生产者的工作，在生产者所在的流上记录事件，在消费流上等待该事件，然后再排入消费者的工作。普通的 RSTSR 张量运算会自行处理输入与输出的排序。
+
+<details>
+<summary>完整的三条流流水线示例</summary>
+
+```rust file=gpu_streams_events anchor=stream_pipeline_01
+```
+
+</details>
+
+## CUDA 与 HIP 对照 {#cuda-and-hip}
+
+流、事件、同步与锁页内存的代码是共享源码，调用者可见的 API 也是共享的。因此多数同 ordinal 的写法差别只在拼写；行为上的例外如下。
+
+| 概念 | CUDA 拼写 | HIP 拼写 |
+| --- | --- | --- |
+| 设备 | `DeviceCuda` | `DeviceHip` |
+| 流 | `CudaStreamObj` | `HipStreamObj` |
+| 事件 | `CudaEvent` | `HipEvent` |
+| 运行时标志 | `CudaRuntimeFlags` | `HipRuntimeFlags` |
+| 锁页设备 | `DeviceCudaPinned` | `DeviceHipPinned` |
+| 缓冲区 | `CudaBuffer` | `HipBuffer` |
+| 同步 trait | `CudaSyncAPI` | `HipSyncAPI` |
+| 命名空间 | `rt::cuda` | `rt::hip` |
+
+HIP 的 prelude 同时导出共享的 `Cuda*` 名字与规范的 `Hip*` 别名，因此按共享名字写成的代码在 HIP 上无需修改即可编译。在底层，CUDA crate 绑定 `cudarc`，HIP crate 绑定 `hiprc`，后者以共享源码所使用的名字提供同样的 API 表面。
+
+以下差异来自对两个 crate 源码的阅读。本页的示例没有验证其中任何一条，CUDA 一侧更是完全没有执行：
+
+- **跨 ordinal 的事件。** 在 HIP 上，`record_f` 与 `wait_f` 会先检查 ordinal，并以具名消息返回 `DeviceMismatch`。CUDA 在 RSTSR 一侧没有这样的预检查，而是把请求交给绑定；按绑定的源码，在另一个上下文的流上 `record` 会在调用驱动之前被拒绝，而 `wait` 则完全交给驱动。本页没有执行过这条 CUDA 路径。两个后端都没有把跨 ordinal 事件当作受支持的用法。
+- **跨 ordinal 的设备到设备拷贝。** 两者都走 peer 路径，但 HIP 会在 peer 拷贝前后同步源与目标，而 CUDA 使用上下文事件并带有重新启用 peer 的重试。
+- **事件标志的编码。** 两个绑定接受的标志类型不同，共享源码在其中做了适配。
+- **本页的其余内容** (流的创建、`same_device`、同步范围、锁页分配、缓冲区事件与主机视图) 没有 HIP 专有的分支。
+
+HIP crate 发布了它自己的[支持声明](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md)，那是 HIP 后端支持什么、拒绝什么的权威列表。
+
+## 本页不承诺什么 {#limits}
+
+- 不提供耗时测量。事件在创建时关闭了计时。
+- 不保证在仍有工作未完成时丢弃流、设备或事件是安全的。请在丢弃之前同步。
+- 不支持跨 ordinal 的锁页传输，也不把跨 ordinal 的事件排序当作受支持的用法。
+- 不声称每个运算都是异步的。可分页传输、单元素的主机读写以及设备 crate 中的若干运算都会同步；本页的范围是流、事件与锁页这一层。
+- 不作任何性能陈述。示例断言的是数值与顺序，从不断言速度。
+
+## 下一步 {#next-steps}
+
+- [设备的选择与配置](./07-device_selection.mdx)：设备类型、feature 标志，以及更广泛语境下的 `same_device` 规则。
+- [安装与库导入](./00-installation.mdx)：CUDA 与 HIP 的构建与加载要求。
+- [CUDA 与 HIP 的 GEMM 与 linalg 计算策略](./13-gpu_compute_policy_for_gemm_and_linalg.mdx)：同一个设备上的 GEMM 或 linalg 调用如何解析计算策略。
+- [docs.rs 上的 `rstsr-cuda`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/)：[`CudaStreamObj`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/stream/struct.CudaStreamObj.html)、[`CudaEvent`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/event/struct.CudaEvent.html)、[`CudaSyncAPI`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/sync/trait.CudaSyncAPI.html)、[`DeviceCudaPinned`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/device/struct.DeviceCudaPinned.html)、[`PinnedBuffer`](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/buffer/struct.PinnedBuffer.html) 与[锁页主机视图 trait](https://docs.rs/rstsr-cuda/latest/rstsr_cuda/pinned/view/trait.TensorPinnedHostViewAPI.html) 的准确约定。
+- [GitHub 上的 `rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)：HIP crate、其 readme 与支持声明。
