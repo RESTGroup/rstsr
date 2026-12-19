@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -15,7 +15,9 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 
 :::warning 广播行为取决于设备默认顺序
 
-广播行为在 row-major 与 col-major 下不同。本节示例假设设备默认顺序为 row-major；在 col-major 下，结果可能不同。
+在 `RowMajor` 下，广播从最后一轴对齐操作数的 shape；在 `ColMajor` 下则从第一轴对齐。因此，操作数秩不同的表达式可能在一种顺序下被接受、在另一种顺序下被拒绝。
+
+本页前半部分的算术示例运行在 row-major 的设备默认顺序下。下面的 [广播](#broadcasting) 一节会明确地同时讲解两种顺序。
 
 更具体的讨论，参考 [行/列优先问题](../order-issue) 一节。
 
@@ -76,13 +78,65 @@ NumPy 在 1.10 版本中通过 [PEP 465](https://peps.python.org/pep-0465/) 引�
 
 :::
 
-## 广播 (broadcasting)
+## 广播 (broadcasting) {#broadcasting}
 
-[广播](https://numpy.org/doc/stable/user/basics.broadcasting.html) 使许多张量操作变得非常简单。RSTSR 采用了 NumPy 或 [Python Array API](https://data-apis.org/array-api/2023.12/API_specification/broadcasting.html) 的大部分广播规则。我们建议感兴趣的用户参考 NumPy 和 Python Array API 文档。
+[广播](https://numpy.org/doc/stable/user/basics.broadcasting.html) 使许多张量操作变得非常简单。RSTSR 采用 NumPy 与 [Python Array API](https://data-apis.org/array-api/2023.12/API_specification/broadcasting.html) 的 shape 兼容规则：两个对齐的长度必须相等，或其中之一为 1，缺失的轴按 1 计。取决于设备默认顺序的，是从哪一侧对齐这些轴。关于 shape 规则，我们建议感兴趣的用户参考 NumPy 与 Python Array API 文档；RSTSR 特有的部分见下面各小节。
+
+### shape 兼容性与对齐方向
+
+在 `RowMajor` 下，秩较低的操作数在前面补上长度为 1 的新轴，因此它的轴与另一操作数的末尾轴对齐。在 `ColMajor` 下，新的长度为 1 的轴补在后面，因此对齐从第一轴开始。
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_shape_01
+```
+
+对于秩相同且长度兼容的操作数，两种顺序下的广播 shape 相同，选中的逻辑元素也相同。差别出现在秩不同时。
+
+### 同一表达式在两种顺序下
+
+下面两个示例在同一份存储数据上运行同一个表达式，一次在 row-major 设备值上，一次在 col-major 设备值上。操作数被固定为相同的存储 layout，因此唯一的差别是对齐方向：
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_rowmajor_01
+```
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_colmajor_01
+```
+
+在 `RowMajor` 下，1-D 操作数缩放的是列；在 `ColMajor` 下，同一个操作数缩放的是行。逐元素运算本身没有变；改变的是 1-D 操作数与哪根轴对齐，以及随之而来的取值与结果 layout。
+
+### 用显式 shape 代替隐式对齐
+
+如果意图不应取决于设备默认顺序，就给操作数一个显式 shape。显式的 `(1, 2)` 操作数有两根轴，因此在两种顺序下都能与 2-D 操作数的两根轴对齐：
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_explicit_01
+```
+
+基础索引中的 `NewAxis` (或 `None`) 插入这根轴，`reshape` 给出相同的 shape；两者产生相同的逻辑结果。在需要同时支持两种顺序的代码里，应当优先使用这种写法。
+
+### 广播 API
+
+`broadcast_to` 返回输入张量在所要求 shape 下的视图，`broadcast_arrays` 把多个张量广播到共同的 shape。引用输入给出视图，拥有数据的输入给出复用被移动存储的拥有数据的张量；两种情况下，广播轴的 stride 都是 0：
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_api_01
+```
+
+### 广播被拒绝时
+
+在一种顺序下能对齐的 shape，在另一种顺序下未必能对齐。NumPy 风格的 `(2, 3) * (3,)` 在 col-major 设备值上会被拒绝，因为在那里 1-D 操作数与第一轴对齐：
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_error_01 ferris=panics
+```
+
+可失败的形式把这一失败作为错误值返回而不是 panic；当 shape 来自数据时，应当使用它。
+
+### 逐元素运算的结果 layout {#result-layout-of-elementwise-operations}
+
+逐元素二元运算的结果 layout 由操作数决定：在两个操作数中都连续的轴保持连续，其余的轴遵循设备默认顺序。这正是为什么当两个操作数共享一根连续轴时，col-major 设备仍然可能产生 C 连续的结果，如上面的显式 shape 示例所示。创建函数、`stack` 与 `concat` 的行为不同：它们的结果在设备默认顺序下是连续的。
+
+### row-major 下的示例
 
 RSTSR 的初始开发者是一名计算化学家。我们将使用化学编程中的一个示例，展示如何在实际情况中使用广播。
 
-### 数乘的示例
+#### 数乘的示例
 
 RI-MP2（resolution-identity Moller-Plesset 二阶微扰）的指数和近似（也称为 LT-OS-MP2）涉及以下计算：
 $$
@@ -104,7 +158,7 @@ $$
 ```rust file=arithmetics_and_broadcasting anchor=lt_os_mp2_02
 ```
 
-这种乘法仍然可以简化。根据 NumPy 的广播规则定义，它总是在第一个维度添加省略号。因此，任何在第一个维度插入 axis 的操作都可以被移除：
+这种乘法仍然可以简化。在 row-major 默认顺序下，秩较低的操作数与末尾轴对齐，这等价于在最前面补上长度为 1 的轴。因此在 row-major 下，任何在第一个维度插入 axis 的操作都可以被移除：
 $$
 \mathcal{Y}_{Pia} = Y_{Pia} \epsilon_{i \cdot} \epsilon_{a}
 $$
@@ -120,7 +174,7 @@ $$
 ```rust file=arithmetics_and_broadcasting anchor=lt_os_mp2_04
 ```
 
-### 矩阵乘法的示例
+#### 矩阵乘法的示例
 
 许多后 HF 方法涉及积分基变换，主要是从原始基（原子基或称为 AO）到分子轨道基（称为 MO）：
 $$
@@ -150,6 +204,24 @@ $$
 ```
 
 :::
+
+### 堆叠运算
+
+`stack` 插入一根新轴并沿该轴拼接；不给显式 axis 时使用第 0 轴。在 row-major 默认顺序下，堆叠后的张量在矩阵乘法中会广播其前导轴，因此同一个矩阵可以作用于堆叠中的每个元素：
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_stacked_01
+```
+
+### 用专用运算代替循环
+
+当两个操作数都带有批次轴时，专用运算同样适用：堆叠中的每个矩阵与它自己那一块的矩阵相乘。下面的逐元素循环只是用来证明两者一致的参照：
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_dedicated_01
+```
+
+### 操作数的所有权
+
+这些运算的结果类型，以及你自己编写函数时应当选择的签名，见[预测结果与选择函数签名](./09-ownership_and_signature_techniques.mdx)。简短地说：借用的操作数保留其缓冲区，而当结果 layout 与拥有数据的操作数自身 layout 一致时，该操作数可以原地复用。
 
 ## 内存问题
 

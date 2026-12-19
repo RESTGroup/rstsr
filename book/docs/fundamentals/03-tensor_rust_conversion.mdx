@@ -1,11 +1,9 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
-
-# Type Conversion between Tensor and Other Rust Types
 
 import useBaseUrl from '@docusaurus/useBaseUrl';
 
@@ -18,7 +16,9 @@ When using tensor libraries, users often need to interact with other Rust types 
 This documentation mainly applies to CPU backends, whose raw storage type is `Vec<T>`. Other backends do exist (for example the CUDA/HIP devices), but the conversions described here are either CPU-specific or limited there:
 
 - **CPU-specific operations:** Manual construction and top-down deconstruction around `Vec<T>`, and `raw`/`raw_mut` returning `&Vec<T>`, are CPU-specific, since on other devices the raw buffer type is the backend's own.
-- **Operations available where host copying is supported:** `into_vec` and `to_vec` gather a 1-D tensor into a host `Vec<T>` on any device that can copy its buffer to host memory.
+- **Operations available where host copying is supported:** `into_vec` and `to_vec` gather a 1-D tensor into a host `Vec<T>` on any device that can copy its buffer to host memory. The raw-buffer route (`to_raw` and `into_raw`) keeps the buffer of the backend instead, which on CPU is also a `Vec<T>`.
+
+The distinction between the two routes matters on device-memory backends and disappears on CPU, where the raw buffer is `Vec<T>` as well. [Backing Storage and the Logical Tensor](#storage-vs-logical) below explains what these functions do and do not reorder.
 
 ## Conversions with `Vec<T>`
 
@@ -63,6 +63,8 @@ Please note the following **side effects**:
 
 - For reference types (e.g., `TensorView<'_, T, B, D>`), this function will copy data.
 
+    A view can also be gathered directly: `into_vec` is available on tensor views as well, and it copies in that case, because a view does not own the buffer it reads.
+
 ### Into `Vec<T>`: Top-down Deconstruction
 
 This discussion only applies to `Tensor<T, B, D>` (tensors that own their data).
@@ -81,7 +83,7 @@ Therefore, if you want to obtain `Vec<T>` through top-down deconstruction, you m
 
 ### To `Vec<T>`: to_vec Function
 
-This function is essentially the same as `into_vec`, including its usage and side effects. It does not consume the input tensor but will always copy memory.
+This function does not consume the input tensor, so it always copies memory. Like `into_vec`, it accepts 1-D tensors only and gathers the elements in logical order. Because it borrows, it is the route to use when the source tensor must stay usable afterwards.
 
 ## Conversions with `&[T]`/`&mut [T]` or Pointer Types
 
@@ -120,13 +122,13 @@ Similarly, `&mut [T]` can be used to create a mutable view `TensorMut<'_, T, B, 
         ManuallyDropOwned(ManuallyDrop<C>),
     }
     ```
-    For CPU backends, the generic parameter `C` typically refers to `Vec<T>`. This approach makes lifetime definitions clear, as everything can be described using `Vec<T>`, which is very convenient for library development.
+    For CPU backends, the generic parameter `C` typically refers to `Vec<T>`. A view of an owning tensor is `TrueRef`; a view built from a slice is `ManuallyDropOwned`, a `Vec` fabricated over the borrowed memory that is never dropped and never resized. Reading such a view goes through `as_slice_ref`, which re-derives `&'a [T]` from the pointer and length, so the read API is not limited to `&Vec<T>`.
 
     However, by definition, reference types should be `&[T]` rather than `&Vec<T>` (also refer to clippy [`ptr_arg`](https://rust-lang.github.io/rust-clippy/master/index.html#ptr_arg)). A pointer `*const T`, length, and lifetime can together represent a memory reference `&[T]`. Most matrix and tensor libraries, including ndarray, Faer, and nalgebra, define reference types this way.
 
-    It's hard to say which approach is better. However, since RSTSR's backends may not be CPU-based (e.g., data could be stored on disk or GPU), and reference types for disk or GPU may not be describable using `&[T]` or pointers, RSTSR currently uses `&Vec<T>` to represent reference types. The side effect is that when users only have `&[T]` without the corresponding `Vec<T>`, they must first convert `&[T]` into a `Vec<T>` using ManuallyDrop (to avoid double free), constructing a `Vec<T>` that won't be dropped, and then reference it.
+    It's hard to say which approach is better. However, since RSTSR's backends may not be CPU-based (e.g., data could be stored on disk or GPU), and reference types for disk or GPU may not be describable using `&[T]` or pointers, RSTSR currently uses a `Vec<T>` to represent reference types. The side effect is that when users only have `&[T]` without the corresponding `Vec<T>`, the source wraps the borrow in a `ManuallyDrop` `Vec` inside `DataRef`, so that the borrowed buffer is never freed by the tensor.
 
-    The `rt::asarray` function encapsulates this process of converting `&[T]` into `Vec<T>` using ManuallyDrop. For common data types (e.g., `f64`, `Complex<f64>`), this typically has no impact. However, for types with destructors, users may need to be more careful when using RSTSR.
+    The `rt::asarray` function encapsulates this process. The requirements it satisfies, and the ones a manual construction must satisfy itself, are listed in [Ownership and Lifetimes of Manual Views](#manual-view-lifetimes). They apply to every element type: the owner must outlive the view, the fabricated `Vec` must never be dropped or resized, and the layout must fit the buffer. Element types with destructors add one more consequence: the owner keeps the responsibility for dropping the elements, because the fabricated `Vec` never runs destructors.
 
     :::
 
@@ -141,15 +143,48 @@ This is essentially the same as top-down deconstruction to obtain `Vec<T>`, exce
 
 Similarly, for owning tensors `Tensor<T, B, D>` or mutable views `TensorMut<'_, T, B, D>`, the `raw_mut` function can be used to obtain a mutable reference `&mut Vec<T>`.
 
-This function also has **side effects**.
+Both functions work on the storage rather than on the logical tensor, and the next section explains what that means in practice.
+
+## Backing Storage and the Logical Tensor {#storage-vs-logical}
+
+A tensor is a buffer plus a layout. The buffer is the backing storage, in whatever order the elements were written; the layout (shape, strides, offset) defines the logical tensor that a reader sees. `raw`, `raw_mut`, the data slice of `data()`, and the pointer accessors all work on the buffer, so none of them performs a logical-order gather:
+
+```rust file=tensor_rust_conversion anchor=raw_storage_01
+```
+
+Writing through `raw_mut` at a storage position therefore changes the element that the layout maps to that position, which is not necessarily the element with the same index in logical order.
+
+### Choosing a safe route to the elements
+
+Three families of routes give the elements of a tensor, and they differ in whether they reorder:
+
+```rust file=tensor_rust_conversion anchor=raw_select_01
+```
+
+- Element access through `[]` and the iterators follow the layout, so they give logical order.
+- `to_vec` and `into_vec` gather a 1-D tensor in logical order; `to_vec` always copies, `into_vec` moves when the layout covers the whole storage.
+- `raw`, `raw_mut`, and pointer access give storage order, with no reorder and no check.
+
+Use the first two when the values matter, and the last only when you have verified the layout.
+
+### Checks before handing a pointer to FFI
+
+Before a pointer leaves RSTSR for foreign code, check what the foreign routine assumes, using the layout predicates of the tensor: `c_contig()` and `f_contig()` for the contiguity kind, `offset()` for the first visible element, `size()` for the number of visible elements, and `stride()` for the step between them. The pointer of the first visible element is `as_ptr()` (and `as_mut_ptr()` for a mutable tensor), which already includes the offset, while `raw()` does not; on a device-memory backend these pointers are device addresses and must not be dereferenced on the host. A strided sub-block also needs its leading dimension, which the foreign routine takes separately.
+
+```rust file=tensor_rust_conversion anchor=raw_ffi_check_01
+```
+
+When the checks do not hold, convert the tensor first: `to_contig` / `into_contig` produce a contiguous copy in the requested order, and `to_layout` produces a tensor with the strides you need.
+
+## A worked FFI example {#raw-ffi-example}
+
+The rules above are easy to state and easy to get wrong. The classic mistake is handing `raw_mut` to foreign code without adding the offset of the visible block.
 
 :::warning **RSTSR Does Not Verify Layout for `raw`-Generated `&Vec<T>`**
 
-This is the same as top-down deconstruction to obtain `Vec<T>`. RSTSR only returns a reference to the data; whether it complies with layout rules (e.g., c/f-contiguous) or whether the first element of the reference corresponds to the tensor's first element must be ensured by the user.
+`raw` and `raw_mut` only return a reference to the storage, as the section above explains. Whether that reference satisfies the assumptions of the foreign routine is the caller's responsibility, and the checklist above is what makes it safe. The function is not marked unsafe because it does not by itself break memory safety, but the result is only as safe as the checks you made.
 
-From this perspective, using the `raw` function is risky. However, since it does not involve memory safety, the function is not marked as unsafe. Users should still exercise caution when using `raw`.
-
-A common mistake (even made by library developers) is failing to properly add offsets to pointers. We use the following Cholesky decomposition example to illustrate this. Suppose we have the following $3 \times 3$ f-contiguous matrix:
+Suppose we have the following $3 \times 3$ f-contiguous matrix:
 
 ```rust file=tensor_rust_conversion anchor=example_raw_error_usage_1
 ```
@@ -170,6 +205,36 @@ The correct approach requires adding an offset to the pointer returned by `raw_m
 ```
 
 :::
+
+## Ownership and Lifetimes of Manual Views {#manual-view-lifetimes}
+
+RSTSR stores a borrowed tensor in one of two ways. A view of a tensor that owns its data is a true reference (`DataRef::TrueRef`). A view built from a slice is a fabricated `Vec` inside `ManuallyDrop` (`DataRef::ManuallyDropOwned`), which is never dropped and never resized; reading goes through `as_slice_ref`, which re-derives the slice from the pointer and length.
+
+```rust file=tensor_rust_conversion anchor=raw_lifetime_01
+```
+
+Building such a view by hand is possible, and the contract is strict:
+
+- The buffer must stay valid, initialized, and unmodified for the whole declared lifetime, and the owner must outlive every view and every reference obtained from it. The fabricated variant carries no borrow, so the compiler cannot enforce this for you.
+- The fabricated `Vec` must never be dropped, resized, or grown. `ManuallyDrop` gives that, and copying out with `to_owned` / `into_owned` allocates a new buffer instead of taking the old one.
+- The layout must fit the buffer. The checked constructors (`new` and `new_f`) verify strides and bounds; `new_unchecked` does not, which is why it is unsafe.
+- A manual `Vec::from_raw_parts` must additionally satisfy the preconditions of `Vec` itself, including that the allocation comes from the global allocator and that the capacity matches it.
+
+Using a view after its owner is dropped or reallocated, declaring a longer lifetime than the buffer has, or calling `new_unchecked` with an unverified layout are all unsound.
+
+## DLPack and Other Interop {#dlpack-interop}
+
+The optional crate `rstsr-cpu-dlpack` exchanges CPU tensors with other frameworks through [DLPack](https://dmlc.github.io/dlpack/latest/). It is reachable as `rt::dlpack::*` when the `dlpack` feature of the `rstsr` facade is enabled, and it is not part of the book listing build, so this page describes it without an executable example.
+
+Three export shapes matter:
+
+- **Ownership handoff:** `into_dlpack` moves an owned tensor into a managed tensor. No element is copied; the storage moves into the keep-alive context and the consumer becomes the sole owner.
+- **Read-only sharing:** `into_shared_dlpack_f` first moves an owned tensor into the shared representation, then `to_dlpack_shared` exports that shared tensor without giving up access, and `to_dlpack_shared_view` exports a basic-indexed view of a shared base. Both exports are marked read-only and clone an owner into the export, so the buffer stays alive after the Rust handles are dropped.
+- **Copy fallback:** `to_dlpack_copy` gathers the visible elements of an arbitrary view into a fresh contiguous buffer.
+
+On import, `from_dlpack_versioned_f` and `from_dlpack_legacy_f` validate the descriptor (version, device, dtype, shape, strides, alignment, and bounds) and then return a read-only tensor that owns the producer lifetime: the last handle drop calls the producer deleter exactly once. If validation fails, nothing is freed and the caller keeps ownership. The caller must not pass the same managed tensor elsewhere or call its deleter by hand.
+
+The complete safety contract, including the pointer and deleter duties of the caller, is documented in the [crate documentation of `rstsr-cpu-dlpack`](https://github.com/RESTGroup/rstsr/tree/main/crates-interop/rstsr-cpu-dlpack).
 
 ## Conversions with Faer Types
 

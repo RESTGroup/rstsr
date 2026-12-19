@@ -1,0 +1,96 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# 预测结果与选择函数签名
+
+RSTSR 的大多数函数都有多种调用形式，而你选择的形式决定了结果是视图、拷贝，还是被移动的缓冲区。本页教你如何在写下调用之前预测结果，以及如何选择与目的相匹配的签名。本页不重复每个函数的具体约定，那些属于 API 文档。
+
+## 三类操作结果 {#three-kinds}
+
+先问一个问题：这个操作是改变了对已有内存的读取方式，改变了 shape，还是计算出了新的东西？
+
+**只改变 layout 的操作**返回视图。转置、交换轴与基础索引移动 stride 和 offset，缓冲区保持不变：
+
+```rust file=ownership_techniques anchor=own_view_only_01
+```
+
+前后数据指针相同，因此没有发生拷贝。视图仍可能带有 offset，这在你把指针交给外部代码时很重要；[张量与其他 Rust 类型的转换](./03-tensor_rust_conversion.mdx) 讨论了这一点。
+
+**改变 shape 的操作**是否拷贝取决于 layout：
+
+```rust file=ownership_techniques anchor=own_shape_change_01
+```
+
+对 layout 已经符合新 shape 的张量，`into_shape` 会复用缓冲区。对转置后的张量做 `reshape`，必须产生同一组逻辑取值的新排布，因此它会拷贝并返回拥有数据的结果。规则不是“reshape 会拷贝”，而是“当所要求的 shape 无法用现有 stride 表达时，reshape 才拷贝”。
+
+**计算类操作**读取操作数并写出结果。借用形式会分配新的张量；消耗形式则可能复用与之兼容的、拥有数据的缓冲区 (见[调用形式](#call-forms))。在操作数被借用时，stack、concat 与算术运算都会分配：
+
+```rust file=ownership_techniques anchor=own_allocating_01
+```
+
+操作数仍然可用，因为借用形式只读取它们。
+
+## 四种所有权类型 {#ownership-kinds}
+
+`Tensor`、`TensorView`、`TensorMut` 与 `TensorCow` 描述了谁拥有缓冲区、谁可以写入：
+
+```rust file=ownership_techniques anchor=own_kinds_01
+```
+
+- `Tensor` 拥有自己的缓冲区。按值传递它就是转移这份所有权，这也正是某些操作能够复用该分配的原因。
+- `TensorView` 不可变地借用缓冲区。创建一个视图不会拷贝张量元素，它只处理 layout 元数据；把视图变成拥有数据的张量则需要拷贝。
+- `TensorMut` 可变地借用缓冲区，因此操作可以通过拥有者的缓冲区原地写入。
+- `TensorCow` 要么是视图、要么是拥有数据的张量，由操作决定。当这一区别重要时，用 `is_ref` / `is_owned` 检查。
+
+## 选择签名 {#signatures}
+
+RSTSR 的惯例是：只读取的函数通过类视图的约束**按值**接收张量参数，而不是接收 `&TensorView`。视图的传递很便宜，按值接收可以在签名和调用中都省去一层间接：
+
+```rust file=ownership_techniques anchor=own_signature_01
+```
+
+由此得到三条规则：
+
+- 只读的工作，按值接收类视图的值。调用方可以传 `a.view()`、已有的视图，或者 `&a`。
+- 原地修改的工作，按值接收可变视图并通过它写入。
+- 只有当函数确实接管缓冲区时，才接收拥有数据的 `Tensor`。
+
+按值传递的视图会被消耗。这里没有 reborrow 方法；当你还需要它时，从拥有者重建 (`a.view()`) 或借用拥有者 (`&a`)。不要仅仅为了让视图存活就转而拷贝一份拥有数据的张量。
+
+## 不要添加 API 已经避免的拷贝 {#no-redundant-copy}
+
+当下一步需要在源张量仍然存活的同时得到一个拥有数据的张量时，`to_owned` 与 `into_owned` 是正确的。当表达式本身已经产生了拥有数据的张量，或者所有权本来就可以转移时，它们就是浪费：
+
+```rust file=ownership_techniques anchor=own_no_redundant_to_owned_01
+```
+
+`&a + &b` 的拥有数据的结果不需要 `to_owned`，而用 `into_shape` 消耗它时移动的是缓冲区而不是拷贝。已经拥有数据的 `TensorCow` 被 `into_owned` 移动、被 `to_owned` 拷贝。只有当源只是被借用时 (例如必须继续存活的张量的视图)，或者当某个 API 需要拥有数据的张量而拥有者仍要可用时，拷贝才是真正必需的。
+
+同一条链如果写得不小心，会为一个结果分配好几次：
+
+```rust file=ownership_techniques anchor=own_wasteful_01
+```
+
+两条链产生的取值相同。区别在于分配和拷贝的缓冲区数量，这可以从指针读出来。
+
+## 调用形式 {#call-forms}
+
+四个习惯可以让调用处保持可读：
+
+- `&a + &b` 借用两个操作数并分配结果；`a + &b` 消耗拥有数据的 `a`，并可能复用它的缓冲区。只有当 `a` 之后不再需要时，才选择后者。
+- 关联方法与 `rt::` 函数是同一操作的两种写法，例如 `x.reshape([3, 2])` 与 `rt::reshape(&x, [3, 2])`。要注意名字与 Rust 运算符 trait 冲突的方法：`tensor.rem(other)` 是运算符，而不是 `rt::rem`。
+- 属于一起的参数以一个元组传递，例如 `rt::arange((0, 6, 2))` 或 `rt::asarray((data, shape, &device))`。单个索引器等同于只有一个元素的元组。
+- `None` 选择文档化的默认值。`rt::allclose(&x, &approx, None)` 使用默认容差而不必把它们写出来；默认容差 (`rtol = 1e-5`、`atol = 1e-8`) 只对 `f64` 有定义，其他元素类型需要显式给出容差。
+
+```rust file=ownership_techniques anchor=own_call_forms_01
+```
+
+## 接下来读什么 {#next-steps}
+
+- [张量结构与所有权](./02-structure_and_ownership.mdx)：存储、layout 与所有权转换函数。
+- [复用存储与组织张量运算](./11-reusing_storage_and_organizing_operations.mdx)：把这些规则应用到输出缓冲区与可复用的中间量。
+- 每个函数的 API 文档：其精确的调用形式与结果类型。

@@ -2,7 +2,7 @@
 sidebar_label: Row/Column Major Order Issues
 sidebar_position: 5
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -43,15 +43,17 @@ RSTSR also allows modifying row/column-major order at runtime through `device.se
 ```rust file=order_issue anchor=example_device_change
 ```
 
-However, note that operations between row-major and column-major tensors are prohibited. This won't cause compile-time errors but will trigger runtime errors:
+However, note that operations reject tensors whose device values are not the same device, and they report `DeviceMismatch` at run time. Two tensors with different layouts on one device value can be combined; the result layout keeps the axes contiguous in both operands and orders only the remaining axes by the device default order (see [Result layout of elementwise operations](./fundamentals/05-arithmetics_and_broadcasting.mdx#result-layout-of-elementwise-operations)), and broadcasting may still refuse the shapes with `InvalidLayout`:
 
 ```rust file=order_issue anchor=example_device_change_panics ferris=panics
 ```
 
-One solution is to leverage device switching (using the `change_device` trait function). For CPU devices, `change_device` consumes variable `b` without explicitly copying data, making this device switch computationally cost-free.
+One solution is to leverage device switching (using the `change_device` trait function). For CPU devices, `change_device` consumes variable `b` without copying tensor elements, so this device switch adds no data copy.
 
 ```rust file=order_issue anchor=example_device_change_to_device
 ```
+
+[Calling a Row-Major Algorithm from a Column-Major Program](./fundamentals/08-device_order_interoperability.mdx) works through this boundary in detail: what `set_default_order`, `change_device`, `to_contig`, and `to_layout` each change, and what they preserve.
 
 ## Result Differences Caused by Row/Column Major
 

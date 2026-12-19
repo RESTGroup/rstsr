@@ -1,0 +1,96 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# Predicting Results and Choosing Signatures
+
+Most RSTSR functions come in several call forms, and the form you pick decides whether the result is a view, a copy, or a moved buffer. This page teaches how to predict the result before you write the call, and how to choose a signature that matches what you want. It does not repeat the per-function contracts; those live in the API documentation.
+
+## Three kinds of manipulation result {#three-kinds}
+
+Ask one question first: does the operation change how the existing memory is read, does it change the shape, or does it compute something new?
+
+**Layout-only operations** return a view. Transpose, swapaxes, and basic indexing move strides and offsets and leave the buffer alone:
+
+```rust file=ownership_techniques anchor=own_view_only_01
+```
+
+The data pointer is the same before and after, so nothing was copied. A view can still carry an offset, which matters when you hand a pointer to foreign code; [Type Conversion between Tensor and Other Rust Types](./03-tensor_rust_conversion.mdx) covers that.
+
+**Shape changes** may or may not copy, depending on the layout:
+
+```rust file=ownership_techniques anchor=own_shape_change_01
+```
+
+`into_shape` on a tensor whose layout already matches the new shape reuses the buffer. `reshape` on a transposed tensor has to produce a new arrangement of the same logical values, so it copies and returns an owned result. The rule is not "reshape copies" but "reshape copies when the requested shape cannot be expressed with the existing strides".
+
+**Computing operations** read their operands and write a result. The borrowing forms allocate a new tensor; a consuming form may reuse a compatible owned buffer instead (see [Call forms](#call-forms)). Stack, concat, and arithmetic with borrowed operands allocate:
+
+```rust file=ownership_techniques anchor=own_allocating_01
+```
+
+The operands stay usable, because the borrowed form only reads them.
+
+## The four ownership kinds {#ownership-kinds}
+
+`Tensor`, `TensorView`, `TensorMut`, and `TensorCow` describe who owns the buffer and who may write to it:
+
+```rust file=ownership_techniques anchor=own_kinds_01
+```
+
+- `Tensor` owns its buffer. Passing it by value transfers that ownership, which is what lets an operation reuse the allocation.
+- `TensorView` borrows it immutably. Creating one does not copy tensor elements; it only handles layout metadata. Turning one into an owned tensor copies.
+- `TensorMut` borrows it mutably, so an operation can write in place through the owner's buffer.
+- `TensorCow` is either a view or an owned tensor, decided by the operation. Check with `is_ref` / `is_owned` when the difference matters.
+
+## Choosing a signature {#signatures}
+
+The convention in RSTSR is that a function which only reads takes its tensor argument **by value** through a view-like bound, not as `&TensorView`. A view is cheap to pass, and taking it by value avoids a layer of indirection in the signature and in the call:
+
+```rust file=ownership_techniques anchor=own_signature_01
+```
+
+Three rules follow:
+
+- For read-only work, accept a view-like value by value. Callers can pass `a.view()`, a view they already have, or `&a`.
+- For in-place work, accept a mutable view by value and write through it.
+- Take an owned `Tensor` only when the function really takes over the buffer.
+
+A view passed by value is consumed. There is no reborrow method; rebuild it from the owner (`a.view()`) or borrow the owner (`&a`) when you need it again. Do not reach for an owned copy just to keep a view alive.
+
+## Do not add a copy the API already avoided {#no-redundant-copy}
+
+`to_owned` and `into_owned` are correct when the next step needs an owned tensor while the source stays alive. They are waste when the expression already produced an owned tensor, or when ownership can simply be transferred:
+
+```rust file=ownership_techniques anchor=own_no_redundant_to_owned_01
+```
+
+An owned result of `&a + &b` needs no `to_owned`, and consuming it with `into_shape` moves the buffer instead of copying. A `TensorCow` that is already owned is moved by `into_owned` and copied by `to_owned`. A copy is genuinely required only when the source is merely borrowed, for example a view of a tensor that must stay alive, or when an API needs an owned tensor while the owner must remain usable.
+
+The same chain written carelessly allocates several times for one result:
+
+```rust file=ownership_techniques anchor=own_wasteful_01
+```
+
+Both chains produce equal values. The difference is the number of buffers allocated and copied, which you can read from the pointers.
+
+## Call forms {#call-forms}
+
+Four habits keep call sites readable:
+
+- `&a + &b` borrows both operands and allocates a result; `a + &b` consumes the owned `a` and may reuse its buffer. Choose the second only when `a` is not needed afterwards.
+- An associated method and the `rt::` function are two spellings of the same operation, for example `x.reshape([3, 2])` and `rt::reshape(&x, [3, 2])`. Be careful with methods whose name collides with a Rust operator trait: `tensor.rem(other)` is the operator, not `rt::rem`.
+- Arguments that belong together travel as one tuple, as in `rt::arange((0, 6, 2))` or `rt::asarray((data, shape, &device))`. A single indexer is the same as a one-element tuple.
+- `None` selects a documented default. `rt::allclose(&x, &approx, None)` uses the default tolerances instead of spelling them out; the defaults (`rtol = 1e-5`, `atol = 1e-8`) are defined for `f64` only, so other element types need explicit tolerances.
+
+```rust file=ownership_techniques anchor=own_call_forms_01
+```
+
+## Where to look next {#next-steps}
+
+- [Tensor Structure and Ownership](./02-structure_and_ownership.mdx): storage, layout, and the ownership conversion functions.
+- [Reusing Storage and Organizing Tensor Operations](./11-reusing_storage_and_organizing_operations.mdx): applying these rules to output buffers and reusable intermediates.
+- The API documentation of each function, for its exact call forms and result kind.

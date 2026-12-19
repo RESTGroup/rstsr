@@ -1,0 +1,99 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# CPU Threading and Parallel BLAS Calls
+
+Two independent thread pools can be in play on a CPU device: the rayon pool that the device value owns, and the thread pool of the external BLAS library behind a CPU BLAS device. This page explains which is which, what happens to a BLAS call made from a parallel iterator, and what to record before comparing two local runs. It is a configuration and measurement guide: it makes no timing claim, and none of its listings measures elapsed time.
+
+## Two pools, two owners {#two-pools}
+
+`DeviceFaer::new(n)` and `DeviceOpenBLAS::new(n)` build a rayon pool of width `n` and keep it in the device value. `new(0)` follows the current rayon pool width, `set_num_threads` rebuilds the pool, and cloning a device value shares the pool while a second `new(n)` call builds its own.
+
+```rust file=cpu_threading anchor=thread_pool_01
+```
+
+The device pool covers RSTSR's own rayon-backed kernels, and it decides the BLAS width that a high-level call requests. It does not set the thread count of the BLAS library, and changing it leaves that count untouched. A wide pool also does not mean that every operation runs in parallel: the kernels have size thresholds, and some paths run serially.
+
+## The thread count of the BLAS library {#blas-threads}
+
+The BLAS thread API is a separate trait, reachable as `rt::blas` and implemented by the CPU BLAS device crates. It offers `set_blas_num_threads`, `get_blas_num_threads`, and `with_blas_num_threads`, which sets a value, runs a closure, and restores the previous value.
+
+```rust file=cpu_threading anchor=thread_blas_01
+```
+
+Two properties of this API matter when you reason about a program:
+
+- **Scope depends on the backend.** On an OpenMP build of OpenBLAS the setting is the calling thread's OpenMP value; on a pthread build it is the process-wide count of the library. The device crate documents which build is in use.
+- **Reading the value back gives the setting, not the team.** `get_blas_num_threads` reports what was configured; limits inside the library can still make the actual team smaller.
+
+A nested wrapper restores the outer value when it returns, so the inner value wins inside the closure. If the closure panics, the default implementation does not restore.
+
+## BLAS calls made from parallel iteration {#parallel-iteration}
+
+Inside any rayon worker, RSTSR does not install the device pool: the pool lookup returns `None`, and the kernels use the parent pool or run serially. The same rule decides the BLAS width of a high-level matmul or linalg call: the width of the current pool, or 1 when there is none.
+
+```rust file=cpu_threading anchor=thread_parallel_iter_01
+```
+
+The printed widths in that listing are the values RSTSR passes to the library for each call, not a read-back taken inside the call.
+
+One consequence is easy to get wrong. A high-level matmul or linalg call performs its own set-and-restore around the BLAS call, so a user wrapper around it does not confine it: writing `device.with_blas_num_threads(1, || &a % &b)` still lets the call request the pool width for its own BLAS call, and the value you set is restored afterwards.
+
+To keep a top-level high-level call narrow, use a device value with a narrow pool, for example `DeviceOpenBLAS::new(1)`. Raw driver calls such as `GEMM` are not wrapped, so a user wrapper does apply to them.
+
+## Oversubscription, and outer versus inner parallelism {#oversubscription}
+
+If several independent tasks are queued on a pool and each of them starts a multi-threaded BLAS call, the requested threads add up, up to the number of tasks the pool runs at once. The structure is what matters here, not a measured cost:
+
+```rust file=cpu_threading anchor=thread_oversubscribe_01
+```
+
+The listing shows three structures against the same device, whose pool has two threads: four tasks that each request two BLAS threads, so at most two calls run at once and at most four BLAS threads are requested concurrently; four tasks that each request one BLAS thread, so at most two are requested concurrently; and a single call that requests eight. The printed numbers are requested widths, and the two batch lines print the branch that the source rule selects for those shapes; none of them is an observed width.
+
+RSTSR's own batched matmul makes this choice from the batch size: for a matrix inner product whose batch has at least four times the pool width in tasks, it runs the batch loop in parallel and gives each batch a single BLAS thread; otherwise it keeps the loop sequential and gives the call the pool width. When you drive the outer loop yourself, the same reasoning applies: many independent operations favor outer parallelism with single-threaded BLAS calls, and one large operation favors inner parallelism.
+
+## Thread count is part of device identity {#thread-identity}
+
+For the threaded CPU devices, `same_device` compares the thread count as well as the default order. `DeviceOpenBLAS::new(2)` and `DeviceOpenBLAS::new(4)` are therefore different devices, and a call that combines tensors from both is refused with `DeviceMismatch`:
+
+```rust file=cpu_threading anchor=thread_identity_01
+```
+
+`change_device` re-homes the tensor onto the other device value, which is the usual fix. Two independently constructed values with the same configuration are the same device, even though they own different pools.
+
+## Process and environment limits {#environment}
+
+Environment variables are not only defaults. Some of them cap a team, some override a setting later, and some are read once at the first call. The listing prints what the crate documentation states about each variable; it does not measure an effect:
+
+```rust file=cpu_threading anchor=thread_env_01
+```
+
+Read the table with two cautions:
+
+- The statements about `RAYON_NUM_THREADS`, `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS`, `OMP_THREAD_LIMIT`, `OMP_DYNAMIC`, `OMP_ADAPTIVE`, `BLIS_NUM_THREADS`, and `VECLIB_MAXIMUM_THREADS` come from the documentation of the RSTSR crates and the libraries they wrap.
+- Variables such as `OMP_PROC_BIND`, `OMP_PLACES`, `OMP_WAIT_POLICY`, `GOMP_SPINCOUNT`, `GOMP_CPU_AFFINITY`, `KMP_BLOCKTIME`, and `KMP_AFFINITY` are runtime controls of the OpenMP runtime and the vendor libraries. They are worth recording before comparing runs, but this book makes no claim about their effect.
+
+## Recording the conditions of a local measurement {#measurement}
+
+A comparison between two programs is only meaningful when the conditions are the same. Record the backend and its build, the parallel mode of the library, the available parallelism, the element type, the device default order, the pool width, the BLAS width of the call, the shapes and layouts of the operands, and the environment variables above:
+
+```rust file=cpu_threading anchor=thread_measure_01
+```
+
+The block prints conditions only. A measurement protocol belongs to your own harness: warm up, repeat the run several times, and report the spread rather than one number. The output of this listing is host-specific, so your own run will differ in the backend line, the available parallelism, and the environment lines.
+
+## What this page does not claim {#limits}
+
+- No listing on this page measures time, and the page makes no speedup or throughput claim.
+- The width values printed for high-level calls are the values RSTSR requests, derived from the source rule.
+- Backend-specific threading behavior, including the OpenBLAS pin behavior of newer library versions, is documented by the device crate and by the library itself.
+
+## Where to look next {#next-steps}
+
+- [Choosing and Configuring a Device](./07-device_selection.mdx): device types, device values, and `same_device`.
+- [Reusing Storage and Organizing Tensor Operations](./11-reusing_storage_and_organizing_operations.mdx): output buffers and dedicated operations.
+- The `threading` module of the CPU BLAS device crate, for the backend-specific scope of the BLAS thread API.

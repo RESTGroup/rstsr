@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -16,7 +16,9 @@ import useBaseUrl from '@docusaurus/useBaseUrl';
 该文档主要针对 CPU 后端成立，其底层原始存储类型为 `Vec<T>`。其他类型的后端是存在的 (例如 CUDA/HIP 设备)，但下述转换要么仅对 CPU 成立、要么在其他设备上受到限制：
 
 - **仅对 CPU 成立的操作：**围绕 `Vec<T>` 的手动构建与逐步解构，以及返回 `&Vec<T>` 的 `raw`/`raw_mut`，都仅对 CPU 成立，因为在其他设备上原始缓冲区的类型由后端自身决定。
-- **在支持复制到主机内存时可用的操作：**`into_vec` 与 `to_vec` 在任何能够将缓冲区复制到主机内存的设备上，都会将 1-D 张量收集 (gather) 为主机的 `Vec<T>`。
+- **在支持复制到主机内存时可用的操作：**`into_vec` 与 `to_vec` 在任何能够将缓冲区复制到主机内存的设备上，都会将 1-D 张量收集 (gather) 为主机的 `Vec<T>`。原始缓冲区路径 (`to_raw` 与 `into_raw`) 则保留后端自己的缓冲区，在 CPU 上它同样是 `Vec<T>`。
+
+这两条路径的区分在设备内存后端上才有意义，在 CPU 上则消失，因为那里的原始缓冲区同样是 `Vec<T>`。下面的 [底层存储与逻辑张量](#storage-vs-logical) 说明这些函数会重排什么、不会重排什么。
 
 ## 与 `Vec<T>` 的相互转换
 
@@ -61,6 +63,8 @@ RSTSR 的张量 `Tensor<T, B, D>` 可以通过 `rt::asarray` 函数，读入向�
 
 - 对于引用类型 (如 `TensorView<'_, T, B, D>`)，该函数会复制数据。
 
+    视图也可以直接被收集：`into_vec` 同样可用于张量视图，此时它会复制，因为视图并不拥有它所读取的缓冲区。
+
 ### Into `Vec<T>`：自顶解构
 
 这部分讨论仅针对 `Tensor<T, B, D>` 即占有数据的张量类型。
@@ -79,7 +83,7 @@ RSTSR 的张量可以以 `Vec<T>` 为起点从头构建，也可以从 `Tensor<T
 
 ### To `Vec<T>`：to_vec 函数
 
-该函数与 `into_vec` 函数基本一致，包括其使用方式与副作用。该函数不破坏传入的张量，但必然会复制内存。
+该函数不破坏传入的张量，因此必然会复制内存。与 `into_vec` 一样，它只接受 1-D 张量，并按逻辑顺序收集元素。因为它是借用，所以当源张量之后仍然要使用时，应当选择它。
 
 ## 与 `&[T]`/`&mut [T]` 或指针类型的相互转换
 
@@ -118,13 +122,13 @@ RSTSR 的张量可以以 `Vec<T>` 为起点从头构建，也可以从 `Tensor<T
         ManuallyDropOwned(ManuallyDrop<C>),
     }
     ```
-    其中，对于 CPU 后端，上述泛型参数 `C` 一般指代 `Vec<T>`。这么做的方便之处，在于生命周期的定义清晰，所有一切都可以用 `Vec<T>` 描述，对于库开发非常便利。
+    其中，对于 CPU 后端，上述泛型参数 `C` 一般指代 `Vec<T>`。拥有数据的张量的视图是 `TrueRef`；由切片构建的视图则是 `ManuallyDropOwned`，即在借用的内存上虚构出来、不会被析构也不会被改变大小的 `Vec`。读取这样的视图通过 `as_slice_ref` 进行，它由指针与长度重新导出 `&'a [T]`，因此读取接口并不局限于 `&Vec<T>`。
 
     但从定义上，引用类型不应该是 `&Vec<T>`，而应该是 `&[T]` (同时参考 clippy [`ptr_arg`](https://rust-lang.github.io/rust-clippy/master/index.html#ptr_arg))。指针 `*const T`、长度、生命周期也可以共同表示对一段内存的引用 `&[T]`。包括 ndarray、Faer、nalgebra 在内的绝大多数矩阵与张量库是通过这种方式定义引用类型的。
 
-    很难说对于这两种方法，哪一种更好。但考虑到 RSTSR 的后端未必是 CPU，底层数据可能是硬盘或 GPU 中储存；而硬盘或 GPU 的引用类型未必可以用 `&[T]` 或指针描述。因此，RSTSR 目前采用 `&Vec<T>` 表示引用类型。这么做的副作用是当用户只有 `&[T]` 而没有对应的 `Vec<T>` 的数据时，用户必须要先将 `&[T]` 通过 ManuallyDrop 的方式手动泄漏内存 (以避免 double free)，构建不会析构的 `Vec<T>` 类型，随后再对其引用。
+    很难说对于这两种方法，哪一种更好。但考虑到 RSTSR 的后端未必是 CPU，底层数据可能是硬盘或 GPU 中储存；而硬盘或 GPU 的引用类型未必可以用 `&[T]` 或指针描述。因此，RSTSR 目前采用 `Vec<T>` 来表示引用类型。这么做的副作用是当用户只有 `&[T]` 而没有对应的 `Vec<T>` 的数据时，源码会把这段借用包进 `DataRef` 中的 `ManuallyDrop` `Vec`，从而保证张量不会释放被借用的缓冲区。
 
-    `rt::asarray` 作为高级函数，将 `&[T]` 通过 ManuallyDrop 转为 `Vec<T>` 的过程封装了起来。这对一般的数据类型 (如 `f64`, `Complex<f64>`) 一般不会有什么影响；但对于具有析构过程的类型，用户在使用 RSTSR 时可能需要多作留意。
+    `rt::asarray` 作为高级函数，把这一过程封装了起来。它所满足的要求，以及手工构建时必须自行满足的要求，列在 [手动构建视图的所有权与生命周期](#manual-view-lifetimes) 中。这些要求对所有元素类型都成立：拥有者必须比视图活得更久，虚构的 `Vec` 绝不能被析构或改变大小，layout 必须落在缓冲区范围内。具有析构过程的元素类型还多一条后果：因为虚构的 `Vec` 永远不会运行析构函数，元素析构的责任仍然属于拥有者。
 
     :::
 
@@ -139,15 +143,48 @@ RSTSR 的张量可以以 `Vec<T>` 为起点从头构建，也可以从 `Tensor<T
 
 同样地，对于占有数据的张量 `Tensor<T, B, D>`、或可变视窗 `TensorMut<'_, T, B, D>`，通过函数 `raw_mut` 可以得到可变引用 `&mut Vec<T>`。
 
-同时，该函数也具有**副作用**。
+这两个函数作用在存储上，而不是作用在逻辑张量上；下一节说明这在实践中意味着什么。
+
+## 底层存储与逻辑张量 {#storage-vs-logical}
+
+张量是缓冲区加 layout。缓冲区是底层存储，元素按写入时的顺序排列；layout (shape、stride、offset) 定义了读者看到的逻辑张量。`raw`、`raw_mut`、`data()` 的数据切片以及指针访问器都工作在缓冲区上，因此它们都不会执行按逻辑顺序的收集：
+
+```rust file=tensor_rust_conversion anchor=raw_storage_01
+```
+
+因此，通过 `raw_mut` 在某个存储位置写入，改变的是 layout 映射到该位置的元素，而不一定是逻辑顺序下同一索引的元素。
+
+### 安全地取得元素的路径
+
+取得张量元素的路径有三类，它们的区别在于是否重排：
+
+```rust file=tensor_rust_conversion anchor=raw_select_01
+```
+
+- 通过 `[]` 的元素访问与迭代器遵循 layout，因此给出逻辑顺序。
+- `to_vec` 与 `into_vec` 按逻辑顺序收集 1-D 张量；`to_vec` 总是拷贝，`into_vec` 在 layout 覆盖整个存储时移动。
+- `raw`、`raw_mut` 与指针访问给出存储顺序，既不重排也不检查。
+
+当关心的是取值时使用前两条；只有在你已经验证过 layout 时，才使用最后一条。
+
+### 把指针交给 FFI 之前的检查
+
+在指针离开 RSTSR 交给外部代码之前，请用张量自身的 layout 谓词检查外部例程所假设的条件：`c_contig()` 与 `f_contig()` 用于连续性的种类，`offset()` 用于第一个可见元素，`size()` 用于可见元素的个数，`stride()` 用于它们之间的步长。第一个可见元素的指针是 `as_ptr()` (可变张量用 `as_mut_ptr()`)，它已经包含 offset，而 `raw()` 没有；在设备内存后端上，这些指针是设备地址，不能在主机上解引用。带步长的子块还需要它的主维长度，外部例程会单独接收这个参数。
+
+```rust file=tensor_rust_conversion anchor=raw_ffi_check_01
+```
+
+当这些检查不成立时，先转换张量：`to_contig` / `into_contig` 产生所要求顺序下的连续拷贝，`to_layout` 产生具有所需 stride 的张量。
+
+## 一个 FFI 实例 {#raw-ffi-example}
+
+上面的规则说起来容易，做起来却容易出错。最典型的错误，就是把 `raw_mut` 交给外部代码时没有加上可见块自己的 offset。
 
 :::warning **RSTSR 不检查 `raw` 函数导出的 `&Vec<T>` 是否符合 layout**
 
-这一点与自顶解构得到 `Vec<T>` 是一样的。RSTSR 仅仅返回数据的引用；至于它是否符合 layout 的规则 (譬如 c/f-contiguous)，其引用的第一个元素是否就指代了张量对应的第一个元素，则需要由用户去保证。
+如上一节所述，`raw` 与 `raw_mut` 只返回存储的引用。这段引用是否满足外部例程的假设，由调用方负责，上面的检查清单正是让它安全的前提。该函数没有被标记为 unsafe，因为它本身不会破坏内存安全，但结果的安全性只取决于你做过的检查。
 
-从这个角度出发，使用 `raw` 函数是有风险的；但它不涉及内存安全，因此该函数没有被视为 unsafe。但用户在使用 `raw` 函数时，仍然需要格外仔细。
-
-一种非常典型的调用错误 (库开发者自己出现过的失误) 是，用户没有合理地在指针上增加 offset。我们从下述 Cholesky 分解问题作为例子，解释这一情况。假设我们有如下 $3 \times 3$ f-contiguous 矩阵：
+假设我们有如下 $3 \times 3$ f-contiguous 矩阵：
 
 ```rust file=tensor_rust_conversion anchor=example_raw_error_usage_1
 ```
@@ -168,6 +205,36 @@ RSTSR 的张量可以以 `Vec<T>` 为起点从头构建，也可以从 `Tensor<T
 ```
 
 :::
+
+## 手动构建视图的所有权与生命周期 {#manual-view-lifetimes}
+
+RSTSR 以两种方式之一保存被借用的张量。拥有数据的张量的视图是真正的引用 (`DataRef::TrueRef`)。由切片构建的视图则是放在 `ManuallyDrop` 中的、虚构出来的 `Vec` (`DataRef::ManuallyDropOwned`)，它不会被析构，也不会被改变大小；读取通过 `as_slice_ref` 进行，它由指针与长度重新导出切片。
+
+```rust file=tensor_rust_conversion anchor=raw_lifetime_01
+```
+
+手工构建这样的视图是可行的，但约定非常严格：
+
+- 缓冲区必须在整个声明的生命周期内保持有效、已初始化且未被修改，并且拥有者必须比每个视图以及由它得到的每个引用都活得更久。虚构的那一种不携带借用，因此编译器无法替你强制这一点。
+- 虚构的 `Vec` 绝不能被析构、改变大小或扩容。`ManuallyDrop` 保证了这一点；而用 `to_owned` / `into_owned` 拷出时会分配新的缓冲区，而不是取走原来的。
+- layout 必须落在缓冲区范围内。带检查的构造函数 (`new` 与 `new_f`) 会验证 stride 与边界；`new_unchecked` 不会，这正是它是 unsafe 的原因。
+- 手工调用 `Vec::from_raw_parts` 还必须满足 `Vec` 自身的前置条件，包括该分配来自全局分配器、且容量与之相符。
+
+在拥有者被析构或重新分配之后继续使用视图、声明比缓冲区更长的生命周期、以及用未验证的 layout 调用 `new_unchecked`，都是不健全的。
+
+## DLPack 与其他互操作 {#dlpack-interop}
+
+可选的 crate `rstsr-cpu-dlpack` 通过 [DLPack](https://dmlc.github.io/dlpack/latest/) 在 CPU 张量与其他框架之间交换数据。当 `rstsr` 门面的 `dlpack` 特性开启时，它可以通过 `rt::dlpack::*` 使用；它不在本书示例的构建范围内，因此本页只作说明，不给出可执行示例。
+
+导出时有三种形态：
+
+- **所有权交接：**`into_dlpack` 把拥有数据的张量移入一个受管张量。没有任何元素被拷贝；存储被移入保活上下文，消费者成为唯一拥有者。
+- **只读共享：**先用 `into_shared_dlpack_f` 把拥有数据的张量移入共享表示，再用 `to_dlpack_shared` 在不放弃访问权的情况下导出该共享张量，`to_dlpack_shared_view` 则导出共享基张量的基础索引视图。两种导出都标记为只读，并把一个拥有者克隆进导出对象，因此即使 Rust 侧句柄被析构，缓冲区仍然存活。
+- **拷贝回退：**`to_dlpack_copy` 把任意视图的可见元素收集到新的连续缓冲区中。
+
+导入时，`from_dlpack_versioned_f` 与 `from_dlpack_legacy_f` 会验证描述符 (版本、设备、dtype、shape、stride、对齐与边界)，然后返回一个只读张量，它拥有生产者的生命周期：最后一个句柄被析构时，生产者的 deleter 恰好被调用一次。如果验证失败，则不会释放任何东西，调用方保留所有权。调用方不得把同一个受管张量再交给别处，也不得自行调用它的 deleter。
+
+完整的安全约定 (包括调用方在指针与 deleter 上的责任) 见 [`rstsr-cpu-dlpack` 的 crate 文档](https://github.com/RESTGroup/rstsr/tree/main/crates-interop/rstsr-cpu-dlpack)。
 
 ## 与 Faer 类型的相互转换
 

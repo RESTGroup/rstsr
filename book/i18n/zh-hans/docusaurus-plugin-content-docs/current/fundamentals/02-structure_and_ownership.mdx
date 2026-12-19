@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -74,6 +74,48 @@ let a: Tensor<f64> = rt::zeros([3, 4]);
 
 ```rust file=structure_and_ownership anchor=tensor_ownership
 ```
+
+### 张量与设备的转换 {#tensor-and-device-conversion}
+
+三个扩展方法把张量移动到另一个设备值上。它们都把目标设备值作为参数接收，并且各自有一个可失败的形式 `_f`，把同类结果包在 `Result` 中返回：
+
+- `to_device` 借用源张量，返回目标设备对被借用张量所能保留的表示，在宿主 CPU 设备对上即视图。
+- `change_device` 消耗源张量，返回目标设备上与之匹配的所有权。
+- `into_device` 消耗源张量，并总是返回拥有数据的张量。
+
+```rust file=structure_and_ownership anchor=device_conv_01
+```
+
+是否复制元素取决于设备对、调用形式以及输入的 layout。不存在“同一设备就不拷贝”或“换设备就拷贝”这样的捷径：
+
+```rust file=structure_and_ownership anchor=device_conv_02
+```
+
+`same_device` 回答的是另一个问题：两个设备值对于组合张量的运算是否可以互换？它比较的是配置 (默认顺序，对带线程的设备还包括线程数)，从不比较数据。因此，在两个并非同一设备的设备值之间转换可以避免拷贝，而停留在同一设备上的转换仍然可能拷贝：
+
+```rust file=structure_and_ownership anchor=device_conv_03
+```
+
+形状、元素类型与逻辑取值在所有形式下都保持不变。当目标设备保持同一表示时，layout 也保持不变。当 `into_device` 必须把可见元素收集到新缓冲区时，结果在源的迭代顺序下是连续的，目标设备的默认顺序不会被强加给它：
+
+```rust file=structure_and_ownership anchor=device_conv_04
+```
+
+把数据移出张量有三条路径，它们不能互相替代：
+
+- `to_vec` 与 `into_vec` 把 1-D 张量收集到主机的 `Vec<T>`；借用形式会拷贝，而消耗形式在 layout 覆盖整个存储时移动缓冲区。
+- `to_raw` (以及可失败形式 `to_raw_f`) 与 `into_raw` 给出后端的原始缓冲区，在 CPU 设备上它同样是 `Vec<T>`。
+- 上面的张量到张量的方法接受任意秩，并保持 layout。
+
+```rust file=structure_and_ownership anchor=device_conv_05
+```
+
+存在哪些设备边，是每个后端自身的性质。在 CPU 上，serial 设备、Faer 设备与已启用的 CPU BLAS 设备之间以及它们各自与自身之间都可以转换。只实现了与 serial 和 Faer 设备转换的后端，需要从 CPU BLAS 设备经由这两个 CPU 设备之一到达：
+
+```rust file=structure_and_ownership anchor=device_conv_06
+```
+
+这里的示例都是 CPU 的。某个后端的边列表，以及任何关于 GPU 执行的陈述，都属于该设备 crate 的文档。[在列优先程序中调用行优先算法](./08-device_order_interoperability.mdx) 把这些方法应用到两个设备值默认顺序不同的情形，[预测结果与选择函数签名](./09-ownership_and_signature_techniques.mdx) 则一般性地讨论所有权规则。
 
 ### 张量与 `Vec<T>` 的转换
 

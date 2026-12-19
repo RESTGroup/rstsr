@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -38,14 +38,17 @@ Clashed naming of these functions may be terrible, but it actually binds to some
 RSTSR also implements advanced indexing (array indexing), by `rt::array_index` (gather) and `rt::array_index_assign` (scatter).
 
 - **Supported inputs:** Index arrays are given per indexed axis, as host lists or integer tensors; they broadcast against each other (aligning from the last axis) and may be mixed with basic indexers (integers, ranges, `slice!`, `None`/`NewAxis`, `Ellipsis`).
-    - Boolean masks are supported inside `array_index`: a mask consumes as many axes as its own rank and contributes one dimension holding the number of `true` entries.
-    - Boolean-mask helpers are `rt::mask_select` / `rt::mask_fill` and `rt::bool_select`.
+    - A bare host list is one index array on axis 0; several axes need a tuple of indexers. Integer index tensors must have element type `isize` and live on the same device as the source tensor, while host lists accept the common integer types.
+    - Boolean masks are supported inside `array_index`: a mask consumes as many axes as its own rank and contributes one dimension holding the number of `true` entries. Each mask axis must match the corresponding source axis, or be 0.
+    - Boolean-mask helpers are `rt::mask_select` / `rt::mask_fill` (boolean tensor masks) and `rt::bool_select` (host boolean list along one axis).
     - Integer-index helpers `rt::index_select`, `rt::take` and `rt::take_along_axis` operate along one axis.
-- **Limitations:** Contrary to basic slicing, which only moves the layout, advanced indexing gathers elements: it requires an explicit memory copy and returns an owned tensor (a view is returned only when the index contains no index array at all).
+- **Limitations:** Contrary to basic slicing, which only moves the layout, advanced indexing gathers elements: it requires an explicit memory copy and returns an owned tensor (a view is returned only when the index contains no index array at all; a zero-dimensional integer tensor counts as a basic integer there).
   Grouped ("parenthesized") index tuples and zero-dimensional boolean indices are not supported (use a 1-D mask, `mask_select` or `bool_select` instead).
   `rt::take` requires an axis; NumPy's `axis = None` (indexing the flattened array) is not implemented.
-- **Result order:** On `RowMajor`, the broadcast dimensions follow NumPy's placement rule. On `ColMajor`, a run of integer index arrays separated by a basic indexer is placed at the back instead of the front, so the result shape may differ.
+- **Result order:** On `RowMajor`, the broadcast dimensions follow NumPy's placement rule. On `ColMajor`, a run of advanced indexers that a basic indexer separates from the rest is placed at the back instead of the front, so the result shape may differ.
   The element and block order of the result follows the device default order, which for boolean index arrays deliberately differs from the row-major rule the Python Array API prescribes; see the [Row/Column Major Order Issues](../order-issue) section, and the crate's [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for the indexing-function status.
+
+The section [Advanced Indexing](#advanced-indexing) below works through these rules with tested examples.
 
 :::warning Slicing in RSTSR always generate dynamic dimension
 
@@ -175,6 +178,61 @@ However, you may use macro `s!` or tuple to perform this task[^2].
 
 ```rust file=indexing anchor=example_mixed_indexing
 ```
+
+## Advanced Indexing {#advanced-indexing}
+
+Basic indexing moves the layout and returns a view. Advanced indexing, also called array indexing, gathers elements into a new tensor. `rt::array_index` gathers, and `rt::array_index_assign` scatters into an existing tensor.
+
+### Gathering with index arrays
+
+Index arrays are given per indexed axis. The result is an owned tensor in which the indexed axes are replaced by the broadcast shape of the index arrays and every axis without an indexer is carried over unchanged (below: the broadcast extent `2`, then the untouched last axis of `a`, also of extent `2`), and the source is left unchanged:
+
+```rust file=indexing anchor=adv_index_gather_01
+```
+
+Two input rules are worth remembering. A bare host list indexes axis 0 only, so several axes need a tuple. An integer index tensor must have element type `isize` and be on the same device as the source, while host lists accept the usual integer types.
+
+### Mixing basic and advanced indexers
+
+Index arrays broadcast against each other, aligning from the last axis, and they can be combined with ranges, integers, `None`, and `Ellipsis`. In the following example the shapes `[2, 1]` and `[1, 3]` broadcast to `[2, 3]`, and the broadcast block keeps its position after the leading range:
+
+```rust file=indexing anchor=adv_index_mixed_01
+```
+
+### Boolean masks
+
+A boolean mask consumes as many source axes as its own rank and contributes one dimension whose length is the number of `true` entries:
+
+```rust file=indexing anchor=adv_index_bool_01
+```
+
+A 1-D mask therefore selects rows, while a mask with the same rank as the tensor consumes every axis and returns a 1-D result in the visit order of the device. `rt::mask_select` performs the same selection directly on a boolean tensor mask, `rt::mask_fill` writes a scalar into the `true` positions in place, and `rt::bool_select` takes a host boolean list along one axis.
+
+### Scattering with `array_index_assign`
+
+`rt::array_index_assign` is the scatter counterpart. It writes into the destination in place, and the value must be a tensor (not a scalar) that broadcasts to the selection:
+
+```rust file=indexing anchor=adv_index_assign_01
+```
+
+The destination must be a writable buffer, not a broadcast view. When several index entries select the same position, the last write in the device default order wins.
+
+### Where the broadcast dimensions land
+
+The placement rule is the part of advanced indexing that depends on the device default order. When the advanced indexers stay together, the broadcast block keeps its position in both orders. When a basic indexer separates them from the rest, the block is displaced: `RowMajor` puts it at the front, as NumPy does, and `ColMajor` puts it at the back.
+
+```rust file=indexing anchor=adv_index_order_01
+```
+
+Three details make the rule less surprising:
+
+- A plain integer counts as an advanced indexer for grouping, so an integer between two index arrays keeps the run together.
+- Equal extents can hide the displacement in the shape vector, so compare the values, not only the shape.
+- The result buffer is contiguous in the device default order, which decides how the gathered elements are laid out in memory.
+
+### One-axis helpers
+
+When you index along a single axis, the dedicated helpers read better than a general gather: `rt::index_select` and `rt::take` take a host integer list and an axis, `rt::take_along_axis` takes an `isize` index tensor of the same rank as the input, and `rt::put_along_axis`, `rt::index_put` and `rt::mask_assign` are their in-place counterparts. All of them return owned tensors, except the in-place ones, which return nothing.
 
 ## Elementwise Indexing
 

@@ -1,0 +1,121 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+import useBaseUrl from '@docusaurus/useBaseUrl';
+
+# 在列优先程序中调用行优先算法
+
+RSTSR 在运行时、在设备值 (device value) 上决定行优先或列优先行为。因此，一个使用列优先的程序可以调用一个使用行优先的算法，然后再回到列优先，而不需要重建其中任何一方。本页说明在这个边界上每种工具各自做什么、保留什么、不做什么。
+
+这些工具容易混淆，因此先把它们列出来：
+
+| 工具 | 改变什么 | 不改变什么 |
+| --- | --- | --- |
+| 设备值上的 `set_default_order` | 该设备值上后续创建与结果所使用的顺序 | 已存在的张量，以及它们内部存储的设备值 |
+| `change_device` / `to_device` | 张量随哪个设备值存储 | 张量的 layout 与逻辑取值：结果的 layout 就是输入的 layout，绝不会是目标设备的默认顺序 |
+| `into_device` | 张量随哪个设备值存储，并且总是返回拥有数据的结果 | 逻辑取值；layout 保持不变，或在输入 layout 未覆盖整个存储时被替换为连续的收集结果 |
+| 带 `FlagOrder` 的 `to_contig` / `into_contig` | 已存在张量的内存排布 | 张量的逻辑取值 |
+| 带 layout 值的 `to_layout` | 已存在张量的 stride | 张量的逻辑取值 |
+
+只有显式的 layout 转换与收集形式才会重排元素存储。其余各行改变的是配置，而不是逻辑取值。三种设备迁移形式在路径需要另一种表示时都可能拷贝元素，例如跨设备家族的传输；`into_device` 还会在部分 layout 未覆盖其存储时额外收集可见元素。
+
+本页中“结果遵循设备值”是两条规则的简写：创建函数、`stack` 与 `concat` 把新结果按设备默认顺序排布；逐元素运算的结果则保留在两个操作数中都连续的轴，只把其余的轴按设备默认顺序排列 (见[逐元素运算的结果 layout](./05-arithmetics_and_broadcasting.mdx#result-layout-of-elementwise-operations))。
+
+本页的示例均为 CPU (来自 `rstsr-core` 的 `DeviceFaer`)。与具体后端相关的转换路径属于各设备 crate 的 API 文档。
+
+## 整体流程 {#the-journey}
+
+场景是：一个列优先的主程序调用一个行优先的算法。
+
+1. 主程序持有一个配置为列优先的设备值，并用它在列优先下创建张量。
+2. 算法期望张量存储在行优先的设备值上，因此张量必须跨过这个边界。
+3. 算法返回结果，结果再跨回调用方的设备值。
+4. 调用方继续在列优先下工作。
+
+整个流程可以放在一个示例里：
+
+```rust file=device_order_interop anchor=order_interop_02
+```
+
+其中有三点值得读出来。
+
+- **跨越边界。**`change_device` 把张量重新安放到行优先的设备值上。在已实现的宿主 CPU 设备对之间，它保留缓冲区、layout 和逻辑取值；改变的只是随张量存储的设备值，而这正是兼容性检查所看的东西。
+- **在算法内部工作。**进入算法的张量在内存上仍然是列优先的，取值也仍然是调用方创建的那些。在算法内部，新张量按行优先顺序创建，逐元素结果遵循上面的规则；因此对这些操作数，算法产生一个行优先的结果。
+- **返回。**返回是同一操作的反方向，并且不会修改调用方的设备值。返回的张量保持算法产生的 layout 与算法产生的取值，改变的只有设备值。调用方的新工作重新变为列优先，因为调用方的设备值从未被修改。
+
+`change_device` 消耗其输入，并返回该设备对所提供的表示：在同一个设备家族内部是同一种类型，跨家族传输时则是目标设备上拥有数据的缓冲区。在上面的示例中，输入是拥有数据的张量，路径也在同一设备家族内部，因此结果同样是拥有数据的张量；在这样的路径上，视图输入得到的仍是视图。`to_device` 借用其输入，在同一设备家族内部返回源的视图，跨家族传输时返回拥有数据的拷贝。`into_device` 总是返回拥有数据的张量，并在 layout 未覆盖整个存储时收集可见元素。精确的约定见 `TensorDeviceChangeAPI` 的文档；[张量结构与所有权](./02-structure_and_ownership.mdx#tensor-and-device-conversion) 详细讲解了这三种形式的所有权与拷贝行为。
+
+## 改变设备值的顺序 {#set-default-order}
+
+`set_default_order` 改变该设备值在调用之后所应用的工作顺序。它不会影响已经存在的张量：张量保存的是创建它时的设备值，它的 layout 在创建时就已确定。
+
+```rust file=device_order_interop anchor=order_interop_01
+```
+
+在边界上，该示例中的三点值得注意：
+
+- 在调用之前创建的张量保持其列优先 layout，以及其内部存储的列优先设备值。
+- 在调用之后创建的张量使用新的顺序。
+- 同一段扁平数据在两种顺序下会得到不同的逻辑取值，因为顺序决定了这段数据如何填充 shape。这是创建时的性质，任何后续转换都无法重建另一种读法。
+
+如果你需要一个行优先的算法，最干净的安排是另建一个具有自己顺序的设备值，而不是去修改一个已被其他张量使用的设备值。
+
+## 当 layout 本身必须改变时 {#layout-change}
+
+有时仅仅跨过边界还不够。如果下一步运算需要特定的内存排布，就要显式转换已存在的张量：
+
+- `to_contig(order)` 与 `into_contig(order)` 接受运行时的 `FlagOrder`，产生在该顺序下连续的张量。
+- `to_layout(layout)` 接受一个 layout 值，因此可以表达既非 c 连续也非 f 连续的 stride。
+
+当张量已经具有所要求的 layout 时，`to_contig` 与 `to_layout` 返回视图，否则进行拷贝。`into_contig` 则返回拥有数据的张量：对已经按所要求顺序连续的拥有数据的张量，它移动缓冲区而不拷贝；其他情况 (包括视图输入) 都会拷贝。
+
+```rust file=device_order_interop anchor=order_interop_04
+```
+
+转换保留逻辑取值：元素 `[0, 1]` 在转换前后是同一个数。改变的是内存排布，以及随之而来的 stride。
+
+## 为什么边界不是转换 {#not-a-conversion}
+
+一个常见的期望是：把张量移到行优先设备上，就会把它变成在行优先下创建所得到的那个张量。事实并非如此。
+
+```rust file=device_order_interop anchor=order_interop_05
+```
+
+跨越边界保留了同一个缓冲区、同样的 stride 和同样的逻辑取值。而在行优先顺序下创建同一段扁平数据，会在相同索引处得到不同的取值，因为创建时按另一个方向读取这段数据。这两个张量是同一段数据的两种读法，任何设备移动都不会把其中一种变成另一种。只有显式的 layout 转换才会重排内存，并且它在重排时保留逻辑取值。
+
+## 设备兼容性不是对 layout 的禁令 {#guard}
+
+行优先与列优先张量之间的运算并不被禁止。二元运算中的检查是 `same_device`，它比较的是设备配置 (默认顺序，对带线程的设备还包括线程数)，而不是张量的 layout：
+
+```rust file=device_order_interop anchor=order_interop_06
+```
+
+在同一个设备值上、layout 不同的两个张量可以直接组合。结果按上面的逐元素规则排布；这里没有哪根轴在两个操作数中都连续，因此结果采用列优先的默认顺序。当两个设备值不是同一个设备时，才会出现拒绝：
+
+```rust file=device_order_interop anchor=order_interop_06_panics ferris=panics
+```
+
+layout 仍然可能导致失败，但走的是另一条规则、报的是另一种错误。广播按照设备值的默认顺序对齐轴，因此在一种顺序下能对齐的 shape，在另一种顺序下并不能对齐：
+
+```rust file=device_order_interop anchor=order_interop_06_layout_panics ferris=panics
+```
+
+读错误信息时，把这两种失败分开是有价值的：`DeviceMismatch` 表示设备值不同，`InvalidLayout` 表示在当前顺序下 shape 无法广播。
+
+## 如何选择工具 {#choosing}
+
+- 你希望某个设备值上后续的工作使用另一种顺序：用 `set_default_order`，并记住已存在的张量保持其 layout。
+- 你希望一个张量能被期望另一个设备值的代码使用：拥有数据的张量用 `change_device`，视图用 `to_device`，需要拥有数据的结果并且可以接受一次收集时用 `into_device`。
+- 你希望已存在张量的内存排布改变：带 `FlagOrder` 的 `to_contig` / `into_contig`，或带 layout 值的 `to_layout`。
+- 你希望得到另一种创建顺序会产生的那组取值：从数据重新创建张量。任何转换都不会产生它们。
+
+## 接下来读什么 {#next-steps}
+
+- [选择与配置设备](./07-device_selection.mdx)：设备类型、设备值、默认顺序与 `same_device`。
+- [行/列优先问题](../order-issue.mdx)：两种顺序如何改变 reshape、广播与结果。
+- [张量结构与所有权](./02-structure_and_ownership.mdx#tensor-and-device-conversion)：张量与设备转换中的所有权与拷贝。
+- 各设备 crate 的 API 文档：某个后端实现了哪些转换路径。

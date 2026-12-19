@@ -84,7 +84,7 @@ RSTSR 提供的设备类型如下：
 ```rust file=device_selection anchor=default_order
 ```
 
-默认顺序决定新创建结果的内存排布、广播的对齐规则，以及展平序列的访问顺序。[行/列优先问题](../order-issue.mdx) 详细讨论了这些后果；[API 文档的 `order_semantics` 页面](https://docs.rs/rstsr/latest/rstsr/order_semantics/index.html#what-the-default-order-controls) 则是各个函数在两种顺序下行为约定的参考。调用中显式给出的顺序优先于设备默认顺序，例如 `rt::zeros(([2, 3], RowMajor, &device))`。
+默认顺序决定广播的对齐规则、展平序列的访问顺序，以及新创建结果的内存排布：创建函数、`stack` 与 `concat` 按该顺序排布结果；逐元素运算的结果保留在两个操作数中都连续的轴，只把其余的轴按该顺序排列 (见[逐元素运算的结果 layout](./05-arithmetics_and_broadcasting.mdx#result-layout-of-elementwise-operations))。[行/列优先问题](../order-issue.mdx) 详细讨论了这些后果；[API 文档的 `order_semantics` 页面](https://docs.rs/rstsr/latest/rstsr/order_semantics/index.html#what-the-default-order-controls) 则是各个函数在两种顺序下行为约定的参考。调用中显式给出的顺序优先于设备默认顺序，例如 `rt::zeros(([2, 3], RowMajor, &device))`。
 
 ## same_device 是身份检查 {#same-device}
 
@@ -104,12 +104,14 @@ RSTSR 提供的设备类型如下：
 ```rust file=device_selection anchor=same_device_not_copy
 ```
 
-对于已实现的主机 CPU 设备对 (串行、Faer 与已启用的 CPU BLAS 设备，各自与自身以及彼此之间)，无论两个设备值是什么，缓冲区都会被重新归属到目标设备上，layout 保持不变。跨设备家族的传输则会把数据复制到目标设备自己拥有的缓冲区中；而当输入的 layout 没有覆盖整个存储时，`into_device` 会把可见元素收集到新的缓冲区里。设备转换本身的约定记录在 `TensorDeviceChangeAPI` 上，并在 [NumPy-RSTSR 速查表](../numpy-cheatsheet.mdx#ownership-views-and-device-conversion) 中有概要说明。
+对于已实现的主机 CPU 设备对 (串行、Faer 与已启用的 CPU BLAS 设备，各自与自身以及彼此之间)，无论两个设备值是什么，`change_device` 都会把缓冲区重新归属到目标设备上并保持 layout 不变，而 `to_device` 返回同一缓冲区的视图。跨设备家族的传输则会把数据复制到目标设备自己拥有的缓冲区中。`into_device` 总是返回拥有数据的张量，因此当输入的 layout 没有覆盖整个存储时，它会把可见元素收集到新的缓冲区里，并且结果在源的迭代顺序下是连续的。设备转换本身的约定记录在 `TensorDeviceChangeAPI` 上，在 [NumPy-RSTSR 速查表](../numpy-cheatsheet.mdx#ownership-views-and-device-conversion) 中有概要说明，并在 [张量结构与所有权](./02-structure_and_ownership.mdx#tensor-and-device-conversion) 中配有经过测试的示例。
 
 ## 下一步 {#next-steps}
 
 - [安装与库导入](./00-installation.mdx)：依赖设置、prelude 结构，以及各后端的链接要求。
 - [张量结构与所有权](./02-structure_and_ownership.mdx)：存储、layout 与所有权如何决定一个运算的返回结果。
+- [在列优先程序中调用行优先算法](./08-device_order_interoperability.mdx)：在算法边界上，`set_default_order`、`change_device` 与 layout 转换各自改变什么。
+- [CPU 线程与并行 BLAS 调用](./10-cpu_threading_and_parallel_blas.mdx)：设备线程池、BLAS 库的线程池，以及在并行迭代中调用 BLAS。
 - 函数的 API 文档会写明哪些设备实现了它，例如参见 [`eigh`](https://docs.rs/rstsr/latest/rstsr/prelude/linalg/fn.eigh.html)。
 - 上表中链接的各设备 crate 文档，提供与具体后端相关的调用路径、要求与数值行为。
 - [参考](../reference/index.mdx)：本书与 API 文档之间的导航。

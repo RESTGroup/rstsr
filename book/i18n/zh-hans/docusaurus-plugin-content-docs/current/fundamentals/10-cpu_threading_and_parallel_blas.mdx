@@ -1,0 +1,99 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# CPU 线程与并行 BLAS 调用
+
+在 CPU 设备上可能同时存在两个相互独立的线程池：设备值自己拥有的 rayon 线程池，以及 CPU BLAS 设备背后外部 BLAS 库的线程池。本页说明哪一个是哪一个、在并行迭代器中发起 BLAS 调用会发生什么，以及在比较两次本地运行之前应当记录什么。本页是配置与测量指南：它不作任何计时结论，示例中也没有任何一处测量耗时。
+
+## 两个线程池，两个拥有者 {#two-pools}
+
+`DeviceFaer::new(n)` 与 `DeviceOpenBLAS::new(n)` 会构建一个宽度为 `n` 的 rayon 线程池并保存在设备值中。`new(0)` 跟随当前 rayon 线程池的宽度，`set_num_threads` 会重建线程池；克隆设备值会共享线程池，而再次调用 `new(n)` 会构建自己的线程池。
+
+```rust file=cpu_threading anchor=thread_pool_01
+```
+
+设备线程池覆盖 RSTSR 自身基于 rayon 的内核，并决定高层调用所请求的 BLAS 宽度。它不会设置 BLAS 库的线程数，改变它也不会影响那个数。线程池很宽也不意味着每个运算都会并行：内核有规模阈值，有些路径是串行执行的。
+
+## BLAS 库的线程数 {#blas-threads}
+
+BLAS 线程 API 是另一个 trait，可以通过 `rt::blas` 使用，由各 CPU BLAS 设备 crate 实现。它提供 `set_blas_num_threads`、`get_blas_num_threads` 与 `with_blas_num_threads`，后者设置一个值、运行闭包、再恢复之前的值。
+
+```rust file=cpu_threading anchor=thread_blas_01
+```
+
+在推理程序行为时，这个 API 有两条性质很重要：
+
+- **作用范围取决于后端。**在 OpenBLAS 的 OpenMP 构建上，该设置是调用线程的 OpenMP 值；在 pthread 构建上，它是库的进程级线程数。设备 crate 的文档会写明使用的是哪一种构建。
+- **读回的值是设置值，而不是实际线程组。**`get_blas_num_threads` 报告的是配置值；库内部的限制仍然可能让实际线程组更小。
+
+嵌套的包装在返回时恢复外层的值，因此在闭包内部内层的值生效。如果闭包 panic，默认实现不会恢复。
+
+## 在并行迭代中发起的 BLAS 调用 {#parallel-iteration}
+
+在任何 rayon 工作线程内部，RSTSR 都不会安装设备线程池：线程池查询返回 `None`，此时内核使用父线程池或串行执行。同一条规则也决定高层矩阵乘法或 linalg 调用的 BLAS 宽度：当前线程池的宽度，没有线程池时为 1。
+
+```rust file=cpu_threading anchor=thread_parallel_iter_01
+```
+
+该示例中打印的宽度是 RSTSR 为每次调用传给库的值，而不是在调用内部读回的值。
+
+有一个后果很容易弄错。高层矩阵乘法或 linalg 调用会在 BLAS 调用外自己执行一次设置与恢复，因此用户在外面再包一层并不能限制它：写 `device.with_blas_num_threads(1, || &a % &b)` 时，该调用仍然会为自己的 BLAS 调用请求线程池宽度，而你设置的值会在之后被恢复。
+
+要限制顶层高层调用的宽度，请使用线程池较窄的设备值，例如 `DeviceOpenBLAS::new(1)`。诸如 `GEMM` 这样的原始驱动调用没有被包装，因此用户的包装对它们有效。
+
+## 过度订阅，以及外层并行与内层并行 {#oversubscription}
+
+如果多个相互独立的任务排在线程池上，并且每个任务都发起多线程的 BLAS 调用，那么请求的线程数会叠加，上限是线程池同时运行的任务数。这里重要的是结构，而不是测量出来的代价：
+
+```rust file=cpu_threading anchor=thread_oversubscribe_01
+```
+
+该示例在同一个设备上展示了三种结构，该设备的线程池有两个线程：四个任务各请求两个 BLAS 线程，因此同时最多有两个调用在运行，最多同时请求四个 BLAS 线程；四个任务各请求一个 BLAS 线程，因此最多同时请求两个；以及一次调用请求八个。打印出来的数字是请求的宽度，两行批次输出打印的是源码规则对这些 shape 所选择的分支；它们都不是观测到的宽度。
+
+RSTSR 自身的批量矩阵乘法会根据批次规模作出这个选择：对于矩阵内积，当批次的任务数不少于线程池宽度的四倍时，它并行执行批次循环，并给每个批次一个 BLAS 线程；否则它保持循环串行，并把线程池宽度给这次调用。当你自己驱动外层循环时，同样的推理也适用：许多相互独立的运算适合外层并行并让每次 BLAS 调用保持单线程，而一个大的运算适合内层并行。
+
+## 线程数是设备身份的一部分 {#thread-identity}
+
+对于带线程的 CPU 设备，`same_device` 除了比较默认顺序，还会比较线程数。因此 `DeviceOpenBLAS::new(2)` 与 `DeviceOpenBLAS::new(4)` 是不同的设备，组合来自两者的张量的调用会以 `DeviceMismatch` 被拒绝：
+
+```rust file=cpu_threading anchor=thread_identity_01
+```
+
+`change_device` 把张量重新安放到另一个设备值上，这是通常的解决办法。两个独立构造但配置相同的设备值是同一个设备，尽管它们各自拥有不同的线程池。
+
+## 进程与环境限制 {#environment}
+
+环境变量不只是默认值。其中一些会限制线程组，一些会在之后覆盖某个设置，还有一些只在第一次调用时读取一次。示例打印的是 crate 文档对每个变量的表述，它并不测量任何效果：
+
+```rust file=cpu_threading anchor=thread_env_01
+```
+
+读这张表时请注意两点：
+
+- 关于 `RAYON_NUM_THREADS`、`OPENBLAS_NUM_THREADS`、`OMP_NUM_THREADS`、`OMP_THREAD_LIMIT`、`OMP_DYNAMIC`、`OMP_ADAPTIVE`、`BLIS_NUM_THREADS` 与 `VECLIB_MAXIMUM_THREADS` 的表述，来自 RSTSR 各 crate 以及它们所包装的库的文档。
+- `OMP_PROC_BIND`、`OMP_PLACES`、`OMP_WAIT_POLICY`、`GOMP_SPINCOUNT`、`GOMP_CPU_AFFINITY`、`KMP_BLOCKTIME` 与 `KMP_AFFINITY` 是 OpenMP 运行时与各厂商库的运行时控制项。在比较两次运行之前记录它们是有价值的，但本书不对它们的效果作任何主张。
+
+## 记录本地测量的条件 {#measurement}
+
+只有当条件相同时，两个程序之间的比较才有意义。请记录后端及其构建、库的并行模式、可用并行度、元素类型、设备默认顺序、线程池宽度、该次调用的 BLAS 宽度、操作数的 shape 与 layout，以及上面列出的环境变量：
+
+```rust file=cpu_threading anchor=thread_measure_01
+```
+
+这个块只打印条件。测量协议属于你自己的测试程序：先预热，重复运行若干次，并报告离散程度而不是单个数字。该示例的输出与主机相关，因此你自己运行时，后端行、可用并行度与环境变量行都会不同。
+
+## 本页不主张什么 {#limits}
+
+- 本页任何示例都不测量时间，本页也不作加速比或吞吐方面的主张。
+- 为高层调用打印的宽度值是 RSTSR 请求的值，来自源码中的规则。
+- 与后端相关的线程行为 (包括较新库版本的 OpenBLAS pin 行为) 由设备 crate 与库自身文档说明。
+
+## 接下来读什么 {#next-steps}
+
+- [选择与配置设备](./07-device_selection.mdx)：设备类型、设备值与 `same_device`。
+- [复用存储与组织张量运算](./11-reusing_storage_and_organizing_operations.mdx)：输出缓冲区与专用运算。
+- CPU BLAS 设备 crate 的 `threading` 模块：BLAS 线程 API 在该后端上的作用范围。

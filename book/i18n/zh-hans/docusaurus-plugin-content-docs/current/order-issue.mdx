@@ -2,7 +2,7 @@
 sidebar_label: 行/列优先问题
 sidebar_position: 5
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -43,15 +43,17 @@ RSTSR 还允许在运行时修改 row/col-major。这是通过 `device.set_defau
 ```rust file=order_issue anchor=example_device_change
 ```
 
-但需要注意，不同的 row/col-major 张量之间是禁止运算的；这不会在编译时报错，而只会在运行时报错：
+但需要注意，运算会拒绝设备值不是同一个设备的张量，并在运行时报告 `DeviceMismatch`。在同一个设备值上，layout 不同的两个张量是可以组合的；结果的 layout 保留在两个操作数中都连续的轴，只把其余的轴按设备默认顺序排列 (见[逐元素运算的结果 layout](./fundamentals/05-arithmetics_and_broadcasting.mdx#result-layout-of-elementwise-operations))，而广播仍可能以 `InvalidLayout` 拒绝这些形状：
 
 ```rust file=order_issue anchor=example_device_change_panics ferris=panics
 ```
 
-一种解决方案，是活用 device 更换 (在这里可以是 trait 函数 `change_device`)，使得下述计算可以进行。在 CPU 设备下，`change_device` 函数会消耗变量 `b`，但不会对数据明确地复制，因此下述 device 更换没有计算代价。
+一种解决方案，是活用 device 更换 (在这里可以是 trait 函数 `change_device`)，使得下述计算可以进行。在 CPU 设备下，`change_device` 函数会消耗变量 `b`，但不会复制张量元素，因此下述 device 更换不增加数据拷贝。
 
 ```rust file=order_issue anchor=example_device_change_to_device
 ```
+
+[在列优先程序中调用行优先算法](./fundamentals/08-device_order_interoperability.mdx) 详细讨论了这个边界：`set_default_order`、`change_device`、`to_contig` 与 `to_layout` 各自改变什么、保留什么。
 
 ## 行/列优先会导致的结果差异
 

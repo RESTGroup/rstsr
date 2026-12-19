@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -13,9 +13,11 @@ As a tensor toolkit, many basic arithmetics are available in RSTSR.
 
 We will touch arithmetics only in this section, and will mention computations based on mapping in next section.
 
-:::warning Broadcasting depends on device order
+:::warning Broadcasting depends on the device default order
 
-Broadcasting behavior differs between row-major and column-major. The examples in this section assume a row-major device default; results may differ under column-major.
+Broadcasting aligns operand shapes from the last axis under `RowMajor` and from the first axis under `ColMajor`. An expression whose operands have different rank can therefore be accepted under one order and refused under the other.
+
+The arithmetic examples in the first part of this page run on a row-major device default. The [Broadcasting](#broadcasting) section below teaches both orders explicitly.
 
 For more discussion on this problem, refer to section [Row/Column Major Order Issues](../order-issue).
 
@@ -84,15 +86,68 @@ Since this kind of code will cause confusion, we advice API users not using `rem
 
 :::
 
-## Broadcasting
+## Broadcasting {#broadcasting}
 
 [Broadcasting](https://numpy.org/doc/stable/user/basics.broadcasting.html) makes many tensor operations very simple.
-RSTSR applies most broadcasting rules from numpy or [Python Array API](https://data-apis.org/array-api/2023.12/API_specification/broadcasting.html).
-We refer interested users to numpy and Python Array API documents.
+RSTSR applies the shape-compatibility rules of numpy and the [Python Array API](https://data-apis.org/array-api/2023.12/API_specification/broadcasting.html): two aligned extents must be equal, or one of them must be 1, and a missing axis counts as 1.
+What depends on the device default order is the side from which the axes are aligned.
+We refer interested users to numpy and Python Array API documents for the shape rules, and the subsections below for the RSTSR specifics.
+
+### Shape compatibility and the alignment side
+
+Under `RowMajor`, a lower-rank operand receives new size-1 axes at the front, so its axes align with the trailing axes of the other operand. Under `ColMajor`, the new size-1 axes go to the back, so the alignment starts at the first axis.
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_shape_01
+```
+
+For operands of the same rank with compatible extents, the broadcast shape is the same under both orders and the same logical elements are selected. The difference appears when the ranks differ.
+
+### The same expression under both orders
+
+The next two listings run the same expression on the same stored data, once on a row-major device value and once on a column-major device value. The operands are pinned to the same storage layout, so the only difference is the alignment side:
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_rowmajor_01
+```
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_colmajor_01
+```
+
+Under `RowMajor`, the 1-D operand scales the columns; under `ColMajor`, the same operand scales the rows. The elementwise operation itself is unchanged; what changes is which axis the 1-D operand is aligned with, and with it the values and the result layout.
+
+### Explicit shapes instead of implicit alignment
+
+If the intent should not depend on the device default order, give the operand an explicit shape. An explicit `(1, 2)` operand has two axes, so it aligns against both axes of a 2-D operand under either order:
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_explicit_01
+```
+
+`NewAxis` (or `None`) in basic indexing inserts the axis, and `reshape` gives the same shape; both produce the same logical result. This is the technique to prefer in code that has to run under both orders.
+
+### Broadcast APIs
+
+`broadcast_to` returns a view of the input with the requested shape, and `broadcast_arrays` broadcasts several tensors to a common shape. Reference inputs give views, while owned inputs give owned tensors that reuse the moved storage; in both cases the broadcast axes carry stride 0:
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_api_01
+```
+
+### When broadcasting is refused
+
+Shapes that align under one order need not align under the other. The NumPy-style `(2, 3) * (3,)` is refused on a column-major device value, because the 1-D operand is aligned with the first axis there:
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_error_01 ferris=panics
+```
+
+The fallible form returns the failure as an error value instead of panicking, which is what to use when the shapes come from data.
+
+### Result layout of elementwise operations {#result-layout-of-elementwise-operations}
+
+The result layout of an elementwise binary operation is derived from the operands: the axes that are contiguous in both operands stay contiguous, and the remaining axes follow the device default order. This is why a column-major device can still produce a C-contiguous result when both operands share a contiguous axis, as the explicit-shape listing above shows. Creation functions, `stack`, and `concat` behave differently: their results are contiguous in the device default order.
+
+### Worked examples under row-major
 
 RSTSR initial developer is a computational chemist. We will use an example in chemistry programming, to show how to use broadcasting in real-world situations.
 
-### Example of elementwise multiplication
+#### Example of elementwise multiplication
 
 Sum-of-exponent approximation to RI-MP2 (resolution-identity Moller-Plesset second order perturbation), also termed as LT-OS-MP2, involves the following computation:
 $$
@@ -115,8 +170,8 @@ $$
 ```
 
 This multiplication can still be simplified.
-By numpy's definition of broadcasting rule, it will always add ellipsis at the first dimension.
-So any operation that inserts axis at the first dimension can be removed:
+Under the row-major default, a lower-rank operand is aligned with the trailing axes, which is the same as adding size-1 axes at the front.
+So under row-major, any operation that inserts an axis at the first dimension can be removed:
 $$
 \mathcal{Y}_{Pia} = Y_{Pia} \epsilon_{i \cdot} \epsilon_{a}
 $$
@@ -132,7 +187,7 @@ $$
 ```rust file=arithmetics_and_broadcasting anchor=lt_os_mp2_04
 ```
 
-### Example of matrix multiplication
+#### Example of matrix multiplication
 
 Many post-HF methods involve integral basis transformation, mostly from raw basis (atomic basis or denoted AO, for example) to molecular orbital basis (denoted MO):
 $$
@@ -165,6 +220,24 @@ Another way to resolve this problem, is using limited unsafe code, and iterate f
 ```
 
 :::
+
+### Stacked operations
+
+`stack` inserts a new axis and concatenates along it; without an explicit axis it uses axis 0. Under the row-major default, a stacked tensor then broadcasts its leading axes in a matrix product, so one matrix can be applied to every element of the stack:
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_stacked_01
+```
+
+### Dedicated operations instead of loops
+
+The dedicated operation also covers the case where both operands carry the batch axis: each stacked matrix is multiplied by its own stacked matrix. The element loop below is only the reference that proves the two agree:
+
+```rust file=arithmetics_and_broadcasting anchor=bcast_dedicated_01
+```
+
+### Ownership of the operands
+
+The result kind of these operations, and the signature to choose when you write your own function around them, are taught in [Predicting Results and Choosing Signatures](./09-ownership_and_signature_techniques.mdx). The short version: borrowed operands keep their buffers, and an owned operand can be reused in place when the result layout matches its own.
 
 ## Memory Aspects
 

@@ -1,0 +1,84 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# Reusing Storage and Organizing Tensor Operations
+
+Several RSTSR operations let you decide where the result is written, and several dedicated operations express in one call what a loop would express in many. This page collects those techniques in one place. Every statement below is about allocations, copies, or the work an operation does, all of which can be read from the source. The page makes no timing claim; if you want to compare two programs, measure them yourself under conditions you record.
+
+## Writing into a buffer you already own {#with-output}
+
+The binary operations have a `_with_output` form. Instead of allocating a result, the call takes the output as a mutable argument and writes into it:
+
+```rust file=efficient_workflows anchor=workflow_with_output_01
+```
+
+Three conditions come with it:
+
+- The output must live on the same device as the two inputs, and its dimension must be the broadcast result of the two input dimensions.
+- The output must be a writable buffer, not a broadcast view.
+- Every element of the output is overwritten, and the previous contents are not read, so any safely initialized scratch tensor of the required shape and layout can be reused.
+
+Use the allocating form when the result is needed once; use `_with_output` when the same shape is produced repeatedly, for example inside a loop over batches, so that one buffer serves every iteration.
+
+## Reusing an output across matrix products {#matmul-from}
+
+`matmul_from` writes `c = beta * c + alpha * (a @ b)` into a tensor you provide:
+
+```rust file=efficient_workflows anchor=workflow_matmul_from_01
+```
+
+With `beta = 0`, the previous contents of `c` are not read, which is why the listing can start from `NaN`. The current documentation states this convention for the CPU serial, Faer, and CUDA implementations; the listing verifies it on the default device of this book, `DeviceFaer`. With `beta` different from zero, `c` is read and scaled, which is how an accumulation over several products is written without a separate addition.
+
+`matmul` allocates a fresh result on every call. `matmul_from` never allocates an output, so it is the right choice when the same output shape is produced many times.
+
+## Packing and unpacking triangles {#triangle}
+
+Packing a triangle turns an $n \times n$ block into a vector of length $n (n + 1) / 2$. The operation is layout aware: under the default row-major order, the square block is the trailing two dimensions, everything before it is a batch, and the packed length becomes a new last axis. Unpacking takes a symmetry flag, which decides how the other triangle is filled.
+
+```rust file=efficient_workflows anchor=workflow_triangle_01
+```
+
+`pack_tri_with_output` writes the packed result into a buffer you provide, with the same overwrite rule as the arithmetic `_with_output` forms. The packed order depends on the device default order, so a column-major program packs in the other direction; the placement rule of each order is documented on `pack_tri` in the API documentation.
+
+## Selecting a diagonal {#diagonal}
+
+`diagonal` returns a view. It removes the two selected axes and appends the diagonal as the last axis, so the result shares the buffer of the input. The arguments are `(offset, axis1, axis2)`, with axes `0` and `1` as defaults:
+
+```rust file=efficient_workflows anchor=workflow_diagonal_01
+```
+
+`diag` is the owned counterpart: with a 2-D input it copies the selected diagonal into a new 1-D tensor, and with a 1-D input it builds a 2-D tensor that has the vector on the selected diagonal. Choose the view when the diagonal is consumed immediately, and the owned form when the result has to outlive the input.
+
+## Letting values flow without an intermediate copy {#cow-flow}
+
+Whether a value can move into the next operation depends on its kind: a view borrows, a view-backed `TensorCow` borrows, an owned tensor can be reused in place when the result layout matches its own layout.
+
+```rust file=efficient_workflows anchor=workflow_cow_flow_01
+```
+
+The rules for predicting the result kind are taught in [Predicting Results and Choosing Signatures](./09-ownership_and_signature_techniques.mdx). The short version: do not insert `to_owned` between two steps that already share a buffer, and do consume an owned operand when its buffer can serve as the result.
+
+## Preferring a dedicated operation to a loop {#no-loop}
+
+When the mathematics is an outer product, a stacked block, or a scaled copy, a reshape plus a broadcast or a `stack` expresses it in one call:
+
+```rust file=efficient_workflows anchor=workflow_no_loop_01
+```
+
+The listing keeps the manual loops as the reference and asserts that both produce the same values. The dedicated form allocates one output and lets the device decide how to iterate; the loop form allocates the same output and does the indexing in your code. Which one is faster depends on the device and the sizes, so measure if it matters.
+
+## What this page does not claim {#limits}
+
+- No timing, speedup, or throughput number appears here, and none should be read into the listings.
+- The allocation and copy statements follow from the source of the operations and from the pointer assertions in the listings.
+- Device-specific behavior, such as which device implements a call form, belongs to the API documentation of that function and of the device crate.
+
+## Where to look next {#next-steps}
+
+- [Predicting Results and Choosing Signatures](./09-ownership_and_signature_techniques.mdx): views, shape changes, allocation, and the ownership kinds.
+- [Arithmetics and Broadcasting](./05-arithmetics_and_broadcasting.mdx): the broadcasting rules that the no-loop forms rely on.
+- [Choosing and Configuring a Device](./07-device_selection.mdx): the devices on which these operations run.

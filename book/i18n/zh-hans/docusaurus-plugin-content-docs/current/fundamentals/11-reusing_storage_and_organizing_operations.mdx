@@ -1,0 +1,84 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# 复用存储与组织张量运算
+
+RSTSR 中有若干操作让你决定结果写到哪里，也有若干专用操作能用一次调用表达循环需要多次才能表达的内容。本页把这些技巧集中在一处。下面的每一条陈述都关于分配、拷贝，或某个操作所做的工作量，这些都可以从源码读出。本页不作任何计时结论；如果你想比较两个程序，请在你自己记录的条件下测量。
+
+## 写入你已经拥有的缓冲区 {#with-output}
+
+二元运算有 `_with_output` 形式。它不分配结果，而是把输出作为可变参数接收并写入其中：
+
+```rust file=efficient_workflows anchor=workflow_with_output_01
+```
+
+它带有三个条件：
+
+- 输出必须与两个输入在同一个设备上，并且其维度必须是两个输入维度的广播结果。
+- 输出必须是可写的缓冲区，而不是广播视图。
+- 输出的每个元素都会被覆盖，之前的内容不会被读取，因此任何形状与 layout 符合要求、已安全初始化的临时张量都可以复用。
+
+当结果只需要一次时，使用分配结果的形式；当同一 shape 被反复产生时 (例如在按批次循环的内部)，使用 `_with_output`，让一个缓冲区服务每次迭代。
+
+## 在多次矩阵乘之间复用输出 {#matmul-from}
+
+`matmul_from` 把你提供的张量写成 `c = beta * c + alpha * (a @ b)`：
+
+```rust file=efficient_workflows anchor=workflow_matmul_from_01
+```
+
+当 `beta = 0` 时，`c` 之前的内容不会被读取，这正是示例可以从 `NaN` 开始的原因。当前文档把这一约定表述为 CPU serial、Faer 与 CUDA 实现的约定；示例在本书的默认设备 `DeviceFaer` 上验证了它。当 `beta` 不为零时，`c` 会被读取并缩放，这正是把多个乘积累加起来而不需要额外加法的方式。
+
+`matmul` 每次调用都分配一个新的结果。`matmul_from` 从不分配输出，因此当同一输出 shape 被多次产生时，它是正确的选择。
+
+## 三角形的打包与解包 {#triangle}
+
+打包一个三角形会把 $n \times n$ 的块变成长度为 $n (n + 1) / 2$ 的向量。该操作与 layout 相关：在默认的行优先顺序下，方阵块是最后两个维度，它之前的都是批次，打包后的长度成为新的最后一轴。解包接受一个对称性标志，由它决定另一个三角形如何填充。
+
+```rust file=efficient_workflows anchor=workflow_triangle_01
+```
+
+`pack_tri_with_output` 把打包结果写入你提供的缓冲区，其覆盖规则与算术的 `_with_output` 形式相同。打包顺序取决于设备的默认顺序，因此列优先程序会按另一个方向打包；两种顺序下的放置规则记录在 API 文档的 `pack_tri` 上。
+
+## 选择对角线 {#diagonal}
+
+`diagonal` 返回视图。它移除被选中的两个轴，并把对角线作为最后一轴追加，因此结果与输入共享缓冲区。其参数是 `(offset, axis1, axis2)`，默认轴为 `0` 和 `1`：
+
+```rust file=efficient_workflows anchor=workflow_diagonal_01
+```
+
+`diag` 是它拥有数据的对应物：输入为 2-D 时，它把所选对角线拷贝成新的 1-D 张量；输入为 1-D 时，它构造一个把该向量放在所选对角线上的 2-D 张量。当对角线会被立即消费时选择视图，当结果必须比输入活得更久时选择拥有数据的形式。
+
+## 让取值不经中间拷贝地流动 {#cow-flow}
+
+一个值能否移动到下一个操作中，取决于它的类型：视图是借用，基于视图的 `TensorCow` 是借用，而拥有数据的张量在结果 layout 与它自身 layout 一致时可以原地复用。
+
+```rust file=efficient_workflows anchor=workflow_cow_flow_01
+```
+
+预测结果类型的规则见[预测结果与选择函数签名](./09-ownership_and_signature_techniques.mdx)。简短地说：不要在两个已经共享缓冲区的步骤之间插入 `to_owned`，并且当拥有数据的操作数的缓冲区可以作为结果时，应当消耗它。
+
+## 用专用操作代替循环 {#no-loop}
+
+当数学上是一个外积、一个堆叠块或一次缩放拷贝时，reshape 加广播或一次 `stack` 就能用一次调用表达它：
+
+```rust file=efficient_workflows anchor=workflow_no_loop_01
+```
+
+示例保留了手写循环作为参照，并断言两者产生相同的取值。专用形式分配一个输出，并让设备决定如何迭代；循环形式分配同样的输出，但在你的代码里完成索引。哪一个更快取决于设备和规模，因此如果这很重要，请自行测量。
+
+## 本页不主张什么 {#limits}
+
+- 本页不出现任何计时、加速比或吞吐数字，示例中也不应读出这类含义。
+- 关于分配与拷贝的陈述来自操作的源码，以及示例中的指针断言。
+- 与设备相关的行为 (例如哪个设备实现了某个调用形式) 属于该函数的 API 文档与设备 crate 文档。
+
+## 接下来读什么 {#next-steps}
+
+- [预测结果与选择函数签名](./09-ownership_and_signature_techniques.mdx)：视图、shape 改变、分配与所有权类型。
+- [算术与广播](./05-arithmetics_and_broadcasting.mdx)：无循环形式所依赖的广播规则。
+- [选择与配置设备](./07-device_selection.mdx)：这些操作运行在哪些设备上。

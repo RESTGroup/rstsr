@@ -84,7 +84,7 @@ The default order is a property of the device value, not of the tensor. Every de
 ```rust file=device_selection anchor=default_order
 ```
 
-The default order decides the memory arrangement of newly created results, the alignment rule of broadcasting, and the visit order of flattened sequences. [Row/Column Major Order Issues](../order-issue.mdx) works through the consequences, and the [`order_semantics` page of the API documentation](https://docs.rs/rstsr/latest/rstsr/order_semantics/index.html#what-the-default-order-controls) is the reference for what each function does under the two orders. An explicit order in a call wins over the device default order, as in `rt::zeros(([2, 3], RowMajor, &device))`.
+The default order decides the alignment rule of broadcasting, the visit order of flattened sequences, and the memory arrangement of newly created results: creation functions, `stack`, and `concat` lay results out in that order, while an elementwise result keeps the axes contiguous in both operands and orders only the remaining axes (see [Result layout of elementwise operations](./05-arithmetics_and_broadcasting.mdx#result-layout-of-elementwise-operations)). [Row/Column Major Order Issues](../order-issue.mdx) works through the consequences, and the [`order_semantics` page of the API documentation](https://docs.rs/rstsr/latest/rstsr/order_semantics/index.html#what-the-default-order-controls) is the reference for what each function does under the two orders. An explicit order in a call wins over the device default order, as in `rt::zeros(([2, 3], RowMajor, &device))`.
 
 ## same_device is an identity check {#same-device}
 
@@ -104,12 +104,14 @@ Two distinct values with the same configuration are the same device, so you do n
 ```rust file=device_selection anchor=same_device_not_copy
 ```
 
-For the implemented host CPU device pairs (serial, Faer, and the enabled CPU BLAS device, each with itself and with the others) the buffer is re-homed and the layout is kept, whatever the two device values are. A transfer to another device family copies into a buffer owned by the target device, and `into_device` gathers the visible elements when the input layout does not cover the whole storage. The device-conversion contract itself is documented on `TensorDeviceChangeAPI` and summarized in the [NumPy-RSTSR Cheatsheet](../numpy-cheatsheet.mdx#ownership-views-and-device-conversion).
+For the implemented host CPU device pairs (serial, Faer, and the enabled CPU BLAS device, each with itself and with the others) `change_device` re-homes the buffer and keeps the layout, whatever the two device values are, and `to_device` returns a view of the same buffer. A transfer to another device family copies into a buffer owned by the target device. `into_device` always returns an owned tensor, so it gathers the visible elements when the input layout does not cover the whole storage, and the result is contiguous in the iteration order of the source. The device-conversion contract itself is documented on `TensorDeviceChangeAPI`, summarized in the [NumPy-RSTSR Cheatsheet](../numpy-cheatsheet.mdx#ownership-views-and-device-conversion), and taught with tested examples in [Tensor Structure and Ownership](./02-structure_and_ownership.mdx#tensor-and-device-conversion).
 
 ## Where to look next {#next-steps}
 
 - [Installation and Prelude Import](./00-installation.mdx): dependency setup, prelude structure, and the linking requirements of the backends.
 - [Tensor Structure and Ownership](./02-structure_and_ownership.mdx): how storage, layout, and ownership decide what an operation returns.
+- [Calling a Row-Major Algorithm from a Column-Major Program](./08-device_order_interoperability.mdx): what `set_default_order`, `change_device`, and the layout conversions change at an algorithm boundary.
+- [CPU Threading and Parallel BLAS Calls](./10-cpu_threading_and_parallel_blas.mdx): the device thread pool, the BLAS library thread pool, and calling BLAS from parallel iteration.
 - The API documentation of a function states which devices implement it; for example, see [`eigh`](https://docs.rs/rstsr/latest/rstsr/prelude/linalg/fn.eigh.html).
 - The device crate documentation linked in the table above, for backend-specific routes, requirements, and numerical behavior.
 - [Reference](../reference/index.mdx): the map between this book and the API documentation.

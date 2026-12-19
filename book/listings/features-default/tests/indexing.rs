@@ -264,3 +264,148 @@ fn example_elementwise_unchecked_not_desired() {
     // not desired: last dimension index 3 is out of bound
     // ANCHOR_END: example_elementwise_unchecked_not_desired
 }
+
+#[test]
+fn example_adv_index_gather() {
+    // ANCHOR: adv_index_gather_01
+    let a = rt::arange(24).into_shape([4, 3, 2]);
+    // one isize index tensor on axis 0 and one host list on axis 1
+    let i: Tensor<isize, DeviceFaer, IxD> = rt::asarray(vec![3_isize, 1]);
+    let b: TensorCow<'_, i32, DeviceFaer, IxD> = rt::array_index(&a, (&i, [2, 0]));
+    assert_eq!(b.shape(), &[2, 2]);
+    assert!(b.is_owned());
+    assert_ne!(a.raw().as_ptr(), b.raw().as_ptr());
+    assert_eq!(a.shape(), &[4, 3, 2]);
+    assert_eq!(a.to_shape([-1]).to_vec(), (0..24).collect::<Vec<_>>());
+    println!("{:?}", b.shape());
+    println!("{:}", b);
+    // output:
+    // [2, 2]
+    // [[ 22 23]
+    //  [ 6 7]]
+    // ANCHOR_END: adv_index_gather_01
+}
+
+#[test]
+fn example_adv_index_mixed() {
+    // ANCHOR: adv_index_mixed_01
+    let a = rt::arange(36).into_shape([4, 3, 3]);
+    // shapes [2, 1] and [1, 3] broadcast to [2, 3]
+    let i: Tensor<isize, DeviceFaer, IxD> = rt::asarray(vec![0_isize, 2]).into_shape([2, 1]);
+    let j: Tensor<isize, DeviceFaer, IxD> = rt::asarray(vec![1_isize, 0, 2]).into_shape([1, 3]);
+    // range 1..3 on axis 0; the broadcast block indexes axes 1 and 2
+    let b = rt::array_index(&a, (1..3, &i, &j));
+    assert_eq!(b.shape(), &[2, 2, 3]);
+    assert_eq!(b.to_shape([-1]).to_vec(), vec![10, 9, 11, 16, 15, 17, 19, 18, 20, 25, 24, 26]);
+    println!("{:?}", b.shape());
+    println!("{:}", b);
+    // output:
+    // [2, 2, 3]
+    // [[[ 10 9 11]
+    //   [ 16 15 17]]
+    //
+    //  [[ 19 18 20]
+    //   [ 25 24 26]]]
+    // ANCHOR_END: adv_index_mixed_01
+}
+
+#[test]
+fn example_adv_index_bool() {
+    // ANCHOR: adv_index_bool_01
+    let x = rt::arange(12).into_shape([3, 4]);
+    // a 1-D mask keeps the rows where it is true
+    let rows = rt::tensor_from_nested!([true, false, true]);
+    let selected_rows = rt::array_index(&x, &rows);
+    assert_eq!(selected_rows.shape(), &[2, 4]);
+    assert_eq!(selected_rows.to_shape([-1]).to_vec(), vec![0, 1, 2, 3, 8, 9, 10, 11]);
+    // a 2-D mask consumes both axes and adds one count dimension
+    let mask =
+        rt::tensor_from_nested!(
+            [[true, false, true, false], [false, false, false, true], [false, false, true, false],]
+        );
+    let flat = rt::array_index(&x, &mask);
+    assert_eq!(flat.shape(), &[4]);
+    assert_eq!(flat.to_vec(), vec![0, 2, 7, 10]);
+    // mask_select selects the same positions directly
+    let direct = rt::mask_select(&x, &mask);
+    assert_eq!(direct.shape(), &[4]);
+    assert_eq!(direct.to_vec(), vec![0, 2, 7, 10]);
+    println!("{:?}", selected_rows.shape());
+    println!("{:}", selected_rows);
+    println!("{:?}", flat.shape());
+    println!("{:}", flat);
+    // output:
+    // [2, 4]
+    // [[ 0 1 2 3]
+    //  [ 8 9 10 11]]
+    // [4]
+    // [ 0 2 7 10]
+    // ANCHOR_END: adv_index_bool_01
+}
+
+#[test]
+fn example_adv_index_assign() {
+    // ANCHOR: adv_index_assign_01
+    let mut a = rt::arange(12).into_shape([3, 4]);
+    // write 10 and 20 at the zipped positions (0, 1) and (2, 3)
+    let values = rt::tensor_from_nested!([10, 20]);
+    rt::array_index_assign(&mut a, ([0, 2], [1, 3]), &values);
+    assert_eq!(a.shape(), &[3, 4]);
+    assert_eq!(a.to_shape([-1]).to_vec(), vec![0, 10, 2, 3, 4, 5, 6, 7, 8, 9, 10, 20]);
+    println!("{:}", a);
+    // output:
+    // [[ 0 10 2 3]
+    //  [ 4 5 6 7]
+    //  [ 8 9 10 20]]
+    // ANCHOR_END: adv_index_assign_01
+}
+
+#[test]
+fn example_adv_index_order() {
+    // ANCHOR: adv_index_order_01
+    let mut dev_row = DeviceFaer::default();
+    dev_row.set_default_order(RowMajor);
+    let mut dev_col = DeviceFaer::default();
+    dev_col.set_default_order(ColMajor);
+
+    // the same logical tensor x[i, j, k] = 12 i + 4 j + k on both devices
+    let x_row = rt::arange((24, &dev_row)).into_shape([2, 3, 4]);
+    let x_col = x_row.to_device(&dev_col);
+    assert_eq!(x_row.device().default_order(), RowMajor);
+    assert_eq!(x_col.device().default_order(), ColMajor);
+
+    // the same two index arrays, separated by the slice "..": the run is displaced
+    let rows = [1, 0];
+    let cols = [3, 2];
+    let out_row = rt::array_index(&x_row, (&rows, .., &cols));
+    let out_col = rt::array_index(&x_col, (&rows, .., &cols));
+    assert_eq!(out_row.shape(), &[2, 3]);
+    assert_eq!(out_col.shape(), &[3, 2]);
+    // RowMajor puts the broadcast block at the front: out[idx, j] = x[rows[idx], j, cols[idx]]
+    assert_eq!(out_row[[0, 0]], 15);
+    assert_eq!(out_row[[0, 1]], 19);
+    assert_eq!(out_row[[0, 2]], 23);
+    assert_eq!(out_row[[1, 0]], 2);
+    assert_eq!(out_row[[1, 1]], 6);
+    assert_eq!(out_row[[1, 2]], 10);
+    // ColMajor moves it to the back: out[j, idx] = x[rows[idx], j, cols[idx]]
+    assert_eq!(out_col[[0, 0]], 15);
+    assert_eq!(out_col[[0, 1]], 2);
+    assert_eq!(out_col[[1, 0]], 19);
+    assert_eq!(out_col[[1, 1]], 6);
+    assert_eq!(out_col[[2, 0]], 23);
+    assert_eq!(out_col[[2, 1]], 10);
+    println!("RowMajor: {:?}", out_row.shape());
+    println!("{:}", out_row);
+    println!("ColMajor: {:?}", out_col.shape());
+    println!("{:}", out_col);
+    // output:
+    // RowMajor: [2, 3]
+    // [[ 15 19 23]
+    //  [ 2 6 10]]
+    // ColMajor: [3, 2]
+    // [[ 15 2]
+    //  [ 19 6]
+    //  [ 23 10]]
+    // ANCHOR_END: adv_index_order_01
+}

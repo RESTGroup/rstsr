@@ -1,0 +1,121 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+import useBaseUrl from '@docusaurus/useBaseUrl';
+
+# Calling a Row-Major Algorithm from a Column-Major Program
+
+RSTSR decides row-major or column-major behavior at run time, on a device value. A program that works in column-major can therefore call an algorithm that works in row-major, and return to column-major afterwards, without rebuilding either side. This page shows what each tool does at that boundary, what it preserves, and what it does not do.
+
+The tools are easy to confuse, so name them first:
+
+| Tool | What it changes | What it does not change |
+| --- | --- | --- |
+| `set_default_order` on a device value | the order used by later creations and results on that device value | existing tensors, and the device value stored inside them |
+| `change_device` / `to_device` | which device value a tensor is stored with | the layout of the tensor and its logical values: the result layout is the input layout, never the target device default order |
+| `into_device` | which device value a tensor is stored with, and always an owned result | the logical values; the layout is kept, or replaced by a contiguous gather when the input layout does not cover its storage |
+| `to_contig` / `into_contig` with a `FlagOrder` | the memory arrangement of an existing tensor | the logical values of the tensor |
+| `to_layout` with a layout value | the strides of an existing tensor | the logical values of the tensor |
+
+Only explicit layout conversion and gathering forms can rearrange element storage. The other rows change configuration, not logical values. Any of the three device-move forms may copy elements when the route requires another representation, for example a transfer to another device family; `into_device` additionally gathers the visible elements when a partial layout does not cover its storage.
+
+Throughout this page, "a result follows the device value" abbreviates two rules: creation functions, `stack`, and `concat` lay a new result out in the device default order, while an elementwise result keeps the axes that are contiguous in both operands and orders only the remaining axes by the device default order (see [Result layout of elementwise operations](./05-arithmetics_and_broadcasting.mdx#result-layout-of-elementwise-operations)).
+
+The listings on this page are CPU-only (`DeviceFaer` from `rstsr-core`). Device-specific conversion routes belong to the API documentation of each device crate.
+
+## The journey {#the-journey}
+
+The situation is a column-major main program that calls a row-major algorithm:
+
+1. The main program owns a device value configured as column-major and creates its tensors with it.
+2. The algorithm expects tensors stored with a row-major device value, so the tensor has to cross that boundary.
+3. The algorithm returns a result, which crosses back to the caller's device value.
+4. The caller continues in column-major.
+
+The whole journey fits in one listing:
+
+```rust file=device_order_interop anchor=order_interop_02
+```
+
+Three things are worth reading out of it.
+
+- **Crossing.** `change_device` re-homes the tensor onto the row-major device value. On the implemented host CPU device pairs it keeps the buffer, the layout, and the logical values; what changes is the device value stored with the tensor, which is what the compatibility guard looks at.
+- **Working inside the algorithm.** The tensor that enters the algorithm is still column-major in memory and still carries the values the caller created. Inside the algorithm, new tensors are created in the row-major order and elementwise results follow the rule above, so with these operands the algorithm produces a row-major result.
+- **Returning.** Coming back is the same operation in the other direction, and it does not modify the caller's device value. The returned tensor keeps the layout the algorithm produced and the values it produced; only the device value changes. New work in the caller is column-major again, because the caller's device value was never modified.
+
+`change_device` consumes its input and returns the representation that the device pair provides: the same kind inside one device family, and an owned buffer on the target device for a transfer. In the listing above the input is owned and the route stays inside one device family, so the result is owned as well; a view input on such a route stays a view. `to_device` borrows its input and returns a view of the source inside one device family, or an owned copy for a transfer. `into_device` always returns an owned tensor and gathers the visible elements when the layout does not cover the whole storage. The exact contract is documented on `TensorDeviceChangeAPI`; [Tensor Structure and Ownership](./02-structure_and_ownership.mdx#tensor-and-device-conversion) works through the ownership and copy behavior of the three forms.
+
+## Changing the order of a device value {#set-default-order}
+
+`set_default_order` changes the order that a device value applies to work done after the call. It does not touch tensors that already exist: a tensor stores the device value it was created with, and its layout was fixed at creation.
+
+```rust file=device_order_interop anchor=order_interop_01
+```
+
+Three facts in that listing matter at a boundary:
+
+- Tensors created before the call keep their column-major layout and the column-major device value stored inside them.
+- Tensors created after the call use the new order.
+- The same flat sequence of numbers produces different logical values under the two orders, because the order decides how the sequence fills the shape. This is a property of creation, and no later conversion reconstructs the other reading.
+
+If you want a row-major algorithm, the cleanest arrangement is a second device value with its own order, rather than mutating one that other tensors already use.
+
+## When the layout itself must change {#layout-change}
+
+Sometimes the boundary is not enough. If the next operation needs a specific memory arrangement, convert the existing tensor explicitly:
+
+- `to_contig(order)` and `into_contig(order)` take a runtime `FlagOrder` and produce a tensor contiguous in that order.
+- `to_layout(layout)` takes a layout value, so it can express strides that are neither c-contiguous nor f-contiguous.
+
+`to_contig` and `to_layout` return a view when the tensor already has the requested layout, and copy otherwise. `into_contig` returns an owned tensor instead: it moves the buffer of an owned tensor that is already contiguous in the requested order, and copies otherwise (a view input always copies).
+
+```rust file=device_order_interop anchor=order_interop_04
+```
+
+The conversion preserves logical values: element `[0, 1]` is the same number before and after. What changes is the memory arrangement, and with it the strides.
+
+## Why the boundary is not a conversion {#not-a-conversion}
+
+A frequent expectation is that moving a tensor to a row-major device turns it into the tensor that a row-major creation would have produced. It does not.
+
+```rust file=device_order_interop anchor=order_interop_05
+```
+
+The crossing keeps the same buffer, the same strides, and the same logical values. Creating the same flat sequence under the row-major order gives different values at the same indices, because creation reads the sequence in the other direction. The two tensors are two different readings of one sequence, and no device move converts one into the other. Only an explicit layout conversion rearranges memory, and it does so while preserving the logical values.
+
+## Device compatibility is not a layout prohibition {#guard}
+
+Operations between row-major and column-major tensors are not prohibited. The guard in binary operations checks `same_device`, which compares device configuration (default order, and for the threaded devices the thread count), not tensor layout:
+
+```rust file=device_order_interop anchor=order_interop_06
+```
+
+Two tensors with different layouts on one device value combine without complaint. Their result is laid out by the elementwise rule above; no axis is contiguous in both operands here, so the result takes the column-major default order. The refusal appears when the two device values are not the same device:
+
+```rust file=device_order_interop anchor=order_interop_06_panics ferris=panics
+```
+
+Layout can still cause a failure, but through a different rule and with a different error. Broadcasting aligns axes according to the default order of the device value, so shapes that align under one order do not align under the other:
+
+```rust file=device_order_interop anchor=order_interop_06_layout_panics ferris=panics
+```
+
+The two failures are worth keeping apart when you read an error message: `DeviceMismatch` means the device values differ, `InvalidLayout` means the shapes do not broadcast under the order in force.
+
+## Choosing the right tool {#choosing}
+
+- You want later work on a device value to use the other order: `set_default_order`, and remember that existing tensors keep their layout.
+- You want a tensor to be usable by code that expects another device value: `change_device` for an owned tensor, `to_device` for a view, `into_device` when you want an owned result and can accept a gather.
+- You want the memory arrangement of an existing tensor to change: `to_contig` / `into_contig` with a `FlagOrder`, or `to_layout` with a layout value.
+- You want the values that the other creation order would have produced: recreate the tensor from its data. No conversion produces them.
+
+## Where to look next {#next-steps}
+
+- [Choosing and Configuring a Device](./07-device_selection.mdx): device types, device values, default order, and `same_device`.
+- [Row/Column Major Order Issues](../order-issue.mdx): how the two orders change reshape, broadcasting, and results.
+- [Tensor Structure and Ownership](./02-structure_and_ownership.mdx#tensor-and-device-conversion): ownership and copying in tensor and device conversion.
+- The API documentation of each device crate, for the conversion routes a backend implements.

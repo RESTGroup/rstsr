@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-17
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -89,6 +89,48 @@ An example for tensor ownership conversion follows:
 
 ```rust file=structure_and_ownership anchor=tensor_ownership
 ```
+
+### Tensor and device conversion {#tensor-and-device-conversion}
+
+Three extension methods move a tensor to another device value. Each takes the target device value as an argument, and each has a fallible `_f` form that returns the same kind of result inside a `Result`:
+
+- `to_device` borrows the source and returns what the target device can keep for a borrowed tensor, which is a view on the host CPU pairs.
+- `change_device` consumes the source and returns the matching ownership on the target device.
+- `into_device` consumes the source and always returns an owned tensor.
+
+```rust file=structure_and_ownership anchor=device_conv_01
+```
+
+Whether elements are copied depends on the device pair, the form, and the layout of the input. There is no shortcut of the form "same device means no copy" or "another device means a copy":
+
+```rust file=structure_and_ownership anchor=device_conv_02
+```
+
+`same_device` answers a different question: are two device values interchangeable for an operation that combines tensors? It compares configuration (the default order, and for the threaded devices the thread count), never data. A conversion between two device values that are not the same device can therefore avoid copying, while a conversion that stays on one device can still copy:
+
+```rust file=structure_and_ownership anchor=device_conv_03
+```
+
+Shape, element type, and logical values survive every form. The layout survives when the target device keeps the same representation. When `into_device` has to gather the visible elements into a new buffer, the result is contiguous in the iteration order of the source, and the default order of the target device is not imposed on it:
+
+```rust file=structure_and_ownership anchor=device_conv_04
+```
+
+Three routes move data out of a tensor, and they are not interchangeable:
+
+- `to_vec` and `into_vec` gather a 1-D tensor into a host `Vec<T>`; the borrowing form copies, and the consuming form moves the buffer when the layout covers the whole storage.
+- `to_raw` (with the fallible `to_raw_f`) and `into_raw` give the raw buffer of the backend, which is `Vec<T>` on the CPU devices.
+- The tensor-to-tensor methods above accept any rank and keep the layout.
+
+```rust file=structure_and_ownership anchor=device_conv_05
+```
+
+The device edges that exist are a property of each backend. On CPU, the serial device, the Faer device, and an enabled CPU BLAS device convert to and from each other and to themselves. A backend that implements conversions only with the serial and Faer devices is reached from a CPU BLAS device through one of those CPU devices:
+
+```rust file=structure_and_ownership anchor=device_conv_06
+```
+
+The examples here are CPU-only. The edge list of a backend, and any statement about GPU execution, belong to the documentation of that device crate. [Calling a Row-Major Algorithm from a Column-Major Program](./08-device_order_interoperability.mdx) applies these methods to the case where the two device values differ in default order, and [Predicting Results and Choosing Signatures](./09-ownership_and_signature_techniques.mdx) covers the ownership rules in general.
 
 ### Tensor and `Vec<T>` conversion
 
