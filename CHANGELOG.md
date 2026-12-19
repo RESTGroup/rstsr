@@ -1,5 +1,65 @@
 # Changelog
 
+## v0.11.0 -- 2026-12-19
+
+The stable 0.11.0 release adds the HIP/ROCm backend, broadens CUDA/HIP
+array-API coverage, and lands the documentation revamp.
+
+API breaking changes
+
+- `unraveled_argmin_axes` / `unraveled_argmax_axes` (and `_with_args`) return
+  `Vec<Tensor<usize, B, IxD>>`, one coordinate tensor per reduced axis in
+  caller order. (RESTGroup/rstsr#218)
+
+API breaking changes (user should not feel that)
+
+- CUDA/HIP explicit-dtype reductions take the CPU's `DTypeCastAPI` bound, so
+  complex-to-real accumulation fails at compile time. (RESTGroup/rstsr#209)
+
+New features
+
+- `rstsr-hip`: HIP/ROCm backend sharing the CUDA implementation through
+  hiprc, with hipBLAS/hipBLASLt, hipRTC kernels, hipSOLVER linalg, optional
+  hipTensor, `hip`/`hiptensor` facade features and `rt::hip`; requires Rust
+  1.88. (RESTGroup/rstsr#208)
+- CUDA/HIP array-API coverage: sorting, searching, set, indexing/mask,
+  reduction/scan and linalg entries; mixed-dtype promotion for binary and
+  special functions; wider matmul and `cross` layouts.
+  (RESTGroup/rstsr#201–#204, #206, #209–#211, #215–#223, #225)
+
+Behavior change
+
+- Mixed-dtype naive matmul emits one stderr notice per backend per process.
+  (RESTGroup/rstsr#217)
+
+Bug Fix
+
+- `vecdot` empty results and output order, floating `min`/`max` ±inf
+  identities, `include_initial` scans on reversed/stepped views,
+  `mask_select`/`mask_fill` and assignment bounds,
+  `take_along_axis`/`put_along_axis` broadcasting, `unpack_tri` Hermitian
+  diagonal, and large Rayon arg-axis reductions. (RESTGroup/rstsr#201, #203,
+  #206, #210, #216, #218, #220, #224)
+- CUDA/HIP: `solve_symmetric` pivot ordering, signed integer division and
+  floor-division guards, cross-ordinal `to_device`, matmul dtype validation
+  and complex `sign`, and `index_put` duplicate ordering. (RESTGroup/rstsr#205,
+  #208, #211, #212, #216, #217)
+- `ExpmAPI` and `PinvResult` are re-exported from the public linalg prelude.
+  (commit 4b63928c)
+
+Documentation
+
+- Documentation revamp: English and zh-hans book rebuilt with quickstart,
+  installation, device-selection, CUDA/HIP stream and tensor technique guides,
+  a rewritten NumPy cheatsheet and `llms.txt`; core and linalg API docs
+  migrated to adaptive overloads with tested examples. (commits
+  398fc348..91cb48c8)
+
+Dev infrastructure
+
+- Serial device-test policy and HIP CI; OpenBLAS arm64 NEON pin.
+  (RESTGroup/rstsr#207, #208)
+
 ## v0.11.0-alpha.1 -- 2026-12-15
 
 New device backends (`rstsr-cuda`, `rstsr-accelerate`) and the BLAS linalg
