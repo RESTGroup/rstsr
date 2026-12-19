@@ -10,7 +10,7 @@ pub mod rstsr_traits {
     //! Re-exports the dispatch traits, one per linalg family.
     pub use crate::traits_def::{
         ChoFactorAPI, ChoSolveAPI, CholeskyAPI, CoshmAPI, CosmAPI, DetAPI, EigAPI, EighAPI, EigvalsAPI, EigvalshAPI,
-        FractionalMatrixPowerAPI, FunmAPI, InvAPI, LdlAPI, LogmAPI, LstsqAPI, LuAPI, LuFactorAPI, LuSolveAPI,
+        ExpmAPI, FractionalMatrixPowerAPI, FunmAPI, InvAPI, LdlAPI, LogmAPI, LstsqAPI, LuAPI, LuFactorAPI, LuSolveAPI,
         MatrixNormAPI, MatrixPowerAPI, MatrixRankAPI, PinvAPI, QrAPI, SLogDetAPI, SVDvalsAPI, SchurAPI, SinhmAPI,
         SinmAPI, SolveGeneralAPI, SolveSymmetricAPI, SolveTriangularAPI, SqrtmAPI, TanhmAPI, TanmAPI, VectorNormAPI,
         SVDAPI,
@@ -36,7 +36,8 @@ pub mod rstsr_structs {
     //! Re-exports the result, argument, and builder types of the linalg families.
     pub use crate::traits_def::{
         ChoFactorResult, EigResult, EigSide, EighArgs, EighArgs_, EighArgs_Builder, EighResult, Homogeneous, LdlResult,
-        LstsqResult, LuFactorResult, LuResult, MatrixFunctionResult, MatrixNormArgs, MatrixRankRtol, NormOrd, PinvRtol,
-        QrMode, QrResult, SLogDetResult, SVDArgs, SVDArgs_, SVDArgs_Builder, SVDResult, SchurResult, VectorNormArgs,
+        LstsqResult, LuFactorResult, LuResult, MatrixFunctionResult, MatrixNormArgs, MatrixRankRtol, NormOrd,
+        PinvResult, PinvRtol, QrMode, QrResult, SLogDetResult, SVDArgs, SVDArgs_, SVDArgs_Builder, SVDResult,
+        SchurResult, VectorNormArgs,
     };
 }

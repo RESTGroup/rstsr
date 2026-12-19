@@ -9,14 +9,12 @@
 //!
 //! `pinv` exists on both `DeviceFaer` and `DeviceOpenBLAS`. The two-argument
 //! `pinv((a, rtol))` with a [`PinvRtol`] tolerance exists only on `DeviceFaer`;
-//! the CPU BLAS device takes `pinv(&a)` or `pinv((a, atol, rtol))`. `PinvResult`
-//! is not re-exported through `rstsr::prelude::linalg`, so it is imported from
-//! `rstsr_linalg_traits::traits_def` here.
+//! the CPU BLAS device takes `pinv(&a)` or `pinv((a, atol, rtol))`. Both
+//! `PinvResult` and `PinvRtol` are imported through `rstsr::prelude::linalg`.
 
-use rstsr::prelude::linalg::PinvRtol;
+use rstsr::prelude::linalg::{PinvResult, PinvRtol};
 use rstsr::prelude::*;
 use rstsr_core::prelude_dev::RSTSRError;
-use rstsr_linalg_traits::traits_def::PinvResult;
 
 /// Shape-checked `rt::allclose`.
 macro_rules! assert_allclose {
