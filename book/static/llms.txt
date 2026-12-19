@@ -2,7 +2,7 @@
 
 > RSTSR is an n-dimensional tensor toolkit for scientific computing in native Rust. This file is a routing index for AI coding assistants and agents: it points to the canonical RSTSR documentation instead of copying it.
 
-The book at <https://restgroup.github.io/rstsr/> tracks the current development documentation, so a book page may describe work that is not in the published crates yet. Rustdoc on docs.rs is built from a published release, and a `latest` docs.rs link may therefore refer to a different version from the one the book describes. For current version requirements and pre-release resolution, see [Installation and Prelude Import](https://restgroup.github.io/rstsr/docs/fundamentals/installation).
+The book at <https://restgroup.github.io/rstsr/> tracks the current development documentation, so a book page may describe work that is not in the published crates yet. Rustdoc on docs.rs is built from a published release, and a `latest` docs.rs link may therefore refer to a different version from the one the book describes. For current version requirements and Cargo dependency resolution, see [Installation and Prelude Import](https://restgroup.github.io/rstsr/docs/fundamentals/installation).
 
 HTML comments identify each entry's repository-relative source.
 

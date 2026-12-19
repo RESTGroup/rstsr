@@ -2,7 +2,7 @@
 description: ""
 rstsr_meta:
   date: 2026-12-19
-  rstsr_version: "0.11.0-alpha.1"
+  rstsr_version: "0.11.0"
 ---
 
 # 安装与库导入
@@ -12,10 +12,8 @@ rstsr_meta:
 如果您仅仅是想尝试 RSTSR 库，并实现一些简单的运算，那么在您的项目中，向 `Cargo.toml` 文件加一行：
 
 ```toml
-rstsr = { version = "0.11.0-alpha.1" }  # 该版本未必是最新版本
+rstsr = { version = "0.11.0" }  # 该版本未必是最新版本
 ```
-
-0.11 目前以预发布版本发布。Cargo 只有在依赖要求中明确写出预发布版本时才会解析到它，因此这里完整写出了预发布版本号。
 
 随后在程序中，引入一行库导入：
 
@@ -171,7 +169,7 @@ println!("cargo:rustc-link-lib=gomp");
 如果用户链接的 OpenBLAS 以 pthread 编译、且不希望链接任何 OpenMP 运行时，可以关闭默认 feature：
 
 ```toml
-rstsr-openblas = { version = "0.11.0-alpha.1", default-features = false, features = ["linalg"] }
+rstsr-openblas = { version = "0.11.0", default-features = false, features = ["linalg"] }
 ```
 
 需要注意，cargo 的 feature 统一是全局性的：只要构建图中任一 crate 开启了 `rstsr-openblas` 的默认 feature，整个构建就会启用 `openmp`。完整的兼容性矩阵（OpenBLAS 编译方式 × feature × 链接配置，已针对两种方式编译的 OpenBLAS 0.3.34 验证）见 [`rstsr-openblas` 的文档](https://docs.rs/rstsr-openblas)。
@@ -189,7 +187,7 @@ rstsr-openblas = { version = "0.11.0-alpha.1", default-features = false, feature
 
 ```toml
 [dependencies]
-rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg"] }
+rstsr = { version = "0.11.0", features = ["openblas", "linalg"] }
 ```
 
 `openblas` 启用该设备及其设备类型 `DeviceOpenBLAS`；`linalg` 启用 `rt::linalg`，并把 `linalg` 转发给设备库。`rstsr` 的默认 feature 会为设备库开启 `openmp`，其代价见上文 `rstsr-openblas` 一节。
@@ -218,7 +216,7 @@ fn main() {
 
   ```toml
   [dependencies]
-  rstsr = { version = "0.11.0-alpha.1", default-features = false, features = ["std", "openblas", "linalg"] }
+  rstsr = { version = "0.11.0", default-features = false, features = ["std", "openblas", "linalg"] }
   ```
 
   feature 统一是可加的：一旦整合库的默认 feature 已经启用了 `openmp`，再直接依赖 `rstsr-openblas` 也无法把它关掉。
@@ -227,7 +225,7 @@ fn main() {
 
   ```toml
   [dependencies]
-  rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg", "dynamic_loading"] }
+  rstsr = { version = "0.11.0", features = ["openblas", "linalg", "dynamic_loading"] }
   ```
 
   此时不需要 `build.rs`，也不需要任何链接语句：绑定库会在第一次调用时打开该库，搜索 `LD_LIBRARY_PATH`（Linux）、`DYLD_LIBRARY_PATH`（macOS）或 `PATH`（Windows），也可以用 `RSTSR_DYLOAD_OPENBLAS`（或 `RSTSR_DYLOAD`）指定路径。该库文档说明，此时包括 OpenMP 符号在内的一切都在运行期解析。
@@ -257,7 +255,7 @@ fn main() {
 
 ```toml
 [dependencies]
-rstsr = { version = "0.11.0-alpha.1", features = ["cuda", "linalg"] }
+rstsr = { version = "0.11.0", features = ["cuda", "linalg"] }
 ```
 
 - **版本来源。** 只要启用了 `cuda`，`rstsr` 的默认 feature 就会转发 `cuda-version-from-build-system`。优先级依次为 `CUDARC_CUDA_VERSION`（使用 `cudarc` 的写法，例如 `12060` 表示 CUDA 12.6）、显式的 `cuda-XXXXX` feature、构建系统。只有构建系统这一来源才会执行 `nvcc --version`，因此仅当前两者都未设置时，才需要 `nvcc` 位于 `PATH` 上。三者都没有时（这包括使用 `default-features = false` 且既未指定 pin、也未加回 `cuda-version-from-build-system` 的情况），构建会在该构建脚本中失败。
@@ -271,7 +269,7 @@ rstsr = { version = "0.11.0-alpha.1", features = ["cuda", "linalg"] }
 
 ```toml
 [dependencies]
-rstsr = { version = "0.11.0-alpha.1", features = ["hip", "linalg"] }
+rstsr = { version = "0.11.0", features = ["hip", "linalg"] }
 ```
 
 - **Rust 版本。** 该构建需要 Rust 1.88，因为 `hiprc 0.2.1` 要求这一版本；工作区其余部分仍为 1.82。

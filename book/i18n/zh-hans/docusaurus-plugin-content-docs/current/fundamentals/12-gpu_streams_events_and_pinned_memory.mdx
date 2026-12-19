@@ -2,7 +2,7 @@
 description: ""
 rstsr_meta:
   date: 2026-12-19
-  rstsr_version: "0.11.0-alpha.1"
+  rstsr_version: "0.11.0"
 ---
 
 # CUDA 与 HIP 的流、事件与锁页内存
@@ -13,7 +13,7 @@ rstsr_meta:
 
 :::info 本页示例的验证方式
 
-本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0-alpha.1 构建。本页的 11 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_streams_events -- --test-threads=1`，使用 stable Rust 1.100.1；11 个示例所显示的输出块全部与该次运行捕获的输出一致。同样的 11 个测试随后在 CUDA 上实际执行 (NVIDIA 主机，一块 GeForce RTX 5070 Laptop GPU，驱动 595.112.07)：`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events -- --test-threads=1`，使用 stable Rust 1.100.0；该次运行报告 11 个测试通过。CUDA 主机上只有一块可见的 GPU，因此双设备示例提前返回，其双设备路径在那里没有被实际验证；其余 10 个测试在设备 0 上运行，它们的 10 个输出块与 CUDA 运行捕获的输出一致。本页没有任何只属于 HIP 的示例。[CUDA 与 HIP 对照](#cuda-and-hip) 一节列出的后端差异来自源码阅读，未被这些示例实际验证。
+本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0 构建。本页的 11 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_streams_events -- --test-threads=1`，使用 stable Rust 1.100.1；11 个示例所显示的输出块全部与该次运行捕获的输出一致。同样的 11 个测试随后在 CUDA 上实际执行 (NVIDIA 主机，一块 GeForce RTX 5070 Laptop GPU，驱动 595.112.07)：`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events -- --test-threads=1`，使用 stable Rust 1.100.0；该次运行报告 11 个测试通过。CUDA 主机上只有一块可见的 GPU，因此双设备示例提前返回，其双设备路径在那里没有被实际验证；其余 10 个测试在设备 0 上运行，它们的 10 个输出块与 CUDA 运行捕获的输出一致。本页没有任何只属于 HIP 的示例。[CUDA 与 HIP 对照](#cuda-and-hip) 一节列出的后端差异来自源码阅读，未被这些示例实际验证。
 
 :::
 

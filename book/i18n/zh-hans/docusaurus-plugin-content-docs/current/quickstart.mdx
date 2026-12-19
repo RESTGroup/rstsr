@@ -3,7 +3,7 @@ sidebar_label: 快速入门
 sidebar_position: 3
 rstsr_meta:
   date: 2026-12-18
-  rstsr_version: "0.11.0-alpha.1"
+  rstsr_version: "0.11.0"
 ---
 
 # 快速入门
@@ -15,10 +15,10 @@ rstsr_meta:
 在您的项目的 `Cargo.toml` 中加入 RSTSR：
 
 ```toml
-rstsr = { version = "0.11.0-alpha.1" }
+rstsr = { version = "0.11.0" }
 ```
 
-0.11 目前是预发布版本，因此依赖要求中需要完整写出该版本号。随后在程序中以 `use rstsr::prelude::*;` 导入 prelude，并通过 `rt::` 调用函数，例如 `rt::asarray` 或 `rt::arange`。
+随后在程序中以 `use rstsr::prelude::*;` 导入 prelude，并通过 `rt::` 调用函数，例如 `rt::asarray` 或 `rt::arange`。
 
 下面的例子不需要其他设置。默认的 cargo feature 提供了默认的 Faer CPU 设备，因此不需要显式指定设备、BLAS feature 或 `build.rs`。
 

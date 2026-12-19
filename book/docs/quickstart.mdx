@@ -3,7 +3,7 @@ sidebar_label: Quickstart
 sidebar_position: 3
 rstsr_meta:
   date: 2026-12-18
-  rstsr_version: "0.11.0-alpha.1"
+  rstsr_version: "0.11.0"
 ---
 
 # Quickstart
@@ -15,10 +15,10 @@ This page walks through one complete first run: add the dependency, build a smal
 Add RSTSR to the `Cargo.toml` of your project:
 
 ```toml
-rstsr = { version = "0.11.0-alpha.1" }
+rstsr = { version = "0.11.0" }
 ```
 
-Version 0.11 is currently a pre-release, so the requirement names it in full. Then import the prelude in your program with `use rstsr::prelude::*;`, and call functions through `rt::`, for example `rt::asarray` or `rt::arange`.
+Then import the prelude in your program with `use rstsr::prelude::*;`, and call functions through `rt::`, for example `rt::asarray` or `rt::arange`.
 
 The example below needs nothing else. The default cargo features provide the default Faer CPU device, so you do not need an explicit device, a BLAS feature, or a `build.rs` for it.
 

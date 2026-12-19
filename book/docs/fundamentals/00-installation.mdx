@@ -2,7 +2,7 @@
 description: ""
 rstsr_meta:
   date: 2026-12-19
-  rstsr_version: "0.11.0-alpha.1"
+  rstsr_version: "0.11.0"
 ---
 
 # Installation and Prelude Import
@@ -13,10 +13,8 @@ If you just want to try out the RSTSR library and perform some simple operations
 
 ```toml
 # This version may not be the latest version.
-rstsr = { version = "0.11.0-alpha.1" }
+rstsr = { version = "0.11.0" }
 ```
-
-Version 0.11 is currently published as a pre-release. Cargo only resolves a pre-release when the requirement names one explicitly, so the pre-release version is written out in full here.
 
 Then, include the following line in your program to import the library:
 
@@ -174,7 +172,7 @@ Alternatively, include these libraries in the `RUSTFLAGS` environment variable.
 If your OpenBLAS is built with pthread and you do not want to link any OpenMP runtime, disable the default features:
 
 ```toml
-rstsr-openblas = { version = "0.11.0-alpha.1", default-features = false, features = ["linalg"] }
+rstsr-openblas = { version = "0.11.0", default-features = false, features = ["linalg"] }
 ```
 
 Note that cargo feature unification is graph-global: if any other crate in your build enables `rstsr-openblas` default features, `openmp` is enabled for the whole build. For the full compatibility matrix (OpenBLAS build × feature × link setup, verified against OpenBLAS 0.3.34 built both ways), see the readme of [`rstsr-openblas`](https://docs.rs/rstsr-openblas).
@@ -192,7 +190,7 @@ Two questions decide your setup: which cargo features to name, and whether you h
 
 ```toml
 [dependencies]
-rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg"] }
+rstsr = { version = "0.11.0", features = ["openblas", "linalg"] }
 ```
 
 `openblas` enables the device and its device type `DeviceOpenBLAS`; `linalg` enables `rt::linalg` and forwards `linalg` to the device crate. The default features of `rstsr` add `openmp` on the device crate, with the consequences described in the `rstsr-openblas` section above.
@@ -222,7 +220,7 @@ Points to check when this does not link or does not run:
 
   ```toml
   [dependencies]
-  rstsr = { version = "0.11.0-alpha.1", default-features = false, features = ["std", "openblas", "linalg"] }
+  rstsr = { version = "0.11.0", default-features = false, features = ["std", "openblas", "linalg"] }
   ```
 
   Feature unification is additive, so a direct `rstsr-openblas` dependency cannot switch `openmp` off once the default features of the facade enabled it.
@@ -231,7 +229,7 @@ Points to check when this does not link or does not run:
 
   ```toml
   [dependencies]
-  rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg", "dynamic_loading"] }
+  rstsr = { version = "0.11.0", features = ["openblas", "linalg", "dynamic_loading"] }
   ```
 
   With it, no `build.rs` and no link line is needed: the bindings open the library on the first call, searching `LD_LIBRARY_PATH` (Linux), `DYLD_LIBRARY_PATH` (macOS) or `PATH` (Windows), and `RSTSR_DYLOAD_OPENBLAS` (or `RSTSR_DYLOAD`) overrides the path. The crate documents that everything, including the OpenMP symbols, is then resolved at run time.
@@ -261,7 +259,7 @@ The wiring is the same, the backend feature plus `linalg`. The libraries are not
 
 ```toml
 [dependencies]
-rstsr = { version = "0.11.0-alpha.1", features = ["cuda", "linalg"] }
+rstsr = { version = "0.11.0", features = ["cuda", "linalg"] }
 ```
 
 - **Version source.** The default features of `rstsr` forward `cuda-version-from-build-system` whenever `cuda` is on. The precedence is `CUDARC_CUDA_VERSION` (in the `cudarc` spelling, for example `12060` for CUDA 12.6), then an explicit `cuda-XXXXX` feature, then the build system. Only the build-system source calls `nvcc --version`, so `nvcc` has to be on `PATH` only when neither of the first two is set. With none of the three, which includes `default-features = false` without a pin and without `cuda-version-from-build-system` added back, the build fails inside that build script.
@@ -275,7 +273,7 @@ rstsr = { version = "0.11.0-alpha.1", features = ["cuda", "linalg"] }
 
 ```toml
 [dependencies]
-rstsr = { version = "0.11.0-alpha.1", features = ["hip", "linalg"] }
+rstsr = { version = "0.11.0", features = ["hip", "linalg"] }
 ```
 
 - **Rust version.** This build needs Rust 1.88, because `hiprc 0.2.1` requires it; the rest of the workspace stays at 1.82.

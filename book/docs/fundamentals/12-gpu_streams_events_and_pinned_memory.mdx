@@ -2,7 +2,7 @@
 description: ""
 rstsr_meta:
   date: 2026-12-19
-  rstsr_version: "0.11.0-alpha.1"
+  rstsr_version: "0.11.0"
 ---
 
 # CUDA and HIP Streams, Events, and Pinned Memory
@@ -13,7 +13,7 @@ The same source implements both backends. `rstsr-hip` compiles the `rstsr-cuda` 
 
 :::info How the listings on this page were verified
 
-The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0-alpha.1 from the working tree. All eleven listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_streams_events -- --test-threads=1`, under stable Rust 1.100.1; all eleven displayed output blocks matched the captured output of that run. The same eleven tests were then executed on CUDA, on an NVIDIA host with one GeForce RTX 5070 Laptop GPU and driver 595.112.07: `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events -- --test-threads=1`, under stable Rust 1.100.0; that run reports 11 passed. The CUDA host had one visible GPU, so the two-device listing returned early and its two-device path was not exercised there; the other ten tests ran on device 0, and their ten displayed output blocks matched the captured output of the CUDA run. No anchor on this page is HIP-only. The backend differences listed in [CUDA and HIP side by side](#cuda-and-hip) are read from the source and were not exercised by these listings.
+The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0 from the working tree. All eleven listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_streams_events -- --test-threads=1`, under stable Rust 1.100.1; all eleven displayed output blocks matched the captured output of that run. The same eleven tests were then executed on CUDA, on an NVIDIA host with one GeForce RTX 5070 Laptop GPU and driver 595.112.07: `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events -- --test-threads=1`, under stable Rust 1.100.0; that run reports 11 passed. The CUDA host had one visible GPU, so the two-device listing returned early and its two-device path was not exercised there; the other ten tests ran on device 0, and their ten displayed output blocks matched the captured output of the CUDA run. No anchor on this page is HIP-only. The backend differences listed in [CUDA and HIP side by side](#cuda-and-hip) are read from the source and were not exercised by these listings.
 
 :::
 

@@ -4,7 +4,7 @@ This is the user document for [RSTSR](https://github.com/RESTGroup/rstsr) projec
 
 The book lives in the `book/` directory of the `rstsr` repository and is published at <https://restgroup.github.io/rstsr/>. It is a separate Cargo workspace from the root `rstsr` workspace: the listings compile against released `rstsr` crates.
 
-The current user document corresponds to RSTSR v0.11.0-alpha.1 (pre-release).
+The current user document corresponds to RSTSR v0.11.0.
 
 This book is also in early development. Frequent changes will occur.
 
