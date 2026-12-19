@@ -478,15 +478,15 @@ mod doc_unary_trig {
         let r_asin = rt::asin(&x);
         println!("{r_asin}");
         // [ 0 1.5707963267948966]
-        assert_eq!(r_asin.to_vec(), vec![0.0, 1.5707963267948966]);
+        assert_eq!(r_asin.to_vec(), vec![0.0, core::f64::consts::FRAC_PI_2]);
         let r_acos = rt::acos(&x);
         println!("{r_acos}");
         // [ 1.5707963267948966 0]
-        assert_eq!(r_acos.to_vec(), vec![1.5707963267948966, 0.0]);
+        assert_eq!(r_acos.to_vec(), vec![core::f64::consts::FRAC_PI_2, 0.0]);
         let r_atan = rt::atan(&x);
         println!("{r_atan}");
         // [ 0 0.7853981633974483]
-        assert_eq!(r_atan.to_vec(), vec![0.0, 0.7853981633974483]);
+        assert_eq!(r_atan.to_vec(), vec![0.0, core::f64::consts::FRAC_PI_4]);
         let r_sinh = rt::sinh(&x);
         println!("{r_sinh}");
         // [ 0 1.1752011936438014]
@@ -549,7 +549,7 @@ mod doc_unary_exp {
         let r_exp = rt::exp(&x);
         println!("{r_exp}");
         // [ 1 2.718281828459045]
-        assert_eq!(r_exp.to_vec(), vec![1.0, 2.718281828459045]);
+        assert_eq!(r_exp.to_vec(), vec![1.0, core::f64::consts::E]);
 
         // the anchor example uses inputs whose printed output does not depend on the
         // num-traits `std` / `libm` feature split
@@ -567,11 +567,11 @@ mod doc_unary_exp {
         let r_log = rt::log(&y);
         println!("{r_log}");
         // [ 0 0.6931471805599453]
-        assert_eq!(r_log.to_vec(), vec![0.0, 0.6931471805599453]);
+        assert_eq!(r_log.to_vec(), vec![0.0, core::f64::consts::LN_2]);
         let r_log1p = rt::log1p(&x);
         println!("{r_log1p}");
         // [ 0 0.6931471805599453]
-        assert_eq!(r_log1p.to_vec(), vec![0.0, 0.6931471805599453]);
+        assert_eq!(r_log1p.to_vec(), vec![0.0, core::f64::consts::LN_2]);
 
         let z = rt::tensor_from_nested!([1.0, 8.0], &device);
         let r_log2 = rt::log2(&z);
@@ -779,7 +779,7 @@ mod doc_binary_float {
         let r_atan2 = rt::atan2(&y, &x);
         println!("{r_atan2}");
         // [ 1.5707963267948966 0]
-        assert_eq!(r_atan2.to_vec(), vec![1.5707963267948966, 0.0]);
+        assert_eq!(r_atan2.to_vec(), vec![core::f64::consts::FRAC_PI_2, 0.0]);
 
         let mag = rt::tensor_from_nested!([3.0, -4.0], &device);
         let sgn = rt::tensor_from_nested!([-1.0, 1.0], &device);
@@ -806,14 +806,14 @@ mod doc_binary_float {
         let iy = rt::tensor_from_nested!([1, 1], &device);
         let ix = rt::tensor_from_nested!([1, -1], &device);
         let r_prom: Tensor<f64, _, _> = rt::atan2(&iy, &ix);
-        assert_eq!(r_prom.to_vec(), vec![0.7853981633974483, 2.356194490192345]);
+        assert_eq!(r_prom.to_vec(), vec![core::f64::consts::FRAC_PI_4, 3.0 * core::f64::consts::FRAC_PI_4]);
 
         let la = rt::tensor_from_nested!([0.0, 0.0], &device);
         let lb = rt::tensor_from_nested!([0.0, 0.0], &device);
         let r_lae = rt::log_add_exp(&la, &lb);
         println!("{r_lae}");
         // [ 0.6931471805599453 0.6931471805599453]
-        assert_eq!(r_lae.to_vec(), vec![0.6931471805599453, 0.6931471805599453]);
+        assert_eq!(r_lae.to_vec(), vec![core::f64::consts::LN_2, core::f64::consts::LN_2]);
         // large finite inputs overflow the direct exp formula
         let big = rt::tensor_from_nested!([1000.0], &device);
         let r_big: Tensor<f64, _, _> = rt::log_add_exp(&big, &big);
