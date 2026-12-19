@@ -15,7 +15,7 @@ GPU 上的 GEMM 或 linalg 调用必须回答一个 CPU 调用不必回答的问
 
 :::info 本页示例的验证方式
 
-本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0-alpha.1 构建。本页的 10 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_compute_policy -- --test-threads=1`。连同[流与事件页](./12-gpu_streams_events_and_pinned_memory.mdx) 的 11 个测试，共 21 个实际执行的运行时测试。本页有两个示例只属于 HIP，正文在它们出现的位置说明了这一点。CUDA 配置只做编译检查，`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_compute_policy --no-run`；没有执行任何 CUDA 测试，因为撰写本页时无法连接到 NVIDIA 设备。本页关于 CUDA、关于 BLAS-3、cuSOLVER 与 cuTENSOR 函数族、以及关于 HIP 数值差异的全部内容，都来自源码与 HIP 支持声明的阅读，而不是来自实际执行的示例。
+本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0-alpha.1 构建。本页的 10 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_compute_policy -- --test-threads=1`，使用 stable Rust 1.100.1；它们所显示的输出块与该次运行捕获的输出一致。连同[流与事件页](./12-gpu_streams_events_and_pinned_memory.mdx) 的 11 个测试，共 21 次 HIP 测试执行。本页有两个示例只属于 HIP，正文在它们出现的位置说明了这一点；它们不在 CUDA 运行之内，CUDA 运行执行的是 8 个共享测试：`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_compute_policy -- --test-threads=1`，使用 stable Rust 1.100.0，在一块 GeForce RTX 5070 Laptop GPU、驱动 595.112.07 的 NVIDIA 主机上，报告 8 个测试通过。连同流与事件页的 11 次 CUDA 执行，共 19 次 CUDA 测试执行；这是实际执行的测试次数，并不意味着每个可选分支都运行过。示例中显示的 `// output:` 注释是 HIP 的捕获：设备名、架构、厂商库版本、trace 与错误行中的后端前缀，以及工作区字节数，都是运行它们的那台主机的取值，CUDA 运行在这些位置打印了不同的取值。本页关于 BLAS-3、cuSOLVER 与 cuTENSOR 函数族、以及关于 HIP 数值差异的内容，都来自源码与 HIP 支持声明的阅读，而不是来自实际执行的示例。
 
 :::
 
@@ -74,7 +74,7 @@ GPU 上的 GEMM 或 linalg 调用必须回答一个 CPU 调用不必回答的问
 ```rust file=gpu_compute_policy anchor=policy_default_builtin_01
 ```
 
-接下来的两个示例只属于 HIP，因为它们展示的拒绝是 HIP 上的事实：这台主机没有浮点仿真控制项，因此仿真规则被拒绝，下一条规则胜出。
+接下来的两个示例只属于 HIP，因为它们展示的拒绝是 HIP 上的事实：HIP 主机没有浮点仿真控制项，因此仿真规则被拒绝，下一条规则胜出。它们不在 CUDA 运行之内，CUDA 运行执行的是本页的 8 个共享测试。
 
 ```rust file=gpu_compute_policy anchor=policy_ordered_fallback_hip_01
 ```
@@ -130,6 +130,8 @@ GPU 上的 GEMM 或 linalg 调用必须回答一个 CPU 调用不必回答的问
 ```rust file=gpu_compute_policy anchor=policy_workspace_01
 ```
 
+该示例内部的 `// output:` 块是 HIP 的捕获，其中这些 f32 调用报告零用户工作区；同一次示例的 CUDA 运行在 `Auto` 与 `Fixed` 策略下报告了 512 字节的需求。两次运行通过的是同一组断言：它们固定的是策略取值、上限，以及 `None` 的零需求，而把 `Auto` 与 `Fixed` 的字节数留给路径自己报告。
+
 `WorkspacePolicy` 有三种形态：`Auto { cap }`，这是默认值，上限为 512 MiB，它是上限而不是一次分配；`Fixed(bytes)`；以及 `None`，它不提供 RSTSR 的用户工作区，因此需要工作区的路径会被拒绝。当设备自身的分配失败时，`WorkspaceOom` 决定怎么办：`Fail` 报告一个写明各个开关的内存错误，`Shrink` 则沿一条阶梯逐次折半。缓冲区按流划分且只增不减，也可以显式释放。
 
 有两条限定值得注意。工作区策略只管理 GEMM 与 cuTENSOR 的临时缓冲区；cuSOLVER 的 LAPACK 工作缓冲区是独立的，因此 `WorkspacePolicy::None` 绝不会拒绝一条 cuSOLVER 规则。此外，仿真的 GEMM 需要非零工作区，因此在 `None` 下这条规则会被拒绝：在没有用户缓冲区的情况下，厂商库会按原生算术运行，而这正是这套设计所要拒绝的替换。
@@ -158,6 +160,8 @@ GPU 上的 GEMM 或 linalg 调用必须回答一个 CPU 调用不必回答的问
 ```
 
 `compute_capabilities()` 报告设备名称、架构、计算能力、已加载厂商库的版本，以及函数族、输出类型与策略的每一种组合各一条记录。`supports(op, output, policy)` 回答门槛是否放行该组合。`true` 的含义是这条规则不会因为能力原因被拒绝；它不是仿真一定生效的承诺，也不是关于速度的承诺。
+
+该示例打印的字符串是运行它的那台主机的捕获：HIP 运行打印的是 AMD 设备及其自己的库版本，CUDA 运行打印的是 NVIDIA 设备、它的架构以及它自己的版本。断言覆盖的是报告的结构与它返回的那条记录，而不是这些字符串。
 
 不启动的解析入口 (`resolve_matmul`、`resolve_matmul_as`、`resolve_matmul_with_policies`、`resolve_matmul_shapes` 及其 `_f` 形式) 以值的形式给出同样的结论：一个针对您即将发起的调用的 `MatMulResolution`，其中包含被选中或最后一次尝试的规则、路径、该路径会需要的工作区，以及一个结论。它是当前调用的解析结果，而不是此前某次调用的记录。每次尝试的明细只出现在 `trace_matmul` 的输出或耗尽消息中，`MatMulResolution::trace_line(m, k, n, batch)` 则给出 trace 标志所打印的那一行：
 

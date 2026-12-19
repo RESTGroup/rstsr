@@ -13,7 +13,7 @@ rstsr_meta:
 
 :::info 本页示例的验证方式
 
-本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0-alpha.1 构建。本页的 11 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_streams_events -- --test-threads=1`。CUDA 配置只做编译检查，`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events --no-run`；没有执行任何 CUDA 测试，因为撰写本页时无法连接到 NVIDIA 设备。本页没有任何只属于 HIP 的示例。[CUDA 与 HIP 对照](#cuda-and-hip) 一节列出的后端差异来自源码阅读，未被这些示例实际验证。
+本页的示例源码位于独立的 `book/listings/gpu-current` 工作区，针对工作区中的 `rstsr` 0.11.0-alpha.1 构建。本页的 11 个示例测试全部在 HIP 上实际执行 (AMD 主机，两块 Radeon RX 9070，ROCm)：`cargo test --features hip --test gpu_streams_events -- --test-threads=1`，使用 stable Rust 1.100.1；11 个示例所显示的输出块全部与该次运行捕获的输出一致。同样的 11 个测试随后在 CUDA 上实际执行 (NVIDIA 主机，一块 GeForce RTX 5070 Laptop GPU，驱动 595.112.07)：`CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events -- --test-threads=1`，使用 stable Rust 1.100.0；该次运行报告 11 个测试通过。CUDA 主机上只有一块可见的 GPU，因此双设备示例提前返回，其双设备路径在那里没有被实际验证；其余 10 个测试在设备 0 上运行，它们的 10 个输出块与 CUDA 运行捕获的输出一致。本页没有任何只属于 HIP 的示例。[CUDA 与 HIP 对照](#cuda-and-hip) 一节列出的后端差异来自源码阅读，未被这些示例实际验证。
 
 :::
 
@@ -74,7 +74,7 @@ rstsr_meta:
 ```rust file=gpu_streams_events anchor=stream_two_devices_01
 ```
 
-该示例需要两个可见的设备，设备不足时会提前返回。
+该示例需要两个可见的设备，设备不足时会提前返回。HIP 运行的主机有两块设备，两个 ordinal 都得到了实际验证。CUDA 主机只有一块可见的 GPU，因此该示例打印了跳过提示并提前返回：双设备路径没有 CUDA 证据。示例中显示的 `// output:` 块是 HIP 的捕获。
 
 ## 显式事件 {#events}
 
@@ -186,9 +186,9 @@ rstsr_meta:
 
 HIP 的 prelude 同时导出共享的 `Cuda*` 名字与规范的 `Hip*` 别名，因此按共享名字写成的代码在 HIP 上无需修改即可编译。在底层，CUDA crate 绑定 `cudarc`，HIP crate 绑定 `hiprc`，后者以共享源码所使用的名字提供同样的 API 表面。
 
-以下差异来自对两个 crate 源码的阅读。本页的示例没有验证其中任何一条，CUDA 一侧更是完全没有执行：
+以下差异来自对两个 crate 源码的阅读。本页的示例在两个后端上都没有验证其中任何一条：双设备示例只比较 ordinal，而在 CUDA 上，由于主机只有一块 GPU，就连该示例也提前返回了。
 
-- **跨 ordinal 的事件。** 在 HIP 上，`record_f` 与 `wait_f` 会先检查 ordinal，并以具名消息返回 `DeviceMismatch`。CUDA 在 RSTSR 一侧没有这样的预检查，而是把请求交给绑定；按绑定的源码，在另一个上下文的流上 `record` 会在调用驱动之前被拒绝，而 `wait` 则完全交给驱动。本页没有执行过这条 CUDA 路径。两个后端都没有把跨 ordinal 事件当作受支持的用法。
+- **跨 ordinal 的事件。** 在 HIP 上，`record_f` 与 `wait_f` 会先检查 ordinal，并以具名消息返回 `DeviceMismatch`。CUDA 在 RSTSR 一侧没有这样的预检查，而是把请求交给绑定；按绑定的源码，在另一个上下文的流上 `record` 会在调用驱动之前被拒绝，而 `wait` 则完全交给驱动。本页的两次运行都没有执行这条路径：双设备示例只比较 ordinal，并没有记录跨 ordinal 的事件，而 CUDA 主机只有一块可见的 GPU。两个后端都没有把跨 ordinal 事件当作受支持的用法。
 - **跨 ordinal 的设备到设备拷贝。** 两者都走 peer 路径，但 HIP 会在 peer 拷贝前后同步源与目标，而 CUDA 使用上下文事件并带有重新启用 peer 的重试。
 - **事件标志的编码。** 两个绑定接受的标志类型不同，共享源码在其中做了适配。
 - **本页的其余内容** (流的创建、`same_device`、同步范围、锁页分配、缓冲区事件与主机视图) 没有 HIP 专有的分支。

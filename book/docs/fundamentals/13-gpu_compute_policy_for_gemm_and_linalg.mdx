@@ -15,7 +15,7 @@ The worked calls on this page use GEMM. The same device-level fallback rules app
 
 :::info How the listings on this page were verified
 
-The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0-alpha.1 from the working tree. All ten listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_compute_policy -- --test-threads=1`. Together with the eleven tests of [the streams page](./12-gpu_streams_events_and_pinned_memory.mdx), that is 21 executed runtime tests. Two listings on this page are HIP-only, and the text says so where they appear. The CUDA configuration is compile-only, `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_compute_policy --no-run`; no CUDA test was executed, because no NVIDIA device was reachable when this page was written. Everything this page says about CUDA, about the BLAS-3, cuSOLVER, and cuTENSOR families, and about HIP numerical differences is read from the source and the HIP support statement, not from an executed listing.
+The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0-alpha.1 from the working tree. All ten listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_compute_policy -- --test-threads=1`, under stable Rust 1.100.1; their displayed output blocks matched the captured output of that run. Together with the eleven tests of [the streams page](./12-gpu_streams_events_and_pinned_memory.mdx), that is 21 HIP test executions. Two listings on this page are HIP-only, and the text says so where they appear; they are excluded from the CUDA run, which executes the eight shared tests: `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_compute_policy -- --test-threads=1`, under stable Rust 1.100.0 on an NVIDIA host with one GeForce RTX 5070 Laptop GPU and driver 595.112.07, and reports 8 passed. Together with the eleven CUDA executions of the streams page, that is 19 CUDA test executions, which counts executed tests and does not mean that every optional branch ran. The `// output:` comments shown inside the listings are the HIP capture: the device name, the architecture, the vendor library versions, the backend prefix of the trace and error lines, and the workspace byte counts are values of the host that ran them, and the CUDA run printed different values for those. What this page says about the BLAS-3, cuSOLVER, and cuTENSOR families, and about the HIP numerical differences, is read from the source and the HIP support statement, not from an executed listing.
 
 :::
 
@@ -74,7 +74,7 @@ Resolution works like this:
 ```rust file=gpu_compute_policy anchor=policy_default_builtin_01
 ```
 
-The next two listings are HIP-only, because the decline they show is a HIP fact: this host has no floating-point emulation controls, so an emulated rule is declined and the next rule wins.
+The next two listings are HIP-only, because the decline they show is a HIP fact: the HIP host has no floating-point emulation controls, so an emulated rule is declined and the next rule wins. They are excluded from the CUDA run, which executes the eight shared tests of this page.
 
 ```rust file=gpu_compute_policy anchor=policy_ordered_fallback_hip_01
 ```
@@ -130,6 +130,8 @@ Emulated GEMM and the Lt-based routes can require scratch space, and the device 
 ```rust file=gpu_compute_policy anchor=policy_workspace_01
 ```
 
+The `// output:` block inside that listing is the HIP capture, where those f32 calls report no user workspace; the CUDA run of the same listing reported a 512-byte requirement under the `Auto` and `Fixed` policies. Both runs passed the same assertions, which pin the policy values, the ceilings, and the zero requirement of `None`, and leave the `Auto` and `Fixed` byte counts to the route.
+
 `WorkspacePolicy` has three shapes: `Auto { cap }`, which is the default with a 512 MiB ceiling and is a ceiling rather than an allocation; `Fixed(bytes)`; and `None`, which provides no RSTSR user workspace, so a route that requires one declines. `WorkspaceOom` decides what happens when the device's own allocation fails: `Fail` reports a memory error naming the knobs, and `Shrink` halves along a ladder. The buffer is per stream and grow-only, and it can be released explicitly.
 
 Two qualifications matter. The workspace policy governs the GEMM and cuTENSOR scratch buffers only; the LAPACK work buffers of cuSOLVER are independent, so `WorkspacePolicy::None` never refuses a cuSOLVER rule. And an emulated GEMM needs a non-zero workspace, so its rule declines under `None`: with no user buffer the vendor library would run native arithmetic, which is exactly the substitution this design refuses.
@@ -158,6 +160,8 @@ Two questions can be answered without launching anything.
 ```
 
 `compute_capabilities()` reports the device name, the architecture, the compute capability, the versions of the loaded vendor libraries, and one entry for every family, output type, and policy combination. `supports(op, output, policy)` answers whether the gate admits that combination. A `true` answer means the rule would not be refused for capability reasons; it is not a promise that emulation engages, and it is not a promise about speed.
+
+The strings that listing prints are a capture of the host that ran it: the HIP run printed the AMD device with its own library versions, and the CUDA run printed the NVIDIA device, its architecture, and its own versions. The assertions cover the shape of the report and the entry it returns, not those strings.
 
 The non-launching resolution entries (`resolve_matmul`, `resolve_matmul_as`, `resolve_matmul_with_policies`, `resolve_matmul_shapes`, and the `_f` forms) report the same decision as a value: one `MatMulResolution` for the call you are about to make, carrying the selected or final attempted rule, the route, the workspace the route would want, and one verdict. It is a resolution of the current call, not a record of an earlier one. The per-attempt lines exist only as the `trace_matmul` output or inside the exhaustion message, and `MatMulResolution::trace_line(m, k, n, batch)` formats the single line the trace flag prints:
 

@@ -13,7 +13,7 @@ The same source implements both backends. `rstsr-hip` compiles the `rstsr-cuda` 
 
 :::info How the listings on this page were verified
 
-The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0-alpha.1 from the working tree. All eleven listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_streams_events -- --test-threads=1`. The CUDA configuration is compile-only, `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events --no-run`; no CUDA test was executed, because no NVIDIA device was reachable when this page was written. No anchor on this page is HIP-only. The backend differences listed in [CUDA and HIP side by side](#cuda-and-hip) are read from the source and were not exercised by these listings.
+The listing sources of this page live in the independent `book/listings/gpu-current` workspace and build against `rstsr` 0.11.0-alpha.1 from the working tree. All eleven listing tests of this page were executed on HIP, on an AMD host with two Radeon RX 9070 and ROCm: `cargo test --features hip --test gpu_streams_events -- --test-threads=1`, under stable Rust 1.100.1; all eleven displayed output blocks matched the captured output of that run. The same eleven tests were then executed on CUDA, on an NVIDIA host with one GeForce RTX 5070 Laptop GPU and driver 595.112.07: `CUDARC_CUDA_VERSION=12060 cargo test --features cuda --test gpu_streams_events -- --test-threads=1`, under stable Rust 1.100.0; that run reports 11 passed. The CUDA host had one visible GPU, so the two-device listing returned early and its two-device path was not exercised there; the other ten tests ran on device 0, and their ten displayed output blocks matched the captured output of the CUDA run. No anchor on this page is HIP-only. The backend differences listed in [CUDA and HIP side by side](#cuda-and-hip) are read from the source and were not exercised by these listings.
 
 :::
 
@@ -74,7 +74,7 @@ A second ordinal is a different device. Its context, its default stream, and its
 ```rust file=gpu_streams_events anchor=stream_two_devices_01
 ```
 
-This listing needs two visible devices and returns early when the machine has fewer.
+This listing needs two visible devices and returns early when the machine has fewer. The HIP run had two devices and exercised both ordinals. The CUDA host had one visible GPU, so the listing printed its skip line and returned early there: the two-device path has no CUDA evidence. The `// output:` block shown inside the listing is the HIP capture.
 
 ## Explicit events {#events}
 
@@ -186,9 +186,9 @@ The stream, event, synchronization, and pinned code is shared source, and the ca
 
 The HIP prelude exports both the shared `Cuda*` names and the canonical `Hip*` aliases, so code written against the shared names compiles unchanged on HIP. Under the hood the CUDA crate binds to `cudarc` and the HIP crate binds to `hiprc`, which presents the same API surface under the name the shared sources spell.
 
-The following differences are read from the source of the two crates. The listings on this page exercise none of them, and the CUDA half was not executed at all:
+The following differences are read from the source of the two crates. The listings on this page exercise none of them on either backend: the two-device listing compares ordinals only, and on CUDA even that listing returned early because the host had one GPU.
 
-- **Cross-ordinal events.** On HIP, `record_f` and `wait_f` check the ordinals first and return `DeviceMismatch` with a named message. CUDA has no such pre-check in RSTSR and passes the request to the binding; by the binding's source, `record` on a stream of another context is rejected before the driver call, while `wait` is left to the driver. This CUDA path was not executed for this page. Neither backend makes cross-ordinal events a supported pattern.
+- **Cross-ordinal events.** On HIP, `record_f` and `wait_f` check the ordinals first and return `DeviceMismatch` with a named message. CUDA has no such pre-check in RSTSR and passes the request to the binding; by the binding's source, `record` on a stream of another context is rejected before the driver call, while `wait` is left to the driver. Neither run on this page executed this path: the two-device listing compares ordinals without recording a cross-ordinal event, and the CUDA host had one visible GPU. Neither backend makes cross-ordinal events a supported pattern.
 - **Cross-ordinal device-to-device copies.** Both use a peer path, but HIP synchronizes source and destination around the peer copy, while CUDA uses context events and a peer-enable retry.
 - **Event flag encoding.** The two bindings take different flag types, and the shared source adapts them.
 - **Everything else in this page** (stream creation, `same_device`, the synchronization scopes, pinned allocation, the buffer event, and the host views) has no HIP-specific arm.
