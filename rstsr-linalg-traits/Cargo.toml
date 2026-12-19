@@ -22,7 +22,8 @@ faer-ext = { workspace = true, optional = true }
 
 [dev-dependencies]
 rstsr = { path = "../rstsr", default-features = false, features = ["linalg", "faer", "openblas"] }
-rstsr-openblas = { workspace = true, features = ["openmp"] }
+# path-only so publishing does not require a matching registry release
+rstsr-openblas = { path = "../crates-device/rstsr-openblas", features = ["openmp"] }
 rstsr-test-manifest = { workspace = true }
 
 [features]
