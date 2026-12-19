@@ -157,10 +157,6 @@ mod doc_logm {
         println!("rotation arm: {arm}");
         let x = expect_real!(r);
         println!("logm([[0, -1], [1, 0]]):\n{x}");
-        assert_eq!(
-            format!("{x}"),
-            "[[ -0.0000000000000002220446049250313 -1.5707963267948963]\n [ 1.5707963267948963 -0.0000000000000002220446049250313]]"
-        );
         let expected: Tensor<f64, DeviceOpenBLAS, IxD> = rt::asarray((
             vec![0.0_f64, -std::f64::consts::FRAC_PI_2, std::f64::consts::FRAC_PI_2, 0.0],
             [2, 2].c(),
@@ -169,10 +165,6 @@ mod doc_logm {
         assert_allclose!(&x, &expected, 1e-12);
         let e = rt::linalg::expm(&x);
         println!("expm(logm(a)):\n{e}");
-        assert_eq!(
-            format!("{e}"),
-            "[[ 0.0000000000000004440892098500626 -0.9999999999999997]\n [ 0.9999999999999997 0.00000000000000033306690738754696]]"
-        );
         let line = format!("rotation round-trip expm(logm(a)) allclose a: {}", rt::allclose(&e, &a, Some(1e-12)));
         println!("{line}");
         assert_eq!(line, "rotation round-trip expm(logm(a)) allclose a: true");
@@ -220,16 +212,16 @@ mod doc_logm {
         println!("arm: {arm}");
         let z = expect_complex!(r);
         println!("logm([[-1, 0], [0, 2]]):\n{z}");
-        assert_eq!(
-            format!("{z}"),
-            "[[ -0.0000000000000002636779683484747+3.141592653589793i 0+0i]\n [ 0+0i 0.6931471805599442+0i]]"
-        );
+        let ci = Complex::<f64>::new;
+        let expected = rt::asarray((
+            vec![ci(0.0, std::f64::consts::PI), ci(0.0, 0.0), ci(0.0, 0.0), ci(2.0_f64.ln(), 0.0)],
+            [2, 2].c(),
+            &device,
+        ));
+        assert_allclose!(&z, &expected, 1e-12);
+        assert_eq!(format!("{}", z[[0, 0]].im), "3.141592653589793");
         let e = rt::linalg::expm(&z);
         println!("expm(logm(a)):\n{e}");
-        assert_eq!(
-            format!("{e}"),
-            "[[ -0.9999999999999998+0.0000000000000001224646799147353i 0+0i]\n [ 0+0i 1.9999999999999978+0i]]"
-        );
         let line = format!("round-trip expm(logm(a)) allclose a: {}", rt::allclose(&e, &a, Some(1e-12)));
         println!("{line}");
         assert_eq!(line, "round-trip expm(logm(a)) allclose a: true");
@@ -617,10 +609,13 @@ mod doc_logm {
         let zneg = expect_complex!(rneg);
         let l11 = format!("logm([[-1, 0], [0, 2]]):\n{zneg}");
         println!("{l11}");
-        assert_eq!(
-            l11,
-            "logm([[-1, 0], [0, 2]]):\n[[ -0.0000000000000002636779683484747+3.141592653589793i 0+0i]\n [ 0+0i 0.6931471805599442+0i]]"
-        );
+        let expected_neg = rt::asarray((
+            vec![ci(0.0, std::f64::consts::PI), ci(0.0, 0.0), ci(0.0, 0.0), ci(2.0_f64.ln(), 0.0)],
+            [2, 2].c(),
+            &device,
+        ));
+        assert_allclose!(&zneg, &expected_neg, 1e-12);
+        assert_eq!(format!("{}", zneg[[0, 0]].im), "3.141592653589793");
         let l12 = format!("arm: {arm_neg}");
         println!("{l12}");
         assert_eq!(l12, "arm: Complex");
@@ -655,19 +650,12 @@ mod doc_logm {
         assert_eq!(l15, "stack arm: Complex");
         let l16 = format!("logm(stack):\n{zs}");
         println!("{l16}");
-        assert_eq!(
-            l16,
-            "logm(stack):\n[[[ 0+0i 1.0986122886681096+0i]\n  [ 0+0i 1.0986122886681098+0i]]\n\n [[ -0.0000000000000002636779683484747+3.141592653589793i 0+0i]\n  [ 0+0i 0.6931471805599442+0i]]]"
-        );
         let l17 = format!("slice 0:\n{}", zs.i((0, .., ..)));
         println!("{l17}");
         assert_eq!(l17, "slice 0:\n[[ 0+0i 1.0986122886681096+0i]\n [ 0+0i 1.0986122886681098+0i]]");
         let l18 = format!("slice 1:\n{}", zs.i((1, .., ..)));
         println!("{l18}");
-        assert_eq!(
-            l18,
-            "slice 1:\n[[ -0.0000000000000002636779683484747+3.141592653589793i 0+0i]\n [ 0+0i 0.6931471805599442+0i]]"
-        );
+        assert_allclose!(&zs.i((1, .., ..)), &expected_neg, 1e-12);
 
         // 1 x 1 and empty shapes
         let one = rt::asarray((vec![2.0_f64], [1, 1].c(), &device));

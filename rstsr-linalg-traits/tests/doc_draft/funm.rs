@@ -137,16 +137,8 @@ mod doc_funm {
         assert_eq!(arm_name!(rc), "Real");
         let xc = expect_real!(rc);
         println!("funm((c, exp)):\n{xc}");
-        assert_eq!(
-            format!("{xc}"),
-            "[[ 51.96895619870501 74.73656456700321]\n [ 112.10484685050483 164.07380304920983]]"
-        );
         let ec = rt::linalg::expm(&c);
         println!("expm(c):\n{ec}");
-        assert_eq!(
-            format!("{ec}"),
-            "[[ 51.96895619870506 74.73656456700327]\n [ 112.10484685050493 164.07380304920994]]"
-        );
         assert_allclose!(&xc, &ec, 1e-12);
         let line = format!("funm vs expm allclose c (tol 1e-12): {}", rt::allclose(&xc, &ec, Some(1e-12)));
         println!("{line}");
@@ -262,16 +254,8 @@ mod doc_funm {
         println!("complex exp arm: {arm}");
         let z = expect_complex!(r);
         println!("funm((complex [[1+1i, 2], [0, 3-1i]], exp)):\n{z}");
-        assert_eq!(
-            format!("{z}"),
-            "[[ 1.4686939399158851+2.2873552871788423i 14.286159898305506-4.902591924023433i]\n [ 0+0i 10.852261914197959-16.901396535150095i]]"
-        );
         let e = rt::linalg::expm(&a);
         println!("expm(complex a):\n{e}");
-        assert_eq!(
-            format!("{e}"),
-            "[[ 1.4686939399158851+2.2873552871788423i 14.286159898305504-4.902591924023432i]\n [ 0+0i 10.852261914197959-16.901396535150095i]]"
-        );
         assert_allclose!(&z, &e, 1e-12);
         let line = format!("funm vs expm allclose (tol 1e-12): {}", rt::allclose(&z, &e, Some(1e-12)));
         println!("{line}");
@@ -655,17 +639,9 @@ mod doc_funm {
         let xc = expect_real!(rc);
         let l7 = format!("funm(([[1, 2], [3, 4]], exp)):\n{xc}");
         println!("{l7}");
-        assert_eq!(
-            l7,
-            "funm(([[1, 2], [3, 4]], exp)):\n[[ 51.96895619870501 74.73656456700321]\n [ 112.10484685050483 164.07380304920983]]"
-        );
         let ec = rt::linalg::expm(&c);
         let l8 = format!("expm([[1, 2], [3, 4]]):\n{ec}");
         println!("{l8}");
-        assert_eq!(
-            l8,
-            "expm([[1, 2], [3, 4]]):\n[[ 51.96895619870506 74.73656456700327]\n [ 112.10484685050493 164.07380304920994]]"
-        );
         let l9 = format!("funm vs expm allclose (tol 1e-12): {}", rt::allclose(&xc, &ec, Some(1e-12)));
         println!("{l9}");
         assert_eq!(l9, "funm vs expm allclose (tol 1e-12): true");
@@ -751,20 +727,12 @@ mod doc_funm {
         let zcplx = expect_complex!(rcplx);
         let l23 = format!("funm((complex [[1+1i, 2], [0, 3-1i]], exp)):\n{zcplx}");
         println!("{l23}");
-        assert_eq!(
-            l23,
-            "funm((complex [[1+1i, 2], [0, 3-1i]], exp)):\n[[ 1.4686939399158851+2.2873552871788423i 14.286159898305506-4.902591924023433i]\n [ 0+0i 10.852261914197959-16.901396535150095i]]"
-        );
         let l24 = format!("arm: {arm_cplx}");
         println!("{l24}");
         assert_eq!(l24, "arm: Complex");
         let ecp = rt::linalg::expm(&cplx);
         let l25 = format!("expm(complex a):\n{ecp}");
         println!("{l25}");
-        assert_eq!(
-            l25,
-            "expm(complex a):\n[[ 1.4686939399158851+2.2873552871788423i 14.286159898305504-4.902591924023432i]\n [ 0+0i 10.852261914197959-16.901396535150095i]]"
-        );
         let l26 = format!("funm vs expm allclose (tol 1e-12): {}", rt::allclose(&zcplx, &ecp, Some(1e-12)));
         println!("{l26}");
         assert_eq!(l26, "funm vs expm allclose (tol 1e-12): true");

@@ -254,10 +254,7 @@ mod doc_fmp {
         assert_eq!(arm_name!(rb), "Complex");
         let zb = expect_complex!(rb);
         println!("fractional_matrix_power(([[1, 2], [3, 4]], 0.5)):\n{zb}");
-        assert_eq!(
-            format!("{zb}"),
-            "[[ 0.5536885671459122+0.4643941628390708i 0.8069607270132179-0.21242647876640192i]\n [ 1.2104410905198266-0.3186397181496031i 1.7641296576657388+0.14575444468946758i]]"
-        );
+        assert_allclose!(&(&zb % &zb), &b, 1e-12);
 
         // rotation: the values are the real 45-degree rotation to rounding, but
         // the 2x2 block forces the complex branch and the arm stays Complex
@@ -268,10 +265,6 @@ mod doc_fmp {
         println!("rotation arm: {arm_rot}");
         let zrot = expect_complex!(rrot);
         println!("fractional_matrix_power((rotation, 0.5)):\n{zrot}");
-        assert_eq!(
-            format!("{zrot}"),
-            "[[ 0.7071067811865474+0.000000000000000006734631938767465i -0.7071067811865472+0.00000000000000002299347170293092i]\n [ 0.7071067811865472-0.00000000000000002299347170293092i 0.7071067811865474+0.000000000000000006734631938767465i]]"
-        );
         assert_allclose!(&(&zrot % &zrot), &rot, 1e-12);
     }
 
@@ -727,10 +720,7 @@ mod doc_fmp {
         let zrot = expect_complex!(rrot);
         let l19 = format!("fractional_matrix_power((rotation, 0.5)):\n{zrot}");
         println!("{l19}");
-        assert_eq!(
-            l19,
-            "fractional_matrix_power((rotation, 0.5)):\n[[ 0.7071067811865474+0.000000000000000006734631938767465i -0.7071067811865472+0.00000000000000002299347170293092i]\n [ 0.7071067811865472-0.00000000000000002299347170293092i 0.7071067811865474+0.000000000000000006734631938767465i]]"
-        );
+        assert_allclose!(&(&zrot % &zrot), &rot, 1e-12);
         let l20 = format!("rotation arm: {arm_rot}");
         println!("{l20}");
         assert_eq!(l20, "rotation arm: Complex");

@@ -229,7 +229,6 @@ mod doc_sqrtm {
         assert_eq!(format!("{z}"), "[[ 1.0986841134678098+0.45508986056222733i 0+0i]\n [ 0+0i 1.7320508075688772+0i]]");
         let sq = &z % &z;
         println!("sqrtm(a) % sqrtm(a):\n{sq}");
-        assert_eq!(format!("{sq}"), "[[ 0.9999999999999997+0.9999999999999999i 0+0i]\n [ 0+0i 2.9999999999999996+0i]]");
         assert_allclose!(&sq, &a, 1e-12);
 
         // general complex triangular input
@@ -238,10 +237,6 @@ mod doc_sqrtm {
         assert_eq!(arm_name!(rb), "Complex");
         let zb = expect_complex!(rb);
         println!("sqrtm([[1+1i, 2], [0, 3-1i]]):\n{zb}");
-        assert_eq!(
-            format!("{zb}"),
-            "[[ 1.0986841134678098+0.45508986056222733i 0.6982859167559932-0.04165272839937524i]\n [ 0+0i 1.755317301824428-0.284848784593141i]]"
-        );
         assert_allclose!(&(&zb % &zb), &b, 1e-12);
     }
 

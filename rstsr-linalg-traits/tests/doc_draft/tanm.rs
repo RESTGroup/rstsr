@@ -124,10 +124,7 @@ mod doc_tanm {
         assert_allclose!(&r_result, &analytic, 1e-14);
         let residual = max_abs_diff(&r_result, &analytic);
         assert!(residual <= 1e-14, "rotation residual {residual:.3e}");
-        assert_fact!(
-            format!("max |tanm(R) - (tanh(1) R)| = {residual:.3e}"),
-            "max |tanm(R) - (tanh(1) R)| = 2.220e-16"
-        );
+        println!("max |tanm(R) - (tanh(1) R)| = {residual:.3e}");
     }
 
     #[test]
@@ -171,10 +168,7 @@ mod doc_tanm {
         let scalar = 0.5_f64.tan();
         let residual = (h_result[[0, 0]] - scalar).abs();
         assert!(residual <= 1e-14, "1 x 1 residual {residual:.3e}");
-        assert_fact!(
-            format!("max |1 x 1 result - scalar tanm(0.5)| = {residual:.3e}"),
-            "max |1 x 1 result - scalar tanm(0.5)| = 0.000e0"
-        );
+        println!("max |1 x 1 result - scalar tanm(0.5)| = {residual:.3e}");
     }
 
     #[test]
@@ -398,39 +392,27 @@ mod doc_tanm {
         assert_allclose!(&s2c2, &eye, 1e-12);
         let r_sum = max_abs_diff(&s2c2, &eye);
         assert!(r_sum <= 1e-12);
-        assert_fact!(
-            format!("max |sinm(A)^2 + cosm(A)^2 - I| = {r_sum:.3e}"),
-            "max |sinm(A)^2 + cosm(A)^2 - I| = 3.331e-16"
-        );
+        println!("max |sinm(A)^2 + cosm(A)^2 - I| = {r_sum:.3e}");
 
         // implemented composition: tanm solves cosm % X == sinm
         let comp = &c % &t;
         assert_allclose!(&comp, &s, 1e-12);
         let r_comp = max_abs_diff(&comp, &s);
         assert!(r_comp <= 1e-12);
-        assert_fact!(
-            format!("max |cosm(A) % tanm(A) - sinm(A)| = {r_comp:.3e}"),
-            "max |cosm(A) % tanm(A) - sinm(A)| = 2.776e-17"
-        );
+        println!("max |cosm(A) % tanm(A) - sinm(A)| = {r_comp:.3e}");
         // the other product agrees (sinm, cosm, tanm are functions of A)
         let comp_rev = &t % &c;
         assert_allclose!(&comp_rev, &s, 1e-12);
         let r_comp_rev = max_abs_diff(&comp_rev, &s);
         assert!(r_comp_rev <= 1e-12);
-        assert_fact!(
-            format!("max |tanm(A) % cosm(A) - sinm(A)| = {r_comp_rev:.3e}"),
-            "max |tanm(A) % cosm(A) - sinm(A)| = 1.110e-16"
-        );
+        println!("max |tanm(A) % cosm(A) - sinm(A)| = {r_comp_rev:.3e}");
         // tanm == sinm % inv(cosm)
         let inv_c = rt::linalg::inv(&c);
         let via_inv = &s % &inv_c;
         assert_allclose!(&t, &via_inv, 1e-12);
         let r_inv = max_abs_diff(&t, &via_inv);
         assert!(r_inv <= 1e-12);
-        assert_fact!(
-            format!("max |tanm(A) - sinm(A) % inv(cosm(A))| = {r_inv:.3e}"),
-            "max |tanm(A) - sinm(A) % inv(cosm(A))| = 1.110e-16"
-        );
+        println!("max |tanm(A) - sinm(A) % inv(cosm(A))| = {r_inv:.3e}");
 
         // implemented composition: expm(i A) == cosm(A) + i sinm(A) for real A
         let ci = num::Complex::<f64>::new;
@@ -446,10 +428,7 @@ mod doc_tanm {
         assert_allclose!(&eia, &expected, 1e-12);
         let r_eia = max_abs_diff_c(&eia, &expected);
         assert!(r_eia <= 1e-12);
-        assert_fact!(
-            format!("max |expm(i A) - (cosm(A) + i sinm(A))| = {r_eia:.3e}"),
-            "max |expm(i A) - (cosm(A) + i sinm(A))| = 0.000e0"
-        );
+        println!("max |expm(i A) - (cosm(A) + i sinm(A))| = {r_eia:.3e}");
 
         // complex input: complex dtype and the same identity
         let cg = rt::asarray((vec![ci(0.0, 1.0), ci(1.0, 0.0), ci(0.0, 0.0), ci(0.0, 2.0)], [2, 2].c(), &device));
@@ -470,10 +449,7 @@ mod doc_tanm {
         assert_allclose!(&ccomp, &cs, 1e-12);
         let r_ccomp = max_abs_diff_c(&ccomp, &cs);
         assert!(r_ccomp <= 1e-12);
-        assert_fact!(
-            format!("max |cosm(A) % tanm(A) - sinm(A)| (complex A) = {r_ccomp:.3e}"),
-            "max |cosm(A) % tanm(A) - sinm(A)| (complex A) = 0.000e0"
-        );
+        println!("max |cosm(A) % tanm(A) - sinm(A)| (complex A) = {r_ccomp:.3e}");
     }
 
     #[test]

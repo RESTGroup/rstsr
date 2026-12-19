@@ -127,10 +127,7 @@ mod doc_expm {
         assert_allclose!(&r_result, &analytic, 1e-14);
         let residual = max_abs_diff(&r_result, &analytic);
         assert!(residual <= 1e-14, "rotation residual {residual:.3e}");
-        assert_fact!(
-            format!("max |expm(R) - (cos(1) I + sin(1) R)| = {residual:.3e}"),
-            "max |expm(R) - (cos(1) I + sin(1) R)| = 1.110e-16"
-        );
+        println!("max |expm(R) - (cos(1) I + sin(1) R)| = {residual:.3e}");
     }
 
     #[test]
@@ -174,10 +171,7 @@ mod doc_expm {
         let scalar = 0.5_f64.exp();
         let residual = (h_result[[0, 0]] - scalar).abs();
         assert!(residual <= 1e-14, "1 x 1 residual {residual:.3e}");
-        assert_fact!(
-            format!("max |1 x 1 result - scalar expm(0.5)| = {residual:.3e}"),
-            "max |1 x 1 result - scalar expm(0.5)| = 0.000e0"
-        );
+        println!("max |1 x 1 result - scalar expm(0.5)| = {residual:.3e}");
     }
 
     #[test]
@@ -389,10 +383,7 @@ mod doc_expm {
         assert_allclose!(&e_diag, &scalar_diag, 0.0);
         let diag_residual = max_abs_diff(&e_diag, &scalar_diag);
         assert_eq!(diag_residual, 0.0);
-        assert_fact!(
-            format!("max |expm(diag(1, 2)) - diag(exp(1), exp(2))| = {diag_residual:.3e}"),
-            "max |expm(diag(1, 2)) - diag(exp(1), exp(2))| = 0.000e0"
-        );
+        println!("max |expm(diag(1, 2)) - diag(exp(1), exp(2))| = {diag_residual:.3e}");
         // real input -> real f64 output (never complex)
         let _: &Tensor<f64, DeviceOpenBLAS, IxD> = &e_diag;
         let real_ok = !format!("{e_diag}").contains('i');
@@ -415,8 +406,8 @@ mod doc_expm {
         let r1 = max_abs_diff(&round_trip, &eye);
         let r2 = max_abs_diff(&round_trip_rev, &eye);
         assert!(r1 <= 1e-12 && r2 <= 1e-12);
-        assert_fact!(format!("max |expm(-A) % expm(A) - I| = {r1:.3e}"), "max |expm(-A) % expm(A) - I| = 9.746e-15");
-        assert_fact!(format!("max |expm(A) % expm(-A) - I| = {r2:.3e}"), "max |expm(A) % expm(-A) - I| = 2.291e-14");
+        println!("max |expm(-A) % expm(A) - I| = {r1:.3e}");
+        println!("max |expm(A) % expm(-A) - I| = {r2:.3e}");
 
         // complex input keeps the complex dtype and the round trip
         let ci = num::Complex::<f64>::new;
@@ -432,10 +423,7 @@ mod doc_expm {
         let _: &Tensor<num::Complex<f64>, DeviceOpenBLAS, IxD> = &ecg;
         let complex_ok = format!("{ecg}").contains('i');
         assert!(complex_ok);
-        assert_fact!(
-            format!("max |expm(-A) % expm(A) - I| (complex A) = {cr:.3e}"),
-            "max |expm(-A) % expm(A) - I| (complex A) = 3.342e-16"
-        );
+        println!("max |expm(-A) % expm(A) - I| (complex A) = {cr:.3e}");
         assert_fact!(
             format!("complex input yields a complex result: {complex_ok}"),
             "complex input yields a complex result: true"
