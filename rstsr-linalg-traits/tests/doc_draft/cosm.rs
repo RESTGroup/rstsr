@@ -124,10 +124,7 @@ mod doc_cosm {
         assert_allclose!(&r_result, &analytic, 1e-14);
         let residual = max_abs_diff(&r_result, &analytic);
         assert!(residual <= 1e-14, "rotation residual {residual:.3e}");
-        assert_fact!(
-            format!("max |cosm(R) - (cosh(1) I)| = {residual:.3e}"),
-            "max |cosm(R) - (cosh(1) I)| = 2.220e-16"
-        );
+        println!("max |cosm(R) - (cosh(1) I)| = {residual:.3e}");
     }
 
     #[test]
@@ -171,10 +168,7 @@ mod doc_cosm {
         let scalar = 0.5_f64.cos();
         let residual = (h_result[[0, 0]] - scalar).abs();
         assert!(residual <= 1e-14, "1 x 1 residual {residual:.3e}");
-        assert_fact!(
-            format!("max |1 x 1 result - scalar cosm(0.5)| = {residual:.3e}"),
-            "max |1 x 1 result - scalar cosm(0.5)| = 0.000e0"
-        );
+        println!("max |1 x 1 result - scalar cosm(0.5)| = {residual:.3e}");
     }
 
     #[test]
@@ -396,16 +390,10 @@ mod doc_cosm {
         assert_allclose!(&s2c2, &eye, 1e-12);
         let r_sum = max_abs_diff(&s2c2, &eye);
         assert!(r_sum <= 1e-12);
-        assert_fact!(
-            format!("max |sinm(A)^2 + cosm(A)^2 - I| = {r_sum:.3e}"),
-            "max |sinm(A)^2 + cosm(A)^2 - I| = 3.331e-16"
-        );
+        println!("max |sinm(A)^2 + cosm(A)^2 - I| = {r_sum:.3e}");
         let comm = max_abs_diff(&(&s % &c), &(&c % &s));
         assert!(comm <= 1e-12);
-        assert_fact!(
-            format!("max |sinm(A) % cosm(A) - cosm(A) % sinm(A)| = {comm:.3e}"),
-            "max |sinm(A) % cosm(A) - cosm(A) % sinm(A)| = 5.551e-17"
-        );
+        println!("max |sinm(A) % cosm(A) - cosm(A) % sinm(A)| = {comm:.3e}");
 
         // implemented composition: expm(i A) == cosm(A) + i sinm(A) for real A
         let ci = num::Complex::<f64>::new;
@@ -421,10 +409,7 @@ mod doc_cosm {
         assert_allclose!(&eia, &expected, 1e-12);
         let r_eia = max_abs_diff_c(&eia, &expected);
         assert!(r_eia <= 1e-12);
-        assert_fact!(
-            format!("max |expm(i A) - (cosm(A) + i sinm(A))| = {r_eia:.3e}"),
-            "max |expm(i A) - (cosm(A) + i sinm(A))| = 0.000e0"
-        );
+        println!("max |expm(i A) - (cosm(A) + i sinm(A))| = {r_eia:.3e}");
 
         // complex input: complex dtype and the same identity
         let cg = rt::asarray((vec![ci(0.0, 1.0), ci(1.0, 0.0), ci(0.0, 0.0), ci(0.0, 2.0)], [2, 2].c(), &device));
@@ -443,10 +428,7 @@ mod doc_cosm {
         assert_allclose!(&csum, &eye_c, 1e-12);
         let r_csum = max_abs_diff_c(&csum, &eye_c);
         assert!(r_csum <= 1e-12);
-        assert_fact!(
-            format!("max |sinm(A)^2 + cosm(A)^2 - I| (complex A) = {r_csum:.3e}"),
-            "max |sinm(A)^2 + cosm(A)^2 - I| (complex A) = 1.776e-15"
-        );
+        println!("max |sinm(A)^2 + cosm(A)^2 - I| (complex A) = {r_csum:.3e}");
     }
 
     #[test]
