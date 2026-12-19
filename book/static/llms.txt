@@ -1,0 +1,49 @@
+# RSTSR
+
+> RSTSR is an n-dimensional tensor toolkit for scientific computing in native Rust. This file is a routing index for AI coding assistants and agents: it points to the canonical RSTSR documentation instead of copying it.
+
+The book at <https://restgroup.github.io/rstsr/> tracks the current development documentation, so a book page may describe work that is not in the published crates yet. Rustdoc on docs.rs is built from a published release, and a `latest` docs.rs link may therefore refer to a different version from the one the book describes. For current version requirements and pre-release resolution, see [Installation and Prelude Import](https://restgroup.github.io/rstsr/docs/fundamentals/installation).
+
+HTML comments identify each entry's repository-relative source.
+
+## Start here
+
+- [Start here](https://restgroup.github.io/rstsr/docs): orientation page for the user documentation. <!-- source: book/docs/index.mdx -->
+- [Quickstart](https://restgroup.github.io/rstsr/docs/quickstart): one complete first run, from dependency to checked result. <!-- source: book/docs/quickstart.mdx -->
+- [Installation and Prelude Import](https://restgroup.github.io/rstsr/docs/fundamentals/installation): the dependency requirement, prelude import, cargo features, and backend linking. <!-- source: book/docs/fundamentals/00-installation.mdx -->
+
+## Concepts and guides
+
+- [Fundamentals](https://restgroup.github.io/rstsr/docs/fundamentals): index of the teaching pages, from tensor creation to reusable tensor workflows. <!-- source: book/docs/fundamentals/index.mdx -->
+- [Tensor Structure and Ownership](https://restgroup.github.io/rstsr/docs/fundamentals/structure_and_ownership): tensor structure, storage, and ownership. <!-- source: book/docs/fundamentals/02-structure_and_ownership.mdx -->
+- [Choosing and Configuring a Device](https://restgroup.github.io/rstsr/docs/fundamentals/device_selection): device types versus device values, and how to choose and configure a backend. <!-- source: book/docs/fundamentals/07-device_selection.mdx -->
+- [CPU Threading and Parallel BLAS Calls](https://restgroup.github.io/rstsr/docs/fundamentals/cpu_threading_and_parallel_blas): the two thread pools on a CPU device, and what to record before comparing runs. <!-- source: book/docs/fundamentals/10-cpu_threading_and_parallel_blas.mdx -->
+- [CUDA and HIP Streams, Events, and Pinned Memory](https://restgroup.github.io/rstsr/docs/fundamentals/gpu_streams_events_and_pinned_memory): the GPU execution model and pinned host transfers. <!-- source: book/docs/fundamentals/12-gpu_streams_events_and_pinned_memory.mdx -->
+- [CUDA and HIP GEMM and Linalg Compute Policy](https://restgroup.github.io/rstsr/docs/fundamentals/gpu_compute_policy_for_gemm_and_linalg): how a GPU GEMM or linalg call chooses its arithmetic. <!-- source: book/docs/fundamentals/13-gpu_compute_policy_for_gemm_and_linalg.mdx -->
+
+## NumPy and SciPy users
+
+- [RSTSR for NumPy Users](https://restgroup.github.io/rstsr/docs/for-numpy): how NumPy habits map onto RSTSR. <!-- source: book/docs/for-numpy.mdx -->
+- [NumPy-RSTSR Cheatsheet](https://restgroup.github.io/rstsr/docs/numpy-cheatsheet): table-first lookup from a NumPy or SciPy spelling to the RSTSR call. <!-- source: book/docs/numpy-cheatsheet.mdx -->
+- [Row/Column Major Order Issues](https://restgroup.github.io/rstsr/docs/order-issue): memory-order consequences to know before translating code. <!-- source: book/docs/order-issue.mdx -->
+
+## Reference and API
+
+- [Reference](https://restgroup.github.io/rstsr/docs/reference): routes between this book and rustdoc, including the API map. <!-- source: book/docs/reference/index.mdx -->
+- [rstsr on docs.rs](https://docs.rs/rstsr): the facade crate: prelude, the `rt::` alias, and the cargo features that switch the sub-libraries on. <!-- source: rstsr/src/lib.rs -->
+- [rstsr-core on docs.rs](https://docs.rs/rstsr-core): tensor types, storage, layout, device traits, and the core operations. <!-- source: rstsr-core/src/lib.rs -->
+- [rstsr-linalg-traits on docs.rs](https://docs.rs/rstsr-linalg-traits): dense linear algebra. <!-- source: rstsr-linalg-traits/src/lib.rs -->
+- [RSTSR on GitHub](https://github.com/RESTGroup/rstsr): source repository; the README carries the device and feature table. <!-- source: readme.md -->
+
+## Device backends
+
+- [rstsr-openblas](https://docs.rs/rstsr-openblas): OpenBLAS device documentation. <!-- source: crates-device/rstsr-openblas/readme.md -->
+- [rstsr-mkl](https://docs.rs/rstsr-mkl): oneAPI MKL device documentation. <!-- source: crates-device/rstsr-mkl/readme.md -->
+- [rstsr-blis](https://docs.rs/rstsr-blis): BLIS/FLAME device documentation. <!-- source: crates-device/rstsr-blis/readme.md -->
+- [rstsr-aocl](https://docs.rs/rstsr-aocl): AMD AOCL device documentation. <!-- source: crates-device/rstsr-aocl/readme.md -->
+- [rstsr-kml](https://docs.rs/rstsr-kml): KML device documentation. <!-- source: crates-device/rstsr-kml/readme.md -->
+- [rstsr-accelerate](https://docs.rs/rstsr-accelerate): Apple Accelerate device documentation. <!-- source: crates-device/rstsr-accelerate/readme.md -->
+- [rstsr-cuda on docs.rs](https://docs.rs/rstsr-cuda): the CUDA device crate. <!-- source: crates-device/rstsr-cuda/src/lib.rs -->
+- [rstsr-hip on GitHub](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip): the HIP device crate, with its readme and support statement. <!-- source: crates-device/rstsr-hip/readme.md -->
+
+Each item's exact contract, including which devices implement it, belongs to the rustdoc of that item. This file does not restate API signatures or device coverage.
