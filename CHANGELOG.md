@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.11.1 -- 2026-12-20
+
+The patch release stabilizes the documentation-test CI only; there are no
+runtime or API changes.
+
+Dev infrastructure
+
+- Stabilize `rstsr-linalg-traits` documentation tests against
+  platform-dependent floating-point display drift. (RESTGroup/rstsr#226)
+
 ## v0.11.0 -- 2026-12-19
 
 The stable 0.11.0 release adds the HIP/ROCm backend, broadens CUDA/HIP
