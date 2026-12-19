@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-18
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -156,7 +156,7 @@ This library is not mandatory for users. It is only required if the user needs a
 
 - `linalg`: Whether to compile `rstsr-linalg-traits` to implement linear algebra interfaces. Enabled by default.
 - `ilp64`: Whether the integer type in BLAS is `int32_t` or `int64_t`. For example, OpenBLAS compiled with default options on Linux systems typically uses `int32_t`; in such cases, this option does not need to be enabled.
-- `openmp`: Support for OpenMP-compiled OpenBLAS (threading control via the OpenMP runtime API). **Enabled by default** since v0.8.0. OpenBLAS generally performs better with OpenMP parallelism, and the feature is also compatible with pthread-built OpenBLAS: the runtime reports the pthread mode and the `openblas_*` API is used, with the linked OpenMP runtime simply unused. The cost is that an OpenMP runtime must always be linked (see the build.rs example below). If you do not want this requirement, disable default features and re-enable `linalg`.
+- `openmp`: Support for OpenMP-compiled OpenBLAS (threading control via the OpenMP runtime API). **Enabled by default** since v0.8.0. OpenBLAS generally performs better with OpenMP parallelism, and the feature is also compatible with pthread-built OpenBLAS: the runtime reports the pthread mode and the `openblas_*` API is used, with the linked OpenMP runtime simply unused. The cost is that an OpenMP runtime must be linked in link-time mode, whichever way OpenBLAS was built (see the build.rs example below); with `dynamic_loading` it is resolved at run time instead. If you do not want this requirement, disable default features and re-enable `linalg`.
 
 To make the OpenBLAS backend work, users need to manually include the following lines in their project's build.rs:
 
@@ -178,3 +178,116 @@ rstsr-openblas = { version = "0.11.0-alpha.1", default-features = false, feature
 ```
 
 Note that cargo feature unification is graph-global: if any other crate in your build enables `rstsr-openblas` default features, `openmp` is enabled for the whole build. For the full compatibility matrix (OpenBLAS build × feature × link setup, verified against OpenBLAS 0.3.34 built both ways), see the readme of [`rstsr-openblas`](https://docs.rs/rstsr-openblas).
+
+## Linking a Backend into Your Project {#linking-a-backend}
+
+Two questions decide your setup: which cargo features to name, and whether you have to write a `build.rs`. The answers differ per backend, and no single BLAS link name is shared by all of them.
+
+- **Pure Rust devices** (`DeviceCpuSerial`, `DeviceFaer`) need no `build.rs` and no system library.
+- **CPU BLAS devices** bind to an external library at link time by default. Nothing in the crates links it for you, so the link lines are yours to provide.
+- **Apple Accelerate** is the exception among the CPU backends: the bindings link the framework themselves on macOS.
+- **CUDA and HIP** resolve their libraries at run time in their default mode, so no `build.rs` is needed.
+
+### OpenBLAS: a complete recipe {#openblas-complete-recipe}
+
+```toml
+[dependencies]
+rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg"] }
+```
+
+`openblas` enables the device and its device type `DeviceOpenBLAS`; `linalg` enables `rt::linalg` and forwards `linalg` to the device crate. The default features of `rstsr` add `openmp` on the device crate, with the consequences described in the `rstsr-openblas` section above.
+
+```rust
+// build.rs
+fn main() {
+    // only needed when OpenBLAS is not on the default linker search path
+    println!("cargo:rustc-link-search=native=/opt/openblas/lib");
+
+    // libopenblas.so on Linux, libopenblas.dylib on macOS, openblas.lib on Windows
+    println!("cargo:rustc-link-lib=openblas");
+
+    // the OpenMP runtime required by the `openmp` feature that the default
+    // features of `rstsr` enable: gomp (Linux, GNU), omp (macOS, LLVM),
+    // vcomp (Windows, MSVC)
+    println!("cargo:rustc-link-lib=gomp");
+}
+```
+
+Points to check when this does not link or does not run:
+
+- The two `rustc-link-lib` lines are the ones the `rstsr-openblas` section above describes, and `RUSTFLAGS` works as well. The search-path line is only for a nonstandard install.
+- `-lopenblas` resolves `libopenblas.so` or `libopenblas.dylib`. An install that ships only a versioned file such as `libopenblas.0.dylib` is not resolved by that name; link the file by its absolute path instead, for example `println!("cargo:rustc-link-arg=/path/to/libopenblas.0.dylib");`.
+- Both the search-path line and linking by path fix the link step only. The binary records the library's SONAME on Linux or its install name on macOS, so the directory also has to be reachable at run time: keep it on the loader path (`LD_LIBRARY_PATH` on Linux, `DYLD_LIBRARY_PATH` on macOS), or bake it in from `build.rs` on Linux and macOS with `println!("cargo:rustc-link-arg=-Wl,-rpath,/path/to/openblas/lib");`.
+- To drop the OpenMP link requirement for a pthread-built OpenBLAS, build the facade without its default features and add back the ones you want:
+
+  ```toml
+  [dependencies]
+  rstsr = { version = "0.11.0-alpha.1", default-features = false, features = ["std", "openblas", "linalg"] }
+  ```
+
+  Feature unification is additive, so a direct `rstsr-openblas` dependency cannot switch `openmp` off once the default features of the facade enabled it.
+  With an OpenMP-built OpenBLAS, turning `openmp` off still links, but the threading API panics; keep `openmp` or use `dynamic_loading` in that case.
+- To link nothing at all, use the facade feature `dynamic_loading`:
+
+  ```toml
+  [dependencies]
+  rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg", "dynamic_loading"] }
+  ```
+
+  With it, no `build.rs` and no link line is needed: the bindings open the library on the first call, searching `LD_LIBRARY_PATH` (Linux), `DYLD_LIBRARY_PATH` (macOS) or `PATH` (Windows), and `RSTSR_DYLOAD_OPENBLAS` (or `RSTSR_DYLOAD`) overrides the path. The crate documents that everything, including the OpenMP symbols, is then resolved at run time.
+
+`ilp64` and `dynamic_loading` are facade features, forwarded to all six CPU BLAS device crates.
+
+### The other CPU BLAS backends {#other-cpu-blas-backends}
+
+The wiring is the same, the backend feature plus `linalg`. The libraries are not.
+
+| Backend | Features of `rstsr` | Libraries the bindings use | Where to read more |
+| --- | --- | --- | --- |
+| oneAPI MKL | `mkl`, `linalg` | `mkl_rt` | [`rstsr-mkl-ffi`](https://docs.rs/rstsr-mkl-ffi) |
+| BLIS/FLAME | `blis`, `linalg` | `blis`, `flame` | [`rstsr-blis-ffi`](https://docs.rs/rstsr-blis-ffi) |
+| AMD AOCL | `aocl`, `linalg` | `blis-mt`, `flame` | [`rstsr-aocl-ffi`](https://docs.rs/rstsr-aocl-ffi) |
+| KML | `kml`, `linalg` | `klapack_full` | [`rstsr-kml-ffi`](https://docs.rs/rstsr-kml-ffi) |
+| Apple Accelerate | `accelerate`, `linalg` | the Accelerate framework, linked by the bindings on macOS | [`rstsr-accelerate-ffi`](https://docs.rs/rstsr-accelerate-ffi) |
+
+- These are the link names the bindings use. Which file carries them depends on your installation, and the dynamic-loading mode accepts several spelling variants, so do not assume one BLAS link name across backends.
+- In link-time mode you write the same kind of `build.rs` lines as above, with the names of that backend. Only `rstsr-openblas` has an `openmp` feature, so do not add an OpenMP runtime line to the others by analogy.
+- Accelerate needs no link line of yours, and its default feature set requires macOS 15.0 or later.
+- MKL resolves its threading layer at run time: if a threaded call fails with `undefined symbol: omp_get_num_procs`, preload the OpenMP runtime or select another layer through `MKL_THREADING_LAYER` (`SEQUENTIAL` or `GNU`).
+- Under dynamic loading, AOCL's `libflame` also needs `libaoclutils` (AOCL 5.3 and later) on the loader path.
+- KML expects `libklapack_full` in both modes; its FFI readme describes how to build it, and advises linking `libkblas` into it when you use dynamic loading.
+
+### CUDA {#cuda-linking}
+
+```toml
+[dependencies]
+rstsr = { version = "0.11.0-alpha.1", features = ["cuda", "linalg"] }
+```
+
+- **Version source.** The default features of `rstsr` forward `cuda-version-from-build-system` whenever `cuda` is on. The precedence is `CUDARC_CUDA_VERSION` (in the `cudarc` spelling, for example `12060` for CUDA 12.6), then an explicit `cuda-XXXXX` feature, then the build system. Only the build-system source calls `nvcc --version`, so `nvcc` has to be on `PATH` only when neither of the first two is set. With none of the three, which includes `default-features = false` without a pin and without `cuda-version-from-build-system` added back, the build fails inside that build script.
+- **Pins.** The pin features run from `cuda-11040` to `cuda-13040`. Name at most one explicit pin: several explicit pins at once are a compile error in `cudarc`, while the default build-system source does not conflict with a single pin. The 11.4 to 11.8 pins lie outside the support statement below and compile the `cudarc` cutensor module out.
+- **Loading mode.** The default mode resolves the CUDA libraries at run time. Nothing is linked at build time, and **no downstream `build.rs` is required**. A CUDA driver and toolkit supported by `cudarc` are needed at run time, CUDA 12.x or 13.x for the default feature set.
+- **cuTENSOR.** The `cutensor` feature implies `cuda` and requires a resolved CUDA 12.0 or newer, since the 11.4 to 11.8 pins compile the `cudarc` cutensor module out. `libcutensor` is opened on first use, and it is a separate download rather than part of the CUDA toolkit. The loader probes the unversioned `libcutensor.so` and CUDA-major variants such as `libcutensor.so.12`, not the library's own `.so.2` soname, so `LD_LIBRARY_PATH` has to point at a directory that carries one of the probed names.
+- **Link-time mode.** The device crate has a `dynamic-linking` feature that links the installed toolkit and then needs `LD_LIBRARY_PATH` or an rpath. The facade does not expose it, so enable it through a direct `rstsr-cuda` dependency. This mode also emits `-lcutensor`, because the device crate always enables the cuTENSOR bindings of `cudarc`: the separate cuTENSOR library has to be on the link search path as well as on the runtime loader path, even when the facade `cutensor` feature is off.
+- **Cross-crate pins.** If another crate in your graph enables a `cudarc` version feature directly, the build script of `rstsr-cuda` cannot see it; set `CUDARC_CUDA_VERSION` to the same version.
+
+### HIP {#hip-linking}
+
+```toml
+[dependencies]
+rstsr = { version = "0.11.0-alpha.1", features = ["hip", "linalg"] }
+```
+
+- **Rust version.** This build needs Rust 1.88, because `hiprc 0.2.1` requires it; the rest of the workspace stays at 1.82.
+- **Features.** `hip` enables the device under `rt::hip`. `hiptensor` is optional, off by default, and implies `hip`.
+- **Loading mode.** The default mode opens the HIP libraries at run time. Building needs no HIP toolkit: the ABI node is resolved from the environment or from an installed toolkit, and the newest node is selected with a warning when nothing is detected. **No downstream `build.rs` is required.** Running needs the HIP runtime libraries on the loader path, typically `/opt/rocm/lib`.
+- **Link-time mode.** The `dynamic-linking` feature of `rstsr-hip` is not usable today: its support statement records that the final link fails on HIP. Use the default runtime-loading build.
+- **Toolkit-less builds.** The device crate has a `docs` feature that pins the ABI node for a deterministic build on a machine without ROCm. The facade does not expose it, so enable it through a direct `rstsr-hip` dependency.
+
+The authoritative statement of what the HIP backend supports and refuses is its [support document](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).
+
+:::info What this section does not claim
+
+The requirements above are build and loading requirements. They are not a statement that a given GPU, driver or toolkit combination has been run and validated; that belongs to the device crate documentation.
+
+:::

@@ -1,7 +1,7 @@
 ---
 description: ""
 rstsr_meta:
-  date: 2026-12-18
+  date: 2026-12-19
   rstsr_version: "0.11.0-alpha.1"
 ---
 
@@ -155,7 +155,7 @@ rstsr-core 默认支持的后端，都是以纯 Rust 实现；这种情况下不
 
 - `linalg`：是否编译 `rstsr-linalg-traits` 以对线性代数的接口作实现。默认开启。
 - `ilp64`：BLAS 中的整数类型是 `int32_t` 还是 `int64_t`。举例而言，在 Linux 系统下默认选项编译的 OpenBLAS 一般是 `int32_t`；在这种情况下不需要开启该选项。
-- `openmp`：对以 OpenMP 编译的 OpenBLAS 的支持（通过 OpenMP 运行时 API 控制线程数）。**自 v0.8.0 起默认开启**。OpenBLAS 在 OpenMP 并行模式下一般有更高的运行效率；且该选项与 pthread 编译的 OpenBLAS **兼容**：运行时检测到 pthread 模式后会改用 `openblas_*` API，链接的 OpenMP 运行时不会被使用。其代价是无论 OpenBLAS 以何种方式编译，都必须链接 OpenMP 运行时（见下文的 build.rs 示例）。若不希望有该链接要求，可以关闭默认 feature 并按需重新开启 `linalg`。
+- `openmp`：对以 OpenMP 编译的 OpenBLAS 的支持（通过 OpenMP 运行时 API 控制线程数）。**自 v0.8.0 起默认开启**。OpenBLAS 在 OpenMP 并行模式下一般有更高的运行效率；且该选项与 pthread 编译的 OpenBLAS **兼容**：运行时检测到 pthread 模式后会改用 `openblas_*` API，链接的 OpenMP 运行时不会被使用。其代价是在链接期模式下，无论 OpenBLAS 以何种方式编译，都必须链接 OpenMP 运行时（见下文的 build.rs 示例）；在 `dynamic_loading` 下则改由运行期解析。若不希望有该链接要求，可以关闭默认 feature 并按需重新开启 `linalg`。
 
 为了能让 OpenBLAS 后端可以工作，用户需要手动在自己项目中的 build.rs 中引入如下的语句：
 ```rust
@@ -175,3 +175,115 @@ rstsr-openblas = { version = "0.11.0-alpha.1", default-features = false, feature
 ```
 
 需要注意，cargo 的 feature 统一是全局性的：只要构建图中任一 crate 开启了 `rstsr-openblas` 的默认 feature，整个构建就会启用 `openmp`。完整的兼容性矩阵（OpenBLAS 编译方式 × feature × 链接配置，已针对两种方式编译的 OpenBLAS 0.3.34 验证）见 [`rstsr-openblas` 的文档](https://docs.rs/rstsr-openblas)。
+
+## 将后端链接进您的项目 {#linking-a-backend}
+
+配置方式取决于两个问题：需要写哪些 cargo feature，以及是否必须自己写 `build.rs`。不同后端的答案并不相同，也不存在一个所有后端通用的 BLAS 链接名。
+
+- **纯 Rust 设备**（`DeviceCpuSerial`、`DeviceFaer`）不需要 `build.rs`，也不需要任何系统库。
+- **CPU BLAS 设备**默认在链接期绑定外部库。这些库不会由 RSTSR 的 crate 代为链接，链接语句需要您自己提供。
+- **Apple Accelerate** 是 CPU 后端中的例外：在 macOS 上，绑定库会自行链接该框架。
+- **CUDA 与 HIP** 在默认模式下于运行期解析所需的库，因此不需要 `build.rs`。
+
+### OpenBLAS：完整配方 {#openblas-complete-recipe}
+
+```toml
+[dependencies]
+rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg"] }
+```
+
+`openblas` 启用该设备及其设备类型 `DeviceOpenBLAS`；`linalg` 启用 `rt::linalg`，并把 `linalg` 转发给设备库。`rstsr` 的默认 feature 会为设备库开启 `openmp`，其代价见上文 `rstsr-openblas` 一节。
+
+```rust
+// build.rs
+fn main() {
+    // 仅当 OpenBLAS 不在链接器的默认搜索路径上时才需要
+    println!("cargo:rustc-link-search=native=/opt/openblas/lib");
+
+    // Linux 上为 libopenblas.so，macOS 上为 libopenblas.dylib，Windows 上为 openblas.lib
+    println!("cargo:rustc-link-lib=openblas");
+
+    // rstsr 的默认 feature 所启用的 `openmp` feature 要求链接 OpenMP 运行时：
+    // gomp（Linux，GNU）、omp（macOS，LLVM）、vcomp（Windows，MSVC）
+    println!("cargo:rustc-link-lib=gomp");
+}
+```
+
+当上述配置无法链接或无法运行时，可以检查以下几点：
+
+- 两行 `rustc-link-lib` 就是上文 `rstsr-openblas` 一节所描述的内容，也可以写在 `RUSTFLAGS` 中。搜索路径那一行只用于非标准安装位置。
+- `-lopenblas` 解析的是 `libopenblas.so` 或 `libopenblas.dylib`。若安装中只有带版本号的文件（例如 `libopenblas.0.dylib`），该名字无法解析，此时请改为按绝对路径链接该文件，例如 `println!("cargo:rustc-link-arg=/path/to/libopenblas.0.dylib");`。
+- 搜索路径那一行与按路径链接都只解决链接这一步。生成的可执行文件在 Linux 上记录的是该库的 SONAME，在 macOS 上记录的是其 install name，因此该目录在运行期也必须可达：可以把它放在加载路径上（Linux 为 `LD_LIBRARY_PATH`，macOS 为 `DYLD_LIBRARY_PATH`），也可以在 Linux 与 macOS 上于 `build.rs` 中写入 `println!("cargo:rustc-link-arg=-Wl,-rpath,/path/to/openblas/lib");`。
+- 若链接的是以 pthread 编译的 OpenBLAS、且希望去掉 OpenMP 的链接要求，可以关闭整合库的默认 feature，并按需加回您需要的部分：
+
+  ```toml
+  [dependencies]
+  rstsr = { version = "0.11.0-alpha.1", default-features = false, features = ["std", "openblas", "linalg"] }
+  ```
+
+  feature 统一是可加的：一旦整合库的默认 feature 已经启用了 `openmp`，再直接依赖 `rstsr-openblas` 也无法把它关掉。
+  若链接的是以 OpenMP 编译的 OpenBLAS，关闭 `openmp` 后仍能链接，但线程数控制 API 会 panic；此时请保留 `openmp`，或改用 `dynamic_loading`。
+- 若希望完全不链接任何库，可以使用整合库的 `dynamic_loading` feature：
+
+  ```toml
+  [dependencies]
+  rstsr = { version = "0.11.0-alpha.1", features = ["openblas", "linalg", "dynamic_loading"] }
+  ```
+
+  此时不需要 `build.rs`，也不需要任何链接语句：绑定库会在第一次调用时打开该库，搜索 `LD_LIBRARY_PATH`（Linux）、`DYLD_LIBRARY_PATH`（macOS）或 `PATH`（Windows），也可以用 `RSTSR_DYLOAD_OPENBLAS`（或 `RSTSR_DYLOAD`）指定路径。该库文档说明，此时包括 OpenMP 符号在内的一切都在运行期解析。
+
+`ilp64` 与 `dynamic_loading` 都是整合库的 feature，会转发给全部六个 CPU BLAS 设备库。
+
+### 其余的 CPU BLAS 后端 {#other-cpu-blas-backends}
+
+写法相同，即后端 feature 加上 `linalg`；但所需的库并不相同。
+
+| 后端 | `rstsr` 的 feature | 绑定库使用的库 | 进一步阅读 |
+| --- | --- | --- | --- |
+| oneAPI MKL | `mkl`、`linalg` | `mkl_rt` | [`rstsr-mkl-ffi`](https://docs.rs/rstsr-mkl-ffi) |
+| BLIS/FLAME | `blis`、`linalg` | `blis`、`flame` | [`rstsr-blis-ffi`](https://docs.rs/rstsr-blis-ffi) |
+| AMD AOCL | `aocl`、`linalg` | `blis-mt`、`flame` | [`rstsr-aocl-ffi`](https://docs.rs/rstsr-aocl-ffi) |
+| KML | `kml`、`linalg` | `klapack_full` | [`rstsr-kml-ffi`](https://docs.rs/rstsr-kml-ffi) |
+| Apple Accelerate | `accelerate`、`linalg` | Accelerate 框架，在 macOS 上由绑定库自行链接 | [`rstsr-accelerate-ffi`](https://docs.rs/rstsr-accelerate-ffi) |
+
+- 表中是绑定库所使用的链接名。具体由哪个文件提供取决于您的安装方式；动态加载模式还会接受若干种拼写变体。因此不要假定各后端共用同一个 BLAS 链接名。
+- 在链接期模式下，您需要写与上文相同形式的 `build.rs` 语句，只是换成该后端的名字。只有 `rstsr-openblas` 具有 `openmp` feature，因此不要类推着给其他后端添加 OpenMP 运行时的链接语句。
+- Accelerate 不需要您提供链接语句，其默认 feature 集合要求 macOS 15.0 或更高版本。
+- MKL 在运行期解析其线程层：若线程化调用以 `undefined symbol: omp_get_num_procs` 失败，可以预加载 OpenMP 运行时，或通过 `MKL_THREADING_LAYER`（`SEQUENTIAL` 或 `GNU`）选择其他线程层。
+- 在动态加载模式下，AOCL 的 `libflame` 还需要 `libaoclutils`（AOCL 5.3 及之后）位于加载路径上。
+- KML 在两种模式下都需要 `libklapack_full`：其 FFI 文档描述了如何构建它，并建议在使用动态加载时把 `libkblas` 也链接进其中。
+
+### CUDA {#cuda-linking}
+
+```toml
+[dependencies]
+rstsr = { version = "0.11.0-alpha.1", features = ["cuda", "linalg"] }
+```
+
+- **版本来源。** 只要启用了 `cuda`，`rstsr` 的默认 feature 就会转发 `cuda-version-from-build-system`。优先级依次为 `CUDARC_CUDA_VERSION`（使用 `cudarc` 的写法，例如 `12060` 表示 CUDA 12.6）、显式的 `cuda-XXXXX` feature、构建系统。只有构建系统这一来源才会执行 `nvcc --version`，因此仅当前两者都未设置时，才需要 `nvcc` 位于 `PATH` 上。三者都没有时（这包括使用 `default-features = false` 且既未指定 pin、也未加回 `cuda-version-from-build-system` 的情况），构建会在该构建脚本中失败。
+- **版本 pin。** pin feature 自 `cuda-11040` 到 `cuda-13040`。显式 pin 最多写一个：同时启用多个显式 pin 会在 `cudarc` 中导致编译错误，而默认的构建系统来源与单个 pin 并不冲突。11.4 至 11.8 的 pin 不在下文的支持范围内，并会把 `cudarc` 的 cutensor 模块编译掉。
+- **加载模式。** 默认模式在运行期解析 CUDA 的各个库：构建期不链接任何库，**下游不需要编写 `build.rs`**。运行期需要 `cudarc` 所支持的 CUDA 驱动与工具链；在默认 feature 集合下为 CUDA 12.x 或 13.x。
+- **cuTENSOR。** `cutensor` feature 蕴含 `cuda`，并要求解析出的 CUDA 版本不低于 12.0，因为 11.4 至 11.8 的 pin 会把 `cudarc` 的 cutensor 模块编译掉。`libcutensor` 在首次使用时被打开，且它是独立的下载内容，并不属于 CUDA 工具链。加载器探测的是无版本号的 `libcutensor.so` 以及按 CUDA 主版本号命名的变体（例如 `libcutensor.so.12`），而不是该库自身的 `.so.2` soname，因此 `LD_LIBRARY_PATH` 需要指向含有上述任一被探测名字的目录。
+- **链接期模式。** 设备库提供 `dynamic-linking` feature，用于链接已安装的工具链，此时需要 `LD_LIBRARY_PATH` 或 rpath。整合库没有暴露该 feature，需要通过直接依赖 `rstsr-cuda` 来开启。该模式还会输出 `-lcutensor`，因为设备库始终启用 `cudarc` 的 cuTENSOR 绑定：即使整合库未开启 `cutensor` feature，独立的 cuTENSOR 库也必须同时位于链接搜索路径与运行期加载路径上。
+- **跨 crate 的 pin。** 若构建图中的其他 crate 直接启用了某个 `cudarc` 版本 feature，`rstsr-cuda` 的构建脚本看不到它；此时请把 `CUDARC_CUDA_VERSION` 设为同一版本。
+
+### HIP {#hip-linking}
+
+```toml
+[dependencies]
+rstsr = { version = "0.11.0-alpha.1", features = ["hip", "linalg"] }
+```
+
+- **Rust 版本。** 该构建需要 Rust 1.88，因为 `hiprc 0.2.1` 要求这一版本；工作区其余部分仍为 1.82。
+- **feature。** `hip` 启用 `rt::hip` 下的设备。`hiptensor` 是可选项，默认关闭，且蕴含 `hip`。
+- **加载模式。** 默认模式在运行期打开 HIP 的各个库。构建不需要 HIP 工具链：ABI 节点由环境变量或已安装的工具链解析；若都未检测到，则会给出警告并选择最新的节点。**下游不需要编写 `build.rs`**。运行期需要 HIP 运行时库位于加载路径上，通常是 `/opt/rocm/lib`。
+- **链接期模式。** `rstsr-hip` 的 `dynamic-linking` feature 目前不可用：其支持说明中记录了 HIP 上最终链接会失败。请使用默认的运行期加载构建。
+- **无工具链的构建。** 设备库提供 `docs` feature，用于在没有 ROCm 的机器上固定 ABI 节点、得到确定的构建结果。整合库没有暴露该 feature，需要通过直接依赖 `rstsr-hip` 来开启。
+
+HIP 后端支持什么、拒绝什么的权威说明，是它的[支持文档](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md)。
+
+:::info 本节不作出的声明
+
+以上内容是构建与加载层面的要求，并不是在声明某个 GPU、驱动或工具链组合已经实际运行并验证过；那属于设备库文档的内容。
+
+:::
