@@ -10,8 +10,8 @@ use crate::prelude_dev::*;
 /// Write-only matmul with dtype promotion, row-major.
 ///
 /// Same-type operands take the accelerated faer kernel (as in
-/// [`matmul_uninit_row_major_faer`]); mixed dtypes cannot, and fall through to
-/// the promoting naive kernel.
+/// [`matmul_uninit_row_major_faer`](crate::device_faer::matmul::matmul_uninit_row_major_faer));
+/// mixed dtypes cannot, and fall through to the promoting naive kernel.
 #[allow(clippy::too_many_arguments)]
 fn matmul_uninit_ext_row_major_faer<TA, TB, TC, DA, DB, DC>(
     c: &mut [MaybeUninit<TC>],
