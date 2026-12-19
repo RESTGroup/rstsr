@@ -1,6 +1,6 @@
 ---
 name: api-doc-conventions
-description: RSTSR API docstring (rustdoc) policy for rstsr-core and the user-facing rstsr-linalg-traits profile. Use when writing, updating, or reviewing docstrings or docs in either scope, doc examples or doctests, call forms/overloads, device-support notes, row/column-major notices, API accordance, or the API doc campaign. Core rules are single-sourced here; for rstsr-linalg-traits work load references/linalg-traits.md.
+description: RSTSR API docstring (rustdoc) policy for rstsr-core and the user-facing rstsr-linalg-traits profile. Use when writing, updating, or reviewing docstrings or docs in either scope, doc examples or doctests, call forms/overloads, device-support notes, row/column-major notices, API accordance, or a wholesale documentation retrofit; for a public API or device-support change, also load references/api-change-routing.md. Core rules are single-sourced here; for rstsr-linalg-traits work load references/linalg-traits.md.
 ---
 
 # api-doc-conventions: RSTSR API docstring policy
@@ -20,6 +20,11 @@ bounded refinement of these core rules for that crate, not a second competing
 policy; core rules remain single-sourced here. Its scope and source boundaries
 are defined there.
 
+**API-change routing.** For a change to public API or to device support, load
+`references/api-change-routing.md` (in this skill directory). It is a
+conditional checklist that routes to the owning skill or surface; it does not
+repeat this policy.
+
 Terminology (anchor function, variant, alias, ...) is defined in `CONTEXT.md` at
 the root of the `rstsr-agents/` directory (where this skill lives). Read that
 first; this skill uses those terms throughout.
@@ -34,7 +39,7 @@ This skill applies when: writing or reviewing any docstring in
 touch); or, through the linalg profile, any user-facing docstring or doc surface
 in `rstsr-linalg-traits`; adding/changing doc examples, doctests,
 `# Overloads Table`, row/column-major notices, or `# Notes of API accordance`;
-or executing the API doc campaign (wholesale docstring retrofit).
+or executing an explicitly scoped wholesale docstring retrofit.
 
 Cheat-sheet pages (the umbrella `rstsr::cheatsheet` module and its Rust/Python
 parity tests) are governed by skill **`api-cheatsheet-conventions`**, not this
@@ -43,53 +48,63 @@ cheat-sheet rows.
 
 - **Scope**: `rstsr-core`, plus the bounded user-facing `rstsr-linalg-traits`
   profile. Other crates (device crates, `rstsr-common`, ...) may adopt these
-  conventions later; nothing here binds them yet.
+  conventions later; nothing here binds them yet. Adoption is a maintainer
+  decision: it needs a bounded scope or profile, a tracking checklist, and the
+  executable-doc validation that scope requires. Public visibility in an
+  out-of-scope crate does not silently create a full-tier obligation, and an
+  adopted crate does not open an empty registry in advance.
 - **Normative language**: MUST / MUST NOT / SHOULD / MAY, RFC-2119 style.
   "Function" below also covers methods and macros unless stated.
 - **Binding on touch**: any docstring you write or materially modify MUST comply.
   Do **not** opportunistically mass-rewrite untouched docstrings to "fix" style
-  drift - wholesale retrofit happens only through the staged API doc campaign
-  (`plans/2026-09-api-doc-campaign.md` for core, local-only), tracked per crate
-  (`rstsr-core/tests/tracking/doc_coverage.csv`; for the linalg profile,
-  `rstsr-linalg-traits/tests/tracking/doc_coverage.csv`).
+  drift - a wholesale retrofit needs its own explicit scope. Coverage is tracked
+  per crate in `rstsr-core/tests/tracking/doc_coverage.csv` (for the linalg
+  profile, `rstsr-linalg-traits/tests/tracking/doc_coverage.csv`). A new public
+  item updates its coverage row in the same change.
 - **Language**: documentation is always in English, in present tense, third
   person ("Returns a view..." - not "This function will return...").
 - **Reference exemplars** (read these before writing docs):
-  - `rstsr-core/src/tensor/manipulation/transpose.rs` - anchor docstring, canonical structure.
+  - `rstsr-core/src/tensor/manipulation/transpose.rs` - anchor docstring; an
+    accepted content exemplar that keeps the Examples-before-Panics order.
   - `rstsr-core/src/tensor/manipulation/reshape.rs` - ownership semantics and
     compile-error tips; use its optional sections only when they earn their place.
   - `rstsr-core/src/tensor/asarray.rs` - signature-heavy Overloads Table and
     hidden-assertion examples; this is an exception, not the default page shape.
   - `rstsr-core/src/tensor/linalg/vecdot.rs`, `matrix_transpose.rs` - full style outside manipulation.
+  - `rstsr-linalg-traits/src/docs/eigh.md` - linalg anchor with builder form,
+    result type, and per-device forms (see the linalg profile).
 
 ## 1. Documentation tiers
 
-Every public item is in exactly one tier:
+Every scoped public item is in exactly one tier, or is an explicit exemption
+(§1.3):
 
 | Tier | Applies to | Requirement |
 |--|--|--|
-| **Full** | User-facing anchor functions (see §1.1) | Complete docstring per §3-§8 |
-| **Minimal** | Variants, aliases, associated methods, macro-generated operator traits, storage/device/format internals | Summary line + `See also [anchor]` per §2 |
-| **Type/module floor** | Types (`TensorBase`, aliases, `Layout`, ...), public modules | §1.2 |
+| **Full** | User-facing anchors (see §2) | Complete docstring per §3-§8 |
+| **Minimal** | Family members whose contract an anchor owns, associated methods mirroring a free-function anchor, storage/device/format internals | Summary line + `See also [anchor]` per §2; a standalone internal item with no anchor family gets an accurate summary and no invented `See also` |
+| **Type/module floor** | Types and type aliases (`TensorBase`, `Tensor`, `Layout`, ...), public modules | §1.2 |
+| **Exempt** | `pub use` aliases, macro-generated operator traits, listed internal-helper exemptions | §1.3 |
 
-### 1.1 Full-tier module assignment
+### 1.1 Full-tier assignment
 
-- `tensor/manipulation/`, `tensor/asarray.rs`,
-  `tensor/linalg/` (`vecdot`, `matrix_transpose`, `matmul`),
-  `tensor/creation.rs`, `tensor/creation_from_tensor.rs`, `tensor/indexing.rs`,
-  `tensor/adv_indexing.rs`, `tensor/reduction.rs`, `tensor/operators/` (the
-  `rt::` free functions), `tensor/map_elementwise.rs`,
-  `tensor/ownership_conversion.rs`, `tensor/iterator_axes.rs`,
-  `tensor/iterator_elem.rs`, `tensor/assignment.rs`, `tensor/tensor2_impl.rs`.
-- Status for these assignments lives in
-  `rstsr-core/tests/tracking/doc_coverage.csv`, not in this list.
-- When adding a new user-facing function anywhere, it is full tier.
+- Every user-facing anchor is full tier, in any module. Existing assignment and
+  status live in `rstsr-core/tests/tracking/doc_coverage.csv` (linalg:
+  `rstsr-linalg-traits/tests/tracking/doc_coverage.csv`), not in a module list
+  here.
+- A new user-facing function is full tier when introduced, and its
+  coverage row is updated in the same change. A `done` row never conceals an
+  undocumented new anchor.
+- Public visibility alone does not make a device-internal helper user-facing;
+  such helpers stay minimal or take an explicit exemption (§1.3).
 
 ### 1.2 Types and modules
 
 Type-level docstrings are deliberately **free-form** - no template. The floor:
 
 - MUST have an accurate summary paragraph (what the type is, when a user touches it).
+- Type aliases (`Tensor`, `TensorView`, `DeviceCpu`, ...) are types: they take
+  this floor, not the minimal variant shape.
 - SHOULD cross-link related types (the ownership aliases should reference each
   other and `api_specification`'s structure section).
 - Every public module MUST have a `//!` header, at least one line (e.g.
@@ -99,39 +114,53 @@ Free-form is a floor, not a reason to leave public fields unexplained. Argument,
 builder, and result types own their detailed fields and advanced behavior;
 function anchors link to that detail instead of repeating it.
 
-### 1.3 What is NOT documented
+### 1.3 Exemptions and internals
 
 - `pub use` aliases (e.g. `pub use transpose as permute_dims;`) - rustdoc re-exports
   the anchor's docstring automatically; list the alias in the anchor's variants
   section instead. MAY additionally add `#[doc(alias = "...")]` on the anchor for
-  searchability.
+  searchability. An alias inherits the anchor's docs; it is not a minimal item
+  and carries no docstring of its own.
 - Macro-generated operator traits (`OpAddAPI`, `OpSinAPI`, ... ~200 items from
   `#[duplicate_item]` / `trait_reduction!` / `trait_unary!`). Their modules carry
   a `//!` explaining the generation pattern and pointing to the anchors (§9).
-  This exemption covers the traits only: generated public free functions and
-  associated methods remain subject to §1.1, §2, and §9, with full anchors and
-  minimal variants as those rules require.
+  The traits are exempt from per-item docs, not minimal items: they carry no
+  summary-plus-`See also` requirement. This exemption covers the traits only:
+  generated public free functions and associated methods remain subject to
+  §1.1, §2, and §9, with full anchors and minimal variants as those rules
+  require.
 - Device-internal helpers that only select an output order
   (`rstsr-core/src/tensor/manipulation/output_order.rs`, the CUDA builders'
   `get_output_order`): the module keeps its doctest but has no `doc_draft` twin.
   The ordering contract is the device's concern, not a user-facing manipulation;
-  its `doc_coverage.csv` row is `utility`/`na`.
+  its `doc_coverage.csv` row records tier `na` and status `na`.
+- A standalone internal item with no anchor family is minimal without a
+  `See also`: write an accurate summary instead of inventing an anchor to point
+  at.
 
 ## 2. Anchor and variants
 
-One function family = one anchor + minimized variants.
+One function family normally has one anchor; minimized variants point to the
+anchor that owns their contract. A family MAY have more than one full anchor
+for materially different ownership contracts.
 
-- **Anchor selection**: the *panic-version free function* of the family -
-  typically the view-returning form (`transpose`, `flip`, `slice`), but the
-  same rule holds for families whose plain form returns a scalar or an owned
-  tensor (`sum`, `mean`, `asarray`); "anchor" is about failure mode, not
-  return type. It gets the full docstring.
-- **Exception**: when ownership semantics differ meaningfully inside the family,
-  more than one member may be full-tier. Exemplar: the reshape family, where
-  `reshape` (borrow -> `TensorCow`) and `into_shape` (owned -> `Tensor`) both
-  carry full docs. Use sparingly; default is one anchor.
-- **Variant minimized style** (MUST, verbatim shape - same title as anchor, then
-  see-also):
+- **Anchor selection**: prefer the canonical panicking free function of the
+  family. Return type does not decide the anchor: a family whose plain form
+  returns a view (`transpose`, `flip`, `slice`), a scalar (`sum`, `mean`), or an
+  owned tensor (`asarray`) is anchored the same way.
+- **No panicking free function**: an operation whose contract needs full docs
+  MAY anchor on its canonical method, macro, or fallible-only item, with the
+  `# Panics` or `# Errors` section it needs. A standalone accessor,
+  constructor, or predicate with no family stays minimal with an accurate
+  summary. Document the API that exists; never add API so that a docstring has
+  somewhere to live.
+- **Multiple anchors**: when ownership contracts differ materially inside the
+  family, more than one member may be full tier. Exemplar: the reshape family,
+  where `reshape` (borrow -> `TensorCow`) and `into_shape` (owned -> `Tensor`)
+  both carry full docs. Use sparingly; default is one anchor.
+- **Variants** link the anchor that owns their contract, and MUST NOT duplicate
+  its parameters or examples. Minimal style (MUST, verbatim shape - same title
+  as the anchor, then see-also):
 
   ```rust
   /// Permutes the axes (dimensions) of an array.
@@ -139,15 +168,18 @@ One function family = one anchor + minimized variants.
   /// See also [`transpose`].
   ```
 
-  A variant MUST NOT duplicate parameters/examples of the anchor. Longer forms
-  already in tree (a `# See also` heading, or a one-line
+  Longer forms already in tree (a `# See also` heading, or a one-line
   `/// # See also [`reshape`], [`into_shape`] ...`) are acceptable; new variants
   use the two-line form.
 - **Fallible (`_f`) variants**: add `For a fallible version, use [`<f>`].` to the
-  anchor's `# Panics`; the `_f` doc itself stays minimal.
-- **Associated methods** on `TensorAny` are variants (minimal), enumerated in the
-  anchor's `# See also > Variants of this function` under an
-  `Associated methods on `TensorAny`` sub-list.
+  anchor's `# Panics`; the `_f` doc itself stays minimal. In a fallible-only
+  family the fallible function is the anchor and documents `# Errors`.
+- **Associated methods** on `TensorAny` are minimal variants only when they
+  mirror a free-function anchor; enumerate them in that anchor's
+  `# See also > Variants of this function` under an
+  `Associated methods on TensorAny` sub-list. A method-only operation follows
+  the anchor rule above; a standalone accessor or predicate does not become full
+  tier merely because it has no free-function twin.
 - **Detail ownership**: one fact has one canonical API home. The anchor owns the
   local call contract and shared semantics; argument/builder types own their
   fields and options; result types own result fields and conversions; a related
@@ -190,29 +222,41 @@ Section order for new or substantially reworked anchors:
     variants and associated methods. Link argument/result detail here when that
     link is not already clear in Parameters or Returns.
 
-The existing `# Overload List` after `# Examples`, and existing `# Examples`
-before `# Panics`, remain valid during migration. A reworked anchor uses one
-`# Call forms` section and MUST NOT also carry an `# Overload List` or a second
-call-form enumeration. `# Overloads Table` is optional only when exact
-signatures add information beyond the canonical forms (§6).
+Section order is a recommendation for new or substantially reworked anchors,
+not a compliance test. Existing anchors that place `# Examples` before
+`# Panics`, or `# Panics` before `# Examples`, stay compliant as they are: do
+not reorder an anchor cosmetically, and do not reopen a `done` tracking row for
+section order. The `transpose` exemplar keeps the Examples-before-Panics order
+and is an accepted content exemplar.
 
-**Known legacy drift** (align only when the docstring is touched):
-`# Arguments`/`# Errors` in `to_contig`/`to_layout` (use
-`# Parameters`/`# Panics`); `# See Also` capital-A in `vecdot` (use
-`# See also`); bare `[RowMajor]` links in `reshape`/`broadcast` (use
-`[`RowMajor`]`).
+Every overloaded anchor carries exactly one canonical call-form presentation (§6).
+`# Overloads Table` is optional only when exact signatures add information
+beyond the canonical forms.
 
 ### 3.1 Device support notes
 
 Device support is authored and source-reviewed like the rest of the contract.
-It answers which semantic forms and exact public device types are implemented,
-which feature/runtime requirements apply, and which device-specific conditions
-change caller behavior. State shared behavior once and list only exceptions.
+It answers which semantic forms and public devices or uniform device classes are
+implemented, which feature/runtime requirements apply, and which
+device-specific conditions change caller behavior. State shared behavior once
+and list only exceptions.
 
+- Include the section when there is a meaningful device, form, dtype, feature,
+  runtime, or behavior difference. A function whose behavior is uniform across
+  the devices it reaches MAY omit it.
+- Evidence starts from reachable public `impl`s under the named features and
+  from source inspection. Tests support behavioral claims; a claim of runtime
+  verification needs an actual run on that device. Source-only reading is not
+  presented as executed evidence. CI presence or absence, and the features a
+  docs.rs build happens to enable, do not establish implementation support.
+- Prefer a well-defined device class ("the CPU BLAS devices ...") only when its
+  members behave uniformly; otherwise name the exact public device types that
+  differ.
 - Prefer one sentence for uniform availability, otherwise short prose or
   bullets. Use a table only when comparison improves and its cells stay short.
   Paragraph-length conditions in cells are a signal to use prose or delegate
-  detail, not to add a schema or generator.
+  detail, not to add a schema or generator. There is no generated support
+  matrix.
 - Prefer direct availability statements over a status taxonomy. If a status is
   useful, `implemented` and `not implemented` describe compile-time form
   availability; `conditional` is reserved for an implemented form that a listed
@@ -224,6 +268,13 @@ change caller behavior. State shared behavior once and list only exceptions.
 - Do not use an unqualified `supported` label to combine implementation,
   verification, numerical equivalence, and performance. A docs.rs build that
   omits an optional device is not evidence that the device is unimplemented.
+- A change to a device implementation or refusal updates every affected shared
+  anchor in the same reviewed change
+  ([`references/api-change-routing.md`](references/api-change-routing.md)).
+  Backend implementation detail that does not change the shared function's
+  caller-visible contract stays in the device crate's own documentation.
+  Caller-visible numerical and failure differences remain summarized on the
+  shared anchor (for linalg, also see its profile §8).
 - Do not repeat ownership, parameter, builder, or failure contracts in each
   device entry. Link the section or type that owns those facts.
 
@@ -252,7 +303,9 @@ first `#` section (MUST be this sentence shape):
 /// </div>
 ```
 
-plus: at least one example per affected mode in `# Examples` or
+The opening above is verbatim. Applicable local consequences MAY follow inside
+the same warning div. The order-dependent form also has at least one example per
+affected mode in `# Examples` or
 `# Elaborated examples` (typically a `## Difference between [RowMajor] and
 [ColMajor]` subsection), and a link to the standalone order-semantics page:
 `[`order_semantics`](crate::order_semantics)` (source:
@@ -306,9 +359,9 @@ Rules:
 ## 5. Examples and doctests
 
 Examples are **real rustdoc doctests**: they MUST compile and pass under default
-features (`row_major` + CPU) via `cargo test -p rstsr-core --doc`, which runs in
-CI. The facade crate is a dev-dependency precisely so `use rstsr::prelude::*;`
-resolves inside doctests.
+features via `cargo test -p rstsr-core --doc`, which runs in CI. The facade crate
+is a dev-dependency precisely so `use rstsr::prelude::*;` resolves inside
+doctests.
 
 **Canonical skeleton** (hidden setup MUST be hidden; no visible-setup exception,
 even for the first example):
@@ -324,12 +377,20 @@ even for the first example):
 /// // [[ 1 3]
 /// //  [ 2 4]]
 /// # let expected = rt::tensor_from_nested!([[1, 3], [2, 4]], &device);
+/// # assert_eq!(result.shape(), expected.shape());
 /// # assert!(rt::allclose(&result, &expected, None));
 /// ```
 ```
 
 - **Output MUST be real**: paste from an actual run; never invent or predict.
   Shown output lines stay byte-identical to the run (§5.1 procedure).
+- **Example device**: core doctests run under default features, where `DeviceCpu`
+  is an alias of `DeviceFaer`, while the `entry_row_cpu` test binary uses
+  `DeviceCpuSerial`. An example that names `DeviceCpu`, relies on the
+  default-Faer alias, or prints device-dependent output needs its displayed
+  output from a run on the device the docstring names: run `entry_row_faer` as
+  well (§5.1), not only `entry_row_cpu`. Serial output alone does not prove
+  Faer output.
 - **Output display**: tensors via Display (`println!("{result}")`) when values
   are the point; via Debug (`println!("{a:?}")`) when layout is the point - the
   Debug form appends the `N-Dim (dyn), contiguous: ..., shape: ..., stride:
@@ -345,8 +406,7 @@ even for the first example):
 - **Example splitting**: `# Examples` holds the small/common usages; anything
   large or complex moves to `# Elaborated examples` with `##` subsections.
 - **Overloaded anchors**: `# Examples` keeps the common usage. `# Call forms`
-  enumerates the forms without requiring a second example suite (§6). Existing
-  `# Overload List` examples remain valid until that anchor is reworked.
+  enumerates the forms without requiring a second example suite (§6).
 
 **Special fences** (sanctioned, sparingly):
 
@@ -365,15 +425,20 @@ see skill `test-core` (mechanics: its `conventions.md`)). Direction of truth:
 
 1. Write/extend the `doc_<func>` test with the example; `println!` the results.
 2. Run it and capture real output:
-   `cargo test -p rstsr-core --test entry_row_cpu --features "backtrace row_major" --no-default-features -- doc_<func> -- --nocapture`
+   `RUST_BACKTRACE=1 cargo test -p rstsr-core --test entry_row_cpu --features "backtrace row_major" --no-default-features -- doc_<func> -- --nocapture`
+   When the example names `DeviceCpu`, depends on the default-Faer alias, or
+   prints device-dependent output, also run
+   `RUST_BACKTRACE=1 cargo test -p rstsr-core --test entry_row_faer --features "backtrace row_major faer" --no-default-features -- doc_<func> -- --nocapture`
+   and take the displayed output from the device the docstring names.
 3. Paste the actual output into `// ` comments in the test - never invent it.
-4. Assert in the test: values (`assert_equal` / `rt::allclose`) **and**, for any
-   output that will be displayed in the docstring, output-string equality
+4. Assert in the test: values (`assert_equal`, or `rt::allclose` after an
+   explicit shape check) **and**, for any output displayed in the docstring,
+   output-string equality
    (`assert_eq!(format!("{result}"), "[[ 1 3]\n [ 2 4]]")`). The string
    assertion is the MUST that keeps pasted output honest.
 5. Copy the example into the docstring: add hidden `#` setup lines, keep the
    shown output byte-identical to the run.
-6. Verify: `cargo test -p rstsr-core --doc` (CI runs this too).
+6. Verify: `RUST_BACKTRACE=1 cargo test -p rstsr-core --doc` (CI runs this too).
 
 Byte-identity between docstring and `doc_draft` is NOT required (the docstring
 may trim/hide lines), but displayed output lines MUST come from the run
@@ -386,7 +451,7 @@ Before reworking an overloaded anchor, choose its pattern from
 reference classifies simple, parameter-level, semantic-call-form,
 signature-table, behavior-heavy, and ownership-heavy APIs; gives their canonical
 presentation and example budgets; and defines the `O0`-`O5` labels used in
-Phase-3 coverage notes. The rules below remain normative for every pattern.
+coverage notes. The rules below remain normative for every pattern.
 
 RSTSR overloads via tuple arguments (`rt::asarray((vec, shape, &device))`), and
 via parameter-level generic arguments (`axis: impl Into<AxesIndex<isize>>`
@@ -401,14 +466,14 @@ Every overloaded anchor has exactly one canonical call-form presentation:
 - New and substantially reworked anchors use `# Call forms` before Parameters.
   Enumerate each semantic form once, with accepted types and any result or
   behavior difference. Collapse only forms whose behavior is identical.
-- Existing `# Overload List` is the same documentation role under its historical
-  heading. Keep it until the anchor is reworked; never add `# Call forms` beside
-  it. Mild overloading MAY instead use parameter-level `- Overloads:` sub-bullets
+- Mild overloading MAY instead use parameter-level `- Overloads:` sub-bullets
   when that is the clearest single presentation.
 - `# Overloads Table` is optional for signature-heavy families such as `asarray`,
   where it MAY serve as the canonical presentation. If `# Call forms` also
   exists, the table carries only exact Rust signatures that add information; it
   must not introduce a second behavioral enumeration.
+- `# Overload List` is retired: no core or linalg anchor carries one, and a new
+  or reworked anchor does not introduce it.
 
 Parameters and Returns own ownership and mutation detail. Builder and result
 types own their advanced fields. The call-form section links those owners rather
@@ -492,10 +557,9 @@ claim follows. Keep the two roles separate:
    `tests/tracking/numpy_differences.md`) MUST NOT be cited - a docs.rs reader
    cannot resolve them; state the fact in plain language or as a doc example.
    The layer-3 GitHub blob URL is the only sanctioned registry pointer.
-3. **Published report (humans)**: a book page mirroring the registry -
-   manual mirror first; scripted generation later only under §8.1.
-   Docstrings link the book URL once it exists; until then, the GitHub blob URL
-   of the registry.
+3. **Published report (humans)**: an optional book page mirroring the registry
+   (manual mirror; scripted generation only under §8.1). Docstrings link the
+   book URL once it exists; until then, the GitHub blob URL of the registry.
 
 ### 8.1 Generation boundary
 
@@ -520,16 +584,19 @@ replacement.
 
 ## 9. Operators and macro-generated surfaces
 
-- Anchors are the `rt::` free functions and `TensorAny` methods (e.g. `rt::sin`,
-  `rt::add`, `%`-as-matmul), documented full-tier like any other anchor -
-  including `# Notes of API accordance` (array-api elementwise/binary specs) and
-  the `%` remainder-vs-matmul surprise called out explicitly.
+- The `rt::` free functions (`rt::sin`, `rt::add`, ...) are the anchors of their
+  operator families, documented full tier like any other anchor - including
+  `# Notes of API accordance` (array-api elementwise/binary specs) and the `%`
+  remainder-vs-matmul surprise called out explicitly.
+- `TensorAny` methods that mirror an `rt::` anchor are minimal variants (§2). A
+  method-only or macro-only operation follows the anchor and standalone-item
+  rules in §2.
 - The trait files (`src/operators/ops/*`, `src/tensor/operators/*`) get **module
   `//!` docs** explaining the generation pattern (`#[duplicate_item]`,
   `trait_unary!`, ...) and pointing to the anchors - not per-trait docstrings.
 - `src/docs/api_specification.md` and `src/docs/array_api_standard.md` remain
-  the API-index / conformance views. Keep them in sync only when the *API
-  surface* changes (not when docstrings change).
+  the API-index / conformance views. Keep them in sync when the *API surface* or
+  a conformance status changes, not for prose-only docstring edits.
 
 ## 10. Micro-style rules
 
@@ -539,8 +606,7 @@ replacement.
   sanctioned forms.
 - Headings are sentence-case: `# See also` (not `# See Also`), `# Parameters`,
   `# Returns`, `# Call forms`, `# Device support`, `# Examples`, `# Panics`,
-  `# Overloads Table`, and legacy `# Overload List`,
-  `# Elaborated examples`, `# Notes of API accordance`.
+  `# Overloads Table`, `# Elaborated examples`, `# Notes of API accordance`.
 - `# Safety` on `unsafe fn` follows rustdoc norms and is always required,
   independent of tiers.
 - Warning divs use exactly the `<div class="warning">` shape in §4 (blank
@@ -553,22 +619,24 @@ replacement.
 ## 11. Enforcement and tracking
 
 - **CI**: `cargo test -p rstsr-core --doc` runs in `tier1-core.yml`
-  (doctests job). All docstring examples MUST pass it. Baseline at adoption:
-  90 passed / 0 failed / 2 ignored.
+  (doctests job). All docstring examples MUST pass it.
 - **Tracking**: `rstsr-core/tests/tracking/doc_coverage.csv` - module-level
   rows (`module,category,tier,status,batch,notes`); update the row when a
-  module's status changes. Per-item granularity may be added inside a batch.
+  module's status changes. Per-item granularity may be added when needed.
   Statuses: `done` (policy-compliant), `postfix` (documented before the policy;
-  compliance pass pending - see the campaign plan's postfix pass), `partial`,
-  `todo`, `na`.
-- **`#![warn(missing_docs)]`**: deferred until most items are documented (end of
-  the campaign); do not enable earlier - it would flood.
-- **AI-attribution exception**: per the project-wide CLAUDE.md notice, large
-  AI-generated files carry a generation note - **API docstrings are exempt**:
-  they are assumed AI-writable and not all manually reviewed. Attribution for
-  doc work lives in commit messages/PRs (skill `git-commit-coauthor`), never in
-  the docstrings or published docs.
-- **Review posture**: docstrings are "partial AI usage" territory (CLAUDE.md) -
+  compliance pass pending), `partial`, `todo`, `na`. The CSV header comments
+  define the status vocabulary and explain the historical batch column; reading
+  a row needs no local plan or external batch legend.
+- **New public items** update the applicable coverage row in the same change. A
+  `done` row never conceals an undocumented new anchor.
+- **`#![warn(missing_docs)]`** stays disabled. The maintainer owns a separate
+  baseline and exception review before it is enabled; until then, tracking plus
+  binding-on-touch is the enforcement.
+- **AI attribution**: API docstrings carry no generation notice - they are
+  assumed AI-writable and not all manually reviewed. Attribution for doc work
+  lives in commit messages/PRs (skill `git-commit-coauthor`), never in the
+  docstrings or published docs.
+- **Review posture**: docstrings are "partial AI usage" territory (AGENTS.md) -
   expect human review of semantic claims (ownership, panics, NumPy-difference
   statements), plus readability, repetition, and detail ownership. No byte count
   substitutes for that review.

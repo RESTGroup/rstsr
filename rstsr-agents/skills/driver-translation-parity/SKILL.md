@@ -363,10 +363,15 @@ function's doc comment and the dispatcher carries the CPU entry's
    file satisfies it.
 6. **Side-by-side review**: `diff <(sed -n '/RowMajor =>/,/^}/p' cpu)`
    against the device arm; every hunk names its row or it is a defect.
-7. **Run the parity test** (§9) and the gates: `entry_develop`,
-   `entry_linalg_cuda` (the shared fingerprints), the allocation
-   witnesses, clippy `-D warnings`, rustfmt, rustdoc.
-8. **Mutation-check every new witness** (P10): disable the line it pins
+7. **Synchronize caller-facing documentation** when entry availability or
+   behavior changes. Follow skill `api-doc-conventions` and its
+   `references/api-change-routing.md`; backend implementation detail stays in
+   the device documentation, while the shared anchor owns concise caller-visible
+   availability, numerical, and failure differences.
+8. **Run the path and statement parity tests** (§9) and the gates:
+   `entry_develop`, `entry_linalg_cuda` (the shared fingerprints), the
+   allocation witnesses, clippy `-D warnings`, rustfmt, rustdoc.
+9. **Mutation-check every new witness** (P10): disable the line it pins
    and confirm the test fails. A witness that passes with the fix removed
    is documentation, not a test.
 
@@ -483,9 +488,9 @@ where the two libraries' drifts are absorbed (see §1's goal paragraph).
   against LAPACK's `dsyevd`/`zheevd` — so the "uniform" seam would buy
   text parity by hiding exactly the drift it cannot represent. "This
   mechanical translation does not mean everything to be mechanical, but
-  should be functionality point-to-point" (the owner); the duplication in
-  §3 is the price, and HIP will be a new translation rather than a
-  symlinked twin.
+  should be functionality point-to-point" (the owner). The duplication in
+  §3 is the CPU-to-CUDA price; CUDA-to-HIP sharing follows OP-5 as amended
+  by ADR-0018.
 
 ## 11. Traps this rule exists to prevent (each one happened)
 

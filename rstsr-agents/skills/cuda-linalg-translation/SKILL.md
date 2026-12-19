@@ -29,21 +29,15 @@ rstsr-cuda/src/
 │                                     #   scalar (CublasScalar), math mode, flags, status → Error
 ├── cusolver_wrap/                    # cuSOLVER machine layer: the same shape, on cudarc's DnHandle
 ├── linalg/
-│   ├── blas3/trsm.rs                 # builder twins at the CPU crate's paths (rstsr-blas-traits/src/...)
-│   ├── lapack_solve/{potrf,getrf,gesv,sytrf,sysv}.rs  # one file per routine: the XX_<'a, T> builder and its seam trait
-│   ├── lapack_qr/{geqrf,orgqr}.rs
-│   ├── lapack_svd/gesvd.rs
-│   ├── lapack_eigh/{syevd,sygvd}.rs  #   (the eigensolver wave)
+│   ├── blas3/, lapack_{eig,eigh,qr,solve,svd}/  # builder + seam twins at the CPU relative paths
 │   ├── ref_impl_blas.rs              # the per-matrix reference impls the entries loop over
 │   ├── func_impl/<entry>.rs          # the rt::linalg entries (the CPU's blas_impl/<entry>.rs, renamed)
 │   ├── layout.rs, util.rs            # shared layout helpers (the CPU's util/), nan_words
 │   ├── info.rs, poison.rs            # the info contract
 │   └── doc.md                        # the developer doc of the tier
 ├── driver_impl/                      # the translations at the CPU crate's paths
-│   ├── cublas/blas3/trsm.rs          #   (rstsr-blas-traits/driver_impl/{cblas,lapack}/...):
-│   └── cusolver/{eigh/{syevd,sygvd},  #   scalar trait, _work tier with the layout branch,
-│       solve/{potrf,getrf,gesv,sytrf,  #   driver tier, the seam impl
-│       sysv,xgetrf,...}, qr, svd}.rs
+│   ├── cublas/                       # cblas substitution; scalar trait, driver tier, seam impl
+│   └── cusolver/{eig,eigh,qr,solve,svd}/  # lapack substitution; x-prefixed generic entries where used
 ├── kernels/poison.rs                 # the fused NaN-fill-and-mark kernel
 ├── kernels/transpose.rs              # the relayout kernel of the pack bridge
 ├── kernels/tri.rs                    # tril/triu
@@ -56,7 +50,8 @@ of `traits_def.rs` and the `stack.rs` walker; its `ref_impl_blas` and
 (`overwritable_convert[_with_order]`, `get_output_order`, `flip_trans`,
 `TensorMutable`). Tests: `tests/entry_linalg_cuda.rs` (the shared linalg
 conformance body), `tests/entry_develop/test_linalg_builders.rs` and
-`test_linalg_entries.rs` (the CUDA-specific contracts); the per-stream
+`test_linalg_entries.rs` (the CUDA-specific contracts), and the host-side
+`test_path_parity.rs` / `test_statement_parity.rs` ratchets; the per-stream
 cuSOLVER handle is a unit test of `stream.rs`.
 
 ## 2. The twin rule (the sharing boundary)
@@ -416,14 +411,22 @@ info.report(&device, a.view())?;
    entry's shape.
 7. The rows of `linalg/doc.md` and of the crate doc in `lib.rs` (a
    function CUDA does not get is a declared gap there), and the tests (§7).
+   When public entry availability or behavior changes, also update the shared
+   linalg anchor and its associated argument/result docs under skill
+   `api-doc-conventions`; its `references/api-change-routing.md` checklist
+   covers the facade, tracking, and conditional book/cheat-sheet surfaces.
+   Backend implementation detail stays in the device documentation;
+   caller-visible numerical and failure differences remain summarized on the
+   shared anchor.
 8. Verify:
 
    ```bash
-   cargo test -p rstsr-cuda --lib
-   cargo test -p rstsr-cuda --test entry_linalg_cuda -- --test-threads=1
-   cargo test -p rstsr-cuda --test entry_develop test_linalg -- --test-threads=1
-   cargo test -p rstsr-cuda --features alloc_trace --test entry_develop test_linalg -- --test-threads=1
-   cargo test -p rstsr-cuda --test entry_develop test_path_parity
+   RUST_BACKTRACE=1 cargo test -p rstsr-cuda --lib -- --test-threads=1
+   RUST_BACKTRACE=1 cargo test -p rstsr-cuda --test entry_linalg_cuda -- --test-threads=1
+   RUST_BACKTRACE=1 cargo test -p rstsr-cuda --test entry_develop test_linalg -- --test-threads=1
+   RUST_BACKTRACE=1 cargo test -p rstsr-cuda --features alloc_trace --test entry_develop test_linalg -- --test-threads=1
+   RUST_BACKTRACE=1 cargo test -p rstsr-cuda --test entry_develop test_path_parity -- --test-threads=1
+   RUST_BACKTRACE=1 cargo test -p rstsr-cuda --test entry_develop test_statement_parity -- --test-threads=1
    cargo fmt -p rstsr-cuda -- --check
    cargo clippy -p rstsr-cuda --all-targets --all-features -- -D warnings
    cargo check -p rstsr-cuda --features docs

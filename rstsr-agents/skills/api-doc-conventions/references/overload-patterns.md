@@ -22,18 +22,19 @@ every spelling as a rustdoc example.
 | `O0` | Simple | One semantic form, even if Rust generics accept several data representations | No overload section; Parameters and Returns suffice | One common example |
 | `O1` | Parameter-level | One operation with mild axis/count/dtype argument variation and no result-kind change | A single `Overloads:` sub-bullet under the owning parameter | One common example; add one only for a distinct order/shape result |
 | `O2` | Semantic call forms | Two or more tuple/argument-group forms select behavior | One `# Call forms`; Parameters no longer repeat the enumeration | One common example plus behavior-specific examples |
-| `O3` | Signature table | Exact Rust input/output signatures add information, especially ownership or device defaults | One `# Overloads Table`, grouped by semantic result; no `# Call forms` or `# Overload List` repeating it | Representative examples for each distinct result/ownership behavior, not every signature |
+| `O3` | Signature table | Exact Rust input/output signatures add information, especially ownership or device defaults | One `# Overloads Table`, grouped by semantic result; no `# Call forms` repeating it | Representative examples for each distinct result/ownership behavior, not every signature |
 | `O4` | Behavior-heavy | Indexing or another API has outer argument containers and many element kinds with nonlocal behavior | `# Call forms` for outer containers; Parameters for element kinds; elaborated examples own nonlocal behavior | Keep examples for broadcasting, masks, placement, order, or other distinct semantics |
 | `O5` | Ownership-heavy family | Forms differ in borrowing, consumption, mutation, cloning, or result ownership | Use `O2` or `O3` for forms; more than one full-tier anchor is allowed when ownership contracts differ | Each full-tier ownership contract gets its own useful example; compile-fail guidance is optional but valuable |
 
 An API may have a secondary pattern. Record one primary label in coverage notes,
-for example `P3 overload=O3; ownership=O5`. The primary label identifies the
+for example `overload=O3; ownership=O5`. The primary label identifies the
 canonical call-form presentation.
 
 ## Core assignments
 
-These assignments are starting points for the comprehensive revamp. A writer may
-change one with source evidence and a short review note.
+These assignments are the current guidance for the families below. A writer may
+change one with source evidence and a short review note in the coverage
+checklist.
 
 | API/family | Pattern | Consolidation decision |
 | --- | --- | --- |
@@ -44,9 +45,9 @@ change one with source evidence and a short review note.
 | `reshape` / `into_shape` and related ownership forms | `O5` | Keep separate full-tier pages where ownership differs; preserve cloning and compile-error teaching |
 | `eigh` / `eigvalsh`, `svd` / `svdvals` | `O2`, secondary `O5` | Enumerate semantic forms once; delegate builder/result detail; examples demonstrate common, order, and generalized/full-thin behavior when useful |
 
-## Migration procedure
+## Rework procedure
 
-1. Inventory the existing `# Overloads Table`, `# Overload List`, Parameters,
+1. Inventory the existing `# Overloads Table` or `# Call forms`, Parameters,
    examples, and doc_draft forms. Assign `O0`-`O5` before editing.
 2. Choose exactly one canonical presentation. Move accepted types, defaults,
    result differences, and restrictions into it without dropping a form.

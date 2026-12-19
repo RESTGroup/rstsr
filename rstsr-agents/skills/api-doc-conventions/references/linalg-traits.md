@@ -28,8 +28,11 @@ The following are outside this profile:
 - Device crates and `rstsr-blas-traits` are not bound here.
 
 This profile changes documentation policy only. It does not authorize API or
-runtime changes, export fixes, or Cargo/CI changes; those require separate
-implementation scope.
+runtime changes, export fixes, or unrelated Cargo/CI changes; those require
+separate implementation scope. Documentation-support changes are inside it: the
+`duplicate!` doc attachment in `src/traits_def.rs`, `doc_draft` twins under
+`rstsr-linalg-traits/tests/doc_draft/`, and the doctest wiring that validates
+them.
 
 ## 2. Dispatch families and generated docs
 
@@ -37,22 +40,31 @@ One linalg dispatch family is the set of three generated public members for one
 operation: the dispatch trait (`EighAPI`), the panic-version free function
 (`eigh`), and its fallible `_f` variant (`eigh_f`).
 
+`src/traits_def.rs` generates them from three aligned `duplicate!` tables over
+the same family list, each with a fourth `docs` substitution column: the trait
+table, the `_f` table, and the anchor table. The three tables MUST stay aligned;
+a family added to one is added to all three in the same change.
+
 - The panic-version free function is the anchor and carries the full docstring.
-- The `_f` variant is a minimal-doc variant. It links to the anchor and does not
-  duplicate its parameters, examples, or full error discussion.
-- The dispatch trait is a minimal-doc user-facing trait. This is a linalg
-  refinement of core §1.3: generated dispatch traits are documented minimally
-  rather than exempted like macro-generated operator traits.
+- A documented family's anchor docs have one source, `src/docs/<family>.md`,
+  attached through `#[doc = include_str!("docs/<family>.md")]` in that family's
+  `docs` column. A generic template with the family name substituted does not
+  satisfy this rule, because the families do not share one behavioral contract.
+- The `_f` variant and the dispatch trait carry minimal inline docs: the
+  anchor's title plus a `See also` pointer. They do not duplicate the anchor's
+  parameters, examples, or full error discussion. The dispatch trait is a
+  minimal-doc user-facing trait, a linalg refinement of core §1.3: generated
+  dispatch traits are documented minimally rather than exempted like
+  macro-generated operator traits.
 - The anchor's `# Panics` states the failure conditions and closes with the
   fallible-variant pointer. The `_f` variant exposes the same conditions as
   errors; the policy does not require a second full set of docs on `_f`.
+- Associated types, result types, and argument builders are hand-written items
+  of the module with their own docstrings and their own coverage rows; the
+  anchor links to them instead of repeating their detail.
 
-Generated dispatch surfaces MUST support a per-family doc attachment route. Each
-family's authored anchor docs have one source and attach to that family's anchor
-through the macro's `docs` substitution. A generic template with the family name
-substituted does not satisfy this rule, because the families do not share one
-behavioral contract. This macro attachment is not a generated semantic contract.
-The `_f` and trait docs remain minimal pointers.
+The macro attachment carries documentation only. It is not a generated semantic
+contract, and a generated semantic matrix is prohibited.
 
 ## 3. Semantic forms and overloads
 
@@ -69,17 +81,16 @@ semantic operation, not separate operations.
 
 - Enumerate the distinct semantic forms once (for example standard or
   generalized problem, eigenvalues-only or vectors, driver/option selection).
-  A reworked anchor uses `# Call forms`; an existing `# Overload List` remains
-  valid until that rework. Do not add both or turn device implementation
-  combinations into public overloads. Examples follow core §6 rather than
-  requiring one visible example for every form.
+  Use `# Call forms`; do not turn device implementation combinations into
+  public overloads. Examples follow core §6 rather than requiring one visible
+  example for every form.
 - An argument builder is an alternative spelling of a semantic form set. Keep
   its field detail on the builder/argument types and link from the anchor.
 - If a semantic form or option is unavailable on some implementations, state
   the caller-facing limitation concisely and from pinned source under
   `# Device support`, following core §3.1. Do not repeat common ownership,
-  builder, numerical, or failure contracts in each device entry. No generated
-  matrix or capability ledger is required.
+  builder, numerical, or failure contracts in each device entry. A generated
+  matrix or capability ledger is prohibited.
 
 ## 4. Result types and tuple conversions
 
@@ -141,10 +152,11 @@ Every full anchor MUST state:
 
 Use the core §4 notice choice. Matrix families whose axes, batch alignment, or
 defaults change with the device order take the warning form and the per-mode
-examples; do not silently use the order-independent one-liner. The warning must
-state the linalg consequence, not just repeat the generic sentence. Link the
-core order-semantics page for the general rule and keep the linalg matrix-axis,
-batch, and default facts local.
+examples; do not silently use the order-independent one-liner. The warning
+opens with the core §4 template verbatim, and local consequence bullets MAY
+follow inside the same div: the warning states the linalg consequence, not just
+the generic sentence. Link the core order-semantics page for the general rule
+and keep the linalg matrix-axis, batch, and default facts local.
 
 Do not write row-major-only notation as if it were universal. In particular,
 `eigenvalues[..., j]` describes trailing-axis indexing; use order-neutral
@@ -185,15 +197,22 @@ another:
 - dtype and real-versus-complex branch rules; and
 - any caller-visible difference between device implementations.
 
+An optional `# Numerical notes` section after `# Examples` /
+`# Elaborated examples` and before `# Notes of API accordance` MAY collect these
+conventions. Keep it to what a caller needs to interpret a result.
+
 Examples are real rustdoc doctests and follow core §5 and §5.1:
 
 - A doctest example must originate from a runnable `doc_draft` test under
   `rstsr-linalg-traits/tests/doc_draft/`. Never paste predicted output.
 - Name the concrete device and the required features in the example prose or
-  code. Hidden setup remains hidden. Prefer a tier-1-tested device for forms it
-  supports; for this crate that means the `faer` feature for forms Faer
-  supports. A BLAS-specific form needs an explicitly tested feature/device
-  treatment, never `ignore` as the default.
+  code. Hidden setup remains hidden. Use a device that `tier1-linalg-traits`
+  actually exercises for the form: Faer (`DeviceFaer`, feature `faer`) or
+  OpenBLAS (`DeviceOpenBLAS`, linked through the `rstsr` dev-dependency). Pick
+  the one whose supported forms give a deterministic result; a form that only
+  one of them implements is documented on that device. A BLAS-specific form
+  needs an explicitly tested feature/device treatment, never `ignore` as the
+  default.
 - For non-unique eigenvectors or ordering, assert deterministic invariants
   (residual, orthogonality, unit norm, or sorted values within tolerance), not
   pasted signs, phases, or one run's column order. Display output only when the
@@ -221,11 +240,11 @@ this crate:
 - state every linalg difference fully inline in the docstring. A docs.rs reader
   gets the complete statement without repository-local links.
 
-A crate-local differences registry may be added under
-`rstsr-linalg-traits/tests/tracking/` only when the first linalg difference is
-recorded. It is agent-facing and never replaces the inline statement. Do not
-reuse the core NumPy-differences registry, and do not create an empty file in
-advance.
+`rstsr-linalg-traits/tests/tracking/linalg_differences.md` is the crate-local
+differences registry. It is agent-facing, written in present tense, and never
+replaces the inline statement; its own header owns its tag and status
+vocabulary, which is separate from the core NumPy registry. Do not reuse the
+core `numpy_differences.md`, and do not create a second registry here.
 
 ## 10. Modules, validation, and tracking
 
@@ -239,14 +258,22 @@ advance.
   The linalg checklist defines its own status vocabulary: the core checklist's
   `postfix` status is folded into `partial`, so pre-policy docs with substantive content
   but a pending compliance pass are recorded `partial`. Update the inventory
-  when a row's status changes.
+  when a row's status changes. The CSV header comments define the surface, tier,
+  and status vocabulary and explain the historical batch column; reading a row
+  needs no local plan or external batch legend.
 - A `family:<name>` row is `done` only when its generated members and every
   associated required `type:`/`builder:` row are `done` or `na`; update the
   linked rows together. A shared result type is documented once, and its single
   row satisfies the requirement for each family that links it.
-- Doctest coverage is not implicit. A linalg `--doc` validation command must be
-  wired and passing before a family is marked done. The family inventory is a
-  review seed, not proof of semantic support; use source and tests as evidence.
+- Doctest coverage is not implicit. `tier1-linalg-traits.yml` runs the linalg
+  `--doc` target and the `doc_draft` test target; a family is marked `done` only
+  when that validation passes. The family inventory is a review seed, not proof
+  of semantic support; use source and tests as evidence. A target that skips or
+  does not compile the family's examples does not establish coverage, and a form
+  requiring another device also needs that device's explicitly scoped evidence.
+- Adding or changing a family, its semantic forms, or its device support routes
+  through [`api-change-routing.md`](api-change-routing.md) for the prelude,
+  facade, and conditional book/cheat-sheet surfaces.
 - The developer/device modules above keep their existing docs on touch. Do not
   start a wholesale full-tier campaign on `ref_impl_blas`, `stack`, or
   `faer_impl`, and do not count the undeclared `src/blas_impl` files in this

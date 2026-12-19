@@ -3,6 +3,11 @@
 Read this when writing or reviewing rstsr-core (and trait/device crate) code.
 Recovered from the pre-`rstsr-agents` rules; names verified against v0.8.0.
 
+When you add or change public API, load the documentation owners as well: skill
+`api-doc-conventions` and its `references/api-change-routing.md` checklist, plus
+the applicable test skill (`test-core` for core; the linalg profile for
+`rstsr-linalg-traits`) and `prelude-conventions`.
+
 ## Core concepts
 
 - **Tensor types**: `TensorAny<R, T, B, D>`: (representation/ownership, dtype,

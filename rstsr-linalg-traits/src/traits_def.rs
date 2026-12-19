@@ -3,8 +3,10 @@
 //! Every linalg operation is one *dispatch family* with three generated public
 //! members: a dispatch trait (`EighAPI`), the panic-version free function
 //! (`eigh`, the anchor of the family), and its fallible variant (`eigh_f`).
-//! The three tables below generate them from the same 38-row list, so the
-//! members of a family always stay in step.
+//! The three tables below generate them from the same family list, so the
+//! members of a family always stay in step: the rows appear in the same order
+//! in all three tables, and a new family is added to all three at the same
+//! position.
 //!
 //! # Documentation attachment
 //!
@@ -14,8 +16,7 @@
 //! - the anchor of a documented family uses `#[doc = include_str!("docs/<family>.md")]`, so the
 //!   authored docstring of a family has exactly one source file;
 //! - the dispatch trait and the `_f` variant of that family carry a minimal inline docstring (the
-//!   anchor's title plus a `See also` pointer);
-//! - every other row substitutes an empty `[]` and receives no doc content.
+//!   anchor's title plus a `See also` pointer).
 //!
 //! The tables use the function-like `duplicate!` invocation because
 //! `#[duplicate_item]` cannot parse a bare attribute placeholder.

@@ -62,7 +62,7 @@ dispatch_dim_layout_iter = ["rstsr-common/dispatch_dim_layout_iter"]
 # Integration test binaries. See ADR-0012 (entry-binary test matrix).
 # row_major / col_major are compile-time mutually exclusive, so gating each entry
 # binary on its feature keeps row/col entries from colliding.
-# Only DeviceCpuSerial row-major is wired now; entry_row_faer / entry_col_cpu follow.
+# entry_row_cpu and entry_row_faer are wired; entry_col_cpu is future (see ADR-0012).
 [[test]]
 name = "entry_row_cpu"
 required-features = ["row_major"]

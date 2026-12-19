@@ -288,9 +288,10 @@ and dtype. Required dimensions:
 
 ## 5. Step-by-step: translating a new routine
 
-1. Read the LAPACKE source (`~/Git-Others/lapack/LAPACKE/src/lapacke_x<name>.c`)
-   and the Fortran header comment (`~/Git-Others/lapack/SRC/x<name>.f`) —
-   the workspace requirements and info>0 semantics are documented there.
+1. Resolve the Netlib LAPACK checkout from `AGENTS.local.md`, then read the
+   LAPACKE source (`LAPACKE/src/lapacke_x<name>.c`) and Fortran header comment
+   (`SRC/x<name>.f`). The workspace requirements and info>0 semantics are
+   documented there.
 2. Check Section 3a: does the routine query, double-query, or use formulas?
    If the table lacks the routine → **gap-notice rule**.
 3. Write the builder (`src/lapack_<family>/<name>.rs`): input policy
@@ -304,12 +305,16 @@ and dtype. Required dimensions:
 6. Write tests per Section 4. Run:
 
    ```bash
-   RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_driver_impl
+   RUST_BACKTRACE=1 RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_driver_impl -- --test-threads=1
    # and under the lapacke config:
-   RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_driver_impl --features lapacke
+   RUST_BACKTRACE=1 RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_driver_impl --features lapacke -- --test-threads=1
    ```
 
-7. Verify against numpy/scipy (small inputs, both orders) when in doubt.
+7. If the change affects a user-facing core/linalg entry, synchronize its
+   canonical anchor through skill `api-doc-conventions` and its
+   `references/api-change-routing.md` checklist. Internal-only driver work does
+   not acquire a new user-facing anchor merely because its driver exists.
+8. Verify against numpy/scipy (small inputs, both orders) when in doubt.
 
 ## 6. Deviations (deliberate, do not "fix" without a new grill)
 

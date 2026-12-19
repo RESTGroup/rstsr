@@ -12,26 +12,36 @@ fixes the words.
 ### Documentation model (RSTSR API docs)
 
 **Anchor function**:
-The single member of a function family that carries the full docstring -
-the panic-version free function returning a view (e.g. `transpose`). All other
-family members point to it. *Avoid:* "core function" (collides with the crate
-name `rstsr-core`), "main function", "common function".
+The member of a function family that carries the full docstring. Prefer the
+canonical panicking free function (`transpose`, `sum`, `asarray`); an operation
+without one MAY anchor on its canonical method, macro, or fallible-only item.
+A standalone accessor, constructor, or predicate with no family stays minimal.
+Return type does not decide the anchor. Minimal family members point to the
+anchor that owns their contract; materially different ownership contracts MAY
+have separate full anchors.
+*Avoid:* "core function" (collides with the crate name `rstsr-core`), "main
+function", "common function".
 
 **Variant**:
-A family member documented minimally (title + `See also [anchor]`) because it
-only differs in failure mode or ownership: the fallible `_f` form, the
-ownership-consuming `into_*` / `to_*` / `change_*` forms. *Avoid:* "wrapper"
-(a wrapper is an implementation detail, not a documented surface).
+A family member documented minimally (title + `See also [anchor]`) because an
+anchor owns its contract: the fallible `_f` form, the ownership-consuming
+`into_*` / `to_*` / `change_*` forms, and associated methods that mirror a
+free-function anchor. An ownership form MAY instead be a separate full anchor
+under the policy's ownership exception. A standalone internal item with no
+anchor family gets an accurate summary and no invented `See also`. *Avoid:* "wrapper" (a wrapper is
+an implementation detail, not a documented surface).
 
 **Alias**:
 A `pub use` re-export of the anchor under another name (`transpose` as
 `permute_dims`, `expand_dims` as `unsqueeze`). Inherits the anchor's docstring;
-never documented separately.
+never documented separately. An explicit exemption, not a minimal item.
 
 **Associated method**:
 The `TensorAny::`-method form of a free function (`TensorAny::transpose`). A
-variant in documentation terms; enumerated in the anchor's see-also, not
-documented standalone.
+variant in documentation terms when it mirrors a free-function anchor:
+enumerated in that anchor's see-also, not documented standalone. A method-only
+operation follows the anchor rule; a standalone accessor or predicate stays
+minimal.
 
 **Overload**:
 One tuple-argument form of an overloaded function (`rt::asarray((vec, shape,
@@ -42,42 +52,47 @@ signature-heavy family, its Overloads Table.
 
 **Call forms**:
 The single canonical enumeration of an item's semantic call forms and behavior
-differences. New and substantially reworked anchors use `# Call forms`.
+differences, written as `# Call forms`, an Overloads Table, or parameter-level
+`Overloads:` sub-bullets as selected by the policy.
 
 **Overloads Table**:
 An optional exact-signature presentation for signature-heavy families, used only
 when signatures add information beyond Call forms.
 
-**Overload List**:
-The historical heading for Call forms, valid until an anchor is reworked. It is
-not an additional section beside `# Call forms`.
-
 ### Documentation tiers
 
 **Full tier**:
-User-facing anchor functions: complete docstring (structure, row/col notice,
-examples, API accordance, see-also). Assignment list in skill
-`api-doc-conventions` §1.1 and, for linalg families, in its linalg profile.
+User-facing anchors, in any module: complete docstring (structure, row/col
+notice, examples, API accordance, see-also). Assignment and status live in the
+crate's `doc_coverage.csv`, not in a module list.
 
 **Minimal tier**:
-Variants, aliases, macro-generated operator traits, linalg dispatch traits,
-storage/device internals: summary line + see-also only.
+Variants, associated methods mirroring an anchor, linalg dispatch traits,
+storage/device internals: summary line + see-also only. A standalone internal
+item with no anchor family gets an accurate summary and no invented see-also.
 
 **Type/module floor**:
-Types get an accurate summary paragraph (body free-form); public modules get a
-`//!` one-liner.
+Types and type aliases get an accurate summary paragraph (body free-form);
+public modules get a `//!` one-liner.
+
+**Exemption**:
+An item the policy does not document per item: `pub use` aliases (they inherit
+the anchor's docs) and macro-generated operator traits. Not a minimal item.
 
 ### Documentation artifacts
 
 **doc_draft twin**:
-The `tests/doc_draft/<category>/test_<func>.rs` test that a docstring example
-MUST originate from - written and run first, its real output pasted into the
+The runnable test in the owning crate's `tests/doc_draft/` that a docstring
+example MUST originate from: core uses `<category>/test_<func>.rs`; linalg uses
+`<family>.rs`. It is written and run first, with real output pasted into the
 docstring second. Direction of truth for every example.
 
 **Row/col-major notice**:
-The explicit order-behavior statement every full-tier docstring carries: the
-identical-behavior one-liner, or the warning div + per-mode examples when
-behavior differs by device default order.
+The explicit order-behavior statement every full-tier docstring carries, in one
+of three forms: the identical-behavior one-liner; the warning div plus per-mode
+examples when behavior differs by device default order; or the allocation-only
+sentence when logical values are identical under both orders and only the
+layout of a newly allocated result follows the device order.
 
 **API accordance**:
 The `# Notes of API accordance` section: array-api / NumPy / RSTSR signature
@@ -86,22 +101,24 @@ triple with links, plus inline statements of differences.
 **Differences report** (docs context):
 The NumPy-differences registry `rstsr-core/tests/tracking/numpy_differences.md`
 (per-function headings, `intentional`/`bug`/`col-major-transfer` tags) and its
-future book mirror. Three layers: registry (source of truth, agent-facing)
+optional book mirror. Three layers: registry (source of truth, agent-facing)
 / docstring (self-contained statement) / book page (human-facing).
 
 **Doc coverage checklist**:
 A crate's `tests/tracking/doc_coverage.csv` - rows tracking documentation
 status (module-level for core; family-level plus module/result/builder floors
-for linalg). The core and linalg checklists are separate. Drives the retrofit;
-distinct from API-conformance status in `src/docs/array_api_standard.md`.
-Each checklist defines its own status vocabulary; the linalg checklist folds
-the core `postfix` status into `partial`.
+for linalg). The core and linalg checklists are separate. Records the state of
+the completed retrofit and ongoing coverage; distinct from API-conformance status in
+`src/docs/array_api_standard.md`. Each checklist defines its own status
+vocabulary in its header comments; the linalg checklist folds the core
+`postfix` status into `partial`.
 *Avoid:* "doc tracking file" (ambiguous with the numpy coverage checklist).
 
 **API doc campaign**:
-The planned retrofit of rstsr-core docstrings to this policy, in batches
-(`plans/2026-09-api-doc-campaign.md`). Policy is binding-on-touch outside the
-campaign; the campaign is the only vehicle for wholesale rewrite.
+The completed retrofit of rstsr-core docstrings to this policy. Policy remains
+binding-on-touch; a new wholesale rewrite needs an explicitly scoped campaign.
+Batch labels are historical; the checklist header explains the column without
+needing to define every historical label.
 
 ### External references
 
@@ -166,8 +183,11 @@ Core: `entry_row_cpu`, `entry_row_faer`, (future `entry_col_cpu`). Devices:
 Device-agnostic test modules under a crate's `tests/` holding the test logic,
 `mod`-included by every entry binary and designed to be symlinked: `core_func/`
 (parity + custom), `doc_draft/` (docstring twins), `test_issues/` (regressions),
-`test_utils/` (helpers). rstsr-core owns the bodies; device crates symlink
-them. BLAS crates share a third body from `rstsr-blas-traits/src/blas_tests_impl/`
+`test_utils/` (helpers). rstsr-core owns the bodies and device crates symlink
+the applicable `core_func` / `test_issues` / `test_utils` bodies, not
+`doc_draft`; `rstsr-linalg-traits` owns its own `doc_draft` body, which is not
+shared.
+BLAS crates share a third body from `rstsr-blas-traits/src/blas_tests_impl/`
 (`driver_impl/`, `linalg_func/`).
 
 **Conformance entry** (`tests_driver_impl.rs` / `tests_linalg_func.rs`):
@@ -181,8 +201,9 @@ U at zero singular values). Only that file diverges; the divergence is recorded
 in the crate's `tests/README.md`.
 
 **doc_draft** (short form):
-The tree of docstring-twin tests, `tests/doc_draft/`. Not symlinked into
-device crates (doctests already verify the examples; ADR-0007 + ADR-0012).
+The tree of docstring-twin tests, `tests/doc_draft/`, in the crate that owns the
+docstrings. Not symlinked into device crates (doctests already verify the
+examples; ADR-0007 + ADR-0012); `rstsr-linalg-traits` keeps its own.
 
 **col-major track**:
 The planned rstsr-correctness test body (`col_func/`-style) for the column-

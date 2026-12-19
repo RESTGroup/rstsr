@@ -1,24 +1,33 @@
 ---
 name: test-device
-description: Wire and author tests in a BLAS device crate (crates-device/*) - entry binaries, symlink sets, blas_tests_impl conformance bodies, dedicated-file exceptions, and local run specifics (RSTSR_DEV, --test-threads=1). Policy in rules/testing.md; structure rationale in ADR-0012.
+description: Wire and author tests in a device crate (crates-device/*) - CPU BLAS entry binaries, symlink sets, blas_tests_impl conformance bodies, dedicated-file exceptions, the non-BLAS CUDA/HIP entry shape, and local run specifics (RSTSR_DEV, --test-threads=1). Policy in rules/testing.md; structure rationale in ADR-0012.
 ---
 
 # test-device: device-crate testing
 
 Policy (categories, tiers, regression mandate) lives in `rules/testing.md`;
 why the sharing is shaped this way, in ADR-0012. This skill is the mechanics
-for `crates-device/rstsr-{openblas,mkl,blis,aocl,kml}` (and the checklist a
-new device follows).
+for the CPU BLAS crates `crates-device/rstsr-{openblas,mkl,blis,aocl,kml,accelerate}`,
+the non-BLAS shape `rstsr-cuda` and `rstsr-hip` follow instead, and the
+checklist a new device follows.
 
 ## Entry set
 
-Every device crate's `tests/` carries:
+Every CPU BLAS device crate's `tests/` carries:
 
 | Target | Body | Source |
 |---|---|---|
 | `entry_row_<device>` | `core_func/` + `test_utils/` + `test_issues/` | symlinked from `rstsr-core/tests/` |
 | `tests_driver_impl` | `driver_impl/` | symlinked from `rstsr-blas-traits/src/blas_tests_impl/` |
 | `tests_linalg_func` | `linalg_func/` (feature `linalg`) | same source |
+
+CUDA and HIP do not use this table: they keep a `src/driver_impl/` tree
+(`rstsr-cuda` owns it, `rstsr-hip` symlinks the CUDA source under ADR-0018),
+symlink the `linalg_func` files they implement one by one, and expose
+`entry_row_<device>`, `entry_linalg_<device>`, `entry_develop` and `tests_issues`
+instead, with no `tests_driver_impl` / `tests_linalg_func` target. That shape is
+specified in `rules/testing.md` "Adding a new entry" and summarized under
+"Adding a new device" below.
 
 - The entry file is a real file: `type DeviceType` (= the crate's device),
   `static TESTCFG` (row-major default; skip list for genuine device
@@ -74,13 +83,14 @@ See skill `cargo-inst` for the full command set; the device specifics:
   BLAS thread pool, and CUDA/HIP device initialization can deadlock outright.
   A GPU-less parallel run can appear green and hide the race; never omit the
   flag.
-- `RSTSR_DEV=1`: switches the crate's dev `build.rs` on, linking the backend
-  at build time (search paths from `LD_LIBRARY_PATH`/`LIBRARY_PATH` plus
-  `MKL_ROOT`-style variables; rpath baked in). Prefer this over the
-  `dynamic_loading` cargo feature - runtime symbol resolution is extremely
-  slow in debug builds. Use `dynamic_loading` only when dynamic linking is
-  impossible. Per-crate env vars and threading notes (e.g. MKL's
-  `MKL_THREADING_LAYER`) are in each crate's `tests/README.md`.
+- `RSTSR_DEV=1`: for a backend that reads it (currently OpenBLAS, MKL and AOCL),
+  switches the dev `build.rs` to its development linking path (search paths from
+  `LD_LIBRARY_PATH`/`LIBRARY_PATH` plus `MKL_ROOT`-style variables; rpath baked
+  in). Prefer this over the `dynamic_loading` cargo feature - runtime symbol
+  resolution is extremely slow in debug builds. Use `dynamic_loading` only when
+  dynamic linking is impossible. Other backends do not read this variable.
+  Per-crate env vars and threading notes (e.g. MKL's `MKL_THREADING_LAYER`) are
+  in each crate's `tests/README.md`.
 - Usual feature set: `--features "rstsr/backtrace"` plus the crate's defaults
   (`openblas` also wants `openmp`).
 
@@ -88,8 +98,17 @@ See skill `cargo-inst` for the full command set; the device specifics:
 
 Follow `rules/testing.md` "Adding a new entry" - device entry checklist:
 entry file, symlink set, `tests/README.md`, CI tier + `tier<N>-<surface>.yml`,
-rule matrix update (maintainer). A device with a library of its own (CUDA,
+and the tier assignment and full-surface list update in that rule (maintainer).
+A device with a library of its own (CUDA,
 HIP) still runs the shared linalg body (`entry_linalg_<device>`, the
 per-file symlink set) and skips only the BLAS driver body; see its
 `tests/README.md`. `rstsr-hip` additionally shares the CUDA implementation
 through symlinks (ADR-0018); its test entries are HIP-owned.
+
+Testing is not the whole change. Walk the API-change checklist in
+`rstsr-agents/skills/api-doc-conventions/references/api-change-routing.md` ("New
+device, or changed device support") for the rest: facade features and prelude
+namespaces, the crate's own docs, the `# Device support` note on every affected
+shared anchor, the runtime and numerical detail the device crate owns, the tier
+and surface list in `rules/testing.md`, and the conditional curated surfaces. A
+device whose tests pass but whose API surfaces were never routed is not onboarded.

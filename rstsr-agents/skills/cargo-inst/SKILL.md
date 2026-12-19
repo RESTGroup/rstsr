@@ -19,9 +19,13 @@ RUST_BACKTRACE=1 cargo test --package rstsr-core --test entry_row_cpu --features
   rustup (one-time download; the example commands show no progress).
 
 - Always add `RUST_BACKTRACE=1` (for backtrace).
-- Add `RSTSR_DEV=1` **only for BLAS device crates** (`crates-device/*`); it switches
-  their BLAS backend to dynamic linking for development. It is a no-op for `rstsr-core`
-  and the `rstsr` facade.
+- Add `RSTSR_DEV=1` when a command's dev-dependency tree includes a backend that
+  reads it (currently the OpenBLAS, MKL and AOCL dev `build.rs` scripts). It
+  selects their development linking path. Set it on those device-crate commands,
+  and also on a non-device command whose dev-dependency tree pulls in such a
+  crate - the linalg doctest command in skill `api-doc-conventions`
+  (`references/linalg-traits.md` §8) is the worked example. Core and the facade
+  have no build script; backends without an `RSTSR_DEV` hook do not read it.
 
 - Testing cases (`--test entry_row_cpu` in example above) depends on the real testing needs.
   - Doctest (rustdoc examples in `src/` docstrings; runs in CI for `rstsr-core`):
@@ -52,7 +56,7 @@ RUST_BACKTRACE=1 cargo test --package rstsr-core --test entry_row_cpu --features
 
 - Cargo feature selection (for crates listed in `crates-device`):
   - **Only test usual situation, unless user explicitly specifies**.
-  - **Always pass `--test-threads=1` to every `cargo test` run of a device crate, on every host (CPU BLAS and CUDA/HIP alike)** - full suite, single test, `--lib`, `--doc`, filtered tests, release builds and CI commands, with or without `--exact`/`--nocapture`. Parallel test threads oversubscribe/race a CPU BLAS thread pool, and CUDA/HIP device initialization can deadlock; a GPU-less parallel run can appear green and hide the race. Example: `RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_linalg_func -- --test-threads=1`.
+  - **Always pass `--test-threads=1` to every `cargo test` run of a device crate, on every host (CPU BLAS and CUDA/HIP alike)** - full suite, single test, `--lib`, `--doc`, filtered tests, release builds and CI commands, with or without `--exact`/`--nocapture`. Parallel test threads oversubscribe/race a CPU BLAS thread pool, and CUDA/HIP device initialization can deadlock; a GPU-less parallel run can appear green and hide the race. Example: `RUST_BACKTRACE=1 RSTSR_DEV=1 cargo test -p rstsr-openblas --test tests_linalg_func -- --test-threads=1`.
   - Usual situation: `--features "rstsr/backtrace"` with other default features.
     - Exception for crate `rstsr-openblas`'s usual case: `--features "rstsr/backtrace openmp"`
   - Currently integration test only allows row-major.

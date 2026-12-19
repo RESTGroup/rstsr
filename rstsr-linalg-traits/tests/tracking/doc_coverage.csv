@@ -8,10 +8,9 @@
 # status:  todo | partial | done | na. The core checklist's postfix status is
 #          folded into partial here: pre-policy docs pending a compliance pass
 #          are partial, not postfix.
-# batch:   G3b (eigh/eigvalsh exemplar) | G3c (later linalg rows/batches, after
-#          G2; part of G5 scaling) | P3-L1 (Phase-3 group L1: solvers,
-#          factor/reuse families, norms) | na. G3c-initial is the separate
-#          core/facade polish pass before G2 and has no rows here.
+# batch:   historical review batch label or na; no plan is needed to read a row.
+# New public items update the applicable row in the same change; a done row never covers an
+#   undocumented new anchor.
 # Family rows cover the generated anchor, _f variant, and dispatch trait for one
 # family. The anchor is the full-tier member; _f and the dispatch trait are
 # minimal.

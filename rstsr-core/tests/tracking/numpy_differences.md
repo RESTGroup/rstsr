@@ -14,7 +14,8 @@ This file holds **open** divergences. Fixed/resolved divergences are archived in
   dispatch, col-major convention). Not a bug.
 - `bug` - rstsr differs unintentionally. File an issue; link it here.
 - `col-major-transfer` - difficulty mapping row-major NumPy behavior to rstsr's
-  column-major convention. (Col-major tests live in `tests/col_major/`, deferred.)
+  column-major convention. (Col-major tests belong to a future `tests/col_func/`-style
+  body, deferred.)
 
 ## Format
 

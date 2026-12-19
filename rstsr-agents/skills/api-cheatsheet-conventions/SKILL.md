@@ -47,7 +47,7 @@ representations:
 |---|---|
 | Markdown page | the section/anchor the row belongs to |
 | Rust assertion | `fn <id>()` in `rstsr/tests/cheatsheet_core.rs` or `cheatsheet_linalg.rs` |
-| Python reference | `# [<page>] <id>` block in `cheatsheet_parity.py` |
+| Python reference | `# [<page>] <id>` block in `rstsr/tests/cheatsheet/parity.py` |
 
 The markdown is prose (not executed); the **Rust test is the executable truth**;
 the Python block is the cross-library reference the expected values come from.
