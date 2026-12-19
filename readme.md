@@ -22,8 +22,6 @@ This crate will be a building block for scientific computation in native Rust, s
 
 For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/latest/rstsr/cheatsheet/index.html) will let you quickly be familiar with RSTSR.
 
-**This project is still in early stage, and radical code factorization could occur; dev-documentation can still be greatly improved.**
-
 ## Features
 
 - Simple syntex (looks like NumPy, and some core concepts from rust crate [ndarray](https://github.com/rust-ndarray/ndarray/)).
@@ -73,8 +71,7 @@ CUDA and HIP/ROCm are available as optional GPU backends:
   pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
   shares the `rstsr-cuda` implementation through `hiprc 0.2.1` and requires
   Rust 1.88 (the rest of the workspace stays at 1.82); running needs the HIP
-  runtime libraries on the loader path. The tested configuration is two AMD
-  Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP 7.17. See
+  runtime libraries on the loader path. See
   [`crates-device/rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)
   and its
   [support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).
@@ -147,7 +144,7 @@ This crate gets inspire from [NumPy](https://github.com/data-apis/array-api/), [
 
 - Plugins: FFT, HDF5 (the plugins that exist today are `rstsr-tblis` for einsum and `rstsr-cpu-dlpack` for DLPack interop)
 - `rstsr-sci-traits`: Optimization, ODE, special functions (today: distance and integration)
-- `rstsr-linalg-traits`: functions beyond the implemented array API linear algebra extension, and wider device coverage for the ones that are BLAS-only today
+- Batched operations and backend-specific optimizations.
 
 > **What's RSTSR meaning?**
 
