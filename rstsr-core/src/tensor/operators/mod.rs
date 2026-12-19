@@ -22,6 +22,7 @@ pub mod op_with_func;
 
 #[allow(unused_imports)]
 pub mod exports {
+    //! Re-exports of the element-wise operator functions and traits.
     use super::*;
     pub use op_binary_arithmetic::*;
     pub use op_binary_assign::*;

@@ -33,10 +33,10 @@
 //! # assert_eq!(format!("{}", rt::abs(&a)), "[ 1 2 3]");
 //! # assert_eq!(format!("{}", rt::sign(&a)), "[ -1 1 -1]");
 //!
-//! let x = rt::linspace((0.0, 1.0, 3, &device));
+//! let x = rt::linspace((0.0, 4.0, 3, &device));
 //! println!("{}", rt::exp(&x));
-//! // [ 1 1.6487212707001282 2.718281828459045]
-//! # assert_eq!(format!("{}", rt::exp(&x)), "[ 1 1.6487212707001282 2.718281828459045]");
+//! // [ 1 7.38905609893065 54.598150033144236]
+//! # assert_eq!(format!("{}", rt::exp(&x)), "[ 1 7.38905609893065 54.598150033144236]");
 //! ```
 
 use crate::prelude_dev::*;
@@ -58,11 +58,26 @@ Most unary functions are of the same type. However, there are some exceptions, a
 
 /* #region tensor traits */
 
+#[rustfmt::skip]
 macro_rules! trait_unary {
-    ($op: ident, $op_f: ident, $TensorOpAPI: ident) => {
+    ($op: ident, $op_f: ident, $TensorOpAPI: ident, $f_summary: literal, $doc: expr) => {
+        #[doc = concat!("API trait for the element-wise unary operation [`", stringify!($op), "`].")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($op), "`].")]
         pub trait $TensorOpAPI {
+            /// The result type of the operation.
             type Output;
+            #[doc = concat!($f_summary, "\n\nSee also [`", stringify!($op), "`].")]
             fn $op_f(self) -> Result<Self::Output>;
+            #[doc = concat!(
+                "Panicking method form of the element-wise unary operation; same result as [`",
+                stringify!($op),
+                "`](",
+                stringify!($op),
+                "()).\n\nSee also [`",
+                stringify!($op),
+                "`]."
+            )]
             fn $op(self) -> Self::Output
             where
                 Self: Sized,
@@ -71,6 +86,7 @@ macro_rules! trait_unary {
             }
         }
 
+        #[doc = concat!($f_summary, "\n\nSee also [`", stringify!($op), "`].")]
         pub fn $op_f<TRA, TRB>(a: TRA) -> Result<TRB>
         where
             TRA: $TensorOpAPI<Output = TRB>,
@@ -78,6 +94,7 @@ macro_rules! trait_unary {
             TRA::$op_f(a)
         }
 
+        #[doc = $doc]
         pub fn $op<TRA, TRB>(a: TRA) -> TRB
         where
             TRA: $TensorOpAPI<Output = TRB>,
@@ -91,43 +108,2336 @@ macro_rules! trait_unary {
 #[allow(clippy::wrong_self_convention)]
 mod trait_unary {
     use super::*;
-    trait_unary!(acos      , acos_f      , TensorAcosAPI       );
-    trait_unary!(acosh     , acosh_f     , TensorAcoshAPI      );
-    trait_unary!(asin      , asin_f      , TensorAsinAPI       );
-    trait_unary!(asinh     , asinh_f     , TensorAsinhAPI      );
-    trait_unary!(atan      , atan_f      , TensorAtanAPI       );
-    trait_unary!(atanh     , atanh_f     , TensorAtanhAPI      );
-    trait_unary!(ceil      , ceil_f      , TensorCeilAPI       );
-    trait_unary!(conj      , conj_f      , TensorConjAPI       );
-    trait_unary!(cos       , cos_f       , TensorCosAPI        );
-    trait_unary!(cosh      , cosh_f      , TensorCoshAPI       );
-    trait_unary!(exp       , exp_f       , TensorExpAPI        );
-    trait_unary!(expm1     , expm1_f     , TensorExpm1API      );
-    trait_unary!(floor     , floor_f     , TensorFloorAPI      );
-    trait_unary!(inv       , inv_f       , TensorInvAPI        );
-    trait_unary!(log       , log_f       , TensorLogAPI        );
-    trait_unary!(log1p     , log1p_f     , TensorLog1pAPI      );
-    trait_unary!(log2      , log2_f      , TensorLog2API       );
-    trait_unary!(log10     , log10_f     , TensorLog10API      );
-    trait_unary!(reciprocal, reciprocal_f , TensorReciprocalAPI);
-    trait_unary!(round     , round_f     , TensorRoundAPI      );
-    trait_unary!(signbit   , signbit_f   , TensorSignBitAPI    );
-    trait_unary!(sin       , sin_f       , TensorSinAPI        );
-    trait_unary!(sinh      , sinh_f      , TensorSinhAPI       );
-    trait_unary!(square    , square_f    , TensorSquareAPI     );
-    trait_unary!(sqrt      , sqrt_f      , TensorSqrtAPI       );
-    trait_unary!(tan       , tan_f       , TensorTanAPI        );
-    trait_unary!(tanh      , tanh_f      , TensorTanhAPI       );
-    trait_unary!(trunc     , trunc_f     , TensorTruncAPI      );
-    trait_unary!(is_finite , is_finite_f , TensorIsFiniteAPI   );
-    trait_unary!(is_inf    , is_inf_f    , TensorIsInfAPI      );
-    trait_unary!(is_nan    , is_nan_f    , TensorIsNanAPI      );
+    trait_unary!(
+        acos, acos_f, TensorAcosAPI,
+        "Element-wise arccosine (fallible): computes the principal inverse cosine of each element.",
+        r#"Computes the element-wise arccosine.
 
-    trait_unary!(abs  , abs_f  , TensorAbsAPI  );
-    trait_unary!(real , real_f , TensorRealAPI );
-    trait_unary!(imag , imag_f , TensorImagAPI );
-    trait_unary!(sign , sign_f , TensorSignAPI );
-    trait_unary!(ext_neg, ext_neg_f, TensorExtNegAPI);
+Returns the principal value of the inverse cosine, which lies in `[0, pi]` for real inputs. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. Real inputs outside `[-1, 1]` produce `NaN`, `NaN` propagates, and complex inputs follow the principal branch of the complex arccosine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::acos(&a));
+// [ 1.5707963267948966 0]
+# assert_eq!(format!("{}", rt::acos(&a)), "[ 1.5707963267948966 0]");
+```
+
+# Notes of API accordance
+
+- Array-API: `acos(x, /)` ([`acos`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.acos.html))
+- NumPy: `numpy.arccos(x, /, out=None, ...)` ([`numpy.arccos`](https://numpy.org/doc/stable/reference/generated/numpy.arccos.html))
+- RSTSR: `rt::acos(&a)` or `a.acos()`
+
+NumPy documents the inverse cosine as `numpy.arccos`; rstsr names it `acos`. The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal branch. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`acos_f`](acos_f()).
+
+# See also
+
+## Variants of this function
+
+- [`acos_f`](acos_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::acos`]: method form (`a.acos()`).
+- [`TensorAny::acos_f`]: fallible method form (`a.acos_f()`).
+
+## Related functions in RSTSR
+
+- [`cos`]: the inverse relation.
+- [`asin`]: the other principal inverse trigonometric function.
+- [`cosh`]: the corresponding hyperbolic function."#
+    );
+    trait_unary!(
+        acosh, acosh_f, TensorAcoshAPI,
+        "Element-wise inverse hyperbolic cosine (fallible): computes the principal inverse hyperbolic cosine of each element.",
+        r#"Computes the element-wise inverse hyperbolic cosine.
+
+Returns the principal value of the inverse hyperbolic cosine, which lies in `[0, inf)` for real inputs. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. Real inputs below `1` produce `NaN`, `NaN` propagates, and complex inputs follow the principal branch of the complex inverse hyperbolic cosine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, 2.0], &device);
+println!("{}", rt::acosh(&a));
+// [ 0 1.3169578969248166]
+# assert_eq!(format!("{}", rt::acosh(&a)), "[ 0 1.3169578969248166]");
+```
+
+# Notes of API accordance
+
+- Array-API: `acosh(x, /)` ([`acosh`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.acosh.html))
+- NumPy: `numpy.arccosh(x, /, out=None, ...)` ([`numpy.arccosh`](https://numpy.org/doc/stable/reference/generated/numpy.arccosh.html))
+- RSTSR: `rt::acosh(&a)` or `a.acosh()`
+
+NumPy documents the inverse hyperbolic cosine as `numpy.arccosh`; rstsr names it `acosh`. The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal branch. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`acosh_f`](acosh_f()).
+
+# See also
+
+## Variants of this function
+
+- [`acosh_f`](acosh_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::acosh`]: method form (`a.acosh()`).
+- [`TensorAny::acosh_f`]: fallible method form (`a.acosh_f()`).
+
+## Related functions in RSTSR
+
+- [`cosh`]: the inverse relation on the real domain `[1, inf)`.
+- [`asinh`]: the other principal inverse hyperbolic function with full real support.
+- [`atanh`]: the inverse hyperbolic tangent."#
+    );
+    trait_unary!(
+        asin, asin_f, TensorAsinAPI,
+        "Element-wise arcsine (fallible): computes the principal inverse sine of each element.",
+        r#"Computes the element-wise arcsine.
+
+Returns the principal value of the inverse sine, which lies in `[-pi/2, pi/2]` for real inputs. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. Real inputs outside `[-1, 1]` produce `NaN`, `NaN` propagates, and complex inputs follow the principal branch of the complex arcsine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::asin(&a));
+// [ 0 1.5707963267948966]
+# assert_eq!(format!("{}", rt::asin(&a)), "[ 0 1.5707963267948966]");
+```
+
+# Notes of API accordance
+
+- Array-API: `asin(x, /)` ([`asin`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.asin.html))
+- NumPy: `numpy.arcsin(x, /, out=None, ...)` ([`numpy.arcsin`](https://numpy.org/doc/stable/reference/generated/numpy.arcsin.html))
+- RSTSR: `rt::asin(&a)` or `a.asin()`
+
+NumPy documents the inverse sine as `numpy.arcsin`; rstsr names it `asin`. The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal branch. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`asin_f`](asin_f()).
+
+# See also
+
+## Variants of this function
+
+- [`asin_f`](asin_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::asin`]: method form (`a.asin()`).
+- [`TensorAny::asin_f`]: fallible method form (`a.asin_f()`).
+
+## Related functions in RSTSR
+
+- [`sin`]: the inverse relation.
+- [`acos`]: the other principal inverse trigonometric function.
+- [`sinh`]: the corresponding hyperbolic function."#
+    );
+    trait_unary!(
+        asinh, asinh_f, TensorAsinhAPI,
+        "Element-wise inverse hyperbolic sine (fallible): computes the principal inverse hyperbolic sine of each element.",
+        r#"Computes the element-wise inverse hyperbolic sine.
+
+Returns the principal value of the inverse hyperbolic sine, which is defined for every real input. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `NaN` propagates, infinities map to infinities with the same sign, and complex inputs follow the principal branch of the complex inverse hyperbolic sine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::asinh(&a));
+// [ 0 0.881373587019543]
+# assert_eq!(format!("{}", rt::asinh(&a)), "[ 0 0.881373587019543]");
+```
+
+# Notes of API accordance
+
+- Array-API: `asinh(x, /)` ([`asinh`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.asinh.html))
+- NumPy: `numpy.arcsinh(x, /, out=None, ...)` ([`numpy.arcsinh`](https://numpy.org/doc/stable/reference/generated/numpy.arcsinh.html))
+- RSTSR: `rt::asinh(&a)` or `a.asinh()`
+
+NumPy documents the inverse hyperbolic sine as `numpy.arcsinh`; rstsr names it `asinh`. The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal branch. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`asinh_f`](asinh_f()).
+
+# See also
+
+## Variants of this function
+
+- [`asinh_f`](asinh_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::asinh`]: method form (`a.asinh()`).
+- [`TensorAny::asinh_f`]: fallible method form (`a.asinh_f()`).
+
+## Related functions in RSTSR
+
+- [`sinh`]: the inverse relation.
+- [`acosh`]: the other inverse hyperbolic function with a restricted real domain.
+- [`atanh`]: the inverse hyperbolic tangent."#
+    );
+    trait_unary!(
+        atan, atan_f, TensorAtanAPI,
+        "Element-wise arctangent (fallible): computes the principal inverse tangent of each element.",
+        r#"Computes the element-wise arctangent.
+
+Returns the principal value of the inverse tangent, which lies in `(-pi/2, pi/2)` for real inputs. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean and `i128`/`u128` tensors are not accepted. Floating-point, complex, and half inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. Real infinities map to `±pi/2`, `NaN` propagates, and complex inputs follow the principal branch of the complex arctangent.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::atan(&a));
+// [ 0 0.7853981633974483]
+# assert_eq!(format!("{}", rt::atan(&a)), "[ 0 0.7853981633974483]");
+```
+
+# Notes of API accordance
+
+- Array-API: `atan(x, /)` ([`atan`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.atan.html))
+- NumPy: `numpy.arctan(x, /, out=None, ...)` ([`numpy.arctan`](https://numpy.org/doc/stable/reference/generated/numpy.arctan.html))
+- RSTSR: `rt::atan(&a)` or `a.atan()`
+
+NumPy documents the inverse tangent as `numpy.arctan` (NumPy 2.x also accepts `atan` as an alias); rstsr names it `atan`. The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal branch. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`atan_f`](atan_f()).
+
+# See also
+
+## Variants of this function
+
+- [`atan_f`](atan_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::atan`]: method form (`a.atan()`).
+- [`TensorAny::atan_f`]: fallible method form (`a.atan_f()`).
+
+## Related functions in RSTSR
+
+- [`tan`]: the inverse relation.
+- [`atan2`](crate::tensor::operators::op_binary_common::atan2()): the two-argument arctangent that determines the quadrant.
+- [`asin`]: the other principal inverse tangent-like trigonometric function."#
+    );
+    trait_unary!(
+        atanh, atanh_f, TensorAtanhAPI,
+        "Element-wise inverse hyperbolic tangent (fallible): computes the principal inverse hyperbolic tangent of each element.",
+        r#"Computes the element-wise inverse hyperbolic tangent.
+
+Returns the principal value of the inverse hyperbolic tangent. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. On the real domain `(-1, 1)` the result is real; real inputs `±1` produce `±inf`, real inputs outside `[-1, 1]` produce `NaN`, `NaN` propagates, and complex inputs follow the principal branch of the complex inverse hyperbolic tangent.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 0.5], &device);
+println!("{}", rt::atanh(&a));
+// [ 0 0.5493061443340548]
+# assert_eq!(format!("{}", rt::atanh(&a)), "[ 0 0.5493061443340548]");
+```
+
+# Notes of API accordance
+
+- Array-API: `atanh(x, /)` ([`atanh`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.atanh.html))
+- NumPy: `numpy.arctanh(x, /, out=None, ...)` ([`numpy.arctanh`](https://numpy.org/doc/stable/reference/generated/numpy.arctanh.html))
+- RSTSR: `rt::atanh(&a)` or `a.atanh()`
+
+NumPy documents the inverse hyperbolic tangent as `numpy.arctanh`; rstsr names it `atanh`. The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal branch. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`atanh_f`](atanh_f()).
+
+# See also
+
+## Variants of this function
+
+- [`atanh_f`](atanh_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::atanh`]: method form (`a.atanh()`).
+- [`TensorAny::atanh_f`]: fallible method form (`a.atanh_f()`).
+
+## Related functions in RSTSR
+
+- [`tanh`]: the inverse relation.
+- [`asinh`]: the inverse hyperbolic sine.
+- [`acosh`]: the inverse hyperbolic cosine."#
+    );
+    trait_unary!(
+        ceil, ceil_f, TensorCeilAPI,
+        "Element-wise ceiling (fallible): rounds each element toward positive infinity.",
+        r#"Computes the element-wise ceiling.
+
+Rounds each element toward positive infinity. The operation is a same-dtype map without promotion: accepted dtypes are the integer types (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`), `f32`, `f64`, and the half types `f16`/`bf16`; integer inputs are returned unchanged. Boolean and complex tensors are not accepted. The result dtype equals the input dtype. `NaN` propagates, infinities are unchanged, and the sign of zero is preserved (for example, `ceil(-0.5)` is `-0.0`).
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to round it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtReal` (the rayon-backed devices additionally require `Send + Sync`), which covers `f32`, `f64`, the half types, and the integer types including `i128` and `u128`; boolean and complex tensors are excluded. CUDA and HIP accept only the integers through 64 bits and `f32`/`f64` (`CudaReal`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-1.5, 1.2], &device);
+println!("{}", rt::ceil(&a));
+// [ -1 2]
+# assert_eq!(format!("{}", rt::ceil(&a)), "[ -1 2]");
+```
+
+# Notes of API accordance
+
+- Array-API: `ceil(x, /)` ([`ceil`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.ceil.html))
+- NumPy: `numpy.ceil(x, /, out=None, ...)` ([`numpy.ceil`](https://numpy.org/doc/stable/reference/generated/numpy.ceil.html))
+- RSTSR: `rt::ceil(&x)` or `x.ceil()`
+
+The array API standard requires a real-valued floating-point input, and NumPy accepts integer input as well; rstsr also accepts integer tensors, which it returns unchanged, and half-precision tensors on the CPU devices. Boolean and complex tensors are not accepted. A borrowed or view input returns a new tensor, while an owned input is transformed in place when its layout is not broadcasted.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`ceil_f`](ceil_f()).
+
+# See also
+
+## Variants of this function
+
+- [`ceil_f`](ceil_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ceil`]: method form (`a.ceil()`).
+- [`TensorAny::ceil_f`]: fallible method form (`a.ceil_f()`).
+
+## Related functions in RSTSR
+
+- [`floor`]: rounds toward negative infinity.
+- [`round`]: rounds to the nearest integer with ties to even.
+- [`trunc`]: rounds toward zero."#
+    );
+    trait_unary!(
+        conj, conj_f, TensorConjAPI,
+        "Element-wise complex conjugate (fallible): flips the sign of each imaginary component.",
+        r#"Computes the element-wise complex conjugate.
+
+Returns the complex conjugate of each element: for complex tensors the sign of the imaginary part is flipped, while real and half tensors are returned unchanged. On the CPU devices the function belongs to the floating conversion family: `f32`, `f64`, half, and complex inputs keep their dtype, integer inputs are cast to `f64` and returned as `f64` identities, and boolean and `i128`/`u128` tensors are not accepted. On CUDA and HIP, `conj` is a same-dtype operator that accepts the integers through 64 bits and keeps their dtype, and accepts `f32`, `f64`, `Complex<f32>`, and `Complex<f64>`; half-precision, `i128`/`u128`, and boolean tensors are unsupported there. No promotion occurs because the function is unary. NaN, infinity, and signed-zero bits are preserved by the identity and sign-flip operations.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to conjugate it in place when the output dtype equals the input dtype and the layout is not broadcasted. An owned broadcasted tensor falls back to a fresh dense output. On the CPU devices an owned integer tensor is not accepted because integer input produces `f64`; on CUDA and HIP integer input keeps its dtype, so an owned integer tensor is accepted there.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`. On the CPU devices its dtype is the input dtype for floating-point, half, and complex input, and `f64` for integer input; on CUDA and HIP it is always the input dtype. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. On CUDA and HIP, `conj` is a same-dtype operator bounded by `CudaComplexFrom`; it accepts the integers through 64 bits (returned unchanged), `f32`, `f64`, `Complex<f32>`, and `Complex<f64>`, and excludes half-precision, `i128`/`u128`, and boolean tensors. Integer `conj` therefore returns `f64` on the CPU devices and keeps the integer dtype on CUDA and HIP. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# use num::complex::c64;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let z = rt::tensor_from_nested!([c64(1.0, 2.0), c64(-3.0, 4.0)], &device);
+println!("{}", rt::conj(&z));
+// [ 1-2i -3-4i]
+# assert_eq!(format!("{}", rt::conj(&z)), "[ 1-2i -3-4i]");
+```
+
+# Notes of API accordance
+
+- Array-API: `conj(x, /)` ([`conj`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.conj.html))
+- NumPy: `numpy.conj(x, /, out=None, ...)` ([`numpy.conj`](https://numpy.org/doc/stable/reference/generated/numpy.conj.html))
+- RSTSR: `rt::conj(&z)` or `z.conj()`
+
+NumPy's `conj` preserves the integer dtype; this matches CUDA and HIP but not the CPU devices of rstsr, where integer input is widened to `f64`. The array API standard requires numeric input and returns the same dtype as the input, so the CPU integer widening is a rstsr-specific divergence. A borrowed or view input returns a new tensor; an owned same-dtype input is conjugated in place on every device (on the CPU devices an owned integer tensor is not accepted; on CUDA and HIP it is).
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`conj_f`](conj_f()).
+
+# See also
+
+## Variants of this function
+
+- [`conj_f`](conj_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::conj`]: method form (`a.conj()`).
+- [`TensorAny::conj_f`]: fallible method form (`a.conj_f()`).
+
+## Related functions in RSTSR
+
+- [`real`]: extracts the real part.
+- [`imag`]: extracts the imaginary part.
+- [`abs`]: computes the complex magnitude."#
+    );
+    trait_unary!(
+        cos, cos_f, TensorCosAPI,
+        "Element-wise cosine (fallible): computes the cosine of each element.",
+        r#"Computes the element-wise cosine.
+
+Returns the cosine of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean and `i128`/`u128` tensors are not accepted. Floating-point, complex, and half inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `NaN` propagates, real infinities produce `NaN`, and complex inputs follow the principal complex cosine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::cos(&a));
+// [ 1 0.5403023058681398]
+# assert_eq!(format!("{}", rt::cos(&a)), "[ 1 0.5403023058681398]");
+```
+
+# Notes of API accordance
+
+- Array-API: `cos(x, /)` ([`cos`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.cos.html))
+- NumPy: `numpy.cos(x, /, out=None, ...)` ([`numpy.cos`](https://numpy.org/doc/stable/reference/generated/numpy.cos.html))
+- RSTSR: `rt::cos(&a)` or `a.cos()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex cosine. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`cos_f`](cos_f()).
+
+# See also
+
+## Variants of this function
+
+- [`cos_f`](cos_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::cos`]: method form (`a.cos()`).
+- [`TensorAny::cos_f`]: fallible method form (`a.cos_f()`).
+
+## Related functions in RSTSR
+
+- [`sin`]: the other basic trigonometric function.
+- [`tan`]: the tangent function.
+- [`acos`]: the inverse relation.
+- [`cosh`]: the hyperbolic counterpart."#
+    );
+    trait_unary!(
+        cosh, cosh_f, TensorCoshAPI,
+        "Element-wise hyperbolic cosine (fallible): computes the hyperbolic cosine of each element.",
+        r#"Computes the element-wise hyperbolic cosine.
+
+Returns the hyperbolic cosine of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `NaN` propagates, `+inf` and `-inf` both map to `+inf`, and large finite magnitudes overflow to `+inf`; complex inputs follow the principal complex hyperbolic cosine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::cosh(&a));
+// [ 1 1.543080634815244]
+# assert_eq!(format!("{}", rt::cosh(&a)), "[ 1 1.543080634815244]");
+```
+
+# Notes of API accordance
+
+- Array-API: `cosh(x, /)` ([`cosh`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.cosh.html))
+- NumPy: `numpy.cosh(x, /, out=None, ...)` ([`numpy.cosh`](https://numpy.org/doc/stable/reference/generated/numpy.cosh.html))
+- RSTSR: `rt::cosh(&a)` or `a.cosh()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex hyperbolic cosine. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`cosh_f`](cosh_f()).
+
+# See also
+
+## Variants of this function
+
+- [`cosh_f`](cosh_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::cosh`]: method form (`a.cosh()`).
+- [`TensorAny::cosh_f`]: fallible method form (`a.cosh_f()`).
+
+## Related functions in RSTSR
+
+- [`cos`]: the trigonometric counterpart.
+- [`sinh`]: the hyperbolic sine.
+- [`acosh`]: the inverse relation on the real domain `[1, inf)`.
+- [`tanh`]: the hyperbolic tangent."#
+    );
+    trait_unary!(
+        exp, exp_f, TensorExpAPI,
+        "Element-wise exponential (fallible): computes e raised to each element.",
+        r#"Computes the element-wise exponential.
+
+Returns `e` raised to each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean and `i128`/`u128` tensors are not accepted. Floating-point, complex, and half inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `exp(0)` is `1`, `NaN` propagates, `+inf` maps to `+inf`, `-inf` maps to `0`, and large finite magnitudes overflow to `+inf`; complex inputs follow the principal complex exponential.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 2.0], &device);
+println!("{}", rt::exp(&a));
+// [ 1 7.38905609893065]
+# assert_eq!(format!("{}", rt::exp(&a)), "[ 1 7.38905609893065]");
+```
+
+# Notes of API accordance
+
+- Array-API: `exp(x, /)` ([`exp`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.exp.html))
+- NumPy: `numpy.exp(x, /, out=None, ...)` ([`numpy.exp`](https://numpy.org/doc/stable/reference/generated/numpy.exp.html))
+- RSTSR: `rt::exp(&a)` or `a.exp()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex exponential. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`exp_f`](exp_f()).
+
+# See also
+
+## Variants of this function
+
+- [`exp_f`](exp_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::exp`]: method form (`a.exp()`).
+- [`TensorAny::exp_f`]: fallible method form (`a.exp_f()`).
+
+## Related functions in RSTSR
+
+- [`expm1`]: computes `exp(x) - 1` accurately near zero.
+- [`log`]: the inverse relation.
+- [`inv`]: the multiplicative inverse."#
+    );
+    trait_unary!(
+        expm1, expm1_f, TensorExpm1API,
+        "Element-wise expm1 (fallible): computes exp(x) - 1 accurately near zero.",
+        r#"Computes `exp(x) - 1` element-wise.
+
+Returns `exp(x) - 1` for each element, evaluated with a dedicated `expm1` kernel for accuracy near zero. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `expm1(0)` is `0`, `NaN` propagates, `-inf` maps to `-1`, `+inf` maps to `+inf`, and large finite magnitudes overflow to `+inf`; complex inputs compute the complex exponential minus one.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::expm1(&a));
+// [ 0 1.718281828459045]
+# assert_eq!(format!("{}", rt::expm1(&a)), "[ 0 1.718281828459045]");
+```
+
+# Notes of API accordance
+
+- Array-API: `expm1(x, /)` ([`expm1`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.expm1.html))
+- NumPy: `numpy.expm1(x, /, out=None, ...)` ([`numpy.expm1`](https://numpy.org/doc/stable/reference/generated/numpy.expm1.html))
+- RSTSR: `rt::expm1(&a)` or `a.expm1()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and compose the complex exponential minus one. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`expm1_f`](expm1_f()).
+
+# See also
+
+## Variants of this function
+
+- [`expm1_f`](expm1_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::expm1`]: method form (`a.expm1()`).
+- [`TensorAny::expm1_f`]: fallible method form (`a.expm1_f()`).
+
+## Related functions in RSTSR
+
+- [`exp`]: the direct exponential.
+- [`log1p`]: computes `log(1 + x)` accurately near zero."#
+    );
+    trait_unary!(
+        floor, floor_f, TensorFloorAPI,
+        "Element-wise floor (fallible): rounds each element toward negative infinity.",
+        r#"Computes the element-wise floor.
+
+Rounds each element toward negative infinity. The operation is a same-dtype map without promotion: accepted dtypes are the integer types (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`), `f32`, `f64`, and the half types `f16`/`bf16`; integer inputs are returned unchanged. Boolean and complex tensors are not accepted. The result dtype equals the input dtype. `NaN` propagates, infinities are unchanged, and the sign of zero is preserved (for example, `floor(0.5)` is `0.0` and `floor(-0.0)` is `-0.0`).
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to round it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtReal` (the rayon-backed devices additionally require `Send + Sync`), which covers `f32`, `f64`, the half types, and the integer types including `i128` and `u128`; boolean and complex tensors are excluded. CUDA and HIP accept only the integers through 64 bits and `f32`/`f64` (`CudaReal`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-1.5, 1.2], &device);
+println!("{}", rt::floor(&a));
+// [ -2 1]
+# assert_eq!(format!("{}", rt::floor(&a)), "[ -2 1]");
+```
+
+# Notes of API accordance
+
+- Array-API: `floor(x, /)` ([`floor`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.floor.html))
+- NumPy: `numpy.floor(x, /, out=None, ...)` ([`numpy.floor`](https://numpy.org/doc/stable/reference/generated/numpy.floor.html))
+- RSTSR: `rt::floor(&x)` or `x.floor()`
+
+The array API standard requires a real-valued floating-point input, and NumPy accepts integer input as well; rstsr also accepts integer tensors, which it returns unchanged, and half-precision tensors on the CPU devices. Boolean and complex tensors are not accepted. A borrowed or view input returns a new tensor, while an owned input is transformed in place when its layout is not broadcasted.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`floor_f`](floor_f()).
+
+# See also
+
+## Variants of this function
+
+- [`floor_f`](floor_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::floor`]: method form (`a.floor()`).
+- [`TensorAny::floor_f`]: fallible method form (`a.floor_f()`).
+
+## Related functions in RSTSR
+
+- [`ceil`]: rounds toward positive infinity.
+- [`round`]: rounds to the nearest integer with ties to even.
+- [`trunc`]: rounds toward zero."#
+    );
+    trait_unary!(
+        inv, inv_f, TensorInvAPI,
+        "Element-wise multiplicative inverse (fallible): computes 1 / x for each element.",
+        r#"Computes the multiplicative inverse of each element.
+
+Returns `1 / x` for each element. On the CPU devices, `f32`, `f64`, half, and complex inputs keep their dtype, integer inputs are cast to `f64` and return `f64` values, and boolean and `i128`/`u128` tensors are not accepted. On CUDA and HIP only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` are accepted (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there. No promotion occurs because the function is unary. For real inputs, a zero produces an infinity whose sign follows the zero, an infinity produces a signed zero, and `NaN` propagates; complex inputs follow the complex reciprocal rules of the scalar implementation.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. On the CPU devices an owned integer tensor is not accepted because integer input produces `f64`; CUDA and HIP do not accept integer tensors at all. Pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input on the CPU devices. On CUDA and HIP the result dtype equals the input dtype. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([2, 4], &device);
+println!("{}", rt::inv(&a));
+// [ 0.5 0.25]
+# assert_eq!(format!("{}", rt::inv(&a)), "[ 0.5 0.25]");
+```
+
+# Notes of API accordance
+
+- Array-API: `reciprocal(x, /)` ([`reciprocal`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.reciprocal.html))
+- NumPy: `numpy.reciprocal(x, /, out=None, ...)` ([`numpy.reciprocal`](https://numpy.org/doc/stable/reference/generated/numpy.reciprocal.html))
+- RSTSR: `rt::inv(&a)` or `a.inv()`
+
+rstsr provides `inv` and [`reciprocal`] as identical functions. NumPy's `numpy.reciprocal` on integer arrays performs integer division truncation (for example, `reciprocal(2)` returns `0`), while rstsr widens integer tensors to `f64` on the CPU devices (`inv(2)` returns `0.5`) and rejects them on CUDA and HIP. The array API standard requires floating-point input for `reciprocal`, matching CUDA and HIP. A borrowed or view input returns a new tensor; an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. Integer inputs are converted to floating point before the reciprocal on the CPU devices, so an integer zero yields an infinity rather than a division panic.
+
+For a fallible version, use [`inv_f`](inv_f()).
+
+# See also
+
+## Variants of this function
+
+- [`inv_f`](inv_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::inv`]: method form (`a.inv()`).
+- [`TensorAny::inv_f`]: fallible method form (`a.inv_f()`).
+
+## Related functions in RSTSR
+
+- [`reciprocal`]: an identical function under the array API name.
+- [`pow`](crate::tensor::operators::op_binary_common::pow()): raises elements to an exponent; `pow(x, -1)` is the reciprocal for floating-point and complex inputs."#
+    );
+    trait_unary!(
+        log, log_f, TensorLogAPI,
+        "Element-wise natural logarithm (fallible): computes the natural logarithm of each element.",
+        r#"Computes the element-wise natural logarithm.
+
+Returns the natural logarithm of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean and `i128`/`u128` tensors are not accepted. Floating-point, complex, and half inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `log(0)` is `-inf`, `log(+inf)` is `+inf`, negative real inputs produce `NaN`, `NaN` propagates, and complex inputs follow the principal complex logarithm, whose branch cut lies along the negative real axis.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, 2.0], &device);
+println!("{}", rt::log(&a));
+// [ 0 0.6931471805599453]
+# assert_eq!(format!("{}", rt::log(&a)), "[ 0 0.6931471805599453]");
+```
+
+# Notes of API accordance
+
+- Array-API: `log(x, /)` ([`log`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.log.html))
+- NumPy: `numpy.log(x, /, out=None, ...)` ([`numpy.log`](https://numpy.org/doc/stable/reference/generated/numpy.log.html))
+- RSTSR: `rt::log(&a)` or `a.log()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex logarithm. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`log_f`](log_f()).
+
+# See also
+
+## Variants of this function
+
+- [`log_f`](log_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::log`]: method form (`a.log()`).
+- [`TensorAny::log_f`]: fallible method form (`a.log_f()`).
+
+## Related functions in RSTSR
+
+- [`exp`]: the inverse relation.
+- [`log2`]: the base-2 logarithm.
+- [`log10`]: the base-10 logarithm.
+- [`log1p`]: computes `log(1 + x)` accurately near zero."#
+    );
+    trait_unary!(
+        log1p, log1p_f, TensorLog1pAPI,
+        "Element-wise log1p (fallible): computes log(1 + x) accurately near zero.",
+        r#"Computes `log(1 + x)` element-wise.
+
+Returns `log(1 + x)` for each element, evaluated with a dedicated `log1p` kernel for accuracy near zero. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `log1p(0)` is `0`, `log1p(-1)` is `-inf`, real inputs below `-1` produce `NaN`, `+inf` maps to `+inf`, `NaN` propagates, and complex inputs use the principal complex logarithm of `1 + z`.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::log1p(&a));
+// [ 0 0.6931471805599453]
+# assert_eq!(format!("{}", rt::log1p(&a)), "[ 0 0.6931471805599453]");
+```
+
+# Notes of API accordance
+
+- Array-API: `log1p(x, /)` ([`log1p`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.log1p.html))
+- NumPy: `numpy.log1p(x, /, out=None, ...)` ([`numpy.log1p`](https://numpy.org/doc/stable/reference/generated/numpy.log1p.html))
+- RSTSR: `rt::log1p(&a)` or `a.log1p()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and compose the principal complex logarithm of `1 + z`. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`log1p_f`](log1p_f()).
+
+# See also
+
+## Variants of this function
+
+- [`log1p_f`](log1p_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::log1p`]: method form (`a.log1p()`).
+- [`TensorAny::log1p_f`]: fallible method form (`a.log1p_f()`).
+
+## Related functions in RSTSR
+
+- [`log`]: the direct logarithm.
+- [`expm1`]: computes `exp(x) - 1` accurately near zero."#
+    );
+    trait_unary!(
+        log2, log2_f, TensorLog2API,
+        "Element-wise base-2 logarithm (fallible): computes the base-2 logarithm of each element.",
+        r#"Computes the element-wise base-2 logarithm.
+
+Returns the base-2 logarithm of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean and `i128`/`u128` tensors are not accepted. Floating-point, complex, and half inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `log2(0)` is `-inf`, `log2(+inf)` is `+inf`, negative real inputs produce `NaN`, `NaN` propagates, and complex inputs follow the principal complex logarithm divided by `ln(2)`.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, 8.0], &device);
+println!("{}", rt::log2(&a));
+// [ 0 3]
+# assert_eq!(format!("{}", rt::log2(&a)), "[ 0 3]");
+```
+
+# Notes of API accordance
+
+- Array-API: `log2(x, /)` ([`log2`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.log2.html))
+- NumPy: `numpy.log2(x, /, out=None, ...)` ([`numpy.log2`](https://numpy.org/doc/stable/reference/generated/numpy.log2.html))
+- RSTSR: `rt::log2(&a)` or `a.log2()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input; rstsr computes the principal complex logarithm divided by `ln(2)`. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`log2_f`](log2_f()).
+
+# See also
+
+## Variants of this function
+
+- [`log2_f`](log2_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::log2`]: method form (`a.log2()`).
+- [`TensorAny::log2_f`]: fallible method form (`a.log2_f()`).
+
+## Related functions in RSTSR
+
+- [`log`]: the natural logarithm.
+- [`log10`]: the base-10 logarithm.
+- [`exp`]: the inverse of the natural logarithm."#
+    );
+    trait_unary!(
+        log10, log10_f, TensorLog10API,
+        "Element-wise base-10 logarithm (fallible): computes the base-10 logarithm of each element.",
+        r#"Computes the element-wise base-10 logarithm.
+
+Returns the base-10 logarithm of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean and `i128`/`u128` tensors are not accepted. Floating-point, complex, and half inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `log10(0)` is `-inf`, `log10(+inf)` is `+inf`, negative real inputs produce `NaN`, `NaN` propagates, and complex inputs follow the principal complex logarithm divided by `ln(10)`.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, 100.0], &device);
+println!("{}", rt::log10(&a));
+// [ 0 2]
+# assert_eq!(format!("{}", rt::log10(&a)), "[ 0 2]");
+```
+
+# Notes of API accordance
+
+- Array-API: `log10(x, /)` ([`log10`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.log10.html))
+- NumPy: `numpy.log10(x, /, out=None, ...)` ([`numpy.log10`](https://numpy.org/doc/stable/reference/generated/numpy.log10.html))
+- RSTSR: `rt::log10(&a)` or `a.log10()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input; rstsr computes the principal complex logarithm divided by `ln(10)`. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`log10_f`](log10_f()).
+
+# See also
+
+## Variants of this function
+
+- [`log10_f`](log10_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::log10`]: method form (`a.log10()`).
+- [`TensorAny::log10_f`]: fallible method form (`a.log10_f()`).
+
+## Related functions in RSTSR
+
+- [`log`]: the natural logarithm.
+- [`log2`]: the base-2 logarithm.
+- [`exp`]: the inverse of the natural logarithm."#
+    );
+    trait_unary!(
+        reciprocal, reciprocal_f, TensorReciprocalAPI,
+        "Element-wise reciprocal (fallible): computes 1 / x for each element.",
+        r#"Computes the element-wise reciprocal.
+
+Returns `1 / x` for each element. On the CPU devices, `f32`, `f64`, half, and complex inputs keep their dtype, integer inputs are cast to `f64` and return `f64` values, and boolean and `i128`/`u128` tensors are not accepted. On CUDA and HIP only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` are accepted (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there. No promotion occurs because the function is unary. For real inputs, a zero produces an infinity whose sign follows the zero, an infinity produces a signed zero, and `NaN` propagates; complex inputs follow the complex reciprocal rules of the scalar implementation.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. On the CPU devices an owned integer tensor is not accepted because integer input produces `f64`; CUDA and HIP do not accept integer tensors at all. Pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input on the CPU devices. On CUDA and HIP the result dtype equals the input dtype. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([2.0, 4.0], &device);
+println!("{}", rt::reciprocal(&a));
+// [ 0.5 0.25]
+# assert_eq!(format!("{}", rt::reciprocal(&a)), "[ 0.5 0.25]");
+```
+
+# Notes of API accordance
+
+- Array-API: `reciprocal(x, /)` ([`reciprocal`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.reciprocal.html))
+- NumPy: `numpy.reciprocal(x, /, out=None, ...)` ([`numpy.reciprocal`](https://numpy.org/doc/stable/reference/generated/numpy.reciprocal.html))
+- RSTSR: `rt::reciprocal(&a)` or `a.reciprocal()`
+
+`reciprocal` is identical to [`inv`]; see the notes of `inv` for the full discussion. In short, NumPy's integer reciprocal truncates to an integer, while rstsr widens integer tensors to `f64` on the CPU devices and rejects integer tensors on CUDA and HIP; the array API standard requires floating-point input for `reciprocal`. A borrowed or view input returns a new tensor; an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. Integer inputs are converted to floating point before the reciprocal on the CPU devices, so an integer zero yields an infinity rather than a division panic.
+
+For a fallible version, use [`reciprocal_f`](reciprocal_f()).
+
+# See also
+
+## Variants of this function
+
+- [`reciprocal_f`](reciprocal_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::reciprocal`]: method form (`a.reciprocal()`).
+- [`TensorAny::reciprocal_f`]: fallible method form (`a.reciprocal_f()`).
+
+## Related functions in RSTSR
+
+- [`inv`]: an identical function under the rstsr name.
+- [`pow`](crate::tensor::operators::op_binary_common::pow()): raises elements to an exponent; `pow(x, -1)` is the reciprocal for floating-point and complex inputs."#
+    );
+    trait_unary!(
+        round, round_f, TensorRoundAPI,
+        "Element-wise rounding (fallible): rounds each element to the nearest integer with ties to even.",
+        r#"Computes the element-wise rounding to the nearest integer.
+
+Rounds each element to the nearest integer, with ties resolved to even (round half to even, matching `libm::roundeven`). The operation is a same-dtype map without promotion: accepted dtypes are all integer types (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`), `f32`, `f64`, the half types `f16`/`bf16`, and complex types; integer inputs are returned unchanged, and half inputs round through `f32` to an integral value. Boolean tensors are not accepted. The result dtype equals the input dtype. `NaN` propagates, infinities are unchanged, and the sign of zero is preserved; complex inputs round their real and imaginary parts independently.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to round it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtNum` (the rayon-backed devices additionally require `Send + Sync`), which covers all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are excluded. CUDA and HIP accept the integers through 64 bits, `f32`, `f64`, and complex types (`CudaComplexFrom`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.5, 1.5, 2.5], &device);
+println!("{}", rt::round(&a));
+// [ 0 2 2]
+# assert_eq!(format!("{}", rt::round(&a)), "[ 0 2 2]");
+```
+
+# Notes of API accordance
+
+- Array-API: `round(x, /)` ([`round`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.round.html))
+- NumPy: `numpy.round(x, /, decimals=0, out=None, ...)` ([`numpy.round`](https://numpy.org/doc/stable/reference/generated/numpy.round.html))
+- RSTSR: `rt::round(&x)` or `x.round()`
+
+NumPy's `round` takes a `decimals` argument and defaults to zero decimals; rstsr has no `decimals` argument and always rounds to the nearest integer. Both use ties-to-even. NumPy accepts integer input and leaves it unchanged in NumPy 2.x; rstsr also returns integer inputs unchanged. Complex input is rounded componentwise by both. The array API standard requires numeric input.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`round_f`](round_f()).
+
+# See also
+
+## Variants of this function
+
+- [`round_f`](round_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::round`]: method form (`a.round()`).
+- [`TensorAny::round_f`]: fallible method form (`a.round_f()`).
+
+## Related functions in RSTSR
+
+- [`ceil`]: rounds toward positive infinity.
+- [`floor`]: rounds toward negative infinity.
+- [`trunc`]: rounds toward zero.
+- [`sign`]: returns the sign without rounding the magnitude."#
+    );
+    trait_unary!(
+        signbit, signbit_f, TensorSignBitAPI,
+        "Element-wise sign-bit test (fallible): reports whether the IEEE sign bit is set.",
+        r#"Tests the sign bit of each element.
+
+Returns a boolean tensor whose elements report the IEEE 754 sign bit. Accepted dtypes are the integer types (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`), `f32`, `f64`, and the half types `f16`/`bf16`; boolean and complex tensors are not accepted. The result dtype is always `bool`, and no promotion occurs. For floating-point and half inputs the result is `true` for negative values, `-0.0`, and negatively signed NaN, and `false` for positive zero, positive NaN, and positive values; for signed integers it is `true` for negative values and `false` otherwise, and for unsigned integers it is always `false`.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`); an owned `Tensor` is not accepted because the output dtype is `bool`. Pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a boolean tensor with the same shape as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned input is not accepted.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtReal` (the rayon-backed devices additionally require `Send + Sync`), which covers `f32`, `f64`, the half types, and the integer types including `i128` and `u128`; boolean and complex tensors are excluded. CUDA and HIP accept only the integers through 64 bits and `f32`/`f64` (`CudaReal`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-1.0, 0.0, -0.0], &device);
+println!("{}", rt::signbit(&a));
+// [ true false true]
+# assert_eq!(format!("{}", rt::signbit(&a)), "[ true false true]");
+```
+
+# Notes of API accordance
+
+- Array-API: `signbit(x, /)` ([`signbit`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.signbit.html))
+- NumPy: `numpy.signbit(x, /, out=None, ...)` ([`numpy.signbit`](https://numpy.org/doc/stable/reference/generated/numpy.signbit.html))
+- RSTSR: `rt::signbit(&x)` or `x.signbit()`
+
+The array API standard limits `signbit` to real-valued floating-point inputs; rstsr also accepts integer tensors, returning `true` for negative signed integers and `false` for every unsigned integer. NumPy's `signbit` also accepts integer input, and complex input is rejected by both; on CUDA and HIP, half-precision and 128-bit integer tensors are compile-time unsupported for `signbit`.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`signbit_f`](signbit_f()).
+
+# See also
+
+## Variants of this function
+
+- [`signbit_f`](signbit_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::signbit`]: method form (`a.signbit()`).
+- [`TensorAny::signbit_f`]: fallible method form (`a.signbit_f()`).
+
+## Related functions in RSTSR
+
+- [`sign`]: returns `-1`, `0`, or `1` rather than testing the sign bit, so negative zero maps to zero.
+- [`is_nan`]: tests for NaN, which includes negatively signed NaN regardless of its sign bit."#
+    );
+    trait_unary!(
+        sin, sin_f, TensorSinAPI,
+        "Element-wise sine (fallible): computes the sine of each element.",
+        r#"Computes the element-wise sine.
+
+Returns the sine of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean and `i128`/`u128` tensors are not accepted. Floating-point, complex, and half inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `sin(0)` is `0`, `NaN` propagates, real infinities produce `NaN`, and complex inputs follow the principal complex sine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with the input dtype for floating-point, half, and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, the half types `f16`/`bf16`, and the integers through 64 bits, which are widened to `f64`, and excludes boolean, `i128`, and `u128` tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::sin(&a));
+// [ 0 0.8414709848078965]
+# assert_eq!(format!("{}", rt::sin(&a)), "[ 0 0.8414709848078965]");
+```
+
+# Notes of API accordance
+
+- Array-API: `sin(x, /)` ([`sin`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.sin.html))
+- NumPy: `numpy.sin(x, /, out=None, ...)` ([`numpy.sin`](https://numpy.org/doc/stable/reference/generated/numpy.sin.html))
+- RSTSR: `rt::sin(&a)` or `a.sin()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex sine. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`sin_f`](sin_f()).
+
+# See also
+
+## Variants of this function
+
+- [`sin_f`](sin_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::sin`]: method form (`a.sin()`).
+- [`TensorAny::sin_f`]: fallible method form (`a.sin_f()`).
+
+## Related functions in RSTSR
+
+- [`cos`]: the other basic trigonometric function.
+- [`tan`]: the tangent function.
+- [`asin`]: the inverse relation.
+- [`sinh`]: the hyperbolic counterpart."#
+    );
+    trait_unary!(
+        sinh, sinh_f, TensorSinhAPI,
+        "Element-wise hyperbolic sine (fallible): computes the hyperbolic sine of each element.",
+        r#"Computes the element-wise hyperbolic sine.
+
+Returns the hyperbolic sine of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `NaN` propagates, `+inf` and `-inf` map to `+inf` and `-inf`, and large finite magnitudes overflow to `±inf`; complex inputs follow the principal complex hyperbolic sine.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::sinh(&a));
+// [ 0 1.1752011936438014]
+# assert_eq!(format!("{}", rt::sinh(&a)), "[ 0 1.1752011936438014]");
+```
+
+# Notes of API accordance
+
+- Array-API: `sinh(x, /)` ([`sinh`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.sinh.html))
+- NumPy: `numpy.sinh(x, /, out=None, ...)` ([`numpy.sinh`](https://numpy.org/doc/stable/reference/generated/numpy.sinh.html))
+- RSTSR: `rt::sinh(&a)` or `a.sinh()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex hyperbolic sine. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`sinh_f`](sinh_f()).
+
+# See also
+
+## Variants of this function
+
+- [`sinh_f`](sinh_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::sinh`]: method form (`a.sinh()`).
+- [`TensorAny::sinh_f`]: fallible method form (`a.sinh_f()`).
+
+## Related functions in RSTSR
+
+- [`cosh`]: the hyperbolic cosine.
+- [`tanh`]: the hyperbolic tangent.
+- [`asinh`]: the inverse relation.
+- [`sin`]: the trigonometric counterpart."#
+    );
+    trait_unary!(
+        square, square_f, TensorSquareAPI,
+        "Element-wise square (fallible): computes x * x for each element.",
+        r#"Computes the element-wise square.
+
+Returns `x * x` for each element. The operation is a same-dtype map without promotion: accepted dtypes are the integer types including `i128`/`u128`, `f32`, `f64`, the half types `f16`/`bf16`, and complex types; boolean tensors are not accepted. The result dtype equals the input dtype. Floating-point overflow produces an infinity and `NaN` propagates; complex inputs use complex multiplication. Signed integer squaring follows Rust's checked multiplication on the CPU, as described under Panics.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to square it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `Clone` and `Mul<Output = T>` (the rayon-backed devices additionally require `Send + Sync`), which covers all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are excluded. CUDA and HIP accept the integers through 64 bits, `f32`, `f64`, and complex types (`CudaArith`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([2, 3], &device);
+println!("{}", rt::square(&a));
+// [ 4 9]
+# assert_eq!(format!("{}", rt::square(&a)), "[ 4 9]");
+```
+
+# Notes of API accordance
+
+- Array-API: `square(x, /)` ([`square`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.square.html))
+- NumPy: `numpy.square(x, /, out=None, ...)` ([`numpy.square`](https://numpy.org/doc/stable/reference/generated/numpy.square.html))
+- RSTSR: `rt::square(&a)` or `a.square()`
+
+NumPy's `square` wraps on integer overflow; rstsr follows Rust's checked multiplication on the CPU (panic in debug builds, wrap in release builds). Both accept real and complex numeric input and return the same dtype as the input; the array API standard requires numeric input. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result.
+- On a CPU debug build, integer squaring that overflows panics with an overflow; release builds wrap. The fallible entry point does not change this integer overflow behavior.
+
+For a fallible version, use [`square_f`](square_f()).
+
+# See also
+
+## Variants of this function
+
+- [`square_f`](square_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::square`]: method form (`a.square()`).
+- [`TensorAny::square_f`]: fallible method form (`a.square_f()`).
+
+## Related functions in RSTSR
+
+- [`abs`]: the absolute value.
+- [`sqrt`]: the inverse relation on non-negative real inputs.
+- [`pow`](crate::tensor::operators::op_binary_common::pow()): raises elements to a general exponent."#
+    );
+    trait_unary!(
+        sqrt, sqrt_f, TensorSqrtAPI,
+        "Element-wise square root (fallible): computes the principal square root of each element.",
+        r#"Computes the element-wise square root.
+
+Returns the principal square root of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. For real inputs, negative values produce `NaN`, `-0.0` maps to `-0.0`, `+inf` maps to `+inf`, and `NaN` propagates; complex inputs follow the principal complex square root, whose real part is non-negative.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, 4.0], &device);
+println!("{}", rt::sqrt(&a));
+// [ 1 2]
+# assert_eq!(format!("{}", rt::sqrt(&a)), "[ 1 2]");
+```
+
+# Notes of API accordance
+
+- Array-API: `sqrt(x, /)` ([`sqrt`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.sqrt.html))
+- NumPy: `numpy.sqrt(x, /, out=None, ...)` ([`numpy.sqrt`](https://numpy.org/doc/stable/reference/generated/numpy.sqrt.html))
+- RSTSR: `rt::sqrt(&a)` or `a.sqrt()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex square root. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`sqrt_f`](sqrt_f()).
+
+# See also
+
+## Variants of this function
+
+- [`sqrt_f`](sqrt_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::sqrt`]: method form (`a.sqrt()`).
+- [`TensorAny::sqrt_f`]: fallible method form (`a.sqrt_f()`).
+
+## Related functions in RSTSR
+
+- [`square`]: the inverse relation on non-negative real inputs.
+- [`pow`](crate::tensor::operators::op_binary_common::pow()): raises elements to a general exponent."#
+    );
+    trait_unary!(
+        tan, tan_f, TensorTanAPI,
+        "Element-wise tangent (fallible): computes the tangent of each element.",
+        r#"Computes the element-wise tangent.
+
+Returns the tangent of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `tan(0)` is `0`, `NaN` propagates, real infinities produce `NaN`, near-pole real inputs yield large finite values, and complex inputs follow the principal complex tangent.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::tan(&a));
+// [ 0 1.5574077246549023]
+# assert_eq!(format!("{}", rt::tan(&a)), "[ 0 1.5574077246549023]");
+```
+
+# Notes of API accordance
+
+- Array-API: `tan(x, /)` ([`tan`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.tan.html))
+- NumPy: `numpy.tan(x, /, out=None, ...)` ([`numpy.tan`](https://numpy.org/doc/stable/reference/generated/numpy.tan.html))
+- RSTSR: `rt::tan(&a)` or `a.tan()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex tangent. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`tan_f`](tan_f()).
+
+# See also
+
+## Variants of this function
+
+- [`tan_f`](tan_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::tan`]: method form (`a.tan()`).
+- [`TensorAny::tan_f`]: fallible method form (`a.tan_f()`).
+
+## Related functions in RSTSR
+
+- [`sin`]: the sine function.
+- [`cos`]: the cosine function.
+- [`atan`]: the inverse relation.
+- [`tanh`]: the hyperbolic counterpart."#
+    );
+    trait_unary!(
+        tanh, tanh_f, TensorTanhAPI,
+        "Element-wise hyperbolic tangent (fallible): computes the hyperbolic tangent of each element.",
+        r#"Computes the element-wise hyperbolic tangent.
+
+Returns the hyperbolic tangent of each element. Accepted dtypes are `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integer types through 64 bits (`i8`..`i64`, `u8`..`u64`, `isize`, `usize`); integer inputs are cast to `f64`. Boolean, half-precision (`f16`, `bf16`), and `i128`/`u128` tensors are not accepted. Floating-point and complex inputs keep their dtype, so integer tensors produce `f64`; as a unary function it has no second operand and performs no promotion. `tanh(0)` is `0`, real `+inf` and `-inf` map to `1` and `-1`, `NaN` propagates, and complex inputs follow the principal complex hyperbolic tangent.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`). An owned `Tensor` is accepted only when the output dtype equals the input dtype; it is then processed in place for a non-broadcasted layout, and an owned broadcasted tensor falls back to a fresh dense output. An owned integer tensor is not accepted because integer input produces `f64`; pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`, with dtype `f32` for `f32` input, the input dtype for `f64` and complex input, and `f64` for integer input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `DTypeIntoFloatAPI` and `ExtComplexFloat` (the rayon-backed devices additionally require `Send + Sync`); this accepts `f32`, `f64`, `Complex<f32>`, `Complex<f64>`, and the integers through 64 bits, which are widened to `f64`, and excludes half-precision, `i128`/`u128`, and boolean tensors. CUDA and HIP implement only `f32`, `f64`, `Complex<f32>`, and `Complex<f64>` (`CudaTranscend`), so integer and half-precision tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::tanh(&a));
+// [ 0 0.7615941559557649]
+# assert_eq!(format!("{}", rt::tanh(&a)), "[ 0 0.7615941559557649]");
+```
+
+# Notes of API accordance
+
+- Array-API: `tanh(x, /)` ([`tanh`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.tanh.html))
+- NumPy: `numpy.tanh(x, /, out=None, ...)` ([`numpy.tanh`](https://numpy.org/doc/stable/reference/generated/numpy.tanh.html))
+- RSTSR: `rt::tanh(&a)` or `a.tanh()`
+
+The array API standard requires real-valued floating-point input, and NumPy widens integer input to `float64` automatically; rstsr accepts an integer tensor directly and widens it to `f64` with the same values. NumPy and rstsr both accept complex input and return the principal complex hyperbolic tangent. A borrowed or view input returns a new tensor, while an owned same-dtype input is transformed in place by rstsr.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic panic occurs on floating-point or complex inputs.
+
+For a fallible version, use [`tanh_f`](tanh_f()).
+
+# See also
+
+## Variants of this function
+
+- [`tanh_f`](tanh_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::tanh`]: method form (`a.tanh()`).
+- [`TensorAny::tanh_f`]: fallible method form (`a.tanh_f()`).
+
+## Related functions in RSTSR
+
+- [`sinh`]: the hyperbolic sine.
+- [`cosh`]: the hyperbolic cosine.
+- [`atanh`]: the inverse relation.
+- [`tan`]: the trigonometric counterpart."#
+    );
+    trait_unary!(
+        trunc, trunc_f, TensorTruncAPI,
+        "Element-wise truncation (fallible): rounds each element toward zero.",
+        r#"Computes the element-wise truncation toward zero.
+
+Rounds each element toward zero. The operation is a same-dtype map without promotion: accepted dtypes are the integer types (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`), `f32`, `f64`, and the half types `f16`/`bf16`; integer inputs are returned unchanged. Boolean and complex tensors are not accepted. The result dtype equals the input dtype. `NaN` propagates, infinities are unchanged, and the sign of zero is preserved (for example, `trunc(-0.5)` is `-0.0`).
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to truncate it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtReal` (the rayon-backed devices additionally require `Send + Sync`), which covers `f32`, `f64`, the half types, and the integer types including `i128` and `u128`; boolean and complex tensors are excluded. CUDA and HIP accept only the integers through 64 bits and `f32`/`f64` (`CudaReal`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-1.5, 1.2], &device);
+println!("{}", rt::trunc(&a));
+// [ -1 1]
+# assert_eq!(format!("{}", rt::trunc(&a)), "[ -1 1]");
+```
+
+# Notes of API accordance
+
+- Array-API: `trunc(x, /)` ([`trunc`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.trunc.html))
+- NumPy: `numpy.trunc(x, /, out=None, ...)` ([`numpy.trunc`](https://numpy.org/doc/stable/reference/generated/numpy.trunc.html))
+- RSTSR: `rt::trunc(&x)` or `x.trunc()`
+
+The array API standard requires a real-valued floating-point input, and NumPy accepts integer input as well; rstsr also accepts integer tensors, which it returns unchanged, and half-precision tensors on the CPU devices. Boolean and complex tensors are not accepted. A borrowed or view input returns a new tensor, while an owned input is transformed in place when its layout is not broadcasted.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`trunc_f`](trunc_f()).
+
+# See also
+
+## Variants of this function
+
+- [`trunc_f`](trunc_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::trunc`]: method form (`a.trunc()`).
+- [`TensorAny::trunc_f`]: fallible method form (`a.trunc_f()`).
+
+## Related functions in RSTSR
+
+- [`ceil`]: rounds toward positive infinity.
+- [`floor`]: rounds toward negative infinity.
+- [`round`]: rounds to the nearest integer with ties to even."#
+    );
+    trait_unary!(
+        is_finite, is_finite_f, TensorIsFiniteAPI,
+        "Element-wise finiteness test (fallible): reports whether each element is finite.",
+        r#"Tests each element for finiteness.
+
+Returns a boolean tensor whose elements are `true` where the corresponding element is finite (neither infinite nor NaN), and `false` otherwise. The accepted dtypes are `f32`, `f64`, the half types `f16`/`bf16`, `Complex<f32>`, and `Complex<f64>`; integer, boolean, and `i128`/`u128` tensors are not accepted. The result dtype is always `bool`, and no promotion occurs. For complex inputs an element is finite when both its real and imaginary parts are finite, so a NaN or infinite component makes it non-finite. Signed zeros are finite: `is_finite(0.0)` and `is_finite(-0.0)` are `true`; `is_finite(±inf)` and `is_finite(NaN)` are `false`.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`); an owned `Tensor` is not accepted because the output dtype is `bool`. Pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a boolean tensor with the same shape as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned input is not accepted.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On every device, the element type must be `f32`, `f64`, `f16`, `bf16`, `Complex<f32>`, or `Complex<f64>`; the rayon-backed CPU devices additionally require `Send + Sync`. Integer, boolean, and `i128`/`u128` tensors are compile-time unsupported.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, f64::INFINITY, f64::NAN], &device);
+println!("{}", rt::is_finite(&a));
+// [ true false false]
+# assert_eq!(format!("{}", rt::is_finite(&a)), "[ true false false]");
+```
+
+# Notes of API accordance
+
+- Array-API: `isfinite(x, /)` ([`isfinite`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.isfinite.html))
+- NumPy: `numpy.isfinite(x, /, out=None, ...)` ([`numpy.isfinite`](https://numpy.org/doc/stable/reference/generated/numpy.isfinite.html))
+- RSTSR: `rt::is_finite(&x)` or `x.is_finite()`
+
+The array API standard accepts only real-valued floating-point input for `isfinite`; rstsr also accepts `f16`/`bf16` and complex inputs, testing complex elements componentwise as described above. NumPy accepts integer and boolean inputs and returns all-true results for them; rstsr rejects integer, boolean, and `i128`/`u128` tensors at compile time.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`is_finite_f`](is_finite_f()).
+
+# See also
+
+## Variants of this function
+
+- [`is_finite_f`](is_finite_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::is_finite`]: method form (`a.is_finite()`).
+- [`TensorAny::is_finite_f`]: fallible method form (`a.is_finite_f()`).
+
+## Related functions in RSTSR
+
+- [`is_inf`]: tests for an infinite element.
+- [`is_nan`]: tests for a NaN element."#
+    );
+    trait_unary!(
+        is_inf, is_inf_f, TensorIsInfAPI,
+        "Element-wise infinity test (fallible): reports whether each element is an infinity.",
+        r#"Tests each element for infinity.
+
+Returns a boolean tensor whose elements are `true` where the corresponding element is an infinity (`+inf` or `-inf`), and `false` otherwise. The accepted dtypes are `f32`, `f64`, the half types `f16`/`bf16`, `Complex<f32>`, and `Complex<f64>`; integer, boolean, and `i128`/`u128` tensors are not accepted. The result dtype is always `bool`, and no promotion occurs. For complex inputs the result is `true` when either the real or the imaginary part is infinite, even if the other part is NaN (componentwise IEEE `isinf`). Finite values, signed zeros, and `NaN` return `false`.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`); an owned `Tensor` is not accepted because the output dtype is `bool`. Pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a boolean tensor with the same shape as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned input is not accepted.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On every device, the element type must be `f32`, `f64`, `f16`, `bf16`, `Complex<f32>`, or `Complex<f64>`; the rayon-backed CPU devices additionally require `Send + Sync`. Integer, boolean, and `i128`/`u128` tensors are compile-time unsupported.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, f64::INFINITY, f64::NAN], &device);
+println!("{}", rt::is_inf(&a));
+// [ false true false]
+# assert_eq!(format!("{}", rt::is_inf(&a)), "[ false true false]");
+```
+
+# Notes of API accordance
+
+- Array-API: `isinf(x, /)` ([`isinf`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.isinf.html))
+- NumPy: `numpy.isinf(x, /, out=None, ...)` ([`numpy.isinf`](https://numpy.org/doc/stable/reference/generated/numpy.isinf.html))
+- RSTSR: `rt::is_inf(&x)` or `x.is_inf()`
+
+The array API standard accepts only real-valued floating-point input for `isinf`; rstsr also accepts `f16`/`bf16` and complex inputs, testing complex elements componentwise as described above. NumPy accepts integer and boolean inputs and returns all-false results for them; rstsr rejects integer, boolean, and `i128`/`u128` tensors at compile time.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`is_inf_f`](is_inf_f()).
+
+# See also
+
+## Variants of this function
+
+- [`is_inf_f`](is_inf_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::is_inf`]: method form (`a.is_inf()`).
+- [`TensorAny::is_inf_f`]: fallible method form (`a.is_inf_f()`).
+
+## Related functions in RSTSR
+
+- [`is_finite`]: tests for a finite element.
+- [`is_nan`]: tests for a NaN element."#
+    );
+    trait_unary!(
+        is_nan, is_nan_f, TensorIsNanAPI,
+        "Element-wise NaN test (fallible): reports whether each element is NaN.",
+        r#"Tests each element for NaN.
+
+Returns a boolean tensor whose elements are `true` where the corresponding element is NaN, and `false` otherwise. The accepted dtypes are `f32`, `f64`, the half types `f16`/`bf16`, `Complex<f32>`, and `Complex<f64>`; integer, boolean, and `i128`/`u128` tensors are not accepted. The result dtype is always `bool`, and no promotion occurs. For complex inputs the result is `true` when either the real or the imaginary part is NaN (componentwise IEEE `isnan`), even if the other part is infinite. Infinities, finite values, and signed zeros return `false`.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`); an owned `Tensor` is not accepted because the output dtype is `bool`. Pass `&a` or `a.view()`.
+
+# Returns
+
+- [`Tensor`]: a boolean tensor with the same shape as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned input is not accepted.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On every device, the element type must be `f32`, `f64`, `f16`, `bf16`, `Complex<f32>`, or `Complex<f64>`; the rayon-backed CPU devices additionally require `Send + Sync`. Integer, boolean, and `i128`/`u128` tensors are compile-time unsupported.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, f64::INFINITY, f64::NAN], &device);
+println!("{}", rt::is_nan(&a));
+// [ false false true]
+# assert_eq!(format!("{}", rt::is_nan(&a)), "[ false false true]");
+```
+
+# Notes of API accordance
+
+- Array-API: `isnan(x, /)` ([`isnan`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.isnan.html))
+- NumPy: `numpy.isnan(x, /, out=None, ...)` ([`numpy.isnan`](https://numpy.org/doc/stable/reference/generated/numpy.isnan.html))
+- RSTSR: `rt::is_nan(&x)` or `x.is_nan()`
+
+The array API standard accepts only real-valued floating-point input for `isnan`; rstsr also accepts `f16`/`bf16` and complex inputs, testing complex elements componentwise as described above. NumPy accepts integer and boolean inputs and returns all-false results for them; rstsr rejects integer, boolean, and `i128`/`u128` tensors at compile time.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`is_nan_f`](is_nan_f()).
+
+# See also
+
+## Variants of this function
+
+- [`is_nan_f`](is_nan_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::is_nan`]: method form (`a.is_nan()`).
+- [`TensorAny::is_nan_f`]: fallible method form (`a.is_nan_f()`).
+
+## Related functions in RSTSR
+
+- [`is_finite`]: tests for a finite element.
+- [`is_inf`]: tests for an infinite element."#
+    );
+
+    trait_unary!(
+        abs, abs_f, TensorAbsAPI,
+        "Element-wise absolute value (fallible): computes the magnitude of each element.",
+        r#"Computes the element-wise absolute value.
+
+Returns the absolute value of each element. For real inputs (integers, half, `f32`, `f64`) the result has the same dtype: unsigned integers are returned unchanged, and signed integers use Rust's checked `abs` (see Panics). For complex inputs the result is the real magnitude (`f32` for `Complex<f32>`, `f64` for `Complex<f64>`), computed by the complex scalar `norm`, a `hypot`-based magnitude. Boolean tensors are not accepted. The operation is a same-dtype map for real input and a complex-to-real extraction for complex input, with no promotion. `NaN` maps to `NaN`, infinities to infinity, and `-0.0` to `0.0` for real inputs; complex magnitudes follow the IEEE `hypot` rules for NaN and infinite components.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to compute in place when the output dtype equals the input dtype. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output. An owned complex tensor is not accepted because its output is real; pass `&z` or `z.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`. Its dtype is the input dtype for real input, and the real part type for complex input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout, while an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtNum` (the rayon-backed devices additionally require `Send + Sync`), which covers all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are excluded. CUDA and HIP accept the integers through 64 bits, `f32`, `f64`, and complex types (`CudaComplexFrom`), and require the output type (`AbsOut`) to be a CUDA dtype; half-precision, 128-bit integer, and boolean tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# use num::complex::c64;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-1, 2, -3], &device);
+println!("{}", rt::abs(&a));
+// [ 1 2 3]
+# assert_eq!(format!("{}", rt::abs(&a)), "[ 1 2 3]");
+
+let z = rt::tensor_from_nested!([c64(3.0, 4.0)], &device);
+let mag: Tensor<f64, _, _> = rt::abs(&z);
+println!("{mag}");
+// [ 5]
+# assert_eq!(format!("{mag}"), "[ 5]");
+```
+
+# Notes of API accordance
+
+- Array-API: `abs(x, /)` ([`abs`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.abs.html))
+- NumPy: `numpy.absolute(x, /, out=None, ...)` ([`numpy.absolute`](https://numpy.org/doc/stable/reference/generated/numpy.absolute.html), with `numpy.abs` as an alias)
+- RSTSR: `rt::abs(&a)` or `a.abs()`
+
+NumPy's `absolute` wraps at the minimum signed integer, while rstsr's CPU implementation follows Rust's checked `abs` (panic in debug builds, wrap in release builds). Both accept real and complex numeric input and return the real magnitude for complex input; the array API standard requires numeric input. A borrowed or view input returns a new tensor; an owned real same-dtype input is processed in place by rstsr, while an owned complex tensor is not accepted because the output is real.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result.
+- On a CPU debug build, taking the absolute value of the minimum signed integer panics with an overflow; release builds wrap. The fallible entry point does not change this integer overflow behavior.
+
+For a fallible version, use [`abs_f`](abs_f()).
+
+# See also
+
+## Variants of this function
+
+- [`abs_f`](abs_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::abs`]: method form (`a.abs()`).
+- [`TensorAny::abs_f`]: fallible method form (`a.abs_f()`).
+
+## Related functions in RSTSR
+
+- [`sign`]: returns the sign of each element.
+- [`square`]: computes `x * x`.
+- [`real`]: extracts the real part, which is the magnitude for non-negative real inputs.
+- [`imag`]: extracts the imaginary part."#
+    );
+    trait_unary!(
+        real, real_f, TensorRealAPI,
+        "Element-wise real part (fallible): extracts the real component of each element.",
+        r#"Extracts the real part of each element.
+
+Returns the real part of each element. For complex inputs the result is the real component with the real part type (`f32` for `Complex<f32>`, `f64` for `Complex<f64>`); for real inputs (integers, half, `f32`, `f64`) the result is the input unchanged with the same dtype. Boolean tensors are not accepted. The operation is a same-dtype identity for real input and a complex-to-real extraction for complex input; no promotion occurs. NaN, infinity, and signed-zero values pass through unchanged for real input; for complex input the real component is returned as it is, preserving its NaN or infinite class.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to compute in place when the output dtype equals the input dtype. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output. An owned complex tensor is not accepted because its output is real; pass `&z` or `z.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`. Its dtype is the input dtype for real input and the real part type for complex input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout, while an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtNum` (the rayon-backed devices additionally require `Send + Sync`), which covers all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are excluded. CUDA and HIP accept the integers through 64 bits, `f32`, `f64`, the half types, and complex types (`CudaDType + ExtNum`, with the output type `AbsOut` a CUDA dtype); 128-bit integer and boolean tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# use num::complex::c64;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let z = rt::tensor_from_nested!([c64(1.0, 2.0), c64(-3.0, 4.0)], &device);
+println!("{}", rt::real(&z));
+// [ 1 -3]
+# assert_eq!(format!("{}", rt::real(&z)), "[ 1 -3]");
+```
+
+# Notes of API accordance
+
+- Array-API: `real(x, /)` ([`real`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.real.html))
+- NumPy: `numpy.real(x, /, out=None, ...)` ([`numpy.real`](https://numpy.org/doc/stable/reference/generated/numpy.real.html))
+- RSTSR: `rt::real(&z)` or `z.real()`
+
+NumPy also exposes the `.real` attribute on arrays; rstsr provides the `real()` method and the free function. For real input, both return the input unchanged; for complex input, both return the real component with the real dtype. The array API standard requires numeric input. A borrowed or view input returns a new tensor; an owned real same-dtype input is returned in place by rstsr, while an owned complex tensor is not accepted because the output is real.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`real_f`](real_f()).
+
+# See also
+
+## Variants of this function
+
+- [`real_f`](real_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::real`]: method form (`a.real()`).
+- [`TensorAny::real_f`]: fallible method form (`a.real_f()`).
+
+## Related functions in RSTSR
+
+- [`imag`]: extracts the imaginary part.
+- [`conj`]: flips the sign of the imaginary part.
+- [`abs`]: computes the complex magnitude."#
+    );
+    trait_unary!(
+        imag, imag_f, TensorImagAPI,
+        "Element-wise imaginary part (fallible): extracts the imaginary component of each element.",
+        r#"Extracts the imaginary part of each element.
+
+Returns the imaginary part of each element. For complex inputs the result is the imaginary component with the real part type (`f32` for `Complex<f32>`, `f64` for `Complex<f64>`); for real inputs (integers, half, `f32`, `f64`) the result is zero with the same dtype (`0.0` for floating and half inputs, including when the input is `NaN` or infinite, and `0` for integers). Boolean tensors are not accepted. The operation is a same-dtype map that fills zeros for real input and a complex-to-real extraction for complex input; no promotion occurs. For complex input the imaginary component is returned as it is, preserving its NaN or infinite class; for real input the result is an exact zero.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to compute in place when the output dtype equals the input dtype. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output. An owned complex tensor is not accepted because its output is real; pass `&z` or `z.view()`.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape as `a`. Its dtype is the input dtype for real input and the real part type for complex input. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned same-dtype input is reused and keeps its allocation and layout, while an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtNum` (the rayon-backed devices additionally require `Send + Sync`), which covers all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are excluded. CUDA and HIP accept the integers through 64 bits, `f32`, `f64`, the half types, and complex types (`CudaDType + ExtNum`, with the output type `AbsOut` a CUDA dtype); 128-bit integer and boolean tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# use num::complex::c64;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let z = rt::tensor_from_nested!([c64(1.0, 2.0), c64(-3.0, 4.0)], &device);
+println!("{}", rt::imag(&z));
+// [ 2 4]
+# assert_eq!(format!("{}", rt::imag(&z)), "[ 2 4]");
+```
+
+# Notes of API accordance
+
+- Array-API: `imag(x, /)` ([`imag`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.imag.html))
+- NumPy: `numpy.imag(x, /, out=None, ...)` ([`numpy.imag`](https://numpy.org/doc/stable/reference/generated/numpy.imag.html))
+- RSTSR: `rt::imag(&z)` or `z.imag()`
+
+NumPy also exposes the `.imag` attribute on arrays; rstsr provides the `imag()` method and the free function. For real input, both return zeros with the real dtype; for complex input, both return the imaginary component with the real dtype. The array API standard requires numeric input. A borrowed or view input returns a new tensor; an owned real same-dtype input is returned in place by rstsr, while an owned complex tensor is not accepted because the output is real.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs.
+
+For a fallible version, use [`imag_f`](imag_f()).
+
+# See also
+
+## Variants of this function
+
+- [`imag_f`](imag_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::imag`]: method form (`a.imag()`).
+- [`TensorAny::imag_f`]: fallible method form (`a.imag_f()`).
+
+## Related functions in RSTSR
+
+- [`real`]: extracts the real part.
+- [`conj`]: flips the sign of the imaginary part.
+- [`abs`]: computes the complex magnitude."#
+    );
+    trait_unary!(
+        sign, sign_f, TensorSignAPI,
+        "Element-wise sign (fallible): returns -1, 0, or 1 following the sign of each element.",
+        r#"Computes the element-wise sign.
+
+Returns the sign of each element with the same dtype. For signed integers the result is `-1`, `0`, or `1` and is computed without negating the value, so it does not overflow at the type minimum; for unsigned integers it is `0` or `1`. For floating-point and half inputs the result is `-1.0`, `0.0`, or `1.0`, with `NaN` mapping to `NaN`, infinities to `±1`, and both zeros to `0`; for complex inputs `sign(z)` is `z / |z|` (computed with the `hypot`-based complex magnitude), with a zero magnitude mapping to `(+0, +0)` and infinite components producing `NaN` components. The operation is a same-dtype map without promotion: accepted dtypes are all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are not accepted.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to compute in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtNum` (the rayon-backed devices additionally require `Send + Sync`), which covers all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are excluded. CUDA and HIP accept the integers through 64 bits, `f32`, `f64`, and complex types (`CudaComplexFrom`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-2, 0, 3], &device);
+println!("{}", rt::sign(&a));
+// [ -1 0 1]
+# assert_eq!(format!("{}", rt::sign(&a)), "[ -1 0 1]");
+```
+
+# Notes of API accordance
+
+- Array-API: `sign(x, /)` ([`sign`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.sign.html))
+- NumPy: `numpy.sign(x, /, out=None, ...)` ([`numpy.sign`](https://numpy.org/doc/stable/reference/generated/numpy.sign.html))
+- RSTSR: `rt::sign(&x)` or `x.sign()`
+
+NumPy's `sign` maps both zeros to zero, maps `NaN` to `NaN`, and returns `-1` at the signed minimum without overflow; rstsr follows the same conventions. For complex input both NumPy and rstsr define `sign(z)` as `z / |z|` with zero mapping to zero. The array API standard requires numeric input, and rstsr accepts integer and half types in addition. A borrowed or view input returns a new tensor, while an owned input is transformed in place when its layout is not broadcasted.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. No arithmetic overflow or domain panic occurs, including at the minimum signed integer.
+
+For a fallible version, use [`sign_f`](sign_f()).
+
+# See also
+
+## Variants of this function
+
+- [`sign_f`](sign_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::sign`]: method form (`a.sign()`).
+- [`TensorAny::sign_f`]: fallible method form (`a.sign_f()`).
+
+## Related functions in RSTSR
+
+- [`signbit`]: tests the IEEE sign bit, which is `true` for negative zero and negatively signed NaN.
+- [`abs`]: computes the magnitude.
+- [`round`]: rounds to the nearest integer without changing the sign rule."#
+    );
+    trait_unary!(
+        ext_neg, ext_neg_f, TensorExtNegAPI,
+        "Element-wise additive negation (fallible): computes -x for each element.",
+        r#"Computes the element-wise additive negation.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`neg`](crate::tensor::operators::op_unary_arithmetic::neg()) (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+For this family the Array-API parity is dtype acceptance rather than a promotion table: unsigned integers are accepted and negated in two's complement, while the native [`neg`](crate::tensor::operators::op_unary_arithmetic::neg()) rejects them at compile time.
+
+Returns the additive negation of each element (`-x`). The operation is a same-dtype map without promotion: accepted dtypes are all integer types (`i8`..`i128`, `u8`..`u128`, `isize`, `usize`), `f32`, `f64`, the half types `f16`/`bf16`, and complex types; boolean tensors are not accepted. The result dtype equals the input dtype. Integer negation wraps in two's complement in every build: negating the minimum signed integer returns the same bit pattern, and negating an unsigned integer wraps modulo its width, with no overflow panic. Floating-point and complex negation flip the sign of each component; `NaN` remains a NaN, and the sign bit of zero flips (`-0.0` becomes `0.0`).
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to negate it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On the CPU devices, the element type must implement `ExtNum` (the rayon-backed devices additionally require `Send + Sync`), which covers all integer types including `i128`/`u128`, `f32`, `f64`, the half types, and complex types; boolean tensors are excluded. CUDA and HIP accept the integers through 64 bits, `f32`, `f64`, and complex types (`CudaArith`), so half-precision and 128-bit integer tensors are compile-time unsupported there.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1u8, 2, 255], &device);
+println!("{}", rt::ext_neg(&a));
+// [ 255 254 1]
+# assert_eq!(format!("{}", rt::ext_neg(&a)), "[ 255 254 1]");
+```
+
+# Notes of API accordance
+
+- Array-API: `negative(x, /)` ([`negative`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.negative.html))
+- NumPy: `numpy.negative(x, /, out=None, ...)` ([`numpy.negative`](https://numpy.org/doc/stable/reference/generated/numpy.negative.html))
+- RSTSR: `rt::ext_neg(&a)` or `a.ext_neg()`
+
+rstsr names the operation `ext_neg` to distinguish it from the earlier `neg` entry point; NumPy and the array API name it `negative`. Integer negation wraps in two's complement in both NumPy and rstsr, including at the signed minimum, and unsigned input wraps modulo its width. Boolean input is not accepted for `negative` in rstsr, matching NumPy, where `numpy.negative` on booleans raises a type error. A borrowed or view input returns a new tensor, while an owned input is transformed in place when its layout is not broadcasted.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. Integer negation wraps in every build and does not panic on overflow.
+
+For a fallible version, use [`ext_neg_f`](ext_neg_f()).
+
+# See also
+
+## Variants of this function
+
+- [`ext_neg_f`](ext_neg_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_neg`]: method form (`a.ext_neg()`).
+- [`TensorAny::ext_neg_f`]: fallible method form (`a.ext_neg_f()`).
+
+## Related functions in RSTSR
+
+- [`neg`](crate::tensor::operators::op_unary_arithmetic::neg()): the arithmetic-family negation, which additionally accepts boolean negation through `not`.
+- [`abs`]: computes the magnitude, which equals the negation for non-positive values.
+- [`sign`]: returns the sign of each element."#
+    );
 }
 
 pub use trait_unary::*;

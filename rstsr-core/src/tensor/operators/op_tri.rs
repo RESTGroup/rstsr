@@ -89,7 +89,7 @@ fn unpack_tri_output_shape(lb: &Layout<IxD>, default_order: FlagOrder) -> Result
 
 /* #region pack_tri */
 
-/// Packs a triangle of the trailing square matrices into vectors (fallible).
+/// Packs a triangle of the square matrices into vectors (fallible).
 ///
 /// See also [`pack_tri`].
 pub fn pack_tri_f<T, B, D>(
@@ -123,7 +123,7 @@ where
     Tensor::new_f(storage_a, la.into_dim()?)
 }
 
-/// Packs a triangle of the trailing square matrices into vectors.
+/// Packs a triangle of the square matrices into vectors.
 ///
 /// The square block is `n x n`; the triangle selected by `uplo` is written into a
 /// length-`n * (n + 1) / 2` vector, its entries visited in the device default order.
@@ -190,9 +190,26 @@ where
 /// # Panics
 ///
 /// - Panics if the last two dimensions (row-major) or first two dimensions (column-major) are not
-///   equal.
+///   equal, or if the input has fewer than two dimensions.
 ///
 /// For a fallible version, use [`pack_tri_f`].
+///
+/// # Notes of API accordance
+///
+/// - Array-API: no counterpart.
+/// - NumPy: no counterpart either; the nearest tools are `numpy.tril` / `numpy.triu` and
+///   `numpy.tril_indices` / `numpy.triu_indices`, which work on dense matrices rather than on
+///   packed vectors.
+/// - RSTSR: `rt::pack_tri(&a, uplo)`.
+///
+/// This is an RSTSR extension for LAPACK-style packed storage, not a parity surface.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature) and the CPU BLAS device crates, and by the CUDA and HIP
+/// device crates. Packing accepts every dtype the device can copy, including integers, booleans,
+/// and complex values.
 ///
 /// # See also
 ///
@@ -218,7 +235,7 @@ where
     pack_tri_f(a, uplo).rstsr_unwrap()
 }
 
-/// Packs the lower triangle of the trailing square matrices into vectors (fallible).
+/// Packs the lower triangle of the square matrices into vectors (fallible).
 ///
 /// See also [`pack_tri`].
 pub fn pack_tril_f<T, B, D>(
@@ -232,7 +249,7 @@ where
     pack_tri_f(a, FlagUpLo::L)
 }
 
-/// Packs the lower triangle of the trailing square matrices into vectors.
+/// Packs the lower triangle of the square matrices into vectors.
 ///
 /// See also [`pack_tri`].
 pub fn pack_tril<T, B, D>(a: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> Tensor<T, B, D::SmallerOne>
@@ -244,7 +261,7 @@ where
     pack_tril_f(a).rstsr_unwrap()
 }
 
-/// Packs the upper triangle of the trailing square matrices into vectors (fallible).
+/// Packs the upper triangle of the square matrices into vectors (fallible).
 ///
 /// See also [`pack_tri`].
 pub fn pack_triu_f<T, B, D>(
@@ -258,7 +275,7 @@ where
     pack_tri_f(a, FlagUpLo::U)
 }
 
-/// Packs the upper triangle of the trailing square matrices into vectors.
+/// Packs the upper triangle of the square matrices into vectors.
 ///
 /// See also [`pack_tri`].
 pub fn pack_triu<T, B, D>(a: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> Tensor<T, B, D::SmallerOne>
@@ -270,7 +287,7 @@ where
     pack_triu_f(a).rstsr_unwrap()
 }
 
-/// Packs a triangle of the trailing square matrices into a provided output tensor (fallible).
+/// Packs a triangle of the square matrices into a provided output tensor (fallible).
 ///
 /// See also [`pack_tri_with_output`].
 pub fn pack_tri_with_output_f<T, B, D, DC>(
@@ -309,7 +326,7 @@ where
     device.pack_tri(output_raw, &lc, a.raw(), &lb, uplo)
 }
 
-/// Packs a triangle of the trailing square matrices into a provided output tensor.
+/// Packs a triangle of the square matrices into a provided output tensor.
 ///
 /// This is [`pack_tri`] with the result written into `output` instead of a new tensor; the
 /// previous contents of `output` are overwritten. The output shape must be exactly the shape
@@ -340,6 +357,22 @@ where
 ///
 /// - `()`: the result is written into `output`.
 ///
+/// # Device support
+///
+/// Same devices and element types as [`pack_tri`]: implemented by `DeviceCpuSerial`, by
+/// `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature)
+/// and the CPU BLAS device crates, and by the CUDA and HIP device crates, for every dtype the
+/// device can copy. The only extra condition is that `output` lives on the device of `a` and is
+/// not a broadcast view.
+///
+/// # Notes of API accordance
+///
+/// - Array-API: no counterpart.
+/// - NumPy: no counterpart either; see [`pack_tri`] for the nearest dense tools.
+/// - RSTSR: `rt::pack_tri_with_output(&a, uplo, &mut output)`.
+///
+/// This is an RSTSR extension for LAPACK-style packed storage, not a parity surface.
+///
 /// # Examples
 ///
 /// ```rust
@@ -352,6 +385,32 @@ where
 /// println!("{packed}");
 /// // [ 1 4 5 7 8 9]
 /// # assert_eq!(format!("{packed}"), "[ 1 4 5 7 8 9]");
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The same logical matrix gives a different packed vector under each device order: the
+/// lower-triangle entries are visited row by row under [`RowMajor`] and column by column under
+/// [`ColMajor`].
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]], &device);
+/// let mut packed: Tensor<f64, _> = rt::zeros(([6], &device));
+/// rt::pack_tri_with_output(&a, FlagUpLo::L, &mut packed);
+/// println!("{packed}");
+/// // [ 1 4 5 7 8 9]
+/// # assert_eq!(format!("{packed}"), "[ 1 4 5 7 8 9]");
+///
+/// device.set_default_order(ColMajor);
+/// let a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]], &device);
+/// let mut packed: Tensor<f64, _> = rt::zeros(([6], &device));
+/// rt::pack_tri_with_output(&a, FlagUpLo::L, &mut packed);
+/// println!("{packed}");
+/// // [ 1 4 7 5 8 9]
+/// # assert_eq!(format!("{packed}"), "[ 1 4 7 5 8 9]");
 /// ```
 ///
 /// # Panics
@@ -392,42 +451,42 @@ where
     D::SmallerOne: DimAPI,
     B: DeviceAPI<T> + OpPackTriAPI<T> + DeviceCreationAnyAPI<T>,
 {
-    /// Packs a triangle of the trailing square matrices into vectors (fallible).
+    /// Packs a triangle of the square matrices into vectors (fallible).
     ///
     /// See also [`pack_tri`].
     pub fn pack_tri_f(&self, uplo: FlagUpLo) -> Result<Tensor<T, B, D::SmallerOne>> {
         pack_tri_f(self, uplo)
     }
 
-    /// Packs a triangle of the trailing square matrices into vectors.
+    /// Packs a triangle of the square matrices into vectors.
     ///
     /// See also [`pack_tri`].
     pub fn pack_tri(&self, uplo: FlagUpLo) -> Tensor<T, B, D::SmallerOne> {
         pack_tri(self, uplo)
     }
 
-    /// Packs the lower triangle of the trailing square matrices into vectors (fallible).
+    /// Packs the lower triangle of the square matrices into vectors (fallible).
     ///
     /// See also [`pack_tri`].
     pub fn pack_tril_f(&self) -> Result<Tensor<T, B, D::SmallerOne>> {
         pack_tril_f(self)
     }
 
-    /// Packs the lower triangle of the trailing square matrices into vectors.
+    /// Packs the lower triangle of the square matrices into vectors.
     ///
     /// See also [`pack_tri`].
     pub fn pack_tril(&self) -> Tensor<T, B, D::SmallerOne> {
         pack_tril(self)
     }
 
-    /// Packs the upper triangle of the trailing square matrices into vectors (fallible).
+    /// Packs the upper triangle of the square matrices into vectors (fallible).
     ///
     /// See also [`pack_tri`].
     pub fn pack_triu_f(&self) -> Result<Tensor<T, B, D::SmallerOne>> {
         pack_triu_f(self)
     }
 
-    /// Packs the upper triangle of the trailing square matrices into vectors.
+    /// Packs the upper triangle of the square matrices into vectors.
     ///
     /// See also [`pack_tri`].
     pub fn pack_triu(&self) -> Tensor<T, B, D::SmallerOne> {
@@ -441,7 +500,7 @@ where
     D: DimAPI,
     B: DeviceAPI<T> + OpPackTriAPI<T>,
 {
-    /// Packs a triangle of the trailing square matrices into a provided output tensor (fallible).
+    /// Packs a triangle of the square matrices into a provided output tensor (fallible).
     ///
     /// See also [`pack_tri_with_output`].
     pub fn pack_tri_with_output_f<DC>(
@@ -455,7 +514,7 @@ where
         pack_tri_with_output_f(self, uplo, output)
     }
 
-    /// Packs a triangle of the trailing square matrices into a provided output tensor.
+    /// Packs a triangle of the square matrices into a provided output tensor.
     ///
     /// See also [`pack_tri_with_output`].
     pub fn pack_tri_with_output<DC>(
@@ -524,8 +583,9 @@ where
 ///
 /// The packed vector is the **last** dimension under [`RowMajor`] and the **first** under
 /// [`ColMajor`], and the restored `n x n` block is inserted at the back (row-major) or at the
-/// front (column-major). For a 1-D input both orders give the same `n x n` matrix. See
-/// [`order_semantics`](crate::order_semantics).
+/// front (column-major). A 1-D input always restores an `n x n` matrix, but the entries are read
+/// in the triangle order of the device default order, so the same raw vector gives another matrix
+/// under the other order. See [`order_semantics`](crate::order_semantics).
 ///
 /// # Parameters
 ///
@@ -572,6 +632,43 @@ where
 /// //  [ 7 8 9]]
 /// # assert_eq!(format!("{}", rt::unpack_tri(&packed, FlagUpLo::L, FlagSymm::N)), "[[ 1 0 0]\n [ 4 5 0]\n [ 7 8 9]]");
 /// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The same raw packed vector is read in another triangle order under the other device default
+/// order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(ColMajor);
+/// let packed = rt::tensor_from_nested!([1.0, 4.0, 5.0, 7.0, 8.0, 9.0], &device);
+/// println!("{}", rt::unpack_tri(&packed, FlagUpLo::L, FlagSymm::Sy));
+/// // [[ 1 4 5]
+/// //  [ 4 7 8]
+/// //  [ 5 8 9]]
+/// # assert_eq!(format!("{}", rt::unpack_tri(&packed, FlagUpLo::L, FlagSymm::Sy)), "[[ 1 4 5]\n [ 4 7 8]\n [ 5 8 9]]");
+/// ```
+///
+/// A round trip through [`pack_tri`] restores the same logical matrix under both orders; only the
+/// packed vector and the memory arrangement differ.
+///
+/// # Notes of API accordance
+///
+/// - Array-API: no counterpart.
+/// - NumPy: no counterpart either; the nearest tools are `numpy.tril` / `numpy.triu` and
+///   `numpy.tril_indices` / `numpy.triu_indices`, which work on dense matrices rather than on
+///   packed vectors.
+/// - RSTSR: `rt::unpack_tri(&packed, uplo, symm)`.
+///
+/// This is an RSTSR extension for LAPACK-style packed storage, not a parity surface.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature) and the CPU BLAS device crates, and by the CUDA and HIP
+/// device crates. The element type must be floating-point or complex, so integer and boolean
+/// packed vectors are compile-time unsupported.
 ///
 /// # Panics
 ///
@@ -738,6 +835,22 @@ where
 ///
 /// - `()`: the result is written into `output`.
 ///
+/// # Device support
+///
+/// Same devices and element types as [`unpack_tri`]: implemented by `DeviceCpuSerial`, by
+/// `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature)
+/// and the CPU BLAS device crates, and by the CUDA and HIP device crates, for floating-point and
+/// complex element types only. The only extra condition is that `output` lives on the device of
+/// `a` and is not a broadcast view.
+///
+/// # Notes of API accordance
+///
+/// - Array-API: no counterpart.
+/// - NumPy: no counterpart either; see [`unpack_tri`] for the nearest dense tools.
+/// - RSTSR: `rt::unpack_tri_with_output(&packed, uplo, symm, &mut output)`.
+///
+/// This is an RSTSR extension for LAPACK-style packed storage, not a parity surface.
+///
 /// # Examples
 ///
 /// ```rust
@@ -752,6 +865,43 @@ where
 /// //  [ 4 5 8]
 /// //  [ 7 8 9]]
 /// # assert_eq!(format!("{a}"), "[[ 1 4 7]\n [ 4 5 8]\n [ 7 8 9]]");
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// The same raw packed vector is read in another triangle order under the other device default
+/// order, and an output allocated with `rt::zeros` takes that order's layout.
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let packed = rt::tensor_from_nested!([1.0, 4.0, 5.0, 7.0, 8.0, 9.0], &device);
+/// let mut a: Tensor<f64, _> = rt::zeros(([3, 3], &device));
+/// rt::unpack_tri_with_output(&packed, FlagUpLo::L, FlagSymm::Sy, &mut a);
+/// println!("{a}");
+/// // [[ 1 4 7]
+/// //  [ 4 5 8]
+/// //  [ 7 8 9]]
+/// println!("{:?}", a.layout());
+/// // 2-Dim (dyn), contiguous: Cc
+/// // shape: [3, 3], stride: [3, 1], offset: 0
+/// # assert_eq!(format!("{a}"), "[[ 1 4 7]\n [ 4 5 8]\n [ 7 8 9]]");
+/// # assert_eq!(format!("{:?}", a.layout()), "2-Dim (dyn), contiguous: Cc\nshape: [3, 3], stride: [3, 1], offset: 0");
+///
+/// device.set_default_order(ColMajor);
+/// let packed = rt::tensor_from_nested!([1.0, 4.0, 5.0, 7.0, 8.0, 9.0], &device);
+/// let mut a: Tensor<f64, _> = rt::zeros(([3, 3], &device));
+/// rt::unpack_tri_with_output(&packed, FlagUpLo::L, FlagSymm::Sy, &mut a);
+/// println!("{a}");
+/// // [[ 1 4 5]
+/// //  [ 4 7 8]
+/// //  [ 5 8 9]]
+/// println!("{:?}", a.layout());
+/// // 2-Dim (dyn), contiguous: Ff
+/// // shape: [3, 3], stride: [1, 3], offset: 0
+/// # assert_eq!(format!("{a}"), "[[ 1 4 5]\n [ 4 7 8]\n [ 5 8 9]]");
+/// # assert_eq!(format!("{:?}", a.layout()), "2-Dim (dyn), contiguous: Ff\nshape: [3, 3], stride: [1, 3], offset: 0");
 /// ```
 ///
 /// # Panics

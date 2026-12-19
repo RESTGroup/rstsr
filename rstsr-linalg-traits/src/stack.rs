@@ -172,9 +172,13 @@ fn split_rhs(b: &[usize], ndim_a: usize, m: usize, order: FlagOrder, op: &str) -
 /// first two under `ColMajor`).
 #[derive(Clone, Debug)]
 pub struct SolvePlan {
+    /// Broadcast batch shape of the solve.
     pub batch_out: Vec<usize>,
+    /// Size of the square matrix `a`.
     pub m: usize,
+    /// Number of right-hand sides (`1` for the vector form).
     pub k: usize,
+    /// Whether `b` is the vector form, with the right-hand-side axis squeezed.
     pub is_vec: bool,
 }
 
@@ -217,10 +221,15 @@ pub fn solve_plan(a: &[usize], b: &[usize], order: FlagOrder, op: &str) -> Resul
 /// under `RowMajor`, first two under `ColMajor`).
 #[derive(Clone, Debug)]
 pub struct LstsqPlan {
+    /// Broadcast batch shape of the least-squares solve.
     pub batch_out: Vec<usize>,
+    /// Row count `M` of the matrix `a`.
     pub m: usize,
+    /// Column count `N` of the matrix `a`.
     pub n: usize,
+    /// Number of right-hand sides (`1` for the vector form).
     pub k: usize,
+    /// Whether `b` is the vector form, with the right-hand-side axis squeezed.
     pub is_vec: bool,
 }
 

@@ -75,8 +75,11 @@ duplicate! {
     ]
     docs
     pub trait LinalgAPI<Inp> {
+        /// The output type of the operation.
         type Out;
+        /// Runs the operation and returns its result or an error.
         fn func_f(self) -> Result<Self::Out>;
+        /// Runs the operation and unwraps the result, panicking on error.
         fn func(self) -> Self::Out
         where
             Self: Sized,

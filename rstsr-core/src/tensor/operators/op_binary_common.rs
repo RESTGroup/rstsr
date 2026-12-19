@@ -104,9 +104,31 @@ Exception functions:
    [ext_shl      ] [ext_shl_f      ] [TensorExtShlAPI      ];
    [ext_shr      ] [ext_shr_f      ] [TensorExtShrAPI      ];
 )]
+#[doc = concat!("API trait for the element-wise binary operation [`", stringify!(op), "`].")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(op), "`].")]
 pub trait TensorOpAPI<TRB> {
+    /// The result type of the operation, which is the promoted type of the operands.
     type Output;
+    #[doc = concat!(
+        "Fallible element-wise binary operation; same result as [`",
+        stringify!(op),
+        "`](",
+        stringify!(op),
+        "()) with errors returned as `Err`.\n\nSee also [`",
+        stringify!(op),
+        "`]."
+    )]
     fn op_f(self, b: TRB) -> Result<Self::Output>;
+    #[doc = concat!(
+        "Panicking method form of the element-wise binary operation; same result as [`",
+        stringify!(op),
+        "`](",
+        stringify!(op),
+        "()).\n\nSee also [`",
+        stringify!(op),
+        "`]."
+    )]
     fn op(self, b: TRB) -> Self::Output
     where
         Self: Sized,
@@ -291,8 +313,70 @@ mod impl_trait_binary {
 
 /* #region function impl */
 
+macro_rules! order_fixture {
+    (int, "a") => {
+        concat!("let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);\n")
+    };
+    (int, "b") => {
+        concat!("let b = rt::tensor_from_nested!([10, 20], &device);\n")
+    };
+    (float, "a") => {
+        concat!("let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);\n")
+    };
+    (float, "b") => {
+        concat!("let b = rt::tensor_from_nested!([10.0, 20.0], &device);\n")
+    };
+    (float_shifted, "a") => {
+        concat!("let a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);\n")
+    };
+    (float_shifted, "b") => {
+        concat!("let b = rt::tensor_from_nested!([10.0, 20.0], &device);\n")
+    };
+    // `atan2` fixture: the printed values of this operand pair are identical under the
+    // num-traits `std` and `libm` feature configurations, unlike the shared `float` pair.
+    (float_atan2, "a") => {
+        concat!("let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);\n")
+    };
+    (float_atan2, "b") => {
+        concat!("let b = rt::tensor_from_nested!([1.0, 2.0], &device);\n")
+    };
+}
+
+macro_rules! order_example {
+    ($fixture: ident, $op: ident, $op_f: ident, $comments: literal, $output: literal) => {
+        concat!(
+            "## Difference between [`RowMajor`] and [`ColMajor`]\n\n",
+            "A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:\n\n",
+            "```rust\n",
+            "# use rstsr::prelude::*;\n",
+            "# let mut device = DeviceCpu::default();\n",
+            "device.set_default_order(RowMajor);\n",
+            order_fixture!($fixture, "a"),
+            order_fixture!($fixture, "b"),
+            "// the trailing axes 3 and 2 disagree, so the fallible form returns an error\n",
+            "assert!(rt::", stringify!($op_f), "(&a, &b).is_err());\n",
+            "#\n",
+            "device.set_default_order(ColMajor);\n",
+            order_fixture!($fixture, "a"),
+            order_fixture!($fixture, "b"),
+            "println!(\"{}\", rt::", stringify!($op), "(&a, &b));\n",
+            $comments,
+            "\n",
+            "# assert_eq!(format!(\"{}\", rt::", stringify!($op), "(&a, &b)), \"", $output, "\");\n",
+            "```"
+        )
+    };
+}
+
 macro_rules! func_binary {
-    ($op: ident, $op_f: ident, $TensorOpAPI: ident, $OpAPI: ident, $($op2: ident, $op2_f: ident),*) => {
+    (
+        $op: ident, $op_f: ident, $TensorOpAPI: ident, $OpAPI: ident,
+        $f_summary: literal, $doc_head: expr,
+        [$order_fixture: ident, $order_comments: literal, $order_output: literal],
+        $doc_tail: literal
+        $(, $op2: ident, $op2_f: ident)* $(,)?
+    ) => {
+        #[doc = concat!($f_summary, "\n\nSee also [`", stringify!($op), "`].")]
         pub fn $op_f<TRA, TRB>(a: TRA, b: TRB) -> Result<TRA::Output>
         where
             TRA: $TensorOpAPI<TRB>,
@@ -300,6 +384,13 @@ macro_rules! func_binary {
             a.$op_f(b)
         }
 
+        #[doc = concat!(
+            $doc_head,
+            "\n\n",
+            order_example!($order_fixture, $op, $op_f, $order_comments, $order_output),
+            "\n\n",
+            $doc_tail
+        )]
         pub fn $op<TRA, TRB>(a: TRA, b: TRB) -> TRA::Output
         where
             TRA: $TensorOpAPI<TRB>,
@@ -308,6 +399,7 @@ macro_rules! func_binary {
         }
 
         $(
+            #[doc = concat!("Fallible alias of [`", stringify!($op), "`](", stringify!($op), "()).\n\nSee also [`", stringify!($op), "`].")]
             pub fn $op2_f<TRA, TRB>(a: TRA, b: TRB) -> Result<TRA::Output>
             where
                 TRA: $TensorOpAPI<TRB>,
@@ -315,6 +407,7 @@ macro_rules! func_binary {
                 a.$op_f(b)
             }
 
+            #[doc = concat!("Alias of [`", stringify!($op), "`](", stringify!($op), "()).\n\nSee also [`", stringify!($op), "`].")]
             pub fn $op2<TRA, TRB>(a: TRA, b: TRB) -> TRA::Output
             where
                 TRA: $TensorOpAPI<TRB>,
@@ -328,30 +421,2047 @@ macro_rules! func_binary {
 #[rustfmt::skip]
 mod func_binary {
     use super::*;
-    func_binary!(atan2         , atan2_f           , TensorATan2API            , DeviceATan2API            ,);
-    func_binary!(copysign      , copysign_f        , TensorCopySignAPI         , DeviceCopySignAPI         ,);
-    func_binary!(floor_divide  , floor_divide_f    , TensorFloorDivideAPI      , DeviceFloorDivideAPI      ,);
-    func_binary!(hypot         , hypot_f           , TensorHypotAPI            , DeviceHypotAPI            ,);
-    func_binary!(log_add_exp   , log_add_exp_f     , TensorLogAddExpAPI        , DeviceLogAddExpAPI        ,);
-    func_binary!(pow           , pow_f             , TensorPowAPI              , DevicePowAPI              ,);
-    func_binary!(maximum       , maximum_f         , TensorMaximumAPI          , DeviceMaximumAPI          ,);
-    func_binary!(minimum       , minimum_f         , TensorMinimumAPI          , DeviceMinimumAPI          ,);
-    func_binary!(equal         , equal_f           , TensorEqualAPI            , DeviceEqualAPI            , eq, eq_f, equal_than      , equal_than_f      );
-    func_binary!(less          , less_f            , TensorLessAPI             , DeviceLessAPI             , lt, lt_f, less_than       , less_than_f       );
-    func_binary!(greater       , greater_f         , TensorGreaterAPI          , DeviceGreaterAPI          , gt, gt_f, greater_than    , greater_than_f    );
-    func_binary!(less_equal    , less_equal_f      , TensorLessEqualAPI        , DeviceLessEqualAPI        , le, le_f, less_equal_to   , less_equal_to_f   );
-    func_binary!(greater_equal , greater_equal_f   , TensorGreaterEqualAPI     , DeviceGreaterEqualAPI     , ge, ge_f, greater_equal_to, greater_equal_to_f);
-    func_binary!(not_equal     , not_equal_f       , TensorNotEqualAPI         , DeviceNotEqualAPI         , ne, ne_f, not_equal_to    , not_equal_to_f    );
-    func_binary!(nextafter     , nextafter_f       , TensorNextAfterAPI        , DeviceNextAfterAPI        ,);
-    func_binary!(ext_add       , ext_add_f         , TensorExtAddAPI           , OpExtAddAPI               ,);
-    func_binary!(ext_sub       , ext_sub_f         , TensorExtSubAPI           , OpExtSubAPI               ,);
-    func_binary!(ext_mul       , ext_mul_f         , TensorExtMulAPI           , OpExtMulAPI               ,);
-    func_binary!(ext_div       , ext_div_f         , TensorExtDivAPI           , OpExtDivAPI               ,);
-    func_binary!(ext_bitand    , ext_bitand_f      , TensorExtBitAndAPI        , OpExtBitAndAPI            ,);
-    func_binary!(ext_bitor     , ext_bitor_f       , TensorExtBitOrAPI         , OpExtBitOrAPI             ,);
-    func_binary!(ext_bitxor    , ext_bitxor_f      , TensorExtBitXorAPI        , OpExtBitXorAPI            ,);
-    func_binary!(ext_shl       , ext_shl_f         , TensorExtShlAPI           , OpExtShlAPI               ,);
-    func_binary!(ext_shr       , ext_shr_f         , TensorExtShrAPI           , OpExtShrAPI               ,);
+    func_binary!(
+        atan2, atan2_f, TensorATan2API, DeviceATan2API,
+        "Element-wise two-argument arctangent (fallible): computes the angle of the point (b, a).",
+        r#"Computes the element-wise two-argument arctangent.
+
+Computes `atan2(a, b)`, the angle in `[-pi, pi]` of the point `(b, a)`: `a` supplies the numerator (the y coordinate) and `b` the denominator (the x coordinate). Both operands are promoted to a common dtype by the house promotion table and then converted to floating point. `NaN` propagates from either operand, `atan2(±0, +0)` is `±0`, `atan2(±0, -0)` is `±pi`, and infinities follow the IEEE 754 and C99 `atan2` rules; the sign of zero follows the first operand.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the numerator). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the denominator), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- Both operands are converted to floating point before evaluation: `f32` stays `f32` unless promotion widens the pair, `f32` mixed with a 32-bit or wider integer promotes to `f64`, and an integer-only pair produces `f64`. On the CPU devices the accepted set is the set of promotion results that convert to a real float implementing `num::Float`: the real floating types, integers through 64 bits, same-type half tensors, and boolean tensors mixed with a numeric tensor. The result dtype is the promoted floating-point type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted floating-point dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP cast both operands to `f32` or `f64` and call the vendor libdevice `atan2`; only promotion results that convert to `f32` or `f64` are accepted, so half, complex, boolean-only operands, and operand pairs involving `isize`/`usize` are compile-time unsupported there. These GPU statements are derived from the kernel source and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let y = rt::tensor_from_nested!([1.0, 0.0], &device);
+let x = rt::tensor_from_nested!([0.0, 1.0], &device);
+println!("{}", rt::atan2(&y, &x));
+// [ 1.5707963267948966 0]
+# assert_eq!(format!("{}", rt::atan2(&y, &x)), "[ 1.5707963267948966 0]");
+```"#,
+        [float_atan2, "// [[ 0 0.7853981633974483 1.1071487177940904]\n//  [ 0.982793723247329 1.1071487177940904 1.1902899496825317]]", "[[ 0 0.7853981633974483 1.1071487177940904]\\n [ 0.982793723247329 1.1071487177940904 1.1902899496825317]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `atan2(x1, x2, /)` ([`atan2`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.atan2.html))
+- NumPy: `numpy.arctan2(x1, x2, /, out=None, ...)` ([`numpy.arctan2`](https://numpy.org/doc/stable/reference/generated/numpy.arctan2.html), with `numpy.atan2` as an alias in NumPy 2.x)
+- RSTSR: `rt::atan2(&y, &x)` or `y.atan2(&x)`
+
+NumPy documents the function as `arctan2`; rstsr uses the array API name `atan2`. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors. Neither NumPy nor rstsr accepts complex operands. The array API standard requires real-valued floating-point inputs; NumPy widens integer inputs to floating point automatically, and rstsr promotes integers and mixed dtypes through the house promotion table. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; out-of-range and special values follow IEEE 754.
+
+For a fallible version, use [`atan2_f`](atan2_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`; it does not catch arithmetic special values.
+
+# See also
+
+## Variants of this function
+
+- [`atan2_f`](atan2_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::atan2`]: method form (`a.atan2(&b)`).
+- [`TensorAny::atan2_f`]: fallible method form (`a.atan2_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`atan`](crate::tensor::operators::op_unary_common::atan()): the one-argument arctangent.
+- [`hypot`](hypot()): the corresponding polar radius.
+- [`copysign`](copysign()): copies the sign bit of one operand onto another."#
+    );
+    func_binary!(
+        copysign, copysign_f, TensorCopySignAPI, DeviceCopySignAPI,
+        "Element-wise sign copy (fallible): copies the sign bit of b onto the magnitude of a.",
+        r#"Copies the sign of one operand onto the magnitude of another.
+
+Returns a value with the magnitude of `a` and the sign bit of `b` (`copysign(a, b)`), following IEEE 754. Both operands are promoted to a common dtype by the house promotion table and then converted to floating point. The result is an exact sign-bit edit: the magnitude, including a NaN payload, is preserved while the sign bit is replaced; signed zeros and NaNs are not otherwise altered.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the magnitude). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the sign source), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- Both operands are converted to floating point before evaluation: `f32` stays `f32` unless promotion widens the pair, `f32` mixed with a 32-bit or wider integer promotes to `f64`, and an integer-only pair produces `f64`. On the CPU devices the accepted set is the set of promotion results that convert to a real float implementing `num::Float`: the real floating types, integers through 64 bits, same-type half tensors, and boolean tensors mixed with a numeric tensor. The result dtype is the promoted floating-point type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted floating-point dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP cast both operands to `f32` or `f64` and compose the magnitude and sign bits directly, so a NaN magnitude keeps its original sign and only the sign bit changes; half, complex, boolean-only operands, and operand pairs involving `isize`/`usize` are compile-time unsupported there. The GPU behavior is derived from the kernel source and is not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let mag = rt::tensor_from_nested!([3.0, -4.0], &device);
+let sgn = rt::tensor_from_nested!([-1.0, 1.0], &device);
+println!("{}", rt::copysign(&mag, &sgn));
+// [ -3 4]
+# assert_eq!(format!("{}", rt::copysign(&mag, &sgn)), "[ -3 4]");
+```"#,
+        [float, "// [[ 0 1 2]\n//  [ 3 4 5]]", "[[ 0 1 2]\\n [ 3 4 5]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `copysign(x1, x2, /)` ([`copysign`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.copysign.html))
+- NumPy: `numpy.copysign(x1, x2, /, out=None, ...)` ([`numpy.copysign`](https://numpy.org/doc/stable/reference/generated/numpy.copysign.html))
+- RSTSR: `rt::copysign(&a, &b)` or `a.copysign(&b)`
+
+The array API standard requires real-valued floating-point inputs; NumPy and rstsr also promote integer inputs to floating point, and rstsr promotes mixed dtypes through the house promotion table. NumPy and rstsr both follow IEEE 754 exactly for the sign-bit edit. Scalar operands are strong in rstsr (there is no NEP 50 weak-scalar rule), and no `out=`, `where=`, or `dtype=` argument exists.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; the operation is a bit-level sign edit.
+
+For a fallible version, use [`copysign_f`](copysign_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`copysign_f`](copysign_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::copysign`]: method form (`a.copysign(&b)`).
+- [`TensorAny::copysign_f`]: fallible method form (`a.copysign_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`signbit`](crate::tensor::operators::op_unary_common::signbit()): tests the sign bit of each element.
+- [`atan2`](atan2()): the two-argument arctangent, which consumes the signs of both coordinates.
+- [`hypot`](hypot()): combines the magnitudes of two operands."#
+    );
+    func_binary!(
+        floor_divide, floor_divide_f, TensorFloorDivideAPI, DeviceFloorDivideAPI,
+        "Element-wise floor division (fallible): divides and rounds the quotient toward negative infinity.",
+        r#"Computes the element-wise floor division.
+
+Computes `floor(a / b)` for each element, rounding the quotient toward negative infinity. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype: an integer pair produces an integer result, while any floating-point operand produces a floating result. Integer floor division keeps the sign of the quotient floor (`7 / 2` is `3` and `-7 / 2` is `-4`); a zero divisor and `MIN / -1` panic on the CPU reference devices in both debug and release builds. Floating-point division follows IEEE 754: a zero divisor yields `±inf` or `NaN`, `NaN` propagates, and the floor of an infinity is that infinity.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the dividend). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the divisor), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `ExtReal`: the real integer types including same-type `i128`/`u128`, the real floating types, same-type half tensors, and boolean tensors mixed with a numeric operand are accepted; complex and boolean-only promotions are rejected.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP cast both operands to the promoted dtype and apply a floor-division kernel expression; the promoted dtype must be a `CudaReal` type (integers through 64 bits and `f32`/`f64`), so half, `i128`/`u128`, complex, and boolean-only operands are compile-time unsupported there. The GPU zero-divisor and overflow behavior differs from the CPU devices: integer division by zero yields `0`, signed `MIN / -1` at the promoted output width returns the dividend (a mixed pair that widens evaluates the exact quotient), and floating division by zero follows IEEE 754; these statements are source-derived.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([7, -7, 8], &device);
+let b = rt::tensor_from_nested!([2, 2, 3], &device);
+println!("{}", rt::floor_divide(&a, &b));
+// [ 3 -4 2]
+# assert_eq!(format!("{}", rt::floor_divide(&a, &b)), "[ 3 -4 2]");
+```"#,
+        [float, "// [[ 0 0 0]\n//  [ 0 0 0]]", "[[ 0 0 0]\\n [ 0 0 0]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `floor_divide(x1, x2, /)` ([`floor_divide`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.floor_divide.html))
+- NumPy: `numpy.floor_divide(x1, x2, /, out=None, ...)` ([`numpy.floor_divide`](https://numpy.org/doc/stable/reference/generated/numpy.floor_divide.html))
+- RSTSR: `rt::floor_divide(&a, &b)` or `a.floor_divide(&b)`
+
+NumPy's integer floor division by zero returns `0` with a warning, and signed `MIN / -1` returns the type minimum with an overflow warning; rstsr panics on the CPU devices for both cases and returns `0` and the dividend respectively on CUDA and HIP. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors. Both NumPy and rstsr return an integer result for integer operand pairs and promote mixed dtypes through their promotion tables. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer floor division by zero and `MIN / -1` panic in both debug and release builds. The fallible form does not catch these integer division panics.
+
+For a fallible version, use [`floor_divide_f`](floor_divide_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`, but integer division panics remain panics.
+
+# See also
+
+## Variants of this function
+
+- [`floor_divide_f`](floor_divide_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::floor_divide`]: method form (`a.floor_divide(&b)`).
+- [`TensorAny::floor_divide_f`]: fallible method form (`a.floor_divide_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_div`](ext_div()): truncating division, which differs for negative quotients (`-7 / 2` is `-3`).
+- [`div`](crate::tensor::operators::op_binary_arithmetic::div()): same-dtype division without promotion, storing truncating results.
+- [`floor`](crate::tensor::operators::op_unary_common::floor()): the unary floor applied after division."#
+    );
+    func_binary!(
+        hypot, hypot_f, TensorHypotAPI, DeviceHypotAPI,
+        "Element-wise Euclidean norm (fallible): computes sqrt(a^2 + b^2) without intermediate overflow.",
+        r#"Computes the element-wise Euclidean norm.
+
+Computes `sqrt(a^2 + b^2)` for each pair of elements without intermediate overflow for large magnitudes, using the scalar `hypot` routine. Both operands are promoted to a common dtype by the house promotion table and then converted to floating point. `NaN` propagates except that an infinite operand yields `+inf` even when the other operand is `NaN`, following the IEEE 754 and C99 `hypot` rules; signed zeros and subnormals are handled by the scalar routine.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- Both operands are converted to floating point before evaluation: `f32` stays `f32` unless promotion widens the pair, `f32` mixed with a 32-bit or wider integer promotes to `f64`, and an integer-only pair produces `f64`. On the CPU devices the accepted set is the set of promotion results that convert to a real float implementing `num::Float`: the real floating types, integers through 64 bits, same-type half tensors, and boolean tensors mixed with a numeric tensor. The result dtype is the promoted floating-point type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted floating-point dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP cast both operands to `f32` or `f64` and call the vendor libdevice `hypot`/`hypotf`; half, complex, boolean-only operands, and operand pairs involving `isize`/`usize` are compile-time unsupported there. The kernel source records last-bit differences and different overflow thresholds from CPU `libm`; these statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([3.0, 5.0], &device);
+let b = rt::tensor_from_nested!([4.0, 12.0], &device);
+println!("{}", rt::hypot(&a, &b));
+// [ 5 13]
+# assert_eq!(format!("{}", rt::hypot(&a, &b)), "[ 5 13]");
+```"#,
+        [float, "// [[ 10 10.04987562112089 10.198039027185569]\n//  [ 20.223748416156685 20.396078054371138 20.615528128088304]]", "[[ 10 10.04987562112089 10.198039027185569]\\n [ 20.223748416156685 20.396078054371138 20.615528128088304]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `hypot(x1, x2, /)` ([`hypot`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.hypot.html))
+- NumPy: `numpy.hypot(x1, x2, /, out=None, ...)` ([`numpy.hypot`](https://numpy.org/doc/stable/reference/generated/numpy.hypot.html))
+- RSTSR: `rt::hypot(&a, &b)` or `a.hypot(&b)`
+
+The array API standard requires real-valued floating-point inputs; NumPy widens integer inputs to floating point automatically, and rstsr promotes integers and mixed dtypes through the house promotion table. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong. No `out=`, `where=`, or `dtype=` argument exists.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; special values follow IEEE 754 and C99 `hypot`.
+
+For a fallible version, use [`hypot_f`](hypot_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`hypot_f`](hypot_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::hypot`]: method form (`a.hypot(&b)`).
+- [`TensorAny::hypot_f`]: fallible method form (`a.hypot_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`atan2`](atan2()): the angle of the same point `(b, a)`.
+- [`sqrt`](crate::tensor::operators::op_unary_common::sqrt()): the square root used for a single squared magnitude.
+- [`abs`](crate::tensor::operators::op_unary_common::abs()): the magnitude of a single complex value."#
+    );
+    func_binary!(
+        log_add_exp, log_add_exp_f, TensorLogAddExpAPI, DeviceLogAddExpAPI,
+        "Element-wise log-sum-exp (fallible): computes ln(exp(a) + exp(b)).",
+        r#"Computes the element-wise log-sum-exp.
+
+Computes `ln(exp(a) + exp(b))` for each element. Both operands are promoted to a common dtype by the house promotion table and then converted to floating point. `NaN` propagates from either operand, `log_add_exp(-inf, -inf)` is `-inf`, a single `+inf` yields `+inf`, and the direct `exp` formula overflows to `+inf` for large finite operands (for example, two inputs of `1000`), unlike a max-shifted implementation; complex inputs follow the principal complex exponential and logarithm.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- Both operands are converted to floating point before evaluation: the real floating types and complex types keep their dtype, integers through 64 bits widen to `f64`, and same-type half operands stay half. On the CPU devices the accepted set is the set of promotion results that convert to a type implementing `ComplexFloat`: the real floating types, complex types, integers through 64 bits, same-type half tensors, and boolean tensors mixed with a numeric tensor; `i128`/`u128` and boolean-only operands are rejected. The result dtype is the promoted (converted) dtype.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted (converted) dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, `log_add_exp` is implemented only for same-dtype `f32` or `f64` operands (`CudaFloat`); mixed operands, integers, half, complex, and boolean tensors are compile-time unsupported there. The kernels evaluate the same direct formula as the CPU devices; these GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0.0, 0.0], &device);
+let b = rt::tensor_from_nested!([0.0, 0.0], &device);
+println!("{}", rt::log_add_exp(&a, &b));
+// [ 0.6931471805599453 0.6931471805599453]
+# assert_eq!(format!("{}", rt::log_add_exp(&a, &b)), "[ 0.6931471805599453 0.6931471805599453]");
+```"#,
+        [float, "// [[ 10.000045398899218 10.000123402189724 10.000335406372896]\n//  [ 20.000000041399375 20.00000011253517 20.000000305902272]]", "[[ 10.000045398899218 10.000123402189724 10.000335406372896]\\n [ 20.000000041399375 20.00000011253517 20.000000305902272]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `logaddexp(x1, x2, /)` ([`logaddexp`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.logaddexp.html))
+- NumPy: `numpy.logaddexp(x1, x2, /, out=None, ...)` ([`numpy.logaddexp`](https://numpy.org/doc/stable/reference/generated/numpy.logaddexp.html))
+- RSTSR: `rt::log_add_exp(&a, &b)` or `a.log_add_exp(&b)`
+
+rstsr names the function `log_add_exp`; NumPy and the array API name it `logaddexp`. NumPy uses a max-shifted formula that avoids intermediate overflow, whereas rstsr evaluates `ln(exp(a) + exp(b))` directly, so large finite inputs can overflow to `+inf` in rstsr and remain finite in NumPy (for example, two inputs of `1000`). NumPy and the array API require real-valued floating-point inputs; rstsr also accepts complex and half tensors on the CPU devices, and mixed dtypes through the house promotion table. On CUDA and HIP, only same-dtype `f32` or `f64` tensors are supported. NumPy uses NEP 50 weak scalars, while rstsr scalars are strong; no `out=`, `where=`, or `dtype=` argument exists.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; special values follow IEEE 754 and the direct formula.
+
+For a fallible version, use [`log_add_exp_f`](log_add_exp_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`log_add_exp_f`](log_add_exp_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::log_add_exp`]: method form (`a.log_add_exp(&b)`).
+- [`TensorAny::log_add_exp_f`]: fallible method form (`a.log_add_exp_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`exp`](crate::tensor::operators::op_unary_common::exp()): the exponential applied to each operand.
+- [`log`](crate::tensor::operators::op_unary_common::log()): the logarithm applied after the sum.
+- [`ext_add`](ext_add()): the promoted addition that forms the sum inside the formula."#
+    );
+    func_binary!(
+        pow, pow_f, TensorPowAPI, DevicePowAPI,
+        "Element-wise power (fallible): raises each element of a to the corresponding exponent b.",
+        r#"Raises each element to a power.
+
+Computes `a ** b` for each element. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype. For a floating-point base and exponent, the scalar `powf`/`pow` rules apply (`0` to a negative power yields an infinity, `NaN` propagates, and a negative base with a non-integer exponent yields `NaN`). For a complex base the principal branch `exp(b * ln(a))` is used. For an integer output, the exponent is truncated to `u32`, a negative exponent is rejected, and integer overflow follows Rust's checked power on the CPU (panic in debug builds, wrapping in release builds).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the base). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the exponent), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `i64` exponent produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `ExtNum`: the integer types including same-type `i128`/`u128`, `f32`, `f64`, the half types, and complex types are accepted; half values evaluate through `f32`; boolean-only pairs are rejected and a boolean tensor is accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP cast both operands to the promoted output dtype (`CudaArith`: integers through 64 bits, `f32`, `f64`, and complex types), so half, `i128`/`u128`, and boolean-only operands are compile-time unsupported there. Integer CUDA/HIP outputs wrap and truncate the exponent to `u32`, with negative signed exponents rejected through a host-side check; these GPU statements are source-derived.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
+println!("{}", rt::pow(&a, 2));
+// [[ 1 4]
+//  [ 9 16]]
+# assert_eq!(format!("{}", rt::pow(&a, 2)), "[[ 1 4]\n [ 9 16]]");
+```"#,
+        [float, "// [[ 0 1 1024]\n//  [ 3486784401 1099511627776 95367431640625]]", "[[ 0 1 1024]\\n [ 3486784401 1099511627776 95367431640625]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `pow(x1, x2, /)` ([`pow`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.pow.html))
+- NumPy: `numpy.power(x1, x2, /, out=None, ...)` ([`numpy.power`](https://numpy.org/doc/stable/reference/generated/numpy.power.html), with `numpy.pow` as an alias)
+- RSTSR: `rt::pow(&a, &b)` or `a.pow(&b)`
+
+NumPy documents the function as `power` (with a `pow` alias); rstsr uses `pow`, the array API name. NumPy raises `ValueError` for a negative integer exponent with an integer base; rstsr rejects the same case by returning `Err` from `pow_f` and panicking in `pow` (the array API leaves it unspecified). NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors. NumPy and the array API require numeric inputs; rstsr also accepts integer and half tensors. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- Panics if a negative integer exponent is used with an integer result; the fallible form returns `Err` instead.
+- On the CPU reference devices, integer power overflow follows Rust's checked arithmetic (panic in debug builds, wrapping in release builds); CUDA and HIP integer outputs wrap without an overflow check.
+
+For a fallible version, use [`pow_f`](pow_f()). The fallible form returns the negative-exponent rejection and device, broadcast, and device-mismatch errors as `Err`; CPU integer overflow panics remain panics.
+
+# See also
+
+## Variants of this function
+
+- [`pow_f`](pow_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`, and reports a negative integer exponent as an error.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::pow`]: method form (`a.pow(&b)`).
+- [`TensorAny::pow_f`]: fallible method form (`a.pow_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`square`](crate::tensor::operators::op_unary_common::square()): raises each element to the power 2.
+- [`sqrt`](crate::tensor::operators::op_unary_common::sqrt()): raises each element to the power `0.5`.
+- [`exp`](crate::tensor::operators::op_unary_common::exp()) and [`log`](crate::tensor::operators::op_unary_common::log()): the exponential and logarithm underlying the complex principal branch."#
+    );
+    func_binary!(
+        maximum, maximum_f, TensorMaximumAPI, DeviceMaximumAPI,
+        "Element-wise maximum (fallible): selects the larger of two operands, propagating NaN.",
+        r#"Computes the element-wise maximum of two operands.
+
+Returns the larger of `a` and `b` for each element. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype. `NaN` propagates from either operand: a NaN operand makes the result NaN. Ties, including `+0.0` against `-0.0`, return the second operand (`b`). Integers compare with their natural order.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `ExtReal`: the integer types including same-type `i128`/`u128`, `f32`, `f64`, and the half types are accepted; complex and boolean-only pairs are rejected and a boolean tensor is accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP require the promoted dtype to be a `CudaReal` type (integers through 64 bits and `f32`/`f64`), so half, `i128`/`u128`, complex, and boolean-only operands are compile-time unsupported there; the kernels propagate NaN and return the second operand on ties, per the kernel source. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 5, 3], &device);
+let b = rt::tensor_from_nested!([4, 2, 6], &device);
+println!("{}", rt::maximum(&a, &b));
+// [ 4 5 6]
+# assert_eq!(format!("{}", rt::maximum(&a, &b)), "[ 4 5 6]");
+```"#,
+        [int, "// [[ 10 10 10]\n//  [ 20 20 20]]", "[[ 10 10 10]\\n [ 20 20 20]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `maximum(x1, x2, /)` ([`maximum`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.maximum.html))
+- NumPy: `numpy.maximum(x1, x2, /, out=None, ...)` ([`numpy.maximum`](https://numpy.org/doc/stable/reference/generated/numpy.maximum.html))
+- RSTSR: `rt::maximum(&a, &b)` or `a.maximum(&b)`
+
+rstsr's `maximum` propagates NaN from either operand, matching NumPy's `maximum`; NumPy also provides `fmax`, which ignores NaN, and rstsr has no NaN-ignoring variant. Both return the second operand when the operands compare equal (including the two signed zeros), while the array API standard leaves tie-breaking unspecified. NumPy uses NEP 50 weak Python scalars, while rstsr scalars are strong and promote like tensors. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`maximum_f`](maximum_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`maximum_f`](maximum_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::maximum`]: method form (`a.maximum(&b)`).
+- [`TensorAny::maximum_f`]: fallible method form (`a.maximum_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`minimum`](minimum()): selects the smaller operand.
+- [`clip`](crate::tensor::operators::op_clip::clip()): bounds each element with a lower and an upper limit.
+- [`ext_add`](ext_add()): an example of another promoted binary family."#
+    );
+    func_binary!(
+        minimum, minimum_f, TensorMinimumAPI, DeviceMinimumAPI,
+        "Element-wise minimum (fallible): selects the smaller of two operands, propagating NaN.",
+        r#"Computes the element-wise minimum of two operands.
+
+Returns the smaller of `a` and `b` for each element. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype. `NaN` propagates from either operand: a NaN operand makes the result NaN. Ties, including `+0.0` against `-0.0`, return the second operand (`b`). Integers compare with their natural order.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `ExtReal`: the integer types including same-type `i128`/`u128`, `f32`, `f64`, and the half types are accepted; complex and boolean-only pairs are rejected and a boolean tensor is accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP require the promoted dtype to be a `CudaReal` type (integers through 64 bits and `f32`/`f64`), so half, `i128`/`u128`, complex, and boolean-only operands are compile-time unsupported there; the kernels propagate NaN and return the second operand on ties, per the kernel source. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 5, 3], &device);
+let b = rt::tensor_from_nested!([4, 2, 6], &device);
+println!("{}", rt::minimum(&a, &b));
+// [ 1 2 3]
+# assert_eq!(format!("{}", rt::minimum(&a, &b)), "[ 1 2 3]");
+```"#,
+        [int, "// [[ 0 1 2]\n//  [ 3 4 5]]", "[[ 0 1 2]\\n [ 3 4 5]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `minimum(x1, x2, /)` ([`minimum`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.minimum.html))
+- NumPy: `numpy.minimum(x1, x2, /, out=None, ...)` ([`numpy.minimum`](https://numpy.org/doc/stable/reference/generated/numpy.minimum.html))
+- RSTSR: `rt::minimum(&a, &b)` or `a.minimum(&b)`
+
+rstsr's `minimum` propagates NaN from either operand, matching NumPy's `minimum`; NumPy also provides `fmin`, which ignores NaN, and rstsr has no NaN-ignoring variant. Both return the second operand when the operands compare equal (including the two signed zeros), while the array API standard leaves tie-breaking unspecified. NumPy uses NEP 50 weak Python scalars, while rstsr scalars are strong and promote like tensors. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`minimum_f`](minimum_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`minimum_f`](minimum_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::minimum`]: method form (`a.minimum(&b)`).
+- [`TensorAny::minimum_f`]: fallible method form (`a.minimum_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`maximum`](maximum()): selects the larger operand.
+- [`clip`](crate::tensor::operators::op_clip::clip()): bounds each element with a lower and an upper limit.
+- [`ext_sub`](ext_sub()): an example of another promoted binary family."#
+    );
+    func_binary!(
+        equal, equal_f, TensorEqualAPI, DeviceEqualAPI,
+        "Element-wise equality comparison (fallible): compares corresponding elements for equality.",
+        r#"Compares two operands element-wise for equality.
+
+Returns a boolean tensor whose elements are `true` where `a` and `b` are equal and `false` otherwise. Floating-point equality follows IEEE 754: `NaN` is not equal to any value including itself, `-0.0` equals `0.0`, and infinities equal only the same infinity; integers compare exactly, and complex equality compares both components.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device. On the CPU devices they are promoted to a common dtype by the house promotion table before comparison; a scalar operand is strongly promoted like a one-element tensor there, so it can widen the comparison dtype (an `f32` tensor with an `f64` scalar compares as `f64`). On CUDA and HIP the kernels compare the operand dtypes directly under C's usual arithmetic conversions, so mixed-dtype pairs can differ from the CPU devices (see Device support). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `PartialEq`: the integer types including `i128`/`u128`, `f32`, `f64`, the half types, complex types, and booleans are accepted. A boolean tensor is also accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned boolean [`Tensor`] with the broadcast shape of the tensor operands. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, both operands must have a `CudaEqCmp` dtype (booleans, integers through 64 bits, `f32`, `f64`, half types, and complex types) and are compared directly by the kernel's C `==`/`!=` without a separate promotion step, so mixed-dtype pairs follow C's usual arithmetic conversions rather than the house promotion table; `i128`/`u128` operands, in tensor or scalar position, are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
+let b = rt::tensor_from_nested!([2, 2, 2, 2], &device);
+println!("{}", rt::equal(&a, &b));
+// [ false true false false]
+# assert_eq!(format!("{}", rt::equal(&a, &b)), "[ false true false false]");
+```"#,
+        [int, "// [[ false false false]\n//  [ false false false]]", "[[ false false false]\\n [ false false false]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `equal(x1, x2, /)` ([`equal`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.equal.html))
+- NumPy: `numpy.equal(x1, x2, /, out=None, ...)` ([`numpy.equal`](https://numpy.org/doc/stable/reference/generated/numpy.equal.html))
+- RSTSR: `rt::equal(&a, &b)` or `a.equal(&b)`; aliases `rt::eq`, `rt::equal_than` and their `_f` forms
+
+rstsr provides `eq` and `equal_than` as aliases of `equal`, and `eq_f` and `equal_than_f` as their fallible forms. Tensors do not overload `==` in rstsr; use the `equal` function, whereas NumPy arrays support `==` directly. NumPy and the array API accept numeric and boolean inputs; rstsr matches. NumPy uses NEP 50 weak Python scalars; on the CPU devices rstsr scalar operands are strong and promote like tensors, while CUDA and HIP compare scalar and tensor dtypes directly under C conversion rules (see Device support). There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`equal_f`](equal_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`equal_f`](equal_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`eq`](eq()) and [`equal_than`](equal_than()): aliases of `equal`; [`eq_f`](eq_f()) and [`equal_than_f`](equal_than_f()) are their fallible forms.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::equal`]: method form (`a.equal(&b)`).
+- [`TensorAny::equal_f`]: fallible method form (`a.equal_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`not_equal`](not_equal()): the element-wise inequality comparison.
+- [`greater`](greater()), [`greater_equal`](greater_equal()), [`less`](less()), and [`less_equal`](less_equal()): the ordering comparisons.
+- [`maximum`](maximum()): selects the larger value rather than returning a boolean."#
+        , eq, eq_f, equal_than, equal_than_f
+    );
+    func_binary!(
+        less, less_f, TensorLessAPI, DeviceLessAPI,
+        "Element-wise less-than comparison (fallible): tests whether each element of a is less than b.",
+        r#"Compares two operands element-wise with less-than.
+
+Returns a boolean tensor whose elements are `true` where `a < b` and `false` otherwise. Floating-point comparisons follow IEEE 754: any ordering comparison with `NaN` is `false`, `-0.0` and `0.0` compare equal, and infinities order as usual; booleans order as `false < true`, and integers compare exactly.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device. On the CPU devices they are promoted to a common dtype by the house promotion table before comparison; a scalar operand is strongly promoted like a one-element tensor there, so it can widen the comparison dtype (an `f32` tensor with an `f64` scalar compares as `f64`). On CUDA and HIP the kernels compare the operand dtypes directly under C's usual arithmetic conversions, so mixed-dtype pairs can differ from the CPU devices (see Device support). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `PartialOrd`: the real integer types including `i128`/`u128`, `f32`, `f64`, the half types, and booleans are accepted; complex operands are rejected. A boolean tensor is also accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned boolean [`Tensor`] with the broadcast shape of the tensor operands. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, both operands must have a `CudaCmp` dtype (booleans, integers through 64 bits, `f32`, `f64`, and half types) and are compared directly by the kernel's C `<` without a separate promotion step, so mixed-dtype pairs follow C's usual arithmetic conversions rather than the house promotion table; complex and `i128`/`u128` operands, in tensor or scalar position, are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
+let b = rt::tensor_from_nested!([2, 2, 2, 2], &device);
+println!("{}", rt::less(&a, &b));
+// [ true false false false]
+# assert_eq!(format!("{}", rt::less(&a, &b)), "[ true false false false]");
+```"#,
+        [int, "// [[ true true true]\n//  [ true true true]]", "[[ true true true]\\n [ true true true]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `less(x1, x2, /)` ([`less`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.less.html))
+- NumPy: `numpy.less(x1, x2, /, out=None, ...)` ([`numpy.less`](https://numpy.org/doc/stable/reference/generated/numpy.less.html))
+- RSTSR: `rt::less(&a, &b)` or `a.less(&b)`; aliases `rt::lt`, `rt::less_than` and their `_f` forms
+
+rstsr provides `lt` and `less_than` as aliases of `less`, and `lt_f` and `less_than_f` as their fallible forms. Tensors do not overload `<` in rstsr; use the `less` function, whereas NumPy arrays support `<` directly. NumPy supports lexicographic ordering on complex operands, while rstsr rejects complex operands at compile time; the array API standard also limits ordering comparisons to real-valued inputs. NumPy uses NEP 50 weak Python scalars; on the CPU devices rstsr scalar operands are strong and promote like tensors, while CUDA and HIP compare scalar and tensor dtypes directly under C conversion rules (see Device support). There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`less_f`](less_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`less_f`](less_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`lt`](lt()) and [`less_than`](less_than()): aliases of `less`; [`lt_f`](lt_f()) and [`less_than_f`](less_than_f()) are their fallible forms.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::less`]: method form (`a.less(&b)`).
+- [`TensorAny::less_f`]: fallible method form (`a.less_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`less_equal`](less_equal()): the non-strict less-than-or-equal comparison.
+- [`greater`](greater()): the reversed strict comparison.
+- [`equal`](equal()): the equality comparison."#
+        , lt, lt_f, less_than, less_than_f
+    );
+    func_binary!(
+        greater, greater_f, TensorGreaterAPI, DeviceGreaterAPI,
+        "Element-wise greater-than comparison (fallible): tests whether each element of a is greater than b.",
+        r#"Compares two operands element-wise with greater-than.
+
+Returns a boolean tensor whose elements are `true` where `a > b` and `false` otherwise. Floating-point comparisons follow IEEE 754: any ordering comparison with `NaN` is `false`, `-0.0` and `0.0` compare equal, and infinities order as usual; booleans order as `false < true`, and integers compare exactly.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device. On the CPU devices they are promoted to a common dtype by the house promotion table before comparison; a scalar operand is strongly promoted like a one-element tensor there, so it can widen the comparison dtype (an `f32` tensor with an `f64` scalar compares as `f64`). On CUDA and HIP the kernels compare the operand dtypes directly under C's usual arithmetic conversions, so mixed-dtype pairs can differ from the CPU devices (see Device support). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `PartialOrd`: the real integer types including `i128`/`u128`, `f32`, `f64`, the half types, and booleans are accepted; complex operands are rejected. A boolean tensor is also accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned boolean [`Tensor`] with the broadcast shape of the tensor operands. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, both operands must have a `CudaCmp` dtype (booleans, integers through 64 bits, `f32`, `f64`, and half types) and are compared directly by the kernel's C `>` without a separate promotion step, so mixed-dtype pairs follow C's usual arithmetic conversions rather than the house promotion table; complex and `i128`/`u128` operands, in tensor or scalar position, are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
+let b = rt::tensor_from_nested!([2, 2, 2, 2], &device);
+println!("{}", rt::greater(&a, &b));
+// [ false false true true]
+# assert_eq!(format!("{}", rt::greater(&a, &b)), "[ false false true true]");
+```"#,
+        [int, "// [[ false false false]\n//  [ false false false]]", "[[ false false false]\\n [ false false false]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `greater(x1, x2, /)` ([`greater`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.greater.html))
+- NumPy: `numpy.greater(x1, x2, /, out=None, ...)` ([`numpy.greater`](https://numpy.org/doc/stable/reference/generated/numpy.greater.html))
+- RSTSR: `rt::greater(&a, &b)` or `a.greater(&b)`; aliases `rt::gt`, `rt::greater_than` and their `_f` forms
+
+rstsr provides `gt` and `greater_than` as aliases of `greater`, and `gt_f` and `greater_than_f` as their fallible forms. Tensors do not overload `>` in rstsr; use the `greater` function, whereas NumPy arrays support `>` directly. NumPy supports lexicographic ordering on complex operands, while rstsr rejects complex operands at compile time; the array API standard also limits ordering comparisons to real-valued inputs. NumPy uses NEP 50 weak Python scalars; on the CPU devices rstsr scalar operands are strong and promote like tensors, while CUDA and HIP compare scalar and tensor dtypes directly under C conversion rules (see Device support). There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`greater_f`](greater_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`greater_f`](greater_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`gt`](gt()) and [`greater_than`](greater_than()): aliases of `greater`; [`gt_f`](gt_f()) and [`greater_than_f`](greater_than_f()) are their fallible forms.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::greater`]: method form (`a.greater(&b)`).
+- [`TensorAny::greater_f`]: fallible method form (`a.greater_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`greater_equal`](greater_equal()): the non-strict greater-than-or-equal comparison.
+- [`less`](less()): the reversed strict comparison.
+- [`equal`](equal()): the equality comparison."#
+        , gt, gt_f, greater_than, greater_than_f
+    );
+    func_binary!(
+        less_equal, less_equal_f, TensorLessEqualAPI, DeviceLessEqualAPI,
+        "Element-wise less-than-or-equal comparison (fallible): tests whether each element of a is at most b.",
+        r#"Compares two operands element-wise with less-than-or-equal.
+
+Returns a boolean tensor whose elements are `true` where `a <= b` and `false` otherwise. Floating-point comparisons follow IEEE 754: any ordering comparison with `NaN` is `false`, `-0.0` and `0.0` compare equal (so each is less than or equal to the other), and infinities order as usual; booleans order as `false < true`, and integers compare exactly.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device. On the CPU devices they are promoted to a common dtype by the house promotion table before comparison; a scalar operand is strongly promoted like a one-element tensor there, so it can widen the comparison dtype (an `f32` tensor with an `f64` scalar compares as `f64`). On CUDA and HIP the kernels compare the operand dtypes directly under C's usual arithmetic conversions, so mixed-dtype pairs can differ from the CPU devices (see Device support). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `PartialOrd`: the real integer types including `i128`/`u128`, `f32`, `f64`, the half types, and booleans are accepted; complex operands are rejected. A boolean tensor is also accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned boolean [`Tensor`] with the broadcast shape of the tensor operands. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, both operands must have a `CudaCmp` dtype (booleans, integers through 64 bits, `f32`, `f64`, and half types) and are compared directly by the kernel's C `<=` without a separate promotion step, so mixed-dtype pairs follow C's usual arithmetic conversions rather than the house promotion table; complex and `i128`/`u128` operands, in tensor or scalar position, are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
+let b = rt::tensor_from_nested!([2, 2, 2, 2], &device);
+println!("{}", rt::less_equal(&a, &b));
+// [ true true false false]
+# assert_eq!(format!("{}", rt::less_equal(&a, &b)), "[ true true false false]");
+```"#,
+        [int, "// [[ true true true]\n//  [ true true true]]", "[[ true true true]\\n [ true true true]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `less_equal(x1, x2, /)` ([`less_equal`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.less_equal.html))
+- NumPy: `numpy.less_equal(x1, x2, /, out=None, ...)` ([`numpy.less_equal`](https://numpy.org/doc/stable/reference/generated/numpy.less_equal.html))
+- RSTSR: `rt::less_equal(&a, &b)` or `a.less_equal(&b)`; aliases `rt::le`, `rt::less_equal_to` and their `_f` forms
+
+rstsr provides `le` and `less_equal_to` as aliases of `less_equal`, and `le_f` and `less_equal_to_f` as their fallible forms. Tensors do not overload `<=` in rstsr; use the `less_equal` function, whereas NumPy arrays support `<=` directly. NumPy supports lexicographic ordering on complex operands, while rstsr rejects complex operands at compile time; the array API standard also limits ordering comparisons to real-valued inputs. NumPy uses NEP 50 weak Python scalars; on the CPU devices rstsr scalar operands are strong and promote like tensors, while CUDA and HIP compare scalar and tensor dtypes directly under C conversion rules (see Device support). There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`less_equal_f`](less_equal_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`less_equal_f`](less_equal_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`le`](le()) and [`less_equal_to`](less_equal_to()): aliases of `less_equal`; [`le_f`](le_f()) and [`less_equal_to_f`](less_equal_to_f()) are their fallible forms.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::less_equal`]: method form (`a.less_equal(&b)`).
+- [`TensorAny::less_equal_f`]: fallible method form (`a.less_equal_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`less`](less()): the strict less-than comparison.
+- [`greater_equal`](greater_equal()): the reversed non-strict comparison.
+- [`equal`](equal()): the equality comparison."#
+        , le, le_f, less_equal_to, less_equal_to_f
+    );
+    func_binary!(
+        greater_equal, greater_equal_f, TensorGreaterEqualAPI, DeviceGreaterEqualAPI,
+        "Element-wise greater-than-or-equal comparison (fallible): tests whether each element of a is at least b.",
+        r#"Compares two operands element-wise with greater-than-or-equal.
+
+Returns a boolean tensor whose elements are `true` where `a >= b` and `false` otherwise. Floating-point comparisons follow IEEE 754: any ordering comparison with `NaN` is `false`, `-0.0` and `0.0` compare equal (so each is greater than or equal to the other), and infinities order as usual; booleans order as `false < true`, and integers compare exactly.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device. On the CPU devices they are promoted to a common dtype by the house promotion table before comparison; a scalar operand is strongly promoted like a one-element tensor there, so it can widen the comparison dtype (an `f32` tensor with an `f64` scalar compares as `f64`). On CUDA and HIP the kernels compare the operand dtypes directly under C's usual arithmetic conversions, so mixed-dtype pairs can differ from the CPU devices (see Device support). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `PartialOrd`: the real integer types including `i128`/`u128`, `f32`, `f64`, the half types, and booleans are accepted; complex operands are rejected. A boolean tensor is also accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned boolean [`Tensor`] with the broadcast shape of the tensor operands. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, both operands must have a `CudaCmp` dtype (booleans, integers through 64 bits, `f32`, `f64`, and half types) and are compared directly by the kernel's C `>=` without a separate promotion step, so mixed-dtype pairs follow C's usual arithmetic conversions rather than the house promotion table; complex and `i128`/`u128` operands, in tensor or scalar position, are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
+let b = rt::tensor_from_nested!([2, 2, 2, 2], &device);
+println!("{}", rt::greater_equal(&a, &b));
+// [ false true true true]
+# assert_eq!(format!("{}", rt::greater_equal(&a, &b)), "[ false true true true]");
+```"#,
+        [int, "// [[ false false false]\n//  [ false false false]]", "[[ false false false]\\n [ false false false]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `greater_equal(x1, x2, /)` ([`greater_equal`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.greater_equal.html))
+- NumPy: `numpy.greater_equal(x1, x2, /, out=None, ...)` ([`numpy.greater_equal`](https://numpy.org/doc/stable/reference/generated/numpy.greater_equal.html))
+- RSTSR: `rt::greater_equal(&a, &b)` or `a.greater_equal(&b)`; aliases `rt::ge`, `rt::greater_equal_to` and their `_f` forms
+
+rstsr provides `ge` and `greater_equal_to` as aliases of `greater_equal`, and `ge_f` and `greater_equal_to_f` as their fallible forms. Tensors do not overload `>=` in rstsr; use the `greater_equal` function, whereas NumPy arrays support `>=` directly. NumPy supports lexicographic ordering on complex operands, while rstsr rejects complex operands at compile time; the array API standard also limits ordering comparisons to real-valued inputs. NumPy uses NEP 50 weak Python scalars; on the CPU devices rstsr scalar operands are strong and promote like tensors, while CUDA and HIP compare scalar and tensor dtypes directly under C conversion rules (see Device support). There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`greater_equal_f`](greater_equal_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`greater_equal_f`](greater_equal_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`ge`](ge()) and [`greater_equal_to`](greater_equal_to()): aliases of `greater_equal`; [`ge_f`](ge_f()) and [`greater_equal_to_f`](greater_equal_to_f()) are their fallible forms.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::greater_equal`]: method form (`a.greater_equal(&b)`).
+- [`TensorAny::greater_equal_f`]: fallible method form (`a.greater_equal_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`greater`](greater()): the strict greater-than comparison.
+- [`less_equal`](less_equal()): the reversed non-strict comparison.
+- [`equal`](equal()): the equality comparison."#
+        , ge, ge_f, greater_equal_to, greater_equal_to_f
+    );
+    func_binary!(
+        not_equal, not_equal_f, TensorNotEqualAPI, DeviceNotEqualAPI,
+        "Element-wise inequality comparison (fallible): tests whether corresponding elements differ.",
+        r#"Compares two operands element-wise for inequality.
+
+Returns a boolean tensor whose elements are `true` where `a` and `b` differ and `false` otherwise. Floating-point inequality follows IEEE 754: `NaN` is not equal to any value including itself, so `NaN != NaN` is `true`; `-0.0` equals `0.0`, so they are not unequal; infinities are unequal only to different values; integers compare exactly, and complex inequality compares both components.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device. On the CPU devices they are promoted to a common dtype by the house promotion table before comparison; a scalar operand is strongly promoted like a one-element tensor there, so it can widen the comparison dtype (an `f32` tensor with an `f64` scalar compares as `f64`). On CUDA and HIP the kernels compare the operand dtypes directly under C's usual arithmetic conversions, so mixed-dtype pairs can differ from the CPU devices (see Device support). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `PartialEq`: the integer types including `i128`/`u128`, `f32`, `f64`, the half types, complex types, and booleans are accepted. A boolean tensor is also accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned boolean [`Tensor`] with the broadcast shape of the tensor operands. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, both operands must have a `CudaEqCmp` dtype (booleans, integers through 64 bits, `f32`, `f64`, half types, and complex types) and are compared directly by the kernel's C `!=` without a separate promotion step, so mixed-dtype pairs follow C's usual arithmetic conversions rather than the house promotion table; `i128`/`u128` operands, in tensor or scalar position, are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
+let b = rt::tensor_from_nested!([2, 2, 2, 2], &device);
+println!("{}", rt::not_equal(&a, &b));
+// [ true false true true]
+# assert_eq!(format!("{}", rt::not_equal(&a, &b)), "[ true false true true]");
+```"#,
+        [int, "// [[ true true true]\n//  [ true true true]]", "[[ true true true]\\n [ true true true]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `not_equal(x1, x2, /)` ([`not_equal`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.not_equal.html))
+- NumPy: `numpy.not_equal(x1, x2, /, out=None, ...)` ([`numpy.not_equal`](https://numpy.org/doc/stable/reference/generated/numpy.not_equal.html))
+- RSTSR: `rt::not_equal(&a, &b)` or `a.not_equal(&b)`; aliases `rt::ne`, `rt::not_equal_to` and their `_f` forms
+
+rstsr provides `ne` and `not_equal_to` as aliases of `not_equal`, and `ne_f` and `not_equal_to_f` as their fallible forms. Tensors do not overload `!=` in rstsr; use the `not_equal` function, whereas NumPy arrays support `!=` directly. NumPy and the array API accept numeric and boolean inputs; rstsr matches. NumPy uses NEP 50 weak Python scalars; on the CPU devices rstsr scalar operands are strong and promote like tensors, while CUDA and HIP compare scalar and tensor dtypes directly under C conversion rules (see Device support). There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; NaN and signed-zero behavior follows IEEE 754 as described above.
+
+For a fallible version, use [`not_equal_f`](not_equal_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`not_equal_f`](not_equal_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`ne`](ne()) and [`not_equal_to`](not_equal_to()): aliases of `not_equal`; [`ne_f`](ne_f()) and [`not_equal_to_f`](not_equal_to_f()) are their fallible forms.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::not_equal`]: method form (`a.not_equal(&b)`).
+- [`TensorAny::not_equal_f`]: fallible method form (`a.not_equal_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`equal`](equal()): the equality comparison.
+- [`greater`](greater()), [`greater_equal`](greater_equal()), [`less`](less()), and [`less_equal`](less_equal()): the ordering comparisons.
+- [`is_nan`](crate::tensor::operators::op_unary_common::is_nan()): tests for NaN, for which `not_equal` is always `true`."#
+        , ne, ne_f, not_equal_to, not_equal_to_f
+    );
+    func_binary!(
+        nextafter, nextafter_f, TensorNextAfterAPI, DeviceNextAfterAPI,
+        "Element-wise next representable value (fallible): steps a toward b by one floating-point value.",
+        r#"Returns the next representable floating-point value toward another operand.
+
+Returns the next representable floating-point value from `a` toward `b`, following IEEE 754 `nextAfter`. Both operands are promoted to a common dtype by the house promotion table and then converted to floating point. If `a` equals `b`, the result is `b`, so the sign of zero follows `b` when the values compare equal; `NaN` operands produce NaN-class results, a zero steps toward the smallest subnormal or infinity in the direction of `b`, and stepping past the largest finite value yields an infinity.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the starting value). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the direction), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- Both operands are converted to floating point before evaluation: `f32` stays `f32` unless promotion widens the pair, `f32` mixed with a 32-bit or wider integer promotes to `f64`, and an integer-only pair produces `f64`. On the CPU devices the accepted set is the set of promotion results that convert to a real float implementing `ExtFloat`: the real floating types, integers through 64 bits (including `isize`/`usize`), same-type half tensors, and boolean tensors mixed with a numeric tensor; complex, `i128`/`u128`, and boolean-only operands are rejected. The result dtype is the promoted floating-point type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted floating-point dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP cast both operands to `f32` or `f64` and call the vendor libdevice `nextafter`/`nextafterf`; half, complex, boolean-only operands, and operand pairs involving `isize`/`usize` are compile-time unsupported there. The kernel source records exact non-NaN bits and NaN-class parity with the CPU devices, with possible NaN payload differences; these GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1.0, 2.0], &device);
+let b = rt::tensor_from_nested!([2.0, 1.0], &device);
+println!("{}", rt::nextafter(&a, &b));
+// [ 1.0000000000000002 1.9999999999999998]
+# assert_eq!(format!("{}", rt::nextafter(&a, &b)), "[ 1.0000000000000002 1.9999999999999998]");
+```"#,
+        [float_shifted, "// [[ 1.0000000000000002 2.0000000000000004 3.0000000000000004]\n//  [ 4.000000000000001 5.000000000000001 6.000000000000001]]", "[[ 1.0000000000000002 2.0000000000000004 3.0000000000000004]\\n [ 4.000000000000001 5.000000000000001 6.000000000000001]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `nextafter(x1, x2, /)` ([`nextafter`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.nextafter.html))
+- NumPy: `numpy.nextafter(x1, x2, /, out=None, ...)` ([`numpy.nextafter`](https://numpy.org/doc/stable/reference/generated/numpy.nextafter.html))
+- RSTSR: `rt::nextafter(&a, &b)` or `a.nextafter(&b)`
+
+The array API standard requires real-valued floating-point inputs; NumPy widens integer inputs to floating point automatically, and rstsr promotes integers and mixed dtypes through the house promotion table. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong. No `out=`, `where=`, or `dtype=` argument exists.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; special values follow IEEE 754 `nextAfter`.
+
+For a fallible version, use [`nextafter_f`](nextafter_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`nextafter_f`](nextafter_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::nextafter`]: method form (`a.nextafter(&b)`).
+- [`TensorAny::nextafter_f`]: fallible method form (`a.nextafter_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`copysign`](copysign()): copies the sign bit of one operand onto another, which `nextafter` uses to step across zero.
+- [`atan2`](atan2()): the other binary real special function that promotes and widens to floating point.
+- [`hypot`](hypot()): the Euclidean norm of two operands."#
+    );
+    func_binary!(
+        ext_add, ext_add_f, TensorExtAddAPI, OpExtAddAPI,
+        "Element-wise promoted addition (fallible): adds two operands after dtype promotion.",
+        r#"Adds two tensors element-wise with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`add`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Computes `a + b` for each element over the broadcast shape of the operands. Both tensor operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype. Floating-point addition follows IEEE 754: `NaN` propagates, `inf + -inf` is NaN, and signed zeros follow the usual sign rules; complex addition adds components. On the CPU reference devices, integer overflow follows Rust's checked arithmetic (panic in debug builds, wrapping in release builds). The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `+` operator or same-dtype [`add`](crate::tensor::operators::op_binary_arithmetic::add()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `Clone + Add`: the integer types including same-type `i128`/`u128`, `f32`, `f64`, the half types, and complex types are accepted; boolean-only pairs are rejected and a boolean tensor is accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP require both operands and the promoted result to be `CudaComplexFrom` types (integers through 64 bits, `f32`, `f64`, and complex types) and cast both operands to the promoted output before adding; boolean operands, half, and `i128`/`u128` are compile-time unsupported there. Integer CUDA and HIP addition wraps without an overflow check. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2], &device);
+let b = rt::tensor_from_nested!([0.5, 0.5], &device);
+let c: Tensor<f64, _, _> = rt::ext_add(&a, &b);
+println!("{c}");
+// [ 1.5 2.5]
+# assert_eq!(format!("{c}"), "[ 1.5 2.5]");
+```"#,
+        [int, "// [[ 10 11 12]\n//  [ 23 24 25]]", "[[ 10 11 12]\\n [ 23 24 25]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `add(x1, x2, /)` ([`add`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.add.html))
+- NumPy: `numpy.add(x1, x2, /, out=None, ...)` ([`numpy.add`](https://numpy.org/doc/stable/reference/generated/numpy.add.html))
+- RSTSR: `rt::ext_add(&a, &b)` or `a.ext_add(&b)`; same-dtype `rt::add` and the `+` operator
+
+`ext_add` is the promoted (Array API) addition; the same-dtype fast path is `rt::add` and the `+` operator, which perform no promotion. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors. NumPy integer addition wraps, while rstsr CPU integer addition is checked (panic in debug builds, wrapping in release builds) and CUDA/HIP integer addition wraps. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer addition overflow follows Rust's checked arithmetic: it panics in debug builds and wraps in release builds. The fallible form does not catch integer overflow panics.
+
+For a fallible version, use [`ext_add_f`](ext_add_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`; CPU integer overflow panics remain panics.
+
+# See also
+
+## Variants of this function
+
+- [`ext_add_f`](ext_add_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`add`](crate::tensor::operators::op_binary_arithmetic::add()): the same-dtype addition without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_add`]: method form (`a.ext_add(&b)`).
+- [`TensorAny::ext_add_f`]: fallible method form (`a.ext_add_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_sub`](ext_sub()): promoted subtraction.
+- [`ext_mul`](ext_mul()) and [`ext_div`](ext_div()): promoted multiplication and division."#
+    );
+    func_binary!(
+        ext_sub, ext_sub_f, TensorExtSubAPI, OpExtSubAPI,
+        "Element-wise promoted subtraction (fallible): subtracts two operands after dtype promotion.",
+        r#"Subtracts two tensors element-wise with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`sub`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Computes `a - b` for each element over the broadcast shape of the operands; operand order matters, so `ext_sub` is not commutative. Both tensor operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype. Floating-point subtraction follows IEEE 754 (`inf - inf` is NaN, `NaN` propagates); complex subtraction subtracts components. On the CPU reference devices, integer overflow follows Rust's checked arithmetic (panic in debug builds, wrapping in release builds). The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `-` operator or same-dtype [`sub`](crate::tensor::operators::op_binary_arithmetic::sub()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the minuend). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the subtrahend), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `Clone + Sub`: the integer types including same-type `i128`/`u128`, `f32`, `f64`, the half types, and complex types are accepted; boolean-only pairs are rejected and a boolean tensor is accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP require both operands and the promoted result to be `CudaComplexFrom` types (integers through 64 bits, `f32`, `f64`, and complex types) and cast both operands to the promoted output before subtracting; boolean operands, half, and `i128`/`u128` are compile-time unsupported there. Integer CUDA and HIP subtraction wraps without an overflow check. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2], &device);
+let b = rt::tensor_from_nested!([0.5, 0.25], &device);
+let c: Tensor<f64, _, _> = rt::ext_sub(&a, &b);
+println!("{c}");
+// [ 0.5 1.75]
+# assert_eq!(format!("{c}"), "[ 0.5 1.75]");
+```"#,
+        [int, "// [[ -10 -9 -8]\n//  [ -17 -16 -15]]", "[[ -10 -9 -8]\\n [ -17 -16 -15]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `subtract(x1, x2, /)` ([`subtract`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.subtract.html))
+- NumPy: `numpy.subtract(x1, x2, /, out=None, ...)` ([`numpy.subtract`](https://numpy.org/doc/stable/reference/generated/numpy.subtract.html))
+- RSTSR: `rt::ext_sub(&a, &b)` or `a.ext_sub(&b)`; same-dtype `rt::sub` and the `-` operator
+
+`ext_sub` is the promoted (Array API) subtraction; the same-dtype fast path is `rt::sub` and the `-` operator, which perform no promotion. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors. NumPy integer subtraction wraps, while rstsr CPU integer subtraction is checked (panic in debug builds, wrapping in release builds) and CUDA/HIP integer subtraction wraps. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer subtraction overflow follows Rust's checked arithmetic: it panics in debug builds and wraps in release builds. The fallible form does not catch integer overflow panics.
+
+For a fallible version, use [`ext_sub_f`](ext_sub_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`; CPU integer overflow panics remain panics.
+
+# See also
+
+## Variants of this function
+
+- [`ext_sub_f`](ext_sub_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`sub`](crate::tensor::operators::op_binary_arithmetic::sub()): the same-dtype subtraction without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_sub`]: method form (`a.ext_sub(&b)`).
+- [`TensorAny::ext_sub_f`]: fallible method form (`a.ext_sub_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_add`](ext_add()): promoted addition.
+- [`ext_mul`](ext_mul()) and [`ext_div`](ext_div()): promoted multiplication and division."#
+    );
+    func_binary!(
+        ext_mul, ext_mul_f, TensorExtMulAPI, OpExtMulAPI,
+        "Element-wise promoted multiplication (fallible): multiplies two operands after dtype promotion.",
+        r#"Multiplies two tensors element-wise with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`mul`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Computes `a * b` for each element over the broadcast shape of the operands. Both tensor operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype. Floating-point multiplication follows IEEE 754 (`0 * inf` is NaN, `NaN` propagates, signed zeros follow the sign rules); complex multiplication uses the complex product. On the CPU reference devices, integer overflow follows Rust's checked arithmetic (panic in debug builds, wrapping in release builds). The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `*` operator or same-dtype [`mul`](crate::tensor::operators::op_binary_arithmetic::mul()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `Clone + Mul`: the integer types including same-type `i128`/`u128`, `f32`, `f64`, the half types, and complex types are accepted; boolean-only pairs are rejected and a boolean tensor is accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP require both operands and the promoted result to be `CudaComplexFrom` types (integers through 64 bits, `f32`, `f64`, and complex types) and cast both operands to the promoted output before multiplying; boolean operands, half, and `i128`/`u128` are compile-time unsupported there. Integer CUDA and HIP multiplication wraps without an overflow check. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([2.0_f32, 3.0], &device);
+let b = rt::tensor_from_nested!([0.5_f64, 0.5], &device);
+let c: Tensor<f64, _, _> = rt::ext_mul(&a, &b);
+println!("{c}");
+// [ 1 1.5]
+# assert_eq!(format!("{c}"), "[ 1 1.5]");
+```"#,
+        [int, "// [[ 0 10 20]\n//  [ 60 80 100]]", "[[ 0 10 20]\\n [ 60 80 100]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `multiply(x1, x2, /)` ([`multiply`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.multiply.html))
+- NumPy: `numpy.multiply(x1, x2, /, out=None, ...)` ([`numpy.multiply`](https://numpy.org/doc/stable/reference/generated/numpy.multiply.html))
+- RSTSR: `rt::ext_mul(&a, &b)` or `a.ext_mul(&b)`; same-dtype `rt::mul` and the `*` operator
+
+`ext_mul` is the promoted (Array API) multiplication; the same-dtype fast path is `rt::mul` and the `*` operator, which perform no promotion. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors. NumPy integer multiplication wraps, while rstsr CPU integer multiplication is checked (panic in debug builds, wrapping in release builds) and CUDA/HIP integer multiplication wraps. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer multiplication overflow follows Rust's checked arithmetic: it panics in debug builds and wraps in release builds. The fallible form does not catch integer overflow panics.
+
+For a fallible version, use [`ext_mul_f`](ext_mul_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`; CPU integer overflow panics remain panics.
+
+# See also
+
+## Variants of this function
+
+- [`ext_mul_f`](ext_mul_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`mul`](crate::tensor::operators::op_binary_arithmetic::mul()): the same-dtype multiplication without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_mul`]: method form (`a.ext_mul(&b)`).
+- [`TensorAny::ext_mul_f`]: fallible method form (`a.ext_mul_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_add`](ext_add()) and [`ext_sub`](ext_sub()): promoted addition and subtraction.
+- [`ext_div`](ext_div()): promoted division."#
+    );
+    func_binary!(
+        ext_div, ext_div_f, TensorExtDivAPI, OpExtDivAPI,
+        "Element-wise promoted division (fallible): divides two operands after dtype promotion, truncating integer results.",
+        r#"Divides two tensors element-wise with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`div`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Computes `a / b` for each element over the broadcast shape of the operands; operand order matters, so `ext_div` is not commutative. Both tensor operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype. Integer operands divide as integers and truncate toward zero (`7 / 2` is `3` and `-7 / 2` is `-3`), unlike the Array API and NumPy `divide`, which always produce floating-point results. On the CPU reference devices a zero integer divisor and `MIN / -1` panic in both debug and release builds. Floating-point division follows IEEE 754 (`x / 0` yields `±inf` or `NaN`, `NaN` propagates); complex division uses the scalar complex recipe. The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `/` operator or same-dtype [`div`](crate::tensor::operators::op_binary_arithmetic::div()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the dividend). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the divisor), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype (an `f32` tensor with an `f64` scalar produces `f64`). Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `Clone + Div`: the integer types including same-type `i128`/`u128`, `f32`, `f64`, the half types, and complex types are accepted; boolean-only pairs are rejected and a boolean tensor is accepted when the other operand promotes it to a numeric type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. CUDA and HIP require both operands and the promoted result to be `CudaComplexFrom` types (integers through 64 bits, `f32`, `f64`, and complex types) and cast both operands to the promoted output before dividing; boolean operands, half, and `i128`/`u128` are compile-time unsupported there. Integer CUDA and HIP division by zero yields `0`, signed `MIN / -1` at the promoted output width returns the dividend (a mixed pair that widens evaluates the exact quotient), and integer results wrap; these GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([7, -7], &device);
+let b = rt::tensor_from_nested!([2, 2], &device);
+let c = rt::ext_div(&a, &b);
+println!("{c}");
+// [ 3 -3]
+# assert_eq!(format!("{c}"), "[ 3 -3]");
+```"#,
+        [int, "// [[ 0 0 0]\n//  [ 0 0 0]]", "[[ 0 0 0]\\n [ 0 0 0]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `divide(x1, x2, /)` ([`divide`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.divide.html))
+- NumPy: `numpy.divide(x1, x2, /, out=None, ...)` ([`numpy.divide`](https://numpy.org/doc/stable/reference/generated/numpy.divide.html))
+- RSTSR: `rt::ext_div(&a, &b)` or `a.ext_div(&b)`; same-dtype `rt::div` and the `/` operator
+
+NumPy's `divide` and the array API `divide` always return floating-point results, while rstsr's `ext_div` keeps an integer result for integer operand pairs and truncates toward zero; use [`floor_divide`](floor_divide()) for floored integer division, or [`ext_mul`](ext_mul()) for the inverse operation. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors. NumPy integer division by zero returns `0` with a warning, while rstsr panics on the CPU devices and returns `0` on CUDA and HIP. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer division by zero and `MIN / -1` panic in both debug and release builds. The fallible form does not catch these integer division panics.
+
+For a fallible version, use [`ext_div_f`](ext_div_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`, but integer division panics remain panics.
+
+# See also
+
+## Variants of this function
+
+- [`ext_div_f`](ext_div_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`div`](crate::tensor::operators::op_binary_arithmetic::div()): the same-dtype division without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_div`]: method form (`a.ext_div(&b)`).
+- [`TensorAny::ext_div_f`]: fallible method form (`a.ext_div_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`floor_divide`](floor_divide()): floored division, which differs for negative quotients.
+- [`ext_mul`](ext_mul()): promoted multiplication, the inverse operation."#
+    );
+    func_binary!(
+        ext_bitand, ext_bitand_f, TensorExtBitAndAPI, OpExtBitAndAPI,
+        "Element-wise promoted bitwise AND (fallible): computes a & b after dtype promotion.",
+        r#"Computes the element-wise bitwise AND with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`bitand`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Computes `a & b` for each element. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype: if both operands are `bool` the result is `bool`, otherwise the result is an integer dtype and both operands are converted to it. The operation acts on the two's-complement bit patterns of the promoted operands; no NaN, infinity, or zero special cases apply. The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `&` operator or same-dtype [`bitand`](crate::tensor::operators::op_binary_arithmetic::bitand()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype. Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `BitAnd`: booleans and the integer types including same-type `i128`/`u128` are accepted, while floating-point, half, and complex promotions are rejected. Boolean-only pairs produce `bool` and are accepted, and a boolean tensor is accepted when the other operand promotes it to an integer type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype (`bool` when both operands are boolean, otherwise the promoted integer dtype). Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, the promoted result must be a `CudaBitwise` type (booleans and integers through 64 bits), and both operands are cast to that result dtype before the bitwise AND; half, `i128`/`u128`, floating-point, and complex operands are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0b1100_i8, 0b1010], &device);
+let b = rt::tensor_from_nested!([0b1010_i16, 0b0110], &device);
+let c: Tensor<i16, _, _> = rt::ext_bitand(&a, &b);
+println!("{c}");
+// [ 8 2]
+# assert_eq!(format!("{c}"), "[ 8 2]");
+```"#,
+        [int, "// [[ 0 0 2]\n//  [ 0 4 4]]", "[[ 0 0 2]\\n [ 0 4 4]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `bitwise_and(x1, x2, /)` ([`bitwise_and`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_and.html))
+- NumPy: `numpy.bitwise_and(x1, x2, /, out=None, ...)` ([`numpy.bitwise_and`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_and.html))
+- RSTSR: `rt::ext_bitand(&a, &b)` or `a.ext_bitand(&b)`; same-dtype `rt::bitand` and the `&` operator
+
+rstsr names the promoted operation `ext_bitand`; the same-dtype path is `rt::bitand` and the `&` operator. NumPy and the array API accept boolean and integer operands; rstsr matches, with a boolean and boolean pair returning `bool`. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors; a boolean scalar is not accepted because scalar operands must implement `num::Num`, although a boolean tensor is accepted. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; the operation is a plain bitwise AND.
+
+For a fallible version, use [`ext_bitand_f`](ext_bitand_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`ext_bitand_f`](ext_bitand_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`bitand`](crate::tensor::operators::op_binary_arithmetic::bitand()): the same-dtype bitwise AND without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_bitand`]: method form (`a.ext_bitand(&b)`).
+- [`TensorAny::ext_bitand_f`]: fallible method form (`a.ext_bitand_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_bitor`](ext_bitor()) and [`ext_bitxor`](ext_bitxor()): the other promoted bitwise operations.
+- [`ext_shl`](ext_shl()) and [`ext_shr`](ext_shr()): the promoted shifts."#
+    );
+    func_binary!(
+        ext_bitor, ext_bitor_f, TensorExtBitOrAPI, OpExtBitOrAPI,
+        "Element-wise promoted bitwise OR (fallible): computes a | b after dtype promotion.",
+        r#"Computes the element-wise bitwise OR with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`bitor`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Computes `a | b` for each element. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype: if both operands are `bool` the result is `bool`, otherwise the result is an integer dtype and both operands are converted to it. The operation acts on the two's-complement bit patterns of the promoted operands; no NaN, infinity, or zero special cases apply. The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `|` operator or same-dtype [`bitor`](crate::tensor::operators::op_binary_arithmetic::bitor()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype. Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `BitOr`: booleans and the integer types including same-type `i128`/`u128` are accepted, while floating-point, half, and complex promotions are rejected. Boolean-only pairs produce `bool` and are accepted, and a boolean tensor is accepted when the other operand promotes it to an integer type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype (`bool` when both operands are boolean, otherwise the promoted integer dtype). Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, the promoted result must be a `CudaBitwise` type (booleans and integers through 64 bits), and both operands are cast to that result dtype before the bitwise OR; half, `i128`/`u128`, floating-point, and complex operands are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0b1100_i8, 0b1010], &device);
+let b = rt::tensor_from_nested!([0b1010_i16, 0b0110], &device);
+let c: Tensor<i16, _, _> = rt::ext_bitor(&a, &b);
+println!("{c}");
+// [ 14 14]
+# assert_eq!(format!("{c}"), "[ 14 14]");
+```"#,
+        [int, "// [[ 10 11 10]\n//  [ 23 20 21]]", "[[ 10 11 10]\\n [ 23 20 21]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `bitwise_or(x1, x2, /)` ([`bitwise_or`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_or.html))
+- NumPy: `numpy.bitwise_or(x1, x2, /, out=None, ...)` ([`numpy.bitwise_or`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_or.html))
+- RSTSR: `rt::ext_bitor(&a, &b)` or `a.ext_bitor(&b)`; same-dtype `rt::bitor` and the `|` operator
+
+rstsr names the promoted operation `ext_bitor`; the same-dtype path is `rt::bitor` and the `|` operator. NumPy and the array API accept boolean and integer operands; rstsr matches, with a boolean and boolean pair returning `bool`. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors; a boolean scalar is not accepted because scalar operands must implement `num::Num`, although a boolean tensor is accepted. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; the operation is a plain bitwise OR.
+
+For a fallible version, use [`ext_bitor_f`](ext_bitor_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`ext_bitor_f`](ext_bitor_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`bitor`](crate::tensor::operators::op_binary_arithmetic::bitor()): the same-dtype bitwise OR without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_bitor`]: method form (`a.ext_bitor(&b)`).
+- [`TensorAny::ext_bitor_f`]: fallible method form (`a.ext_bitor_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_bitand`](ext_bitand()) and [`ext_bitxor`](ext_bitxor()): the other promoted bitwise operations.
+- [`ext_shl`](ext_shl()) and [`ext_shr`](ext_shr()): the promoted shifts."#
+    );
+    func_binary!(
+        ext_bitxor, ext_bitxor_f, TensorExtBitXorAPI, OpExtBitXorAPI,
+        "Element-wise promoted bitwise XOR (fallible): computes a ^ b after dtype promotion.",
+        r#"Computes the element-wise bitwise XOR with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`bitxor`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Computes `a ^ b` for each element. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted dtype: if both operands are `bool` the result is `bool`, otherwise the result is an integer dtype and both operands are converted to it. The operation acts on the two's-complement bit patterns of the promoted operands; no NaN, infinity, or zero special cases apply. The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `^` operator or same-dtype [`bitxor`](crate::tensor::operators::op_binary_arithmetic::bitxor()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand. Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype. Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `BitXor`: booleans and the integer types including same-type `i128`/`u128` are accepted, while floating-point, half, and complex promotions are rejected. Boolean-only pairs produce `bool` and are accepted, and a boolean tensor is accepted when the other operand promotes it to an integer type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted common dtype (`bool` when both operands are boolean, otherwise the promoted integer dtype). Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, the promoted result must be a `CudaBitwise` type (booleans and integers through 64 bits), and both operands are cast to that result dtype before the bitwise XOR; half, `i128`/`u128`, floating-point, and complex operands are compile-time unsupported there. These GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([0b1100_i8, 0b1010], &device);
+let b = rt::tensor_from_nested!([0b1010_i16, 0b0110], &device);
+let c: Tensor<i16, _, _> = rt::ext_bitxor(&a, &b);
+println!("{c}");
+// [ 6 12]
+# assert_eq!(format!("{c}"), "[ 6 12]");
+```"#,
+        [int, "// [[ 10 11 8]\n//  [ 23 16 17]]", "[[ 10 11 8]\\n [ 23 16 17]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `bitwise_xor(x1, x2, /)` ([`bitwise_xor`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_xor.html))
+- NumPy: `numpy.bitwise_xor(x1, x2, /, out=None, ...)` ([`numpy.bitwise_xor`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_xor.html))
+- RSTSR: `rt::ext_bitxor(&a, &b)` or `a.ext_bitxor(&b)`; same-dtype `rt::bitxor` and the `^` operator
+
+rstsr names the promoted operation `ext_bitxor`; the same-dtype path is `rt::bitxor` and the `^` operator. NumPy and the array API accept boolean and integer operands; rstsr matches, with a boolean and boolean pair returning `bool`. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors; a boolean scalar is not accepted because scalar operands must implement `num::Num`, although a boolean tensor is accepted. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; the operation is a plain bitwise XOR.
+
+For a fallible version, use [`ext_bitxor_f`](ext_bitxor_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`ext_bitxor_f`](ext_bitxor_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`bitxor`](crate::tensor::operators::op_binary_arithmetic::bitxor()): the same-dtype bitwise XOR without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_bitxor`]: method form (`a.ext_bitxor(&b)`).
+- [`TensorAny::ext_bitxor_f`]: fallible method form (`a.ext_bitxor_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_bitand`](ext_bitand()) and [`ext_bitor`](ext_bitor()): the other promoted bitwise operations.
+- [`ext_shl`](ext_shl()) and [`ext_shr`](ext_shr()): the promoted shifts."#
+    );
+    func_binary!(
+        ext_shl, ext_shl_f, TensorExtShlAPI, OpExtShlAPI,
+        "Element-wise promoted left shift (fallible): shifts a left by the count in b with array-API boundary rules.",
+        r#"Computes the element-wise left shift with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`shl`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Shifts each element of `a` left by the corresponding element of `b`, following the array-API boundary rule. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted integer dtype. The shift count is read from the promoted integer type: a negative count, an unrepresentable count, or a count at least the bit width of the result type yields `0`; smaller counts shift left in the unsigned twin of the type, so bits shifted out are discarded and signed overflow wraps. For example, shifting an `i8` value of `1` by `8`, `9`, or `-1` yields `0`. The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `<<` operator or same-dtype [`shl`](crate::tensor::operators::op_binary_arithmetic::shl()), noting the different out-of-range rule described below.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the value to shift). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the shift count), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype. Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `num::PrimInt`: the integer types including same-type `i128`/`u128` are accepted. A boolean tensor promotes with a numeric tensor to the integer type and is accepted, while a boolean and boolean pair promotes to `bool` and is rejected; floating-point, half, and complex promotions are rejected.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted integer dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, the promoted result must be a `CudaInt` type (integers through 64 bits), and both operands are cast to that result dtype before shifting; boolean-only pairs, half, `i128`/`u128`, floating-point, and complex operands are compile-time unsupported there. The CUDA and HIP kernels apply the same boundary rule as the CPU devices, evaluating out-of-range counts before the shift and using the unsigned twin for left shifts; these GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1_i8, 2, 4], &device);
+let b = rt::tensor_from_nested!([1_i16, 1, 2], &device);
+let c: Tensor<i16, _, _> = rt::ext_shl(&a, &b);
+println!("{c}");
+// [ 2 4 16]
+# assert_eq!(format!("{c}"), "[ 2 4 16]");
+```"#,
+        [int, "// [[ 0 1024 2048]\n//  [ 3145728 4194304 5242880]]", "[[ 0 1024 2048]\\n [ 3145728 4194304 5242880]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `bitwise_left_shift(x1, x2, /)` ([`bitwise_left_shift`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_left_shift.html))
+- NumPy: `numpy.left_shift(x1, x2, /, out=None, ...)` ([`numpy.left_shift`](https://numpy.org/doc/stable/reference/generated/numpy.left_shift.html))
+- RSTSR: `rt::ext_shl(&a, &b)` or `a.ext_shl(&b)`; same-dtype `rt::shl` and the `<<` operator
+
+rstsr names the promoted operation `ext_shl`; the same-dtype path is `rt::shl` and the `<<` operator. NumPy's `left_shift` follows the same array-API boundary rule for out-of-range and negative counts, while Rust's `<<` (and the same-dtype `rt::shl`) masks the count modulo the bit width, so the two forms differ for such counts. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors; a boolean scalar is not accepted because scalar operands must implement `num::Num`, although a boolean tensor is accepted. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; out-of-range counts are handled by the boundary rule before any shift.
+
+For a fallible version, use [`ext_shl_f`](ext_shl_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`ext_shl_f`](ext_shl_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`shl`](crate::tensor::operators::op_binary_arithmetic::shl()): the same-dtype left shift without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_shl`]: method form (`a.ext_shl(&b)`).
+- [`TensorAny::ext_shl_f`]: fallible method form (`a.ext_shl_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_shr`](ext_shr()): the right shift with the same promotion and boundary rules.
+- [`ext_bitand`](ext_bitand()), [`ext_bitor`](ext_bitor()), and [`ext_bitxor`](ext_bitxor()): the promoted bitwise operations."#
+    );
+    func_binary!(
+        ext_shr, ext_shr_f, TensorExtShrAPI, OpExtShrAPI,
+        "Element-wise promoted right shift (fallible): shifts a right by the count in b with array-API boundary rules.",
+        r#"Computes the element-wise right shift with dtype promotion.
+
+<div class="warning">
+
+**Type Promotion Extension**
+
+This `ext_` variant exists for parity with the Python Array API standard's
+type-promotion rules. In ordinary Rust usage, prefer [`shr`] (rstsr's
+native promotion) instead; reach for `ext_` only when matching Array-API
+promotion is required.
+
+</div>
+
+Shifts each element of `a` right by the corresponding element of `b`, following the array-API boundary rule. Both operands are promoted to a common dtype by the house promotion table, and the result has that promoted integer dtype. The shift count is read from the promoted integer type: a count greater than or equal to the bit width of the result type, or a negative count, saturates the shift to `bits - 1` (for signed values this propagates the sign bit, giving `0` for non-negative and `-1` for negative inputs, while unsigned values shift logically by `bits - 1`); smaller counts shift right arithmetically for signed types and logically for unsigned types. For example, shifting `i8` values `1`, `1`, and `-1` right by `8`, `9`, and `8` yields `0`, `0`, and `-1`. The `ext_*` family serves the Array API mixed-dtype contract; in Rust code prefer the `>>` operator or same-dtype [`shr`](crate::tensor::operators::op_binary_arithmetic::shr()), noting the different out-of-range rule described below.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other. Scalar operands are order-independent.
+
+# Parameters
+
+- `a`: left operand (the value to shift). Accepted as a tensor reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)), as a [`TensorView`] by value, or as a scalar. Owned `Tensor` operands are not accepted by this family; pass `&t` or `t.view()`.
+- `b`: right operand (the shift count), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Two tensor operands must be on the same device and are promoted to a common dtype by the house promotion table; a scalar operand is strongly promoted like a one-element tensor, so it can widen the result dtype. Scalar operands must implement `num::Num`, which excludes `bool`; tensors must have a dtype accepted by the operation.
+- On the CPU devices the promoted dtype must implement `num::PrimInt`: the integer types including same-type `i128`/`u128` are accepted. A boolean tensor promotes with a numeric tensor to the integer type and is accepted, while a boolean and boolean pair promotes to `bool` and is rejected; floating-point, half, and complex promotions are rejected.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the promoted integer dtype. Layout follows the binary-operation rule: contiguous operand axes are kept and the remaining axes take the device default order; when one operand is a scalar, the result follows the copy layout of the tensor operand. Borrowed operands are never modified.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. On CUDA and HIP, the promoted result must be a `CudaInt` type (integers through 64 bits), and both operands are cast to that result dtype before shifting; boolean-only pairs, half, `i128`/`u128`, floating-point, and complex operands are compile-time unsupported there. The CUDA and HIP kernels apply the same boundary rule as the CPU devices, clamping out-of-range counts to `bits - 1` before the shift; these GPU statements are source-derived and are not a runtime verification claim.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([8_i16, 16, 32], &device);
+let b = rt::tensor_from_nested!([1_u8, 2, 3], &device);
+let c = rt::ext_shr(&a, &b);
+println!("{c}");
+// [ 4 4 4]
+# assert_eq!(format!("{c}"), "[ 4 4 4]");
+```"#,
+        [int, "// [[ 0 0 0]\n//  [ 0 0 0]]", "[[ 0 0 0]\\n [ 0 0 0]]"],
+        r#"# Notes of API accordance
+
+- Array-API: `bitwise_right_shift(x1, x2, /)` ([`bitwise_right_shift`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_right_shift.html))
+- NumPy: `numpy.right_shift(x1, x2, /, out=None, ...)` ([`numpy.right_shift`](https://numpy.org/doc/stable/reference/generated/numpy.right_shift.html))
+- RSTSR: `rt::ext_shr(&a, &b)` or `a.ext_shr(&b)`; same-dtype `rt::shr` and the `>>` operator
+
+rstsr names the promoted operation `ext_shr`; the same-dtype path is `rt::shr` and the `>>` operator. NumPy's `right_shift` follows the same array-API boundary rule for out-of-range and negative counts, while Rust's `>>` (and the same-dtype `rt::shr`) masks the count modulo the bit width, so the two forms differ for such counts. NumPy uses NEP 50 weak Python scalars, while rstsr scalar operands are strong and promote like tensors; a boolean scalar is not accepted because scalar operands must implement `num::Num`, although a boolean tensor is accepted. There is no `out=`, `where=`, or `dtype=` argument.
+
+# Panics
+
+- Panics if the two tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- No arithmetic panic occurs; out-of-range counts are handled by the boundary rule before any shift.
+
+For a fallible version, use [`ext_shr_f`](ext_shr_f()). The fallible form returns device, broadcast, and device-mismatch errors as `Err`.
+
+# See also
+
+## Variants of this function
+
+- [`ext_shr_f`](ext_shr_f()): fallible version that returns device, broadcast, and device-mismatch errors as `Err`.
+- [`shr`](crate::tensor::operators::op_binary_arithmetic::shr()): the same-dtype right shift without promotion.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::ext_shr`]: method form (`a.ext_shr(&b)`).
+- [`TensorAny::ext_shr_f`]: fallible method form (`a.ext_shr_f(&b)`).
+
+## Related functions in RSTSR
+
+- [`ext_shl`](ext_shl()): the left shift with the same promotion and boundary rules.
+- [`ext_bitand`](ext_bitand()), [`ext_bitor`](ext_bitor()), and [`ext_bitxor`](ext_bitxor()): the promoted bitwise operations."#
+    );
 }
 
 pub use func_binary::*;

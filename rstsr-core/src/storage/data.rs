@@ -1,3 +1,5 @@
+//! Buffer data wrappers (`DataOwned`, `DataRef`, `DataMut`, `DataCow`,
+//! `DataArc`, `DataReference`) and the data access traits (`DataAPI` family).
 extern crate alloc;
 
 use alloc::sync::Arc;

@@ -1,3 +1,5 @@
+//! Composite device marker traits (`DeviceComplexFloatAPI`, `DeviceNumAPI`)
+//! that bundle the device and operator bounds needed by generic numeric code.
 use crate::prelude_dev::*;
 use num::{complex::ComplexFloat, Num};
 

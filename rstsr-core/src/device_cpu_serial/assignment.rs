@@ -1,3 +1,4 @@
+//! Assignment and fill device impls for [`DeviceCpuSerial`].
 use crate::prelude_dev::*;
 
 impl<TC, DC, DA, TA> OpAssignArbitaryAPI<TC, DC, DA, TA> for DeviceCpuSerial

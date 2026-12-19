@@ -1,3 +1,5 @@
+//! Serial CPU device impls for common binary operations (atan2, copysign,
+//! comparisons, pow, log_add_exp, ext ops) and `OpIsCloseAPI`.
 use crate::prelude_dev::*;
 use core::sync::atomic::{AtomicBool, Ordering};
 use num::complex::ComplexFloat;

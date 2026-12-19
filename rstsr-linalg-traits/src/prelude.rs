@@ -7,6 +7,7 @@
 //! - [`rstsr_structs`]: the result, argument, and builder types the families use.
 
 pub mod rstsr_traits {
+    //! Re-exports the dispatch traits, one per linalg family.
     pub use crate::traits_def::{
         ChoFactorAPI, ChoSolveAPI, CholeskyAPI, CoshmAPI, CosmAPI, DetAPI, EigAPI, EighAPI, EigvalsAPI, EigvalshAPI,
         FractionalMatrixPowerAPI, FunmAPI, InvAPI, LdlAPI, LogmAPI, LstsqAPI, LuAPI, LuFactorAPI, LuSolveAPI,
@@ -17,6 +18,8 @@ pub mod rstsr_traits {
 }
 
 pub mod rstsr_funcs {
+    //! Re-exports the free functions of each family: the panic-version anchor and its fallible `_f`
+    //! variant.
     pub use crate::traits_def::{
         cho_factor, cho_factor_f, cho_solve, cho_solve_f, cholesky, cholesky_f, coshm, coshm_f, cosm, cosm_f, det,
         det_f, eig, eig_f, eigh, eigh_f, eigvals, eigvals_f, eigvalsh, eigvalsh_f, expm, expm_f,
@@ -30,6 +33,7 @@ pub mod rstsr_funcs {
 }
 
 pub mod rstsr_structs {
+    //! Re-exports the result, argument, and builder types of the linalg families.
     pub use crate::traits_def::{
         ChoFactorResult, EigResult, EigSide, EighArgs, EighArgs_, EighArgs_Builder, EighResult, Homogeneous, LdlResult,
         LstsqResult, LuFactorResult, LuResult, MatrixFunctionResult, MatrixNormArgs, MatrixRankRtol, NormOrd, PinvRtol,

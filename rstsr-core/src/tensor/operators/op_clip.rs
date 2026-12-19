@@ -164,6 +164,7 @@ impl<LO, HI> From<(LO, HI)> for ClipArgs<LO, HI> {
 /// API trait for element-wise clip; the anchor is the free function
 /// [`clip`](clip()).
 pub trait TensorClipAPI<LO, HI> {
+    /// The result type of the operation, which is the promoted type of the operands.
     type Output;
 
     /// Fallible method form of element-wise clip.
@@ -331,7 +332,8 @@ where
 /// promotion, like
 /// [`maximum`](crate::tensor::operators::op_binary_common::maximum()). The
 /// result is a newly allocated tensor of the promoted dtype and the broadcast
-/// shape of the tensor operands.
+/// shape of the tensor operands. A NaN in `a` or in a bound propagates, and
+/// `lo > hi` yields `hi` for every element.
 ///
 /// <div class="warning">
 ///
@@ -348,15 +350,22 @@ where
 ///
 /// # Parameters
 ///
-/// - `a`: [`&TensorAny<R, T, B, D>`](TensorAny) - the tensor to clip.
-/// - `args`: the `(lo, hi)` bounds (any `Into<`[`ClipArgs`]`>`):
-///   - `lo`, `hi`: the lower and upper bounds; each is a scalar, a tensor
-///     ([`&TensorAny`](TensorAny) or [`TensorView`]), or `None` (no bound on that side).
+/// - `a`: [`&TensorAny<R, T, B, D>`](TensorAny): the tensor to clip.
+/// - `args`: the `(lo, hi)` bounds, any `Into<`[`ClipArgs`]`>`.
+///
+///   - Overloads, for each of `lo` and `hi` independently:
+///     - A scalar of any [`ClipScalar`] dtype (`bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`),
+///       strongly promoted against `a`.
+///     - A tensor bound ([`&TensorAny`](TensorAny) or [`TensorView`]), broadcast against `a`.
+///     - `None`: no bound on that side; with both sides `None` the result is a copy of `a`.
+///   - A bound wrapped in `Some(v)` is not promoted and must already have the dtype of `a`.
+///   - The element type of `a` must be real (`ExtReal`), so complex and boolean tensors are not
+///     supported.
 ///
 /// # Returns
 ///
-/// A newly allocated [`Tensor`]`<B::TOut, B, D>` with the broadcast shape and
-/// the promoted dtype of the operands.
+/// - [`Tensor<B::TOut, B, D>`][`Tensor`]: a new owned tensor with the broadcast shape of the tensor
+///   operands and the promoted dtype. With `(None, None)` it is a copy of `a`.
 ///
 /// # Examples
 ///
@@ -388,36 +397,40 @@ where
 /// # assert_eq!(format!("{}", rt::clip(&x, (0, None))), "[[ 0 2]\n [ 4 0]]");
 /// ```
 ///
-/// # Overload List
-///
-/// The bounds `(lo, hi)` are passed as one tuple, and each of the two sides is overloaded:
-///
-/// - a scalar of any [`ClipScalar`] dtype (`bool`, `i8`..`i64`, `u8`..`u64`, `f32`, `f64`),
-///   strongly promoted against `a`;
-/// - a tensor bound ([`&TensorAny`](TensorAny) or [`TensorView`]), broadcast against `a`;
-/// - `None` — no bound on that side; with both sides `None`, the result is a copy of `a`.
+/// With both bounds absent the result is a copy of `a`:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
 /// let x = rt::tensor_from_nested!([[-3, 2], [4, -5]], &device);
-/// // a tensor lower bound, a scalar upper bound
-/// let lo = rt::tensor_from_nested!([[-1, 0], [1, -1]], &device);
-/// println!("{}", rt::clip(&x, (&lo, 3)));
-/// // [[ -1 2]
-/// //  [ 3 -1]]
-/// // `None` leaves one side unbounded
-/// println!("{}", rt::clip(&x, (0, None)));
-/// // [[ 0 2]
-/// //  [ 4 0]]
-/// // both sides `None`: an identity copy
 /// println!("{}", rt::clip(&x, (None, None)));
 /// // [[ -3 2]
 /// //  [ 4 -5]]
-/// # assert_eq!(format!("{}", rt::clip(&x, (&lo, 3))), "[[ -1 2]\n [ 3 -1]]");
-/// # assert_eq!(format!("{}", rt::clip(&x, (0, None))), "[[ 0 2]\n [ 4 0]]");
 /// # assert_eq!(format!("{}", rt::clip(&x, (None, None))), "[[ -3 2]\n [ 4 -5]]");
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// A one-dimensional bound aligns with the last axis under [`RowMajor`] and with the first axis
+/// under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let x = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+/// let lo = rt::tensor_from_nested!([2, 3], &device);
+/// // the trailing axes 3 and 2 disagree, so the fallible form returns an error
+/// assert!(rt::clip_f(&x, (&lo, None)).is_err());
+/// #
+/// device.set_default_order(ColMajor);
+/// let x = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+/// let lo = rt::tensor_from_nested!([2, 3], &device);
+/// println!("{}", rt::clip(&x, (&lo, None)));
+/// // [[ 2 2 2]
+/// //  [ 3 4 5]]
+/// # assert_eq!(format!("{}", rt::clip(&x, (&lo, None))), "[[ 2 2 2]\n [ 3 4 5]]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -433,12 +446,21 @@ where
 ///   minimization is not implemented.
 /// - The two existing NumPy entry points (`a_min`/`a_max` as positional or keyword arguments) are
 ///   unified into a single `(lo, hi)` argument group carrying `None` for an absent bound.
-/// - With both bounds absent (`(None, None)`), the result is a copy of `a` (array-API); NumPy's
-///   bound-less `clip(a)` instead raises `ValueError`.
+/// - With both bounds absent (`(None, None)`), the result is a copy of `a`, which both the
+///   array-api standard and NumPy 2.1 and later also specify.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed
+/// implementation), and by the CUDA and HIP device crates. The element type must
+/// be real, so complex and boolean tensors are compile-time unsupported on every device; on CUDA
+/// and HIP the promoted result dtype is further limited to the integers through 64 bits and
+/// `f32`/`f64`, which excludes `f16`/`bf16`.
 ///
 /// # Panics
 ///
-/// - Panics if the bounds are on a different device than `a`.
+/// - Panics if a tensor bound is on a different device than `a`.
 /// - Panics if the shapes cannot be broadcast together under the current default order (see the
 ///   notice above).
 ///

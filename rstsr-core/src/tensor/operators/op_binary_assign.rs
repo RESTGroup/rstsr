@@ -68,8 +68,17 @@ use crate::prelude_dev::*;
    [shl_assign   ] [shl_assign_f   ] [TensorShlAssignAPI   ];
    [shr_assign   ] [shr_assign_f   ] [TensorShrAssignAPI   ];
 )]
+#[doc = concat!("API trait for the in-place element-wise binary assignment [`", stringify!(op), "`].")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(op), "`].")]
 pub trait TensorOpAPI<TRB> {
+    #[doc = "Fallible in-place element-wise binary assignment."]
+    #[doc = ""]
+    #[doc = concat!("See also [`", stringify!(op), "`].")]
     fn op_f(a: Self, b: TRB) -> Result<()>;
+    #[doc = "Panicking in-place element-wise binary assignment."]
+    #[doc = ""]
+    #[doc = concat!("See also [`", stringify!(op), "`].")]
     fn op(a: Self, b: TRB)
     where
         Self: Sized,
@@ -91,6 +100,9 @@ pub trait TensorOpAPI<TRB> {
    [shl_assign   ] [shl_assign_f   ] [TensorShlAssignAPI   ];
    [shr_assign   ] [shr_assign_f   ] [TensorShrAssignAPI   ];
 )]
+#[doc = concat!("Fallible in-place element-wise binary assignment; same effect as [`", stringify!(op), "`] with errors returned instead of panicking.")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(op), "`].")]
 pub fn op_f<TRA, TRB>(a: TRA, b: TRB) -> Result<()>
 where
     TRA: TensorOpAPI<TRB>,
@@ -99,18 +111,1251 @@ where
 }
 
 #[duplicate_item(
-    op              op_f              TensorOpAPI             ;
-   [add_assign   ] [add_assign_f   ] [TensorAddAssignAPI   ];
-   [sub_assign   ] [sub_assign_f   ] [TensorSubAssignAPI   ];
-   [mul_assign   ] [mul_assign_f   ] [TensorMulAssignAPI   ];
-   [div_assign   ] [div_assign_f   ] [TensorDivAssignAPI   ];
-   [rem_assign   ] [rem_assign_f   ] [TensorRemAssignAPI   ];
-   [bitor_assign ] [bitor_assign_f ] [TensorBitOrAssignAPI ];
-   [bitand_assign] [bitand_assign_f] [TensorBitAndAssignAPI];
-   [bitxor_assign] [bitxor_assign_f] [TensorBitXorAssignAPI];
-   [shl_assign   ] [shl_assign_f   ] [TensorShlAssignAPI   ];
-   [shr_assign   ] [shr_assign_f   ] [TensorShrAssignAPI   ];
+    op              op_f              TensorOpAPI             docstr                    ;
+   [add_assign   ] [add_assign_f   ] [TensorAddAssignAPI   ] [r#"Adds `b` into `a` in place, element-wise.
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`; no result tensor is allocated. Tensor operands must share one
+element type and must implement Rust's `AddAssign`. A scalar right-hand operand
+is used directly, without the `From` conversion of the out-of-place [`add`](crate::tensor::operators::op_binary_arithmetic::add()); for the built-in numeric
+dtypes it must therefore have the destination's element type. Floating-point
+results follow IEEE 754 (NaN propagates and infinities combine as usual, for
+example `inf + -inf` is NaN; signed zeros follow the usual sign rules), while
+complex results follow complex arithmetic. For integer dtypes, overflow follows
+Rust's checked assignment arithmetic on the CPU reference devices (panic in
+debug builds, wrapping in release builds), while the CUDA and HIP kernels
+perform no overflow check. Boolean destinations are not supported; use
+[`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign())
+for boolean OR.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination. A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source. A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type; a shift count (see [`shl_assign`](crate::tensor::operators::op_binary_assign::shl_assign()) and [`shr_assign`](crate::tensor::operators::op_binary_assign::shr_assign())) is the exception. A scalar right-hand operand is used directly by the destination type's `AddAssign`; for the built-in numeric dtypes it must have the destination's element type (literals infer).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust assignment operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+let mut c = a.clone();
+rt::add_assign(&mut c, &b);
+println!("{c}");
+// [[ 11 22]
+//  [ 33 44]]
+# assert_eq!(format!("{c}"), "[[ 11 22]\n [ 33 44]]");
+```
+
+The operator form and a scalar right-hand operand:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let mut d = a.clone();
+d += 2;
+println!("{d}");
+// [[ 3 4]
+//  [ 5 6]]
+# assert_eq!(format!("{d}"), "[[ 3 4]\n [ 5 6]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::add_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+rt::add_assign(&mut a, &b);
+println!("{a}");
+// [[ 11 12 13]
+//  [ 24 25 26]]
+# assert_eq!(format!("{a}"), "[[ 11 12 13]\n [ 24 25 26]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 += x2` (`__iadd__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.add(x1, x2, /, out=x1, ...)` ([`numpy.add`](https://numpy.org/doc/stable/reference/generated/numpy.add.html)); `x1 += x2` calls it with the destination as `out`
+- RSTSR: `rt::add_assign(&mut a, &b)` or `a += &b`; scalar right-hand `a += 2`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `add_assign`.
+- `add_assign` does not promote mixed-dtype operands, and there is no promoted in-place counterpart; compute with [`ext_add`](crate::tensor::operators::op_binary_common::ext_add()) into a new tensor and assign it if promotion is needed.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `AddAssign`. The out-of-place [`add`](crate::tensor::operators::op_binary_arithmetic::add()) converts scalars through `From`.
+- Boolean destinations are not supported; use [`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()) for boolean OR.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+- On the CPU reference devices, integer overflow follows Rust's checked assignment arithmetic: it panics in debug builds and wraps in release builds. The CUDA and HIP kernels perform no overflow check.
+
+For a fallible version, use [`add_assign_f`](add_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`add`](crate::tensor::operators::op_binary_arithmetic::add()) and the `+` operator: out-of-place addition.
+- [`add_with_output`](crate::tensor::operators::op_binary_arithmetic::add_with_output()): out-of-place addition written into a provided destination.
+- [`ext_add`](crate::tensor::operators::op_binary_common::ext_add()): Array-API mixed-dtype addition.
+- [`sub_assign`](crate::tensor::operators::op_binary_assign::sub_assign()), [`mul_assign`](crate::tensor::operators::op_binary_assign::mul_assign()), [`div_assign`](crate::tensor::operators::op_binary_assign::div_assign()): the other arithmetic assignments.
+
+## Variants of this function
+
+- [`add_assign_f`](add_assign_f()): fallible version.
+- Operator form: `a += b` and `a += &b`, plus the scalar form `a += 2`.
+- Out-of-place counterpart: [`add`](crate::tensor::operators::op_binary_arithmetic::add()) and `a + b`."#    ];
+   [sub_assign   ] [sub_assign_f   ] [TensorSubAssignAPI   ] [r#"Subtracts `b` from `a` in place, element-wise.
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`; operand order matters, so the operation is not commutative.
+Tensor operands must share one element type and must implement Rust's
+`SubAssign`. A scalar right-hand operand is used directly, without the `From`
+conversion of the out-of-place
+[`sub`](crate::tensor::operators::op_binary_arithmetic::sub()); for the built-in
+numeric dtypes it must therefore have the destination's element type.
+Floating-point results follow IEEE 754 (NaN propagates and infinities combine
+as usual, for example `inf - inf` is NaN; signed zeros follow the usual sign
+rules), while complex results follow complex arithmetic. For integer dtypes,
+overflow follows Rust's checked assignment arithmetic on the CPU reference
+devices (panic in debug builds, wrapping in release builds), while the CUDA
+and HIP kernels perform no overflow check. Boolean destinations are not
+supported; the element-wise boolean operations are the bitwise assignments.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination. A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source (subtrahend). A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type. A scalar right-hand operand is used directly by the destination type's `SubAssign`; for the built-in numeric dtypes it must have the destination's element type (literals infer).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust assignment operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+let b = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let mut c = a.clone();
+rt::sub_assign(&mut c, &b);
+println!("{c}");
+// [[ 9 18]
+//  [ 27 36]]
+# assert_eq!(format!("{c}"), "[[ 9 18]\n [ 27 36]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::sub_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+rt::sub_assign(&mut a, &b);
+println!("{a}");
+// [[ -9 -8 -7]
+//  [ -16 -15 -14]]
+# assert_eq!(format!("{a}"), "[[ -9 -8 -7]\n [ -16 -15 -14]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 -= x2` (`__isub__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.subtract(x1, x2, /, out=x1, ...)` ([`numpy.subtract`](https://numpy.org/doc/stable/reference/generated/numpy.subtract.html)); `x1 -= x2` calls it with the destination as `out`
+- RSTSR: `rt::sub_assign(&mut a, &b)` or `a -= &b`; scalar right-hand `a -= 2`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `sub_assign`.
+- `sub_assign` does not promote mixed-dtype operands, and there is no promoted in-place counterpart; compute with [`ext_sub`](crate::tensor::operators::op_binary_common::ext_sub()) into a new tensor and assign it if promotion is needed.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `SubAssign`. The out-of-place [`sub`](crate::tensor::operators::op_binary_arithmetic::sub()) converts scalars through `From`.
+- Boolean destinations are not supported; the element-wise boolean operations are [`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()), [`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()), and [`bitxor_assign`](crate::tensor::operators::op_binary_assign::bitxor_assign()).
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+- On the CPU reference devices, integer overflow follows Rust's checked assignment arithmetic: it panics in debug builds and wraps in release builds. The CUDA and HIP kernels perform no overflow check.
+
+For a fallible version, use [`sub_assign_f`](sub_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`sub`](crate::tensor::operators::op_binary_arithmetic::sub()) and the `-` operator: out-of-place subtraction.
+- [`sub_with_output`](crate::tensor::operators::op_binary_arithmetic::sub_with_output()): out-of-place subtraction written into a provided destination.
+- [`ext_sub`](crate::tensor::operators::op_binary_common::ext_sub()): Array-API mixed-dtype subtraction.
+- [`add_assign`](crate::tensor::operators::op_binary_assign::add_assign()), [`mul_assign`](crate::tensor::operators::op_binary_assign::mul_assign()), [`div_assign`](crate::tensor::operators::op_binary_assign::div_assign()): the other arithmetic assignments.
+
+## Variants of this function
+
+- [`sub_assign_f`](sub_assign_f()): fallible version.
+- Operator forms: `a -= b` and `a -= &b`, plus the scalar form `a -= 2`.
+- Out-of-place counterpart: [`sub`](crate::tensor::operators::op_binary_arithmetic::sub()) and `a - b`."#    ];
+   [mul_assign   ] [mul_assign_f   ] [TensorMulAssignAPI   ] [r#"Multiplies `a` by `b` in place, element-wise.
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`; this is element-wise multiplication (`a *= b`), not matrix
+multiplication (for a matrix product use
+[`matmul`](crate::tensor::linalg::matmul::matmul())). Tensor operands must share
+one element type and must implement Rust's `MulAssign`. A scalar right-hand
+operand is used directly, without the `From` conversion of the out-of-place
+[`mul`](crate::tensor::operators::op_binary_arithmetic::mul()); for the built-in
+numeric dtypes it must therefore have the destination's element type.
+Floating-point results follow IEEE 754 (NaN propagates and infinities combine
+as usual, for example `0 * inf` is NaN; signed zeros follow the usual sign
+rules), while complex results follow complex arithmetic. For integer dtypes,
+overflow follows Rust's checked assignment arithmetic on the CPU reference
+devices (panic in debug builds, wrapping in release builds), while the CUDA
+and HIP kernels perform no overflow check. Boolean destinations are not
+supported; use
+[`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign())
+for boolean AND.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination. A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source. A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type. A scalar right-hand operand is used directly by the destination type's `MulAssign`; for the built-in numeric dtypes it must have the destination's element type (literals infer).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust assignment operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+let mut c = a.clone();
+rt::mul_assign(&mut c, &b);
+println!("{c}");
+// [[ 10 40]
+//  [ 90 160]]
+# assert_eq!(format!("{c}"), "[[ 10 40]\n [ 90 160]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::mul_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+rt::mul_assign(&mut a, &b);
+println!("{a}");
+// [[ 10 20 30]
+//  [ 80 100 120]]
+# assert_eq!(format!("{a}"), "[[ 10 20 30]\n [ 80 100 120]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 *= x2` (`__imul__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.multiply(x1, x2, /, out=x1, ...)` ([`numpy.multiply`](https://numpy.org/doc/stable/reference/generated/numpy.multiply.html)); `x1 *= x2` calls it with the destination as `out`
+- RSTSR: `rt::mul_assign(&mut a, &b)` or `a *= &b`; scalar right-hand `a *= 2`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `mul_assign`.
+- `mul_assign` does not promote mixed-dtype operands, and there is no promoted in-place counterpart; compute with [`ext_mul`](crate::tensor::operators::op_binary_common::ext_mul()) into a new tensor and assign it if promotion is needed.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `MulAssign`. The out-of-place [`mul`](crate::tensor::operators::op_binary_arithmetic::mul()) converts scalars through `From`.
+- Boolean destinations are not supported; use [`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()) for boolean AND.
+- `*=` is element-wise; matrix multiplication is [`matmul`](crate::tensor::linalg::matmul::matmul()) or `%`.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+- On the CPU reference devices, integer overflow follows Rust's checked assignment arithmetic: it panics in debug builds and wraps in release builds. The CUDA and HIP kernels perform no overflow check.
+
+For a fallible version, use [`mul_assign_f`](mul_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`mul`](crate::tensor::operators::op_binary_arithmetic::mul()) and the `*` operator: out-of-place multiplication.
+- [`matmul`](crate::tensor::linalg::matmul::matmul()): matrix multiplication (the `%` operator).
+- [`ext_mul`](crate::tensor::operators::op_binary_common::ext_mul()): Array-API mixed-dtype multiplication.
+- [`add_assign`](crate::tensor::operators::op_binary_assign::add_assign()), [`sub_assign`](crate::tensor::operators::op_binary_assign::sub_assign()), [`div_assign`](crate::tensor::operators::op_binary_assign::div_assign()): the other arithmetic assignments.
+
+## Variants of this function
+
+- [`mul_assign_f`](mul_assign_f()): fallible version.
+- Operator forms: `a *= b` and `a *= &b`, plus the scalar form `a *= 2`.
+- Out-of-place counterpart: [`mul`](crate::tensor::operators::op_binary_arithmetic::mul()) and `a * b`."#    ];
+   [div_assign   ] [div_assign_f   ] [TensorDivAssignAPI   ] [r#"Divides `a` by `b` in place, element-wise.
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`. Tensor operands must share one element type and must implement
+Rust's `DivAssign`. A scalar right-hand operand is used directly, without the
+`From` conversion of the out-of-place
+[`div`](crate::tensor::operators::op_binary_arithmetic::div()); for the built-in
+numeric dtypes it must therefore have the destination's element type.
+Floating-point operands follow IEEE 754: NaN propagates, a non-zero value
+divided by zero produces an infinity, and `0 / 0` produces NaN. Complex operands
+use complex division and do not panic on a zero divisor. For integer operands
+the assignment performs integer division truncating toward zero; on the CPU
+reference devices a zero divisor and the signed `MIN / -1` case panic in debug
+and release builds, while the CUDA and HIP kernels return `0` for a zero divisor
+and yield the dividend at the operands' common computation width for signed
+`MIN / -1`. The destination keeps its element type; unlike NumPy's `/=` on
+integer arrays, no promotion to floating point happens. Boolean destinations are
+not supported.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination. A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source (divisor). A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type. A scalar right-hand operand is used directly by the destination type's `DivAssign`; for the built-in numeric dtypes it must have the destination's element type (literals infer).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust assignment operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[10.0, 20.0], [30.0, 40.0]], &device);
+let b = rt::tensor_from_nested!([[2.0, 4.0], [5.0, 8.0]], &device);
+let mut c = a.clone();
+rt::div_assign(&mut c, &b);
+println!("{c}");
+// [[ 5 5]
+//  [ 6 5]]
+# assert_eq!(format!("{c}"), "[[ 5 5]\n [ 6 5]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::div_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+rt::div_assign(&mut a, &b);
+println!("{a}");
+// [[ 1 2 3]
+//  [ 2 3 4]]
+# assert_eq!(format!("{a}"), "[[ 1 2 3]\n [ 2 3 4]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 /= x2` (`__itruediv__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.divide(x1, x2, /, out=x1, ...)` ([`numpy.divide`](https://numpy.org/doc/stable/reference/generated/numpy.divide.html)); `x1 /= x2` calls it with the destination as `out`
+- RSTSR: `rt::div_assign(&mut a, &b)` or `a /= &b`; scalar right-hand `a /= 2`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `div_assign`.
+- RSTSR `div_assign` keeps integer destinations as integers and truncates toward zero. The Array API requires an in-place operator not to change the left operand's dtype (casting when promotion changes the dtype is implementation-defined). NumPy's `/=` promotes integer operands to floating point and raises a casting error when writing back into an integer array. Cast to a floating-point dtype first when true division is intended.
+- `div_assign` does not promote mixed-dtype operands, and there is no promoted in-place counterpart; compute with [`ext_div`](crate::tensor::operators::op_binary_common::ext_div()) into a new tensor and assign it if promotion is needed.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `DivAssign`. The out-of-place [`div`](crate::tensor::operators::op_binary_arithmetic::div()) converts scalars through `From`.
+- Boolean destinations are not supported.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+- On the CPU reference devices, integer division by zero and signed `MIN / -1` panic in debug and release builds; on CUDA and HIP these cases return the sentinels described above instead of panicking.
+- Floating-point and complex division by zero does not panic: it produces an infinity or NaN.
+
+For a fallible version, use [`div_assign_f`](div_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`div`](crate::tensor::operators::op_binary_arithmetic::div()) and the `/` operator: out-of-place division.
+- [`div_with_output`](crate::tensor::operators::op_binary_arithmetic::div_with_output()): out-of-place division written into a provided destination.
+- [`ext_div`](crate::tensor::operators::op_binary_common::ext_div()): Array-API mixed-dtype division.
+- [`add_assign`](crate::tensor::operators::op_binary_assign::add_assign()), [`sub_assign`](crate::tensor::operators::op_binary_assign::sub_assign()), [`mul_assign`](crate::tensor::operators::op_binary_assign::mul_assign()): the other arithmetic assignments.
+
+## Variants of this function
+
+- [`div_assign_f`](div_assign_f()): fallible version.
+- Operator forms: `a /= b` and `a /= &b`, plus the scalar form `a /= 2`.
+- Out-of-place counterpart: [`div`](crate::tensor::operators::op_binary_arithmetic::div()) and `a / b`."#    ];
+   [rem_assign   ] [rem_assign_f   ] [TensorRemAssignAPI   ] [r#"Computes the element-wise remainder in place (`a %= b`).
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`. This is the element-wise remainder; between two tensors the
+`%` operator is matrix multiplication (see
+[`matmul`](crate::tensor::linalg::matmul::matmul())), while `%=` is this
+operation. Tensor operands must share one element type and must implement
+Rust's `RemAssign`. A scalar right-hand operand is used directly, without the
+`From` conversion of the out-of-place
+[`rem`](crate::tensor::operators::op_binary_arithmetic::rem()); for the built-in
+numeric dtypes it must therefore have the destination's element type.
+
+For floating-point dtypes on the CPU reference devices, `rem_assign` and `%=`
+keep Rust's `%` (fmod: the result takes the sign of the dividend), unlike
+NumPy's remainder, which takes the sign of the divisor, and unlike the borrowed
+forms of [`rem`](crate::tensor::operators::op_binary_arithmetic::rem()); the
+CUDA and HIP kernels use divisor-sign remainder. For integer dtypes every device
+form takes the sign of the dividend, unlike NumPy's remainder and the Array-API
+sign-of-divisor rule; on the CPU reference devices integer remainder by zero and
+signed `MIN % -1` panic in debug and release builds, while CUDA and HIP return
+`0` for both. For complex dtypes, the Gaussian remainder
+(`num::Complex` semantics) applies. `rem_assign` performs no dtype promotion and
+has no promoted in-place counterpart; cast operands to a common dtype first.
+Boolean destinations are not supported.
+
+<div class="warning">
+
+**`%=` is element-wise, while `%` is matrix multiplication**
+
+The in-place `%=` operator and `rem_assign` apply the element-wise remainder.
+The binary `%` operator between two tensors is matrix multiplication (see
+[`matmul`](crate::tensor::linalg::matmul::matmul())).
+
+</div>
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination (dividend). A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source (divisor). A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type. A scalar right-hand operand is used directly by the destination type's `RemAssign`; for the built-in numeric dtypes it must have the destination's element type (literals infer).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors. For floating-point dtypes a zero result can carry the sign of the dividend on the CPU reference devices; compare values or use `isclose` when the sign of zero matters.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust `RemAssign` operator, including `f16`/`bf16` and 128-bit integers. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[10, 21], [33, 44]], &device);
+let b = rt::tensor_from_nested!([[3, 4], [5, 7]], &device);
+let mut c = a.clone();
+rt::rem_assign(&mut c, &b);
+println!("{c}");
+// [[ 1 1]
+//  [ 3 2]]
+let mut d = a.clone();
+d %= &b;
+println!("{d}");
+// [[ 1 1]
+//  [ 3 2]]
+# assert_eq!(format!("{c}"), "[[ 1 1]\n [ 3 2]]");
+# assert_eq!(format!("{d}"), "[[ 1 1]\n [ 3 2]]");
+```
+
+On the CPU reference devices, in-place floating-point remainder keeps Rust's `%` (dividend sign), while the borrowed [`rem`](crate::tensor::operators::op_binary_arithmetic::rem()) uses divisor-sign remainder:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-5.5, 5.5], &device);
+let b = rt::tensor_from_nested!([2.0, 2.0], &device);
+println!("{}", rt::rem(&a, &b));
+// [ 0.5 1.5]
+let mut c = a.clone();
+rt::rem_assign(&mut c, &b);
+println!("{c}");
+// [ -1.5 1.5]
+# assert_eq!(format!("{}", rt::rem(&a, &b)), "[ 0.5 1.5]");
+# assert_eq!(format!("{c}"), "[ -1.5 1.5]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+let b = rt::tensor_from_nested!([2, 3], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::rem_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+let b = rt::tensor_from_nested!([2, 3], &device);
+rt::rem_assign(&mut a, &b);
+println!("{a}");
+// [[ 1 0 1]
+//  [ 2 0 1]]
+# assert_eq!(format!("{a}"), "[[ 1 0 1]\n [ 2 0 1]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 %= x2` (`__imod__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.remainder(x1, x2, /, out=x1, ...)` ([`numpy.remainder`](https://numpy.org/doc/stable/reference/generated/numpy.remainder.html)); `x1 %= x2` calls it with the destination as `out`
+- RSTSR: `rt::rem_assign(&mut a, &b)` or `a %= &b`; scalar right-hand `a %= 2`
+
+Differences from NumPy and the Array API:
+
+- `%=` is element-wise remainder; `%` between two tensors is matrix multiplication. There is no `out=` argument; `out=x1` corresponds to `rem_assign`.
+- For floating-point dtypes, the CPU reference devices keep Rust's `%` (dividend sign), unlike NumPy's divisor-sign remainder; the CUDA and HIP kernels use divisor-sign remainder.
+- For integer dtypes, every device form keeps Rust's dividend-sign `%`, so negative dividends differ from NumPy's remainder and the Array-API sign-of-divisor rule (for example `-7 rem 3` is `-1` here and `2` in NumPy).
+- `rem_assign` does not promote mixed-dtype operands, and there is no promoted in-place counterpart; cast operands to a common dtype first.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `RemAssign`. The out-of-place [`rem`](crate::tensor::operators::op_binary_arithmetic::rem()) converts scalars through `From`.
+- Boolean destinations are not supported.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+- On the CPU reference devices, integer remainder by zero and signed `MIN % -1` panic in debug and release builds; on CUDA and HIP both return `0` instead of panicking.
+- Floating-point and complex remainder by zero does not panic: for floating-point dtypes it yields NaN.
+
+For a fallible version, use [`rem_assign_f`](rem_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`rem`](crate::tensor::operators::op_binary_arithmetic::rem()) and `rem_with_output`: out-of-place element-wise remainder.
+- [`matmul`](crate::tensor::linalg::matmul::matmul()) and the `%` operator: matrix multiplication.
+- [`floor_divide`](crate::tensor::operators::op_binary_common::floor_divide()): quotient operation related to remainder.
+- [`add_assign`](crate::tensor::operators::op_binary_assign::add_assign()), [`sub_assign`](crate::tensor::operators::op_binary_assign::sub_assign()), [`mul_assign`](crate::tensor::operators::op_binary_assign::mul_assign()), [`div_assign`](crate::tensor::operators::op_binary_assign::div_assign()): the other arithmetic assignments.
+
+## Variants of this function
+
+- [`rem_assign_f`](rem_assign_f()): fallible version.
+- Operator forms: `a %= b` and `a %= &b`, plus the scalar form `a %= 2`.
+- Out-of-place counterparts: [`rem`](crate::tensor::operators::op_binary_arithmetic::rem()), [`rem_with_output`](crate::tensor::operators::op_binary_arithmetic::rem_with_output()), and the equivalent `TensorBase::rem` method.
+- The binary `%` operator is matrix multiplication, not this operation."#    ];
+   [bitor_assign ] [bitor_assign_f ] [TensorBitOrAssignAPI ] [r#"Computes the bitwise OR of `a` and `b` in place (`a |= b`).
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`. Operands must be integers or `bool`; for `bool` tensors this is
+the element-wise logical OR. There is no NaN or infinity behavior, and a zero
+integer source is the identity for the destination's bits. Tensor operands must
+share one element type and must implement Rust's `BitOrAssign`. A scalar
+right-hand operand is used directly, without the `From` conversion of the
+out-of-place
+[`bitor`](crate::tensor::operators::op_binary_arithmetic::bitor()); for the
+built-in dtypes it must therefore have the destination's element type. On the
+CPU reference devices every integer width, including `i128`/`u128`, is
+supported; the CUDA and HIP kernels cover `bool` and integers through 64 bits.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination. A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source. A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type, which must be an integer type or `bool`. A scalar right-hand operand is used directly by the destination type's `BitOrAssign`; for the built-in dtypes it must have the destination's element type (for example a `u8` source does not convert to an `i32` destination).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept `bool` and every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover `bool` and integers through 64 bits; `i128`/`u128` and all floating-point or complex types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+let mut c = a.clone();
+rt::bitor_assign(&mut c, &b);
+println!("{c}");
+// [[ 12 14]
+//  [ 7 7]]
+# assert_eq!(format!("{c}"), "[[ 12 14]\n [ 7 7]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::bitor_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+rt::bitor_assign(&mut a, &b);
+println!("{a}");
+// [[ 1 3 3]
+//  [ 6 7 6]]
+# assert_eq!(format!("{a}"), "[[ 1 3 3]\n [ 6 7 6]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 |= x2` (`__ior__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.bitwise_or(x1, x2, /, out=x1, ...)` ([`numpy.bitwise_or`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_or.html)); `x1 |= x2` calls it with the destination as `out`
+- RSTSR: `rt::bitor_assign(&mut a, &b)` or `a |= &b`; scalar right-hand `a |= 8`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `bitor_assign`.
+- `bitor_assign` does not promote mixed integer widths, and there is no promoted in-place counterpart; compute with [`ext_bitor`](crate::tensor::operators::op_binary_common::ext_bitor()) into a new tensor and assign it if promotion is needed.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `BitOrAssign`. The out-of-place [`bitor`](crate::tensor::operators::op_binary_arithmetic::bitor()) converts scalars through `From`.
+- `bool` destinations are accepted; `i128`/`u128` are available on CPU devices but not on CUDA or HIP.
+- `|=` is element-wise bitwise OR, not short-circuit logical OR.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+
+For a fallible version, use [`bitor_assign_f`](bitor_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`bitor`](crate::tensor::operators::op_binary_arithmetic::bitor()) and the `|` operator: out-of-place bitwise OR.
+- [`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()) and [`bitxor_assign`](crate::tensor::operators::op_binary_assign::bitxor_assign()): the other bitwise assignments.
+- [`ext_bitor`](crate::tensor::operators::op_binary_common::ext_bitor()): Array-API mixed-dtype bitwise OR.
+
+## Variants of this function
+
+- [`bitor_assign_f`](bitor_assign_f()): fallible version.
+- Operator forms: `a |= b` and `a |= &b`, plus the scalar form `a |= 8`.
+- Out-of-place counterpart: [`bitor`](crate::tensor::operators::op_binary_arithmetic::bitor()) and `a | b`."#    ];
+   [bitand_assign] [bitand_assign_f] [TensorBitAndAssignAPI] [r#"Computes the bitwise AND of `a` and `b` in place (`a &= b`).
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`. Operands must be integers or `bool`; for `bool` tensors this is
+the element-wise logical AND. There is no NaN or infinity behavior, and a zero
+integer source masks all bits of the destination. Tensor operands must share
+one element type and must implement Rust's `BitAndAssign`. A scalar right-hand
+operand is used directly, without the `From` conversion of the out-of-place
+[`bitand`](crate::tensor::operators::op_binary_arithmetic::bitand()); for the
+built-in dtypes it must therefore have the destination's element type. On the
+CPU reference devices every integer width, including `i128`/`u128`, is
+supported; the CUDA and HIP kernels cover `bool` and integers through 64 bits.
+For the non-shift bitwise operations without a destination, see
+[`bitand`](crate::tensor::operators::op_binary_arithmetic::bitand()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination. A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source. A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type, which must be an integer type or `bool`. A scalar right-hand operand is used directly by the destination type's `BitAndAssign`; for the built-in dtypes it must have the destination's element type (for example a `u8` source does not convert to an `i32` destination).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept `bool` and every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover `bool` and integers through 64 bits; `i128`/`u128` and all floating-point or complex types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+let mut c = a.clone();
+rt::bitand_assign(&mut c, &b);
+println!("{c}");
+// [[ 4 2]
+//  [ 1 1]]
+# assert_eq!(format!("{c}"), "[[ 4 2]\n [ 1 1]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::bitand_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+rt::bitand_assign(&mut a, &b);
+println!("{a}");
+// [[ 1 0 1]
+//  [ 0 0 2]]
+# assert_eq!(format!("{a}"), "[[ 1 0 1]\n [ 0 0 2]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 &= x2` (`__iand__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.bitwise_and(x1, x2, /, out=x1, ...)` ([`numpy.bitwise_and`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_and.html)); `x1 &= x2` calls it with the destination as `out`
+- RSTSR: `rt::bitand_assign(&mut a, &b)` or `a &= &b`; scalar right-hand `a &= 7`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `bitand_assign`.
+- `bitand_assign` does not promote mixed integer widths, and there is no promoted in-place counterpart; compute with [`ext_bitand`](crate::tensor::operators::op_binary_common::ext_bitand()) into a new tensor and assign it if promotion is needed.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `BitAndAssign`. The out-of-place [`bitand`](crate::tensor::operators::op_binary_arithmetic::bitand()) converts scalars through `From`.
+- `bool` destinations are accepted; `i128`/`u128` are available on CPU devices but not on CUDA or HIP.
+- `&=` is element-wise bitwise AND, not short-circuit logical AND.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+
+For a fallible version, use [`bitand_assign_f`](bitand_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`bitand`](crate::tensor::operators::op_binary_arithmetic::bitand()) and the `&` operator: out-of-place bitwise AND.
+- [`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()) and [`bitxor_assign`](crate::tensor::operators::op_binary_assign::bitxor_assign()): the other bitwise assignments.
+- [`ext_bitand`](crate::tensor::operators::op_binary_common::ext_bitand()): Array-API mixed-dtype bitwise AND.
+
+## Variants of this function
+
+- [`bitand_assign_f`](bitand_assign_f()): fallible version.
+- Operator forms: `a &= b` and `a &= &b`, plus the scalar form `a &= 7`.
+- Out-of-place counterpart: [`bitand`](crate::tensor::operators::op_binary_arithmetic::bitand()) and `a & b`."#    ];
+   [bitxor_assign] [bitxor_assign_f] [TensorBitXorAssignAPI] [r#"Computes the bitwise XOR of `a` and `b` in place (`a ^= b`).
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`. Operands must be integers or `bool`; for `bool` tensors this is
+the element-wise logical XOR. There is no NaN or infinity behavior; a zero
+integer source is the identity, and XOR with itself clears the destination.
+Tensor operands must share one element type and must implement Rust's
+`BitXorAssign`. A scalar right-hand operand is used directly, without the `From`
+conversion of the out-of-place
+[`bitxor`](crate::tensor::operators::op_binary_arithmetic::bitxor()); for the
+built-in dtypes it must therefore have the destination's element type. On the
+CPU reference devices every integer width, including `i128`/`u128`, is
+supported; the CUDA and HIP kernels cover `bool` and integers through 64 bits.
+`^=` is bitwise XOR, not exponentiation.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination. A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. `a` is overwritten in place.
+- `b`: source. A tensor (reference or value) whose shape broadcasts to the shape of `a`, or a scalar. A tensor operand must have the destination's element type, which must be an integer type or `bool`. A scalar right-hand operand is used directly by the destination type's `BitXorAssign`; for the built-in dtypes it must have the destination's element type (for example a `u8` source does not convert to an `i32` destination).
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept `bool` and every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover `bool` and integers through 64 bits; `i128`/`u128` and all floating-point or complex types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+let mut c = a.clone();
+rt::bitxor_assign(&mut c, &b);
+println!("{c}");
+// [[ 8 12]
+//  [ 6 6]]
+# assert_eq!(format!("{c}"), "[[ 8 12]\n [ 6 6]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::bitxor_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+rt::bitxor_assign(&mut a, &b);
+println!("{a}");
+// [[ 0 3 2]
+//  [ 6 7 4]]
+# assert_eq!(format!("{a}"), "[[ 0 3 2]\n [ 6 7 4]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 ^= x2` (`__ixor__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.bitwise_xor(x1, x2, /, out=x1, ...)` ([`numpy.bitwise_xor`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_xor.html)); `x1 ^= x2` calls it with the destination as `out`
+- RSTSR: `rt::bitxor_assign(&mut a, &b)` or `a ^= &b`; scalar right-hand `a ^= 5`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `bitxor_assign`.
+- `bitxor_assign` does not promote mixed integer widths, and there is no promoted in-place counterpart; compute with [`ext_bitxor`](crate::tensor::operators::op_binary_common::ext_bitxor()) into a new tensor and assign it if promotion is needed.
+- Scalar right-hand operands are not converted through `From`; they must be accepted directly by the destination element type's `BitXorAssign`. The out-of-place [`bitxor`](crate::tensor::operators::op_binary_arithmetic::bitxor()) converts scalars through `From`.
+- `bool` destinations are accepted; `i128`/`u128` are available on CPU devices but not on CUDA or HIP.
+- `^=` is bitwise XOR, not exponentiation; use [`pow`](crate::tensor::operators::op_binary_common::pow()) out of place and assign the result for powers.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+
+For a fallible version, use [`bitxor_assign_f`](bitxor_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`bitxor`](crate::tensor::operators::op_binary_arithmetic::bitxor()) and the `^` operator: out-of-place bitwise XOR.
+- [`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()) and [`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()): the other bitwise assignments.
+- [`ext_bitxor`](crate::tensor::operators::op_binary_common::ext_bitxor()): Array-API mixed-dtype bitwise XOR.
+- [`pow`](crate::tensor::operators::op_binary_common::pow()): exponentiation.
+
+## Variants of this function
+
+- [`bitxor_assign_f`](bitxor_assign_f()): fallible version.
+- Operator forms: `a ^= b` and `a ^= &b`, plus the scalar form `a ^= 5`.
+- Out-of-place counterpart: [`bitxor`](crate::tensor::operators::op_binary_arithmetic::bitxor()) and `a ^ b`."#    ];
+   [shl_assign   ] [shl_assign_f   ] [TensorShlAssignAPI   ] [r#"Shifts `a` left by `b` in place (`a <<= b`), element-wise.
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`. Both operands must be integers, and the destination keeps its
+element type. The shift count may be an integer tensor or scalar with a
+different integer type than the destination; a tensor count is used in its own
+width, and a scalar count is used directly by the destination type's
+`ShlAssign` (no `From` conversion), so for the built-in integer dtypes any
+integer count type is accepted. A zero count leaves `a` unchanged, and there is
+no NaN or infinity behavior. For a count at or above the destination's bit
+width, or a negative signed count, the CPU reference devices follow Rust's
+shift-assignment operator: panic in debug builds and mask the count modulo the
+bit width in release builds. The CUDA and HIP kernels mask the count to the
+element width in every build profile. The Array-API boundary rule (a left shift
+by at least the bit width yields zero) and mixed-dtype promotion for both
+operands are provided by
+[`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination (value to shift). A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. Its element type must be an integer type and must implement Rust's `ShlAssign`.
+- `b`: source (shift count): an integer tensor (reference or value) whose shape broadcasts to the shape of `a`, or an integer scalar. A tensor count may have a different integer width than `a`; a scalar count is used directly by the destination type's `ShlAssign`, so for the built-in integer dtypes any integer scalar type is accepted, while non-integer scalars are not.
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover integers through 64 bits; `i128`/`u128` and all non-integer types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [4, 8]], &device);
+let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+let mut c = a.clone();
+rt::shl_assign(&mut c, &b);
+println!("{c}");
+// [[ 2 8]
+//  [ 8 32]]
+# assert_eq!(format!("{c}"), "[[ 2 8]\n [ 8 32]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::shl_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+rt::shl_assign(&mut a, &b);
+println!("{a}");
+// [[ 2 4 6]
+//  [ 16 20 24]]
+# assert_eq!(format!("{a}"), "[[ 2 4 6]\n [ 16 20 24]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 <<= x2` (`__ilshift__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.left_shift(x1, x2, /, out=x1, ...)` ([`numpy.left_shift`](https://numpy.org/doc/stable/reference/generated/numpy.left_shift.html)); `x1 <<= x2` calls it with the destination as `out`
+- RSTSR: `rt::shl_assign(&mut a, &b)` or `a <<= &b`; scalar right-hand `a <<= 2`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `shl_assign`.
+- Out-of-range counts: NumPy and the Array API yield `0` for a left shift by at least the bit width. RSTSR's `<<=` follows Rust instead (debug panic on CPU, masked count in release CPU builds and on CUDA/HIP); use [`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()) out of place for the Array-API boundary rule.
+- `shl_assign` does not promote a mixed-dtype pair; a tensor count may keep its own integer width, and a scalar count is used directly by `ShlAssign` instead of being converted through `From`. The Array-API promoted form is [`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()).
+- Boolean, floating-point, and complex operands are not accepted.
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+- On the CPU reference devices, a shift count at or above the destination's bit width, or a negative signed count, panics in debug builds; in release builds the count is masked. The CUDA and HIP kernels mask the count in every build profile and do not panic.
+
+For a fallible version, use [`shl_assign_f`](shl_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`shl`](crate::tensor::operators::op_binary_arithmetic::shl()) and the `<<` operator: out-of-place left shift.
+- [`shr_assign`](crate::tensor::operators::op_binary_assign::shr_assign()) and the `>>=` operator: in-place right shift.
+- [`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()): Array-API mixed-dtype left shift with the boundary rule.
+- [`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()), [`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()), [`bitxor_assign`](crate::tensor::operators::op_binary_assign::bitxor_assign()): the non-shift bitwise assignments.
+
+## Variants of this function
+
+- [`shl_assign_f`](shl_assign_f()): fallible version.
+- Operator forms: `a <<= b` and `a <<= &b`, plus the scalar form `a <<= 2` (any integer scalar type is accepted for built-in integer destinations).
+- Out-of-place counterpart: [`shl`](crate::tensor::operators::op_binary_arithmetic::shl()) and `a << b`."#    ];
+   [shr_assign   ] [shr_assign_f   ] [TensorShrAssignAPI   ] [r#"Shifts `a` right by `b` in place (`a >>= b`), element-wise.
+
+The right-hand operand is broadcast against the destination and the result
+overwrites `a`. Both operands must be integers, and the destination keeps its
+element type; signed values shift arithmetically with sign fill while unsigned
+values shift logically. The shift count may be an integer tensor or scalar with
+a different integer type than the destination; a tensor count is used in its
+own width, and a scalar count is used directly by the destination type's
+`ShrAssign` (no `From` conversion), so for the built-in integer dtypes any
+integer count type is accepted. A zero count leaves `a` unchanged, and there is
+no NaN or infinity behavior. For a count at or above the destination's bit
+width, or a negative signed count, the CPU reference devices follow Rust's
+shift-assignment operator: panic in debug builds and mask the count modulo the
+bit width in release builds. The CUDA and HIP kernels mask the count to the
+element width in every build profile. The Array-API boundary rule (a right shift
+by at least the bit width saturates to the sign) and mixed-dtype promotion for
+both operands are provided by
+[`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; `b` is broadcast to the destination shape from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: destination (value to shift). A mutable writable tensor such as `&mut Tensor`, `&mut TensorViewMut`, or `&mut TensorAny`. Its shape is fixed: the broadcast shape of `a` and `b` must equal the shape of `a`, and the destination must not have a broadcasted (stride-zero) layout, because writing through it would alias elements. Its element type must be an integer type and must implement Rust's `ShrAssign`.
+- `b`: source (shift count): an integer tensor (reference or value) whose shape broadcasts to the shape of `a`, or an integer scalar. A tensor count may have a different integer width than `a`; a scalar count is used directly by the destination type's `ShrAssign`, so for the built-in integer dtypes any integer scalar type is accepted, while non-integer scalars are not.
+- At least one operand must be a tensor; the destination is always a tensor.
+
+# Returns
+
+- `()`; the element buffer of `a` is updated in place and no result tensor is allocated. A tensor passed as `b` is only read, so an owned `b` passed by value keeps its value. Device, shape, and broadcasted-destination validation happens before the kernel runs, leaving `a` unchanged on those errors.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover integers through 64 bits; `i128`/`u128` and all non-integer types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[8, 16], [32, 64]], &device);
+let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+let mut c = a.clone();
+rt::shr_assign(&mut c, &b);
+println!("{c}");
+// [[ 4 4]
+//  [ 16 16]]
+# assert_eq!(format!("{c}"), "[[ 4 4]\n [ 16 16]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional source of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let mut a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::shr_assign_f(&mut a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let mut a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+rt::shr_assign(&mut a, &b);
+println!("{a}");
+// [[ 4 8 12]
+//  [ 8 10 12]]
+# assert_eq!(format!("{a}"), "[[ 4 8 12]\n [ 8 10 12]]");
+```
+
+# Notes of API accordance
+
+- Array-API: in-place operator `x1 >>= x2` (`__irshift__`) ([array object](https://data-apis.org/array-api/latest/API_specification/array_object.html))
+- NumPy: `numpy.right_shift(x1, x2, /, out=x1, ...)` ([`numpy.right_shift`](https://numpy.org/doc/stable/reference/generated/numpy.right_shift.html)); `x1 >>= x2` calls it with the destination as `out`
+- RSTSR: `rt::shr_assign(&mut a, &b)` or `a >>= &b`; scalar right-hand `a >>= 2`
+
+Differences from NumPy and the Array API:
+
+- The operation is in-place only: the destination shape is fixed and `b` broadcasts into it. There is no `out=` argument; `out=x1` corresponds to `shr_assign`.
+- Out-of-range counts: NumPy and the Array API saturate a right shift by at least the bit width to the sign (`-1` for negative values, `0` for non-negative values). RSTSR's `>>=` follows Rust instead (debug panic on CPU, masked count in release CPU builds and on CUDA/HIP); use [`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()) out of place for the Array-API boundary rule.
+- `shr_assign` does not promote a mixed-dtype pair; a tensor count may keep its own integer width, and a scalar count is used directly by `ShrAssign` instead of being converted through `From`. The Array-API promoted form is [`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()).
+- Boolean, floating-point, and complex operands are not accepted. Signed destinations shift arithmetically (sign fill).
+- There is no `where=`, `dtype=`, or `casting=` argument.
+
+# Panics
+
+- Panics if `a` and `b` are on different devices.
+- Panics if `b` cannot be broadcast to the shape of `a` under the current default order (see the notice above).
+- Panics if `a` has a broadcasted (stride-zero) layout.
+- Panics if the device returns an error.
+- On the CPU reference devices, a shift count at or above the destination's bit width, or a negative signed count, panics in debug builds; in release builds the count is masked. The CUDA and HIP kernels mask the count in every build profile and do not panic.
+
+For a fallible version, use [`shr_assign_f`](shr_assign_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`shr`](crate::tensor::operators::op_binary_arithmetic::shr()) and the `>>` operator: out-of-place right shift.
+- [`shl_assign`](crate::tensor::operators::op_binary_assign::shl_assign()) and the `<<=` operator: in-place left shift.
+- [`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()): Array-API mixed-dtype right shift with the boundary rule.
+- [`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()), [`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()), [`bitxor_assign`](crate::tensor::operators::op_binary_assign::bitxor_assign()): the non-shift bitwise assignments.
+
+## Variants of this function
+
+- [`shr_assign_f`](shr_assign_f()): fallible version.
+- Operator forms: `a >>= b` and `a >>= &b`, plus the scalar form `a >>= 2` (any integer scalar type is accepted for built-in integer destinations).
+- Out-of-place counterpart: [`shr`](crate::tensor::operators::op_binary_arithmetic::shr()) and `a >> b`."#    ];
 )]
+#[doc = docstr]
 pub fn op<TRA, TRB>(a: TRA, b: TRB)
 where
     TRA: TensorOpAPI<TRB>,

@@ -79,6 +79,18 @@ type LstsqF64 = LstsqResult<
     Tensor<usize, DeviceOpenBLAS, IxD>,
     Tensor<f64, DeviceOpenBLAS, IxD>,
 >;
+type LstsqF32 = LstsqResult<
+    Tensor<f32, DeviceOpenBLAS, IxD>,
+    Tensor<f32, DeviceOpenBLAS, IxD>,
+    Tensor<usize, DeviceOpenBLAS, IxD>,
+    Tensor<f32, DeviceOpenBLAS, IxD>,
+>;
+type LstsqC64 = LstsqResult<
+    Tensor<num::Complex<f64>, DeviceOpenBLAS, IxD>,
+    Tensor<f64, DeviceOpenBLAS, IxD>,
+    Tensor<usize, DeviceOpenBLAS, IxD>,
+    Tensor<f64, DeviceOpenBLAS, IxD>,
+>;
 
 mod doc_lstsq {
     use super::*;
@@ -297,7 +309,8 @@ mod doc_lstsq {
         println!("default rank:\n{}", r_def.rank);
         assert_eq!(format!("{}", r_def.rank), "3");
         assert_residual_vector!(a, b, r_def.x, r_def.residuals, 1e-9);
-        assert!(4.0 * f64::EPSILON < 1e-4, "the default cutoff keeps 1e-4");
+        let default_cutoff = 4.0 * f64::EPSILON;
+        assert!(default_cutoff < 1e-4, "the default cutoff keeps 1e-4");
 
         // explicit cutoffs: `s <= rcond * s_max` is dropped and residuals become NaN
         let r_1e3 = rt::linalg::lstsq((&a, &b, 1e-3));
@@ -966,12 +979,7 @@ mod doc_lstsq {
         // f32: `x`, `residuals` and `s` are f32, `rank` is still usize
         let a32 = rt::asarray((vec![2.0_f32, 0.0, 0.0, 1.0, 0.0, 0.0], [3, 2].c(), &device));
         let b32 = rt::asarray((vec![4.0_f32, -2.0, 3.0, 1.0, 5.0, 1.0], [3, 2].c(), &device));
-        let r32: LstsqResult<
-            Tensor<f32, DeviceOpenBLAS, IxD>,
-            Tensor<f32, DeviceOpenBLAS, IxD>,
-            Tensor<usize, DeviceOpenBLAS, IxD>,
-            Tensor<f32, DeviceOpenBLAS, IxD>,
-        > = rt::linalg::lstsq((&a32, &b32));
+        let r32: LstsqF32 = rt::linalg::lstsq((&a32, &b32));
         println!("f32 x:\n{}", r32.x);
         assert_eq!(format!("{}", r32.x), "[[ 2 -1]\n [ 3 1]]");
         println!("f32 residuals:\n{}", r32.residuals);
@@ -1045,12 +1053,7 @@ mod doc_lstsq {
             [3, 2].c(),
             &device,
         ));
-        let r_c: LstsqResult<
-            Tensor<num::Complex<f64>, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<usize, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-        > = rt::linalg::lstsq((&a_c, &b_c));
+        let r_c: LstsqC64 = rt::linalg::lstsq((&a_c, &b_c));
         println!("c64 residuals:\n{}", r_c.residuals);
         assert_eq!(format!("{}", r_c.residuals), "[ 25 1]");
         println!("c64 s:\n{}", r_c.s);

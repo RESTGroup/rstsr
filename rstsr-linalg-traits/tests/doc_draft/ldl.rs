@@ -82,6 +82,11 @@ fn check_small_ldl(
     assert!(rt::allclose(&prod, &av, Some(1e-12)), "A = lu @ d @ luᵀ failed");
 }
 
+/// `f64` tensor on OpenBLAS with dynamic dims.
+type OpenF64IxD = Tensor<f64, DeviceOpenBLAS, IxD>;
+/// `usize` tensor on OpenBLAS with dynamic dims.
+type OpenUsizeIxD = Tensor<usize, DeviceOpenBLAS, IxD>;
+
 mod doc_ldl {
     use super::*;
 
@@ -118,11 +123,7 @@ mod doc_ldl {
         assert_ne!(result.d.storage().as_ptr(), a.storage().as_ptr());
 
         // tuple conversions both ways
-        let (lu, d, perm): (
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<usize, DeviceOpenBLAS, IxD>,
-        ) = result.into();
+        let (lu, d, perm): (OpenF64IxD, OpenF64IxD, OpenUsizeIxD) = result.into();
         let rebuilt = LdlResult::from((lu, d, perm));
         println!("rebuilt lu:\n{}", rebuilt.lu);
         assert_eq!(format!("{}", rebuilt.lu), "[[ 1 0 0]\n [ 0.5 1 0]\n [ 0 0.5 1]]");

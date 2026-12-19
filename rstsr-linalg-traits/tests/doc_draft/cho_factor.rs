@@ -77,9 +77,8 @@ mod doc_cho_factor {
         // read-only input is untouched, the output is fresh and cleaned
         assert_allclose!(&a, &rt::asarray((SPD2.to_vec(), [2, 2].c(), &device)), 0.0);
         assert_ne!(factors.c.storage().as_ptr(), a.storage().as_ptr());
-        for (i, j) in [(0usize, 1usize)] {
-            assert_eq!(factors.c[[i, j]], 0.0, "the other triangle is cleaned");
-        }
+        let (i, j) = (0usize, 1usize);
+        assert_eq!(factors.c[[i, j]], 0.0, "the other triangle is cleaned");
         assert_eq!(factors_u.c[[1, 0]], 0.0, "the other triangle is cleaned (Upper)");
 
         // the result converts to and from `(c, uplo)` in both directions

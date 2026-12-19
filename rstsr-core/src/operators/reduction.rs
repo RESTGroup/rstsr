@@ -1,3 +1,5 @@
+//! Device reduction traits: sum, min, max, prod, mean, var/std, norms,
+//! arg-reductions, all/any, allclose, custom reductions, and cumulative scans.
 use crate::prelude_dev::*;
 
 #[allow(clippy::type_complexity)]

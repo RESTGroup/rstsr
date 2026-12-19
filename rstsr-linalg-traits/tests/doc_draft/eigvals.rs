@@ -225,7 +225,7 @@ mod doc_eigvals {
         println!("mutable in-order eigenvalues:\n{w}");
         assert_eq!(format!("{w}"), "[ -0.3722813232690143+0i 5.372281323269014+0i]");
         assert_ne!(w.storage().as_ptr() as usize, m_ptr);
-        let changed = format!("{}", &m) != format!("{}", &a_before);
+        let changed = format!("{}", m) != format!("{}", a_before);
         let line = format!("mutable in-order input changed: {changed}");
         println!("{line}");
         assert_eq!(line, "mutable in-order input changed: true");
@@ -547,8 +547,8 @@ mod doc_eigvals {
         assert_eq!(format!("{w}"), "[ -0.2122144504490262+0i 4.712214450449024+0i]");
         assert_ne!(w.storage().as_ptr() as usize, am_ptr);
         assert_ne!(w.storage().as_ptr() as usize, bm_ptr);
-        let a_changed = format!("{}", &am) != format!("{}", &ag);
-        let b_changed = format!("{}", &bm) != format!("{}", &bg);
+        let a_changed = format!("{}", am) != format!("{}", ag);
+        let b_changed = format!("{}", bm) != format!("{}", bg);
         let changed = format!("generalized mutable inputs overwritten: a={a_changed} b={b_changed}");
         println!("{changed}");
         assert_eq!(changed, "generalized mutable inputs overwritten: a=true b=true");

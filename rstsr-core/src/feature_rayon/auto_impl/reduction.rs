@@ -1,3 +1,5 @@
+//! Reduction device impls for [`DeviceRayonAutoImpl`],
+//! the rayon-backed device alias used by `DeviceFaer` and the CPU BLAS crates.
 use crate::prelude_dev::*;
 use core::ops::{Add, Mul};
 use num::complex::ComplexFloat;

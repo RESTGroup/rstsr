@@ -1,3 +1,4 @@
+//! Module declarations for the shared rayon-backed device implementations.
 pub mod adv_indexing;
 pub mod array_indexing;
 pub mod assignment;

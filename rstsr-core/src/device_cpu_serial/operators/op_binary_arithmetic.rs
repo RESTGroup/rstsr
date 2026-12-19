@@ -1,3 +1,5 @@
+//! Serial CPU device impls for in-place and consume-form arithmetic and bitwise
+//! operations, plus unary neg/not and `OpPositiveAPI`.
 use crate::prelude_dev::*;
 use core::mem::transmute;
 

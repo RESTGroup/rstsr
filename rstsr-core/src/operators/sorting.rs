@@ -9,6 +9,8 @@ use crate::prelude_dev::*;
 ///
 /// Mirrors [`ReduceArgs`]-style conversion ergonomics: `()` gives the defaults
 /// (`axis = -1`, ascending, stable), and tuples override individual fields.
+/// The accepted spellings are enumerated on [`sort`] and [`argsort`], which own
+/// the call-form contract; this type owns the field defaults.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SortArgs {
     /// Axis to sort along (negative counts from the back); default `-1`.

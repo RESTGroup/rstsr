@@ -506,7 +506,7 @@ mod doc_logm {
         let xo = expect_real!(ro);
         println!("owned output fresh: {}", xo.storage().as_ptr() != old_ptr);
         assert_ne!(xo.storage().as_ptr(), old_ptr);
-        assert!(rt::allclose(&rt::linalg::expm(&xo), &a, Some(1e-12)));
+        assert!(rt::allclose(rt::linalg::expm(&xo), &a, Some(1e-12)));
 
         // column-major device in-order `.f()` mutable view: only read
         let mut dev_col = DeviceOpenBLAS::default();
@@ -526,7 +526,7 @@ mod doc_logm {
         assert!(rt::allclose(&mc, &acol_before, Some(0.0)));
         println!("col mutable output fresh: {}", xmc.storage().as_ptr() != mc_ptr);
         assert_ne!(xmc.storage().as_ptr(), mc_ptr);
-        assert!(rt::allclose(&rt::linalg::expm(&xmc), &acol, Some(1e-12)));
+        assert!(rt::allclose(rt::linalg::expm(&xmc), &acol, Some(1e-12)));
 
         // error path: a singular in-order mutable view is rejected without a write
         let mut sm = rt::asarray((vec![1.0_f64, 2.0, 0.0, 0.0], [2, 2].c(), &device));

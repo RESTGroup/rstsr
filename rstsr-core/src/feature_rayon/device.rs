@@ -1,3 +1,4 @@
+//! The `DeviceRayonAPI` trait and `DeviceCpuRayon`, the base device that owns a thread pool.
 use crate::prelude_dev::*;
 
 extern crate alloc;

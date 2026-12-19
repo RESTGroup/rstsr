@@ -49,30 +49,43 @@ where
 /// to zero (`!= 0`; booleans: `true`; complex: either component nonzero;
 /// NaN is nonzero). The k-th tensor holds the k-th coordinate of each
 /// nonzero element, in the device default order visit sequence. All index
-/// tensors have dtype [`usize`] and equal (data-dependent) lengths; a 0-d
+/// tensors have dtype [`usize`] and equal (data-dependent) lengths; an
+/// all-zero or empty input returns one empty tensor per dimension, and a 0-d
 /// input raises (there is no axis to index).
 ///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// The element visit order follows the device default order — row-major under
-/// [`RowMajor`], column-major under [`ColMajor`] (the `reshape(-1)` order) —
-/// so the coordinate sequences may differ between the two orders. The memory
-/// arrangement of the new tensors follows the device default order as well.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
 ///
 /// </div>
 ///
-/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+/// The coordinate sequence follows the device default order, the `reshape(-1)`
+/// order: row-major under [`RowMajor`], column-major under [`ColMajor`], so the
+/// same tensor can give different coordinate sequences under the two orders.
+/// The returned index tensors are freshly allocated contiguous 1-D [`usize`]
+/// tensors with offset 0, one per dimension. See
+/// [`order_semantics`](crate::order_semantics).
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor (ndim ≥ 1, any dtype).
+/// - `tensor`: any tensor view of the element type `T`, with at least one dimension and any dtype
+///   the device supports (see `# Device support`).
 ///
 /// # Returns
 ///
-/// - `Vec<[Tensor<usize, B, IxD>][Tensor]>`: one coordinate tensor per dimension, each 1-D of
-///   length = the number of nonzero elements.
+/// - A [`Vec`] of [`Tensor<usize, B, IxD>`][`Tensor`]: one coordinate tensor per dimension, each
+///   1-D with the length of the nonzero count.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed
+/// implementation), and by the CUDA and HIP device crates. The CPU devices
+/// accept any element type with `ExtZero` and [`PartialEq`], which includes `bool`, the integers
+/// through `i128`/`u128`, the floats, `f16`/`bf16`, and the complex pairs; CUDA and HIP accept
+/// their comparable dtype set, which excludes `i128`/`u128`.
 ///
 /// # Examples
 ///
@@ -92,20 +105,13 @@ where
 ///
 /// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// The coordinate sequence follows the device default order visit:
+/// The same tensor under the other device default order visits its elements in
+/// the column-major sequence:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([[1, 0, 2], [0, 3, 0]], &device);
-/// let coords = rt::nonzero(&a);
-/// println!("{}", coords[0]);
-/// // [ 0 0 1]
-/// println!("{}", coords[1]);
-/// // [ 0 2 1]
-///
-/// device.set_default_order(ColMajor);
+/// # device.set_default_order(ColMajor);
 /// let a = rt::tensor_from_nested!([[1, 0, 2], [0, 3, 0]], &device);
 /// let coords = rt::nonzero(&a);
 /// println!("{}", coords[0]);
@@ -119,12 +125,17 @@ where
 /// # Notes of API accordance
 ///
 /// - Array-API: `nonzero(x, /)` returning a tuple of rank(`x`) index arrays ([`nonzero`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.nonzero.html))
-/// - NumPy: `numpy.nonzero(x)`
+/// - NumPy: `numpy.nonzero(x)` ([`numpy.nonzero`](https://numpy.org/doc/stable/reference/generated/numpy.nonzero.html))
 /// - RSTSR: `rt::nonzero(tensor)` (a `Vec` of tensors; the python wrapper builds the tuple)
+///
+/// Deviation from NumPy: the coordinate sequence follows the device default order, so it matches
+/// NumPy's row-major sequence under [`RowMajor`] and is the column-major visit order under
+/// [`ColMajor`]. The return container is a [`Vec`] and the index dtype is [`usize`], while NumPy
+/// returns a tuple of `intp` arrays. A 0-d input raises in both.
 ///
 /// # Panics
 ///
-/// - Panics if the input is 0-dimensional.
+/// - Panics if the input is 0-dimensional or if the device returns an error.
 ///
 /// For a fallible version, use [`nonzero_f`].
 ///

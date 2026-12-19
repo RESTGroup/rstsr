@@ -1,3 +1,5 @@
+//! Common two-argument device traits (atan2, copysign, comparisons, pow,
+//! log_add_exp, nextafter, ext ops) and `OpIsCloseAPI`.
 use crate::prelude_dev::*;
 
 #[duplicate_item(

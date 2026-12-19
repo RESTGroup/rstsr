@@ -6,6 +6,9 @@ use core::mem::transmute;
 
 /* #region op_func */
 
+/// Applies `f` element-wise over two broadcast operands into the output buffer `c`.
+///
+/// See also [`crate::tensor::map_elementwise`].
 pub fn op_mutc_refa_refb_func<DA, DB, DC, TA, TB, TC, B, F>(
     mut c: impl TensorViewMutAPI<Type = TC, Backend = B, Dim = DC>,
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,
@@ -49,6 +52,9 @@ where
     device.op_mutc_refa_refb_func(c_raw_mut, &lc_b, a.raw(), &la_b, b.raw(), &lb_b, f)
 }
 
+/// Applies `f` element-wise over two broadcast operands and returns the result.
+///
+/// See also [`crate::tensor::map_elementwise`].
 pub fn op_refa_refb_func<DA, DB, DC, TA, TB, TC, B, F>(
     a: impl TensorViewAPI<Type = TA, Backend = B, Dim = DA>,
     b: impl TensorViewAPI<Type = TB, Backend = B, Dim = DB>,
@@ -91,6 +97,9 @@ where
     Tensor::new_f(storage_c, lc)
 }
 
+/// Applies `f` element-wise over one operand into the output buffer `a`.
+///
+/// See also [`crate::tensor::map_elementwise`].
 pub fn op_muta_refb_func<DA, DB, TA, TB, B, F>(
     mut a: impl TensorViewMutAPI<Type = TA, Backend = B, Dim = DA>,
     b: impl TensorViewAPI<Type = TB, Backend = B, Dim = DB>,
@@ -128,6 +137,9 @@ where
     device.op_muta_refb_func(a_raw_mut, &la_b, b.raw(), &lb_b, f)
 }
 
+/// Applies `f` element-wise in place over the buffer `a`.
+///
+/// See also [`crate::tensor::map_elementwise`].
 pub fn op_muta_func<T, D, B, F>(mut a: impl TensorViewMutAPI<Type = T, Backend = B, Dim = D>, f: &mut F) -> Result<()>
 where
     D: DimAPI,

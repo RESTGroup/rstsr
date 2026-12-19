@@ -1,4 +1,9 @@
+//! Facade prelude of rstsr: re-exports the `rstsr-core` prelude and the optional member crates,
+//! grouped as `rstsr_traits`, `rstsr_structs`, `rstsr_funcs`, and `rstsr_macros` plus `rt`.
+
 pub mod rstsr_traits {
+    //! Re-exports the core API traits and, per enabled feature, the member crates' trait
+    //! namespaces.
     pub use rstsr_core::prelude::rstsr_traits::*;
     #[cfg(feature = "linalg")]
     pub mod linalg {
@@ -32,6 +37,8 @@ pub mod rstsr_traits {
 }
 
 pub mod rstsr_structs {
+    //! Re-exports the core tensor, device, layout, and argument types, the member crates' type
+    //! namespaces, and the optional BLAS device types and `DeviceBLAS` alias.
     pub use rstsr_core::prelude::rstsr_structs::*;
     #[cfg(feature = "linalg")]
     pub mod linalg {
@@ -128,6 +135,8 @@ pub mod rstsr_structs {
 }
 
 pub mod rstsr_funcs {
+    //! Re-exports the core free functions and, per enabled feature, the member crates' free
+    //! functions.
     pub use rstsr_core::prelude::rstsr_funcs::*;
     #[cfg(feature = "linalg")]
     pub mod linalg {
@@ -161,6 +170,7 @@ pub mod rstsr_funcs {
 }
 
 pub mod rstsr_macros {
+    //! Re-exports the core macros, including `allclose!` and `tensor_from_nested!`.
     pub use rstsr_core::prelude::rstsr_macros::*;
 }
 
@@ -226,6 +236,8 @@ pub mod hip {
 }
 
 pub mod rt {
+    //! Re-exports this prelude's traits, structs, functions, and macros, the member crate
+    //! namespaces, the optional `blas` prelude, and the `Error` and `Result` aliases.
     pub use super::rstsr_funcs;
     pub use super::rstsr_macros;
     pub use super::rstsr_structs;

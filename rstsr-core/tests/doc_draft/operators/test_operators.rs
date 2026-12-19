@@ -135,12 +135,12 @@ mod doc_unary {
         assert_eq!(format!("{}", rt::sign(&a)), "[ -1 1 -1]");
 
         // float unary math
-        let x = rt::linspace((0.0, 1.0, 3, &device));
+        let x = rt::linspace((0.0, 4.0, 3, &device));
         println!("{}", rt::exp(&x));
-        // [ 1 1.6487212707001282 2.718281828459045]
+        // [ 1 7.38905609893065 54.598150033144236]
         println!("{}", rt::sin(&x));
-        // [ 0 0.479425538604203 0.8414709848078965]
-        assert_eq!(format!("{}", rt::exp(&x)), "[ 1 1.6487212707001282 2.718281828459045]");
+        // [ 0 0.9092974268256817 -0.7568024953079282]
+        assert_eq!(format!("{}", rt::exp(&x)), "[ 1 7.38905609893065 54.598150033144236]");
 
         // neg operator
         println!("{}", rt::neg(&a));
@@ -324,5 +324,2187 @@ mod doc_clip {
         // [[ -3 2]
         //  [ 4 -5]]
         assert_eq!(format!("{}", rt::clip(&x2, (None, None))), "[[ -3 2]\n [ 4 -5]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        // RowMajor: shapes align from the last axis, so a [2] lower bound cannot
+        // broadcast against the trailing axis of [2, 3]; `clip_f` reports the
+        // error and `clip` panics
+        device.set_default_order(RowMajor);
+        let x = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let lo = rt::tensor_from_nested!([2, 3], &device);
+        let r = rt::clip_f(&x, (&lo, None));
+        println!("{}", r.is_err());
+        // true
+        assert!(r.is_err());
+        assert_eq!(format!("{}", r.is_err()), "true");
+        let err_msg = format!("{:?}", r.unwrap_err().inner);
+        println!("{err_msg}");
+        // InvalidLayout("rstsr-common/src/layout/broadcast.rs:70: Error::InvalidLayout :
+        // Broadcasting failed. : d1 = 3 not equal to d2 = 2")
+        assert!(err_msg.contains("Error::InvalidLayout"));
+        assert!(err_msg.contains("Broadcasting failed."));
+        assert!(err_msg.contains("d1 = 3 not equal to d2 = 2"));
+
+        // the infallible spelling unwraps the same error and panics
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = rt::clip(&x, (&lo, None));
+        }));
+        std::panic::set_hook(prev_hook);
+        let panicked = caught.is_err();
+        let payload = caught.expect_err("infallible clip must panic on unbroadcastable bounds");
+        let panic_msg = if let Some(s) = payload.downcast_ref::<&str>() {
+            (*s).to_owned()
+        } else if let Some(s) = payload.downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "<non-string panic payload>".to_owned()
+        };
+        println!("infallible clip panicked: {panicked}");
+        // infallible clip panicked: true
+        assert_eq!(format!("{panicked}"), "true");
+        println!("panic message: {panic_msg}");
+        // panic message: RSTSR Error: InvalidLayout("rstsr-common/src/layout/broadcast.rs:70:
+        // Error::InvalidLayout : Broadcasting failed. : d1 = 3 not equal to d2 = 2")
+        assert!(panic_msg.contains("InvalidLayout"));
+        assert!(panic_msg.contains("Broadcasting failed."));
+
+        // ColMajor: shapes align from the first axis, so the [2] lower bound
+        // applies to each row of the [2, 3] tensor
+        device.set_default_order(ColMajor);
+        let x = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let lo = rt::tensor_from_nested!([2, 3], &device);
+        println!("{}", rt::clip(&x, (&lo, None)));
+        // [[ 2 2 2]
+        //  [ 3 4 5]]
+        assert_eq!(format!("{}", rt::clip(&x, (&lo, None))), "[[ 2 2 2]\n [ 3 4 5]]");
+
+        // both bounds absent: an identity copy under RowMajor
+        device.set_default_order(RowMajor);
+        let x = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        println!("{}", rt::clip(&x, (None, None)));
+        // [[ 0 1 2]
+        //  [ 3 4 5]]
+        assert_eq!(format!("{}", rt::clip(&x, (None, None))), "[[ 0 1 2]\n [ 3 4 5]]");
+    }
+}
+
+mod doc_unary_arithmetic {
+    use super::*;
+    static FUNC: &str = "doc_unary_arithmetic";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([-1, 2, -3], &device);
+        let r_neg = rt::neg(&a);
+        println!("{r_neg}");
+        // [ 1 -2 3]
+        assert_eq!(r_neg.to_vec(), vec![1, -2, 3]);
+        // owned negation is in place
+        let ptr = a.raw().as_ptr();
+        let r_owned = rt::neg(a);
+        assert_eq!(r_owned.to_vec(), vec![1, -2, 3]);
+        assert_eq!(r_owned.raw().as_ptr(), ptr);
+
+        let b = rt::tensor_from_nested!([true, false, true], &device);
+        let r_not = rt::not(&b);
+        println!("{r_not}");
+        // [ false true false]
+        assert_eq!(r_not.to_vec(), vec![false, true, false]);
+        // integer `not` is the bitwise complement
+        let c = rt::tensor_from_nested!([1, 2], &device);
+        let r_not_int = rt::not(&c);
+        println!("{r_not_int}");
+        // [ -2 -3]
+        assert_eq!(r_not_int.to_vec(), vec![-2, -3]);
+        assert_eq!(format!("{r_not_int}"), "[ -2 -3]");
+
+        let d = rt::tensor_from_nested!([-1, 2, -3], &device);
+        let r_pos = rt::positive(&d);
+        println!("{r_pos}");
+        // [ -1 2 -3]
+        assert_eq!(r_pos.to_vec(), vec![-1, 2, -3]);
+        // owned `positive` is the identity on the same allocation
+        let ptr = d.raw().as_ptr();
+        let r_pos_owned = rt::positive(d);
+        assert_eq!(r_pos_owned.to_vec(), vec![-1, 2, -3]);
+        assert_eq!(r_pos_owned.raw().as_ptr(), ptr);
+        // boolean tensors are accepted because `positive` only requires `Clone`
+        let e = rt::tensor_from_nested!([true, false], &device);
+        let r_pos_bool = rt::positive(&e);
+        println!("{r_pos_bool}");
+        // [ true false]
+        assert_eq!(format!("{r_pos_bool}"), "[ true false]");
+
+        assert_eq!(format!("{r_neg}"), "[ 1 -2 3]");
+        assert_eq!(format!("{r_not}"), "[ false true false]");
+        assert_eq!(format!("{r_pos}"), "[ -1 2 -3]");
+    }
+}
+
+mod doc_unary_trig {
+    use super::*;
+    static FUNC: &str = "doc_unary_trig";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let x = rt::tensor_from_nested!([0.0, 1.0], &device);
+        let r_sin = rt::sin(&x);
+        println!("{r_sin}");
+        // [ 0 0.8414709848078965]
+        assert_eq!(r_sin.to_vec(), vec![0.0, 0.8414709848078965]);
+        let r_cos = rt::cos(&x);
+        println!("{r_cos}");
+        // [ 1 0.5403023058681398]
+        assert_eq!(r_cos.to_vec(), vec![1.0, 0.5403023058681398]);
+        let r_tan = rt::tan(&x);
+        println!("{r_tan}");
+        // [ 0 1.5574077246549023]
+        assert_eq!(r_tan.to_vec(), vec![0.0, 1.5574077246549023]);
+        let r_asin = rt::asin(&x);
+        println!("{r_asin}");
+        // [ 0 1.5707963267948966]
+        assert_eq!(r_asin.to_vec(), vec![0.0, 1.5707963267948966]);
+        let r_acos = rt::acos(&x);
+        println!("{r_acos}");
+        // [ 1.5707963267948966 0]
+        assert_eq!(r_acos.to_vec(), vec![1.5707963267948966, 0.0]);
+        let r_atan = rt::atan(&x);
+        println!("{r_atan}");
+        // [ 0 0.7853981633974483]
+        assert_eq!(r_atan.to_vec(), vec![0.0, 0.7853981633974483]);
+        let r_sinh = rt::sinh(&x);
+        println!("{r_sinh}");
+        // [ 0 1.1752011936438014]
+        assert_eq!(r_sinh.to_vec(), vec![0.0, 1.1752011936438014]);
+        let r_cosh = rt::cosh(&x);
+        println!("{r_cosh}");
+        // [ 1 1.543080634815244]
+        assert_eq!(r_cosh.to_vec(), vec![1.0, 1.543080634815244]);
+        let r_tanh = rt::tanh(&x);
+        println!("{r_tanh}");
+        // [ 0 0.7615941559557649]
+        assert_eq!(r_tanh.to_vec(), vec![0.0, 0.7615941559557649]);
+        let r_asinh = rt::asinh(&x);
+        println!("{r_asinh}");
+        // [ 0 0.881373587019543]
+        assert_eq!(r_asinh.to_vec(), vec![0.0, 0.881373587019543]);
+
+        let y = rt::tensor_from_nested!([1.0, 2.0], &device);
+        let r_acosh = rt::acosh(&y);
+        println!("{r_acosh}");
+        // [ 0 1.3169578969248166]
+        assert_eq!(r_acosh.to_vec(), vec![0.0, 1.3169578969248166]);
+        let z = rt::tensor_from_nested!([0.0, 0.5], &device);
+        let r_atanh = rt::atanh(&z);
+        println!("{r_atanh}");
+        // [ 0 0.5493061443340548]
+        assert_eq!(r_atanh.to_vec(), vec![0.0, 0.5493061443340548]);
+
+        // integer input widens to f64
+        let i = rt::tensor_from_nested!([0, 1], &device);
+        let r_int: Tensor<f64, _, _> = rt::sin(&i);
+        assert_eq!(r_int.to_vec(), vec![0.0, 0.8414709848078965]);
+
+        assert_eq!(format!("{r_sin}"), "[ 0 0.8414709848078965]");
+        assert_eq!(format!("{r_cos}"), "[ 1 0.5403023058681398]");
+        assert_eq!(format!("{r_tan}"), "[ 0 1.5574077246549023]");
+        assert_eq!(format!("{r_asin}"), "[ 0 1.5707963267948966]");
+        assert_eq!(format!("{r_acos}"), "[ 1.5707963267948966 0]");
+        assert_eq!(format!("{r_atan}"), "[ 0 0.7853981633974483]");
+        assert_eq!(format!("{r_sinh}"), "[ 0 1.1752011936438014]");
+        assert_eq!(format!("{r_cosh}"), "[ 1 1.543080634815244]");
+        assert_eq!(format!("{r_tanh}"), "[ 0 0.7615941559557649]");
+        assert_eq!(format!("{r_asinh}"), "[ 0 0.881373587019543]");
+        assert_eq!(format!("{r_acosh}"), "[ 0 1.3169578969248166]");
+        assert_eq!(format!("{r_atanh}"), "[ 0 0.5493061443340548]");
+    }
+}
+
+mod doc_unary_exp {
+    use super::*;
+    static FUNC: &str = "doc_unary_exp";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let x = rt::tensor_from_nested!([0.0, 1.0], &device);
+        let r_exp = rt::exp(&x);
+        println!("{r_exp}");
+        // [ 1 2.718281828459045]
+        assert_eq!(r_exp.to_vec(), vec![1.0, 2.718281828459045]);
+
+        // the anchor example uses inputs whose printed output does not depend on the
+        // num-traits `std` / `libm` feature split
+        let x_anchor = rt::tensor_from_nested!([0.0, 2.0], &device);
+        let r_exp_anchor = rt::exp(&x_anchor);
+        println!("{r_exp_anchor}");
+        // [ 1 7.38905609893065]
+        assert_eq!(format!("{r_exp_anchor}"), "[ 1 7.38905609893065]");
+        let r_expm1 = rt::expm1(&x);
+        println!("{r_expm1}");
+        // [ 0 1.718281828459045]
+        assert_eq!(r_expm1.to_vec(), vec![0.0, 1.718281828459045]);
+
+        let y = rt::tensor_from_nested!([1.0, 2.0], &device);
+        let r_log = rt::log(&y);
+        println!("{r_log}");
+        // [ 0 0.6931471805599453]
+        assert_eq!(r_log.to_vec(), vec![0.0, 0.6931471805599453]);
+        let r_log1p = rt::log1p(&x);
+        println!("{r_log1p}");
+        // [ 0 0.6931471805599453]
+        assert_eq!(r_log1p.to_vec(), vec![0.0, 0.6931471805599453]);
+
+        let z = rt::tensor_from_nested!([1.0, 8.0], &device);
+        let r_log2 = rt::log2(&z);
+        println!("{r_log2}");
+        // [ 0 3]
+        assert_eq!(r_log2.to_vec(), vec![0.0, 3.0]);
+        let w = rt::tensor_from_nested!([1.0, 100.0], &device);
+        let r_log10 = rt::log10(&w);
+        println!("{r_log10}");
+        // [ 0 2]
+        assert_eq!(r_log10.to_vec(), vec![0.0, 2.0]);
+
+        let q = rt::tensor_from_nested!([1.0, 4.0], &device);
+        let r_sqrt = rt::sqrt(&q);
+        println!("{r_sqrt}");
+        // [ 1 2]
+        assert_eq!(r_sqrt.to_vec(), vec![1.0, 2.0]);
+        let u = rt::tensor_from_nested!([2.0, 4.0], &device);
+        let r_inv = rt::inv(&u);
+        println!("{r_inv}");
+        // [ 0.5 0.25]
+        assert_eq!(r_inv.to_vec(), vec![0.5, 0.25]);
+        let r_recip = rt::reciprocal(&u);
+        println!("{r_recip}");
+        // [ 0.5 0.25]
+        assert_eq!(r_recip.to_vec(), vec![0.5, 0.25]);
+
+        // domain behavior: sqrt of a negative real is NaN; log(0) is -inf
+        let neg = rt::tensor_from_nested!([-1.0], &device);
+        let r_sqrt_neg: Tensor<f64, _, _> = rt::sqrt(&neg);
+        assert!(r_sqrt_neg.to_vec()[0].is_nan());
+        let zero = rt::tensor_from_nested!([0.0], &device);
+        let r_log0: Vec<f64> = rt::log(&zero).to_vec();
+        assert!(r_log0[0].is_infinite() && r_log0[0].is_sign_negative());
+
+        // integer input widens to f64
+        let i = rt::tensor_from_nested!([2, 4], &device);
+        let r_int: Tensor<f64, _, _> = rt::inv(&i);
+        println!("{r_int}");
+        // [ 0.5 0.25]
+        assert_eq!(r_int.to_vec(), vec![0.5, 0.25]);
+        assert_eq!(format!("{r_int}"), "[ 0.5 0.25]");
+
+        assert_eq!(format!("{r_exp}"), "[ 1 2.718281828459045]");
+        assert_eq!(format!("{r_expm1}"), "[ 0 1.718281828459045]");
+        assert_eq!(format!("{r_log}"), "[ 0 0.6931471805599453]");
+        assert_eq!(format!("{r_log1p}"), "[ 0 0.6931471805599453]");
+        assert_eq!(format!("{r_log2}"), "[ 0 3]");
+        assert_eq!(format!("{r_log10}"), "[ 0 2]");
+        assert_eq!(format!("{r_sqrt}"), "[ 1 2]");
+        assert_eq!(format!("{r_inv}"), "[ 0.5 0.25]");
+        assert_eq!(format!("{r_recip}"), "[ 0.5 0.25]");
+    }
+}
+
+mod doc_unary_round {
+    use super::*;
+    use num::complex::c64;
+    static FUNC: &str = "doc_unary_round";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let x = rt::tensor_from_nested!([-1.5, 1.2], &device);
+        let r_ceil = rt::ceil(&x);
+        println!("{r_ceil}");
+        // [ -1 2]
+        assert_eq!(r_ceil.to_vec(), vec![-1.0, 2.0]);
+        let r_floor = rt::floor(&x);
+        println!("{r_floor}");
+        // [ -2 1]
+        assert_eq!(r_floor.to_vec(), vec![-2.0, 1.0]);
+        let r_trunc = rt::trunc(&x);
+        println!("{r_trunc}");
+        // [ -1 1]
+        assert_eq!(r_trunc.to_vec(), vec![-1.0, 1.0]);
+
+        let h = rt::tensor_from_nested!([0.5, 1.5, 2.5], &device);
+        let r_round = rt::round(&h);
+        println!("{r_round}");
+        // [ 0 2 2]
+        assert_eq!(r_round.to_vec(), vec![0.0, 2.0, 2.0]);
+
+        let s = rt::tensor_from_nested!([-2, 0, 3], &device);
+        let r_sign = rt::sign(&s);
+        println!("{r_sign}");
+        // [ -1 0 1]
+        assert_eq!(r_sign.to_vec(), vec![-1, 0, 1]);
+
+        let a = rt::tensor_from_nested!([-1, 2, -3], &device);
+        let r_abs = rt::abs(&a);
+        println!("{r_abs}");
+        // [ 1 2 3]
+        assert_eq!(r_abs.to_vec(), vec![1, 2, 3]);
+
+        let q = rt::tensor_from_nested!([2, 3], &device);
+        let r_square = rt::square(&q);
+        println!("{r_square}");
+        // [ 4 9]
+        assert_eq!(r_square.to_vec(), vec![4, 9]);
+
+        let z = rt::tensor_from_nested!([c64(1.0, 2.0), c64(-3.0, 4.0)], &device);
+        let r_real = rt::real(&z);
+        println!("{r_real}");
+        // [ 1 -3]
+        assert_eq!(r_real.to_vec(), vec![1.0, -3.0]);
+        let r_imag = rt::imag(&z);
+        println!("{r_imag}");
+        // [ 2 4]
+        assert_eq!(r_imag.to_vec(), vec![2.0, 4.0]);
+        let r_conj = rt::conj(&z);
+        println!("{r_conj}");
+        // [ 1-2i -3-4i]
+        assert_eq!(r_conj.to_vec(), vec![c64(1.0, -2.0), c64(-3.0, -4.0)]);
+
+        let z2 = rt::tensor_from_nested!([c64(3.0, 4.0)], &device);
+        let r_abs_c: Tensor<f64, _, _> = rt::abs(&z2);
+        println!("{r_abs_c}");
+        // [ 5]
+        assert_eq!(r_abs_c.to_vec(), vec![5.0]);
+
+        let u = rt::tensor_from_nested!([1u8, 2, 255], &device);
+        let r_ext_neg = rt::ext_neg(&u);
+        println!("{r_ext_neg}");
+        // [ 255 254 1]
+        assert_eq!(r_ext_neg.to_vec(), vec![255, 254, 1]);
+
+        assert_eq!(format!("{r_ceil}"), "[ -1 2]");
+        assert_eq!(format!("{r_floor}"), "[ -2 1]");
+        assert_eq!(format!("{r_trunc}"), "[ -1 1]");
+        assert_eq!(format!("{r_round}"), "[ 0 2 2]");
+        assert_eq!(format!("{r_sign}"), "[ -1 0 1]");
+        assert_eq!(format!("{r_abs}"), "[ 1 2 3]");
+        assert_eq!(format!("{r_square}"), "[ 4 9]");
+        assert_eq!(format!("{r_real}"), "[ 1 -3]");
+        assert_eq!(format!("{r_imag}"), "[ 2 4]");
+        assert_eq!(format!("{r_conj}"), "[ 1-2i -3-4i]");
+        assert_eq!(format!("{r_abs_c}"), "[ 5]");
+        assert_eq!(format!("{r_ext_neg}"), "[ 255 254 1]");
+    }
+}
+
+mod doc_unary_query {
+    use super::*;
+    use num::complex::c64;
+    static FUNC: &str = "doc_unary_query";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let x = rt::tensor_from_nested!([1.0, f64::INFINITY, f64::NAN], &device);
+        let r_fin: Tensor<bool, _, _> = rt::is_finite(&x);
+        println!("{r_fin}");
+        // [ true false false]
+        assert_eq!(r_fin.to_vec(), vec![true, false, false]);
+        let r_inf = rt::is_inf(&x);
+        println!("{r_inf}");
+        // [ false true false]
+        assert_eq!(r_inf.to_vec(), vec![false, true, false]);
+        let r_nan = rt::is_nan(&x);
+        println!("{r_nan}");
+        // [ false false true]
+        assert_eq!(r_nan.to_vec(), vec![false, false, true]);
+
+        let s = rt::tensor_from_nested!([-1.0, 0.0, -0.0], &device);
+        let r_sb = rt::signbit(&s);
+        println!("{r_sb}");
+        // [ true false true]
+        assert_eq!(r_sb.to_vec(), vec![true, false, true]);
+        let i = rt::tensor_from_nested!([-1, 2], &device);
+        assert_eq!(rt::signbit(&i).to_vec(), vec![true, false]);
+        let u = rt::tensor_from_nested!([0u8, 1, 255], &device);
+        assert_eq!(rt::signbit(&u).to_vec(), vec![false, false, false]);
+
+        // complex component queries: a NaN component makes the whole element NaN
+        let z = rt::tensor_from_nested!([c64(1.0, f64::NAN)], &device);
+        assert_eq!(rt::is_nan(&z).to_vec(), vec![true]);
+        assert_eq!(rt::is_finite(&z).to_vec(), vec![false]);
+
+        assert_eq!(format!("{r_fin}"), "[ true false false]");
+        assert_eq!(format!("{r_inf}"), "[ false true false]");
+        assert_eq!(format!("{r_nan}"), "[ false false true]");
+        assert_eq!(format!("{r_sb}"), "[ true false true]");
+    }
+}
+
+mod doc_binary_float {
+    use super::*;
+    static FUNC: &str = "doc_binary_float";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let y = rt::tensor_from_nested!([1.0, 0.0], &device);
+        let x = rt::tensor_from_nested!([0.0, 1.0], &device);
+        let r_atan2 = rt::atan2(&y, &x);
+        println!("{r_atan2}");
+        // [ 1.5707963267948966 0]
+        assert_eq!(r_atan2.to_vec(), vec![1.5707963267948966, 0.0]);
+
+        let mag = rt::tensor_from_nested!([3.0, -4.0], &device);
+        let sgn = rt::tensor_from_nested!([-1.0, 1.0], &device);
+        let r_copy = rt::copysign(&mag, &sgn);
+        println!("{r_copy}");
+        // [ -3 4]
+        assert_eq!(r_copy.to_vec(), vec![-3.0, 4.0]);
+
+        let a = rt::tensor_from_nested!([3.0, 5.0], &device);
+        let b = rt::tensor_from_nested!([4.0, 12.0], &device);
+        let r_hypot = rt::hypot(&a, &b);
+        println!("{r_hypot}");
+        // [ 5 13]
+        assert_eq!(r_hypot.to_vec(), vec![5.0, 13.0]);
+
+        let a = rt::tensor_from_nested!([1.0, 2.0], &device);
+        let b = rt::tensor_from_nested!([2.0, 1.0], &device);
+        let r_next = rt::nextafter(&a, &b);
+        println!("{r_next}");
+        // [ 1.0000000000000002 1.9999999999999998]
+        assert_eq!(r_next.to_vec(), vec![1.0000000000000002, 1.9999999999999998]);
+
+        // integer operands promote to f64
+        let iy = rt::tensor_from_nested!([1, 1], &device);
+        let ix = rt::tensor_from_nested!([1, -1], &device);
+        let r_prom: Tensor<f64, _, _> = rt::atan2(&iy, &ix);
+        assert_eq!(r_prom.to_vec(), vec![0.7853981633974483, 2.356194490192345]);
+
+        let la = rt::tensor_from_nested!([0.0, 0.0], &device);
+        let lb = rt::tensor_from_nested!([0.0, 0.0], &device);
+        let r_lae = rt::log_add_exp(&la, &lb);
+        println!("{r_lae}");
+        // [ 0.6931471805599453 0.6931471805599453]
+        assert_eq!(r_lae.to_vec(), vec![0.6931471805599453, 0.6931471805599453]);
+        // large finite inputs overflow the direct exp formula
+        let big = rt::tensor_from_nested!([1000.0], &device);
+        let r_big: Tensor<f64, _, _> = rt::log_add_exp(&big, &big);
+        assert!(r_big.to_vec()[0].is_infinite());
+
+        let a = rt::tensor_from_nested!([7, -7, 8], &device);
+        let b = rt::tensor_from_nested!([2, 2, 3], &device);
+        let r_fd = rt::floor_divide(&a, &b);
+        println!("{r_fd}");
+        // [ 3 -4 2]
+        assert_eq!(r_fd.to_vec(), vec![3, -4, 2]);
+        let af = rt::tensor_from_nested!([7, -7], &device);
+        let bf = rt::tensor_from_nested!([2.0, 2.0], &device);
+        let r_fd_f: Tensor<f64, _, _> = rt::floor_divide(&af, &bf);
+        assert_eq!(r_fd_f.to_vec(), vec![3.0, -4.0]);
+
+        let p = rt::tensor_from_nested!([[1.0, 2.0], [3.0, 4.0]], &device);
+        let r_pow = rt::pow(&p, 2);
+        println!("{r_pow}");
+        // [[ 1 4]
+        //  [ 9 16]]
+        // a negative integer exponent is rejected by the fallible form
+        let ints = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::pow_f(&ints, -1i32).is_err());
+        // an f32 tensor with an i64 exponent promotes to f64
+        let f32t = rt::tensor_from_nested!([2.0_f32], &device);
+        let r_mix: Tensor<f64, _, _> = rt::pow(&f32t, 2_i64);
+        assert_eq!(r_mix.to_vec(), vec![4.0]);
+
+        assert_eq!(format!("{r_atan2}"), "[ 1.5707963267948966 0]");
+        assert_eq!(format!("{r_copy}"), "[ -3 4]");
+        assert_eq!(format!("{r_hypot}"), "[ 5 13]");
+        assert_eq!(format!("{r_next}"), "[ 1.0000000000000002 1.9999999999999998]");
+        assert_eq!(format!("{r_lae}"), "[ 0.6931471805599453 0.6931471805599453]");
+        assert_eq!(format!("{r_fd}"), "[ 3 -4 2]");
+        assert_eq!(format!("{r_pow}"), "[[ 1 4]\n [ 9 16]]");
+    }
+}
+
+mod doc_binary_extremum {
+    use super::*;
+    static FUNC: &str = "doc_binary_extremum";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([1, 5, 3], &device);
+        let b = rt::tensor_from_nested!([4, 2, 6], &device);
+        let r_max = rt::maximum(&a, &b);
+        println!("{r_max}");
+        // [ 4 5 6]
+        assert_eq!(r_max.to_vec(), vec![4, 5, 6]);
+        let r_min = rt::minimum(&a, &b);
+        println!("{r_min}");
+        // [ 1 2 3]
+        assert_eq!(r_min.to_vec(), vec![1, 2, 3]);
+
+        // ties return the second operand, including signed zeros
+        let nz = rt::tensor_from_nested!([-0.0_f64], &device);
+        let pz = rt::tensor_from_nested!([0.0_f64], &device);
+        assert!(rt::maximum(&nz, &pz).to_vec()[0].is_sign_positive());
+        assert!(rt::maximum(&pz, &nz).to_vec()[0].is_sign_negative());
+        assert!(rt::minimum(&nz, &pz).to_vec()[0].is_sign_positive());
+        assert!(rt::minimum(&pz, &nz).to_vec()[0].is_sign_negative());
+
+        // NaN propagates from either operand
+        let n = rt::tensor_from_nested!([f64::NAN, 1.0], &device);
+        let two = rt::tensor_from_nested!([2.0, f64::NAN], &device);
+        assert!(rt::maximum(&n, &two).to_vec().iter().all(|v| v.is_nan()));
+        assert!(rt::minimum(&n, &two).to_vec().iter().all(|v| v.is_nan()));
+
+        // mixed integer operands promote
+        let i8t = rt::tensor_from_nested!([1_i8], &device);
+        let i16t = rt::tensor_from_nested!([2_i16], &device);
+        let r_i16: Tensor<i16, _, _> = rt::maximum(&i8t, &i16t);
+        assert_eq!(r_i16.to_vec(), vec![2_i16]);
+
+        assert_eq!(format!("{r_max}"), "[ 4 5 6]");
+        assert_eq!(format!("{r_min}"), "[ 1 2 3]");
+    }
+}
+
+mod doc_binary_compare {
+    use super::*;
+    use num::complex::c64;
+    static FUNC: &str = "doc_binary_compare";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([1, 2, 3, 4], &device);
+        let b = rt::tensor_from_nested!([2, 2, 2, 2], &device);
+        let r_eq: Tensor<bool, _, _> = rt::equal(&a, &b);
+        println!("{r_eq}");
+        // [ false true false false]
+        assert_eq!(r_eq.to_vec(), vec![false, true, false, false]);
+        let r_ne = rt::not_equal(&a, &b);
+        println!("{r_ne}");
+        // [ true false true true]
+        assert_eq!(r_ne.to_vec(), vec![true, false, true, true]);
+        let r_gt = rt::greater(&a, &b);
+        println!("{r_gt}");
+        // [ false false true true]
+        assert_eq!(r_gt.to_vec(), vec![false, false, true, true]);
+        let r_ge = rt::greater_equal(&a, &b);
+        println!("{r_ge}");
+        // [ false true true true]
+        assert_eq!(r_ge.to_vec(), vec![false, true, true, true]);
+        let r_lt = rt::less(&a, &b);
+        println!("{r_lt}");
+        // [ true false false false]
+        assert_eq!(r_lt.to_vec(), vec![true, false, false, false]);
+        let r_le = rt::less_equal(&a, &b);
+        println!("{r_le}");
+        // [ true true false false]
+        assert_eq!(r_le.to_vec(), vec![true, true, false, false]);
+
+        // NaN comparisons are IEEE: NaN != NaN and every ordering with NaN is false
+        let n = rt::tensor_from_nested!([f64::NAN, 1.0], &device);
+        assert_eq!(rt::equal(&n, &n).to_vec(), vec![false, true]);
+        assert_eq!(rt::not_equal(&n, &n).to_vec(), vec![true, false]);
+        assert_eq!(rt::greater(&n, &n).to_vec(), vec![false, false]);
+
+        // equality accepts complex operands
+        let z = rt::tensor_from_nested!([c64(1.0, 2.0), c64(1.0, 2.0)], &device);
+        assert_eq!(rt::equal(&z, &z).to_vec(), vec![true, true]);
+
+        assert_eq!(format!("{r_eq}"), "[ false true false false]");
+        assert_eq!(format!("{r_ne}"), "[ true false true true]");
+        assert_eq!(format!("{r_gt}"), "[ false false true true]");
+        assert_eq!(format!("{r_ge}"), "[ false true true true]");
+        assert_eq!(format!("{r_lt}"), "[ true false false false]");
+        assert_eq!(format!("{r_le}"), "[ true true false false]");
+    }
+}
+
+mod doc_binary_ext_arith {
+    use super::*;
+    static FUNC: &str = "doc_binary_ext_arith";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([1, 2], &device);
+        let b = rt::tensor_from_nested!([0.5, 0.5], &device);
+        let r_add: Tensor<f64, _, _> = rt::ext_add(&a, &b);
+        println!("{r_add}");
+        // [ 1.5 2.5]
+        assert_eq!(r_add.to_vec(), vec![1.5, 2.5]);
+
+        let a = rt::tensor_from_nested!([1, 2], &device);
+        let b = rt::tensor_from_nested!([0.5, 0.25], &device);
+        let r_sub: Tensor<f64, _, _> = rt::ext_sub(&a, &b);
+        println!("{r_sub}");
+        // [ 0.5 1.75]
+        assert_eq!(r_sub.to_vec(), vec![0.5, 1.75]);
+
+        let a = rt::tensor_from_nested!([2.0_f32, 3.0], &device);
+        let b = rt::tensor_from_nested!([0.5_f64, 0.5], &device);
+        let r_mul: Tensor<f64, _, _> = rt::ext_mul(&a, &b);
+        println!("{r_mul}");
+        // [ 1 1.5]
+        assert_eq!(r_mul.to_vec(), vec![1.0, 1.5]);
+
+        let a = rt::tensor_from_nested!([7, -7], &device);
+        let b = rt::tensor_from_nested!([2, 2], &device);
+        let r_div = rt::ext_div(&a, &b);
+        println!("{r_div}");
+        // [ 3 -3]
+        assert_eq!(r_div.to_vec(), vec![3, -3]);
+        let af = rt::tensor_from_nested!([1.0_f32, 2.0], &device);
+        let bf = rt::tensor_from_nested!([2.0_f64, 4.0], &device);
+        let r_div_f: Tensor<f64, _, _> = rt::ext_div(&af, &bf);
+        assert_eq!(r_div_f.to_vec(), vec![0.5, 0.5]);
+
+        // integer promotion table: i8 with i16 gives i16
+        let i8t = rt::tensor_from_nested!([1_i8, 2], &device);
+        let i16t = rt::tensor_from_nested!([10_i16, 20], &device);
+        let r_i16: Tensor<i16, _, _> = rt::ext_add(&i8t, &i16t);
+        assert_eq!(r_i16.to_vec(), vec![11_i16, 22]);
+
+        assert_eq!(format!("{r_add}"), "[ 1.5 2.5]");
+        assert_eq!(format!("{r_sub}"), "[ 0.5 1.75]");
+        assert_eq!(format!("{r_mul}"), "[ 1 1.5]");
+        assert_eq!(format!("{r_div}"), "[ 3 -3]");
+    }
+}
+
+mod doc_binary_ext_bitwise {
+    use super::*;
+    static FUNC: &str = "doc_binary_ext_bitwise";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([0b1100_i8, 0b1010], &device);
+        let b = rt::tensor_from_nested!([0b1010_i16, 0b0110], &device);
+        let r_and: Tensor<i16, _, _> = rt::ext_bitand(&a, &b);
+        println!("{r_and}");
+        // [ 8 2]
+        assert_eq!(r_and.to_vec(), vec![8_i16, 2]);
+        let r_or: Tensor<i16, _, _> = rt::ext_bitor(&a, &b);
+        println!("{r_or}");
+        // [ 14 14]
+        assert_eq!(r_or.to_vec(), vec![14_i16, 14]);
+        let r_xor: Tensor<i16, _, _> = rt::ext_bitxor(&a, &b);
+        println!("{r_xor}");
+        // [ 6 12]
+        assert_eq!(r_xor.to_vec(), vec![6_i16, 12]);
+
+        let a = rt::tensor_from_nested!([1_i8, 2, 4], &device);
+        let b = rt::tensor_from_nested!([1_i16, 1, 2], &device);
+        let r_shl: Tensor<i16, _, _> = rt::ext_shl(&a, &b);
+        println!("{r_shl}");
+        // [ 2 4 16]
+        assert_eq!(r_shl.to_vec(), vec![2_i16, 4, 16]);
+        let a = rt::tensor_from_nested!([8_i16, 16, 32], &device);
+        let b = rt::tensor_from_nested!([1_u8, 2, 3], &device);
+        let r_shr = rt::ext_shr(&a, &b);
+        println!("{r_shr}");
+        // [ 4 4 4]
+        assert_eq!(r_shr.to_vec(), vec![4_i16, 4, 4]);
+
+        // out-of-range shift counts follow the array-API rule, not Rust's mask
+        let e = rt::tensor_from_nested!([1_i8, 1, -1], &device);
+        let f = rt::tensor_from_nested!([8_i8, 9, 8], &device);
+        assert_eq!(rt::ext_shl(&e, &f).to_vec(), vec![0_i8, 0, 0]);
+        assert_eq!(rt::ext_shr(&e, &f).to_vec(), vec![0_i8, 0, -1]);
+
+        // bool operands stay bool
+        let t = rt::tensor_from_nested!([true, false, true], &device);
+        let u = rt::tensor_from_nested!([false, false, true], &device);
+        assert_eq!(rt::ext_bitand(&t, &u).to_vec(), vec![false, false, true]);
+        assert_eq!(rt::ext_bitor(&t, &u).to_vec(), vec![true, false, true]);
+
+        assert_eq!(format!("{r_and}"), "[ 8 2]");
+        assert_eq!(format!("{r_or}"), "[ 14 14]");
+        assert_eq!(format!("{r_xor}"), "[ 6 12]");
+        assert_eq!(format!("{r_shl}"), "[ 2 4 16]");
+        assert_eq!(format!("{r_shr}"), "[ 4 4 4]");
+    }
+}
+
+mod doc_binary_orders {
+    use super::*;
+    static FUNC: &str = "doc_binary_orders";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // RowMajor aligns trailing axes: 3 and 2 cannot broadcast
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_add_f(&a, &b).is_err());
+        assert!(rt::maximum_f(&a, &b).is_err());
+
+        // ColMajor aligns leading axes: b[i] applies to row i
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_add(&a, &b);
+        println!("{r}");
+        // [[ 10 11 12]
+        //  [ 23 24 25]]
+        assert_eq!(format!("{r}"), "[[ 10 11 12]\n [ 23 24 25]]");
+    }
+}
+
+mod doc_binary_scalars {
+    use super::*;
+    static FUNC: &str = "doc_binary_scalars";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([1.0_f32, 2.0], &device);
+        // an f64 scalar promotes an f32 tensor to f64
+        let r: Tensor<f64, _, _> = rt::ext_add(&a, 0.5_f64);
+        assert_eq!(r.to_vec(), vec![1.5, 2.5]);
+        // a scalar left operand is accepted as well
+        let r2: Tensor<f64, _, _> = rt::ext_add(2.0_f64, &a);
+        assert_eq!(r2.to_vec(), vec![3.0, 4.0]);
+
+        // scalar forms do not depend on the device default order
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([1.0_f32, 2.0], &device);
+        let r3: Tensor<f64, _, _> = rt::ext_add(&a, 0.5_f64);
+        assert_eq!(r3.to_vec(), vec![1.5, 2.5]);
+    }
+}
+
+mod doc_binary_add {
+    use super::*;
+    static FUNC: &str = "doc_binary_add";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        println!("{}", rt::add(&a, &b));
+        // [[ 11 22]
+        //  [ 33 44]]
+        assert_eq!(format!("{}", rt::add(&a, &b)), "[[ 11 22]\n [ 33 44]]");
+
+        let row = rt::tensor_from_nested!([1, 2], &device);
+        println!("{}", rt::add(&a, &row));
+        // [[ 2 4]
+        //  [ 4 6]]
+        assert_eq!(format!("{}", rt::add(&a, &row)), "[[ 2 4]\n [ 4 6]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::add_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        println!("{}", rt::add(&a, &b));
+        // [[ 11 12 13]
+        //  [ 24 25 26]]
+        assert_eq!(format!("{}", rt::add(&a, &b)), "[[ 11 12 13]\n [ 24 25 26]]");
+    }
+}
+
+mod doc_binary_sub {
+    use super::*;
+    static FUNC: &str = "doc_binary_sub";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        let b = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        println!("{}", rt::sub(&a, &b));
+        // [[ 9 18]
+        //  [ 27 36]]
+        assert_eq!(format!("{}", rt::sub(&a, &b)), "[[ 9 18]\n [ 27 36]]");
+        println!("{}", rt::sub(&a, 1));
+        // [[ 9 19]
+        //  [ 29 39]]
+        assert_eq!(format!("{}", rt::sub(&a, 1)), "[[ 9 19]\n [ 29 39]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::sub_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        println!("{}", rt::sub(&a, &b));
+        // [[ -9 -8 -7]
+        //  [ -16 -15 -14]]
+        assert_eq!(format!("{}", rt::sub(&a, &b)), "[[ -9 -8 -7]\n [ -16 -15 -14]]");
+    }
+}
+
+mod doc_binary_mul {
+    use super::*;
+    static FUNC: &str = "doc_binary_mul";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        println!("{}", rt::mul(&a, &b));
+        // [[ 10 40]
+        //  [ 90 160]]
+        assert_eq!(format!("{}", rt::mul(&a, &b)), "[[ 10 40]\n [ 90 160]]");
+        println!("{}", rt::matmul(&a, &b));
+        // [[ 70 100]
+        //  [ 150 220]]
+        assert_eq!(format!("{}", rt::matmul(&a, &b)), "[[ 70 100]\n [ 150 220]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::mul_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        println!("{}", rt::mul(&a, &b));
+        // [[ 10 20 30]
+        //  [ 80 100 120]]
+        assert_eq!(format!("{}", rt::mul(&a, &b)), "[[ 10 20 30]\n [ 80 100 120]]");
+    }
+}
+
+mod doc_binary_div {
+    use super::*;
+    static FUNC: &str = "doc_binary_div";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[10.0, 20.0], [30.0, 40.0]], &device);
+        let b = rt::tensor_from_nested!([[2.0, 4.0], [5.0, 8.0]], &device);
+        println!("{}", rt::div(&a, &b));
+        // [[ 5 5]
+        //  [ 6 5]]
+        assert_eq!(format!("{}", rt::div(&a, &b)), "[[ 5 5]\n [ 6 5]]");
+
+        let a = rt::tensor_from_nested!([[-7, 7], [-8, 9]], &device);
+        let b = rt::tensor_from_nested!([[3, -3], [2, -4]], &device);
+        println!("{}", rt::div(&a, &b));
+        // [[ -2 -2]
+        //  [ -4 -2]]
+        assert_eq!(format!("{}", rt::div(&a, &b)), "[[ -2 -2]\n [ -4 -2]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::div_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        println!("{}", rt::div(&a, &b));
+        // [[ 1 2 3]
+        //  [ 2 3 4]]
+        assert_eq!(format!("{}", rt::div(&a, &b)), "[[ 1 2 3]\n [ 2 3 4]]");
+    }
+}
+
+mod doc_binary_rem {
+    use super::*;
+    static FUNC: &str = "doc_binary_rem";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([-5.5, 5.5], &device);
+        let b = rt::tensor_from_nested!([2.0, 2.0], &device);
+        println!("{}", rt::rem(&a, &b));
+        // [ 0.5 1.5]
+        println!("{}", rt::rem(a.clone(), &b));
+        // [ -1.5 1.5]
+        assert_eq!(format!("{}", rt::rem(&a, &b)), "[ 0.5 1.5]");
+        assert_eq!(format!("{}", rt::rem(a.clone(), &b)), "[ -1.5 1.5]");
+
+        let a = rt::tensor_from_nested!([[-10, 21], [33, -44]], &device);
+        let b = rt::tensor_from_nested!([[3, 4], [5, 7]], &device);
+        println!("{}", rt::rem(&a, &b));
+        // [[ -1 1]
+        //  [ 3 -2]]
+        println!("{}", &a % &b);
+        // [[ 75 107]
+        //  [ -121 -176]]
+        assert_eq!(format!("{}", rt::rem(&a, &b)), "[[ -1 1]\n [ 3 -2]]");
+        assert_eq!(format!("{}", &a % &b), "[[ 75 107]\n [ -121 -176]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+        let b = rt::tensor_from_nested!([2, 3], &device);
+        assert!(rt::rem_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+        let b = rt::tensor_from_nested!([2, 3], &device);
+        println!("{}", rt::rem(&a, &b));
+        // [[ 1 0 1]
+        //  [ 2 0 1]]
+        assert_eq!(format!("{}", rt::rem(&a, &b)), "[[ 1 0 1]\n [ 2 0 1]]");
+    }
+}
+
+mod doc_binary_bitand {
+    use super::*;
+    static FUNC: &str = "doc_binary_bitand";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+        let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+        println!("{}", rt::bitand(&a, &b));
+        // [[ 4 2]
+        //  [ 1 1]]
+        assert_eq!(format!("{}", rt::bitand(&a, &b)), "[[ 4 2]\n [ 1 1]]");
+
+        let x = rt::tensor_from_nested!([true, false], &device);
+        let y = rt::tensor_from_nested!([true, true], &device);
+        println!("{}", rt::bitand(&x, &y));
+        // [ true false]
+        assert_eq!(format!("{}", rt::bitand(&x, &y)), "[ true false]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::bitand_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        println!("{}", rt::bitand(&a, &b));
+        // [[ 1 0 1]
+        //  [ 0 0 2]]
+        assert_eq!(format!("{}", rt::bitand(&a, &b)), "[[ 1 0 1]\n [ 0 0 2]]");
+    }
+}
+
+mod doc_binary_bitor {
+    use super::*;
+    static FUNC: &str = "doc_binary_bitor";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+        let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+        println!("{}", rt::bitor(&a, &b));
+        // [[ 12 14]
+        //  [ 7 7]]
+        assert_eq!(format!("{}", rt::bitor(&a, &b)), "[[ 12 14]\n [ 7 7]]");
+
+        let x = rt::tensor_from_nested!([true, false], &device);
+        let y = rt::tensor_from_nested!([true, true], &device);
+        println!("{}", rt::bitor(&x, &y));
+        // [ true true]
+        assert_eq!(format!("{}", rt::bitor(&x, &y)), "[ true true]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::bitor_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        println!("{}", rt::bitor(&a, &b));
+        // [[ 1 3 3]
+        //  [ 6 7 6]]
+        assert_eq!(format!("{}", rt::bitor(&a, &b)), "[[ 1 3 3]\n [ 6 7 6]]");
+    }
+}
+
+mod doc_binary_bitxor {
+    use super::*;
+    static FUNC: &str = "doc_binary_bitxor";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+        let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+        println!("{}", rt::bitxor(&a, &b));
+        // [[ 8 12]
+        //  [ 6 6]]
+        assert_eq!(format!("{}", rt::bitxor(&a, &b)), "[[ 8 12]\n [ 6 6]]");
+
+        let x = rt::tensor_from_nested!([true, false], &device);
+        let y = rt::tensor_from_nested!([true, true], &device);
+        println!("{}", rt::bitxor(&x, &y));
+        // [ false true]
+        assert_eq!(format!("{}", rt::bitxor(&x, &y)), "[ false true]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::bitxor_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        println!("{}", rt::bitxor(&a, &b));
+        // [[ 0 3 2]
+        //  [ 6 7 4]]
+        assert_eq!(format!("{}", rt::bitxor(&a, &b)), "[[ 0 3 2]\n [ 6 7 4]]");
+    }
+}
+
+mod doc_binary_shl {
+    use super::*;
+    static FUNC: &str = "doc_binary_shl";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1, 2], [4, 8]], &device);
+        let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+        println!("{}", rt::shl(&a, &b));
+        // [[ 2 8]
+        //  [ 8 32]]
+        assert_eq!(format!("{}", rt::shl(&a, &b)), "[[ 2 8]\n [ 8 32]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::shl_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        println!("{}", rt::shl(&a, &b));
+        // [[ 2 4 6]
+        //  [ 16 20 24]]
+        assert_eq!(format!("{}", rt::shl(&a, &b)), "[[ 2 4 6]\n [ 16 20 24]]");
+    }
+}
+
+mod doc_binary_shr {
+    use super::*;
+    static FUNC: &str = "doc_binary_shr";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[8, 16], [32, 64]], &device);
+        let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+        println!("{}", rt::shr(&a, &b));
+        // [[ 4 4]
+        //  [ 16 16]]
+        assert_eq!(format!("{}", rt::shr(&a, &b)), "[[ 4 4]\n [ 16 16]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::shr_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        println!("{}", rt::shr(&a, &b));
+        // [[ 4 8 12]
+        //  [ 8 10 12]]
+        assert_eq!(format!("{}", rt::shr(&a, &b)), "[[ 4 8 12]\n [ 8 10 12]]");
+    }
+}
+
+mod doc_add_assign {
+    use super::*;
+    static FUNC: &str = "doc_add_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        let mut c = a.clone();
+        rt::add_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 11 22]
+        //  [ 33 44]]
+        assert_eq!(format!("{c}"), "[[ 11 22]\n [ 33 44]]");
+
+        let mut d = a.clone();
+        d += 2;
+        println!("{d}");
+        // [[ 3 4]
+        //  [ 5 6]]
+        assert_eq!(format!("{d}"), "[[ 3 4]\n [ 5 6]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::add_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        rt::add_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 11 12 13]
+        //  [ 24 25 26]]
+        assert_eq!(format!("{a}"), "[[ 11 12 13]\n [ 24 25 26]]");
+    }
+}
+
+mod doc_sub_assign {
+    use super::*;
+    static FUNC: &str = "doc_sub_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        let b = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let mut c = a.clone();
+        rt::sub_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 9 18]
+        //  [ 27 36]]
+        assert_eq!(format!("{c}"), "[[ 9 18]\n [ 27 36]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::sub_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        rt::sub_assign(&mut a, &b);
+        println!("{a}");
+        // [[ -9 -8 -7]
+        //  [ -16 -15 -14]]
+        assert_eq!(format!("{a}"), "[[ -9 -8 -7]\n [ -16 -15 -14]]");
+    }
+}
+
+mod doc_mul_assign {
+    use super::*;
+    static FUNC: &str = "doc_mul_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+        let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+        let mut c = a.clone();
+        rt::mul_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 10 40]
+        //  [ 90 160]]
+        assert_eq!(format!("{c}"), "[[ 10 40]\n [ 90 160]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::mul_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        rt::mul_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 10 20 30]
+        //  [ 80 100 120]]
+        assert_eq!(format!("{a}"), "[[ 10 20 30]\n [ 80 100 120]]");
+    }
+}
+
+mod doc_div_assign {
+    use super::*;
+    static FUNC: &str = "doc_div_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[10.0, 20.0], [30.0, 40.0]], &device);
+        let b = rt::tensor_from_nested!([[2.0, 4.0], [5.0, 8.0]], &device);
+        let mut c = a.clone();
+        rt::div_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 5 5]
+        //  [ 6 5]]
+        assert_eq!(format!("{c}"), "[[ 5 5]\n [ 6 5]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::div_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        rt::div_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 1 2 3]
+        //  [ 2 3 4]]
+        assert_eq!(format!("{a}"), "[[ 1 2 3]\n [ 2 3 4]]");
+    }
+}
+
+mod doc_rem_assign {
+    use super::*;
+    static FUNC: &str = "doc_rem_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[10, 21], [33, 44]], &device);
+        let b = rt::tensor_from_nested!([[3, 4], [5, 7]], &device);
+        let mut c = a.clone();
+        rt::rem_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 1 1]
+        //  [ 3 2]]
+        assert_eq!(format!("{c}"), "[[ 1 1]\n [ 3 2]]");
+
+        let mut d = a.clone();
+        d %= &b;
+        println!("{d}");
+        // [[ 1 1]
+        //  [ 3 2]]
+        assert_eq!(format!("{d}"), "[[ 1 1]\n [ 3 2]]");
+
+        let a = rt::tensor_from_nested!([-5.5, 5.5], &device);
+        let b = rt::tensor_from_nested!([2.0, 2.0], &device);
+        println!("{}", rt::rem(&a, &b));
+        // [ 0.5 1.5]
+        assert_eq!(format!("{}", rt::rem(&a, &b)), "[ 0.5 1.5]");
+        let mut c = a.clone();
+        rt::rem_assign(&mut c, &b);
+        println!("{c}");
+        // [ -1.5 1.5]
+        assert_eq!(format!("{c}"), "[ -1.5 1.5]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+        let b = rt::tensor_from_nested!([2, 3], &device);
+        assert!(rt::rem_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+        let b = rt::tensor_from_nested!([2, 3], &device);
+        rt::rem_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 1 0 1]
+        //  [ 2 0 1]]
+        assert_eq!(format!("{a}"), "[[ 1 0 1]\n [ 2 0 1]]");
+    }
+}
+
+mod doc_bitand_assign {
+    use super::*;
+    static FUNC: &str = "doc_bitand_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+        let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+        let mut c = a.clone();
+        rt::bitand_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 4 2]
+        //  [ 1 1]]
+        assert_eq!(format!("{c}"), "[[ 4 2]\n [ 1 1]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::bitand_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        rt::bitand_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 1 0 1]
+        //  [ 0 0 2]]
+        assert_eq!(format!("{a}"), "[[ 1 0 1]\n [ 0 0 2]]");
+    }
+}
+
+mod doc_bitor_assign {
+    use super::*;
+    static FUNC: &str = "doc_bitor_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+        let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+        let mut c = a.clone();
+        rt::bitor_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 12 14]
+        //  [ 7 7]]
+        assert_eq!(format!("{c}"), "[[ 12 14]\n [ 7 7]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::bitor_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        rt::bitor_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 1 3 3]
+        //  [ 6 7 6]]
+        assert_eq!(format!("{a}"), "[[ 1 3 3]\n [ 6 7 6]]");
+    }
+}
+
+mod doc_bitxor_assign {
+    use super::*;
+    static FUNC: &str = "doc_bitxor_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+        let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+        let mut c = a.clone();
+        rt::bitxor_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 8 12]
+        //  [ 6 6]]
+        assert_eq!(format!("{c}"), "[[ 8 12]\n [ 6 6]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::bitxor_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        rt::bitxor_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 0 3 2]
+        //  [ 6 7 4]]
+        assert_eq!(format!("{a}"), "[[ 0 3 2]\n [ 6 7 4]]");
+    }
+}
+
+mod doc_shl_assign {
+    use super::*;
+    static FUNC: &str = "doc_shl_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1, 2], [4, 8]], &device);
+        let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+        let mut c = a.clone();
+        rt::shl_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 2 8]
+        //  [ 8 32]]
+        assert_eq!(format!("{c}"), "[[ 2 8]\n [ 8 32]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::shl_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        rt::shl_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 2 4 6]
+        //  [ 16 20 24]]
+        assert_eq!(format!("{a}"), "[[ 2 4 6]\n [ 16 20 24]]");
+    }
+}
+
+mod doc_shr_assign {
+    use super::*;
+    static FUNC: &str = "doc_shr_assign";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[8, 16], [32, 64]], &device);
+        let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+        let mut c = a.clone();
+        rt::shr_assign(&mut c, &b);
+        println!("{c}");
+        // [[ 4 4]
+        //  [ 16 16]]
+        assert_eq!(format!("{c}"), "[[ 4 4]\n [ 16 16]]");
+    }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let mut a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        assert!(rt::shr_assign_f(&mut a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let mut a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+        let b = rt::tensor_from_nested!([1, 2], &device);
+        rt::shr_assign(&mut a, &b);
+        println!("{a}");
+        // [[ 4 8 12]
+        //  [ 8 10 12]]
+        assert_eq!(format!("{a}"), "[[ 4 8 12]\n [ 8 10 12]]");
+    }
+}
+
+mod doc_common_orders_float {
+    use super::*;
+    static FUNC: &str = "doc_common_orders_float";
+
+    #[test]
+    fn test_doc_orders_atan2() {
+        crate::specify_test!("test_doc_orders_atan2");
+        let mut device = TESTCFG.device.clone();
+
+        // the fixture avoids inputs whose printed output depends on the num-traits
+        // `std` / `libm` feature split
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([1.0, 2.0], &device);
+        assert!(rt::atan2_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([1.0, 2.0], &device);
+        let r = rt::atan2(&a, &b);
+        println!("{r}");
+        // [[ 0 0.7853981633974483 1.1071487177940904]
+        //  [ 0.982793723247329 1.1071487177940904 1.1902899496825317]]
+        assert_eq!(
+            format!("{r}"),
+            "[[ 0 0.7853981633974483 1.1071487177940904]\n [ 0.982793723247329 1.1071487177940904 1.1902899496825317]]"
+        );
+    }
+
+    #[test]
+    fn test_doc_orders_copysign() {
+        crate::specify_test!("test_doc_orders_copysign");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        assert!(rt::copysign_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        let r = rt::copysign(&a, &b);
+        println!("{r}");
+        // [[ 0 1 2]
+        //  [ 3 4 5]]
+        assert_eq!(format!("{r}"), "[[ 0 1 2]\n [ 3 4 5]]");
+    }
+
+    #[test]
+    fn test_doc_orders_floor_divide() {
+        crate::specify_test!("test_doc_orders_floor_divide");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        assert!(rt::floor_divide_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        let r = rt::floor_divide(&a, &b);
+        println!("{r}");
+        // [[ 0 0 0]
+        //  [ 0 0 0]]
+        assert_eq!(format!("{r}"), "[[ 0 0 0]\n [ 0 0 0]]");
+    }
+
+    #[test]
+    fn test_doc_orders_hypot() {
+        crate::specify_test!("test_doc_orders_hypot");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        assert!(rt::hypot_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        let r = rt::hypot(&a, &b);
+        println!("{r}");
+        // [[ 10 10.04987562112089 10.198039027185569]
+        //  [ 20.223748416156685 20.396078054371138 20.615528128088304]]
+        assert_eq!(
+            format!("{r}"),
+            "[[ 10 10.04987562112089 10.198039027185569]\n [ 20.223748416156685 20.396078054371138 20.615528128088304]]"
+        );
+    }
+
+    #[test]
+    fn test_doc_orders_log_add_exp() {
+        crate::specify_test!("test_doc_orders_log_add_exp");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        assert!(rt::log_add_exp_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        let r = rt::log_add_exp(&a, &b);
+        println!("{r}");
+        // [[ 10.000045398899218 10.000123402189724 10.000335406372896]
+        //  [ 20.000000041399375 20.00000011253517 20.000000305902272]]
+        assert_eq!(
+            format!("{r}"),
+            "[[ 10.000045398899218 10.000123402189724 10.000335406372896]\n [ 20.000000041399375 20.00000011253517 20.000000305902272]]"
+        );
+    }
+
+    #[test]
+    fn test_doc_orders_pow() {
+        crate::specify_test!("test_doc_orders_pow");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        assert!(rt::pow_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        let r = rt::pow(&a, &b);
+        println!("{r}");
+        // [[ 0 1 1024]
+        //  [ 3486784401 1099511627776 95367431640625]]
+        assert_eq!(format!("{r}"), "[[ 0 1 1024]\n [ 3486784401 1099511627776 95367431640625]]");
+    }
+
+    #[test]
+    fn test_doc_orders_nextafter() {
+        crate::specify_test!("test_doc_orders_nextafter");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        assert!(rt::nextafter_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
+        let b = rt::tensor_from_nested!([10.0, 20.0], &device);
+        let r = rt::nextafter(&a, &b);
+        println!("{r}");
+        // [[ 1.0000000000000002 2.0000000000000004 3.0000000000000004]
+        //  [ 4.000000000000001 5.000000000000001 6.000000000000001]]
+        assert_eq!(
+            format!("{r}"),
+            "[[ 1.0000000000000002 2.0000000000000004 3.0000000000000004]\n [ 4.000000000000001 5.000000000000001 6.000000000000001]]"
+        );
+    }
+}
+
+mod doc_common_orders_extremum {
+    use super::*;
+    static FUNC: &str = "doc_common_orders_extremum";
+
+    #[test]
+    fn test_doc_orders_maximum() {
+        crate::specify_test!("test_doc_orders_maximum");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::maximum_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::maximum(&a, &b);
+        println!("{r}");
+        // [[ 10 10 10]
+        //  [ 20 20 20]]
+        assert_eq!(format!("{r}"), "[[ 10 10 10]\n [ 20 20 20]]");
+    }
+
+    #[test]
+    fn test_doc_orders_minimum() {
+        crate::specify_test!("test_doc_orders_minimum");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::minimum_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::minimum(&a, &b);
+        println!("{r}");
+        // [[ 0 1 2]
+        //  [ 3 4 5]]
+        assert_eq!(format!("{r}"), "[[ 0 1 2]\n [ 3 4 5]]");
+    }
+}
+
+mod doc_common_orders_compare {
+    use super::*;
+    static FUNC: &str = "doc_common_orders_compare";
+
+    #[test]
+    fn test_doc_orders_equal() {
+        crate::specify_test!("test_doc_orders_equal");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::equal_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::equal(&a, &b);
+        println!("{r}");
+        // [[ false false false]
+        //  [ false false false]]
+        assert_eq!(format!("{r}"), "[[ false false false]\n [ false false false]]");
+    }
+
+    #[test]
+    fn test_doc_orders_less() {
+        crate::specify_test!("test_doc_orders_less");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::less_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::less(&a, &b);
+        println!("{r}");
+        // [[ true true true]
+        //  [ true true true]]
+        assert_eq!(format!("{r}"), "[[ true true true]\n [ true true true]]");
+    }
+
+    #[test]
+    fn test_doc_orders_greater() {
+        crate::specify_test!("test_doc_orders_greater");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::greater_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::greater(&a, &b);
+        println!("{r}");
+        // [[ false false false]
+        //  [ false false false]]
+        assert_eq!(format!("{r}"), "[[ false false false]\n [ false false false]]");
+    }
+
+    #[test]
+    fn test_doc_orders_less_equal() {
+        crate::specify_test!("test_doc_orders_less_equal");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::less_equal_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::less_equal(&a, &b);
+        println!("{r}");
+        // [[ true true true]
+        //  [ true true true]]
+        assert_eq!(format!("{r}"), "[[ true true true]\n [ true true true]]");
+    }
+
+    #[test]
+    fn test_doc_orders_greater_equal() {
+        crate::specify_test!("test_doc_orders_greater_equal");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::greater_equal_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::greater_equal(&a, &b);
+        println!("{r}");
+        // [[ false false false]
+        //  [ false false false]]
+        assert_eq!(format!("{r}"), "[[ false false false]\n [ false false false]]");
+    }
+
+    #[test]
+    fn test_doc_orders_not_equal() {
+        crate::specify_test!("test_doc_orders_not_equal");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::not_equal_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::not_equal(&a, &b);
+        println!("{r}");
+        // [[ true true true]
+        //  [ true true true]]
+        assert_eq!(format!("{r}"), "[[ true true true]\n [ true true true]]");
+    }
+}
+
+mod doc_common_orders_ext_arith {
+    use super::*;
+    static FUNC: &str = "doc_common_orders_ext_arith";
+
+    #[test]
+    fn test_doc_orders_ext_add() {
+        crate::specify_test!("test_doc_orders_ext_add");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_add_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_add(&a, &b);
+        println!("{r}");
+        // [[ 10 11 12]
+        //  [ 23 24 25]]
+        assert_eq!(format!("{r}"), "[[ 10 11 12]\n [ 23 24 25]]");
+    }
+
+    #[test]
+    fn test_doc_orders_ext_sub() {
+        crate::specify_test!("test_doc_orders_ext_sub");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_sub_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_sub(&a, &b);
+        println!("{r}");
+        // [[ -10 -9 -8]
+        //  [ -17 -16 -15]]
+        assert_eq!(format!("{r}"), "[[ -10 -9 -8]\n [ -17 -16 -15]]");
+    }
+
+    #[test]
+    fn test_doc_orders_ext_mul() {
+        crate::specify_test!("test_doc_orders_ext_mul");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_mul_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_mul(&a, &b);
+        println!("{r}");
+        // [[ 0 10 20]
+        //  [ 60 80 100]]
+        assert_eq!(format!("{r}"), "[[ 0 10 20]\n [ 60 80 100]]");
+    }
+
+    #[test]
+    fn test_doc_orders_ext_div() {
+        crate::specify_test!("test_doc_orders_ext_div");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_div_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_div(&a, &b);
+        println!("{r}");
+        // [[ 0 0 0]
+        //  [ 0 0 0]]
+        assert_eq!(format!("{r}"), "[[ 0 0 0]\n [ 0 0 0]]");
+    }
+}
+
+mod doc_common_orders_ext_bitwise {
+    use super::*;
+    static FUNC: &str = "doc_common_orders_ext_bitwise";
+
+    #[test]
+    fn test_doc_orders_ext_bitand() {
+        crate::specify_test!("test_doc_orders_ext_bitand");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_bitand_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_bitand(&a, &b);
+        println!("{r}");
+        // [[ 0 0 2]
+        //  [ 0 4 4]]
+        assert_eq!(format!("{r}"), "[[ 0 0 2]\n [ 0 4 4]]");
+    }
+
+    #[test]
+    fn test_doc_orders_ext_bitor() {
+        crate::specify_test!("test_doc_orders_ext_bitor");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_bitor_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_bitor(&a, &b);
+        println!("{r}");
+        // [[ 10 11 10]
+        //  [ 23 20 21]]
+        assert_eq!(format!("{r}"), "[[ 10 11 10]\n [ 23 20 21]]");
+    }
+
+    #[test]
+    fn test_doc_orders_ext_bitxor() {
+        crate::specify_test!("test_doc_orders_ext_bitxor");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_bitxor_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_bitxor(&a, &b);
+        println!("{r}");
+        // [[ 10 11 8]
+        //  [ 23 16 17]]
+        assert_eq!(format!("{r}"), "[[ 10 11 8]\n [ 23 16 17]]");
+    }
+
+    #[test]
+    fn test_doc_orders_ext_shl() {
+        crate::specify_test!("test_doc_orders_ext_shl");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_shl_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_shl(&a, &b);
+        println!("{r}");
+        // [[ 0 1024 2048]
+        //  [ 3145728 4194304 5242880]]
+        assert_eq!(format!("{r}"), "[[ 0 1024 2048]\n [ 3145728 4194304 5242880]]");
+    }
+
+    #[test]
+    fn test_doc_orders_ext_shr() {
+        crate::specify_test!("test_doc_orders_ext_shr");
+        let mut device = TESTCFG.device.clone();
+
+        device.set_default_order(RowMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        assert!(rt::ext_shr_f(&a, &b).is_err());
+
+        device.set_default_order(ColMajor);
+        let a = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
+        let b = rt::tensor_from_nested!([10, 20], &device);
+        let r = rt::ext_shr(&a, &b);
+        println!("{r}");
+        // [[ 0 0 0]
+        //  [ 0 0 0]]
+        assert_eq!(format!("{r}"), "[[ 0 0 0]\n [ 0 0 0]]");
     }
 }

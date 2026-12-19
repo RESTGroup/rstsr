@@ -13,6 +13,7 @@ pub mod set;
 pub mod sorting;
 
 pub mod exports {
+    //! Re-exports of the operator traits and support types.
     use super::*;
 
     pub use adv_indexing::*;

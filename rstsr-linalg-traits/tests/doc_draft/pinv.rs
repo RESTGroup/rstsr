@@ -152,7 +152,8 @@ mod doc_pinv {
         assert_eq!(format!("{}", r_default.pinv), "[[ 0.5 0 0]\n [ 0 1 0]\n [ 0 0 10000]]");
         println!("default rank: {}", r_default.rank);
         assert_eq!(format!("{}", r_default.rank), "3");
-        assert!(3.0 * f64::EPSILON < 1e-4);
+        let default_cutoff = 3.0 * f64::EPSILON;
+        assert!(default_cutoff < 1e-4);
 
         // scalar relative tolerance: `1e-3` drops `s = 1e-4`; `1e-5` keeps it
         let r_1e3 = rt::linalg::pinv((&a, 1e-3_f64));

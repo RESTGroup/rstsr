@@ -1,3 +1,5 @@
+//! Serial CPU device impls for unary common math (trigonometry, exp/log,
+//! rounding, sign, abs, real/imag, and finite/inf/nan checks).
 use crate::prelude_dev::*;
 use num::complex::ComplexFloat;
 use rstsr_dtype_traits::{DTypeIntoFloatAPI, ExtComplexFloat, ExtNum, ExtReal};

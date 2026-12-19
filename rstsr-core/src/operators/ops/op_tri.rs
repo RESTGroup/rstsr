@@ -1,3 +1,5 @@
+//! Triangular matrix pack and unpack device traits (`OpPackTriAPI`,
+//! `OpUnpackTriAPI`).
 use crate::prelude_dev::*;
 
 pub trait OpPackTriAPI<T>

@@ -1,3 +1,5 @@
+//! Reduction device impls for [`DeviceCpuSerial`], covering the aggregate,
+//! dtype-specific, unraveled-arg, allclose, custom reduction, and scan traits.
 use crate::prelude_dev::*;
 use core::ops::{Add, Mul};
 use num::complex::ComplexFloat;

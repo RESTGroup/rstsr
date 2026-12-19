@@ -1,3 +1,5 @@
+//! Serial CPU device impls for arithmetic and bitwise operations producing a
+//! new output, including the specialized `rem` implementation.
 use core::any::TypeId;
 
 use crate::prelude_dev::*;

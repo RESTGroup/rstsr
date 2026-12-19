@@ -1,3 +1,5 @@
+//! Outer-product device impls for [`DeviceRayonAutoImpl`],
+//! the rayon-backed device alias used by `DeviceFaer` and the CPU BLAS crates.
 use crate::prelude_dev::*;
 
 impl<TA, TB, TC> DeviceOuterAPI<TA, TB, TC> for DeviceRayonAutoImpl

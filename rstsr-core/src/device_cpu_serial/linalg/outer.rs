@@ -1,3 +1,4 @@
+//! Serial CPU device impl of [`DeviceOuterAPI`] for [`DeviceCpuSerial`].
 use crate::prelude_dev::*;
 
 impl<TA, TB, TC> DeviceOuterAPI<TA, TB, TC> for DeviceCpuSerial

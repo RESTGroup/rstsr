@@ -26,6 +26,9 @@ macro_rules! assert_allclose {
     }};
 }
 
+/// One complex `slogdet` case: `(name, data, sign, logabsdet, expected sign, expected logabsdet)`.
+type SLogDetCase = (&'static str, Vec<num::Complex<f64>>, &'static str, &'static str, num::Complex<f64>, f64);
+
 mod doc_slogdet {
     use super::*;
 
@@ -53,7 +56,7 @@ mod doc_slogdet {
         assert_eq!(logabsdet.ndim(), 0);
         assert_eq!(sign.to_scalar(), -1.0);
         assert_eq!(logabsdet.to_scalar(), 2.0_f64.ln());
-        assert_eq!(logabsdet.to_scalar(), 0.6931471805599453);
+        assert_eq!(logabsdet.to_scalar(), std::f64::consts::LN_2);
 
         // invariants: `sign * exp(logabsdet) == det(a)` and `det` is the
         // product of the diagonal for a triangular input
@@ -87,7 +90,7 @@ mod doc_slogdet {
     #[test]
     fn doc_slogdet_complex_both() {
         let ci = num::Complex::new;
-        let cases: Vec<(&str, Vec<num::Complex<f64>>, &str, &str, num::Complex<f64>, f64)> = vec![
+        let cases: Vec<SLogDetCase> = vec![
             // diagonal `[[i, 0], [0, 2]]`: det `2i`, sign `i`, log|det| `ln 2`
             (
                 "diag(i,2)",
@@ -95,7 +98,7 @@ mod doc_slogdet {
                 "0+1i",
                 "0.6931471805599453",
                 ci(0.0, 1.0),
-                0.6931471805599453,
+                std::f64::consts::LN_2,
             ),
             // upper triangular `[[i, 1], [0, i]]`: det `-1`, sign `-1`, log 0
             (

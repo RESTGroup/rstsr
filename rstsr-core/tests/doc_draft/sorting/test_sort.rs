@@ -52,4 +52,21 @@ mod doc_sort {
                                                        // [ 3 2 1]
         assert_eq!(format!("{}", rt::sort(&a, (0, true, true))), "[ 3 2 1]");
     }
+
+    #[test]
+    fn test_doc_nan() {
+        crate::specify_test!("test_doc_nan");
+
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        // NaN sorts after every other value in ascending and descending order.
+        let a = rt::tensor_from_nested!([3.0_f64, f64::NAN, 1.0], &device);
+        println!("{}", rt::sort(&a, None));
+        // [ 1 3 NaN]
+        assert_eq!(format!("{}", rt::sort(&a, None)), "[ 1 3 NaN]");
+        println!("{}", rt::sort(&a, true));
+        // [ 3 1 NaN]
+        assert_eq!(format!("{}", rt::sort(&a, true)), "[ 3 1 NaN]");
+    }
 }

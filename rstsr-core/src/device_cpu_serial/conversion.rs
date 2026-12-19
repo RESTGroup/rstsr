@@ -1,3 +1,4 @@
+//! Same-device conversion impl of `DeviceChangeAPI` for [`DeviceCpuSerial`].
 use crate::prelude_dev::*;
 
 impl<'a, R, T, D> DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D> for DeviceCpuSerial

@@ -28,7 +28,7 @@ mod doc_eigvalsh {
         // same spectrum as `eigh`, no eigenvectors
         let full = rt::linalg::eigh(&a);
         assert!(rt::allclose(&w, &full.eigenvalues, None));
-        assert!(rt::allclose(&a, &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&a, rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
 
         // an owned Faer input is consumed and the eigenvalues are fresh
         let owned = rt::linalg::eigvalsh(a.to_owned());
@@ -88,8 +88,8 @@ mod doc_eigvalsh {
         assert_eq!(format!("{type3}"), "[ 4 12]");
 
         // both generalized inputs are read-only
-        assert!(rt::allclose(&a, &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
-        assert!(rt::allclose(&b, &rt::asarray((vec![4.0_f64, 0.0, 0.0, 4.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&a, rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&b, rt::asarray((vec![4.0_f64, 0.0, 0.0, 4.0], [2, 2].c(), &device)), None));
     }
 
     #[test]
@@ -111,7 +111,7 @@ mod doc_eigvalsh {
         assert_eq!(format!("{:?}", standard.shape()), "[2]");
         assert!(rt::allclose(
             &a,
-            &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>(),
+            rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>(),
             None
         ));
 
@@ -150,7 +150,7 @@ mod doc_eigvalsh {
         // an immutable input is untouched
         let immutable = rt::linalg::eigvalsh(&a);
         assert_eq!(format!("{immutable}"), "[ 1 3]");
-        assert!(rt::allclose(&a, &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&a, rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
 
         // a mutable input is scratch: its contents after the call are unspecified
         let mut mutable = a.to_owned();

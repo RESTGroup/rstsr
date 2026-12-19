@@ -9,9 +9,10 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// first two under a column-major one; the rest is the batch), with the batch
 /// shape; a 2-D input yields a 0-d tensor.
 ///
-/// The whole stack goes through `overwritable_convert` once: an immutable
-/// input is factored from a fresh contiguous buffer; a mutable input is
-/// destroyed by the per-slice LU factorization.
+/// The whole stack goes through `overwritable_convert_with_order` once: an
+/// immutable or off-order input is factored from a fresh contiguous buffer and
+/// left unmodified; an in-order owned or mutable input is destroyed by the
+/// per-slice LU factorization.
 pub fn blas_impl_det_f<T>(a: TensorReference<'_, T, DeviceBLAS, IxD>) -> Result<Tensor<T, DeviceBLAS, IxD>>
 where
     T: BlasFloat,

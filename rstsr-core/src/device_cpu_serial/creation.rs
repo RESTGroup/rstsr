@@ -1,3 +1,4 @@
+//! Allocation and array-creation device impls for [`DeviceCpuSerial`].
 use crate::prelude_dev::*;
 use num::{complex::ComplexFloat, Num, Zero};
 

@@ -119,9 +119,19 @@ use core::mem::transmute;
    [shl   ] [shl_f   ] [TensorShlAPI   ];
    [shr   ] [shr_f   ] [TensorShrAPI   ];
 )]
+#[doc = concat!("API trait for the element-wise binary operation [`", stringify!(op), "`].")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(op), "`].")]
 pub trait TensorOpAPI<TrB> {
+    /// Result type of the element-wise binary operation.
     type Output;
+    #[doc = "Fallible element-wise binary operation."]
+    #[doc = ""]
+    #[doc = concat!("See also [`", stringify!(op), "`].")]
     fn op_f(a: Self, b: TrB) -> Result<Self::Output>;
+    #[doc = "Panicking element-wise binary operation."]
+    #[doc = ""]
+    #[doc = concat!("See also [`", stringify!(op), "`].")]
     fn op(a: Self, b: TrB) -> Self::Output
     where
         Self: Sized,
@@ -143,12 +153,9 @@ pub trait TensorOpAPI<TrB> {
    [shl   ] [shl_f   ] [TensorShlAPI   ];
    [shr   ] [shr_f   ] [TensorShrAPI   ];
 )]
-/// Element-wise binary operation (one of [`add`](add()), [`sub`](sub()),
-/// [`mul`](mul()), [`div`](div()), [`rem`](rem()), [`bitand`](bitand()),
-/// [`bitor`](bitor()), [`bitxor`](bitxor()), [`shl`](shl()), [`shr`](shr());
-/// see the module documentation).
-///
-/// See also the matching panicking form.
+#[doc = concat!("Fallible form of the element-wise binary operation; same result as [`", stringify!(op), "`] with errors returned instead of panicking.")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(op), "`].")]
 pub fn op_f<TrA, TrB>(a: TrA, b: TrB) -> Result<TrA::Output>
 where
     TrA: TensorOpAPI<TrB>,
@@ -157,22 +164,1289 @@ where
 }
 
 #[duplicate_item(
-    op       op_f       TensorOpAPI       ;
-   [add   ] [add_f   ] [TensorAddAPI   ];
-   [sub   ] [sub_f   ] [TensorSubAPI   ];
-   [mul   ] [mul_f   ] [TensorMulAPI   ];
-   [div   ] [div_f   ] [TensorDivAPI   ];
-   [rem   ] [rem_f   ] [TensorRemAPI   ];
-   [bitor ] [bitor_f ] [TensorBitOrAPI ];
-   [bitand] [bitand_f] [TensorBitAndAPI];
-   [bitxor] [bitxor_f] [TensorBitXorAPI];
-   [shl   ] [shl_f   ] [TensorShlAPI   ];
-   [shr   ] [shr_f   ] [TensorShrAPI   ];
+    op       op_f       TensorOpAPI       docstr                 ;
+   [add   ] [add_f   ] [TensorAddAPI   ] [r#"Adds two tensors element-wise.
+
+Computes `a + b` for each element over the broadcast shape of the operands.
+Both tensor operands must share one element type; `add` performs no dtype
+promotion (the Array-API mixed-dtype contract is served by
+[`ext_add`](crate::tensor::operators::op_binary_common::ext_add())), and a
+scalar operand is converted to the tensor's element type through `From`.
+Floating-point results follow IEEE 754: NaN propagates, infinities combine as
+usual (for example `inf + -inf` is NaN), and signed zeros follow the usual sign
+rules; complex results follow complex arithmetic. For integer dtypes, overflow
+follows Rust's checked arithmetic on the CPU reference devices (panic in debug
+builds, wrapping in release builds), while the CUDA and HIP kernels perform no
+overflow check. Boolean tensors are not accepted; use [`bitor`](bitor()) for
+their element-wise OR.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand. A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar of a supported type may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must implement Rust's `Add`. A scalar is accepted when the tensor's element type implements `From` for the scalar type, so an `f32` scalar works with an `f64` tensor while an `f64` scalar on an `f32` tensor, or an `i64` scalar on an `f64` tensor, does not compile.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+println!("{}", rt::add(&a, &b));
+// [[ 11 22]
+//  [ 33 44]]
+# assert_eq!(format!("{}", rt::add(&a, &b)), "[[ 11 22]\n [ 33 44]]");
+```
+
+Shapes broadcast together; a `(2,)` row aligns with the last axis under [`RowMajor`]:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let row = rt::tensor_from_nested!([1, 2], &device);
+println!("{}", rt::add(&a, &row));
+// [[ 2 4]
+//  [ 4 6]]
+# assert_eq!(format!("{}", rt::add(&a, &row)), "[[ 2 4]\n [ 4 6]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::add_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+println!("{}", rt::add(&a, &b));
+// [[ 11 12 13]
+//  [ 24 25 26]]
+# assert_eq!(format!("{}", rt::add(&a, &b)), "[[ 11 12 13]\n [ 24 25 26]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `add(x1, x2, /)` ([`add`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.add.html))
+- NumPy: `numpy.add(x1, x2, /, out=None, ...)` ([`numpy.add`](https://numpy.org/doc/stable/reference/generated/numpy.add.html))
+- RSTSR: `rt::add(&a, &b)` or `a.add(&b)`; operator `a + b`; result-writing `rt::add_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- `add` does not promote mixed-dtype operands; the Array-API mixed-dtype contract is served by [`ext_add`](crate::tensor::operators::op_binary_common::ext_add()).
+- Scalar operands convert to the tensor's element type through `From`; NumPy's NEP 50 weak-scalar dtype minimization is not implemented.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`add_with_output`](add_with_output()).
+- Boolean tensors are not accepted; use [`bitor`](bitor()) for their element-wise OR.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer overflow follows Rust's checked arithmetic: it panics in debug builds and wraps in release builds. The CUDA and HIP kernels perform no overflow check.
+
+For a fallible version, use [`add_f`](add_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`add_assign`](crate::tensor::operators::op_binary_assign::add_assign()) and the `+=` operator: in-place addition.
+- [`sub`](sub()), [`mul`](mul()), [`div`](div()): the other arithmetic families.
+
+## Variants of this function
+
+- [`add_f`](add_f()): fallible version.
+- [`ext_add`](crate::tensor::operators::op_binary_common::ext_add()): Array-API mixed-dtype addition.
+- [`add_with_output`](add_with_output()) and [`add_with_output_f`](add_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::add`] and [`TensorBase::add_f`].
+- Operator forms: `a + b`, `&a + &b`, and the in-place `a += b` ([`add_assign`](crate::tensor::operators::op_binary_assign::add_assign()))."#];
+   [sub   ] [sub_f   ] [TensorSubAPI   ] [r#"Subtracts two tensors element-wise.
+
+Computes `a - b` for each element over the broadcast shape of the operands;
+operand order matters, so `sub` is not commutative. Both tensor operands must
+share one element type; `sub` performs no dtype promotion (the Array-API
+mixed-dtype contract is served by
+[`ext_sub`](crate::tensor::operators::op_binary_common::ext_sub())), and a
+scalar operand is converted to the tensor's element type through `From`.
+Floating-point results follow IEEE 754: NaN propagates, infinities combine as
+usual (for example `inf - inf` is NaN), and signed zeros follow the usual sign
+rules; complex results follow complex arithmetic. For integer dtypes, overflow
+follows Rust's checked arithmetic on the CPU reference devices (panic in debug
+builds, wrapping in release builds), while the CUDA and HIP kernels perform no
+overflow check. Boolean tensors are not accepted; the element-wise boolean
+operations are the bitwise families.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand (minuend). A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar of a supported type may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand (subtrahend), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must implement Rust's `Sub`. A scalar is accepted when the tensor's element type implements `From` for the scalar type, so an `f32` scalar works with an `f64` tensor while an `f64` scalar on an `f32` tensor, or an `i64` scalar on an `f64` tensor, does not compile.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+let b = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+println!("{}", rt::sub(&a, &b));
+// [[ 9 18]
+//  [ 27 36]]
+# assert_eq!(format!("{}", rt::sub(&a, &b)), "[[ 9 18]\n [ 27 36]]");
+```
+
+A scalar right-hand operand is converted to the tensor's element type:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+println!("{}", rt::sub(&a, 1));
+// [[ 9 19]
+//  [ 29 39]]
+# assert_eq!(format!("{}", rt::sub(&a, 1)), "[[ 9 19]\n [ 29 39]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::sub_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+println!("{}", rt::sub(&a, &b));
+// [[ -9 -8 -7]
+//  [ -16 -15 -14]]
+# assert_eq!(format!("{}", rt::sub(&a, &b)), "[[ -9 -8 -7]\n [ -16 -15 -14]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `subtract(x1, x2, /)` ([`subtract`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.subtract.html))
+- NumPy: `numpy.subtract(x1, x2, /, out=None, ...)` ([`numpy.subtract`](https://numpy.org/doc/stable/reference/generated/numpy.subtract.html))
+- RSTSR: `rt::sub(&a, &b)` or `a.sub(&b)`; operator `a - b`; result-writing `rt::sub_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- `sub` does not promote mixed-dtype operands; the Array-API mixed-dtype contract is served by [`ext_sub`](crate::tensor::operators::op_binary_common::ext_sub()).
+- Scalar operands convert to the tensor's element type through `From`; NumPy's NEP 50 weak-scalar dtype minimization is not implemented.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`sub_with_output`](sub_with_output()).
+- Boolean tensors are not accepted; the element-wise boolean operations are [`bitand`](bitand()), [`bitor`](bitor()), and [`bitxor`](bitxor()).
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer overflow follows Rust's checked arithmetic: it panics in debug builds and wraps in release builds. The CUDA and HIP kernels perform no overflow check.
+
+For a fallible version, use [`sub_f`](sub_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`sub_assign`](crate::tensor::operators::op_binary_assign::sub_assign()) and the `-=` operator: in-place subtraction.
+- [`add`](add()), [`mul`](mul()), [`div`](div()): the other arithmetic families.
+
+## Variants of this function
+
+- [`sub_f`](sub_f()): fallible version.
+- [`ext_sub`](crate::tensor::operators::op_binary_common::ext_sub()): Array-API mixed-dtype subtraction.
+- [`sub_with_output`](sub_with_output()) and [`sub_with_output_f`](sub_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::sub`] and [`TensorBase::sub_f`].
+- Operator forms: `a - b`, `&a - &b`, and the in-place `a -= b` ([`sub_assign`](crate::tensor::operators::op_binary_assign::sub_assign()))."#];
+   [mul   ] [mul_f   ] [TensorMulAPI   ] [r#"Multiplies two tensors element-wise.
+
+Computes `a * b` for each element over the broadcast shape of the operands.
+This is element-wise multiplication, not matrix multiplication; for a matrix
+product use [`matmul`](crate::tensor::linalg::matmul::matmul()) or the `%`
+operator (see [`rem`](rem()) for the `%` note). Both tensor operands must share
+one element type; `mul` performs no dtype promotion (the Array-API mixed-dtype
+contract is served by
+[`ext_mul`](crate::tensor::operators::op_binary_common::ext_mul())), and a
+scalar operand is converted to the tensor's element type through `From`.
+Floating-point results follow IEEE 754: NaN propagates, infinities combine as
+usual (for example `0 * inf` is NaN), and signed zeros follow the usual sign
+rules; complex results follow complex arithmetic. For integer dtypes, overflow
+follows Rust's checked arithmetic on the CPU reference devices (panic in debug
+builds, wrapping in release builds), while the CUDA and HIP kernels perform no
+overflow check. Boolean tensors are not accepted; use [`bitand`](bitand()) for
+their element-wise AND.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand. A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar of a supported type may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must implement Rust's `Mul`. A scalar is accepted when the tensor's element type implements `From` for the scalar type, so an `f32` scalar works with an `f64` tensor while an `f64` scalar on an `f32` tensor, or an `i64` scalar on an `f64` tensor, does not compile.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+println!("{}", rt::mul(&a, &b));
+// [[ 10 40]
+//  [ 90 160]]
+# assert_eq!(format!("{}", rt::mul(&a, &b)), "[[ 10 40]\n [ 90 160]]");
+```
+
+For comparison, the matrix product of the same operands:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [3, 4]], &device);
+let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
+println!("{}", rt::matmul(&a, &b));
+// [[ 70 100]
+//  [ 150 220]]
+# assert_eq!(format!("{}", rt::matmul(&a, &b)), "[[ 70 100]\n [ 150 220]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::mul_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+println!("{}", rt::mul(&a, &b));
+// [[ 10 20 30]
+//  [ 80 100 120]]
+# assert_eq!(format!("{}", rt::mul(&a, &b)), "[[ 10 20 30]\n [ 80 100 120]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `multiply(x1, x2, /)` ([`multiply`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.multiply.html))
+- NumPy: `numpy.multiply(x1, x2, /, out=None, ...)` ([`numpy.multiply`](https://numpy.org/doc/stable/reference/generated/numpy.multiply.html))
+- RSTSR: `rt::mul(&a, &b)` or `a.mul(&b)`; operator `a * b`; result-writing `rt::mul_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- `mul` does not promote mixed-dtype operands; the Array-API mixed-dtype contract is served by [`ext_mul`](crate::tensor::operators::op_binary_common::ext_mul()).
+- Scalar operands convert to the tensor's element type through `From`; NumPy's NEP 50 weak-scalar dtype minimization is not implemented.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`mul_with_output`](mul_with_output()).
+- Boolean tensors are not accepted; use [`bitand`](bitand()) for their element-wise AND.
+- The `*` operator on tensors is element-wise; matrix multiplication is [`matmul`](crate::tensor::linalg::matmul::matmul()) or `%`.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer overflow follows Rust's checked arithmetic: it panics in debug builds and wraps in release builds. The CUDA and HIP kernels perform no overflow check.
+
+For a fallible version, use [`mul_f`](mul_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`matmul`](crate::tensor::linalg::matmul::matmul()): matrix multiplication (the `%` operator).
+- [`mul_assign`](crate::tensor::operators::op_binary_assign::mul_assign()) and the `*=` operator: in-place multiplication.
+- [`add`](add()), [`sub`](sub()), [`div`](div()): the other arithmetic families.
+
+## Variants of this function
+
+- [`mul_f`](mul_f()): fallible version.
+- [`ext_mul`](crate::tensor::operators::op_binary_common::ext_mul()): Array-API mixed-dtype multiplication.
+- [`mul_with_output`](mul_with_output()) and [`mul_with_output_f`](mul_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::mul`] and [`TensorBase::mul_f`].
+- Operator forms: `a * b`, `&a * &b`, and the in-place `a *= b` ([`mul_assign`](crate::tensor::operators::op_binary_assign::mul_assign()))."#];
+   [div   ] [div_f   ] [TensorDivAPI   ] [r#"Divides two tensors element-wise.
+
+Computes `a / b` for each element over the broadcast shape of the operands.
+Both tensor operands must share one element type; `div` performs no dtype
+promotion (the Array-API mixed-dtype contract is served by
+[`ext_div`](crate::tensor::operators::op_binary_common::ext_div())), and a
+scalar operand is converted to the tensor's element type through `From`.
+For floating-point operands the operation follows IEEE 754: NaN propagates, a
+non-zero value divided by zero produces an infinity, and `0 / 0` produces NaN.
+Complex operands use complex division and likewise do not panic on a zero
+divisor. For integer operands the result is integer division truncating toward
+zero; on the CPU reference devices a zero divisor and the signed `MIN / -1`
+case panic in debug and release builds, while the CUDA and HIP kernels return
+`0` for a zero divisor and yield the dividend at the operands' common
+computation width for signed `MIN / -1`. Boolean tensors are not accepted.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand (dividend). A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar of a supported type may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand (divisor), accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must implement Rust's `Div`. A scalar is accepted when the tensor's element type implements `From` for the scalar type, so an `f32` scalar works with an `f64` tensor while an `f64` scalar on an `f32` tensor, or an `i64` scalar on an `f64` tensor, does not compile.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust operator. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[10.0, 20.0], [30.0, 40.0]], &device);
+let b = rt::tensor_from_nested!([[2.0, 4.0], [5.0, 8.0]], &device);
+println!("{}", rt::div(&a, &b));
+// [[ 5 5]
+//  [ 6 5]]
+# assert_eq!(format!("{}", rt::div(&a, &b)), "[[ 5 5]\n [ 6 5]]");
+```
+
+Integer operands are divided in their own dtype, truncating toward zero:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[-7, 7], [-8, 9]], &device);
+let b = rt::tensor_from_nested!([[3, -3], [2, -4]], &device);
+println!("{}", rt::div(&a, &b));
+// [[ -2 -2]
+//  [ -4 -2]]
+# assert_eq!(format!("{}", rt::div(&a, &b)), "[[ -2 -2]\n [ -4 -2]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::div_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[10, 20, 30], [40, 60, 80]], &device);
+let b = rt::tensor_from_nested!([10, 20], &device);
+println!("{}", rt::div(&a, &b));
+// [[ 1 2 3]
+//  [ 2 3 4]]
+# assert_eq!(format!("{}", rt::div(&a, &b)), "[[ 1 2 3]\n [ 2 3 4]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `divide(x1, x2, /)` ([`divide`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.divide.html))
+- NumPy: `numpy.divide(x1, x2, /, out=None, ...)` ([`numpy.divide`](https://numpy.org/doc/stable/reference/generated/numpy.divide.html))
+- RSTSR: `rt::div(&a, &b)` or `a.div(&b)`; operator `a / b`; result-writing `rt::div_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- The Array-API `divide` returns a floating-point dtype; integer inputs are implementation-dependent (a library may raise or return a floating-point result). RSTSR `div` keeps the operands' dtype and also accepts integer operands, performing integer division truncating toward zero, whereas NumPy's `divide`/`true_divide` promotes integers to floating point. Cast to a floating-point dtype (for example with [`astype`](crate::tensor::astype::astype())) when true division is intended.
+- `div` does not promote mixed-dtype operands; the Array-API mixed-dtype contract is served by [`ext_div`](crate::tensor::operators::op_binary_common::ext_div()).
+- Scalar operands convert to the tensor's element type through `From`; NumPy's NEP 50 weak-scalar dtype minimization is not implemented.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`div_with_output`](div_with_output()).
+- Boolean tensors are not accepted.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer division by zero and signed `MIN / -1` panic in debug and release builds; on CUDA and HIP these cases return the sentinels described above instead of panicking.
+- Floating-point and complex division by zero does not panic: it produces an infinity or NaN.
+
+For a fallible version, use [`div_f`](div_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`div_assign`](crate::tensor::operators::op_binary_assign::div_assign()) and the `/=` operator: in-place division.
+- [`astype`](crate::tensor::astype::astype()): cast operands to a floating-point dtype for true division.
+- [`add`](add()), [`sub`](sub()), [`mul`](mul()): the other arithmetic families.
+
+## Variants of this function
+
+- [`div_f`](div_f()): fallible version.
+- [`ext_div`](crate::tensor::operators::op_binary_common::ext_div()): Array-API mixed-dtype division.
+- [`div_with_output`](div_with_output()) and [`div_with_output_f`](div_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::div`] and [`TensorBase::div_f`].
+- Operator forms: `a / b`, `&a / &b`, and the in-place `a /= b` ([`div_assign`](crate::tensor::operators::op_binary_assign::div_assign()))."#];
+   [rem   ] [rem_f   ] [TensorRemAPI   ] [r#"Returns the element-wise remainder of division.
+
+`rem` computes the remainder for each pair of elements over the broadcast
+shape of the operands. It is the remainder function, not the `%` operator
+between two tensors: between tensors `%` is matrix multiplication (see
+[`matmul`](crate::tensor::linalg::matmul::matmul())), while `%=` is the
+in-place element-wise remainder. Both tensor operands must share one element
+type; `rem` performs no dtype promotion and has no promoted `ext_` counterpart,
+so a mixed-dtype pair has to be cast to a common dtype first. A scalar on the
+right is accepted for the numeric scalar types supported by the tensor's
+`From` conversion; a scalar on the left is implemented only for the integer
+scalar types.
+
+For floating-point dtypes, the borrowed forms (both tensor operands borrowed, or
+a scalar operand on a borrowed tensor, including `rem_f`, the method forms on
+borrowed tensors, and `rem_with_output`) follow the NumPy and Array-API remainder:
+the result takes the sign of the divisor, NaN propagates, an infinite dividend
+yields NaN, a finite dividend with an infinite divisor yields the divisor when
+the signs differ and the dividend when they agree, a zero dividend with an
+infinite divisor carries the divisor's sign, a zero divisor yields NaN, and an
+exact multiple yields zero with the divisor's sign. On the CPU reference
+devices, the consuming forms (an owned tensor passed by value on either side,
+including scalar right-hand forms on owned tensors) and the in-place
+`rem_assign`/`%=` keep Rust's `%` (fmod, sign of the dividend). The CUDA and
+HIP kernels use the divisor-sign route for borrowed, consuming, and in-place
+forms. For integer dtypes, every device form keeps Rust's `%` (sign of the
+dividend), which differs from NumPy's remainder and the Array-API
+sign-of-divisor rule for negative dividends; on the CPU reference devices
+integer remainder by zero and signed `MIN % -1` panic in debug and release
+builds, while CUDA and HIP return `0` for both. For complex dtypes, the Gaussian
+remainder (`num::Complex` semantics) applies.
+
+<div class="warning">
+
+**`%` is matrix multiplication, not remainder**
+
+Between two tensors, the `%` operator is matrix multiplication (see
+[`matmul`](crate::tensor::linalg::matmul::matmul())), and `%=` is the in-place
+element-wise remainder. The element-wise remainder function is [`rem`](rem()).
+
+</div>
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand (dividend). A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar may be passed on the left only for the integer scalar types.
+- `b`: right operand (divisor). A tensor may be passed in the same forms as `a`; numeric scalars accepted by the tensor's `From` conversion may also be passed.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must implement Rust's `Rem`; a scalar is accepted when the tensor's element type implements `From` for the scalar type.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order. For floating-point dtypes a zero result can carry the sign of the divisor, or of the dividend in the CPU consuming and in-place forms; compare values or use `isclose` when the sign of zero matters.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept any element type that implements the Rust `Rem` operator, including `f16`/`bf16` and 128-bit integers. The CUDA and HIP kernels cover integers through 64 bits, `f32`, `f64`, and `Complex<f32>`/`Complex<f64>`; `bool`, `f16`/`bf16`, and `i128`/`u128` are not available for this operation on those devices.
+
+# Examples
+
+Borrowed floating-point operands follow divisor-sign remainder; on the CPU reference devices, passing an owned operand by value keeps Rust's `%` (dividend sign):
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-5.5, 5.5], &device);
+let b = rt::tensor_from_nested!([2.0, 2.0], &device);
+println!("{}", rt::rem(&a, &b));
+// [ 0.5 1.5]
+println!("{}", rt::rem(a.clone(), &b));
+// [ -1.5 1.5]
+# assert_eq!(format!("{}", rt::rem(&a, &b)), "[ 0.5 1.5]");
+# assert_eq!(format!("{}", rt::rem(a.clone(), &b)), "[ -1.5 1.5]");
+```
+
+Integer operands keep the sign of the dividend, and `%` between tensors is matrix multiplication:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[-10, 21], [33, -44]], &device);
+let b = rt::tensor_from_nested!([[3, 4], [5, 7]], &device);
+println!("{}", rt::rem(&a, &b));
+// [[ -1 1]
+//  [ 3 -2]]
+println!("{}", &a % &b);
+// [[ 75 107]
+//  [ -121 -176]]
+# assert_eq!(format!("{}", rt::rem(&a, &b)), "[[ -1 1]\n [ 3 -2]]");
+# assert_eq!(format!("{}", &a % &b), "[[ 75 107]\n [ -121 -176]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+let b = rt::tensor_from_nested!([2, 3], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::rem_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[5, 6, 7], [8, 9, 10]], &device);
+let b = rt::tensor_from_nested!([2, 3], &device);
+println!("{}", rt::rem(&a, &b));
+// [[ 1 0 1]
+//  [ 2 0 1]]
+# assert_eq!(format!("{}", rt::rem(&a, &b)), "[[ 1 0 1]\n [ 2 0 1]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `remainder(x1, x2, /)` ([`remainder`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.remainder.html))
+- NumPy: `numpy.remainder(x1, x2, /, out=None, ...)` ([`numpy.remainder`](https://numpy.org/doc/stable/reference/generated/numpy.remainder.html))
+- RSTSR: `rt::rem(&a, &b)` or `a.rem(&b)`; in-place `rt::rem_assign(&mut a, &b)` or `%=`; result-writing `rt::rem_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- `%` between two tensors is matrix multiplication, not remainder; use `rem` or `%=` for the element-wise remainder.
+- For floating-point dtypes, borrowed forms match NumPy and the Array API, but on the CPU reference devices the consuming forms and `rem_assign`/`%=` keep Rust's `%` (dividend sign); the CUDA and HIP kernels use the divisor-sign route for every form.
+- For integer dtypes, every device form keeps Rust's dividend-sign `%`, so negative dividends differ from NumPy's remainder and the Array-API sign-of-divisor rule (for example `-7 rem 3` is `-1` here and `2` in NumPy).
+- `rem` does not promote mixed-dtype operands and has no promoted `ext_` counterpart; cast operands to a common dtype first.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`rem_with_output`](rem_with_output()).
+- A scalar on the left is implemented only for the integer scalar types; place a floating-point or complex scalar on the right instead.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, integer remainder by zero and signed `MIN % -1` panic in debug and release builds; on CUDA and HIP both return `0` instead of panicking.
+- Floating-point and complex remainder by zero does not panic: for floating-point dtypes it yields NaN.
+
+For a fallible version, use [`rem_f`](rem_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`rem_assign`](crate::tensor::operators::op_binary_assign::rem_assign()) and the `%=` operator: in-place remainder.
+- [`matmul`](crate::tensor::linalg::matmul::matmul()) and the `%` operator: matrix multiplication.
+- [`div`](div()) and [`floor_divide`](crate::tensor::operators::op_binary_common::floor_divide()): quotient operations related to remainder.
+- [`add`](add()), [`sub`](sub()), [`mul`](mul()): the other arithmetic families.
+
+## Variants of this function
+
+- [`rem_f`](rem_f()): fallible version.
+- [`rem_with_output`](rem_with_output()) and [`rem_with_output_f`](rem_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::rem`] and [`TensorBase::rem_f`].
+- Operator form: the in-place `a %= b` ([`rem_assign`](crate::tensor::operators::op_binary_assign::rem_assign())). The binary `a % b` is matrix multiplication, not remainder."#];
+   [bitor ] [bitor_f ] [TensorBitOrAPI ] [r#"Computes the bitwise OR of two tensors element-wise.
+
+Operands must be integers or `bool`; for `bool` tensors this is the element-wise
+logical OR. The operation has no NaN or infinity behavior, and a zero integer
+operand is the identity, so `a | 0` is `a`. Tensor operands must share one
+element type; `bitor` performs no dtype promotion (the Array-API mixed-width
+contract is served by
+[`ext_bitor`](crate::tensor::operators::op_binary_common::ext_bitor())), and a
+scalar operand is converted to the tensor's element type through `From`.
+Shift counts are separate operations; see [`shl`](shl()) and [`shr`](shr()).
+On the CPU reference devices every integer width, including `i128`/`u128`, is
+supported; the CUDA and HIP kernels cover `bool` and integers through 64 bits.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand. A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar of a supported type may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must be an integer type or `bool` and must implement Rust's `BitOr`. A scalar is accepted when the tensor's element type implements `From` for the scalar type; for example a `u8` scalar converts to an `i32` tensor, while a `bool` scalar does not convert to an integer tensor.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept `bool` and every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover `bool` and integers through 64 bits; `i128`/`u128` and all floating-point or complex types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+println!("{}", rt::bitor(&a, &b));
+// [[ 12 14]
+//  [ 7 7]]
+# assert_eq!(format!("{}", rt::bitor(&a, &b)), "[[ 12 14]\n [ 7 7]]");
+```
+
+`bool` tensors are accepted and computed as element-wise logical OR:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let x = rt::tensor_from_nested!([true, false], &device);
+let y = rt::tensor_from_nested!([true, true], &device);
+println!("{}", rt::bitor(&x, &y));
+// [ true true]
+# assert_eq!(format!("{}", rt::bitor(&x, &y)), "[ true true]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::bitor_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+println!("{}", rt::bitor(&a, &b));
+// [[ 1 3 3]
+//  [ 6 7 6]]
+# assert_eq!(format!("{}", rt::bitor(&a, &b)), "[[ 1 3 3]\n [ 6 7 6]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `bitwise_or(x1, x2, /)` ([`bitwise_or`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_or.html))
+- NumPy: `numpy.bitwise_or(x1, x2, /, out=None, ...)` ([`numpy.bitwise_or`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_or.html))
+- RSTSR: `rt::bitor(&a, &b)` or `a.bitor(&b)`; operator `a | b`; result-writing `rt::bitor_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- `bitor` does not promote mixed integer widths; the Array-API mixed-dtype contract is served by [`ext_bitor`](crate::tensor::operators::op_binary_common::ext_bitor()).
+- Scalar operands convert to the tensor's element type through `From`; NumPy's NEP 50 weak-scalar dtype minimization is not implemented.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`bitor_with_output`](bitor_with_output()).
+- `bool` operands are accepted; `i128`/`u128` are available on CPU devices but not on CUDA or HIP.
+- The `|` operator on tensors is element-wise bitwise OR, not short-circuit logical OR.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+
+For a fallible version, use [`bitor_f`](bitor_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`bitand`](bitand()) and [`bitxor`](bitxor()): the other bitwise binary operations.
+- [`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()) and the `|=` operator: in-place bitwise OR.
+
+## Variants of this function
+
+- [`bitor_f`](bitor_f()): fallible version.
+- [`ext_bitor`](crate::tensor::operators::op_binary_common::ext_bitor()): Array-API mixed-dtype bitwise OR.
+- [`bitor_with_output`](bitor_with_output()) and [`bitor_with_output_f`](bitor_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::bitor`] and [`TensorBase::bitor_f`].
+- Operator forms: `a | b`, `&a | &b`, and the in-place `a |= b` ([`bitor_assign`](crate::tensor::operators::op_binary_assign::bitor_assign()))."#];
+   [bitand] [bitand_f] [TensorBitAndAPI] [r#"Computes the bitwise AND of two tensors element-wise.
+
+Operands must be integers or `bool`; for `bool` tensors this is the element-wise
+logical AND. The operation has no NaN or infinity behavior, and a zero integer
+operand masks every bit, so `a & 0` is zero. Tensor operands must share one
+element type; `bitand` performs no dtype promotion (the Array-API mixed-width
+contract is served by
+[`ext_bitand`](crate::tensor::operators::op_binary_common::ext_bitand())), and
+a scalar operand is converted to the tensor's element type through `From`.
+Shift counts are separate operations; see [`shl`](shl()) and [`shr`](shr()).
+On the CPU reference devices every integer width, including `i128`/`u128`, is
+supported; the CUDA and HIP kernels cover `bool` and integers through 64 bits.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand. A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar of a supported type may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must be an integer type or `bool` and must implement Rust's `BitAnd`. A scalar is accepted when the tensor's element type implements `From` for the scalar type; for example a `u8` scalar converts to an `i32` tensor, while a `bool` scalar does not convert to an integer tensor.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept `bool` and every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover `bool` and integers through 64 bits; `i128`/`u128` and all floating-point or complex types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+println!("{}", rt::bitand(&a, &b));
+// [[ 4 2]
+//  [ 1 1]]
+# assert_eq!(format!("{}", rt::bitand(&a, &b)), "[[ 4 2]\n [ 1 1]]");
+```
+
+`bool` tensors are accepted and computed as element-wise logical AND:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let x = rt::tensor_from_nested!([true, false], &device);
+let y = rt::tensor_from_nested!([true, true], &device);
+println!("{}", rt::bitand(&x, &y));
+// [ true false]
+# assert_eq!(format!("{}", rt::bitand(&x, &y)), "[ true false]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::bitand_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+println!("{}", rt::bitand(&a, &b));
+// [[ 1 0 1]
+//  [ 0 0 2]]
+# assert_eq!(format!("{}", rt::bitand(&a, &b)), "[[ 1 0 1]\n [ 0 0 2]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `bitwise_and(x1, x2, /)` ([`bitwise_and`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_and.html))
+- NumPy: `numpy.bitwise_and(x1, x2, /, out=None, ...)` ([`numpy.bitwise_and`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_and.html))
+- RSTSR: `rt::bitand(&a, &b)` or `a.bitand(&b)`; operator `a & b`; result-writing `rt::bitand_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- `bitand` does not promote mixed integer widths; the Array-API mixed-dtype contract is served by [`ext_bitand`](crate::tensor::operators::op_binary_common::ext_bitand()).
+- Scalar operands convert to the tensor's element type through `From`; NumPy's NEP 50 weak-scalar dtype minimization is not implemented.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`bitand_with_output`](bitand_with_output()).
+- `bool` operands are accepted; `i128`/`u128` are available on CPU devices but not on CUDA or HIP.
+- The `&` operator on tensors is element-wise bitwise AND, not short-circuit logical AND.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+
+For a fallible version, use [`bitand_f`](bitand_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`bitor`](bitor()) and [`bitxor`](bitxor()): the other bitwise binary operations.
+- [`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()) and the `&=` operator: in-place bitwise AND.
+
+## Variants of this function
+
+- [`bitand_f`](bitand_f()): fallible version.
+- [`ext_bitand`](crate::tensor::operators::op_binary_common::ext_bitand()): Array-API mixed-dtype bitwise AND.
+- [`bitand_with_output`](bitand_with_output()) and [`bitand_with_output_f`](bitand_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::bitand`] and [`TensorBase::bitand_f`].
+- Operator forms: `a & b`, `&a & &b`, and the in-place `a &= b` ([`bitand_assign`](crate::tensor::operators::op_binary_assign::bitand_assign()))."#];
+   [bitxor] [bitxor_f] [TensorBitXorAPI] [r#"Computes the bitwise XOR of two tensors element-wise.
+
+Operands must be integers or `bool`; for `bool` tensors this is the element-wise
+logical XOR. The operation has no NaN or infinity behavior, and a zero integer
+operand is the identity, so `a ^ 0` is `a`, while `a ^ a` is zero. Tensor
+operands must share one element type; `bitxor` performs no dtype promotion (the
+Array-API mixed-width contract is served by
+[`ext_bitxor`](crate::tensor::operators::op_binary_common::ext_bitxor())), and
+a scalar operand is converted to the tensor's element type through `From`.
+Shift counts are separate operations; see [`shl`](shl()) and [`shr`](shr()).
+On the CPU reference devices every integer width, including `i128`/`u128`, is
+supported; the CUDA and HIP kernels cover `bool` and integers through 64 bits.
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand. A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. A scalar of a supported type may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand, accepted in the same forms as `a`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- The tensor operands must have the same element type, which must be an integer type or `bool` and must implement Rust's `BitXor`. A scalar is accepted when the tensor's element type implements `From` for the scalar type; for example a `u8` scalar converts to an `i32` tensor, while a `bool` scalar does not convert to an integer tensor.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the operands' common element type. When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept `bool` and every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover `bool` and integers through 64 bits; `i128`/`u128` and all floating-point or complex types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[12, 10], [5, 3]], &device);
+let b = rt::tensor_from_nested!([[4, 6], [3, 5]], &device);
+println!("{}", rt::bitxor(&a, &b));
+// [[ 8 12]
+//  [ 6 6]]
+# assert_eq!(format!("{}", rt::bitxor(&a, &b)), "[[ 8 12]\n [ 6 6]]");
+```
+
+`bool` tensors are accepted and computed as element-wise logical XOR:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let x = rt::tensor_from_nested!([true, false], &device);
+let y = rt::tensor_from_nested!([true, true], &device);
+println!("{}", rt::bitxor(&x, &y));
+// [ false true]
+# assert_eq!(format!("{}", rt::bitxor(&x, &y)), "[ false true]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::bitxor_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+println!("{}", rt::bitxor(&a, &b));
+// [[ 0 3 2]
+//  [ 6 7 4]]
+# assert_eq!(format!("{}", rt::bitxor(&a, &b)), "[[ 0 3 2]\n [ 6 7 4]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `bitwise_xor(x1, x2, /)` ([`bitwise_xor`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_xor.html))
+- NumPy: `numpy.bitwise_xor(x1, x2, /, out=None, ...)` ([`numpy.bitwise_xor`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_xor.html))
+- RSTSR: `rt::bitxor(&a, &b)` or `a.bitxor(&b)`; operator `a ^ b`; result-writing `rt::bitxor_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- `bitxor` does not promote mixed integer widths; the Array-API mixed-dtype contract is served by [`ext_bitxor`](crate::tensor::operators::op_binary_common::ext_bitxor()).
+- Scalar operands convert to the tensor's element type through `From`; NumPy's NEP 50 weak-scalar dtype minimization is not implemented.
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`bitxor_with_output`](bitxor_with_output()).
+- `bool` operands are accepted; `i128`/`u128` are available on CPU devices but not on CUDA or HIP.
+- The `^` operator on tensors is element-wise bitwise XOR, not exponentiation; use [`pow`](crate::tensor::operators::op_binary_common::pow()) for powers.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+
+For a fallible version, use [`bitxor_f`](bitxor_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`bitand`](bitand()) and [`bitor`](bitor()): the other bitwise binary operations.
+- [`bitxor_assign`](crate::tensor::operators::op_binary_assign::bitxor_assign()) and the `^=` operator: in-place bitwise XOR.
+- [`pow`](crate::tensor::operators::op_binary_common::pow()): exponentiation.
+
+## Variants of this function
+
+- [`bitxor_f`](bitxor_f()): fallible version.
+- [`ext_bitxor`](crate::tensor::operators::op_binary_common::ext_bitxor()): Array-API mixed-dtype bitwise XOR.
+- [`bitxor_with_output`](bitxor_with_output()) and [`bitxor_with_output_f`](bitxor_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::bitxor`] and [`TensorBase::bitxor_f`].
+- Operator forms: `a ^ b`, `&a ^ &b`, and the in-place `a ^= b` ([`bitxor_assign`](crate::tensor::operators::op_binary_assign::bitxor_assign()))."#];
+   [shl   ] [shl_f   ] [TensorShlAPI   ] [r#"Shifts the elements of one tensor left by the counts in another, element-wise.
+
+Computes `a << b` for each element over the broadcast shape of the operands.
+Both operands must be integers; a zero count returns `a`. There is no NaN or
+infinity behavior. When both operands are tensors, the result keeps the left
+(value) operand's element type, and the count may have a different integer
+width and is used in its own width. When the count is a scalar, it is converted
+to the value's element type through `From` and the result is that type; when a
+scalar is passed on the left, it is converted to the tensor count's element
+type and shifted at that type. For a count at or above the value's bit width, or a negative
+signed count, the CPU reference devices follow Rust's shift operators: panic in
+debug builds and mask the count modulo the bit width in release builds. The
+CUDA and HIP kernels mask the count to the element width in every build
+profile. The Array-API boundary rule (a left shift by at least the bit width
+yields zero) and mixed-dtype promotion for both operands are provided by
+[`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand (value to shift). A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. An integer scalar may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand (shift count): an integer tensor or an integer scalar. A tensor count may have a different integer width than `a`; a scalar count is converted to `a`'s element type through `From`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Both operands must be integers; `bool`, floating-point, and complex types are not accepted. The relevant Rust operator is `Shl`.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the dtype of the tensor operand that supplies the value (or the tensor's dtype when the value is a scalar). When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover integers through 64 bits; `i128`/`u128` and all non-integer types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2], [4, 8]], &device);
+let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+println!("{}", rt::shl(&a, &b));
+// [[ 2 8]
+//  [ 8 32]]
+# assert_eq!(format!("{}", rt::shl(&a, &b)), "[[ 2 8]\n [ 8 32]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::shl_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+println!("{}", rt::shl(&a, &b));
+// [[ 2 4 6]
+//  [ 16 20 24]]
+# assert_eq!(format!("{}", rt::shl(&a, &b)), "[[ 2 4 6]\n [ 16 20 24]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `bitwise_left_shift(x1, x2, /)` ([`bitwise_left_shift`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_left_shift.html))
+- NumPy: `numpy.left_shift(x1, x2, /, out=None, ...)` ([`numpy.left_shift`](https://numpy.org/doc/stable/reference/generated/numpy.left_shift.html))
+- RSTSR: `rt::shl(&a, &b)` or `a.shl(&b)`; operator `a << b`; result-writing `rt::shl_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- Out-of-range counts: NumPy and the Array API yield `0` for a left shift by at least the bit width. RSTSR's `shl`/`<<` follows Rust instead (debug panic on CPU, masked count in release CPU builds and on CUDA/HIP); use [`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()) for the Array-API boundary rule.
+- `shl` does not promote a mixed-dtype pair; a tensor count may keep its own integer width, while the Array-API promoted form is [`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()).
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`shl_with_output`](shl_with_output()).
+- Boolean, floating-point, and complex operands are not accepted.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, a shift count at or above the value's bit width, or a negative signed count, panics in debug builds; in release builds the count is masked. The CUDA and HIP kernels mask the count in every build profile and do not panic.
+
+For a fallible version, use [`shl_f`](shl_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`shr`](shr()) and the `>>` operator: right shift.
+- [`shl_assign`](crate::tensor::operators::op_binary_assign::shl_assign()) and the `<<=` operator: in-place left shift.
+- [`bitand`](bitand()), [`bitor`](bitor()), [`bitxor`](bitxor()): the non-shift bitwise operations.
+
+## Variants of this function
+
+- [`shl_f`](shl_f()): fallible version.
+- [`ext_shl`](crate::tensor::operators::op_binary_common::ext_shl()): Array-API mixed-dtype left shift with the boundary rule.
+- [`shl_with_output`](shl_with_output()) and [`shl_with_output_f`](shl_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::shl`] and [`TensorBase::shl_f`].
+- Operator forms: `a << b`, `&a << &b`, and the in-place `a <<= b` ([`shl_assign`](crate::tensor::operators::op_binary_assign::shl_assign()))."#];
+   [shr   ] [shr_f   ] [TensorShrAPI   ] [r#"Shifts the elements of one tensor right by the counts in another, element-wise.
+
+Computes `a >> b` for each element over the broadcast shape of the operands.
+Both operands must be integers; a zero count returns `a`, and signed values
+shift arithmetically with sign fill while unsigned values shift logically.
+There is no NaN or infinity behavior. When both operands are tensors, the
+result keeps the left (value) operand's element type, and the count may have a
+different integer width and is used in its own width. When the count is a
+scalar, it is converted to the value's element type through `From` and the
+result is that type; when a scalar is passed on the left, it is converted to
+the tensor count's element type and shifted at that type. For a count at or above the value's bit
+width, or a negative signed count, the CPU reference devices follow Rust's
+shift operators: panic in debug builds and mask the count modulo the bit width
+in release builds. The CUDA and HIP kernels mask the count to the element width
+in every build profile. The Array-API boundary rule (a right shift by at least
+the bit width saturates to the sign) and mixed-dtype promotion for both operands
+are provided by
+[`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()).
+
+<div class="warning">
+
+**Row/Column Major Notice**
+
+This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+
+</div>
+
+See [`order_semantics`](crate::order_semantics) for the two device default orders; operand shapes align from the last axis under [`RowMajor`] (NumPy-style) and from the first axis under [`ColMajor`], so the same call can be accepted under one order and rejected under the other.
+
+# Parameters
+
+- `a`: left operand (value to shift). A tensor may be passed as a reference ([`&TensorAny`](TensorAny) or [`&TensorView`](TensorView)) or by value (a [`TensorView`], an owned [`Tensor`], or a [`TensorCow`]); an owned operand passed by value may have its buffer reused for the result. An integer scalar may also be passed on the left and converts to the tensor's element type.
+- `b`: right operand (shift count): an integer tensor or an integer scalar. A tensor count may have a different integer width than `a`; a scalar count is converted to `a`'s element type through `From`.
+- At least one operand must be a tensor; two scalars are rejected at compile time.
+- Both operands must be integers; `bool`, floating-point, and complex types are not accepted. The relevant Rust operator is `Shr`.
+
+# Returns
+
+- A new owned [`Tensor`] with the broadcast shape of the tensor operands and the dtype of the tensor operand that supplies the value (or the tensor's dtype when the value is a scalar). When an owned operand is passed by value and its layout is already suitable, its buffer is reused for the result; borrowed operands are never modified. The result layout keeps the contiguous axes of the operands, and the remaining axes follow the device default order.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates (`DeviceCuda` and `DeviceHip`, which share one kernel source). The CPU devices accept every integer width, including `i128`/`u128`. The CUDA and HIP kernels cover integers through 64 bits; `i128`/`u128` and all non-integer types are not available for this operation on those devices.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[8, 16], [32, 64]], &device);
+let b = rt::tensor_from_nested!([[1, 2], [1, 2]], &device);
+println!("{}", rt::shr(&a, &b));
+// [[ 4 4]
+//  [ 16 16]]
+# assert_eq!(format!("{}", rt::shr(&a, &b)), "[[ 4 4]\n [ 16 16]]");
+```
+
+## Difference between [`RowMajor`] and [`ColMajor`]
+
+A one-dimensional operand of length 2 aligns with the trailing axis under [`RowMajor`] and with the leading axis under [`ColMajor`], so the same call is refused under one order and accepted under the other:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+// the trailing axes 3 and 2 disagree, so the fallible form returns an error
+assert!(rt::shr_f(&a, &b).is_err());
+#
+device.set_default_order(ColMajor);
+let a = rt::tensor_from_nested!([[8, 16, 24], [32, 40, 48]], &device);
+let b = rt::tensor_from_nested!([1, 2], &device);
+println!("{}", rt::shr(&a, &b));
+// [[ 4 8 12]
+//  [ 8 10 12]]
+# assert_eq!(format!("{}", rt::shr(&a, &b)), "[[ 4 8 12]\n [ 8 10 12]]");
+```
+
+# Notes of API accordance
+
+- Array-API: `bitwise_right_shift(x1, x2, /)` ([`bitwise_right_shift`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_right_shift.html))
+- NumPy: `numpy.right_shift(x1, x2, /, out=None, ...)` ([`numpy.right_shift`](https://numpy.org/doc/stable/reference/generated/numpy.right_shift.html))
+- RSTSR: `rt::shr(&a, &b)` or `a.shr(&b)`; operator `a >> b`; result-writing `rt::shr_with_output(&a, &b, c)`
+
+Differences from NumPy and the Array API:
+
+- Out-of-range counts: NumPy and the Array API saturate a right shift by at least the bit width to the sign (`-1` for negative values, `0` for non-negative values). RSTSR's `shr`/`>>` follows Rust instead (debug panic on CPU, masked count in release CPU builds and on CUDA/HIP); use [`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()) for the Array-API boundary rule.
+- `shr` does not promote a mixed-dtype pair; a tensor count may keep its own integer width, while the Array-API promoted form is [`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()).
+- There is no `out=`, `where=`, `dtype=`, or `casting=` argument; write into an existing tensor with [`shr_with_output`](shr_with_output()).
+- Boolean, floating-point, and complex operands are not accepted. Signed values shift arithmetically (sign fill), matching NumPy's signed right shift.
+
+# Panics
+
+- Panics if the tensor operands are on different devices.
+- Panics if the shapes cannot be broadcast together under the current default order (see the notice above).
+- Panics if the device returns an error, for example an allocation failure.
+- On the CPU reference devices, a shift count at or above the value's bit width, or a negative signed count, panics in debug builds; in release builds the count is masked. The CUDA and HIP kernels mask the count in every build profile and do not panic.
+
+For a fallible version, use [`shr_f`](shr_f()).
+
+# See also
+
+## Related functions in RSTSR
+
+- [`shl`](shl()) and the `<<` operator: left shift.
+- [`shr_assign`](crate::tensor::operators::op_binary_assign::shr_assign()) and the `>>=` operator: in-place right shift.
+- [`bitand`](bitand()), [`bitor`](bitor()), [`bitxor`](bitxor()): the non-shift bitwise operations.
+
+## Variants of this function
+
+- [`shr_f`](shr_f()): fallible version.
+- [`ext_shr`](crate::tensor::operators::op_binary_common::ext_shr()): Array-API mixed-dtype right shift with the boundary rule.
+- [`shr_with_output`](shr_with_output()) and [`shr_with_output_f`](shr_with_output_f()): result-writing forms.
+- Associated methods on [`TensorBase`]: [`TensorBase::shr`] and [`TensorBase::shr_f`].
+- Operator forms: `a >> b`, `&a >> &b`, and the in-place `a >>= b` ([`shr_assign`](crate::tensor::operators::op_binary_assign::shr_assign()))."#];
 )]
-/// Element-wise binary operation (one of [`add`](add()), [`sub`](sub()),
-/// [`mul`](mul()), [`div`](div()), [`rem`](rem()), [`bitand`](bitand()),
-/// [`bitor`](bitor()), [`bitxor`](bitxor()), [`shl`](shl()), [`shr`](shr());
-/// see the module documentation for broadcasting and the `%` note).
+#[doc = docstr]
 pub fn op<TrA, TrB>(a: TrA, b: TrB) -> TrA::Output
 where
     TrA: TensorOpAPI<TrB>,
@@ -197,6 +1471,9 @@ impl<S, D> TensorBase<S, D>
 where
     D: DimAPI,
 {
+    #[doc = "Fallible method form of the element-wise binary operation, applied to `self` and `b`."]
+    #[doc = ""]
+    #[doc = concat!("See also [`", stringify!(op), "`].")]
     pub fn op_f<TrB>(&self, b: TrB) -> Result<<&Self as TensorOpAPI<TrB>>::Output>
     where
         for<'a> &'a Self: TensorOpAPI<TrB>,
@@ -204,6 +1481,9 @@ where
         <&Self as TensorOpAPI<TrB>>::op_f(self, b)
     }
 
+    #[doc = "Method form of the element-wise binary operation, applied to `self` and `b`."]
+    #[doc = ""]
+    #[doc = concat!("See also [`", stringify!(op), "`].")]
     pub fn op<TrB>(&self, b: TrB) -> <&Self as TensorOpAPI<TrB>>::Output
     where
         for<'a> &'a Self: TensorOpAPI<TrB>,
@@ -683,18 +1963,21 @@ mod impl_binary_lr_consume {
 /* #region binary with output implementation */
 
 #[duplicate_item(
-    op                   op_f                   OpAPI         Op     ;
-   [add_with_output   ] [add_with_output_f   ] [OpAddAPI   ] [Add   ];
-   [sub_with_output   ] [sub_with_output_f   ] [OpSubAPI   ] [Sub   ];
-   [mul_with_output   ] [mul_with_output_f   ] [OpMulAPI   ] [Mul   ];
-   [div_with_output   ] [div_with_output_f   ] [OpDivAPI   ] [Div   ];
-   [rem_with_output   ] [rem_with_output_f   ] [OpRemAPI   ] [Rem   ];
-   [bitor_with_output ] [bitor_with_output_f ] [OpBitOrAPI ] [BitOr ];
-   [bitand_with_output] [bitand_with_output_f] [OpBitAndAPI] [BitAnd];
-   [bitxor_with_output] [bitxor_with_output_f] [OpBitXorAPI] [BitXor];
-   [shl_with_output   ] [shl_with_output_f   ] [OpShlAPI   ] [Shl   ];
-   [shr_with_output   ] [shr_with_output_f   ] [OpShrAPI   ] [Shr   ];
+    op                   op_f                   OpAPI         Op       anchor;
+   [add_with_output   ] [add_with_output_f   ] [OpAddAPI   ] [Add   ] [add   ];
+   [sub_with_output   ] [sub_with_output_f   ] [OpSubAPI   ] [Sub   ] [sub   ];
+   [mul_with_output   ] [mul_with_output_f   ] [OpMulAPI   ] [Mul   ] [mul   ];
+   [div_with_output   ] [div_with_output_f   ] [OpDivAPI   ] [Div   ] [div   ];
+   [rem_with_output   ] [rem_with_output_f   ] [OpRemAPI   ] [Rem   ] [rem   ];
+   [bitor_with_output ] [bitor_with_output_f ] [OpBitOrAPI ] [BitOr ] [bitor ];
+   [bitand_with_output] [bitand_with_output_f] [OpBitAndAPI] [BitAnd] [bitand];
+   [bitxor_with_output] [bitxor_with_output_f] [OpBitXorAPI] [BitXor] [bitxor];
+   [shl_with_output   ] [shl_with_output_f   ] [OpShlAPI   ] [Shl   ] [shl   ];
+   [shr_with_output   ] [shr_with_output_f   ] [OpShrAPI   ] [Shr   ] [shr   ];
 )]
+#[doc = concat!("Fallible element-wise binary operation writing into a provided output tensor; the result-writing form of [`", stringify!(anchor), "`].")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(anchor), "`].")]
 pub fn op_f<TrA, TrB, TrC, TA, TB, TC, DA, DB, DC, B>(a: TrA, b: TrB, mut c: TrC) -> Result<()>
 where
     // tensor types
@@ -743,18 +2026,21 @@ where
 }
 
 #[duplicate_item(
-        op                   op_f                   OpAPI         Op     ;
-       [add_with_output   ] [add_with_output_f   ] [OpAddAPI   ] [Add   ];
-       [sub_with_output   ] [sub_with_output_f   ] [OpSubAPI   ] [Sub   ];
-       [mul_with_output   ] [mul_with_output_f   ] [OpMulAPI   ] [Mul   ];
-       [div_with_output   ] [div_with_output_f   ] [OpDivAPI   ] [Div   ];
-       [rem_with_output   ] [rem_with_output_f   ] [OpRemAPI   ] [Rem   ];
-       [bitor_with_output ] [bitor_with_output_f ] [OpBitOrAPI ] [BitOr ];
-       [bitand_with_output] [bitand_with_output_f] [OpBitAndAPI] [BitAnd];
-       [bitxor_with_output] [bitxor_with_output_f] [OpBitXorAPI] [BitXor];
-       [shl_with_output   ] [shl_with_output_f   ] [OpShlAPI   ] [Shl   ];
-       [shr_with_output   ] [shr_with_output_f   ] [OpShrAPI   ] [Shr   ];
+        op                   op_f                   OpAPI         Op       anchor;
+       [add_with_output   ] [add_with_output_f   ] [OpAddAPI   ] [Add   ] [add   ];
+       [sub_with_output   ] [sub_with_output_f   ] [OpSubAPI   ] [Sub   ] [sub   ];
+       [mul_with_output   ] [mul_with_output_f   ] [OpMulAPI   ] [Mul   ] [mul   ];
+       [div_with_output   ] [div_with_output_f   ] [OpDivAPI   ] [Div   ] [div   ];
+       [rem_with_output   ] [rem_with_output_f   ] [OpRemAPI   ] [Rem   ] [rem   ];
+       [bitor_with_output ] [bitor_with_output_f ] [OpBitOrAPI ] [BitOr ] [bitor ];
+       [bitand_with_output] [bitand_with_output_f] [OpBitAndAPI] [BitAnd] [bitand];
+       [bitxor_with_output] [bitxor_with_output_f] [OpBitXorAPI] [BitXor] [bitxor];
+       [shl_with_output   ] [shl_with_output_f   ] [OpShlAPI   ] [Shl   ] [shl   ];
+       [shr_with_output   ] [shr_with_output_f   ] [OpShrAPI   ] [Shr   ] [shr   ];
     )]
+#[doc = concat!("Element-wise binary operation writing into a provided output tensor; the result-writing form of [`", stringify!(anchor), "`].")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(anchor), "`].")]
 pub fn op<TrA, TrB, TrC, TA, TB, TC, DA, DB, DC, B>(a: TrA, b: TrB, c: TrC)
 where
     // tensor types

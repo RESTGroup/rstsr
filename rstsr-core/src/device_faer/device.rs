@@ -1,3 +1,5 @@
+//! The `DeviceFaer` device type, its `DeviceRayonAutoImpl` alias, and its core
+//! device trait implementations.
 use crate::prelude_dev::*;
 use num::{complex::ComplexFloat, Num};
 use rstsr_dtype_traits::DTypeIntoFloatAPI;

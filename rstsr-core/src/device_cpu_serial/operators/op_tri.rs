@@ -1,3 +1,4 @@
+//! Serial CPU device impls for triangular pack and unpack operations.
 use crate::prelude_dev::*;
 use num::complex::ComplexFloat;
 

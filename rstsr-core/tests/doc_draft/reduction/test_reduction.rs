@@ -272,6 +272,26 @@ mod doc_allclose {
         // true
         assert!(rt::allclose(&a, &b, IsCloseArgs::<f64> { rtol: 1.0e-3, atol: 1.0e-8, equal_nan: false }));
     }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        // RowMajor: the 1-D operand aligns with the last axis (columns)
+        device.set_default_order(RowMajor);
+        let a: Tensor<f64, _> = rt::tensor_from_nested!([[1.0, 1.01], [1.0, 1.01]], &device);
+        let b: Tensor<f64, _> = rt::tensor_from_nested!([1.0, 1.01], &device);
+        println!("{}", rt::allclose(&a, &b, None));
+        assert_eq!(format!("{}", rt::allclose(&a, &b, None)), "true");
+
+        // ColMajor: the same 1-D operand aligns with the first axis (rows)
+        device.set_default_order(ColMajor);
+        let a: Tensor<f64, _> = rt::tensor_from_nested!([[1.0, 1.01], [1.0, 1.01]], &device);
+        let b: Tensor<f64, _> = rt::tensor_from_nested!([1.0, 1.01], &device);
+        println!("{}", rt::allclose(&a, &b, None));
+        assert_eq!(format!("{}", rt::allclose(&a, &b, None)), "false");
+    }
 }
 
 mod doc_var_with_args {
@@ -341,6 +361,10 @@ mod doc_std_with_args {
         println!("{v}");
         // 1.8708286933869704
         assert_eq!(format!("{v}"), "1.8708286933869704");
+        let v = rt::std_with_args(&a, true);
+        println!("{v}");
+        // [[ 1.707825127659933]]
+        assert_eq!(format!("{v}"), "[[ 1.707825127659933]]");
     }
 }
 
@@ -369,5 +393,229 @@ mod doc_reduction_order {
         // shape: [2, 4], stride: [1, 2], offset: 0
         let la = format!("{:?}", rt::sum_axes(&a, 1).layout());
         assert!(la.starts_with("2-Dim (dyn), contiguous: Ff"), "{la}");
+    }
+}
+
+mod doc_reduction_families {
+    use super::*;
+    static FUNC: &str = "doc_reduction_families";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let f = rt::tensor_from_nested!([[1.0, 5.0, 3.0], [4.0, 5.0, 2.0]], &device);
+
+        // 1. sum
+        let sum_all = rt::sum(&a);
+        println!("{sum_all}");
+        // 21
+        assert_eq!(format!("{sum_all}"), "21");
+        let sum_axes = rt::sum_axes(&a, 0);
+        println!("{sum_axes}");
+        // [ 5 7 9]
+        assert_eq!(format!("{sum_axes}"), "[ 5 7 9]");
+
+        // 2. prod
+        let prod_all = rt::prod(&a);
+        println!("{prod_all}");
+        // 720
+        assert_eq!(format!("{prod_all}"), "720");
+        let prod_axes = rt::prod_axes(&a, 0);
+        println!("{prod_axes}");
+        // [ 4 10 18]
+        assert_eq!(format!("{prod_axes}"), "[ 4 10 18]");
+
+        // 3. argmin
+        let argmin_all = rt::argmin(&a);
+        println!("{argmin_all}");
+        // 0
+        assert_eq!(format!("{argmin_all}"), "0");
+        let argmin_axes = rt::argmin_axes(&a, 0);
+        println!("{argmin_axes}");
+        // [ 0 0 0]
+        assert_eq!(format!("{argmin_axes}"), "[ 0 0 0]");
+
+        // 4. argmax
+        let argmax_all = rt::argmax(&a);
+        println!("{argmax_all}");
+        // 5
+        assert_eq!(format!("{argmax_all}"), "5");
+        let argmax_axes = rt::argmax_axes(&a, 1);
+        println!("{argmax_axes}");
+        // [ 2 2]
+        assert_eq!(format!("{argmax_axes}"), "[ 2 2]");
+
+        // 5. min / max
+        let min_all = rt::min(&a);
+        println!("{min_all}");
+        // 1
+        assert_eq!(format!("{min_all}"), "1");
+        let max_axes = rt::max_axes(&a, 1);
+        println!("{max_axes}");
+        // [ 3 6]
+        assert_eq!(format!("{max_axes}"), "[ 3 6]");
+
+        // 6. count_nonzero
+        let count_all = rt::count_nonzero(&a);
+        println!("{count_all}");
+        // 6
+        assert_eq!(format!("{count_all}"), "6");
+        let count_axes = rt::count_nonzero_axes(&a, 0);
+        println!("{count_axes}");
+        // [ 2 2 2]
+        assert_eq!(format!("{count_axes}"), "[ 2 2 2]");
+
+        // 7. sum_with_args / sum_with_dtype
+        let kept = rt::sum_with_args(&a, ([0], true));
+        println!("{kept}");
+        // [[ 5 7 9]]
+        assert_eq!(format!("{kept}"), "[[ 5 7 9]]");
+        let folded = a.sum_with_dtype::<f64>(1);
+        println!("{folded}");
+        // [ 6 15]
+        assert_eq!(format!("{folded}"), "[ 6 15]");
+
+        // 8. l2_norm
+        let l2_all = rt::l2_norm(&f);
+        println!("{l2_all}");
+        // 8.94427190999916
+        assert_eq!(format!("{l2_all}"), "8.94427190999916");
+        let l2_axes = rt::l2_norm_axes(&f, 1);
+        println!("{l2_axes}");
+        // [ 5.916079783099616 6.708203932499369]
+        assert_eq!(format!("{l2_axes}"), "[ 5.916079783099616 6.708203932499369]");
+
+        // 9. nanargmax (NaN elements are skipped)
+        let n = rt::tensor_from_nested!([[1.0, f64::NAN, 3.0], [4.0, 5.0, 2.0]], &device);
+        let nanargmax_all = rt::nanargmax(&n);
+        println!("{nanargmax_all}");
+        // 4
+        assert_eq!(format!("{nanargmax_all}"), "4");
+        let nanargmax_axes = rt::nanargmax_axes(&n, 0);
+        println!("{nanargmax_axes}");
+        // [ 1 1 0]
+        assert_eq!(format!("{nanargmax_axes}"), "[ 1 1 0]");
+
+        // 10. unraveled_argmax: coordinates instead of a flat index
+        let coord = rt::unraveled_argmax(&f);
+        println!("{coord:?}");
+        // [0, 1]
+        assert_eq!(format!("{coord:?}"), "[0, 1]");
+        for c in &coord {
+            println!("{c}");
+        }
+        // 0
+        // 1
+        assert_eq!(format!("{}", coord[0]), "0");
+        assert_eq!(format!("{}", coord[1]), "1");
+
+        let coords = rt::unraveled_argmax_axes(&f, [0, 1]);
+        println!("{:?}", coords.iter().map(|c| c.to_scalar()).collect::<Vec<_>>());
+        // [0, 1]
+        assert_eq!(format!("{:?}", coords.iter().map(|c| c.to_scalar()).collect::<Vec<_>>()), "[0, 1]");
+        for c in &coords {
+            println!("{c}");
+        }
+        // 0
+        // 1
+        assert_eq!(format!("{}", coords[0]), "0");
+        assert_eq!(format!("{}", coords[1]), "1");
+
+        // 11. all / any_axes
+        let bools = rt::tensor_from_nested!([[true, false], [true, true]], &device);
+        let all = rt::all(&bools);
+        println!("{all}");
+        // false
+        assert_eq!(format!("{all}"), "false");
+        let bools_any = rt::tensor_from_nested!([[true, false], [false, false]], &device);
+        let any_axes = rt::any_axes(&bools_any, 0);
+        println!("{any_axes}");
+        // [ true false]
+        assert_eq!(format!("{any_axes}"), "[ true false]");
+        let any = rt::any(&bools_any);
+        println!("{any}");
+        // true
+        assert_eq!(format!("{any}"), "true");
+
+        // 12. mean_with_args
+        let mean = rt::mean_with_args(&f, (1, true));
+        println!("{mean}");
+        // [[ 3]
+        //  [ 3.6666666666666665]]
+        assert_eq!(format!("{mean}"), "[[ 3]\n [ 3.6666666666666665]]");
+    }
+}
+
+mod doc_reduction_families_more {
+    use super::*;
+    static FUNC: &str = "doc_reduction_families_more";
+
+    #[test]
+    fn test_doc() {
+        crate::specify_test!("test_doc");
+        let mut device = TESTCFG.device.clone();
+        device.set_default_order(RowMajor);
+
+        let a: Tensor<f64, _> = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
+        let v = rt::var(&a);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "2.916666666666666");
+        let v = rt::var_axes(&a, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 2.25 2.25 2.25]");
+        let v = rt::std(&a);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "1.707825127659933");
+        let v = rt::std_axes(&a, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 1.5 1.5 1.5]");
+        let v = rt::mean(&a);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "3.5");
+        let v = rt::mean_axes(&a, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 2.5 3.5 4.5]");
+        let n = rt::tensor_from_nested!([[1.0, f64::NAN, 3.0], [4.0, 5.0, 2.0]], &device);
+        let v = rt::nanargmin(&n);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "0");
+        let v = rt::nanargmin_axes(&n, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 0 1 1]");
+        let i = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+        let v = rt::max(&i);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "6");
+        let v = rt::min_axes(&i, 1);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 1 4]");
+        let v = rt::sum_with_dtype::<_, f64, _, _>(&i, 1);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 6 15]");
+        let v = rt::prod_with_dtype::<_, f64, _, _>(&i, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 4 10 18]");
+        let v = rt::mean_with_dtype::<_, f64, _, _>(&i, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 2.5 3.5 4.5]");
+        let v = rt::var_with_dtype::<_, f64, _, _>(&a, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 2.25 2.25 2.25]");
+        let v = rt::std_with_dtype::<_, f64, _, _>(&a, 0);
+        println!("{v}");
+        assert_eq!(format!("{v}"), "[ 1.5 1.5 1.5]");
+        let coords = rt::unraveled_argmin(&i);
+        println!("{:?}", coords);
+        assert_eq!(format!("{:?}", coords), "[0, 0]");
+        let coords_max = rt::unraveled_argmax(&i);
+        println!("{:?}", coords_max);
+        assert_eq!(format!("{:?}", coords_max), "[1, 2]");
+        let coords = rt::unraveled_argmin_axes(&i, [0, 1]);
+        println!("{:?}", coords.iter().map(|c| c.to_scalar()).collect::<Vec<_>>());
+        assert_eq!(format!("{:?}", coords.iter().map(|c| c.to_scalar()).collect::<Vec<_>>()), "[0, 0]");
     }
 }

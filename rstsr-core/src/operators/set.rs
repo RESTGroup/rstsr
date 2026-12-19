@@ -44,9 +44,9 @@ use crate::prelude_dev::*;
 ///   `+0.0` and `-0.0` compare equal and merge into one shared zero slot keeping the first-seen raw
 ///   encoding. Integers and `bool` compare with ordinary ordering; `f32`/`f64` follow IEEE values
 ///   (subnormals by value, infinities at the ends). `f16`/`bf16` are promoted exactly to `f32` for
-///   comparison; matching `DeviceCpuSerial`, values follow that order, while
-///   `DeviceFaer`/`DeviceOpenBLAS` currently return first-occurrence order for half/bf16 (a
-///   pre-existing CPU divergence, not changed here). Half/bf16 coverage is device-only
+///   comparison; matching `DeviceCpuSerial`, values follow that order, while every other CPU device
+///   (`DeviceFaer` and the CPU BLAS device crates) currently returns first-occurrence order for
+///   half/bf16 (a pre-existing CPU divergence, not changed here). Half/bf16 coverage is device-only
 ///   (`entry_develop`; no shared-row half cells).
 /// - **Complex dtypes** (`c32`/`c64`) do not have an ascending order: values follow
 ///   first-occurrence order over the visit sequence. Componentwise `+0`/`-0` compare equal and

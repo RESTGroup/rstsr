@@ -47,6 +47,7 @@ fn select_layouts(la: &Layout<IxD>, lx: &Layout<IxD>, ly: &Layout<IxD>, order: F
 /// API trait for element-wise select; the anchor is the free function
 /// [`r#where`](where()).
 pub trait TensorWhereAPI<TRX, TRY> {
+    /// The result type of the operation, which is the promoted type of the operands.
     type Output;
     /// Fallible method form of element-wise select.
     fn where_f(self, x: TRX, y: TRY) -> Result<Self::Output>;
@@ -238,18 +239,29 @@ where
 ///   condition dtypes are rejected at compile time; translate NumPy truthy masks with
 ///   [`ne`](crate::tensor::operators::op_binary_common::ne()).
 /// - `x`: elements chosen where the condition is `true`.
-///   - Overloads:
-///     - `x`: [`&TensorAny<R, T, B, D>`](TensorAny) - tensor operand
-///     - `x`: [`TensorView<'_, T, B, D>`](TensorView) - tensor operand by value
-///     - `x`: `T` - scalar operand
 /// - `y`: elements chosen where the condition is `false`.
-///   - Overloads: (same forms as `x`)
+///
+///   - Overloads, for each of `x` and `y` independently:
+///     - A tensor operand, as a reference ([`&TensorAny`](TensorAny)) or a [`TensorView`] passed by
+///       value.
+///     - A scalar operand (`T`), strongly promoted against the other operand. A `bool` scalar is
+///       not accepted.
+///   - At least one of `x` and `y` must be a tensor; two scalars are rejected.
 ///
 /// # Returns
 ///
-/// A newly allocated [`Tensor`]`<B::TOut, B, D>` with the broadcast shape and
-/// the promoted dtype of the tensor operands; the `bool` condition dtype never
-/// participates in promotion.
+/// - [`Tensor<B::TOut, B, D>`][`Tensor`]: a new owned tensor with the broadcast shape of the three
+///   operands and the promoted dtype of `x` and `y`, promoted left to right; the `bool` condition
+///   dtype never participates. The layout keeps the contiguous axes of the operands and assigns the
+///   remaining axes by the device default order.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed
+/// implementation), and by the CUDA and HIP device crates. The condition must be
+/// a referenced boolean tensor on the same device; the CUDA and HIP dtype sets are the ones of
+/// their elementwise kernels.
 ///
 /// # Examples
 ///
@@ -276,38 +288,6 @@ where
 /// // [[ 0 0]
 /// //  [ 0 3]]
 /// # assert_eq!(format!("{}", rt::r#where(&cond, &rt::arange(4.0).reshape([2, 2]), 0.0)), "[[ 0 0]\n [ 0 3]]");
-/// ```
-///
-/// # Overload List
-///
-/// The condition is always a boolean tensor; `x` and `y` are each overloaded:
-///
-/// - a tensor operand, as a reference ([`&TensorAny`](TensorAny)) or a [`TensorView`] passed by
-///   value;
-/// - a scalar operand (`T`), strongly promoted against the other operand.
-///
-/// At least one of `x` and `y` must be a tensor — both-scalar is not accepted (with no tensor
-/// operand there is no shape or dtype to promote against).
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let cond = rt::tensor_from_nested!([true, false, true], &device);
-/// let x = rt::tensor_from_nested!([1, 2, 3], &device);
-/// let y = rt::tensor_from_nested!([10, 20, 30], &device);
-/// // both operands are tensors (here: views passed by value)
-/// println!("{}", rt::r#where(&cond, x.view(), y.view()));
-/// // [ 1 20 3]
-/// // `x` tensor, `y` scalar
-/// println!("{}", rt::r#where(&cond, &x, 10));
-/// // [ 1 10 3]
-/// // `x` scalar, `y` tensor
-/// println!("{}", rt::r#where(&cond, 1, &y));
-/// // [ 1 20 1]
-/// # assert_eq!(format!("{}", rt::r#where(&cond, x.view(), y.view())), "[ 1 20 3]");
-/// # assert_eq!(format!("{}", rt::r#where(&cond, &x, 10)), "[ 1 10 3]");
-/// # assert_eq!(format!("{}", rt::r#where(&cond, 1, &y)), "[ 1 20 1]");
 /// ```
 ///
 /// # Elaborated examples
@@ -355,6 +335,8 @@ where
 /// - Scalar `x`/`y` are strongly promoted (rstsr house rule); NumPy's NEP 50 weak-scalar dtype
 ///   minimization (e.g. keeping `float32` against a NaN Python scalar) is not implemented.
 /// - NumPy's one-argument `where(condition)` (equivalent to `nonzero`) is not provided.
+/// - A `bool` scalar operand is not accepted, and two scalar operands are rejected: at least one of
+///   `x` and `y` must be a tensor.
 ///
 /// # Panics
 ///

@@ -52,35 +52,45 @@ fn decline_complex_sort<T: 'static>() -> Result<()> {
 
 /// Returns the indices that sort a tensor along an axis.
 ///
-/// The returned indices are of dtype [`usize`] and have the same shape as the
-/// input; gathering with them along `axis` reproduces [`sort`]. Ties keep the
-/// input order (stable).
+/// The returned indices have dtype [`usize`] and the same shape as the input;
+/// gathering the input along `axis` with them reproduces [`sort`]. Values are
+/// ordered by the total order of [`ExtSortCmp`]: NaN is greater than every
+/// other value, so it comes last in ascending and in descending order, and
+/// values that compare equal (including `-0.0` and `0.0`) keep their input
+/// order, so the sort is stable.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
+/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
+/// - `args`: any [`SortArgs`] conversion.
 ///
-///   - The input tensor.
-///
-/// - `args`: any [`SortArgs`] conversion:
-///
-///   - `()` / `None`: defaults (`axis = -1`, ascending, stable).
-///   - `axis` (`isize`): sort along that axis (negative counts from the back).
-///   - `(axis, descending)` / `(axis, descending, stable)`: explicit forms.
-///   - `descending = true` reverses the value comparison; ties (and NaN, see below) keep their
-///     input order.
+///   - Overloads:
+///     - `()` or `None`: the defaults (`axis = -1`, ascending, stable).
+///     - `axis` (`isize`): that axis; negative values count from the back.
+///     - `descending` (`bool`): descending along the last axis.
+///     - `(axis, descending)`.
+///     - `(axis, descending, stable)`: `stable` is accepted for parity; the kernels are always
+///       stable.
+///     - A [`SortArgs`] value, for example `SortArgs { axis: 0, ..Default::default() }`.
+///   - `descending = true` reverses the value comparison; ties and NaN keep their input order.
 ///
 /// # Returns
 ///
-/// - [`Tensor<usize, B, IxD>`][`Tensor`]
+/// - [`Tensor<usize, B, IxD>`][`Tensor`]: a new owned tensor of axis-local positions, contiguous in
+///   the device default order. Each index is a position within `axis`, not a flat index.
 ///
-///   - Indices along `axis` such that gathering the input with them yields the sorted tensor. NaN
-///     is treated as greater than every other value (last in both ascending and descending order),
-///     and equal values (including `-0.0` and `0.0`) keep input order.
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed
+/// implementation), and by the CUDA and HIP device crates. The supported dtypes
+/// are the [`ExtSortCmp`] set: `bool`, integers through 64 bits, `f32`/`f64`, and `f16`/`bf16`; the
+/// CPU devices also support `i128`/`u128`. The public wrapper declines `Complex<f32>` and
+/// `Complex<f64>` before the call reaches the device; use [`argsort_custom`] for complex or
+/// user-defined orderings.
 ///
 /// # Examples
 ///
@@ -94,51 +104,42 @@ fn decline_complex_sort<T: 'static>() -> Result<()> {
 /// # assert_eq!(format!("{}", rt::argsort(&a, None)), "[ 1 2 0]");
 /// ```
 ///
-/// # Overload List
-///
-/// `args` accepts any [`SortArgs`] conversion:
-///
-/// - `()` / `None`: defaults (`axis = -1`, ascending, stable).
-/// - `axis` (integer): sort along that axis (negative counts from the back).
-/// - `descending` (`bool`): sort descending along the last axis.
-/// - `(axis, descending)`.
-/// - `(axis, descending, stable)` (`stable` is accepted for parity; the sort is always stable).
+/// NaN orders after every other value, in ascending and in descending order:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([3, 1, 2], &device);
-/// println!("{}", rt::argsort(&a, None));             // defaults
-/// // [ 1 2 0]
-/// println!("{}", rt::argsort(&a, 0));                // integer axis
-/// // [ 1 2 0]
-/// println!("{}", rt::argsort(&a, true));             // descending
+/// let n = rt::tensor_from_nested!([3.0_f64, f64::NAN, 1.0], &device);
+/// println!("{}", rt::argsort(&n, None));
+/// // [ 2 0 1]
+/// println!("{}", rt::argsort(&n, true));
 /// // [ 0 2 1]
-/// println!("{}", rt::argsort(&a, (0, true)));        // axis + descending
-/// // [ 0 2 1]
-/// println!("{}", rt::argsort(&a, (0, false, true))); // axis + ascending + stable
-/// // [ 1 2 0]
-/// # assert_eq!(format!("{}", rt::argsort(&a, None)), "[ 1 2 0]");
-/// # assert_eq!(format!("{}", rt::argsort(&a, true)), "[ 0 2 1]");
+/// # assert_eq!(format!("{}", rt::argsort(&n, None)), "[ 2 0 1]");
+/// # assert_eq!(format!("{}", rt::argsort(&n, true)), "[ 0 2 1]");
 /// ```
 ///
 /// # Notes of API accordance
 ///
 /// - Array-API: `argsort(x, /, *, axis=-1, descending=False, stable=True)` ([`argsort`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.argsort.html))
-/// - NumPy: `numpy.argsort(a, axis=-1)` ([`numpy.argsort`](https://numpy.org/doc/stable/reference/generated/numpy.argsort.html))
+/// - NumPy: `numpy.argsort(a, axis=-1, kind=None, order=None, *, stable=None, descending=None)` ([`numpy.argsort`](https://numpy.org/doc/stable/reference/generated/numpy.argsort.html))
 /// - RSTSR: `rt::argsort(tensor, args)`
 ///
-/// Deviation from NumPy: NumPy's `kind` parameter is not supported (the sort
-/// is always stable). Complex dtypes are declined: the array-api standard
-/// scopes `argsort` to real-valued dtypes, whereas NumPy accepts complex and
-/// sorts lexicographically (real part first) — use [`argsort_custom`] with
-/// the [`ExtSortCmp`] comparator for NumPy-parity complex ordering.
+/// Deviation from NumPy: `kind` and `order` are not supported, and `axis = None` does not flatten
+/// the input here. The `stable` flag is accepted and always satisfied, because the kernels are
+/// always stable. Complex dtypes are declined: the
+/// array-api standard scopes `argsort` to real-valued dtypes, whereas NumPy accepts complex and
+/// sorts lexicographically (real part first). The returned index dtype is [`usize`], while NumPy
+/// returns `intp`. For NumPy-parity complex ordering use
+/// [`argsort_custom`] with the closure `|a, b| a.ext_total_cmp(b)`, where `ext_total_cmp` comes
+/// from the [`ExtSortCmp`] trait of `rstsr-dtype-traits`; with `descending = true` that closure
+/// is reversed, so NaN-bearing values come first.
 ///
 /// # Panics
 ///
-/// - Panics if the axis is out of range, or if the device does not implement sorting for the dtype
-///   (complex and other non-[`ExtSortCmp`] dtypes).
+/// - Panics if the axis is out of range (including a 0-D input), if the element type is
+///   `Complex<f32>` or `Complex<f64>`, or if the device returns an error. A dtype or device without
+///   the [`ExtSortCmp`] sort implementation fails at compile time instead.
 ///
 /// For a fallible version, use [`argsort_f`].
 ///
@@ -235,28 +236,43 @@ where
 
 /// Sort a tensor along an axis.
 ///
-/// Values are sorted with the total order of [`ExtSortCmp`]: NaN (or a NaN
-/// component, for complex) is treated as greater than every other value —
-/// last in both ascending and descending order — and values equal under `==`
-/// (including `-0.0` and `0.0`) keep their input order (stable).
+/// Values are sorted with the total order of [`ExtSortCmp`]: NaN is greater than
+/// every other value, so it comes last in ascending and in descending order,
+/// and values that compare equal (including `-0.0` and `0.0`) keep their input
+/// order, so the sort is stable.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny)
+/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
+/// - `args`: any [`SortArgs`] conversion.
 ///
-///   - The input tensor.
-///
-/// - `args`: any [`SortArgs`] conversion — see [`argsort`] for the accepted forms.
+///   - Overloads:
+///     - `()` or `None`: the defaults (`axis = -1`, ascending, stable).
+///     - `axis` (`isize`): that axis; negative values count from the back.
+///     - `descending` (`bool`): descending along the last axis.
+///     - `(axis, descending)`.
+///     - `(axis, descending, stable)`: `stable` is accepted for parity; the kernels are always
+///       stable.
+///     - A [`SortArgs`] value, for example `SortArgs { axis: 0, ..Default::default() }`.
+///   - `descending = true` reverses the value comparison; ties and NaN keep their input order.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, IxD>`][`Tensor`]
+/// - [`Tensor<T, B, IxD>`][`Tensor`]: a new owned tensor with the input's shape, contiguous in the
+///   device default order; the elements along `axis` are sorted.
 ///
-///   - A new owned tensor with the same shape as the input; elements along `axis` are sorted.
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed
+/// implementation), and by the CUDA and HIP device crates. The supported dtypes
+/// are the [`ExtSortCmp`] set: `bool`, integers through 64 bits, `f32`/`f64`, and `f16`/`bf16`; the
+/// CPU devices also support `i128`/`u128`. The public wrapper declines `Complex<f32>` and
+/// `Complex<f64>` before the call reaches the device; use [`sort_custom`] for complex or
+/// user-defined orderings.
 ///
 /// # Examples
 ///
@@ -287,52 +303,42 @@ where
 /// # assert_eq!(format!("{}", rt::sort(&b, None)), "[[ 1 5 9]\n [ 2 3 8]]");
 /// ```
 ///
-/// # Overload List
-///
-/// `args` accepts any [`SortArgs`] conversion:
-///
-/// - `()` / `None`: defaults (`axis = -1`, ascending, stable).
-/// - `axis` (integer): sort along that axis (negative counts from the back).
-/// - `descending` (`bool`): sort descending along the last axis.
-/// - `(axis, descending)`.
-/// - `(axis, descending, stable)`.
+/// NaN orders after every other value, in ascending and in descending order:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([3, 1, 2], &device);
-/// println!("{}", rt::sort(&a, None));            // defaults
-/// // [ 1 2 3]
-/// println!("{}", rt::sort(&a, 0));               // integer axis
-/// // [ 1 2 3]
-/// println!("{}", rt::sort(&a, true));            // descending
-/// // [ 3 2 1]
-/// println!("{}", rt::sort(&a, (0, true)));       // axis + descending
-/// // [ 3 2 1]
-/// println!("{}", rt::sort(&a, (0, true, true))); // axis + descending + stable
-/// // [ 3 2 1]
-/// # assert_eq!(format!("{}", rt::sort(&a, None)), "[ 1 2 3]");
-/// # assert_eq!(format!("{}", rt::sort(&a, true)), "[ 3 2 1]");
+/// let n = rt::tensor_from_nested!([3.0_f64, f64::NAN, 1.0], &device);
+/// println!("{}", rt::sort(&n, None));
+/// // [ 1 3 NaN]
+/// println!("{}", rt::sort(&n, true));
+/// // [ 3 1 NaN]
+/// # assert_eq!(format!("{}", rt::sort(&n, None)), "[ 1 3 NaN]");
+/// # assert_eq!(format!("{}", rt::sort(&n, true)), "[ 3 1 NaN]");
 /// ```
 ///
 /// # Notes of API accordance
 ///
 /// - Array-API: `sort(x, /, *, axis=-1, descending=False, stable=True)` ([`sort`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.sort.html))
-/// - NumPy: `numpy.sort(a, axis=-1)` ([`numpy.sort`](https://numpy.org/doc/stable/reference/generated/numpy.sort.html))
+/// - NumPy: `numpy.sort(a, axis=-1, kind=None, order=None, *, stable=None, descending=None)` ([`numpy.sort`](https://numpy.org/doc/stable/reference/generated/numpy.sort.html))
 /// - RSTSR: `rt::sort(tensor, args)`
 ///
-/// Deviation from NumPy: NumPy's `kind` parameter is not supported (the sort
-/// is always stable); NaN orders last in descending sorts as well (NumPy
-/// 2.x behavior). Complex dtypes are declined (the array-api standard scopes
-/// `sort` to real-valued dtypes), whereas NumPy accepts complex and sorts
-/// lexicographically — use [`sort_custom`] with the [`ExtSortCmp`]
-/// comparator for NumPy-parity complex ordering.
+/// Deviation from NumPy: `kind` and `order` are not supported, and `axis = None` does not flatten
+/// the input here. The `stable` flag is accepted and always satisfied, because the kernels are
+/// always stable. NaN orders last in descending sorts
+/// as well, which matches NumPy 2.5 and later. Complex dtypes are declined (the array-api standard
+/// scopes `sort` to real-valued dtypes), whereas NumPy accepts complex and sorts
+/// lexicographically. For NumPy-parity complex ordering use [`sort_custom`] with the closure
+/// `|a, b| a.ext_total_cmp(b)`, where `ext_total_cmp` comes from the [`ExtSortCmp`] trait of
+/// `rstsr-dtype-traits`; with `descending = true` that closure is reversed, so NaN-bearing values
+/// come first.
 ///
 /// # Panics
 ///
-/// - Panics if the axis is out of range, or if the device does not implement sorting for the dtype
-///   (complex and other non-[`ExtSortCmp`] dtypes).
+/// - Panics if the axis is out of range (including a 0-D input), if the element type is
+///   `Complex<f32>` or `Complex<f64>`, or if the device returns an error. A dtype or device without
+///   the [`ExtSortCmp`] sort implementation fails at compile time instead.
 ///
 /// For a fallible version, use [`sort_f`].
 ///
@@ -428,22 +434,39 @@ where
 ///
 /// The comparator fully decides the order; ties under `f` keep input order (the
 /// kernel is always stable). This is the escape hatch for orderings rstsr does
-/// not ship — for example, complex values compared by squared magnitude.
+/// not ship, for example complex values compared by squared magnitude.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
-/// - `args`: any [`SortArgs`] conversion; see [`sort`] for the accepted forms.
+/// - `args`: any [`SortArgs`] conversion.
+///
+///   - Overloads:
+///     - `()` or `None`: the defaults (`axis = -1`, ascending, stable).
+///     - `axis` (`isize`): that axis; negative values count from the back.
+///     - `descending` (`bool`): descending along the last axis.
+///     - `(axis, descending)`.
+///     - `(axis, descending, stable)`: `stable` is accepted for parity; the kernels are always
+///       stable.
+///     - A [`SortArgs`] value, for example `SortArgs { axis: 0, ..Default::default() }`.
+///   - `descending = true` reverses the outcome of `f`, so a comparator that orders NaN last, such
+///     as `|a, b| a.ext_total_cmp(b)`, puts NaN first in a descending sort.
 /// - `f`: the comparator; must be a consistent total order for correct results.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, IxD>`][`Tensor`]: a new owned tensor with the input's shape; elements along
-///   `axis` are ordered by `f`.
+/// - [`Tensor<T, B, IxD>`][`Tensor`]: a new owned tensor with the input's shape, contiguous in the
+///   device default order; the elements along `axis` are ordered by `f`.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), and by the CPU BLAS device crates, which share the
+/// rayon-backed implementation. The CUDA and HIP device crates do not implement the trait, because
+/// the comparator is a host closure, so the call is compile-time absent there.
 ///
 /// # Examples
 ///
@@ -469,36 +492,25 @@ where
 /// # assert_eq!(format!("{}", rt::sort_custom(&a, None, by_norm)), "[ 1+1i 0+2i 3+0i]");
 /// ```
 ///
-/// # Overload List
-///
-/// `args` accepts the same [`SortArgs`] forms as [`sort`]: `()` / `None` (defaults), an integer
-/// `axis`, a `bool` `descending`, `(axis, descending)`, or `(axis, descending, stable)`.
+/// `descending = true` reverses the outcome of the comparator:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
-/// # use core::cmp::Ordering;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([5, 1, 4, 2, 3], &device);
-/// let by_mod3 = |x: &i32, y: &i32| (x % 3).cmp(&(y % 3));
-/// println!("{}", rt::sort_custom(&a, None, by_mod3)); // defaults
-/// // [ 3 1 4 5 2]
 /// let b = rt::tensor_from_nested!([[3, 1, 2], [6, 4, 5]], &device);
 /// let by_mod2 = |x: &i32, y: &i32| (x % 2).cmp(&(y % 2));
-/// println!("{}", rt::sort_custom(&b, 0, by_mod2)); // explicit axis
-/// // [[ 6 4 2]
-/// //  [ 3 1 5]]
-/// println!("{}", rt::sort_custom(&b, (0, true), by_mod2)); // axis + descending
+/// println!("{}", rt::sort_custom(&b, (0, true), by_mod2));
 /// // [[ 3 1 5]
 /// //  [ 6 4 2]]
-/// # assert_eq!(format!("{}", rt::sort_custom(&a, None, by_mod3)), "[ 3 1 4 5 2]");
-/// # assert_eq!(format!("{}", rt::sort_custom(&b, 0, by_mod2)), "[[ 6 4 2]\n [ 3 1 5]]");
 /// # assert_eq!(format!("{}", rt::sort_custom(&b, (0, true), by_mod2)), "[[ 3 1 5]\n [ 6 4 2]]");
 /// ```
 ///
 /// # Panics
 ///
-/// - Panics if the axis is out of range.
+/// - Panics if the axis is out of range (including a 0-D input) or if the device returns an error.
+///   A panic inside the comparator propagates; an order that is not a consistent total order gives
+///   unspecified results.
 ///
 /// For a fallible version, use [`sort_custom_f`].
 ///
@@ -559,20 +571,37 @@ where
 /// Returns the indices that sort a tensor along an axis with a user-supplied
 /// comparator `f: Fn(&T, &T) -> Ordering` (ties keep input order).
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
-/// - `args`: any [`SortArgs`] conversion; see [`sort`] for the accepted forms.
+/// - `args`: any [`SortArgs`] conversion.
+///
+///   - Overloads:
+///     - `()` or `None`: the defaults (`axis = -1`, ascending, stable).
+///     - `axis` (`isize`): that axis; negative values count from the back.
+///     - `descending` (`bool`): descending along the last axis.
+///     - `(axis, descending)`.
+///     - `(axis, descending, stable)`: `stable` is accepted for parity; the kernels are always
+///       stable.
+///     - A [`SortArgs`] value, for example `SortArgs { axis: 0, ..Default::default() }`.
+///   - `descending = true` reverses the outcome of `f`, so a comparator that orders NaN last, such
+///     as `|a, b| a.ext_total_cmp(b)`, puts NaN first in a descending sort.
 /// - `f`: the comparator; must be a consistent total order for correct results.
 ///
 /// # Returns
 ///
-/// - [`Tensor<usize, B, IxD>`][`Tensor`]: positions within `axis` such that gathering the input
-///   with them reproduces [`sort_custom`].
+/// - [`Tensor<usize, B, IxD>`][`Tensor`]: a new owned tensor of axis-local positions, contiguous in
+///   the device default order; gathering the input with them reproduces [`sort_custom`].
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), and by the CPU BLAS device crates, which share the
+/// rayon-backed implementation. The CUDA and HIP device crates do not implement the trait, because
+/// the comparator is a host closure, so the call is compile-time absent there.
 ///
 /// # Examples
 ///
@@ -589,10 +618,7 @@ where
 /// # assert_eq!(format!("{}", rt::argsort_custom(&a, None, by_mod2)), "[ 2 3 0 1]");
 /// ```
 ///
-/// # Overload List
-///
-/// `args` accepts the same [`SortArgs`] forms as [`sort`]: `()` / `None` (defaults), an integer
-/// `axis`, a `bool` `descending`, `(axis, descending)`, or `(axis, descending, stable)`.
+/// `descending = true` reverses the outcome of the comparator:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -600,17 +626,16 @@ where
 /// # device.set_default_order(RowMajor);
 /// let a = rt::tensor_from_nested!([3, 1, 2, 0], &device);
 /// let by_mod2 = |x: &i32, y: &i32| (x % 2).cmp(&(y % 2));
-/// println!("{}", rt::argsort_custom(&a, 0, by_mod2)); // explicit axis
-/// // [ 2 3 0 1]
-/// println!("{}", rt::argsort_custom(&a, (0, true), by_mod2)); // axis + descending
+/// println!("{}", rt::argsort_custom(&a, (0, true), by_mod2));
 /// // [ 0 1 2 3]
-/// # assert_eq!(format!("{}", rt::argsort_custom(&a, 0, by_mod2)), "[ 2 3 0 1]");
 /// # assert_eq!(format!("{}", rt::argsort_custom(&a, (0, true), by_mod2)), "[ 0 1 2 3]");
 /// ```
 ///
 /// # Panics
 ///
-/// - Panics if the axis is out of range.
+/// - Panics if the axis is out of range (including a 0-D input) or if the device returns an error.
+///   A panic inside the comparator propagates; an order that is not a consistent total order gives
+///   unspecified results.
 ///
 /// For a fallible version, use [`argsort_custom_f`].
 ///

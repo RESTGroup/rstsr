@@ -1,3 +1,5 @@
+//! Device linalg traits: [`DeviceVecdotAPI`], [`DeviceOuterAPI`],
+//! [`DeviceCrossAPI`], and [`DeviceTensordotAPI`].
 use crate::prelude_dev::*;
 
 pub trait DeviceVecdotAPI<TA, TB, TC, DA, DB, DC>

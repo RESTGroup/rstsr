@@ -136,26 +136,49 @@ where
 
 /// Returns the n-th order discrete differences along the given axis.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// Each pass replaces the axis by the differences of adjacent elements
+/// (`hi - lo`), so the axis shrinks by one per pass. `prepend` and `append`
+/// are concatenated along `axis` before the first pass.
+///
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
-/// - `x`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
+/// - `x`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor, owned or borrowed.
+/// - `axis`: TryInto [`AxisIndex<isize>`]: the axis to difference along; any [`AxisIndex`]
+///   conversion is accepted.
 ///
-/// - `axis`: TryInto [`AxisIndex<isize>`]: the axis along which to difference (negative counts from
-///   the back).
-///
-/// - `n`: the number of difference passes; the axis shrinks by `n`. Passes on an already-empty axis
-///   stop early (NumPy parity).
-///
+///   - Overloads:
+///     - An integer (`i32`, `i64`, `isize`, `u32`, `u64`, `usize`): that axis; negative values
+///       count from the back.
+///     - `None` (or `()`): the default, the last axis. This is not NumPy's flatten mode.
+/// - `n`: the number of difference passes. A pass on an already-empty axis stops early, matching
+///   NumPy. `n = 0` still validates `axis` and concatenates `prepend`/`append`, then returns a copy
+///   of that concatenation, whereas NumPy returns its input unchanged.
 /// - `prepend` / `append`: optional [`&TensorAny<R, T, B, D>`](TensorAny) values concatenated along
-///   `axis` before differencing; matching shapes outside `axis`, any size along it.
+///   `axis` before differencing. They must share the storage representation, dtype, and device of
+///   `x`, have its rank, and match its shape outside `axis`, with any size along it. Scalars,
+///   lists, and broadcasting are not accepted.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, IxD>`][`Tensor`]: owned tensor of the differenced shape.
+/// - [`Tensor<T, B, IxD>`][`Tensor`]: a new owned tensor whose shape is the shape of `x` after
+///   concatenating `prepend`/`append` along `axis` and removing `n` adjacent differences, so the
+///   axis length is `max(0, len(x) + len(prepend) + len(append) - n)`; an already-empty axis stays
+///   empty. For `n >= 1` or with either side the layout is contiguous in the device default order.
+///   For `n = 0` without `prepend`/`append` the result is an owned copy of `x`: it keeps the layout
+///   of `x` when that layout covers its storage, and otherwise gathers the visible elements into a
+///   compact copy in the iteration order of `x`.
+///
+/// The element type must implement subtraction (`Sub<Output = T>`), which excludes booleans.
+///
+/// # Device support
+///
+/// Composed from [`concat`](concat()), slicing, and the binary subtraction operator, so it is
+/// available on every device that implements them; there is no dedicated kernel. The dtype set is
+/// therefore the device's subtraction set: the CPU devices are generic over `Sub`, while CUDA and
+/// HIP cover their arithmetic dtypes (integers through 64 bits, `f32`/`f64`, and complex).
 ///
 /// # Examples
 ///
@@ -166,41 +189,28 @@ where
 /// let a = rt::tensor_from_nested!([1, 4, 9, 16], &device);
 /// println!("{}", rt::diff(&a, -1, 1, None, None));
 /// // [ 3 5 7]
-/// # let d1 = rt::diff(&a, -1, 1, None, None);
-/// # assert_eq!(d1.to_vec(), vec![3, 5, 7]);
-/// let b = rt::tensor_from_nested!([[1, 3, 6]], &device);
-/// println!("{}", rt::diff(&b, -1, 1, None, None));
-/// // [[ 2 3]]
-/// # let d2 = rt::diff(&b, -1, 1, None, None);
-/// # assert_eq!(d2.reshape([-1]).to_vec(), vec![2, 3]);
+/// # assert_eq!(format!("{}", rt::diff(&a, -1, 1, None, None)), "[ 3 5 7]");
 /// ```
 ///
-/// # Overload List
-///
-/// Among the parameters, only `axis` is overloaded (any [`AxisIndex<isize>`](AxisIndex)
-/// conversion); `n`, `prepend` and `append` are plain parameters:
-///
-/// - `axis` (integer, incl. negative): difference along that axis.
-/// - `axis = None` / `()`: the last axis.
-/// - `n`: the number of difference passes.
-/// - `prepend` / `append`: `None`, or a tensor matching `x`'s shape outside `axis` that is
-///   concatenated along it before differencing.
+/// A second-order difference with an `append` value, and a `prepend` column on a
+/// two-dimensional input:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
 /// let x = rt::tensor_from_nested!([1, 4, 9, 16], &device);
-/// println!("{}", rt::diff(&x, 0, 1, None, None)); // explicit axis
-/// // [ 3 5 7]
-/// println!("{}", rt::diff(&x, None, 1, None, None)); // default axis
-/// // [ 3 5 7]
 /// let app = rt::tensor_from_nested!([25], &device);
-/// println!("{}", rt::diff(&x, -1, 2, None, Some(&app))); // second order, with append
+/// println!("{}", rt::diff(&x, -1, 2, None, Some(&app)));
 /// // [ 2 2 2]
-/// # assert_eq!(format!("{}", rt::diff(&x, 0, 1, None, None)), "[ 3 5 7]");
-/// # assert_eq!(format!("{}", rt::diff(&x, None, 1, None, None)), "[ 3 5 7]");
+///
+/// let m = rt::arange((4, &device)).into_shape([2, 2]);
+/// let p = rt::full(([2, 1], 0, &device));
+/// println!("{}", rt::diff(&m, 1, 1, Some(&p), None));
+/// // [[ 0 1]
+/// //  [ 2 1]]
 /// # assert_eq!(format!("{}", rt::diff(&x, -1, 2, None, Some(&app))), "[ 2 2 2]");
+/// # assert_eq!(format!("{}", rt::diff(&m, 1, 1, Some(&p), None)), "[[ 0 1]\n [ 2 1]]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -209,10 +219,18 @@ where
 /// - NumPy: `numpy.diff(a, n=1, axis=-1, prepend=None, append=None)` ([`numpy.diff`](https://numpy.org/doc/stable/reference/generated/numpy.diff.html))
 /// - RSTSR: `rt::diff(x, axis, n, prepend, append)`
 ///
+/// Deviation from NumPy: `prepend` and `append` must be tensors of the same storage
+/// representation, dtype, and device as `x`, with no scalar expansion and no broadcasting, whereas
+/// NumPy expands scalars. `axis` is required here and `None` selects the last axis, while NumPy
+/// rejects `axis=None`. `n` is a `usize`, so a negative order is not representable. Booleans are
+/// not supported, because the element type must implement subtraction. With `n = 0` rstsr still
+/// validates `axis` and concatenates the sides, while NumPy returns its input unchanged.
+///
 /// # Panics
 ///
-/// - Panics if `axis` is out of range, or `prepend`/`append` shapes mismatch outside `axis`. An `n`
-///   pass on an empty axis stops early (the axis is already empty), matching NumPy.
+/// - Panics if `axis` is out of range (including a 0-D input), or if `prepend`/`append` are on
+///   another device, have another rank, or mismatch the shape of `x` outside `axis`, or if the
+///   device returns an error.
 ///
 /// For a fallible version, use [`diff_f`].
 ///
@@ -222,6 +240,10 @@ where
 ///
 /// - Python Array API standard: [`diff`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.diff.html)
 /// - NumPy: [`numpy.diff`](https://numpy.org/doc/stable/reference/generated/numpy.diff.html)
+///
+/// ## Related functions in RSTSR
+///
+/// - [`concat`](concat()) and [`slice`](slice()): the operations `diff` is composed from.
 ///
 /// ## Variants of this function
 ///

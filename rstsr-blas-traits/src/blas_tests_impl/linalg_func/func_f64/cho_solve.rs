@@ -534,8 +534,9 @@ fn test_cho_solve_errors_zero() {
     let x = rt::linalg::cho_solve((factors3.c.view(), factors3.uplo, &b_small));
     assert_eq!(x.shape(), &[3, 4, 2], "read-only broadcast");
 
-    // (a device mismatch cannot be written down: the typed entries accept one
-    // device per call)
+    // a device mismatch is reachable: the typed entries fix one device type,
+    // not one instance; two `DeviceBLAS` instances with different default
+    // orders (or thread counts on CPU) compare unequal in `same_device`
 
     // zero size: N == 0, K == 0, an empty batch
     for order in [RowMajor, ColMajor] {

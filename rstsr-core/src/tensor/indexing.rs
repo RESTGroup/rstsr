@@ -229,8 +229,12 @@ where
 /// `(usize, isize, isize)`, `(usize, usize, usize)`, `(i32, i32, i32)`, or
 /// `(i64, i64, i64)`; other mixed tuples of different integer types are not accepted.
 pub struct DiagonalArgs {
+    /// Diagonal offset: `0` is the main diagonal, positive selects above it, and negative selects
+    /// below it.
     pub offset: Option<isize>,
+    /// First axis that defines the diagonals; defaults to axis `0`.
     pub axis1: Option<isize>,
+    /// Second axis that defines the diagonals; defaults to axis `1`.
     pub axis2: Option<isize>,
 }
 

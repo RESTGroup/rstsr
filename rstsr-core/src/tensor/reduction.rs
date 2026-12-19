@@ -58,81 +58,25 @@
 //! raveled index buffer, and several axes decompose coordinates on device (with a tiny pointer
 //! table/shape upload).
 //!
-//! <div class="warning">
-//!
-//! **Row/Column Major Notice**
-//!
-//! This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
-//!
-//! </div>
-//!
-//! The note above concerns the **memory arrangement** of the freshly allocated
-//! outputs only: they keep the input's axis arrangement
-//! ([`TensorIterOrder::K`]), so the same tensor created under the two device
+//! The freshly allocated outputs of the value-aggregation families keep the axis arrangement of
+//! the input ([`TensorIterOrder::K`]), so the same tensor created under the two device
 //! default orders yields outputs with matching layouts (C-contiguous under
-//! [`RowMajor`], F-contiguous under [`ColMajor`]). The values themselves do not
-//! depend on the order: value aggregations (`sum`, `mean`, `max`, ...) are
+//! [`RowMajor`], F-contiguous under [`ColMajor`]). For those families the values themselves do
+//! not depend on the order: value aggregations (`sum`, `mean`, `max`, ...) are
 //! identical, and the arg* families are order-independent (ties resolve to the
 //! first occurrence in row-major traversal of the tensor, or of the caller's reduced
 //! axes for unraveled `_axes`; the raveled all-element forms return a row-major flat
-//! index even on a [`ColMajor`] device). Reductions over
-//! `axis = None` (the whole-array forms) visit the elements in the flattened
-//! order of the input. The `nanargmin`/`nanargmax` families follow NumPy's
-//! `nanarg*`: NaN elements are skipped wherever they appear, and an all-NaN
-//! input raises `InvalidValue` ("All-NaN slice encountered"); use these for
-//! inputs that may contain NaN. See
+//! index even on a [`ColMajor`] device). Two hand-written families carry their own notice: the
+//! custom reductions ([`reduce_all`], [`reduce_axes`], [`reduce_with_args`]) fold in the storage
+//! (K) order of the input and may split or reassociate partials, so a non-associative closure can
+//! give different values; and [`allclose`] broadcasts its operands by the device default order, so
+//! which elements are paired can differ. Reductions over
+//! `axis = None` (the whole-array forms) visit the elements in the storage (K) order of the input:
+//! row-major for a C-contiguous tensor and column-major for an F-contiguous one. The
+//! `nanargmin`/`nanargmax` families follow NumPy's `nanarg*`: NaN elements are skipped wherever
+//! they appear, and an all-NaN input raises `InvalidValue` ("All-NaN slice encountered"); use these
+//! for inputs that may contain NaN. See
 //! [`order_semantics`](crate::order_semantics).
-//!
-//! # Examples
-//!
-//! ```rust
-//! # use rstsr::prelude::*;
-//! # let mut device = DeviceCpu::default();
-//! # device.set_default_order(RowMajor);
-//! let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
-//!
-//! // reduce everything to a scalar
-//! println!("{}", rt::sum(&a));
-//! // 21
-//! println!("{}", rt::sum_axes(&a, 0));
-//! // [ 5 7 9]
-//! println!("{}", rt::count_nonzero_axes(&a, 0));
-//! // [ 2 2 2]
-//! # assert_eq!(rt::sum(&a), 21);
-//! # assert_eq!(format!("{}", rt::sum_axes(&a, 0)), "[ 5 7 9]");
-//! ```
-//!
-//! The arg* families return indices:
-//!
-//! ```rust
-//! # use rstsr::prelude::*;
-//! # let mut device = DeviceCpu::default();
-//! # device.set_default_order(RowMajor);
-//! let a = rt::tensor_from_nested!([[1.0, 5.0, 3.0], [4.0, 5.0, 2.0]], &device);
-//! println!("{}", rt::argmax(&a));
-//! // 1
-//! println!("{}", rt::argmax_axes(&a, 0));
-//! // [ 1 0 0]
-//! # assert_eq!(rt::argmax(&a), 1);
-//! # assert_eq!(format!("{}", rt::argmax_axes(&a, 0)), "[ 1 0 0]");
-//! ```
-//!
-//! `*_with_args` and `*_with_dtype`:
-//!
-//! ```rust
-//! # use rstsr::prelude::*;
-//! # let mut device = DeviceCpu::default();
-//! # device.set_default_order(RowMajor);
-//! let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
-//! // keep reduced axes as size-1 dimensions
-//! println!("{}", rt::sum_with_args(&a, ([0], true)));
-//! // [[ 5 7 9]]
-//! // explicit output dtype: fold in f64
-//! println!("{}", a.sum_with_dtype::<f64>(1));
-//! // [ 6 15]
-//! # assert_eq!(format!("{}", rt::sum_with_args(&a, ([0], true))), "[[ 5 7 9]]");
-//! # assert_eq!(a.sum_with_dtype::<f64>(1)[[1]], 15.0);
-//! ```
 //!
 //! Reducing a tensor is order-independent in value; a newly allocated result
 //! keeps the input's axis arrangement, so it inherits the input's memory order
@@ -198,7 +142,9 @@ use crate::prelude_dev::*;
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReduceArgs {
+    /// Axes to reduce; `None` reduces every axis, and negative values count from the back.
     pub axes: AxesIndex<isize>,
+    /// Keeps the reduced axes in the result as size-1 dimensions when `true`.
     pub keepdims: bool,
 }
 
@@ -376,7 +322,9 @@ impl From<(Vec<isize>, bool)> for VarArgs {
 /// `M - correction <= 0` the result is NaN.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VarArgs {
+    /// Axes to reduce; `None` reduces every axis, and negative values count from the back.
     pub axes: AxesIndex<isize>,
+    /// Keeps the reduced axes in the result as size-1 dimensions when `true`.
     pub keepdims: bool,
     /// `f64` (not generic over the tensor's float type): corrections are
     /// counts (NumPy `ddof`), exactly representable in `f64`, and the
@@ -475,7 +423,10 @@ impl<const N: usize> From<([isize; N], bool)> for VarArgs {
 // default here coincides with the derived one.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CumulativeArgs {
+    /// Axis to scan along; `None` means the only axis of a 1-D input, and negative values count
+    /// from the back.
     pub axis: Option<isize>,
+    /// Prepends the identity of the scan (additive `0` or multiplicative `1`) when `true`.
     pub include_initial: bool,
 }
 
@@ -578,7 +529,10 @@ fn reduce_layout_keepdims(
 /* #endregion */
 
 macro_rules! trait_reduction {
-    ([$($with_args: ident)?] $OpReduceAPI: ident, $fn: ident, $fn_f: ident, $fn_axes: ident, $fn_axes_f: ident, $fn_all: ident, $fn_all_f: ident, $fn_with_args: ident, $fn_with_args_f: ident $(, $corr: expr)?) => {
+    ([$($with_args: ident)?] $OpReduceAPI: ident, $fn: ident, $fn_f: ident, $fn_axes: ident, $fn_axes_f: ident, $fn_all: ident, $fn_all_f: ident, $fn_with_args: ident, $fn_with_args_f: ident $(, $corr: expr)? ; $title:expr, $summary:expr, $returns:expr, $example:expr, $accord:expr, $panics:expr, $args_ty:expr, $device:expr) => {
+        #[doc = concat!($title, " Fallible all-element form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_all_f<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> Result<B::TOut>
         where
             D: DimAPI,
@@ -588,6 +542,9 @@ macro_rules! trait_reduction {
             tensor.device().$fn_all(tensor.raw(), tensor.layout() $(, $corr)?)
         }
 
+        #[doc = concat!($title, " Fallible axes form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_axes_f<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -613,6 +570,9 @@ macro_rules! trait_reduction {
             }
         }
 
+        #[doc = concat!($title, " Explicit all-element form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_all<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> B::TOut
         where
             D: DimAPI,
@@ -621,6 +581,9 @@ macro_rules! trait_reduction {
             $fn_all_f(tensor).rstsr_unwrap()
         }
 
+        #[doc = concat!($title, " Axes form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_axes<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -632,6 +595,9 @@ macro_rules! trait_reduction {
             $fn_axes_f(tensor, axes).rstsr_unwrap()
         }
 
+        #[doc = concat!($title, " Fallible whole-tensor form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_f<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> Result<B::TOut>
         where
             D: DimAPI,
@@ -640,6 +606,31 @@ macro_rules! trait_reduction {
             $fn_all_f(tensor)
         }
 
+        #[doc = concat!(
+            $title, "\n\n",
+            $summary, "\n\n",
+            "This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.\n\n",
+            "# Parameters\n\n",
+            "- `tensor`: any tensor view of the element type `T`; it is read through its layout and never modified.\n\n",
+            "# Returns\n\n",
+            $returns, "\n\n",
+            "# Device support\n\n",
+            $device, "\n\n",
+            "# Examples\n\n",
+            $example, "\n\n",
+            "# Notes of API accordance\n\n",
+            $accord, "\n\n",
+            "# Panics\n\n",
+            $panics, "\n\n",
+            "For a fallible version, use [`", stringify!($fn_f), "`].\n\n",
+            "# See also\n\n",
+            "## Variants of this function\n\n",
+            "- [`", stringify!($fn_f), "`]: fallible version.\n",
+            "- [`", stringify!($fn_all), "`] / [`", stringify!($fn_all_f), "`]: explicit all-element forms.\n",
+            "- [`", stringify!($fn_axes), "`] / [`", stringify!($fn_axes_f), "`]: reduce along the given axes.\n",
+            "- [`", stringify!($fn_with_args), "`] / [`", stringify!($fn_with_args_f), "`]: reduce with ", $args_ty, ".\n",
+            "- Associated methods on [`TensorAny`]: [`TensorAny::", stringify!($fn), "`] and its variants."
+        )]
         pub fn $fn<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> B::TOut
         where
             D: DimAPI,
@@ -648,7 +639,7 @@ macro_rules! trait_reduction {
             $fn_all(tensor)
         }
 
-        trait_reduction_with_args!([$($with_args)?] $OpReduceAPI, $fn_with_args_f, $fn_with_args, $fn_axes, $fn_all);
+        trait_reduction_with_args!([$($with_args)?] $OpReduceAPI, $fn_with_args_f, $fn_with_args, $fn_axes, $fn_all, $fn, $title);
 
         impl<R, T, B, D> TensorAny<R, T, B, D>
         where
@@ -656,14 +647,23 @@ macro_rules! trait_reduction {
             D: DimAPI,
             B: $OpReduceAPI<T, D>,
         {
+            #[doc = concat!($title, " Fallible all-element method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_all_f(&self) -> Result<B::TOut> {
                 $fn_all_f(self)
             }
 
+            #[doc = concat!($title, " All-element method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_all(&self) -> B::TOut {
                 $fn_all(self)
             }
 
+            #[doc = concat!($title, " Fallible axes method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_axes_f(
                 &self,
                 axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -674,6 +674,9 @@ macro_rules! trait_reduction {
                 $fn_axes_f(self, axes)
             }
 
+            #[doc = concat!($title, " Axes method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_axes(&self, axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>) -> Tensor<B::TOut, B, IxD>
             where
                 B: DeviceCreationAnyAPI<B::TOut>,
@@ -681,15 +684,21 @@ macro_rules! trait_reduction {
                 $fn_axes(self, axes)
             }
 
+            #[doc = concat!($title, " Fallible whole-tensor method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_f(&self) -> Result<B::TOut> {
                 $fn_f(self)
             }
 
+            #[doc = concat!($title, " Whole-tensor method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn(&self) -> B::TOut {
                 $fn(self)
             }
 
-            trait_reduction_with_args_methods!([$($with_args)?] $fn_with_args_f, $fn_with_args);
+            trait_reduction_with_args_methods!([$($with_args)?] $fn_with_args_f, $fn_with_args, $fn, $title);
         }
     };
 }
@@ -699,7 +708,10 @@ macro_rules! trait_reduction {
 /// `[with_args]` in [`trait_reduction!`]; var/std use hand-written
 /// [`VarArgs`] versions (correction).
 macro_rules! trait_reduction_with_args {
-    ([$_with_args: ident] $OpReduceAPI: ident, $fn_with_args_f: ident, $fn_with_args: ident, $fn_axes: ident, $fn_all: ident) => {
+    ([$_with_args: ident] $OpReduceAPI: ident, $fn_with_args_f: ident, $fn_with_args: ident, $fn_axes: ident, $fn_all: ident, $fn: ident, $title: expr) => {
+        #[doc = concat!($title, " Fallible [`ReduceArgs`] form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args_f<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
@@ -726,6 +738,9 @@ macro_rules! trait_reduction_with_args {
             }
         }
 
+        #[doc = concat!($title, " [`ReduceArgs`] form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
@@ -741,7 +756,10 @@ macro_rules! trait_reduction_with_args {
 }
 
 macro_rules! trait_reduction_with_args_methods {
-    ([$_with_args: ident] $fn_with_args_f: ident, $fn_with_args: ident) => {
+    ([$_with_args: ident] $fn_with_args_f: ident, $fn_with_args: ident, $fn: ident, $title: expr) => {
+        #[doc = concat!($title, " Fallible [`ReduceArgs`] method.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args_f(&self, args: impl Into<ReduceArgs>) -> Result<Tensor<B::TOut, B, IxD>>
         where
             B: DeviceCreationAnyAPI<B::TOut>,
@@ -749,6 +767,9 @@ macro_rules! trait_reduction_with_args_methods {
             $fn_with_args_f(self, args)
         }
 
+        #[doc = concat!($title, " [`ReduceArgs`] method.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args(&self, args: impl Into<ReduceArgs>) -> Tensor<B::TOut, B, IxD>
         where
             B: DeviceCreationAnyAPI<B::TOut>,
@@ -762,21 +783,36 @@ macro_rules! trait_reduction_with_args_methods {
 #[rustfmt::skip]
 mod impl_trait_reduction {
     use super::*;
-    trait_reduction!([with_args] OpSumAPI, sum, sum_f, sum_axes, sum_axes_f, sum_all, sum_all_f, sum_with_args, sum_with_args_f);
-    trait_reduction!([with_args] OpMinAPI, min, min_f, min_axes, min_axes_f, min_all, min_all_f, min_with_args, min_with_args_f);
-    trait_reduction!([with_args] OpMaxAPI, max, max_f, max_axes, max_axes_f, max_all, max_all_f, max_with_args, max_with_args_f);
-    trait_reduction!([with_args] OpProdAPI, prod, prod_f, prod_axes, prod_axes_f, prod_all, prod_all_f, prod_with_args, prod_with_args_f);
-    trait_reduction!([with_args] OpMeanAPI, mean, mean_f, mean_axes, mean_axes_f, mean_all, mean_all_f, mean_with_args, mean_with_args_f);
-    trait_reduction!([] OpVarAPI, var, var_f, var_axes, var_axes_f, var_all, var_all_f, var_with_args, var_with_args_f, None);
-    trait_reduction!([] OpStdAPI, std, std_f, std_axes, std_axes_f, std_all, std_all_f, std_with_args, std_with_args_f, None);
-    trait_reduction!([with_args] OpL2NormAPI, l2_norm, l2_norm_f, l2_norm_axes, l2_norm_axes_f, l2_norm_all, l2_norm_all_f, l2_norm_with_args, l2_norm_with_args_f);
-    trait_reduction!([with_args] OpArgMinAPI, argmin, argmin_f, argmin_axes, argmin_axes_f, argmin_all, argmin_all_f, argmin_with_args, argmin_with_args_f);
-    trait_reduction!([with_args] OpArgMaxAPI, argmax, argmax_f, argmax_axes, argmax_axes_f, argmax_all, argmax_all_f, argmax_with_args, argmax_with_args_f);
-    trait_reduction!([with_args] OpNanArgMinAPI, nanargmin, nanargmin_f, nanargmin_axes, nanargmin_axes_f, nanargmin_all, nanargmin_all_f, nanargmin_with_args, nanargmin_with_args_f);
-    trait_reduction!([with_args] OpNanArgMaxAPI, nanargmax, nanargmax_f, nanargmax_axes, nanargmax_axes_f, nanargmax_all, nanargmax_all_f, nanargmax_with_args, nanargmax_with_args_f);
-    trait_reduction!([with_args] OpAllAPI, all, all_f, all_axes, all_axes_f, all_all, all_all_f, all_with_args, all_with_args_f);
-    trait_reduction!([with_args] OpAnyAPI, any, any_f, any_axes, any_axes_f, any_all, any_all_f, any_with_args, any_with_args_f);
-    trait_reduction!([with_args] OpCountNonZeroAPI, count_nonzero, count_nonzero_f, count_nonzero_axes, count_nonzero_axes_f, count_nonzero_all, count_nonzero_all_f, count_nonzero_with_args, count_nonzero_with_args_f);
+    trait_reduction!([with_args] OpSumAPI, sum, sum_f, sum_axes, sum_axes_f, sum_all, sum_all_f, sum_with_args, sum_with_args_f;
+        "Sums all elements of a tensor.", "The elements are folded with `+` from the additive identity, so an empty input returns `0` and any NaN propagates. The result keeps the input dtype (`B::TOut = T`); use [`sum_with_dtype`] to accumulate in another type. For a boolean tensor the method `a.sum()` ([`TensorSumBoolAPI::sum`]) counts the `true` elements into `usize`; the free function is unavailable for `bool`, which implements neither `Zero` nor `Add`.", "- The sum of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::sum(&a));\n// 21\nprintln!(\"{}\", rt::sum_axes(&a, 0));\n// [ 5 7 9]\n# assert_eq!(format!(\"{}\", rt::sum(&a)), \"21\");\n# assert_eq!(format!(\"{}\", rt::sum_axes(&a, 0)), \"[ 5 7 9]\");\n```", "- Array-API: `sum(x, /, *, axis=None, dtype=None, keepdims=False)` ([`sum`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.sum.html))\n- NumPy: `numpy.sum(a, axis=None, dtype=None, out=None, keepdims=<no value>, initial=<no value>, where=<no value>)` ([`numpy.sum`](https://numpy.org/doc/stable/reference/generated/numpy.sum.html))\n- RSTSR: `rt::sum(tensor)`", "- Panics if the device returns an error, for example an allocation failure.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpMinAPI, min, min_f, min_axes, min_axes_f, min_all, min_all_f, min_with_args, min_with_args_f;
+        "Returns the minimum element of a tensor.", "The elements are combined with `ExtReal::ext_min` from the minimum identity of the type, so a NaN propagates (the array-API rule) and a signed-zero tie follows the operand order. An empty input raises instead of returning the identity.", "- The minimum of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::min(&a));\n// 1\nprintln!(\"{}\", rt::min_axes(&a, 1));\n// [ 1 4]\n# assert_eq!(format!(\"{}\", rt::min(&a)), \"1\");\n# assert_eq!(format!(\"{}\", rt::min_axes(&a, 1)), \"[ 1 4]\");\n```", "- Array-API: `min(x, /, *, axis=None, keepdims=False)` ([`min`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.min.html))\n- NumPy: `numpy.min(a, axis=None, out=None, keepdims=<no value>, initial=<no value>, where=<no value>)` ([`numpy.min`](https://numpy.org/doc/stable/reference/generated/numpy.min.html))\n- RSTSR: `rt::min(tensor)`\n\nAs in NumPy, an empty input raises; NaN propagates as in the array-api standard.", "- Panics if the input is empty, or if the device returns an error.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpMaxAPI, max, max_f, max_axes, max_axes_f, max_all, max_all_f, max_with_args, max_with_args_f;
+        "Returns the maximum element of a tensor.", "The elements are combined with `ExtReal::ext_max` from the maximum identity of the type, so a NaN propagates (the array-API rule) and a signed-zero tie follows the operand order. An empty input raises instead of returning the identity.", "- The maximum of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::max(&a));\n// 6\nprintln!(\"{}\", rt::max_axes(&a, 1));\n// [ 3 6]\n# assert_eq!(format!(\"{}\", rt::max(&a)), \"6\");\n# assert_eq!(format!(\"{}\", rt::max_axes(&a, 1)), \"[ 3 6]\");\n```", "- Array-API: `max(x, /, *, axis=None, keepdims=False)` ([`max`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.max.html))\n- NumPy: `numpy.max(a, axis=None, out=None, keepdims=<no value>, initial=<no value>, where=<no value>)` ([`numpy.max`](https://numpy.org/doc/stable/reference/generated/numpy.max.html))\n- RSTSR: `rt::max(tensor)`\n\nNaN propagates as in the array-api standard, and an empty input raises.", "- Panics if the input is empty, or if the device returns an error.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpProdAPI, prod, prod_f, prod_axes, prod_axes_f, prod_all, prod_all_f, prod_with_args, prod_with_args_f;
+        "Multiplies all elements of a tensor.", "The elements are folded with `*` from the multiplicative identity, so an empty input returns `1` and any NaN propagates. The result keeps the input dtype (`B::TOut = T`); use [`prod_with_dtype`] to accumulate in another type.", "- The product of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::prod(&a));\n// 720\nprintln!(\"{}\", rt::prod_axes(&a, 0));\n// [ 4 10 18]\n# assert_eq!(format!(\"{}\", rt::prod(&a)), \"720\");\n# assert_eq!(format!(\"{}\", rt::prod_axes(&a, 0)), \"[ 4 10 18]\");\n```", "- Array-API: `prod(x, /, *, axis=None, dtype=None, keepdims=False)` ([`prod`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.prod.html))\n- NumPy: `numpy.prod(a, axis=None, dtype=None, out=None, keepdims=<no value>, initial=<no value>, where=<no value>)` ([`numpy.prod`](https://numpy.org/doc/stable/reference/generated/numpy.prod.html))\n- RSTSR: `rt::prod(tensor)`", "- Panics if the device returns an error, for example an allocation failure.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpMeanAPI, mean, mean_f, mean_axes, mean_axes_f, mean_all, mean_all_f, mean_with_args, mean_with_args_f;
+        "Returns the arithmetic mean of a tensor.", "The elements are summed and divided by the element count, so an empty input gives NaN (`0 / 0`) and any NaN propagates. The element type must be floating-point or complex (`ComplexFloat + FromPrimitive`), and the result keeps it (`B::TOut = T`); use [`mean_with_dtype`] for another accumulation type.", "- The mean of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);\nprintln!(\"{}\", rt::mean(&a));\n// 3.5\nprintln!(\"{}\", rt::mean_axes(&a, 0));\n// [ 2.5 3.5 4.5]\n# assert_eq!(format!(\"{}\", rt::mean(&a)), \"3.5\");\n# assert_eq!(format!(\"{}\", rt::mean_axes(&a, 0)), \"[ 2.5 3.5 4.5]\");\n```", "- Array-API: `mean(x, /, *, axis=None, keepdims=False)` ([`mean`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.mean.html))\n- NumPy: `numpy.mean(a, axis=None, dtype=None, out=None, keepdims=<no value>, where=<no value>)` ([`numpy.mean`](https://numpy.org/doc/stable/reference/generated/numpy.mean.html))\n- RSTSR: `rt::mean(tensor)`\n\nNumPy promotes an integer input to a float result; rstsr requires a floating-point or complex input, so an integer tensor does not compile. Use [`sum`] and divide, or cast the input first.", "- Panics if the device returns an error, for example an allocation failure.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([] OpVarAPI, var, var_f, var_axes, var_axes_f, var_all, var_all_f, var_with_args, var_with_args_f, None;
+        "Returns the population variance of a tensor.", "This whole-tensor form uses no correction, that is the population variance. Use [`var_with_args`] or [`var_with_dtype`] for the Array-API `correction` (NumPy `ddof`). The result is real (`B::TOut = T::Real`), and an empty input gives NaN. The device folds the sum and the sum of squares in one pass and evaluates `E[x^2] - E[x]^2`; unlike NumPy's two-pass algorithm this can lose precision, or give a negative variance, when the mean is large relative to the spread.", "- The variance of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);\nprintln!(\"{}\", rt::var(&a));\n// 2.916666666666666\nprintln!(\"{}\", rt::var_axes(&a, 0));\n// [ 2.25 2.25 2.25]\n# assert_eq!(format!(\"{}\", rt::var(&a)), \"2.916666666666666\");\n# assert_eq!(format!(\"{}\", rt::var_axes(&a, 0)), \"[ 2.25 2.25 2.25]\");\n```", "- Array-API: `var(x, /, *, axis=None, correction=0.0, keepdims=False)` ([`var`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.var.html))\n- NumPy: `numpy.var(a, axis=None, dtype=None, out=None, ddof=0, keepdims=<no value>, where=<no value>)` ([`numpy.var`](https://numpy.org/doc/stable/reference/generated/numpy.var.html))\n- RSTSR: `rt::var(tensor)` (no correction), `rt::var_with_args(tensor, args)` (with `correction`)\n\nNumPy promotes an integer input to a float result and returns `inf` with a warning when `ddof` reaches the element count; rstsr requires a floating-point or complex input and gives NaN in that case.", "- Panics if the device returns an error, for example an allocation failure.", "[`VarArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([] OpStdAPI, std, std_f, std_axes, std_axes_f, std_all, std_all_f, std_with_args, std_with_args_f, None;
+        "Returns the population standard deviation of a tensor.", "The square root of [`var`]; this whole-tensor form uses no correction. Use [`std_with_args`] or [`std_with_dtype`] for the Array-API `correction` (NumPy `ddof`). The result is real (`B::TOut = T::Real`), and an empty input gives NaN. The device folds the sum and the sum of squares in one pass and evaluates `E[x^2] - E[x]^2`; unlike NumPy's two-pass algorithm this can lose precision, or give a negative variance and therefore NaN, when the mean is large relative to the spread.", "- The standard deviation of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);\nprintln!(\"{}\", rt::std(&a));\n// 1.707825127659933\nprintln!(\"{}\", rt::std_axes(&a, 0));\n// [ 1.5 1.5 1.5]\n# assert_eq!(format!(\"{}\", rt::std(&a)), \"1.707825127659933\");\n# assert_eq!(format!(\"{}\", rt::std_axes(&a, 0)), \"[ 1.5 1.5 1.5]\");\n```", "- Array-API: `std(x, /, *, axis=None, correction=0.0, keepdims=False)` ([`std`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.std.html))\n- NumPy: `numpy.std(a, axis=None, dtype=None, out=None, ddof=0, keepdims=<no value>, where=<no value>)` ([`numpy.std`](https://numpy.org/doc/stable/reference/generated/numpy.std.html))\n- RSTSR: `rt::std(tensor)` (no correction), `rt::std_with_args(tensor, args)` (with `correction`)", "- Panics if the device returns an error, for example an allocation failure.", "[`VarArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpL2NormAPI, l2_norm, l2_norm_f, l2_norm_axes, l2_norm_axes_f, l2_norm_all, l2_norm_all_f, l2_norm_with_args, l2_norm_with_args_f;
+        "Returns the Euclidean (L2) norm of a tensor.", "The result is `sqrt(sum(|x|^2))` over the reduced elements, computed in the real part of the input type, so an empty input returns `0` and the result is real (`B::TOut = T::Real`). The element type must be floating-point or complex (`ComplexFloat + FromPrimitive`); an integer or boolean input does not compile.", "- The norm of the whole tensor, of type `B::TOut`.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, 5.0, 3.0], [4.0, 5.0, 2.0]], &device);\nprintln!(\"{}\", rt::l2_norm(&a));\n// 8.94427190999916\nprintln!(\"{}\", rt::l2_norm_axes(&a, 1));\n// [ 5.916079783099616 6.708203932499369]\n# assert_eq!(format!(\"{}\", rt::l2_norm(&a)), \"8.94427190999916\");\n# assert_eq!(format!(\"{}\", rt::l2_norm_axes(&a, 1)), \"[ 5.916079783099616 6.708203932499369]\");\n```", "- Array-API: `linalg.vector_norm(x, /, *, axis=None, keepdims=False, ord=2)` ([`vector_norm`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.linalg.vector_norm.html)), for the whole-tensor `ord=2` case.\n- NumPy: `numpy.linalg.norm(x, ord=None, axis=None, keepdims=False)` ([`numpy.linalg.norm`](https://numpy.org/doc/stable/reference/generated/numpy.linalg.norm.html)), for the flattened default case.\n- RSTSR: `rt::l2_norm(tensor)`; the general order and axis selection live in `rstsr_linalg_traits::vector_norm`.", "- Panics if the device returns an error, for example an allocation failure.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpArgMinAPI, argmin, argmin_f, argmin_axes, argmin_axes_f, argmin_all, argmin_all_f, argmin_with_args, argmin_with_args_f;
+        "Returns the flat index of the minimum element of a tensor.", "The index is a row-major flat index into the tensor, and ties resolve to the first occurrence in row-major traversal. NaN uses the plain policy: a leading NaN wins, a later NaN is ignored, and an all-NaN input yields `0`; the kernel documents this plain-NaN policy as not a stable contract, so use [`nanargmin`] for NumPy's `nanargmin` behavior. An empty input raises.", "- The flat index of the minimum, of type `B::TOut` (`usize`).", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::argmin(&a));\n// 0\nprintln!(\"{}\", rt::argmin_axes(&a, 0));\n// [ 0 0 0]\n# assert_eq!(format!(\"{}\", rt::argmin(&a)), \"0\");\n# assert_eq!(format!(\"{}\", rt::argmin_axes(&a, 0)), \"[ 0 0 0]\");\n```", "- Array-API: `argmin(x, /, *, axis=None, keepdims=False)` ([`argmin`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.argmin.html))\n- NumPy: `numpy.argmin(a, axis=None, out=None, *, keepdims=<no value>)` ([`numpy.argmin`](https://numpy.org/doc/stable/reference/generated/numpy.argmin.html))\n- RSTSR: `rt::argmin(tensor)`\n\nFor a NaN element NumPy returns the position of the first NaN, while rstsr keeps the first NaN only when it leads the traversal; use [`nanargmin`] for NumPy's `nanargmin` behavior.", "- Panics if the input is empty, or if the device returns an error.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates. On CUDA and HIP the contracted axes must form one contiguous C-order block in caller order: a contraction over several axes whose strides are not C-order raises `UnImplemented` (call `to_contig` on the operand first), while a single reduced axis is accepted for any stride. Under a `ColMajor` device default a freshly allocated tensor of rank 2 or more with at least two non-unit extents is F-contiguous only, so the whole-tensor forms raise there unless the operand is made C-contiguous; a tensor with fewer than two non-unit extents is both C- and F-contiguous and is accepted.");
+    trait_reduction!([with_args] OpArgMaxAPI, argmax, argmax_f, argmax_axes, argmax_axes_f, argmax_all, argmax_all_f, argmax_with_args, argmax_with_args_f;
+        "Returns the flat index of the maximum element of a tensor.", "The index is a row-major flat index into the tensor, and ties resolve to the first occurrence in row-major traversal. NaN uses the plain policy: a leading NaN wins, a later NaN is ignored, and an all-NaN input yields `0`; the kernel documents this plain-NaN policy as not a stable contract, so use [`nanargmax`] for NumPy's `nanargmax` behavior. An empty input raises.", "- The flat index of the maximum, of type `B::TOut` (`usize`).", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::argmax(&a));\n// 5\nprintln!(\"{}\", rt::argmax_axes(&a, 1));\n// [ 2 2]\n# assert_eq!(format!(\"{}\", rt::argmax(&a)), \"5\");\n# assert_eq!(format!(\"{}\", rt::argmax_axes(&a, 1)), \"[ 2 2]\");\n```", "- Array-API: `argmax(x, /, *, axis=None, keepdims=False)` ([`argmax`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.argmax.html))\n- NumPy: `numpy.argmax(a, axis=None, out=None, *, keepdims=<no value>)` ([`numpy.argmax`](https://numpy.org/doc/stable/reference/generated/numpy.argmax.html))\n- RSTSR: `rt::argmax(tensor)`\n\nFor a NaN element NumPy returns the position of the first NaN, while rstsr keeps the first NaN only when it leads the traversal; use [`nanargmax`] for NumPy's `nanargmax` behavior.", "- Panics if the input is empty, or if the device returns an error.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates. On CUDA and HIP the contracted axes must form one contiguous C-order block in caller order: a contraction over several axes whose strides are not C-order raises `UnImplemented` (call `to_contig` on the operand first), while a single reduced axis is accepted for any stride. Under a `ColMajor` device default a freshly allocated tensor of rank 2 or more with at least two non-unit extents is F-contiguous only, so the whole-tensor forms raise there unless the operand is made C-contiguous; a tensor with fewer than two non-unit extents is both C- and F-contiguous and is accepted.");
+    trait_reduction!([with_args] OpNanArgMinAPI, nanargmin, nanargmin_f, nanargmin_axes, nanargmin_axes_f, nanargmin_all, nanargmin_all_f, nanargmin_with_args, nanargmin_with_args_f;
+        "Returns the flat index of the minimum element, skipping NaN.", "NaN elements are skipped wherever they appear, and an all-NaN input raises `InvalidValue`. The index is a row-major flat index and ties resolve to the first occurrence. An empty input raises.", "- The flat index of the minimum, of type `B::TOut` (`usize`).", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, f64::NAN, 3.0], [4.0, 5.0, 2.0]], &device);\nprintln!(\"{}\", rt::nanargmin(&a));\n// 0\nprintln!(\"{}\", rt::nanargmin_axes(&a, 0));\n// [ 0 1 1]\n# assert_eq!(format!(\"{}\", rt::nanargmin(&a)), \"0\");\n# assert_eq!(format!(\"{}\", rt::nanargmin_axes(&a, 0)), \"[ 0 1 1]\");\n```", "- Array-API: no counterpart.\n- NumPy: `numpy.nanargmin(a, axis=None, out=None, *, keepdims=<no value>)` ([`numpy.nanargmin`](https://numpy.org/doc/stable/reference/generated/numpy.nanargmin.html))\n- RSTSR: `rt::nanargmin(tensor)`", "- Panics if the input is empty or every element is NaN, or if the device returns an error.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates. On CUDA and HIP the contracted axes must form one contiguous C-order block in caller order: a contraction over several axes whose strides are not C-order raises `UnImplemented` (call `to_contig` on the operand first), while a single reduced axis is accepted for any stride. Under a `ColMajor` device default a freshly allocated tensor of rank 2 or more with at least two non-unit extents is F-contiguous only, so the whole-tensor forms raise there unless the operand is made C-contiguous; a tensor with fewer than two non-unit extents is both C- and F-contiguous and is accepted.");
+    trait_reduction!([with_args] OpNanArgMaxAPI, nanargmax, nanargmax_f, nanargmax_axes, nanargmax_axes_f, nanargmax_all, nanargmax_all_f, nanargmax_with_args, nanargmax_with_args_f;
+        "Returns the flat index of the maximum element, skipping NaN.", "NaN elements are skipped wherever they appear, and an all-NaN input raises `InvalidValue`. The index is a row-major flat index and ties resolve to the first occurrence. An empty input raises.", "- The flat index of the maximum, of type `B::TOut` (`usize`).", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, f64::NAN, 3.0], [4.0, 5.0, 2.0]], &device);\nprintln!(\"{}\", rt::nanargmax(&a));\n// 4\nprintln!(\"{}\", rt::nanargmax_axes(&a, 0));\n// [ 1 1 0]\n# assert_eq!(format!(\"{}\", rt::nanargmax(&a)), \"4\");\n# assert_eq!(format!(\"{}\", rt::nanargmax_axes(&a, 0)), \"[ 1 1 0]\");\n```", "- Array-API: no counterpart.\n- NumPy: `numpy.nanargmax(a, axis=None, out=None, *, keepdims=<no value>)` ([`numpy.nanargmax`](https://numpy.org/doc/stable/reference/generated/numpy.nanargmax.html))\n- RSTSR: `rt::nanargmax(tensor)`", "- Panics if the input is empty or every element is NaN, or if the device returns an error.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates. On CUDA and HIP the contracted axes must form one contiguous C-order block in caller order: a contraction over several axes whose strides are not C-order raises `UnImplemented` (call `to_contig` on the operand first), while a single reduced axis is accepted for any stride. Under a `ColMajor` device default a freshly allocated tensor of rank 2 or more with at least two non-unit extents is F-contiguous only, so the whole-tensor forms raise there unless the operand is made C-contiguous; a tensor with fewer than two non-unit extents is both C- and F-contiguous and is accepted.");
+    trait_reduction!([with_args] OpAllAPI, all, all_f, all_axes, all_axes_f, all_all, all_all_f, all_with_args, all_with_args_f;
+        "Returns `true` if every element of a boolean tensor is `true`.", "The elements are folded with `&&` from `true`, so an empty input returns `true`. The input must be a boolean tensor; convert a numeric mask with [`ne`](crate::tensor::operators::op_binary_common::ne()).", "- The result of the whole reduction, of type `B::TOut` (`bool`).", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[true, false], [true, true]], &device);\nprintln!(\"{}\", rt::all(&a));\n// false\n# assert_eq!(format!(\"{}\", rt::all(&a)), \"false\");\n```", "- Array-API: `all(x, /, *, axis=None, keepdims=False)` ([`all`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.all.html))\n- NumPy: `numpy.all(a, axis=None, out=None, keepdims=<no value>, where=<no value>)` ([`numpy.all`](https://numpy.org/doc/stable/reference/generated/numpy.all.html))\n- RSTSR: `rt::all(tensor)`\n\nNumPy accepts a truthy numeric input; rstsr requires a boolean tensor.", "- Panics if the device returns an error, for example an allocation failure.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpAnyAPI, any, any_f, any_axes, any_axes_f, any_all, any_all_f, any_with_args, any_with_args_f;
+        "Returns `true` if any element of a boolean tensor is `true`.", "The elements are folded with `||` from `false`, so an empty input returns `false`. The input must be a boolean tensor; convert a numeric mask with [`ne`](crate::tensor::operators::op_binary_common::ne()).", "- The result of the whole reduction, of type `B::TOut` (`bool`).", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[true, false], [false, false]], &device);\nprintln!(\"{}\", rt::any(&a));\n// true\n# assert_eq!(format!(\"{}\", rt::any(&a)), \"true\");\n```", "- Array-API: `any(x, /, *, axis=None, keepdims=False)` ([`any`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.any.html))\n- NumPy: `numpy.any(a, axis=None, out=None, keepdims=<no value>, where=<no value>)` ([`numpy.any`](https://numpy.org/doc/stable/reference/generated/numpy.any.html))\n- RSTSR: `rt::any(tensor)`\n\nNumPy accepts a truthy numeric input; rstsr requires a boolean tensor.", "- Panics if the device returns an error, for example an allocation failure.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
+    trait_reduction!([with_args] OpCountNonZeroAPI, count_nonzero, count_nonzero_f, count_nonzero_axes, count_nonzero_axes_f, count_nonzero_all, count_nonzero_all_f, count_nonzero_with_args, count_nonzero_with_args_f;
+        "Counts the elements that are not zero.", "An element counts when it compares unequal to zero, so NaN counts as nonzero and an empty input returns `0`. Boolean tensors are not accepted by this function, because `bool` has no zero; a boolean tensor counts its `true` elements through the method form [`TensorSumBoolAPI::sum`] (`a.sum()`, which returns `usize`).", "- The number of nonzero elements, of type `B::TOut` (`usize`).", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::count_nonzero(&a));\n// 6\nprintln!(\"{}\", rt::count_nonzero_axes(&a, 0));\n// [ 2 2 2]\n# assert_eq!(format!(\"{}\", rt::count_nonzero(&a)), \"6\");\n# assert_eq!(format!(\"{}\", rt::count_nonzero_axes(&a, 0)), \"[ 2 2 2]\");\n```", "- Array-API: `count_nonzero(x, /, *, axis=None, keepdims=False)` ([`count_nonzero`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.count_nonzero.html))\n- NumPy: `numpy.count_nonzero(a, axis=None, *, keepdims=False)` ([`numpy.count_nonzero`](https://numpy.org/doc/stable/reference/generated/numpy.count_nonzero.html))\n- RSTSR: `rt::count_nonzero(tensor)`\n\nNumPy accepts a boolean input and counts its `True` entries; the rstsr free function needs a `num::Zero` element type, so a boolean tensor is counted through [`TensorSumBoolAPI::sum`] instead.", "- Panics if the device returns an error, for example an allocation failure.", "[`ReduceArgs`]", "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.");
 }
 pub use impl_trait_reduction::*;
 
@@ -833,7 +869,10 @@ macro_rules! reduce_dispatch_output {
 /// inputs), other axes to the axes kernel; keepdims rebuilds the output
 /// layout afterwards.
 macro_rules! trait_reduction_dtype {
-    ($OpReduceDtypeAPI: ident, $fn_with_dtype: ident, $fn_with_dtype_f: ident, $fn_axes_dtype: ident) => {
+    ($OpReduceDtypeAPI: ident, $fn_with_dtype: ident, $fn_with_dtype_f: ident, $fn_axes_dtype: ident ; $title:expr, $summary:expr, $example:expr, $accord:expr, $panics:expr) => {
+        #[doc = concat!($title, " Fallible form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn_with_dtype), "`].")]
         pub fn $fn_with_dtype_f<T, TOut, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
@@ -848,6 +887,36 @@ macro_rules! trait_reduction_dtype {
             reduce_dispatch_output!(tensor, @axes_kernel $fn_axes_dtype, axes, keepdims)
         }
 
+        #[doc = concat!(
+            $title, "\n\n",
+            $summary, "\n\n",
+            "This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.\n\n",
+            "# Call forms\n\n",
+            "`args` is any [`ReduceArgs`] conversion:\n\n",
+            "- `()`, `None`, or [`ReduceArgs::default`]: reduce all axes, `keepdims = false`.\n",
+            "- a `bool`: the `keepdims` shorthand for all axes.\n",
+            "- an integer (`isize`, `i32`, `i64`, `usize`) or an integer list (`Vec`/array of `isize`, `i32`, `i64`, `u32`, `u64`, or `usize`): the reduced axes; negative values count from the back.\n",
+            "- an `(axes, keepdims)` pair, with `axes` an integer, a list, or an [`AxesIndex`].\n",
+            "- a bare [`AxesIndex`] value.\n",
+            "- a [`ReduceArgs`] literal.\n\n",
+            "# Parameters\n\n",
+            "- `tensor`: any tensor view of the element type `T`; it is read through its layout and never modified.\n- `args`: any [`ReduceArgs`] conversion (`axes` and `keepdims`); `()` reduces all axes.\n\n",
+            "# Returns\n\n",
+            "- [`Tensor<TOut, B, IxD>`][`Tensor`]: a new owned tensor with dtype `TOut`, whose layout follows the axis arrangement of the input.\n\n",
+            "# Device support\n\n",
+            "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.\n\n",
+            "# Examples\n\n",
+            $example, "\n\n",
+            "# Notes of API accordance\n\n",
+            $accord, "\n\n",
+            "# Panics\n\n",
+            $panics, "\n\n",
+            "For a fallible version, use [`", stringify!($fn_with_dtype_f), "`].\n\n",
+            "# See also\n\n",
+            "## Variants of this function\n\n",
+            "- [`", stringify!($fn_with_dtype_f), "`]: fallible version.\n",
+            "- Associated methods on [`TensorAny`]: [`TensorAny::", stringify!($fn_with_dtype), "`] and its fallible twin."
+        )]
         pub fn $fn_with_dtype<T, TOut, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
@@ -865,6 +934,9 @@ macro_rules! trait_reduction_dtype {
             D: DimAPI,
             B: DeviceAPI<T>,
         {
+            #[doc = concat!($title, " Fallible method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn_with_dtype), "`].")]
             pub fn $fn_with_dtype_f<TOut>(&self, args: impl Into<ReduceArgs>) -> Result<Tensor<TOut, B, IxD>>
             where
                 B: $OpReduceDtypeAPI<T, TOut, D> + DeviceCreationAnyAPI<TOut>,
@@ -872,6 +944,9 @@ macro_rules! trait_reduction_dtype {
                 $fn_with_dtype_f(self, args)
             }
 
+            #[doc = concat!($title, " Method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn_with_dtype), "`].")]
             pub fn $fn_with_dtype<TOut>(&self, args: impl Into<ReduceArgs>) -> Tensor<TOut, B, IxD>
             where
                 B: $OpReduceDtypeAPI<T, TOut, D> + DeviceCreationAnyAPI<TOut>,
@@ -887,12 +962,15 @@ macro_rules! trait_reduction_dtype {
 /// handed to the device, which folds it into the reduction; no input-sized
 /// intermediate is created.
 ///
-/// The fold accumulates `(sum, sum-of-squares)` in `TOut` (one-pass formula, same as NumPy). With
-/// a narrower accumulator than the input (e.g. `f64` input folded in `f32`) catastrophic
-/// cancellation can yield a negative variance / NaN std; prefer an equal-width or wider `TOut`
-/// when precision matters.
+/// The fold accumulates `(sum, sum-of-squares)` in `TOut` and evaluates the one-pass formula
+/// `E[x^2] - E[x]^2`, unlike NumPy's two-pass algorithm. Cancellation can yield a negative
+/// variance / NaN std when the mean is large relative to the spread, at any accumulator width; a
+/// wider `TOut` reduces the rounding error but does not remove it.
 macro_rules! trait_reduction_dtype_varstd {
-    ($OpReduceDtypeAPI: ident, $fn_with_dtype: ident, $fn_with_dtype_f: ident, $fn_axes_dtype: ident, $is_std: literal) => {
+    ($OpReduceDtypeAPI: ident, $fn_with_dtype: ident, $fn_with_dtype_f: ident, $fn_axes_dtype: ident, $is_std: literal ; $title:expr, $summary:expr, $example:expr, $accord:expr, $panics:expr) => {
+        #[doc = concat!($title, " Fallible form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn_with_dtype), "`].")]
         pub fn $fn_with_dtype_f<T, TOut, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<VarArgs>,
@@ -911,6 +989,36 @@ macro_rules! trait_reduction_dtype_varstd {
             reduce_dispatch_output!(tensor, @axes_kernel $fn_axes_dtype, axes, keepdims, correction)
         }
 
+        #[doc = concat!(
+            $title, "\n\n",
+            $summary, "\n\n",
+            "This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.\n\n",
+            "# Call forms\n\n",
+            "`args` is any [`VarArgs`] conversion:\n\n",
+            "- `()`, `None`, or [`VarArgs::default`]: reduce all axes, `keepdims = false`, no correction.\n",
+            "- a `bool`: the `keepdims` shorthand for all axes.\n",
+            "- an integer (`isize`, `i32`, `i64`, `usize`) or an integer list (`Vec`/array of `isize`, `i32`, `i64`, `u32`, `u64`, or `usize`): the reduced axes; negative values count from the back.\n",
+            "- an `(axes, keepdims)` pair, with `axes` an integer, a list, or an [`AxesIndex`].\n",
+            "- a bare [`AxesIndex`] value.\n",
+            "- a [`VarArgs`] literal: the only way to set `correction`.\n\n",
+            "# Parameters\n\n",
+            "- `tensor`: any tensor view of the element type `T`; it is read through its layout and never modified.\n- `args`: any [`VarArgs`] conversion (`axes`, `keepdims`, and `correction`); `()` reduces all axes without correction.\n\n",
+            "# Returns\n\n",
+            "- [`Tensor<TOut, B, IxD>`][`Tensor`]: a new owned tensor with dtype `TOut`, whose layout follows the axis arrangement of the input.\n\n",
+            "# Device support\n\n",
+            "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates.\n\n",
+            "# Examples\n\n",
+            $example, "\n\n",
+            "# Notes of API accordance\n\n",
+            $accord, "\n\n",
+            "# Panics\n\n",
+            $panics, "\n\n",
+            "For a fallible version, use [`", stringify!($fn_with_dtype_f), "`].\n\n",
+            "# See also\n\n",
+            "## Variants of this function\n\n",
+            "- [`", stringify!($fn_with_dtype_f), "`]: fallible version.\n",
+            "- Associated methods on [`TensorAny`]: [`TensorAny::", stringify!($fn_with_dtype), "`] and its fallible twin."
+        )]
         pub fn $fn_with_dtype<T, TOut, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<VarArgs>,
@@ -928,6 +1036,9 @@ macro_rules! trait_reduction_dtype_varstd {
             D: DimAPI,
             B: DeviceAPI<T>,
         {
+            #[doc = concat!($title, " Fallible method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn_with_dtype), "`].")]
             pub fn $fn_with_dtype_f<TOut>(&self, args: impl Into<VarArgs>) -> Result<Tensor<TOut, B, IxD>>
             where
                 B: $OpReduceDtypeAPI<T, TOut, D>,
@@ -935,6 +1046,9 @@ macro_rules! trait_reduction_dtype_varstd {
                 $fn_with_dtype_f(self, args)
             }
 
+            #[doc = concat!($title, " Method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn_with_dtype), "`].")]
             pub fn $fn_with_dtype<TOut>(&self, args: impl Into<VarArgs>) -> Tensor<TOut, B, IxD>
             where
                 B: $OpReduceDtypeAPI<T, TOut, D>,
@@ -948,11 +1062,16 @@ macro_rules! trait_reduction_dtype_varstd {
 #[rustfmt::skip]
 mod impl_trait_reduction_dtype {
     use super::*;
-    trait_reduction_dtype!(OpSumDtypeAPI, sum_with_dtype, sum_with_dtype_f, sum_axes_dtype);
-    trait_reduction_dtype!(OpProdDtypeAPI, prod_with_dtype, prod_with_dtype_f, prod_axes_dtype);
-    trait_reduction_dtype!(OpMeanDtypeAPI, mean_with_dtype, mean_with_dtype_f, mean_axes_dtype);
-    trait_reduction_dtype_varstd!(OpVarDtypeAPI, var_with_dtype, var_with_dtype_f, var_axes_dtype, false);
-    trait_reduction_dtype_varstd!(OpStdDtypeAPI, std_with_dtype, std_with_dtype_f, std_axes_dtype, true);
+    trait_reduction_dtype!(OpSumDtypeAPI, sum_with_dtype, sum_with_dtype_f, sum_axes_dtype;
+        "Sums along the given axes, accumulating in an explicit output dtype.", "The elements are cast inside the fold, so the accumulation happens in `TOut` and no cast copy of the input is created. This is the array-api `dtype=` anti-overflow form.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::sum_with_dtype::<_, f64, _, _>(&a, 1));\n// [ 6 15]\n# assert_eq!(format!(\"{}\", rt::sum_with_dtype::<_, f64, _, _>(&a, 1)), \"[ 6 15]\");\n```", "- Array-API: `sum(x, /, *, axis=None, dtype=None, keepdims=False)` with `dtype` ([`sum`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.sum.html))\n- NumPy: `numpy.sum(a, axis=None, dtype=None, ...)` with `dtype` ([`numpy.sum`](https://numpy.org/doc/stable/reference/generated/numpy.sum.html))\n- RSTSR: `rt::sum_with_dtype::<_, TOut, _, _>(tensor, args)`", "- Panics if the device returns an error, for example an allocation failure.");
+    trait_reduction_dtype!(OpProdDtypeAPI, prod_with_dtype, prod_with_dtype_f, prod_axes_dtype;
+        "Multiplies along the given axes, accumulating in an explicit output dtype.", "The elements are cast inside the fold, so the accumulation happens in `TOut` and no cast copy of the input is created. This is the array-api `dtype=` anti-overflow form.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::prod_with_dtype::<_, f64, _, _>(&a, 0));\n// [ 4 10 18]\n# assert_eq!(format!(\"{}\", rt::prod_with_dtype::<_, f64, _, _>(&a, 0)), \"[ 4 10 18]\");\n```", "- Array-API: `prod(x, /, *, axis=None, dtype=None, keepdims=False)` with `dtype` ([`prod`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.prod.html))\n- NumPy: `numpy.prod(a, axis=None, dtype=None, ...)` with `dtype` ([`numpy.prod`](https://numpy.org/doc/stable/reference/generated/numpy.prod.html))\n- RSTSR: `rt::prod_with_dtype::<_, TOut, _, _>(tensor, args)`", "- Panics if the device returns an error, for example an allocation failure.");
+    trait_reduction_dtype!(OpMeanDtypeAPI, mean_with_dtype, mean_with_dtype_f, mean_axes_dtype;
+        "Averages along the given axes, accumulating in an explicit output dtype.", "The sum and the division by the element count both happen in `TOut`, and no cast copy of the input is created. This is the array-api `dtype=` form.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", rt::mean_with_dtype::<_, f64, _, _>(&a, 0));\n// [ 2.5 3.5 4.5]\n# assert_eq!(format!(\"{}\", rt::mean_with_dtype::<_, f64, _, _>(&a, 0)), \"[ 2.5 3.5 4.5]\");\n```", "- Array-API: `mean(x, /, *, axis=None, keepdims=False)`; the array-api `mean` has no `dtype` parameter, so this is an rstsr extension.\n- NumPy: `numpy.mean(a, axis=None, dtype=None, ...)` with `dtype` ([`numpy.mean`](https://numpy.org/doc/stable/reference/generated/numpy.mean.html))\n- RSTSR: `rt::mean_with_dtype::<_, TOut, _, _>(tensor, args)`", "- Panics if the device returns an error, for example an allocation failure.");
+    trait_reduction_dtype_varstd!(OpVarDtypeAPI, var_with_dtype, var_with_dtype_f, var_axes_dtype, false;
+        "Computes the variance along the given axes, accumulating in an explicit output dtype.", "The fold accumulates `(sum, sum-of-squares)` in `TOut` with the one-pass formula `E[x^2] - E[x]^2`, and the Array-API `correction` (NumPy `ddof`) is folded in by the device. Unlike NumPy's two-pass algorithm the one-pass form can lose precision, or give a negative variance, when the mean is large relative to the spread, at any accumulator width; a wider `TOut` reduces the rounding error but does not remove the cancellation.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);\nprintln!(\"{}\", rt::var_with_dtype::<_, f64, _, _>(&a, 0));\n// [ 2.25 2.25 2.25]\n# assert_eq!(format!(\"{}\", rt::var_with_dtype::<_, f64, _, _>(&a, 0)), \"[ 2.25 2.25 2.25]\");\n```", "- Array-API: `var(x, /, *, axis=None, correction=0.0, keepdims=False)`; the `dtype` parameter is an rstsr extension.\n- NumPy: `numpy.var(a, axis=None, dtype=None, out=None, ddof=0, ...)` with `dtype` ([`numpy.var`](https://numpy.org/doc/stable/reference/generated/numpy.var.html))\n- RSTSR: `rt::var_with_dtype::<_, TOut, _, _>(tensor, args)`", "- Panics if the device returns an error, for example an allocation failure.");
+    trait_reduction_dtype_varstd!(OpStdDtypeAPI, std_with_dtype, std_with_dtype_f, std_axes_dtype, true;
+        "Computes the standard deviation along the given axes, accumulating in an explicit output dtype.", "The fold accumulates `(sum, sum-of-squares)` in `TOut` with the one-pass formula `E[x^2] - E[x]^2`, the Array-API `correction` (NumPy `ddof`) is folded in by the device, and the square root is taken in `TOut`. Unlike NumPy's two-pass algorithm the one-pass form can lose precision, or give a negative variance and therefore NaN, when the mean is large relative to the spread, at any accumulator width; a wider `TOut` reduces the rounding error but does not remove the cancellation.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);\nprintln!(\"{}\", rt::std_with_dtype::<_, f64, _, _>(&a, 0));\n// [ 1.5 1.5 1.5]\n# assert_eq!(format!(\"{}\", rt::std_with_dtype::<_, f64, _, _>(&a, 0)), \"[ 1.5 1.5 1.5]\");\n```", "- Array-API: `std(x, /, *, axis=None, correction=0.0, keepdims=False)`; the `dtype` parameter is an rstsr extension.\n- NumPy: `numpy.std(a, axis=None, dtype=None, out=None, ddof=0, ...)` with `dtype` ([`numpy.std`](https://numpy.org/doc/stable/reference/generated/numpy.std.html))\n- RSTSR: `rt::std_with_dtype::<_, TOut, _, _>(tensor, args)`", "- Panics if the device returns an error, for example an allocation failure.");
 }
 pub use impl_trait_reduction_dtype::*;
 
@@ -985,21 +1104,43 @@ where
 /// `f64` from the reduced size and folds it in. If `M - correction <= 0` the
 /// result is NaN. No input-sized intermediate is created.
 ///
+/// The device folds the sum and the sum of squares in one pass and evaluates
+/// `E[x^2] - E[x]^2`; unlike NumPy's two-pass algorithm this can lose precision,
+/// or give a negative variance, when the mean is large relative to the spread.
+///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
+/// # Call forms
+///
+/// `args` is any [`VarArgs`] conversion:
+///
+/// - `()`, `None`, or [`VarArgs::default`]: reduce all axes, `keepdims = false`, no correction.
+/// - a `bool`: the `keepdims` shorthand for all axes.
+/// - an integer (`isize`, `i32`, `i64`, `usize`) or an integer list (`Vec`/array of `isize`, `i32`,
+///   `i64`, `u32`, `u64`, or `usize`): the reduced axes; negative values count from the back.
+/// - an `(axes, keepdims)` pair, with `axes` an integer, a list, or an [`AxesIndex`].
+/// - a bare [`AxesIndex`] value.
+/// - a [`VarArgs`] literal: the only way to set `correction`.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny), the input.
-/// - `args`: [`VarArgs`] grouping `axes`, `keepdims`, and `correction`.
-///
-///   - Overloads: `()` or `None` (default: reduce all axes), a `bool` (`keepdims`), an integer or
-///     integer list (the reduced axes), or an `(axes, keepdims)` pair. `correction` has no
-///     shorthand - set it with a [`VarArgs`] literal.
+/// - `args`: the [`VarArgs`] group above.
 ///
 /// # Returns
 ///
-/// A new owned tensor `Tensor<B::TOut, B, IxD>`; the input is not consumed and no view of it is
-/// kept.
+/// - [`Tensor<B::TOut, B, IxD>`][`Tensor`]: a new owned tensor with `B::TOut = T::Real`, so a
+///   complex input gives a real result and a real input keeps its float type; an integer or boolean
+///   input does not compile. The layout follows the axis arrangement of the input (a C-contiguous
+///   input gives a C-contiguous result, an F-contiguous input an F-contiguous one) and does not
+///   depend on the device default order. The input is not consumed and no view of it is kept.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed
+/// implementation), and by the CUDA and HIP device crates. The element type must be floating-point
+/// or complex, and the result is its real part.
 ///
 /// # Examples
 ///
@@ -1018,39 +1159,19 @@ where
 /// # assert_eq!(format!("{}", rt::var_with_args(&a, 0)), "[ 2.25 2.25 2.25]");
 /// ```
 ///
-/// # Overload List
-///
-/// `args` accepts the following (all of them `Into<VarArgs>`):
-///
-/// - `()` or `None` (or [`VarArgs::default`]) — reduce all axes, `keepdims = false`, no correction.
-/// - a `bool` — `keepdims` shorthand (all axes).
-/// - an integer (`isize` / `i32` / `i64` / `usize`) — the single reduced axis.
-/// - a list (`Vec<isize>` / `[isize; N]`, and their `i32`/`i64`/`u32`/`u64`/`usize` variants) — the
-///   reduced axes.
-/// - a pair `(axes, keepdims)` — `axes` an integer, a list, or an [`AxesIndex`].
-/// - a [`VarArgs`] literal — the only way to set `correction`.
+/// `keepdims` keeps the reduced axes, and `correction` (NumPy `ddof`) rescales the result:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
 /// let a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
-/// // None default: the whole reduction, no correction
-/// println!("{}", rt::var_with_args(&a, None));
-/// // 2.916666666666666
-/// // bool: keepdims
 /// println!("{}", rt::var_with_args(&a, true));
 /// // [[ 2.916666666666666]]
-/// // integer: one axis
-/// println!("{}", rt::var_with_args(&a, 0));
-/// // [ 2.25 2.25 2.25]
-/// // correction (NumPy ddof = 1): Bessel-corrected
 /// let args = VarArgs { correction: Some(1.0), ..Default::default() };
 /// println!("{}", rt::var_with_args(&a, args));
 /// // 3.499999999999999
-/// # assert_eq!(format!("{}", rt::var_with_args(&a, None)), "2.916666666666666");
 /// # assert_eq!(format!("{}", rt::var_with_args(&a, true)), "[[ 2.916666666666666]]");
-/// # assert_eq!(format!("{}", rt::var_with_args(&a, 0)), "[ 2.25 2.25 2.25]");
 /// # let args = VarArgs { correction: Some(1.0), ..Default::default() };
 /// # assert_eq!(format!("{}", rt::var_with_args(&a, args)), "3.499999999999999");
 /// ```
@@ -1120,24 +1241,46 @@ where
 /// Standard deviation with [`VarArgs`] (axes, keepdims, correction).
 ///
 /// The square root of [`var_with_args`]; the same [`VarArgs`] overloads apply
-/// and `correction` is the Array-API / NumPy `ddof` rescale (`M / (M -
-/// correction)`, then `sqrt`), applied by the device.
+/// and `correction` is the Array-API / NumPy `ddof` rescale, applied by the
+/// device as `std = sqrt(M / (M - correction) * population variance)`.
+///
+/// The device folds the sum and the sum of squares in one pass and evaluates
+/// `E[x^2] - E[x]^2`; unlike NumPy's two-pass algorithm this can lose precision,
+/// or give a negative variance and therefore NaN, when the mean is large
+/// relative to the spread.
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+///
+/// # Call forms
+///
+/// `args` is any [`VarArgs`] conversion:
+///
+/// - `()`, `None`, or [`VarArgs::default`]: reduce all axes, `keepdims = false`, no correction.
+/// - a `bool`: the `keepdims` shorthand for all axes.
+/// - an integer (`isize`, `i32`, `i64`, `usize`) or an integer list (`Vec`/array of `isize`, `i32`,
+///   `i64`, `u32`, `u64`, or `usize`): the reduced axes; negative values count from the back.
+/// - an `(axes, keepdims)` pair, with `axes` an integer, a list, or an [`AxesIndex`].
+/// - a [`VarArgs`] literal: the only way to set `correction`.
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny), the input.
-/// - `args`: [`VarArgs`] grouping `axes`, `keepdims`, and `correction`.
-///
-///   - Overloads: `()` or `None` (default: reduce all axes), a `bool` (`keepdims`), an integer or
-///     integer list (the reduced axes), or an `(axes, keepdims)` pair. `correction` has no
-///     shorthand - set it with a [`VarArgs`] literal.
+/// - `args`: the [`VarArgs`] group (`axes`, `keepdims`, `correction`).
 ///
 /// # Returns
 ///
-/// A new owned tensor `Tensor<B::TOut, B, IxD>`; the input is not consumed and no view of it is
-/// kept.
+/// - [`Tensor<B::TOut, B, IxD>`][`Tensor`]: a new owned tensor with `B::TOut = T::Real`, so a
+///   complex input gives a real result and a real input keeps its float type; an integer or boolean
+///   input does not compile. The layout follows the axis arrangement of the input (a C-contiguous
+///   input gives a C-contiguous result, an F-contiguous input an F-contiguous one) and does not
+///   depend on the device default order. The input is not consumed and no view of it is kept.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed
+/// implementation), and by the CUDA and HIP device crates. The element type must be floating-point
+/// or complex, and the result is its real part.
 ///
 /// # Examples
 ///
@@ -1156,35 +1299,19 @@ where
 /// # assert_eq!(format!("{}", rt::std_with_args(&a, 0)), "[ 1.5 1.5 1.5]");
 /// ```
 ///
-/// # Overload List
-///
-/// `args` accepts the following (all of them `Into<VarArgs>`):
-///
-/// - `()` or `None` (or [`VarArgs::default`]) — reduce all axes, `keepdims = false`, no correction.
-/// - a `bool` — `keepdims` shorthand (all axes).
-/// - an integer (`isize` / `i32` / `i64` / `usize`) — the single reduced axis.
-/// - a list (`Vec<isize>` / `[isize; N]`, and their `i32`/`i64`/`u32`/`u64`/`usize` variants) — the
-///   reduced axes.
-/// - a pair `(axes, keepdims)` — `axes` an integer, a list, or an [`AxesIndex`].
-/// - a [`VarArgs`] literal — the only way to set `correction`.
+/// `keepdims` keeps the reduced axes, and `correction` (NumPy `ddof`) rescales the result:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
 /// # let mut device = DeviceCpu::default();
 /// # device.set_default_order(RowMajor);
 /// let a = rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &device);
-/// // None default: the whole reduction, no correction
-/// println!("{}", rt::std_with_args(&a, None));
-/// // 1.707825127659933
-/// // integer: one axis
-/// println!("{}", rt::std_with_args(&a, 0));
-/// // [ 1.5 1.5 1.5]
-/// // correction (NumPy ddof = 1): Bessel-corrected
+/// println!("{}", rt::std_with_args(&a, true));
+/// // [[ 1.707825127659933]]
 /// let args = VarArgs { correction: Some(1.0), ..Default::default() };
 /// println!("{}", rt::std_with_args(&a, args));
 /// // 1.8708286933869704
-/// # assert_eq!(format!("{}", rt::std_with_args(&a, None)), "1.707825127659933");
-/// # assert_eq!(format!("{}", rt::std_with_args(&a, 0)), "[ 1.5 1.5 1.5]");
+/// # assert_eq!(format!("{}", rt::std_with_args(&a, true)), "[[ 1.707825127659933]]");
 /// # let args = VarArgs { correction: Some(1.0), ..Default::default() };
 /// # assert_eq!(format!("{}", rt::std_with_args(&a, args)), "1.8708286933869704");
 /// ```
@@ -1240,6 +1367,9 @@ where
     D: DimAPI,
     B: OpVarAPI<T, D>,
 {
+    /// Variance with [`VarArgs`] (axes, keepdims, correction).
+    ///
+    /// See also [`var_with_args`].
     pub fn var_with_args_f(&self, args: impl Into<VarArgs>) -> Result<Tensor<B::TOut, B, IxD>>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -1247,6 +1377,9 @@ where
         var_with_args_f(self, args)
     }
 
+    /// Variance with [`VarArgs`] (axes, keepdims, correction).
+    ///
+    /// See also [`var_with_args`].
     pub fn var_with_args(&self, args: impl Into<VarArgs>) -> Tensor<B::TOut, B, IxD>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -1261,6 +1394,9 @@ where
     D: DimAPI,
     B: OpStdAPI<T, D>,
 {
+    /// Standard deviation with [`VarArgs`] (axes, keepdims, correction).
+    ///
+    /// See also [`std_with_args`].
     pub fn std_with_args_f(&self, args: impl Into<VarArgs>) -> Result<Tensor<B::TOut, B, IxD>>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -1268,6 +1404,9 @@ where
         std_with_args_f(self, args)
     }
 
+    /// Standard deviation with [`VarArgs`] (axes, keepdims, correction).
+    ///
+    /// See also [`std_with_args`].
     pub fn std_with_args(&self, args: impl Into<VarArgs>) -> Tensor<B::TOut, B, IxD>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -1304,25 +1443,42 @@ where
 }
 /// Reduces the whole input with user-provided fold closures.
 ///
-/// The accumulator type `TS` and output type `TO` are both free; `f_out`
-/// converts the final accumulator into the output. `f_sum` combines two
-/// partial accumulators and must be associative (devices may chunk the input
-/// in any order, e.g. parallel reduction on the rayon device); within one
-/// output cell, elements visit `f` in row-major order.
+/// The accumulator type `TS` and output type `TO` are both free; `f_out` converts the final
+/// accumulator into the output. The device folds the elements in the storage (K) order of the
+/// input and may split the input into chunks or reassociate partials, so `f_sum` must be
+/// associative and a non-associative `f` gives layout-dependent results.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// </div>
+///
+/// The fold order follows the storage (K) order of the input, row-major for a C-contiguous tensor
+/// and column-major for an F-contiguous one, and the device may chunk or reassociate the partial
+/// accumulators. A closure whose result depends on the element order, such as a non-associative
+/// fold, can therefore give different values for the same logical tensor under the two orders. See
+/// [`order_semantics`](crate::order_semantics).
 ///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny), the input.
-/// - `f_init`: the initial accumulator (called once per output cell / chunk).
+/// - `f_init`: creates a fresh initial accumulator. It may be called any number of times, often
+///   more than once per output cell, so it must have no observable side effects.
 /// - `f`: folds one element into the accumulator, e.g. `|acc, x| acc + x`.
-/// - `f_sum`: combines two accumulators (associative).
-/// - `f_out`: converts the finished accumulator into the output.
+/// - `f_sum`: combines two accumulators; it must be associative, and `f_init()` must be its
+///   identity, because it also receives accumulators that hold only the initial value.
+/// - `f_out`: converts the finished accumulator into the output, once per output cell.
+/// - The closures must be `Send + Sync`, because a device may call them from several threads.
 ///
 /// # Returns
 ///
-/// The reduced scalar of type `TO`.
+/// - `TO`: the reduced value. An empty input returns `f_out(f_init())`.
+/// - The axes forms ([`reduce_axes`], [`reduce_with_args`]) take any [`AxesIndex`] conversion:
+///   `None` reduces everything into a 0-D tensor, an explicit empty axes list reduces nothing, and
+///   out-of-range or duplicate axes are rejected.
 ///
 /// # Examples
 ///
@@ -1346,38 +1502,49 @@ where
 /// # assert_eq!(p3, 2.571281590658235);
 /// ```
 ///
-/// # Common reductions expressed via this function
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
 ///
-/// Many built-in reduction families are fold closures underneath; the same
-/// spellings work for `rt::reduce_all` (whole input) and `rt::reduce_axes` /
-/// `rt::reduce_with_args` (per output cell along axes), with the closures
-/// unchanged:
+/// A non-associative fold follows the storage order of the input, and the device default order
+/// decides the layout of a freshly created tensor, so the same logical matrix can fold to another
+/// value:
 ///
-/// | Built-in | `rt::reduce_all` spelling |
-/// |-|-|
-/// | [`sum`] | `reduce_all(&x, \|\| T::zero(), \|acc, x\| acc + x, \|a, b\| a + b, \|a\| a)` |
-/// | [`prod`] | `reduce_all(&x, \|\| T::one(), \|acc, x\| acc * x, \|a, b\| a * b, \|a\| a)` |
-/// | [`mean`] | tuple accumulator `\|\| (T::zero(), 0.0)`, fold `\|(s, n), x\| (s + x, n + 1.0)`, finalize `\|(s, n)\| s / n` |
-/// | [`var`] | tuple `(sum, sum-of-squares)` accumulator, finalize `\|(s1, s2), n\| s2 / n - (s1 / n) * (s1 / n)` |
-/// | [`max`] | init `\|\| f64::NEG_INFINITY`, fold/combine `\|acc, x\| acc.max(x)` (real floats) |
-/// | [`l2_norm`] | `reduce_all(&x, \|\| 0.0, \|acc, x\| acc + x * x, \|a, b\| a + b, \|a\| a.sqrt())` |
-/// | [`count_nonzero`] | init `\|\| 0_usize`, fold `\|acc, x\| acc + (x != 0) as usize` |
-/// | [`all`] / [`any`] | `reduce_all(&x, \|\| true, \|acc, x\| acc && x, \|a, b\| a && b, \|a\| a)` |
-///
-/// Prefer the built-ins in production code: they document intent, and folds
-/// without an identity element (e.g. `max`, with init `-inf`) return the init
-/// value on empty input where a built-in may raise instead.
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
+/// let r = rt::reduce_all(&a, || 0, |acc, x| acc * 10 + x, |x, y| x + y, |x| x);
+/// println!("{r}");
+/// // 123456
+/// # assert_eq!(format!("{r}"), "123456");
+/// #
+/// // the same logical matrix in column-major storage
+/// device.set_default_order(ColMajor);
+/// let a = rt::asarray((vec![1, 4, 2, 5, 3, 6], &device)).into_shape([2, 3]);
+/// let r = rt::reduce_all(&a, || 0, |acc, x| acc * 10 + x, |x, y| x + y, |x| x);
+/// println!("{r}");
+/// // 142536
+/// # assert_eq!(format!("{r}"), "142536");
+/// ```
 ///
 /// # Notes of API accordance
 ///
-/// - array-api: no direct counterpart (this is an expert-level extension surface).
-///   `rt::reduce_all`/`rt::reduce_axes` mirror the internal reduction kernels that power the other
-///   reduction families.
+/// - Array-API: no counterpart; this is an expert-level extension surface.
+/// - NumPy: no direct counterpart either. `numpy.ufunc.reduce` is only analogous for a simple
+///   binary fold.
+/// - RSTSR: `rt::reduce_all(&tensor, f_init, f, f_sum, f_out)`, `rt::reduce_axes(&tensor, axes,
+///   f_init, f, f_sum, f_out)`, and `rt::reduce_with_args(&tensor, args, f_init, f, f_sum, f_out)`,
+///   with `TensorAny` methods of the same names.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial` and by `DeviceFaer` (which the `DeviceCpu` alias names under
+/// the default `faer_as_default` feature) and the CPU BLAS device crates. The CUDA and HIP device
+/// crates do not implement the trait, so the call is compile-time absent there.
 ///
 /// # Panics
 ///
-/// Panics if the closures' requirements are violated at the device level
-/// (e.g. the rayon pool is poisoned).
+/// - Panics if the device returns an error, for example an allocation failure.
 ///
 /// For a fallible version, use [`reduce_all_f`].
 ///
@@ -1458,12 +1625,9 @@ where
         },
     }
 }
-/// Reduces along the given axes with user-provided fold closures.
+/// Reduces along the given axes with the fold closures of [`reduce_all`].
 ///
-/// See also [`reduce_all`]; `AxesIndex::None` reduces everything into a 0-D
-/// tensor. `f_sum` must be associative (see [`reduce_all`]).
-///
-/// For a fallible version, use [`reduce_axes_f`].
+/// See also [`reduce_all`].
 pub fn reduce_axes<T, TS, TO, B, D, FI, FF, FC, FO>(
     tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
     axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -1531,12 +1695,9 @@ where
         },
     }
 }
-/// Reduces with user-provided fold closures, [`ReduceArgs`] grouping `axes` and `keepdims`.
+/// Reduces with the fold closures of [`reduce_all`], [`ReduceArgs`] grouping `axes` and `keepdims`.
 ///
-/// See also [`reduce_all`]; the args follow the same conventions as
-/// `sum_with_args` (`()` = whole reduction, `(axes, keepdims)` pairs, ...).
-///
-/// For a fallible version, use [`reduce_with_args_f`].
+/// See also [`reduce_all`].
 pub fn reduce_with_args<T, TS, TO, B, D, FI, FF, FC, FO>(
     tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
     args: impl Into<ReduceArgs>,
@@ -1604,17 +1765,37 @@ where
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
+/// # Call forms
+///
+/// `args` is any [`CumulativeArgs`] conversion:
+///
+/// - `()` or [`CumulativeArgs::default`]: the default axis and `include_initial = false`. The
+///   default axis is the only axis of a 1-D input; an n-D input needs an explicit axis.
+/// - an integer (`isize`, `i32`, `i64`, `usize`): the scan axis; negative values count from the
+///   back.
+/// - `Some(axis)` or `None` as an `Option<isize>`: `Some(axis)` sets the scan axis, `None` keeps
+///   the default axis.
+/// - a `bool`: the `include_initial` shorthand for the default axis.
+/// - an `(axis, include_initial)` pair.
+/// - a [`CumulativeArgs`] literal.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny), the input.
-/// - `args`: [`CumulativeArgs`] grouping `axis` (the single scan axis; `None` only for 1-D input)
-///   and `include_initial`. Overloads: `()` (default), the axis alone (`rt::cumulative_sum(&x,
-///   0)`), `bool` alone (shorthand for `include_initial`), or an `(axis, include_initial)` pair.
+/// - `args`: the [`CumulativeArgs`] group above (`axis` and `include_initial`).
 ///
 /// # Returns
 ///
-/// A new owned tensor `Tensor<B::TOut, B, IxD>` with `B::TOut = T`; the input is not consumed
-/// and no view of it is kept.
+/// - [`Tensor<B::TOut, B, IxD>`][`Tensor`]: a new owned tensor with `B::TOut = T` and the shape of
+///   the input, except that the scan axis has one more entry when `include_initial` is set (the
+///   additive identity first). The layout follows the axis arrangement of the input and does not
+///   depend on the device default order. The input is not consumed and no view of it is kept.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature) and the CPU BLAS device crates, and by the CUDA and HIP
+/// device crates. NaN and infinity propagate as ordinary successive arithmetic.
 ///
 /// # Examples
 ///
@@ -1650,44 +1831,6 @@ where
 /// //  [ 5 7 9]]
 /// # assert_eq!(format!("{}", rt::cumulative_sum(&b, 1)), "[[ 1 3 6]\n [ 4 9 15]]");
 /// # assert_eq!(format!("{}", b.cumulative_sum_with_dtype::<f64>(0)), "[[ 1 2 3]\n [ 5 7 9]]");
-/// ```
-///
-/// # Overload List
-///
-/// `args` accepts any of the following (all of them `Into<CumulativeArgs>`):
-///
-/// - `()` (or [`CumulativeArgs::default`]) — the default: `axis = None` (the only axis of a 1-D
-///   input), `include_initial = false`.
-/// - a `bool` — sets `include_initial` (with `axis = None`).
-/// - an integer (`isize` / `i32` / `i64` / `usize`) — the scan `axis`; `include_initial = false`.
-/// - an `Option<isize>` — `None` or the axis.
-/// - a pair `(axis, include_initial)` — both at once; `axis` is an integer or an `Option<isize>`.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([1, 2, 3], &device);
-/// // default: axis = None on a 1-D input
-/// println!("{}", rt::cumulative_sum(&a, None));
-/// // [ 1 3 6]
-/// // bool: prepend the initial value 0
-/// println!("{}", rt::cumulative_sum(&a, true));
-/// // [ 0 1 3 6]
-/// let b = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
-/// // integer: the scan axis
-/// println!("{}", rt::cumulative_sum(&b, 1));
-/// // [[ 1 3 6]
-/// //  [ 4 9 15]]
-/// // (axis, include_initial): both at once
-/// println!("{}", rt::cumulative_sum(&b, (0, true)));
-/// // [[ 0 0 0]
-/// //  [ 1 2 3]
-/// //  [ 5 7 9]]
-/// # assert_eq!(format!("{}", rt::cumulative_sum(&a, None)), "[ 1 3 6]");
-/// # assert_eq!(format!("{}", rt::cumulative_sum(&a, true)), "[ 0 1 3 6]");
-/// # assert_eq!(format!("{}", rt::cumulative_sum(&b, 1)), "[[ 1 3 6]\n [ 4 9 15]]");
-/// # assert_eq!(format!("{}", rt::cumulative_sum(&b, (0, true))), "[[ 0 0 0]\n [ 1 2 3]\n [ 5 7 9]]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -1771,17 +1914,37 @@ where
 ///
 /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
 ///
+/// # Call forms
+///
+/// `args` is any [`CumulativeArgs`] conversion:
+///
+/// - `()` or [`CumulativeArgs::default`]: the default axis and `include_initial = false`. The
+///   default axis is the only axis of a 1-D input; an n-D input needs an explicit axis.
+/// - an integer (`isize`, `i32`, `i64`, `usize`): the scan axis; negative values count from the
+///   back.
+/// - `Some(axis)` or `None` as an `Option<isize>`: `Some(axis)` sets the scan axis, `None` keeps
+///   the default axis.
+/// - a `bool`: the `include_initial` shorthand for the default axis.
+/// - an `(axis, include_initial)` pair.
+/// - a [`CumulativeArgs`] literal.
+///
 /// # Parameters
 ///
 /// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny), the input.
-/// - `args`: [`CumulativeArgs`] grouping `axis` (the single scan axis; `None` only for 1-D input)
-///   and `include_initial`. Overloads: `()` (default), the axis alone (`rt::cumulative_prod(&x,
-///   0)`), `bool` alone (shorthand for `include_initial`), or an `(axis, include_initial)` pair.
+/// - `args`: the [`CumulativeArgs`] group above (`axis` and `include_initial`).
 ///
 /// # Returns
 ///
-/// A new owned tensor `Tensor<B::TOut, B, IxD>` with `B::TOut = T`; the input is not consumed
-/// and no view of it is kept.
+/// - [`Tensor<B::TOut, B, IxD>`][`Tensor`]: a new owned tensor with `B::TOut = T` and the shape of
+///   the input, except that the scan axis has one more entry when `include_initial` is set (the
+///   multiplicative identity first). The layout follows the axis arrangement of the input and does
+///   not depend on the device default order. The input is not consumed and no view of it is kept.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature) and the CPU BLAS device crates, and by the CUDA and HIP
+/// device crates. NaN and infinity propagate as ordinary successive arithmetic.
 ///
 /// # Examples
 ///
@@ -1817,44 +1980,6 @@ where
 /// //  [ 4 10 18]]
 /// # assert_eq!(format!("{}", rt::cumulative_prod(&b, -1)), "[[ 1 2 6]\n [ 4 20 120]]");
 /// # assert_eq!(format!("{}", b.cumulative_prod_with_dtype::<f64>(0)), "[[ 1 2 3]\n [ 4 10 18]]");
-/// ```
-///
-/// # Overload List
-///
-/// `args` accepts any of the following (all of them `Into<CumulativeArgs>`):
-///
-/// - `()` (or [`CumulativeArgs::default`]) — the default: `axis = None` (the only axis of a 1-D
-///   input), `include_initial = false`.
-/// - a `bool` — sets `include_initial` (with `axis = None`).
-/// - an integer (`isize` / `i32` / `i64` / `usize`) — the scan `axis`; `include_initial = false`.
-/// - an `Option<isize>` — `None` or the axis.
-/// - a pair `(axis, include_initial)` — both at once; `axis` is an integer or an `Option<isize>`.
-///
-/// ```rust
-/// # use rstsr::prelude::*;
-/// # let mut device = DeviceCpu::default();
-/// # device.set_default_order(RowMajor);
-/// let a = rt::tensor_from_nested!([1, 2, 3], &device);
-/// // default: axis = None on a 1-D input
-/// println!("{}", rt::cumulative_prod(&a, None));
-/// // [ 1 2 6]
-/// // bool: prepend the initial value 1
-/// println!("{}", rt::cumulative_prod(&a, true));
-/// // [ 1 1 2 6]
-/// let b = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);
-/// // integer: the scan axis
-/// println!("{}", rt::cumulative_prod(&b, 1));
-/// // [[ 1 2 6]
-/// //  [ 4 20 120]]
-/// // (axis, include_initial): both at once
-/// println!("{}", rt::cumulative_prod(&b, (0, true)));
-/// // [[ 1 1 1]
-/// //  [ 1 2 3]
-/// //  [ 4 10 18]]
-/// # assert_eq!(format!("{}", rt::cumulative_prod(&a, None)), "[ 1 2 6]");
-/// # assert_eq!(format!("{}", rt::cumulative_prod(&a, true)), "[ 1 1 2 6]");
-/// # assert_eq!(format!("{}", rt::cumulative_prod(&b, 1)), "[[ 1 2 6]\n [ 4 20 120]]");
-/// # assert_eq!(format!("{}", rt::cumulative_prod(&b, (0, true))), "[[ 1 1 1]\n [ 1 2 3]\n [ 4 10 18]]");
 /// ```
 ///
 /// # Notes of API accordance
@@ -1996,6 +2121,9 @@ where
     D: DimAPI,
     B: OpCumSumAPI<T, D>,
 {
+    /// Cumulative sum along an axis.
+    ///
+    /// See also [`cumulative_sum`].
     pub fn cumulative_sum_f(&self, args: impl Into<CumulativeArgs>) -> Result<Tensor<B::TOut, B, IxD>>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -2003,6 +2131,9 @@ where
         cumulative_sum_f(self, args)
     }
 
+    /// Cumulative sum along an axis.
+    ///
+    /// See also [`cumulative_sum`].
     pub fn cumulative_sum(&self, args: impl Into<CumulativeArgs>) -> Tensor<B::TOut, B, IxD>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -2010,6 +2141,9 @@ where
         cumulative_sum(self, args)
     }
 
+    /// Cumulative sum along an axis, accumulating in an explicit output dtype.
+    ///
+    /// See also [`cumulative_sum_with_dtype`].
     pub fn cumulative_sum_with_dtype_f<TOut>(&self, args: impl Into<CumulativeArgs>) -> Result<Tensor<TOut, B, IxD>>
     where
         T: DTypeCastAPI<TOut>,
@@ -2018,6 +2152,9 @@ where
         cumulative_sum_with_dtype_f(self, args)
     }
 
+    /// Cumulative sum along an axis, accumulating in an explicit output dtype.
+    ///
+    /// See also [`cumulative_sum_with_dtype`].
     pub fn cumulative_sum_with_dtype<TOut>(&self, args: impl Into<CumulativeArgs>) -> Tensor<TOut, B, IxD>
     where
         T: DTypeCastAPI<TOut>,
@@ -2033,6 +2170,9 @@ where
     D: DimAPI,
     B: OpCumProdAPI<T, D>,
 {
+    /// Cumulative product along an axis.
+    ///
+    /// See also [`cumulative_prod`].
     pub fn cumulative_prod_f(&self, args: impl Into<CumulativeArgs>) -> Result<Tensor<B::TOut, B, IxD>>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -2040,6 +2180,9 @@ where
         cumulative_prod_f(self, args)
     }
 
+    /// Cumulative product along an axis.
+    ///
+    /// See also [`cumulative_prod`].
     pub fn cumulative_prod(&self, args: impl Into<CumulativeArgs>) -> Tensor<B::TOut, B, IxD>
     where
         B: DeviceCreationAnyAPI<B::TOut>,
@@ -2047,6 +2190,9 @@ where
         cumulative_prod(self, args)
     }
 
+    /// Cumulative product along an axis, accumulating in an explicit output dtype.
+    ///
+    /// See also [`cumulative_prod_with_dtype`].
     pub fn cumulative_prod_with_dtype_f<TOut>(&self, args: impl Into<CumulativeArgs>) -> Result<Tensor<TOut, B, IxD>>
     where
         T: DTypeCastAPI<TOut>,
@@ -2055,6 +2201,9 @@ where
         cumulative_prod_with_dtype_f(self, args)
     }
 
+    /// Cumulative product along an axis, accumulating in an explicit output dtype.
+    ///
+    /// See also [`cumulative_prod_with_dtype`].
     pub fn cumulative_prod_with_dtype<TOut>(&self, args: impl Into<CumulativeArgs>) -> Tensor<TOut, B, IxD>
     where
         T: DTypeCastAPI<TOut>,
@@ -2067,7 +2216,10 @@ where
 /* #endregion */
 
 macro_rules! trait_reduction_arg {
-    ([$($with_args: ident)?] $OpReduceAPI: ident, $fn: ident, $fn_f: ident, $fn_axes: ident, $fn_axes_f: ident, $fn_all: ident, $fn_all_f: ident, $fn_with_args: ident, $fn_with_args_f: ident) => {
+    ([$($with_args: ident)?] $OpReduceAPI: ident, $fn: ident, $fn_f: ident, $fn_axes: ident, $fn_axes_f: ident, $fn_all: ident, $fn_all_f: ident, $fn_with_args: ident, $fn_with_args_f: ident ; $title:expr, $summary:expr, $returns:expr, $example:expr, $accord:expr, $panics:expr, $device:expr) => {
+        #[doc = concat!($title, " Fallible all-element form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_all_f<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> Result<D>
         where
             D: DimAPI,
@@ -2077,6 +2229,9 @@ macro_rules! trait_reduction_arg {
             tensor.device().$fn_all(tensor.raw(), tensor.layout())
         }
 
+        #[doc = concat!($title, " Fallible axes form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_axes_f<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -2100,6 +2255,9 @@ macro_rules! trait_reduction_arg {
             storages.into_iter().map(|storage| Tensor::new_f(storage, layout.clone())).collect()
         }
 
+        #[doc = concat!($title, " Explicit all-element form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_all<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> D
         where
             D: DimAPI,
@@ -2108,6 +2266,9 @@ macro_rules! trait_reduction_arg {
             $fn_all_f(tensor).rstsr_unwrap()
         }
 
+        #[doc = concat!($title, " Axes form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_axes<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -2119,6 +2280,9 @@ macro_rules! trait_reduction_arg {
             $fn_axes_f(tensor, axes).rstsr_unwrap()
         }
 
+        #[doc = concat!($title, " Fallible whole-tensor form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_f<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> Result<D>
         where
             D: DimAPI,
@@ -2127,6 +2291,31 @@ macro_rules! trait_reduction_arg {
             $fn_all_f(tensor)
         }
 
+        #[doc = concat!(
+            $title, "\n\n",
+            $summary, "\n\n",
+            "This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.\n\n",
+            "# Parameters\n\n",
+            "- `tensor`: any tensor view of the element type `T`; it is read through its layout and never modified.\n\n",
+            "# Returns\n\n",
+            $returns, "\n\n",
+            "# Device support\n\n",
+            $device, "\n\n",
+            "# Examples\n\n",
+            $example, "\n\n",
+            "# Notes of API accordance\n\n",
+            $accord, "\n\n",
+            "# Panics\n\n",
+            $panics, "\n\n",
+            "For a fallible version, use [`", stringify!($fn_f), "`].\n\n",
+            "# See also\n\n",
+            "## Variants of this function\n\n",
+            "- [`", stringify!($fn_f), "`]: fallible version.\n",
+            "- [`", stringify!($fn_all), "`] / [`", stringify!($fn_all_f), "`]: explicit all-element forms.\n",
+            "- [`", stringify!($fn_axes), "`] / [`", stringify!($fn_axes_f), "`]: reduce along the given axes.\n",
+            "- [`", stringify!($fn_with_args), "`] / [`", stringify!($fn_with_args_f), "`]: reduce with [`ReduceArgs`].\n",
+            "- Associated methods on [`TensorAny`]: [`TensorAny::", stringify!($fn), "`] and its variants."
+        )]
         pub fn $fn<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> D
         where
             D: DimAPI,
@@ -2135,7 +2324,7 @@ macro_rules! trait_reduction_arg {
             $fn_all(tensor)
         }
 
-        trait_reduction_arg_with_args!([$($with_args)?] $OpReduceAPI, $fn_with_args_f, $fn_with_args, $fn_axes, $fn_all);
+        trait_reduction_arg_with_args!([$($with_args)?] $OpReduceAPI, $fn_with_args_f, $fn_with_args, $fn_axes, $fn_all, $fn, $title);
 
         impl<R, T, B, D> TensorAny<R, T, B, D>
         where
@@ -2143,14 +2332,23 @@ macro_rules! trait_reduction_arg {
             D: DimAPI,
             B: $OpReduceAPI<T, D>,
         {
+            #[doc = concat!($title, " Fallible all-element method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_all_f(&self) -> Result<D> {
                 $fn_all_f(self)
             }
 
+            #[doc = concat!($title, " All-element method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_all(&self) -> D {
                 $fn_all(self)
             }
 
+            #[doc = concat!($title, " Fallible axes method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_axes_f(
                 &self,
                 axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>,
@@ -2161,6 +2359,9 @@ macro_rules! trait_reduction_arg {
                 $fn_axes_f(self, axes)
             }
 
+            #[doc = concat!($title, " Axes method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_axes(&self, axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>) -> Vec<Tensor<usize, B, IxD>>
             where
                 B: DeviceAPI<usize>,
@@ -2168,22 +2369,31 @@ macro_rules! trait_reduction_arg {
                 $fn_axes(self, axes)
             }
 
+            #[doc = concat!($title, " Fallible whole-tensor method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn_f(&self) -> Result<D> {
                 $fn_f(self)
             }
 
+            #[doc = concat!($title, " Whole-tensor method.")]
+            #[doc = ""]
+            #[doc = concat!("See also [`", stringify!($fn), "`].")]
             pub fn $fn(&self) -> D {
                 $fn(self)
             }
 
-            trait_reduction_arg_with_args_methods!([$($with_args)?] $fn_with_args_f, $fn_with_args);
+            trait_reduction_arg_with_args_methods!([$($with_args)?] $fn_with_args_f, $fn_with_args, $fn, $title);
         }
     };
 }
 
 /// Methods `<fam>_with_args[_f]` for the unraveled-arg families.
 macro_rules! trait_reduction_arg_with_args_methods {
-    ([$_with_args: ident] $fn_with_args_f: ident, $fn_with_args: ident) => {
+    ([$_with_args: ident] $fn_with_args_f: ident, $fn_with_args: ident, $fn: ident, $title: expr) => {
+        #[doc = concat!($title, " Fallible [`ReduceArgs`] method.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args_f(&self, args: impl Into<ReduceArgs>) -> Result<Vec<Tensor<usize, B, IxD>>>
         where
             B: DeviceAPI<usize>,
@@ -2191,6 +2401,9 @@ macro_rules! trait_reduction_arg_with_args_methods {
             $fn_with_args_f(self, args)
         }
 
+        #[doc = concat!($title, " [`ReduceArgs`] method.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args(&self, args: impl Into<ReduceArgs>) -> Vec<Tensor<usize, B, IxD>>
         where
             B: DeviceAPI<usize>,
@@ -2203,7 +2416,10 @@ macro_rules! trait_reduction_arg_with_args_methods {
 
 /// Free functions `<fam>_with_args[_f]` for the unraveled-arg families.
 macro_rules! trait_reduction_arg_with_args {
-    ([$_with_args: ident] $OpReduceAPI: ident, $fn_with_args_f: ident, $fn_with_args: ident, $fn_axes: ident, $fn_all: ident) => {
+    ([$_with_args: ident] $OpReduceAPI: ident, $fn_with_args_f: ident, $fn_with_args: ident, $fn_axes: ident, $fn_all: ident, $fn: ident, $title: expr) => {
+        #[doc = concat!($title, " Fallible [`ReduceArgs`] form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args_f<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
@@ -2227,6 +2443,9 @@ macro_rules! trait_reduction_arg_with_args {
             storages.into_iter().map(|storage| Tensor::new_f(storage, out_layout.clone())).collect()
         }
 
+        #[doc = concat!($title, " [`ReduceArgs`] form.")]
+        #[doc = ""]
+        #[doc = concat!("See also [`", stringify!($fn), "`].")]
         pub fn $fn_with_args<T, B, D>(
             tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>,
             args: impl Into<ReduceArgs>,
@@ -2252,7 +2471,9 @@ trait_reduction_arg!(
     unraveled_argmin_all_f,
     unraveled_argmin_with_args,
     unraveled_argmin_with_args_f
-);
+;
+    "Returns the coordinates of the minimum element of a tensor.", "Instead of a flat index the function returns the coordinate of the first minimum in row-major traversal, as a host index type in ascending input-axis order. Ties resolve to the first occurrence, NaN uses the plain policy of [`argmin`], and an empty input raises. The `unraveled_argmin_axes` form returns `Vec<Tensor<usize, B, IxD>>`, one tensor per contracted axis in the caller order of `axes`; every tensor carries the output layout of the matching `argmin_axes` call (including `keepdims`) and holds that axis's coordinate for each output cell. An explicit empty `axes` list reduces nothing and returns an empty vector.", "- The coordinate `D` of the minimum element, in ascending input-axis order.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", format!(\"{:?}\", rt::unraveled_argmin(&a)));\n// [0, 0]\n# assert_eq!(format!(\"{}\", format!(\"{:?}\", rt::unraveled_argmin(&a))), \"[0, 0]\");\n```", "- Array-API: no counterpart.\n- NumPy: `numpy.unravel_index(numpy.argmin(a), a.shape)` ([`numpy.unravel_index`](https://numpy.org/doc/stable/reference/generated/numpy.unravel_index.html))\n- RSTSR: `rt::unraveled_argmin(tensor)`", "- Panics if the input is empty, or if the device returns an error."
+, "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates. On CUDA and HIP the contracted axes must form one contiguous C-order block in caller order: a contraction over several axes whose strides are not C-order raises `UnImplemented` (call `to_contig` on the operand first), while a single reduced axis is accepted for any stride. Under a `ColMajor` device default a freshly allocated tensor of rank 2 or more with at least two non-unit extents is F-contiguous only, so the whole-tensor forms raise there unless the operand is made C-contiguous; a tensor with fewer than two non-unit extents is both C- and F-contiguous and is accepted.");
 trait_reduction_arg!(
     [with_args]
     OpUnraveledArgMaxAPI,
@@ -2264,30 +2485,63 @@ trait_reduction_arg!(
     unraveled_argmax_all_f,
     unraveled_argmax_with_args,
     unraveled_argmax_with_args_f
-);
+;
+    "Returns the coordinates of the maximum element of a tensor.", "Instead of a flat index the function returns the coordinate of the first maximum in row-major traversal, as a host index type in ascending input-axis order. Ties resolve to the first occurrence, NaN uses the plain policy of [`argmax`], and an empty input raises. The `unraveled_argmax_axes` form returns `Vec<Tensor<usize, B, IxD>>`, one tensor per contracted axis in the caller order of `axes`; every tensor carries the output layout of the matching `argmax_axes` call (including `keepdims`) and holds that axis's coordinate for each output cell. An explicit empty `axes` list reduces nothing and returns an empty vector.", "- The coordinate `D` of the maximum element, in ascending input-axis order.", "```rust\n# use rstsr::prelude::*;\n# let mut device = DeviceCpu::default();\n# device.set_default_order(RowMajor);\nlet a = rt::tensor_from_nested!([[1, 2, 3], [4, 5, 6]], &device);\nprintln!(\"{}\", format!(\"{:?}\", rt::unraveled_argmax(&a)));\n// [1, 2]\n# assert_eq!(format!(\"{}\", format!(\"{:?}\", rt::unraveled_argmax(&a))), \"[1, 2]\");\n```", "- Array-API: no counterpart.\n- NumPy: `numpy.unravel_index(numpy.argmax(a), a.shape)` ([`numpy.unravel_index`](https://numpy.org/doc/stable/reference/generated/numpy.unravel_index.html))\n- RSTSR: `rt::unraveled_argmax(tensor)`", "- Panics if the input is empty, or if the device returns an error."
+, "Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates, and by the CUDA and HIP device crates. On CUDA and HIP the contracted axes must form one contiguous C-order block in caller order: a contraction over several axes whose strides are not C-order raises `UnImplemented` (call `to_contig` on the operand first), while a single reduced axis is accepted for any stride. Under a `ColMajor` device default a freshly allocated tensor of rank 2 or more with at least two non-unit extents is F-contiguous only, so the whole-tensor forms raise there unless the operand is made C-contiguous; a tensor with fewer than two non-unit extents is both C- and F-contiguous and is accepted.");
 
 /* #region sum (bool) */
 
+/// Counts the `true` elements of a boolean tensor into `usize` results.
+///
+/// The associated methods mirror the [`sum`] family (`sum`, `sum_all`, `sum_axes`,
+/// `sum_with_args`, and their fallible forms) for a boolean input, and return `usize` or
+/// `Tensor<usize, B, IxD>`.
+///
+/// See also [`sum`].
 pub trait TensorSumBoolAPI<B, D>
 where
     D: DimAPI,
     B: DeviceAPI<bool> + DeviceAPI<usize> + OpSumBoolAPI<D>,
 {
+    /// Counts the `true` elements of the whole tensor (fallible).
+    ///
+    /// See also [`TensorSumBoolAPI::sum_all`].
     fn sum_all_f(&self) -> Result<usize>;
+    /// Counts the `true` elements of the whole tensor.
+    ///
+    /// See also [`sum`].
     fn sum_all(&self) -> usize {
         self.sum_all_f().rstsr_unwrap()
     }
+    /// Counts the `true` elements of the whole tensor (fallible).
+    ///
+    /// See also [`TensorSumBoolAPI::sum`].
     fn sum_f(&self) -> Result<usize> {
         self.sum_all_f()
     }
+    /// Counts the `true` elements of the whole tensor.
+    ///
+    /// See also [`sum`].
     fn sum(&self) -> usize {
         self.sum_f().rstsr_unwrap()
     }
+    /// Counts the `true` elements along the given axes (fallible).
+    ///
+    /// See also [`TensorSumBoolAPI::sum_axes`].
     fn sum_axes_f(&self, axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>) -> Result<Tensor<usize, B, IxD>>;
+    /// Counts the `true` elements along the given axes.
+    ///
+    /// See also [`sum_axes`].
     fn sum_axes(&self, axes: impl TryInto<AxesIndex<isize>, Error: Into<Error>>) -> Tensor<usize, B, IxD> {
         self.sum_axes_f(axes).rstsr_unwrap()
     }
+    /// Counts the `true` elements with [`ReduceArgs`] (fallible).
+    ///
+    /// See also [`TensorSumBoolAPI::sum_with_args`].
     fn sum_with_args_f(&self, args: impl Into<ReduceArgs>) -> Result<Tensor<usize, B, IxD>>;
+    /// Counts the `true` elements with [`ReduceArgs`].
+    ///
+    /// See also [`sum_with_args`].
     fn sum_with_args(&self, args: impl Into<ReduceArgs>) -> Tensor<usize, B, IxD> {
         self.sum_with_args_f(args).rstsr_unwrap()
     }
@@ -2403,24 +2657,51 @@ where
 /// Whether two tensors are element-wise equal within tolerances
 /// (`all(|a - b| <= atol + rtol * |b|)`).
 ///
-/// The two tensors are broadcast against each other; the result is a single
-/// `bool`. Default tolerances (for `f64`): `rtol = 1.0e-5`, `atol = 1.0e-8`,
-/// `equal_nan = false` (see [`IsCloseArgs`]).
+/// The two tensors are broadcast against each other, so tensors of different shapes can compare
+/// `true`; assert the shapes yourself when shape equality matters. The result is a single `bool`.
+/// Default tolerances (for `f64`): `rtol = 1.0e-5`, `atol = 1.0e-8`, `equal_nan = false` (see
+/// [`IsCloseArgs`]). A NaN pair is close only when `equal_nan` is `true` and both elements are NaN;
+/// infinities follow the formula and are not treated specially.
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+/// <div class="warning">
+///
+/// **Row/Column Major Notice**
+///
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
+///
+/// </div>
+///
+/// The operands are broadcast by the device default order: shapes align from the last axis under
+/// [`RowMajor`] and from the first axis under [`ColMajor`], so which elements are paired, and which
+/// shape pairs are accepted, can differ between the two orders. See
+/// [`order_semantics`](crate::order_semantics).
+///
+/// # Call forms
+///
+/// `isclose_args` is any [`IsCloseArgs`] conversion:
+///
+/// - `None`: the default tolerances.
+/// - a bare `f64` or `Some(f64)`: sets `rtol` only; `atol` and `equal_nan` keep their defaults.
+/// - `(rtol,)`, `(rtol, atol)`, or `(rtol, atol, equal_nan)`: sets the listed tolerances. These
+///   tuple forms exist for `f64` only; for another tolerance type use an [`IsCloseArgs`] value.
+/// - an [`IsCloseArgs`] value, also built with its builder: the full argument struct, for any
+///   tolerance type `TE`.
 ///
 /// # Parameters
 ///
-/// - `tensor_a` / `tensor_b`: the tensors to compare (broadcast against each other).
-/// - `isclose_args`: tolerances; anything that converts into [`IsCloseArgs`] — pass `None` for the
-///   defaults.
-///
-///   - Overloads: `None` (defaults); an [`IsCloseArgs`] value; a bare `f64` or `Option<f64>` (sets
-///     `rtol`); a tuple `(rtol,)` / `(rtol, atol)` / `(rtol, atol, equal_nan)`.
+/// - `tensor_a` / `tensor_b`: the tensors to compare; they may have different numeric dtypes, and
+///   the comparison runs in the promoted type.
+/// - `isclose_args`: the tolerance group above.
 ///
 /// # Returns
 ///
 /// - `bool`: `true` if every element pair is close.
+///
+/// # Device support
+///
+/// Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the
+/// default `faer_as_default` feature) and the CPU BLAS device crates, and by the CUDA and HIP
+/// device crates.
 ///
 /// # Examples
 ///
@@ -2439,16 +2720,7 @@ where
 /// # assert!(!rt::allclose(&a, &c, None));
 /// ```
 ///
-/// # Overload List
-///
-/// `isclose_args` accepts the following (all of them `Into<IsCloseArgs<TE>>`):
-///
-/// - `None` — the default tolerances (`rtol = 1.0e-5`, `atol = 1.0e-8`, `equal_nan = false`).
-/// - an [`IsCloseArgs`] value — the full argument struct (also built via `IsCloseArgsBuilder`).
-/// - a bare `TE` / `f64`, or an `Option<TE>` — sets `rtol` only (`Some(rtol)`, or `None` for the
-///   default `rtol`); `atol` and `equal_nan` stay at their defaults.
-/// - a tuple `(rtol,)` / `(rtol, atol)` / `(rtol, atol, equal_nan)` — sets the tolerances listed,
-///   leaving the rest at their defaults.
+/// Wider tolerances, and `equal_nan` for a NaN pair:
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -2456,24 +2728,38 @@ where
 /// # device.set_default_order(RowMajor);
 /// let a = rt::tensor_from_nested!([1.0, 1.0], &device);
 /// let b = rt::tensor_from_nested!([1.0, 1.0001], &device);
-/// // None: default tolerances are too tight for this pair
-/// println!("{}", rt::allclose(&a, &b, None));
-/// // false
-/// // a bare f64 sets rtol only
 /// println!("{}", rt::allclose(&a, &b, 1.0e-3));
 /// // true
-/// // (rtol, atol) sets both tolerances
-/// println!("{}", rt::allclose(&a, &b, (1.0e-5, 1.0e-2)));
-/// // true
-/// // (rtol, atol, equal_nan) also controls NaN handling
 /// let n1 = rt::tensor_from_nested!([1.0, f64::NAN], &device);
 /// let n2 = rt::tensor_from_nested!([1.0, f64::NAN], &device);
 /// println!("{}", rt::allclose(&n1, &n2, (1.0e-5, 1.0e-8, true)));
 /// // true
-/// # assert_eq!(format!("{}", rt::allclose(&a, &b, None)), "false");
 /// # assert_eq!(format!("{}", rt::allclose(&a, &b, 1.0e-3)), "true");
-/// # assert_eq!(format!("{}", rt::allclose(&a, &b, (1.0e-5, 1.0e-2))), "true");
 /// # assert_eq!(format!("{}", rt::allclose(&n1, &n2, (1.0e-5, 1.0e-8, true))), "true");
+/// ```
+///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// A one-dimensional operand aligns with the last axis under [`RowMajor`] and with the first axis
+/// under [`ColMajor`], so the same pair of shapes can be close under one order and not under the
+/// other:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::tensor_from_nested!([[1.0, 1.01], [1.0, 1.01]], &device);
+/// let b = rt::tensor_from_nested!([1.0, 1.01], &device);
+/// println!("{}", rt::allclose(&a, &b, None));
+/// // true
+/// # assert_eq!(format!("{}", rt::allclose(&a, &b, None)), "true");
+/// #
+/// device.set_default_order(ColMajor);
+/// let a = rt::tensor_from_nested!([[1.0, 1.01], [1.0, 1.01]], &device);
+/// let b = rt::tensor_from_nested!([1.0, 1.01], &device);
+/// println!("{}", rt::allclose(&a, &b, None));
+/// // false
+/// # assert_eq!(format!("{}", rt::allclose(&a, &b, None)), "false");
 /// ```
 ///
 /// # Notes of API accordance
@@ -2482,10 +2768,16 @@ where
 /// - RSTSR: `rt::allclose(&a, &b, None)`; tolerances are grouped into [`IsCloseArgs`]. The macro
 ///   form `allclose!(&a, &b)` is also available.
 ///
+/// The array-api standard has no `allclose` counterpart. Differences from NumPy: the operands are
+/// broadcast by the device default order (see the notice above); an input with a zero extent is
+/// refused instead of returning `true`; and infinities follow the tolerance formula, so an
+/// infinite pair is not treated specially.
+///
 /// # Panics
 ///
-/// - Panics if the two tensors live on different devices, or if their shapes cannot be broadcast
-///   against each other.
+/// - Panics if the two tensors live on different devices, if their shapes cannot be broadcast
+///   against each other under the current default order, if either input has a zero extent, or if
+///   the device returns an error.
 ///
 /// For a fallible version, use [`allclose_f`].
 ///
@@ -2497,8 +2789,8 @@ where
 ///
 /// ## Related functions in RSTSR
 ///
-/// - `isclose`: element-wise closeness is available on the dtype traits (`ExtFloat::isclose` of
-///   `rstsr-dtype-traits`).
+/// - `isclose`: element-wise closeness, as the free function `isclose` of `rstsr-dtype-traits` (not
+///   part of the `rstsr` prelude).
 ///
 /// ## Variants of this function
 ///
@@ -2521,6 +2813,12 @@ where
     allclose_f(tensor_a, tensor_b, isclose_args).rstsr_unwrap()
 }
 
+/// Compares two tensors element-wise within tolerances.
+///
+/// `allclose!(a, b, args)` forwards to [`allclose`] with the given tolerance group, and
+/// `allclose!(a, b)` uses the default tolerances.
+///
+/// See also [`allclose`].
 #[macro_export]
 macro_rules! allclose {
     ($tensor_a:expr, $tensor_b:expr, $isclose_args:expr) => {{

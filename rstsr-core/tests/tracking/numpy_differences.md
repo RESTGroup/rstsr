@@ -382,8 +382,10 @@ anchor (src/docs/basic_indexing.md).
   (`_core/tests/test_multiarray.py::TestMethods::test_sort_complex`).
 - **rstsr:** `rt::sort` / `rt::argsort` raise `UnImplemented` for `Complex<f32>` /
   `Complex<f64>` (tensor-layer gate `decline_complex_sort`); the comparator
-  variants `sort_custom`/`argsort_custom` with `ExtSortCmp` (lexicographic,
-  NaN-part-last) remain available.
+  variants `sort_custom`/`argsort_custom` remain available and reach the same
+  order through the closure `|a, b| a.ext_total_cmp(b)` (`ExtSortCmp` of
+  `rstsr-dtype-traits`). With `descending = true` the custom wrappers reverse the
+  comparator, so NaN-bearing values then come first, unlike the built-in sort.
 - **tag:** intentional
 - **status:** open
 
@@ -396,9 +398,10 @@ complex surface ever be wanted.
 
 - **numpy:** `np.sort(x, kind='stable'|'quicksort'|'heapsort'|'mergesort')` selects
   the algorithm; `stable=` maps onto it.
-- **rstsr:** `SortArgs.stable` is honored as a requirement flag, but the kernels are
-  always the stable merge-sort lines; `stable = false` does not select an
-  unstable algorithm (documented on `SortArgs`).
+- **rstsr:** `SortArgs.stable` defaults to `true` and is accepted but ignored: the
+  kernels are always stable, and `stable = false` does not select an unstable
+  algorithm (documented on `SortArgs`). NumPy's default `stable=None` gives no
+  stability guarantee, so rstsr is at least as stable as NumPy's default.
 - **tag:** intentional
 - **status:** open
 
@@ -418,10 +421,15 @@ Single-algorithm implementation; a selection knob is a registered follow-up.
 - **status:** open
 
 Typed `&TensorAny` signature keeps the device/dtype consistent; scalar
-expansion is not performed (the array-api standard has no `prepend`/`append`
-parameters at all). `bool` input is also N/A: `rt::diff` requires
-`T: Sub<Output = T>`, and Rust's `bool` has no `Sub` (NumPy diffs bool arrays
-as XOR).
+expansion is not performed (the array-api standard takes arrays for
+`prepend`/`append` and NumPy expands scalars). `bool` input is also N/A:
+`rt::diff` requires `T: Sub<Output = T>`, and Rust's `bool` has no `Sub` (NumPy
+diffs bool arrays as XOR).
+
+Two further `diff` differences: `n = 0` still validates `axis` and concatenates
+the sides in rstsr, while NumPy returns its input unchanged; and `axis` is a
+required argument where `None` (or `()`) selects the last axis, while NumPy
+rejects `axis=None`.
 
 ## `unique_*` value order and NaN handling vs NumPy
 
@@ -451,8 +459,9 @@ matches `np.unique` (and the pre-2.3 aliases); the naive (general-bound
 and CUDA/HIP; CUDA/HIP implements it with a prepass, second argsort, rank build
 and direct final emit, matching the CPU first-occurrence sequence (substituting a
 sorted path for complex is a registered follow-up). `DeviceCpuSerial` and
-CUDA/HIP return ascending half/bfloat16 values, while the CPU backends `DeviceFaer` and
-`DeviceOpenBLAS` currently return first-occurrence order for half/bfloat16; this
+CUDA/HIP return ascending half/bfloat16 values, while every other CPU device
+(`DeviceFaer` and the CPU BLAS device crates) currently returns first-occurrence order for
+half/bfloat16; this
 pre-existing CPU divergence is not changed here; half/bf16 coverage is device-only
 in `entry_develop` (no shared-row half cells). On CUDA/HIP, a nonempty call reads back
 one bounded count block and blocks once to validate the unique count (backend
@@ -766,8 +775,9 @@ is the registered transfer this entry tracks).
   either position (`np.clip(a, 3)`, `np.clip(a, max=4)`).
 - **rstsr:** `rt::clip(&a, (lo, hi))` / `a.clip((lo, hi))` - a single argument
   group whose `lo`/`hi` are each a scalar, a tensor (broadcast), or the `None`
-  wildcard. With both bounds absent, the result is a copy of `a` (array-API);
-  NumPy's bound-less `clip(a)` raises `ValueError` instead.
+  wildcard. With both bounds absent, the result is a copy of `a`, which the
+  array-api standard and NumPy 2.1 and later also specify (only the legacy C
+  entry point `PyArray_Clip` raises for two NULL bounds).
 - **tag:** intentional
 - **status:** open
 
@@ -905,3 +915,376 @@ free parts differ in rank the conventions disagree: `vecdot(&a, &b, (1, 2))` wit
 `InvalidLayout` (3 vs 2) on a column-major one. For equal free ranks the values
 coincide and only the result layout follows the order. Same class as the
 `matmul` and `trace` entries.
+
+## `nonzero` coordinate sequence follows the device default order
+
+- **numpy:** `np.nonzero` always returns coordinates in the row-major (C-order)
+  visit sequence of the flattened input.
+- **rstsr:** `rt::nonzero` follows the device default order: the row-major
+  sequence under `RowMajor` (NumPy parity) and the column-major sequence under
+  `ColMajor`. The return container is a `Vec` of `usize` tensors, while NumPy
+  returns a tuple of `intp` arrays.
+- **tag:** col-major-transfer
+- **status:** open
+
+Tests: `core_func/searching/test_nonzero.rs` (`test_visit_order_col_major`,
+`test_visit_order_both_orders_3d`, `test_nonzero_row_major_order`); doc twin
+`doc_draft/sorting/test_nonzero.rs`.
+
+## `searchsorted` takes a host `sorter` and one dtype
+
+- **numpy:** `np.searchsorted(a, v, side, sorter)` accepts array-like operands
+  with dtype promotion, an array-like `sorter`, and returns `intp` positions; a
+  scalar `v` returns a scalar.
+- **rstsr:** `rt::searchsorted` takes two tensors of the same element type and
+  device (no promotion), a host `Vec<usize>` `sorter` (not a tensor), and
+  returns a `usize` tensor whose shape equals the shape of `x2`; a 0-D `x2`
+  gives a 0-D tensor. A scalar must be wrapped with `asarray`.
+- **tag:** intentional
+- **status:** open
+
+The typed tensor signature keeps dtype and device consistent; the sorter is
+host data because the device route uploads it once before the launch.
+
+## `allclose` refuses a zero-size input
+
+- **numpy:** `np.allclose` returns `True` for two empty arrays (and for any
+  pair with a zero extent).
+- **rstsr:** `rt::allclose` raises `InvalidValue` ("zero-size array is not
+  supported for allclose") when either operand has a zero extent, on the CPU
+  serial device, the rayon-backed devices, and CUDA/HIP alike.
+- **tag:** intentional
+- **status:** open
+
+The reduction kernel has no defined pairing for an empty input, so the call is
+refused instead of returning a vacuous truth value.
+
+## `allclose` non-finite pairs follow the tolerance formula
+
+- **numpy:** `np.allclose` treats `inf` against `inf` as close and never pairs a
+  finite value with an infinity.
+- **rstsr:** `rt::allclose` evaluates `|a - b| <= atol + rtol * |b|` without a
+  finiteness guard, so an `inf`/`inf` pair is not close, while a finite value
+  against an infinity can be close when `rtol * |b|` is infinite.
+- **tag:** intentional
+- **status:** open
+
+The formula is applied as written; whether a finiteness guard should be added
+is a runtime question for maintainer triage, not a documentation change.
+
+## `var`/`std` give NaN when `correction` reaches the element count
+
+- **numpy:** `np.var(x, ddof=len(x))` returns `inf` with a `RuntimeWarning`.
+- **rstsr:** `rt::var_with_args` / `rt::std_with_args` return NaN when
+  `M - correction <= 0`.
+- **tag:** intentional
+- **status:** open
+
+The rescale factor `M / (M - correction)` is folded in `f64` and produces a
+non-finite value that propagates as NaN.
+
+## `cumulative_sum`/`cumulative_prod` reject a 0-D input
+
+- **numpy:** `np.cumsum(np.array(1))` returns a one-element 1-D array.
+- **rstsr:** `rt::cumulative_sum` / `rt::cumulative_prod` raise for a
+  zero-dimensional input, and for an n-D input without an explicit axis.
+- **tag:** intentional
+- **status:** open
+
+The scan axis must exist; the n-D `axis=None` case is already recorded above.
+
+## `div` keeps the integer dtype for integer operands
+
+- **numpy:** `numpy.divide` / `numpy.true_divide` promotes integer and boolean operands to
+  floating point: `PyUFunc_TrueDivisionTypeResolver`
+  (`numpy/_core/src/umath/ufunc_type_resolution.c:1444-1464`) routes integer and boolean pairs to
+  `default_truediv_type_tup`, which `numpy/_core/src/multiarray/npy_static_data.c:174-181` builds
+  as `(float64, float64, float64)`; `numpy/_core/code_generators/generate_umath.py:419-428`
+  registers only floating and complex loops.
+- **rstsr:** `rt::div` and `/` are same-dtype maps that keep the operands' dtype, so integer
+  operands divide as integers and truncate toward zero, for example a tensor `[7, -7]` divided
+  by `[2, 2]` gives `[3, -3]`; mixed dtypes use `ext_div`, and boolean tensors are rejected. Source:
+  `rstsr-core/src/tensor/operators/op_binary_arithmetic.rs` `div`;
+  `rstsr-core/src/device_cpu_serial/operators/op_ternary_arithmetic.rs` `OpDivAPI`.
+- **tag:** intentional
+- **status:** open
+
+rstsr's binary operators do not promote, and same-dtype integer division stays in the integer
+dtype, whereas NumPy's `divide` computes true division and returns floating point. The Array API
+`divide` requires a floating-point result when it accepts integer operands and allows an
+implementation to raise instead
+(`src/array_api_stubs/_2024_12/elementwise_functions.py:1080-1110`), so an integer result is not
+conforming there either. Cast with `astype` before `div` when a floating-point quotient is
+intended.
+
+## `floor_divide` panics on CPU integer zero divisors and signed `MIN / -1`
+
+- **numpy:** integer `numpy.floor_divide` uses `floor_div_@TYPE@`
+  (`numpy/_core/src/umath/loops_arithmetic.dispatch.c.src:346-368`, selected by
+  `numpy/_core/code_generators/generate_umath.py:405-417`): a zero divisor returns `0` and raises
+  the divide-by-zero warning, and signed `MIN / -1` returns the type minimum and raises the
+  overflow warning.
+- **rstsr:** `rt::floor_divide` on the CPU reference devices computes integers through
+  `num::Integer::div_floor`, which panics for a zero divisor and for signed `MIN / -1` in debug and
+  release builds; `floor_divide_f` does not catch these panics. CUDA and HIP instead return `0`
+  for a zero divisor and the dividend for signed `MIN / -1`. Source:
+  `rstsr-core/src/device_cpu_serial/operators/op_ternary_common.rs` `OpFloorDivideAPI`;
+  `rstsr-dtype-traits/src/ext_real.rs` `ext_floor_divide`;
+  `crates-device/rstsr-cuda/src/operators.rs` `floor_divide_expr`.
+- **tag:** intentional
+- **status:** open
+
+The CPU integer path follows Rust's checked division, so both edge cases panic in every build
+profile, whereas NumPy raises a `RuntimeWarning` and returns a wrapped sentinel (`0` or the type
+minimum); the CUDA and HIP kernels use the same sentinel rule as NumPy. The same CPU division path
+and panic rule also apply to integer `div` and `ext_div`, whose docs state it inline. Whether the
+CPU path should return the sentinels instead is a runtime question.
+
+## `log_add_exp` overflows for large finite inputs
+
+- **numpy:** `numpy.logaddexp` uses the max-shifted `npy_logaddexp@c@`
+  (`numpy/_core/src/npymath/npy_math_internal.h.src:467-485`): `x == y` gives `x + ln 2`, and
+  otherwise the larger operand plus `log1p(exp(-|x - y|))`, so large finite operands remain finite.
+- **rstsr:** `rt::log_add_exp` evaluates `ln(exp(a) + exp(b))` directly on the CPU devices, and the
+  CUDA and HIP kernels emit the same formula
+  (`rstsr-core/src/device_cpu_serial/operators/op_ternary_common.rs` `OpLogAddExpAPI`;
+  `crates-device/rstsr-cuda/src/operators.rs` `OpLogAddExpAPI`). Two inputs of
+  `1000.0` overflow to `+inf` because both exponentials overflow before the sum.
+- **tag:** intentional
+- **status:** open
+
+The direct formula is kept for CPU parity; the CUDA source comment explicitly declines a
+max-shifted upgrade, so the overflow behavior is deliberate and uniform across CPU and GPU. NumPy's
+formula avoids the intermediate overflow and returns `1000.6931471805599` for
+`np.logaddexp(1000.0, 1000.0)`, while rstsr returns `+inf` for the same inputs. `NaN` propagation
+and the single-infinity cases otherwise match.
+
+## `ext_div` keeps an integer result for integer operands
+
+- **numpy:** `numpy.divide` / `numpy.true_divide` promotes integer and boolean operands to
+  `float64` (`PyUFunc_TrueDivisionTypeResolver` in
+  `numpy/_core/src/umath/ufunc_type_resolution.c:1444-1464`; the `float64` tuple in
+  `numpy/_core/src/multiarray/npy_static_data.c:174-181`).
+- **rstsr:** `rt::ext_div` promotes both operands through the house promotion table and divides in
+  the promoted dtype, so an integer pair returns an integer result truncated toward zero
+  (`[7, -7]` divided by `[2, 2]` gives `[3, -3]`); the CPU integer edge cases panic as for
+  `floor_divide`, and the CUDA/HIP guarded expression returns integer sentinels. Source:
+  `rstsr-core/src/tensor/operators/op_binary_common.rs` `ext_div`;
+  `rstsr-core/src/device_cpu_serial/operators/op_ternary_common.rs` `OpExtDivAPI`;
+  `crates-device/rstsr-cuda/src/kernels/exprs.rs` `arith_bin`.
+- **tag:** intentional
+- **status:** open
+
+`ext_div` serves rstsr's mixed-dtype promotion contract but does not adopt NumPy's true-division
+result type: integer operands remain integer and truncate. The Array API `divide` requires a
+floating-point result when it accepts integer operands and permits an error instead
+(`src/array_api_stubs/_2024_12/elementwise_functions.py:1080-1110`), so the integer result is not
+conforming there. Use `floor_divide` for floored integer division, or cast to a floating dtype
+before `ext_div` when a floating-point quotient is wanted.
+
+## `shl` and `shr` follow Rust shift semantics for out-of-range counts
+
+- **numpy:** `numpy.left_shift` and `numpy.right_shift` apply the boundary rule in `npy_lshift`
+  and `npy_rshift` (`numpy/_core/src/npymath/npy_math_internal.h.src:684-708`; loop wrappers in
+  `numpy/_core/src/umath/loops_autovec.dispatch.c.src:76-99`): a left shift by a negative count or
+  a count at least the bit width yields `0`, and a right shift by such a count yields `-1` for
+  negative values and `0` otherwise.
+- **rstsr:** `rt::shl`/`<<` and `rt::shr`/`>>` are integer maps that apply Rust's operators; on
+  the CPU reference devices an out-of-range or negative count panics in debug builds and masks the
+  count modulo the bit width in release builds, while the CUDA/HIP kernels mask in every build.
+  `rt::ext_shl` and `rt::ext_shr` implement the NumPy boundary rule on the promoted dtype. Source:
+  `rstsr-core/src/tensor/operators/op_binary_arithmetic.rs` `shl`/`shr`;
+  `rstsr-core/src/device_cpu_serial/operators/op_ternary_arithmetic.rs` `OpShlAPI`/`OpShrAPI`;
+  `rstsr-core/src/device_cpu_serial/operators/op_ternary_common.rs` `OpExtShlAPI`/`OpExtShrAPI`.
+- **tag:** intentional
+- **status:** open
+
+The same-dtype shift operators deliberately follow Rust's `<<` and `>>`, including their debug
+checking and masking behavior, whereas NumPy's ufuncs apply the boundary rule; `ext_shl`/`ext_shr`
+provide the NumPy rule (left shift by at least the width yields `0`, right shift saturates to the
+sign) together with promotion. The CUDA and HIP kernels mask counts in all builds, so they match
+release CPU semantics rather than debug CPU semantics. Use `ext_shl`/`ext_shr` when NumPy's
+boundary behavior is required.
+
+## `neg` rejects unsigned integer and boolean tensors
+
+- **numpy:** `numpy.negative` accepts unsigned integers and wraps them in two's complement
+  (`numpy/_core/code_generators/generate_umath.py:516-523`; `np.negative(np.uint8(1))` is `255`) and
+  rejects boolean input with a `TypeError` (`PyUFunc_NegativeTypeResolver` in
+  `numpy/_core/src/umath/ufunc_type_resolution.c:408-430`). Signed minimum values wrap silently:
+  `np.negative(np.int32(-2**31))` is `-2147483648`.
+- **rstsr:** `rt::neg` and unary `-` require Rust's `Neg`, so unsigned integer and boolean tensors
+  are compile-time unsupported on every device; at a signed type's minimum, `neg` panics in CPU
+  debug builds and wraps in release builds, while CUDA and HIP wrap in every build. `rt::ext_neg`
+  wraps signed and unsigned integers in every build (a `u8` tensor `[1]` becomes `[255]`) and
+  rejects booleans. Source: `rstsr-core/src/tensor/operators/op_unary_arithmetic.rs` `neg`;
+  `rstsr-core/src/device_cpu_serial/operators/op_binary_arithmetic.rs` `OpNegAPI`;
+  `rstsr-core/src/device_cpu_serial/operators/op_binary_common.rs` `OpExtNegAPI`;
+  `rstsr-dtype-traits/src/ext_num.rs` `ext_neg`.
+- **tag:** intentional
+- **status:** open
+
+NumPy accepts unsigned integer input and wraps it, while rstsr's `neg` rejects it at compile time;
+`ext_neg` is the wrapping counterpart and also wraps signed values at the minimum. Boolean input is
+rejected by both NumPy and rstsr, so only the unsigned case differs there. At a signed minimum,
+`ext_neg` matches NumPy's silent wrap, whereas `neg` panics in CPU debug builds and wraps in
+release.
+
+## `not` is the bitwise complement, matching `np.invert` not `np.logical_not`
+
+- **numpy:** `numpy.logical_not` returns a boolean array for numeric inputs
+  (`numpy/_core/code_generators/generate_umath.py:626-635`; `@TYPE@_logical_not` is `*out = !in` in
+  `numpy/_core/src/umath/loops_autovec.dispatch.c.src:195-199`), so
+  `np.logical_not(np.array([0, 1, 2]))` is `[True, False, False]`; `numpy.invert` (alias
+  `numpy.bitwise_invert`) returns the same-dtype bitwise complement
+  (`generate_umath.py:751-759`; `@TYPE@_invert` is `*out = ~in` at
+  `loops_autovec.dispatch.c.src:201-205`), so `np.invert(np.array([0, 1, 2]))` is
+  `[-1, -2, -3]`.
+- **rstsr:** `rt::not` and unary `!` apply Rust's `!` as a same-dtype map: on booleans it is
+  logical negation, on integers it is the two's-complement bitwise complement (`!0i32` is `-1`,
+  `!0u8` is `255`), and floating-point, half, and complex tensors are compile-time rejected.
+  Source: `rstsr-core/src/tensor/operators/op_unary_arithmetic.rs` `not`;
+  `rstsr-core/src/device_cpu_serial/operators/op_binary_arithmetic.rs` `OpNotAPI`.
+- **tag:** intentional
+- **status:** open
+
+rstsr's `not` is named for logical negation but implements NumPy's `invert`/`bitwise_invert` for
+integer tensors, while NumPy's `logical_not` returns a boolean mask; use `rt::equal(&a, 0)` when
+the boolean `logical_not` result is wanted. On booleans the two NumPy functions and rstsr's `not`
+agree. NumPy's `logical_not` also accepts floating and complex input, which rstsr's `not` rejects
+(NumPy's `invert` rejects them too).
+
+## `is_finite`, `is_inf`, and `is_nan` reject integer tensors
+
+- **numpy:** `numpy.isfinite`, `numpy.isinf`, and `numpy.isnan` accept integer and boolean input
+  and return constant boolean results (`True` for `isfinite`; `False` for `isinf` and `isnan`):
+  `numpy/_core/code_generators/generate_umath.py:1064-1100` dispatches `bints` to the
+  `loops_autovec` `@TYPE@_@kind@` loop at
+  `numpy/_core/src/umath/loops_autovec.dispatch.c.src:173-187`, while floating and complex input
+  use the `npy_isnan`/`npy_isinf`/`npy_isfinite` kernels. Probes:
+  `np.isfinite(np.int32(1))` is `True`; `np.isinf(np.int32(1))` and `np.isnan(np.int32(1))` are
+  `False`; boolean inputs behave the same.
+- **rstsr:** `rt::is_finite`, `rt::is_inf`, and `rt::is_nan` accept `f32`, `f64`, the half types
+  `f16`/`bf16`, and complex tensors on every device, and reject integer, boolean, and
+  `i128`/`u128` tensors at compile time. Source: `rstsr-core/src/tensor/operators/op_unary_common.rs`
+  `is_finite`/`is_inf`/`is_nan`; `rstsr-core/src/device_cpu_serial/operators/op_binary_common.rs`
+  `OpIsFiniteAPI`/`OpIsInfAPI`/`OpIsNanAPI`; CUDA `crates-device/rstsr-cuda/src/operators.rs`
+  `impl_query_unary!`.
+- **tag:** intentional
+- **status:** open
+
+The predicates are restricted to floating and complex element types, so integer and boolean tensors
+do not compile; NumPy accepts them and returns the constant answer implied by the element type
+(finite and neither infinite nor NaN). The Array API specifies a numeric input data type for
+`isfinite`, `isinf`, and `isnan`
+(`src/array_api_stubs/_2024_12/elementwise_functions.py:1575-1659`), which includes integers, and
+its conformance tests draw integer arrays; the rstsr restriction is therefore narrower than both
+NumPy and the Array API. Whether to add integer overloads is a runtime question.
+
+## `count_nonzero` rejects boolean tensors
+
+- **numpy:** `numpy.count_nonzero` counts the nonzero entries of boolean and integer arrays with a
+  dedicated path: `PyArray_CountNonzero` calls `count_nonzero_int` after special-casing boolean and
+  integer dtypes (`numpy/_core/src/multiarray/item_selection.c:2693-2773`; Python entry
+  `numpy/_core/src/multiarray/multiarraymodule.c:2295-2306`). Probe:
+  `np.count_nonzero(np.array([True, False, True]))` is `2`.
+- **rstsr:** `rt::count_nonzero` requires a `num::Zero` element type (`OpCountNonZeroAPI`: CPU
+  `T: Clone + PartialEq + Zero`, rayon adds `Send + Sync`, CUDA and HIP
+  `CudaDType + CudaEqCmp + num::Zero`), and `bool` does not implement `Zero`, so boolean tensors
+  are compile-time rejected. The boolean count is the method family
+  `TensorSumBoolAPI::{sum, sum_all, sum_axes, sum_with_args}`, which returns `usize` scalars or
+  `usize` tensors (for example `a.sum()` returns a `usize`). Source:
+  `rstsr-core/src/tensor/reduction.rs` `count_nonzero` and `TensorSumBoolAPI`;
+  `rstsr-core/src/device_cpu_serial/reduction.rs` `OpCountNonZeroAPI`/`OpSumBoolAPI`;
+  `crates-device/rstsr-cuda/src/reduce_ops.rs`.
+- **tag:** intentional
+- **status:** open
+
+NumPy and the Array API both accept boolean input for `count_nonzero`; rstsr's free function is
+restricted by its `Zero` bound, and the boolean count is available only through the
+`TensorSumBoolAPI` methods. This is a known dtype-coverage gap; whether `count_nonzero` should gain
+a boolean path is a runtime question.
+
+## `argmin` and `argmax` keep a leading NaN and ignore later NaNs
+
+- **numpy:** `numpy.argmin` and `numpy.argmax` treat NaN as the extreme: a leading NaN returns
+  index 0, and otherwise the first NaN encountered wins and stops the scan
+  (`numpy/_core/src/multiarray/arraytypes.c.src:3185-3253` `@fname@_argmax`, `:3285-3353`
+  `@fname@_argmin`). Probes: `np.argmax(np.array([1.0, np.nan, 3.0]))` is `1`;
+  `np.argmax(np.array([1.0, 5.0, np.nan, 2.0]))` and the `argmin` twin both return `2`;
+  `np.argmin(np.array([np.nan, 1.0, 0.0]))` and an all-NaN input return `0`.
+- **rstsr:** `rt::argmin` and `rt::argmax` use `ArgCmp::Min` and `ArgCmp::Max`, where a NaN never
+  wins an update: a leading NaN poisons the accumulator to index 0, a later NaN is ignored, and an
+  all-NaN input returns `0`; `rt::nanargmin` and `rt::nanargmax` skip NaNs. Source:
+  `rstsr-native-impl/src/cpu_serial/reduction.rs` `ArgCmp` and `arg_contig_cpu_serial`; tests:
+  `core_func/reduction/test_argmax.rs` `custom_argmax_nan::test_nan_skipped` and
+  `core_func/reduction/test_argmin.rs` `custom_argmin_nan::test_nan_skipped`.
+- **tag:** intentional
+- **status:** open
+
+The plain arg reductions use the fast comparison rule (a NaN never updates the current best)
+instead of NumPy's NaN propagation, so a mid-stream NaN is skipped and a leading NaN returns 0. The
+kernel's `ArgCmp` documentation explicitly calls this policy not a stable contract and says it may
+change toward NumPy conformance in a future version; the test comment records that adopting
+NumPy's rule measurably de-vectorizes the arg kernel. Use `nanargmin`/`nanargmax` for NumPy's
+NaN-skipping semantics.
+
+## `conj`, `inv`, and `reciprocal` widen integer inputs to `f64` on CPU
+
+- **numpy:** `numpy.conj` / `numpy.conjugate` keeps the integer dtype as the identity, and
+  `numpy.reciprocal` on integers truncates toward zero in the integer dtype (`reciprocal(2)` is
+  `0`); there is no elementwise `numpy.inv` (`numpy.linalg.inv` is matrix inverse)
+  (`numpy/_core/code_generators/generate_umath.py:431-438`, `:461-466`;
+  `numpy/_core/src/umath/loops_autovec.dispatch.c.src:53-57` `@TYPE@_reciprocal` and `:189-193`
+  `@TYPE@_conjugate`). Probes: `np.conj(np.array([2, 4], dtype=np.int64))` is `[2, 4]` with dtype
+  `int64`; `np.reciprocal` gives `[0, 0]` with dtype `int64`; `hasattr(np, "inv")` is `False`.
+- **rstsr:** on the CPU devices `rt::conj`, `rt::inv`, and `rt::reciprocal` use the floating
+  conversion family: `f32`, `f64`, half, and complex inputs keep their dtype, while integers
+  through 64 bits are cast to `f64` (an integer tensor containing `2` gives `2.0` for `conj` and
+  `0.5` for `inv`), and boolean and `i128`/`u128` tensors are not accepted. `inv` and
+  `reciprocal` are identical. On CUDA and HIP, `conj` keeps the input dtype including integers,
+  while `inv`/`reciprocal` accept only `f32`, `f64`, and complex and reject integers and half.
+  Source:
+  `rstsr-core/src/device_cpu_serial/operators/op_binary_common.rs` `OpConjAPI`/`OpInvAPI`/`OpReciprocalAPI`;
+  `rstsr-core/src/tensor/operators/op_unary_common.rs`; CUDA `crates-device/rstsr-cuda/src/operators.rs`
+  `OpConjAPI`/`OpInvAPI`/`OpReciprocalAPI` and `crates-device/rstsr-cuda/src/dtype.rs`
+  `CudaComplexFrom`/`CudaTranscend`; HIP shares that source.
+- **tag:** intentional
+- **status:** open
+
+NumPy's `conj` and `reciprocal` preserve the integer dtype, and NumPy's integer reciprocal
+truncates toward zero, whereas the CPU widening returns floating results (an integer tensor
+containing `2` gives `0.5` for `inv`, where `np.reciprocal(2)` is `0`). The CPU path funnels all
+three functions through `DTypeIntoFloatAPI` so that the same `ComplexFloat` scalar kernel applies,
+which forces integer inputs to `f64` even for `conj` and `reciprocal`. On CUDA and HIP, `conj`
+keeps the integer dtype and agrees with NumPy, while `inv`/`reciprocal` accept only `f32`, `f64`,
+and complex; the Array API requires floating-point input for `reciprocal` (matching the CUDA/HIP
+restriction) and requires `conj` to preserve the input dtype (matching CUDA/HIP, not CPU). NumPy
+exposes no elementwise `inv`; `rstsr::inv` corresponds to `numpy.reciprocal`. NumPy also promotes
+boolean input to `int8` for these ufuncs, while rstsr rejects boolean tensors.
+
+## `var` and `std` use a one-pass `E[x^2] - E[x]^2` fold
+
+- **numpy:** `numpy.var` computes the mean first and then sums the squared deviations
+  (`numpy/_core/_methods.py:148-215` `_var`, with the mean at `:165-183` and the squared
+  deviations at `:185-208`); `numpy.std` is the square root of that (`:217-229` `_std`). The public
+  wrappers are `numpy/_core/fromnumeric.py:4076` (`var`) and `:3872` (`std`). Probe:
+  `np.var(np.array([10008.0, 10009.0, 10010.0], dtype=np.float32))` is `0.6666667` and
+  `np.std` is `0.8164966`.
+- **rstsr:** `rt::var` and `rt::std` (including the `_with_args` forms) fold
+  `(sum x, sum |x|^2)` in one pass and evaluate `E[x^2] - |E[x]|^2` at the end, then apply the
+  correction factor; `var_with_dtype`/`std_with_dtype` fold `(sum x, sum x^2)` in `TOut` and
+  evaluate `acc_2/n - mean^2`. Source: `rstsr-core/src/device_cpu_serial/reduction.rs`
+  `OpVarAPI`/`OpStdAPI`/`OpVarDtypeAPI`/`OpStdDtypeAPI`;
+  `rstsr-core/src/feature_rayon/auto_impl/reduction.rs`; CUDA `crates-device/rstsr-cuda/src/reduce_ops.rs`
+  and `kernels/reduce_pair.rs`; HIP shares that source.
+- **tag:** intentional
+- **status:** open
+
+NumPy's two-pass algorithm subtracts the mean before squaring and avoids this cancellation.
+rstsr evaluates the mean from the same pass, so at a large mean offset the subtraction of two
+nearly equal large values loses precision and can return a negative variance, which makes `std`
+NaN. On the `f32` tensor `[10008.0, 10009.0, 10010.0]`, the one-pass fold used by `rt::var`
+evaluates the variance to `-8.0` (so `std` is NaN), while NumPy returns `0.6666667` and
+`0.8164966`. The one-pass fold is the current implementation; whether to adopt a two-pass or
+compensated algorithm is a runtime question.

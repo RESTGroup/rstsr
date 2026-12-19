@@ -34,6 +34,7 @@ pub mod tensor_view_list;
 
 #[allow(unused_imports)]
 pub mod exports {
+    //! Re-exports of the tensor functions, traits, and types.
     use super::*;
 
     pub use adv_indexing::*;

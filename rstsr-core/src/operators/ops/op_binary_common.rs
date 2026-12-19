@@ -1,3 +1,5 @@
+//! Device traits for unary common math: trigonometry, exp/log, rounding,
+//! reciprocal, square, sign, abs, real/imag, and finite/inf/nan checks.
 use crate::prelude_dev::*;
 
 #[duplicate_item(

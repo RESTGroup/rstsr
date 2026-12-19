@@ -125,7 +125,7 @@ fn panic_message<F: FnOnce()>(f: F) -> String {
     std::panic::set_hook(Box::new(|_| {}));
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     std::panic::set_hook(prev);
-    let payload = caught.err().expect("the call must panic");
+    let payload = caught.expect_err("the call must panic");
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_owned()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -154,6 +154,8 @@ const STACK_COL: [f64; 18] = [2.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 1.0, 4.0, 5.0, 
 type BlasC = Tensor<Complex<f64>, DeviceOpenBLAS, IxD>;
 /// `eig` result on OpenBLAS with dynamic dims.
 type BlasEig = EigResult<BlasC, Option<BlasC>, Option<BlasC>>;
+/// Complex spectrum tensor on Faer with dynamic dims.
+type FaerC = Tensor<Complex<f64>, DeviceFaer, IxD>;
 
 /// Check the eigenvector blocks of a standard-problem result against `lambda`:
 /// presence flags, shapes, residuals and unit-norm columns.
@@ -277,8 +279,7 @@ mod doc_eig {
         device.set_default_order(RowMajor);
         // diagonal input: the right block comes out as the canonical basis
         let d = rt::asarray((DIAG2.to_vec(), [2, 2].c(), &device));
-        let (w, v): (Tensor<Complex<f64>, DeviceFaer, IxD>, Tensor<Complex<f64>, DeviceFaer, IxD>) =
-            rt::linalg::eig(&d).into();
+        let (w, v): (FaerC, FaerC) = rt::linalg::eig(&d).into();
         println!("eigenvalues:\n{w}");
         assert_eq!(format!("{w}"), "[ 2+0i 5+0i]");
         println!("eigenvectors:\n{v}");
@@ -1111,8 +1112,8 @@ mod doc_eig {
         assert_ne!(r.eigenvalues.storage().as_ptr() as usize, am_ptr);
         assert_ne!(r.eigenvalues.storage().as_ptr() as usize, bm_ptr);
         assert_ne!(r.right.as_ref().unwrap().storage().as_ptr() as usize, am_ptr);
-        let a_changed = format!("{}", &am) != format!("{}", &ag);
-        let b_changed = format!("{}", &bm) != format!("{}", &bg);
+        let a_changed = format!("{}", am) != format!("{}", ag);
+        let b_changed = format!("{}", bm) != format!("{}", bg);
         let changed = format!("generalized mutable inputs overwritten: a={a_changed} b={b_changed}");
         println!("{changed}");
         assert_eq!(changed, "generalized mutable inputs overwritten: a=true b=true");
@@ -1245,7 +1246,7 @@ mod doc_eig {
         assert_ne!(r.right.as_ref().unwrap().storage().as_ptr() as usize, m_ptr);
         assert_right_residual!(&a_before, r.right.as_ref().unwrap(), &r.eigenvalues);
         assert_unit_columns!(r.right.as_ref().unwrap());
-        let changed = format!("{}", &m) != format!("{}", &a_before);
+        let changed = format!("{}", m) != format!("{}", a_before);
         let line = format!("mutable in-order input changed: {changed}");
         println!("{line}");
         assert_eq!(line, "mutable in-order input changed: true");
@@ -1568,7 +1569,7 @@ mod doc_eig {
             assert_eq!(line, format!("flag {flag:?} -> {}", if flag == FlagSide::L { "Left" } else { "Right" }));
         }
         let h = Homogeneous;
-        let line = format!("Homogeneous debug: {h:?}, default equals: {}", Homogeneous::default() == h);
+        let line = format!("Homogeneous debug: {h:?}, default equals: {}", Homogeneous == h);
         println!("{line}");
         assert_eq!(line, "Homogeneous debug: Homogeneous, default equals: true");
     }
@@ -1687,18 +1688,14 @@ mod doc_eig {
         let fa = rt::asarray((TRI2.to_vec(), [2, 2].c(), &fdev));
         let fr = rt::linalg::eig(&fa);
         let fr_right = format!("{}", fr.right.as_ref().unwrap());
-        let (fw, fv): (Tensor<Complex<f64>, DeviceFaer, IxD>, Tensor<Complex<f64>, DeviceFaer, IxD>) = fr.into();
+        let (fw, fv): (FaerC, FaerC) = fr.into();
         assert_eq!(format!("{fw}"), "[ 2+0i 3+0i]");
         assert_eq!(format!("{fv}"), fr_right);
         println!("faer (W, T) eigenvalues:\n{fw}");
         assert_eq!(format!("{fw}"), "[ 2+0i 3+0i]");
         let fr = rt::linalg::eig(&fa);
         let msg = panic_message(move || {
-            let _: (
-                Tensor<Complex<f64>, DeviceFaer, IxD>,
-                Tensor<Complex<f64>, DeviceFaer, IxD>,
-                Tensor<Complex<f64>, DeviceFaer, IxD>,
-            ) = fr.into();
+            let _: (FaerC, FaerC, FaerC) = fr.into();
         });
         println!("(W, T, T) from faer right-only panics: {msg}");
         assert_eq!(msg, "EigResult: only the right eigenvectors are present; convert to (W, T) instead");

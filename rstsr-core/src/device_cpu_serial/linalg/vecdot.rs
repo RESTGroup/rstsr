@@ -1,3 +1,4 @@
+//! Serial CPU device impl of [`DeviceVecdotAPI`] for [`DeviceCpuSerial`].
 use crate::prelude_dev::*;
 use num::Zero;
 

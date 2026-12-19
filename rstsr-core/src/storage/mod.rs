@@ -6,6 +6,7 @@ pub mod data;
 pub mod device;
 
 pub mod exports {
+    //! Re-exports of the storage types and traits.
     use super::*;
 
     pub use conversion::*;

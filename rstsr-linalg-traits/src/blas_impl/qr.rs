@@ -8,8 +8,9 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// first two under a column-major one; the rest is the batch); slices may be
 /// rectangular `(M, N)`.
 ///
-/// The whole stack goes through `overwritable_convert` once: an immutable
-/// input is factored from a fresh contiguous buffer; a mutable input is
+/// The whole stack goes through `overwritable_convert_with_order` once: an
+/// immutable or owned input and an off-order mutable input are factored from a
+/// fresh contiguous buffer and left unmodified; an in-order mutable input is
 /// destroyed by the per-slice factorization (QR never writes a result back).
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_qr_f<T>(

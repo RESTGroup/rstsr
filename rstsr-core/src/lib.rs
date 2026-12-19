@@ -42,9 +42,15 @@ pub mod device_cpu_serial;
 
 mod dev_utilities;
 
+/// Default CPU device type used by the examples and by device-free tensor constructors.
+/// With `faer_as_default` (enabled by default) it is [`DeviceFaer`]; otherwise it is
+/// [`DeviceCpuSerial`].
 #[cfg(feature = "faer_as_default")]
 pub type DeviceCpu = device_faer::device::DeviceFaer;
 
+/// Default CPU device type used by the examples and by device-free tensor constructors.
+/// This is [`DeviceCpuSerial`] when `faer_as_default` is disabled; with that feature
+/// (enabled by default) it is `DeviceFaer`.
 #[cfg(not(feature = "faer_as_default"))]
 pub type DeviceCpu = device_cpu_serial::DeviceCpuSerial;
 

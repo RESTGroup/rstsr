@@ -1,3 +1,4 @@
+//! Serial CPU device impl of [`DeviceTensordotAPI`] for [`DeviceCpuSerial`].
 use crate::prelude_dev::*;
 use core::ops::Mul;
 use num::{One, Zero};

@@ -1,3 +1,5 @@
+//! Core device traits (`DeviceBaseAPI`, `DeviceRawAPI`, `DeviceStorageAPI`,
+//! `DeviceAPI`), the `Storage` container, and the host-copy trait.
 use crate::prelude_dev::*;
 
 pub trait DeviceBaseAPI {

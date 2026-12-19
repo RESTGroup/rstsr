@@ -24,12 +24,15 @@ fn gather_rows(l: &TensorView<'_, f64, DeviceOpenBLAS, Ix2>, p: &[usize]) -> Ten
     out
 }
 
+/// `f64` 2-D tensor on OpenBLAS with static dims.
+type OpenF64Ix2 = Tensor<f64, DeviceOpenBLAS, Ix2>;
+
 /// Unpack a packed `(M, N)` factor buffer and `min(M, N)` 0-based pivots into
 /// `(p, L, U)`: `piv` swaps applied in reverse to `0..M` give `p`.
 fn unpack_packed(
     packed: &TensorView<'_, f64, DeviceOpenBLAS, Ix2>,
     piv: &[usize],
-) -> (Vec<usize>, Tensor<f64, DeviceOpenBLAS, Ix2>, Tensor<f64, DeviceOpenBLAS, Ix2>) {
+) -> (Vec<usize>, OpenF64Ix2, OpenF64Ix2) {
     let (m, n) = (packed.shape()[0], packed.shape()[1]);
     let k = m.min(n);
     let mut p: Vec<usize> = (0..m).collect();
@@ -400,8 +403,8 @@ mod doc_lu_factor {
         println!("strided mutable input after `lu_factor`:\n{big_mut}");
         assert_eq!(format!("{:?}", big_mut.i((0..2, 0..2)).shape()), "[2, 2]");
         assert!(rt::allclose(
-            &big_mut.i((0..2, 0..2)),
-            &rt::asarray((vec![4.0_f64, 3.0, 0.5, -0.5], [2, 2].c(), &row)),
+            big_mut.i((0..2, 0..2)),
+            rt::asarray((vec![4.0_f64, 3.0, 0.5, -0.5], [2, 2].c(), &row)),
             Some(1e-12)
         ));
         assert_eq!(big_mut[[0, 2]], 0.0);
@@ -501,8 +504,8 @@ mod doc_lu_factor {
                 unpack_packed(&packed_row.lu.i((kk, .., ..)).into_dim::<Ix2>(), &packed_row.piv.i((kk, ..)).to_vec());
             let p_lu = explicit_row.p.as_ref().unwrap().i((kk, ..)).to_vec();
             assert_eq!(p, p_lu, "stack piv implies p, batch {kk}");
-            assert!(rt::allclose(&l, &explicit_row.l.i((kk, .., ..)), Some(1e-12)));
-            assert!(rt::allclose(&u, &explicit_row.u.i((kk, .., ..)), Some(1e-12)));
+            assert!(rt::allclose(&l, explicit_row.l.i((kk, .., ..)), Some(1e-12)));
+            assert!(rt::allclose(&u, explicit_row.u.i((kk, .., ..)), Some(1e-12)));
         }
         assert_eq!(format!("{}", packed_row.piv), "[[ 0 1]\n [ 1 1]]");
     }

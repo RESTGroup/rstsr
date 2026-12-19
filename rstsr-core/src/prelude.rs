@@ -9,6 +9,7 @@
 //! `rt::arange((3, &device))`.
 
 pub mod rstsr_traits {
+    //! Re-exports the API traits backing tensor operations, creation, storage, and devices.
     pub use rstsr_common::prelude::rstsr_traits::*;
 
     pub use crate::format::DeviceFormatAPI;
@@ -49,6 +50,7 @@ pub mod rstsr_traits {
 }
 
 pub mod rstsr_structs {
+    //! Re-exports the tensor, view, mutable, device, layout, flag, and argument types.
     pub use rstsr_common::prelude::rstsr_structs::*;
 
     pub use crate::device_cpu_serial::device::DeviceCpuSerial;
@@ -80,6 +82,8 @@ pub mod rstsr_structs {
 }
 
 pub mod rstsr_funcs {
+    //! Re-exports the free functions for tensor creation, indexing, manipulation,
+    //! operators, reductions, searching, nonzero, diff, set, sorting, linalg, and ext linalg.
     pub use crate::tensor::adv_indexing::{
         bool_select, bool_select_f, index_put, index_put_f, index_select, index_select_f, mask_assign, mask_assign_f,
         mask_fill, mask_fill_f, mask_select, mask_select_f, put_along_axis, put_along_axis_f, take, take_along_axis,
@@ -229,6 +233,7 @@ pub mod rstsr_funcs {
 }
 
 pub mod rstsr_macros {
+    //! Re-exports the `allclose!` and `tensor_from_nested!` macros plus `rstsr-common` macros.
     pub use crate::{allclose, tensor_from_nested};
     pub use rstsr_common::prelude::rstsr_macros::*;
 }
@@ -241,6 +246,8 @@ pub use rstsr_traits::*;
 
 #[allow(unused_imports)]
 pub mod rt {
+    //! Re-exports this prelude's traits, structs, functions, and macros, plus
+    //! the `rstsr-common` prelude.
     pub use rstsr_common::prelude::rt::*;
 
     pub use super::rstsr_funcs;

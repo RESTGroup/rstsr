@@ -46,6 +46,7 @@ pub trait DeviceFormatAPI<T, D>: DeviceAPI<T>
 where
     D: DimAPI,
 {
+    /// Formats the buffer through `layout` with `Display` and writes it to `fmt`.
     fn format_display(
         &self,
         raw: &Self::Raw,
@@ -55,6 +56,7 @@ where
     where
         T: Display;
 
+    /// Formats the buffer through `layout` with `Debug` and writes it to `fmt`.
     fn format_debug(
         &self,
         raw: &Self::Raw,
@@ -64,6 +66,7 @@ where
     where
         T: Debug;
 
+    /// Formats the buffer through `layout` with `LowerExp` and writes it to `fmt`.
     fn format_lower_exp(
         &self,
         raw: &Self::Raw,
@@ -73,6 +76,7 @@ where
     where
         T: LowerExp;
 
+    /// Formats the buffer through `layout` with `UpperExp` and writes it to `fmt`.
     fn format_upper_exp(
         &self,
         raw: &Self::Raw,

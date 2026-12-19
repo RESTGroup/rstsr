@@ -1,3 +1,5 @@
+//! In-place and consume-form arithmetic and bitwise device impls for [`DeviceRayonAutoImpl`],
+//! the rayon-backed device alias used by `DeviceFaer` and the CPU BLAS crates.
 use crate::prelude_dev::*;
 use core::mem::transmute;
 

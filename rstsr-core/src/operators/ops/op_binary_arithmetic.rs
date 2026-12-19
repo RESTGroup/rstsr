@@ -1,3 +1,5 @@
+//! In-place, left-consume, and right-consume arithmetic and bitwise device
+//! traits, plus unary neg/not and `OpPositiveAPI`.
 use crate::prelude_dev::*;
 
 #[duplicate_item(

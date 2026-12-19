@@ -26,9 +26,31 @@ use crate::prelude_dev::*;
    [not] [not_f] [TensorNotAPI];
    [positive] [positive_f] [TensorPositiveAPI];
 )]
+#[doc = concat!("API trait for the element-wise unary operation [`", stringify!(op), "`].")]
+#[doc = ""]
+#[doc = concat!("See also [`", stringify!(op), "`].")]
 pub trait TensorOpAPI {
+    /// The result type of the operation, which is the promoted type of the operands.
     type Output;
+    #[doc = concat!(
+        "Fallible element-wise unary operation; same result as [`",
+        stringify!(op),
+        "`](",
+        stringify!(op),
+        "()) with errors returned as `Err`.\n\nSee also [`",
+        stringify!(op),
+        "`]."
+    )]
     fn op_f(self) -> Result<Self::Output>;
+    #[doc = concat!(
+        "Panicking method form of the element-wise unary operation; same result as [`",
+        stringify!(op),
+        "`](",
+        stringify!(op),
+        "()).\n\nSee also [`",
+        stringify!(op),
+        "`]."
+    )]
     fn op(self) -> Self::Output
     where
         Self: Sized,
@@ -38,11 +60,18 @@ pub trait TensorOpAPI {
 }
 
 #[duplicate_item(
-    op    op_f    TensorOpAPI    ;
-   [neg] [neg_f] [TensorNegAPI];
-   [not] [not_f] [TensorNotAPI];
-   [positive] [positive_f] [TensorPositiveAPI];
+    op    op_f    TensorOpAPI    f_doc    ;
+   [neg] [neg_f] [TensorNegAPI] [r#"Element-wise negation (fallible): negates each element of a tensor.
+
+See also [`neg`]."#];
+   [not] [not_f] [TensorNotAPI] [r#"Element-wise logical or bitwise complement (fallible): inverts each element of a tensor.
+
+See also [`not`]."#];
+   [positive] [positive_f] [TensorPositiveAPI] [r#"Element-wise positive (fallible): returns each element unchanged.
+
+See also [`positive`]."#];
 )]
+#[doc = f_doc]
 pub fn op_f<TRA, TRB>(a: TRA) -> Result<TRB>
 where
     TRA: TensorOpAPI<Output = TRB>,
@@ -51,11 +80,216 @@ where
 }
 
 #[duplicate_item(
-    op    op_f    TensorOpAPI    ;
-   [neg] [neg_f] [TensorNegAPI];
-   [not] [not_f] [TensorNotAPI];
-   [positive] [positive_f] [TensorPositiveAPI];
+    op    op_f    TensorOpAPI    anchor_doc    ;
+   [neg] [neg_f] [TensorNegAPI] [r#"Negates each element of a tensor.
+
+Applies the unary minus operator to each element as a same-dtype map without promotion. The accepted element types are the signed integers (`i8`..`i64`, `isize`, and `i128` on the CPU devices), the floating-point types (`f32`, `f64`, and the half types `f16`/`bf16` on the CPU devices), and `Complex<f32>`/`Complex<f64>`. Unsigned integers and booleans do not implement Rust's `Neg`, so they are compile-time unsupported; use [`ext_neg`](crate::tensor::operators::op_unary_common::ext_neg()) for the two's-complement negation of unsigned integers. The result dtype always equals the input dtype. Floating-point negation flips the sign bit, so `NaN` stays `NaN` with its sign flipped and `-0.0` becomes `0.0`; integer negation follows Rust's checked semantics, described under Panics.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to negate it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. The element type must implement `Neg<Output = T>`; the rayon-backed devices additionally require `Send + Sync`. The CPU devices accept `i128` in addition to the dtypes served by CUDA and HIP (signed integers through 64 bits, `f32`, `f64`, the half types, and complex types). Unsigned integers and booleans are compile-time unsupported everywhere.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-1, 2, -3], &device);
+println!("{}", rt::neg(&a));
+// [ 1 -2 3]
+# assert_eq!(format!("{}", rt::neg(&a)), "[ 1 -2 3]");
+```
+
+The unary operator `-a` performs the same operation: `-&a` for a borrowed tensor, and `-a` for an owned tensor, which negates in place.
+
+# Notes of API accordance
+
+- Array-API: `negative(x, /)` ([`negative`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.negative.html))
+- NumPy: `numpy.negative(x, /, out=None, ...)` ([`numpy.negative`](https://numpy.org/doc/stable/reference/generated/numpy.negative.html))
+- RSTSR: `rt::neg(&a)`, `a.neg()`, or the unary operator `-a`
+
+rstsr's [`neg`] follows Rust's `Neg` trait, so unsigned integer and boolean tensors are compile-time unsupported; the array API standard and NumPy accept unsigned integer arrays, and NumPy negates them with two's-complement wrapping. Use [`ext_neg`](crate::tensor::operators::op_unary_common::ext_neg()) for that behavior. At the minimum value of a signed integer type, rstsr follows Rust's checked negation (panic in debug builds, wrap in release builds), whereas NumPy wraps. For a borrowed or view input rstsr returns a new tensor and leaves the input unchanged, while an owned input is negated in place; NumPy's unary minus always returns a new array.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result.
+- On a CPU debug build, negating the minimum value of a signed integer type panics with an overflow; release builds wrap. On CUDA and HIP, negation wraps at the signed-integer minimum in every build profile.
+- The fallible entry point returns device and allocation errors as `Err`, but it does not change the integer overflow behavior above.
+
+For a fallible version, use [`neg_f`](neg_f()).
+
+# See also
+
+## Variants of this function
+
+- [`neg_f`](neg_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::neg`]: method form (`a.neg()`).
+- [`TensorAny::neg_f`]: fallible method form (`a.neg_f()`).
+
+## Related functions in RSTSR
+
+- [`ext_neg`](crate::tensor::operators::op_unary_common::ext_neg()): two's-complement negation for any `ExtNum` dtype, including unsigned integers.
+- [`not`](crate::tensor::operators::op_unary_arithmetic::not()): logical or bitwise complement."#];
+   [not] [not_f] [TensorNotAPI] [r#"Computes the element-wise logical or bitwise complement.
+
+Applies Rust's `!` operator to each element as a same-dtype map without promotion. For boolean tensors the result is the logical not; for integer tensors it is the bitwise complement in two's complement, so `!0` is `-1` for signed integers and the all-ones value for unsigned integers. The accepted element types are `bool` and the integer types (`i8`..`i64`, `isize`, `u8`..`u64`, `usize`, and `i128`/`u128` on the CPU devices); floating-point, half, and complex tensors do not implement `!` and are compile-time unsupported. The result dtype always equals the input dtype. The operation is exact on the bit pattern, so it has no NaN, infinity, signed-zero, or overflow behavior.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a new tensor; pass an owned `Tensor` to invert it in place. An owned tensor with a non-broadcasted layout is returned in place with its allocation and layout preserved, while an owned broadcasted tensor falls back to a fresh dense output.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape and dtype as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned non-broadcasted input is returned in place, and an owned broadcasted input produces a fresh dense output.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. Every device accepts `bool` and the integer types through 64 bits; the CPU devices additionally accept `i128` and `u128`. Floating-point, half, and complex tensors are compile-time unsupported on every device.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([true, false, true], &device);
+println!("{}", rt::not(&a));
+// [ false true false]
+# assert_eq!(format!("{}", rt::not(&a)), "[ false true false]");
+```
+
+On integer tensors the same call is the bitwise complement:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([1, 2], &device);
+println!("{}", rt::not(&a));
+// [ -2 -3]
+# assert_eq!(format!("{}", rt::not(&a)), "[ -2 -3]");
+```
+
+The unary operator `!a` performs the same operation (`!&a` for a borrowed tensor).
+
+# Notes of API accordance
+
+- Array-API: `bitwise_invert(x, /)` ([`bitwise_invert`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.bitwise_invert.html)) and `logical_not(x, /)` ([`logical_not`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.logical_not.html))
+- NumPy: `numpy.bitwise_invert(x, /, out=None, ...)` ([`numpy.bitwise_invert`](https://numpy.org/doc/stable/reference/generated/numpy.bitwise_invert.html)) and `numpy.logical_not(x, /, out=None, ...)` ([`numpy.logical_not`](https://numpy.org/doc/stable/reference/generated/numpy.logical_not.html))
+- RSTSR: `rt::not(&a)`, `a.not()`, or the unary operator `!a`
+
+rstsr's [`not`] follows Rust's `!` operator and returns a same-dtype result, so it corresponds to the array API and NumPy `bitwise_invert` for both boolean and integer tensors. NumPy's `logical_not` instead returns a `bool` tensor for integer input; for integers, use [`equal`](crate::tensor::operators::op_binary_common::equal()) with a zero scalar (`rt::equal(&a, 0)`) when the boolean result of `logical_not` is wanted. The array API standard expects boolean inputs for `logical_not`. Floating-point and complex tensors are unsupported by [`not`] on rstsr; NumPy's `logical_not` accepts them, while `bitwise_invert` rejects them.
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling the result. The operation itself has no overflow or domain panic.
+
+For a fallible version, use [`not_f`](not_f()).
+
+# See also
+
+## Variants of this function
+
+- [`not_f`](not_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::not`]: method form (`a.not()`).
+- [`TensorAny::not_f`]: fallible method form (`a.not_f()`).
+
+## Related functions in RSTSR
+
+- [`equal`](crate::tensor::operators::op_binary_common::equal()): builds a boolean `logical_not` result for numeric tensors (`rt::equal(&a, 0)`).
+- [`neg`]: arithmetic negation, the numeric counterpart of `not` for signed and floating types."#];
+   [positive] [positive_f] [TensorPositiveAPI] [r#"Returns each element unchanged.
+
+The element-wise positive (identity) map. Any element type that implements `Clone` is accepted, and the operation performs no arithmetic: there is no dtype promotion, no special handling of NaN, infinities, or signed zeros (values and bit patterns are preserved), and no overflow. The result dtype always equals the input dtype. For an owned `Tensor`, the function is the identity and returns the same tensor, allocation, and layout without copying; for a borrowed tensor or a view it returns a fresh copy.
+
+This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+
+# Parameters
+
+- `a`: the input tensor. Pass a reference (`&a`) or a view (`a.view()`) to obtain a fresh copy; pass an owned `Tensor` to have it returned unchanged. An owned broadcasted tensor is returned as-is as well, because no element is written.
+
+# Returns
+
+- [`Tensor`]: a tensor with the same shape, dtype, and values as `a`. A borrowed or view input produces a fresh dense tensor in the greedy `K` copy layout of the input ([`TensorIterOrder::K`]: the strides follow the axis arrangement of the input); an owned input is returned unchanged with its original allocation and layout.
+
+# Device support
+
+Implemented by `DeviceCpuSerial`, by `DeviceFaer` (which the `DeviceCpu` alias names under the default `faer_as_default` feature), by the CPU BLAS device crates (which share the rayon-backed implementation), and by the CUDA and HIP device crates. The CPU serial device accepts any `T: Clone`, and the rayon-backed devices accept any `T: Clone + Send + Sync`; CUDA and HIP accept their supported CUDA element dtypes (boolean, the integer types through 64 bits, `f32`, `f64`, the half types, and complex types). The owned-input fast path needs no device support.
+
+# Examples
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([-1, 2, -3], &device);
+println!("{}", rt::positive(&a));
+// [ -1 2 -3]
+# assert_eq!(format!("{}", rt::positive(&a)), "[ -1 2 -3]");
+```
+
+Boolean tensors are accepted as well, because the element type only needs `Clone`:
+
+```rust
+# use rstsr::prelude::*;
+# let mut device = DeviceCpu::default();
+# device.set_default_order(RowMajor);
+let a = rt::tensor_from_nested!([true, false], &device);
+println!("{}", rt::positive(&a));
+// [ true false]
+# assert_eq!(format!("{}", rt::positive(&a)), "[ true false]");
+```
+
+# Notes of API accordance
+
+- Array-API: `positive(x, /)` ([`positive`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.positive.html))
+- NumPy: `numpy.positive(x, /, out=None, ...)` ([`numpy.positive`](https://numpy.org/doc/stable/reference/generated/numpy.positive.html))
+- RSTSR: `rt::positive(&a)` or `a.positive()`
+
+The array API standard and NumPy accept only numeric (real or complex) dtypes and reject booleans; rstsr accepts any `Clone` element type, so boolean tensors and other cloneable element types are returned unchanged as well. NumPy returns a new array, while rstsr returns an owned input unchanged without copying (the values are identical). rstsr has no unary `+` operator for tensors; use [`positive`].
+
+# Panics
+
+- Panics if the device reports an error while allocating or filling a copied result. An owned input is returned without a device call.
+
+For a fallible version, use [`positive_f`](positive_f()).
+
+# See also
+
+## Variants of this function
+
+- [`positive_f`](positive_f()): fallible version that returns device and allocation errors as `Err`.
+
+Associated methods on `TensorAny`:
+
+- [`TensorAny::positive`]: method form (`a.positive()`).
+- [`TensorAny::positive_f`]: fallible method form (`a.positive_f()`).
+
+## Related functions in RSTSR
+
+- [`neg`]: arithmetic negation for signed, floating, and complex tensors.
+- [`not`]: logical or bitwise complement for boolean and integer tensors."#];
 )]
+#[doc = anchor_doc]
 pub fn op<TRA, TRB>(a: TRA) -> TRB
 where
     TRA: TensorOpAPI<Output = TRB>,
@@ -64,15 +298,28 @@ where
 }
 
 #[duplicate_item(
-    op    op_f    TensorOpAPI    ;
-   [neg] [neg_f] [TensorNegAPI];
-   [not] [not_f] [TensorNotAPI];
-   [positive] [positive_f] [TensorPositiveAPI];
+    op    op_f    TensorOpAPI    method_doc    method_f_doc    ;
+   [neg] [neg_f] [TensorNegAPI] [r#"Method form of element-wise negation.
+
+See also [`neg`]."#] [r#"Fallible method form of element-wise negation.
+
+See also [`neg`]."#];
+   [not] [not_f] [TensorNotAPI] [r#"Method form of the element-wise logical or bitwise complement.
+
+See also [`not`]."#] [r#"Fallible method form of the element-wise logical or bitwise complement.
+
+See also [`not`]."#];
+   [positive] [positive_f] [TensorPositiveAPI] [r#"Method form of element-wise positive.
+
+See also [`positive`]."#] [r#"Fallible method form of element-wise positive.
+
+See also [`positive`]."#];
 )]
 impl<S, D> TensorBase<S, D>
 where
     D: DimAPI,
 {
+    #[doc = method_f_doc]
     pub fn op_f(&self) -> Result<<&Self as TensorOpAPI>::Output>
     where
         for<'a> &'a Self: TensorOpAPI,
@@ -80,6 +327,7 @@ where
         op_f(self)
     }
 
+    #[doc = method_doc]
     pub fn op(&self) -> <&Self as TensorOpAPI>::Output
     where
         for<'a> &'a Self: TensorOpAPI,

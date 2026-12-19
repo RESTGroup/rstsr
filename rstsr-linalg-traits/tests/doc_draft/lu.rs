@@ -80,7 +80,7 @@ fn panic_message<F: FnOnce()>(f: F) -> String {
     std::panic::set_hook(Box::new(|_| {}));
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
     std::panic::set_hook(prev);
-    let payload = caught.err().expect("the call must panic");
+    let payload = caught.expect_err("the call must panic");
     if let Some(s) = payload.downcast_ref::<&str>() {
         (*s).to_owned()
     } else if let Some(s) = payload.downcast_ref::<String>() {
@@ -147,6 +147,17 @@ macro_rules! check_lu_stack_col {
         }
     }};
 }
+
+/// `f64` tensor on OpenBLAS with dynamic dims.
+type OpenF64IxD = Tensor<f64, DeviceOpenBLAS, IxD>;
+/// `usize` tensor on OpenBLAS with dynamic dims.
+type OpenUsizeIxD = Tensor<usize, DeviceOpenBLAS, IxD>;
+/// `f64` 2-D tensor on OpenBLAS with static dims.
+type OpenF64Ix2 = Tensor<f64, DeviceOpenBLAS, Ix2>;
+/// `usize` 1-D tensor on OpenBLAS with static dims.
+type OpenUsizeIx1 = Tensor<usize, DeviceOpenBLAS, Ix1>;
+/// `lu` result with unpermuted `p` on OpenBLAS with dynamic dims.
+type OpenLuIxD = LuResult<Option<OpenUsizeIxD>, OpenF64IxD, OpenF64IxD>;
 
 mod doc_lu {
     use super::*;
@@ -220,7 +231,7 @@ mod doc_lu {
         assert!(rt::allclose(&pl, &pl_expected, Some(1e-12)), "P L != L[P]");
         assert!(rt::allclose(
             &a,
-            &rt::asarray((vec![0.0_f64, 2.0, 1.0, 1.0, 0.0, 2.0, 2.0, 1.0, 0.0], [3, 3].c(), &device)),
+            rt::asarray((vec![0.0_f64, 2.0, 1.0, 1.0, 0.0, 2.0, 2.0, 1.0, 0.0], [3, 3].c(), &device)),
             Some(1e-12)
         ));
     }
@@ -452,7 +463,7 @@ mod doc_lu {
         assert!(rt::allclose(&r_mut.l, &expected.l, Some(1e-12)));
         assert!(rt::allclose(&r_mut.u, &expected.u, Some(1e-12)));
         println!("mutable input after `lu` (packed LU, scratch):\n{a_mut}");
-        assert!(rt::allclose(&a_mut, &rt::asarray((vec![2.0_f64, 0.0, 0.5, 2.0], [2, 2].c(), &row)), Some(1e-12)));
+        assert!(rt::allclose(&a_mut, rt::asarray((vec![2.0_f64, 0.0, 0.5, 2.0], [2, 2].c(), &row)), Some(1e-12)));
 
         // off-order mutable input: left untouched, outputs fresh
         let mut off = rt::asarray((vec![2.0_f64, 4.0, 1.0, 3.0], [2, 2].f(), &row));
@@ -487,7 +498,7 @@ mod doc_lu {
         let r_mut_perm = rt::linalg::lu((a_mut_perm.view_mut(), true));
         assert!(r_mut_perm.p.is_none());
         assert!(rt::allclose(&(r_mut_perm.l.view() % r_mut_perm.u.view()), &a, Some(1e-12)));
-        assert!(rt::allclose(&a_mut_perm, &rt::asarray((vec![2.0_f64, 0.0, 0.5, 2.0], [2, 2].c(), &row)), Some(1e-12)));
+        assert!(rt::allclose(&a_mut_perm, rt::asarray((vec![2.0_f64, 0.0, 0.5, 2.0], [2, 2].c(), &row)), Some(1e-12)));
         let r_ro_perm = rt::linalg::lu((&a, true));
         assert!(r_ro_perm.p.is_none());
         assert!(rt::allclose(&a, &expected_a, Some(1e-12)));
@@ -506,49 +517,29 @@ mod doc_lu {
 
         // generic `From<LuResult<P, L, U>> for (P, L, U)`: p stays an `Option`
         let factors = rt::linalg::lu(&a);
-        let (p_opt, l, u): (
-            Option<Tensor<usize, DeviceOpenBLAS, IxD>>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-        ) = factors.into();
+        let (p_opt, l, u): (Option<OpenUsizeIxD>, OpenF64IxD, OpenF64IxD) = factors.into();
         let p_opt = p_opt.expect("unpermuted factors carry `p`");
         assert_eq!(p_opt.to_vec(), vec![0, 1]);
         assert_eq!(format!("{l}"), "[[ 1 0]\n [ 0.5 1]]");
         assert_eq!(format!("{u}"), "[[ 2 0]\n [ 0 2]]");
 
         // public fields and `From<(P, L, U)>` build the result back
-        let rebuilt: LuResult<
-            Option<Tensor<usize, DeviceOpenBLAS, IxD>>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-        > = LuResult::from((Some(p_opt), l, u));
+        let rebuilt: OpenLuIxD = LuResult::from((Some(p_opt), l, u));
         assert!(rebuilt.p.is_some());
 
         // specialized `From<LuResult<Option<P>, L, U>> for (P, L, U)` unwraps `Some`
-        let (p, l, u): (
-            Tensor<usize, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-        ) = rebuilt.into();
+        let (p, l, u): (OpenUsizeIxD, OpenF64IxD, OpenF64IxD) = rebuilt.into();
         assert_eq!(p.to_vec(), vec![0, 1]);
         assert_eq!(format!("{l}"), "[[ 1 0]\n [ 0.5 1]]");
         assert_eq!(format!("{u}"), "[[ 2 0]\n [ 0 2]]");
 
         // generic conversion accepts the permuted (`p = None`) factors
         let permuted = rt::linalg::lu((&a, true));
-        let (p_none, pl, u): (
-            Option<Tensor<usize, DeviceOpenBLAS, IxD>>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-        ) = permuted.into();
+        let (p_none, pl, u): (Option<OpenUsizeIxD>, OpenF64IxD, OpenF64IxD) = permuted.into();
         assert!(p_none.is_none());
         assert_eq!(format!("{pl}"), "[[ 1 0]\n [ 0.5 1]]");
         assert_eq!(format!("{u}"), "[[ 2 0]\n [ 0 2]]");
-        let rebuilt_none: LuResult<
-            Option<Tensor<usize, DeviceOpenBLAS, IxD>>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-            Tensor<f64, DeviceOpenBLAS, IxD>,
-        > = LuResult::from((p_none, pl, u));
+        let rebuilt_none: OpenLuIxD = LuResult::from((p_none, pl, u));
         assert!(rebuilt_none.p.is_none());
 
         // specialized conversion to `(L, U)` is the permuted form
@@ -560,11 +551,7 @@ mod doc_lu {
         // specialized conversion to `(P, L, U)` panics when `p` is `None`
         let permuted = rt::linalg::lu((&a, true));
         let msg = panic_message(move || {
-            let _: (
-                Tensor<usize, DeviceOpenBLAS, IxD>,
-                Tensor<f64, DeviceOpenBLAS, IxD>,
-                Tensor<f64, DeviceOpenBLAS, IxD>,
-            ) = permuted.into();
+            let _: (OpenUsizeIxD, OpenF64IxD, OpenF64IxD) = permuted.into();
         });
         println!("(P, L, U) on permuted factors panics: {msg}");
         assert_eq!(msg, "LuResult: the factors are permuted (permute_l); convert to (L, U) instead");
@@ -619,11 +606,7 @@ mod doc_lu {
         let a: Tensor<f64, DeviceOpenBLAS, Ix2> =
             rt::asarray((vec![2.0_f64, 0.0, 1.0, 2.0], [2, 2].c(), &row)).into_dim::<Ix2>();
         let result = rt::linalg::lu(&a);
-        let (p, l, u): (
-            Tensor<usize, DeviceOpenBLAS, Ix1>,
-            Tensor<f64, DeviceOpenBLAS, Ix2>,
-            Tensor<f64, DeviceOpenBLAS, Ix2>,
-        ) = result.into();
+        let (p, l, u): (OpenUsizeIx1, OpenF64Ix2, OpenF64Ix2) = result.into();
         assert_eq!(p.to_vec(), vec![0, 1]);
         assert_eq!(format!("{:?} {:?} {:?}", p.shape(), l.shape(), u.shape()), "[2] [2, 2] [2, 2]");
         assert_eq!(format!("{l}"), "[[ 1 0]\n [ 0.5 1]]");

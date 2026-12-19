@@ -7,16 +7,19 @@ use crate::prelude_dev::*;
 
 /// Output of [`unique_counts`]: unique values and their multiplicities.
 ///
-/// Both fields are fresh 1-D tensors in the device default order (offset 0); `values`
-/// follows the [`unique_values`] ordering contract and `counts` is aligned with it.
-/// Converts into and from a plain `(values, counts)` tuple (both directions
-/// through [`From`]).
+/// As returned by [`unique_counts`], both fields are fresh 1-D tensors in the device default
+/// order (offset 0); `values` follows the [`unique_values`] ordering contract and `counts` is
+/// aligned with it. The fields are public and the conversions below perform no validation, so a
+/// hand-built value can violate that alignment. Converts into and from a plain `(values, counts)`
+/// tuple (both directions through [`From`]).
 pub struct UniqueCounts<T, B>
 where
     B: DeviceAPI<T> + DeviceRawAPI<usize>,
 {
-    /// Unique values (ascending for orderable dtypes; first-occurrence order for
-    /// complex — the [`unique_values`] ordering contract, including NaN/±0 handling).
+    /// Unique values, as returned by the function: ascending for the sorted-path dtypes,
+    /// first-occurrence order for complex dtypes and for the non-ascending CPU fallbacks
+    /// (`f16`/`bf16` off `DeviceCpuSerial`, and custom [`PartialEq`] types). See
+    /// [`unique_values`] for the full ordering contract, including NaN and ±0 handling.
     pub values: Tensor<T, B, IxD>,
     /// Multiplicity of each unique value, aligned with [`Self::values`].
     pub counts: Tensor<usize, B, IxD>,
@@ -42,8 +45,9 @@ where
 
 /// Output of [`unique_inverse`]: unique values and the inverse mapping.
 ///
-/// Both fields are fresh tensors in the device default order (offset 0):
-/// `values` is 1-D and `inverse_indices` has the input shape. `values` follows the
+/// As returned by [`unique_inverse`], both fields are fresh tensors in the device default order
+/// (offset 0): `values` is 1-D and `inverse_indices` has the input shape. The fields are public
+/// and the conversions below perform no validation. `values` follows the
 /// [`unique_values`] ordering contract; `inverse_indices` holds, for every input
 /// element in the visit sequence, the index of its unique entry (merged ±0 map to
 /// the single shared zero slot, which keeps the first-seen encoding; NaN entries are
@@ -54,8 +58,10 @@ pub struct UniqueInverse<T, B>
 where
     B: DeviceAPI<T> + DeviceRawAPI<usize>,
 {
-    /// Unique values (ascending for orderable dtypes; first-occurrence order for
-    /// complex — the [`unique_values`] ordering contract, including NaN/±0 handling).
+    /// Unique values, as returned by the function: ascending for the sorted-path dtypes,
+    /// first-occurrence order for complex dtypes and for the non-ascending CPU fallbacks
+    /// (`f16`/`bf16` off `DeviceCpuSerial`, and custom [`PartialEq`] types). See
+    /// [`unique_values`] for the full ordering contract, including NaN and ±0 handling.
     pub values: Tensor<T, B, IxD>,
     /// For every input element (in the device default-order visit sequence), the
     /// index of its unique entry; shape equals the input shape. NaN entries are
@@ -84,23 +90,24 @@ where
 
 /// Output of [`unique_all`].
 ///
-/// All four fields are fresh tensors in the device default order (offset 0):
-/// `values`, `indices` and `counts` are 1-D with the same length `u`, while
-/// `inverse_indices` has the input shape. `values` follows the [`unique_values`]
-/// ordering contract; `indices` holds flat visit positions of first occurrences;
-/// `inverse_indices` maps every visit position to its unique slot; `counts` is
-/// aligned with `values`. For orderable dtypes the finite ascending sequence is
-/// order-independent, while kept ±0 encoding, NaN tail order, `indices` and
-/// NaN/complex inverse slots follow the visit sequence; complex outputs follow
-/// first-occurrence visit order.
-/// Converts into and from a plain `(values, indices, inverse_indices,
-/// counts)` tuple (both directions through [`From`]).
+/// As returned by [`unique_all`], all four fields are fresh tensors in the device default order
+/// (offset 0): `values`, `indices` and `counts` are 1-D with the same length `u`, while
+/// `inverse_indices` has the input shape. The fields are public and the conversions below perform
+/// no validation. `values` follows the [`unique_values`] ordering contract; `indices` holds flat
+/// visit positions of first occurrences; `inverse_indices` maps every visit position to its
+/// unique slot; `counts` is aligned with `values`. For the sorted-path dtypes the finite ascending
+/// sequence is order-independent, while the kept ±0 encoding, the NaN tail order, `indices`, and
+/// the NaN and complex inverse slots follow the visit sequence; complex outputs and the
+/// non-ascending CPU fallbacks follow first-occurrence visit order. Converts into and from a plain
+/// `(values, indices, inverse_indices, counts)` tuple (both directions through [`From`]).
 pub struct UniqueAll<T, B>
 where
     B: DeviceAPI<T> + DeviceRawAPI<usize>,
 {
-    /// Unique values (ascending for orderable dtypes; first-occurrence order for
-    /// complex — the [`unique_values`] ordering contract, including NaN/±0 handling).
+    /// Unique values, as returned by the function: ascending for the sorted-path dtypes,
+    /// first-occurrence order for complex dtypes and for the non-ascending CPU fallbacks
+    /// (`f16`/`bf16` off `DeviceCpuSerial`, and custom [`PartialEq`] types). See
+    /// [`unique_values`] for the full ordering contract, including NaN and ±0 handling.
     pub values: Tensor<T, B, IxD>,
     /// First-occurrence flat index of each unique value (the visit position under
     /// the device default order); `values[j]` is the value at visit position
@@ -214,7 +221,7 @@ where
 
 /* #region unique_values */
 
-/// Returns the unique values of a tensor.
+/// Returns the unique values of the flattened tensor.
 ///
 /// See also [`unique_values`].
 pub fn unique_values_f<T, B, D>(tensor: impl TensorViewAPI<Type = T, Backend = B, Dim = D>) -> Result<Tensor<T, B, IxD>>
@@ -244,72 +251,61 @@ where
 ///   resolved by first occurrence. NaNs are distinct entries appended after all non-NaN values in
 ///   first-occurrence visit order, preserving their raw bits. Signed zeros (`+0.0`/`-0.0`) merge
 ///   into a single shared zero slot, keeping the first-seen raw encoding.
-/// - **Complex dtypes** (`c32`/`c64`) have no ascending order and return values in first-occurrence
+/// - **Complex dtypes** (`c32`/`c64`) are not sorted by `unique_*`: values follow first-occurrence
 ///   order over the visit sequence. Componentwise signed zeros merge keeping the first-seen
 ///   component bits; a NaN-bearing value (any NaN component) is unequal to every value including
 ///   itself, so each occurrence is a distinct entry in visit order.
-///
-/// For orderable dtypes the finite ascending sequence is value-defined and identical
-/// under both default orders, while the kept signed-zero encoding and NaN tail order
-/// follow the visit sequence. For complex dtypes the values sequence itself follows
-/// the visit sequence and may differ between [`RowMajor`] and [`ColMajor`].
+/// - **Non-ascending CPU fallbacks**: `f16`/`bf16` on every CPU device other than `DeviceCpuSerial`
+///   (`DeviceFaer` and the six CPU BLAS device crates, which share the rayon-backed implementation)
+///   and custom [`PartialEq`] types on every CPU device also return first-occurrence order over the
+///   visit sequence instead of ascending order.
 ///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// For orderable dtypes the finite ascending sequence is defined by value and is
-/// identical under both orders; the first-occurrence order for complex dtypes, and
-/// which signed-zero encoding is kept or which NaN payload appears where, follow the
-/// device default order — row-major under [`RowMajor`], column-major under
-/// [`ColMajor`] — and may differ between the two orders.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
 ///
 /// </div>
 ///
-/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
-///
-/// # Shapes, dtypes and backends
-///
-/// Inputs may have any rank and valid layout, including 0-D scalars, empty shapes,
-/// transposed, negative-stride, nonzero-offset, stepped and stride-0 broadcast
-/// views; an empty input returns a length-0 output. CPU devices cover `bool`, the ten
-/// signed/unsigned integer types through 64 bits, `f32`/`f64`, `f16`/`bf16`,
-/// `i128`/`u128`, the complex pairs and custom `PartialEq` types. CUDA/HIP support
-/// the 17 `CudaSortCmp` dtypes (`bool`, ten integer types through 64 bits,
-/// `f32`/`f64`, `f16`/`bf16`, `c32`/`c64`); `i128`/`u128` and custom `PartialEq`
-/// types are compile-time absent there with no runtime fallback. `f16`/`bf16` on
-/// CUDA/HIP match `DeviceCpuSerial` (ascending), while `DeviceFaer`/`DeviceOpenBLAS`
-/// currently return first-occurrence order for half/bf16. Half/bf16 coverage is
-/// device-only (`entry_develop`; no shared-row half cells).
-///
-/// # Costs and synchronization
-///
-/// CPU devices keep their existing unique implementation unchanged. On CUDA/HIP,
-/// `unique_values` gathers the visit order into device scratch, argsorts it, scans
-/// flags/totals, reads back one bounded count block (`8 * (grid + 1)` bytes, at most
-/// 2056 bytes, independent of `u`, never output-sized) and blocks once on the execution stream to
-/// validate `u`; `n == 0` performs no readback, sync or launch. The final direct-emit
-/// tail may still be in flight on return, so synchronize (or host-read) outputs before
-/// relying on them. Scratch is `O(n)` plus the shared argsort and, for complex, only
-/// `O(u)` prepass/second-argsort scratch (`first_pos` reused as `rank`; the `O(n)`
-/// inverse output is written directly once; no complex `O(n)` scratch); all device buffer
-/// allocations, kernel loads, and complex prepass/second argsort/rank occur before
-/// output guards, and pre-guard final-source scratch is released stream-ordered after
-/// the final emit. Orderable inputs use 5 device launches and complex inputs use 8 for
-/// both `unique_values` and `unique_all` (complex `unique_values` adds one launch over
-/// the former 7-launch route; `unique_all` keeps its former 8-launch count), with the
-/// same single readback and no added host sync; see
-/// [`OpUniqueAPI`] for the full route, direct
-/// validation order, cost and postcondition contract. There is no host fallback and
-/// no throughput claim.
+/// For orderable dtypes the finite ascending sequence is defined by value and is identical under
+/// both orders; the first-occurrence order for complex dtypes and for the non-ascending CPU
+/// fallbacks, which signed-zero encoding is kept, and which NaN payload appears where follow the
+/// device default order (row-major under [`RowMajor`], column-major under [`ColMajor`]) and may
+/// differ between the two orders. See [`order_semantics`](crate::order_semantics).
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
+/// - `tensor`: any tensor view of the element type `T` (owned, borrowed, or a view) of any rank and
+///   any valid layout, including 0-D scalars, empty shapes, transposed, negative-stride,
+///   nonzero-offset, stepped, and stride-0 broadcast views. It is read through its layout and never
+///   modified.
 ///
 /// # Returns
 ///
-/// - [`Tensor<T, B, IxD>`][`Tensor`]: unique values, 1-D.
+/// - [`Tensor<T, B, IxD>`][`Tensor`]: the unique values, 1-D; an empty input returns a length-0
+///   output.
+///
+/// # Device support
+///
+/// The CPU devices cover `bool`, the signed and unsigned integer types through 64 bits,
+/// `f32`/`f64`, `f16`/`bf16`, `i128`/`u128`, the complex pairs, and custom [`PartialEq`] types.
+/// CUDA and HIP cover 17 dtypes (`bool`, the ten integer types through 64 bits, `f32`/`f64`,
+/// `f16`/`bf16`, `c32`/`c64`); `i128`/`u128` and custom [`PartialEq`] types are compile-time absent
+/// there, with no runtime fallback. The non-ascending CPU fallbacks are listed above.
+///
+/// On CUDA/HIP the call reads back one bounded count block (at most 2056 bytes, independent of the
+/// unique count) and blocks once on the execution stream to validate that count; an empty input
+/// performs no readback, synchronization, or launch. The final emit may still be in flight when
+/// the call returns, so synchronize or host-read the outputs before relying on them. There is no
+/// host fallback. [`OpUniqueAPI`] owns the full route, the direct-call validation order, and the
+/// scratch contract.
+///
+/// # Panics
+///
+/// - Panics on any error returned by the device, for example an allocation failure.
+///
+/// For a fallible version, use [`unique_values_f`].
 ///
 /// # Examples
 ///
@@ -355,9 +351,9 @@ where
 ///
 /// Ordering note: on CUDA/HIP and `DeviceCpuSerial`, rstsr returns ascending order for
 /// orderable scalar dtypes (bool/integers/real floats, including CPU-only `i128`/`u128`,
-/// and half/bf16 on those backends); `DeviceFaer`/`DeviceOpenBLAS` currently return
-/// first-occurrence order for half/bf16 (see above). Complex uses first-occurrence
-/// order. This matches `numpy.unique` but not the array-api aliases
+/// and half/bf16 on those backends); every other CPU device (`DeviceFaer` and the CPU BLAS device
+/// crates) currently returns first-occurrence order for half/bf16 (see above). Complex uses
+/// first-occurrence order. This matches `numpy.unique` but not the array-api aliases
 /// (`numpy.unique_values`/`unique_all`/...), which since NumPy 2.3 do not
 /// guarantee an order. NaNs are distinct entries (parity with the array-api
 /// aliases, which pass `equal_nan=False`; differs from `numpy.unique`, which
@@ -407,14 +403,14 @@ where
         + DeviceCreationAnyAPI<usize>
         + OpUniqueAPI<T, D>,
 {
-    /// Returns the unique values of a tensor.
+    /// Returns the unique values of the flattened tensor.
     ///
     /// See also [`unique_values`].
     pub fn unique_values_f(&self) -> Result<Tensor<T, B, IxD>> {
         unique_values_f(self)
     }
 
-    /// Returns the unique values of a tensor.
+    /// Returns the unique values of the flattened tensor.
     ///
     /// See also [`unique_values`].
     pub fn unique_values(&self) -> Tensor<T, B, IxD> {
@@ -425,7 +421,7 @@ where
 
 /* #region unique_counts */
 
-/// Returns the unique values of a tensor and their counts.
+/// Returns the unique values of the flattened tensor and, for each, the number of times it appears.
 ///
 /// See also [`unique_counts`].
 pub fn unique_counts_f<T, B, D>(
@@ -452,35 +448,42 @@ where
 /// outputs are fresh default-order contiguous 1-D tensors with offset 0; 0-D and
 /// empty inputs are accepted (an empty input gives two length-0 outputs).
 ///
-/// `unique_counts` is derived from `unique_all` at the tensor level: it allocates all
-/// four output buffers transiently and returns `values` and `counts`, dropping
-/// `indices` and `inverse_indices`. Its device cost, bounded count readback, blocking
-/// sync and asynchronous tail therefore match [`unique_all`]; ordering, NaN/±0/
-/// complex, dtype and half/bf16 backend behavior match [`unique_values`]. See
-/// [`OpUniqueAPI`] for the full device contract.
-///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// For orderable dtypes the finite ascending sequence is defined by value and is
-/// identical under both orders; the kept ±0 encoding, NaN tail order and complex
-/// first-occurrence sequence (and therefore the aligned counts order) follow the
-/// device default order — row-major under [`RowMajor`], column-major under
-/// [`ColMajor`] — and may differ between the two orders.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
 ///
 /// </div>
 ///
-/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+/// For the sorted-path dtypes the finite ascending sequence is defined by value and is identical
+/// under both orders; the kept ±0 encoding, the NaN tail order, and the first-occurrence sequence
+/// of complex dtypes and of the non-ascending CPU fallbacks (and therefore the aligned counts
+/// order) follow the device default order and may differ between the two orders. See
+/// [`order_semantics`](crate::order_semantics).
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
+/// - `tensor`: any tensor view of the element type `T` (owned, borrowed, or a view); it is read
+///   through its layout and never modified.
 ///
 /// # Returns
 ///
 /// - [`UniqueCounts<T, B>`][`UniqueCounts`]: `values` (1-D) and `counts` (1-D, same length);
 ///   converts into a `(values, counts)` tuple and back through [`From`].
+///
+/// # Device support
+///
+/// The device contract is that of [`unique_all`]: the same dtype sets, the same bounded count
+/// readback and blocking synchronization on CUDA/HIP, and the same asynchronous tail. The two
+/// outputs of [`unique_all`] that this function does not return are allocated and dropped at the
+/// tensor level.
+///
+/// # Panics
+///
+/// - Panics on any error returned by the device, for example an allocation failure.
+///
+/// For a fallible version, use [`unique_counts_f`].
 ///
 /// # Examples
 ///
@@ -505,10 +508,41 @@ where
 /// # assert_eq!(format!("{}", counts), "[ 2 1 2]");
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// For a complex dtype the value sequence follows the first occurrence in the device default order,
+/// so the same logical matrix gives another sequence under the other order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # use num::Complex;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let c = |v: f64| Complex::new(v, 0.0);
+/// let a = rt::asarray((vec![c(0.), c(1.), c(0.), c(2.), c(0.), c(2.)], &device)).into_shape([2, 3]);
+/// let res = rt::unique_counts(&a);
+/// println!("{}", res.values);
+/// // [ 0+0i 1+0i 2+0i]
+/// println!("{}", res.counts);
+/// // [ 3 1 2]
+/// # assert_eq!(format!("{}", res.values), "[ 0+0i 1+0i 2+0i]");
+/// # assert_eq!(format!("{}", res.counts), "[ 3 1 2]");
+/// #
+/// device.set_default_order(ColMajor);
+/// let a = rt::asarray((vec![c(0.), c(2.), c(1.), c(0.), c(0.), c(2.)], &device)).into_shape([2, 3]);
+/// let res = rt::unique_counts(&a);
+/// println!("{}", res.values);
+/// // [ 0+0i 2+0i 1+0i]
+/// println!("{}", res.counts);
+/// // [ 3 2 1]
+/// # assert_eq!(format!("{}", res.values), "[ 0+0i 2+0i 1+0i]");
+/// # assert_eq!(format!("{}", res.counts), "[ 3 2 1]");
+/// ```
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `unique_counts(x, /)` ([`unique_counts`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.unique_counts.html))
-/// - NumPy: `numpy.unique(x, return_counts=True)`
+/// - NumPy: `numpy.unique(x, return_counts=True)` ([`numpy.unique`](https://numpy.org/doc/stable/reference/generated/numpy.unique.html))
 /// - RSTSR: `rt::unique_counts(tensor)`
 ///
 /// # See also
@@ -555,14 +589,16 @@ where
         + DeviceCreationAnyAPI<usize>
         + OpUniqueAPI<T, D>,
 {
-    /// Returns the unique values of a tensor and their counts.
+    /// Returns the unique values of the flattened tensor and, for each, the number of times it
+    /// appears.
     ///
     /// See also [`unique_counts`].
     pub fn unique_counts_f(&self) -> Result<UniqueCounts<T, B>> {
         unique_counts_f(self)
     }
 
-    /// Returns the unique values of a tensor and their counts.
+    /// Returns the unique values of the flattened tensor and, for each, the number of times it
+    /// appears.
     ///
     /// See also [`unique_counts`].
     pub fn unique_counts(&self) -> UniqueCounts<T, B> {
@@ -573,7 +609,8 @@ where
 
 /* #region unique_inverse */
 
-/// Returns the unique values of a tensor and the inverse mapping.
+/// Returns the unique values of the flattened tensor and, for every input element, the index of its
+/// unique entry.
 ///
 /// See also [`unique_inverse`].
 pub fn unique_inverse_f<T, B, D>(
@@ -607,35 +644,42 @@ where
 /// `values` and the inverse slots therefore follow the dtype ordering contract of
 /// [`unique_values`].
 ///
-/// `unique_inverse` is derived from `unique_all` at the tensor level: it allocates
-/// all four output buffers transiently and returns `values` and `inverse_indices`,
-/// dropping `indices` and `counts`. Its device cost, bounded count readback, blocking
-/// sync and asynchronous tail match [`unique_all`]; dtype and half/bf16 backend
-/// behavior match [`unique_values`]. See
-/// [`OpUniqueAPI`] for the full device contract.
-///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// For orderable dtypes the finite ascending sequence of `values` is defined by
-/// value and is identical under both orders; the kept ±0 encoding, NaN slots,
-/// complex first-occurrence slots and the memory arrangement of `inverse_indices`
-/// follow the device default order — row-major under [`RowMajor`], column-major
-/// under [`ColMajor`] — and may differ between the two orders.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
 ///
 /// </div>
 ///
-/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+/// For the sorted-path dtypes the finite ascending sequence of `values` is defined by value and is
+/// identical under both orders; the kept ±0 encoding, the NaN slots, the first-occurrence slots of
+/// complex dtypes and of the non-ascending CPU fallbacks, and the memory arrangement of
+/// `inverse_indices` follow the device default order and may differ between the two orders. See
+/// [`order_semantics`](crate::order_semantics).
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
+/// - `tensor`: any tensor view of the element type `T` (owned, borrowed, or a view); it is read
+///   through its layout and never modified.
 ///
 /// # Returns
 ///
 /// - [`UniqueInverse<T, B>`][`UniqueInverse`]: `values` (1-D) and `inverse_indices` (input's
 ///   shape); converts into a `(values, inverse_indices)` tuple and back through [`From`].
+///
+/// # Device support
+///
+/// The device contract is that of [`unique_all`]: the same dtype sets, the same bounded count
+/// readback and blocking synchronization on CUDA/HIP, and the same asynchronous tail. The two
+/// outputs of [`unique_all`] that this function does not return are allocated and dropped at the
+/// tensor level.
+///
+/// # Panics
+///
+/// - Panics on any error returned by the device, for example an allocation failure.
+///
+/// For a fallible version, use [`unique_inverse_f`].
 ///
 /// # Examples
 ///
@@ -656,11 +700,45 @@ where
 /// # assert_eq!(format!("{}", inverse_indices), "[ 1 0 1]");
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// For a complex dtype the unique slots follow the first occurrence in the device default order, so
+/// the same logical matrix gives another slot mapping under the other order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # use num::Complex;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let c = |v: f64| Complex::new(v, 0.0);
+/// let a = rt::asarray((vec![c(0.), c(1.), c(0.), c(2.), c(0.), c(2.)], &device)).into_shape([2, 3]);
+/// let res = rt::unique_inverse(&a);
+/// println!("{}", res.values);
+/// // [ 0+0i 1+0i 2+0i]
+/// println!("{}", res.inverse_indices);
+/// // [[ 0 1 0]
+/// //  [ 2 0 2]]
+/// # assert_eq!(format!("{}", res.values), "[ 0+0i 1+0i 2+0i]");
+/// # assert_eq!(format!("{}", res.inverse_indices), "[[ 0 1 0]\n [ 2 0 2]]");
+/// #
+/// device.set_default_order(ColMajor);
+/// let a = rt::asarray((vec![c(0.), c(2.), c(1.), c(0.), c(0.), c(2.)], &device)).into_shape([2, 3]);
+/// let res = rt::unique_inverse(&a);
+/// println!("{}", res.values);
+/// // [ 0+0i 2+0i 1+0i]
+/// println!("{}", res.inverse_indices);
+/// // [[ 0 2 0]
+/// //  [ 1 0 1]]
+/// # assert_eq!(format!("{}", res.values), "[ 0+0i 2+0i 1+0i]");
+/// # assert_eq!(format!("{}", res.inverse_indices), "[[ 0 2 0]\n [ 1 0 1]]");
+/// ```
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `unique_inverse(x, /)` ([`unique_inverse`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.unique_inverse.html))
-/// - NumPy: `numpy.unique(x, return_inverse=True)` — NumPy flattens `inverse_indices`; the
-///   array-api standard keeps the input shape (rstsr follows the standard).
+/// - NumPy: `numpy.unique(x, return_inverse=True)` ([`numpy.unique`](https://numpy.org/doc/stable/reference/generated/numpy.unique.html));
+///   with `axis=None`, NumPy 2.x reshapes `inverse_indices` to the input shape, like the array-api
+///   standard and rstsr.
 /// - RSTSR: `rt::unique_inverse(tensor)`
 ///
 /// # See also
@@ -707,14 +785,16 @@ where
         + DeviceCreationAnyAPI<usize>
         + OpUniqueAPI<T, D>,
 {
-    /// Returns the unique values of a tensor and the inverse mapping.
+    /// Returns the unique values of the flattened tensor and, for every input element, the index of
+    /// its unique entry.
     ///
     /// See also [`unique_inverse`].
     pub fn unique_inverse_f(&self) -> Result<UniqueInverse<T, B>> {
         unique_inverse_f(self)
     }
 
-    /// Returns the unique values of a tensor and the inverse mapping.
+    /// Returns the unique values of the flattened tensor and, for every input element, the index of
+    /// its unique entry.
     ///
     /// See also [`unique_inverse`].
     pub fn unique_inverse(&self) -> UniqueInverse<T, B> {
@@ -750,70 +830,56 @@ where
 }
 
 /// Returns the unique values, first-occurrence flat indices, the inverse mapping,
-/// and multiplicities. The four outputs are produced by one `unique_all` device
-/// call; on CUDA/HIP that call uses multiple device passes (gather, argsort, flags,
-/// scan, orderable emit or complex prepass/second argsort/rank/direct final emit) and
-/// one bounded count readback with a blocking host sync. The readback is not
-/// output-sized. It is not a single pass and is not host-synchronization-free for
-/// nonempty inputs. `n == 0` performs no readback, sync or launch. The final
-/// direct-emit tail may still be in flight on return, so synchronize
-/// or host-read outputs before relying on them. Ordering, NaN/±0, complex, dtype and
-/// half/bf16 backend behavior match [`unique_values`]; the full CUDA/HIP route, cost,
-/// scratch and direct-call contract are on
-/// [`OpUniqueAPI`].
+/// and multiplicities of the flattened tensor.
 ///
-/// # Fields and layout
-///
-/// All four outputs are fresh default-order contiguous tensors with offset 0:
-/// `values`, `indices` and `counts` are 1-D with the same length `u` (the unique
-/// count), and `inverse_indices` has the input's shape with default-order contiguous
-/// strides. For every unique entry `j`, `values[j]` is the value at visit position
-/// `indices[j]` (its first occurrence), and `counts[j]` is its multiplicity; every
-/// input visit position `t` maps to `inverse_indices[t]`, and
-/// `values[inverse_indices[t]]` reconstructs that visit value. NaN entries are
-/// distinct; for orderable dtypes, merged ±0 map to the single shared zero slot,
-/// which keeps the first-seen encoding; for complex dtypes finite duplicates merge,
-/// componentwise signed zeros merge first-seen, and NaN-bearing entries stay
-/// distinct. 0-D and empty inputs are accepted (empty gives length-0
-/// `values`/`indices`/`counts` and an empty inverse with the input shape).
-///
-/// # Ordering and backends
-///
-/// For orderable dtypes the finite ascending sequence is value-defined and identical
-/// under both default orders, while kept ±0 encoding, NaN tail order, `indices` and
-/// NaN/complex inverse slots follow the device default-order visit sequence. For
-/// complex dtypes values, indices, counts order and inverse slots all follow
-/// first-occurrence visit order and may differ between [`RowMajor`] and [`ColMajor`].
-/// CPU and CUDA/HIP dtype sets match [`unique_values`]: the 17 CUDA/HIP types include
-/// `f16`/`bf16` and complex, while `i128`/`u128` and custom `PartialEq` types are
-/// CPU-only. `f16`/`bf16` on CUDA/HIP match `DeviceCpuSerial` (ascending), whereas
-/// `DeviceFaer`/`DeviceOpenBLAS` currently return first-occurrence order for
-/// half/bf16. Half/bf16 coverage is device-only (`entry_develop`; no shared-row half
-/// cells).
+/// For every unique entry `j`, `values[j]` is the value at visit position `indices[j]` (its first
+/// occurrence) and `counts[j]` is its multiplicity; every input visit position `t` maps to
+/// `inverse_indices[t]`, and `values[inverse_indices[t]]` reconstructs that visit value. NaN
+/// entries are distinct; for orderable dtypes merged ±0 map to the single shared zero slot, which
+/// keeps the first-seen encoding; for complex dtypes finite duplicates merge, componentwise signed
+/// zeros merge first-seen, and NaN-bearing entries stay distinct. 0-D and empty inputs are
+/// accepted (an empty input gives length-0 `values`, `indices` and `counts`, and an empty inverse
+/// with the input shape). [`UniqueAll`] owns the four fields and their layouts.
 ///
 /// <div class="warning">
 ///
 /// **Row/Column Major Notice**
 ///
-/// For orderable dtypes the finite ascending sequence of `values` is defined by
-/// value and is identical under both orders; the kept ±0 encoding, NaN tail order,
-/// `indices` (flat position in the device default order), NaN/complex inverse slots,
-/// the complex first-occurrence sequence and the memory arrangement of
-/// `inverse_indices` follow the device default order — row-major under [`RowMajor`],
-/// column-major under [`ColMajor`] — and may differ between the two orders.
+/// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of device.
 ///
 /// </div>
 ///
-/// See [`order_semantics`](crate::order_semantics) for the two device default orders.
+/// For the sorted-path dtypes the finite ascending sequence of `values` is defined by value and is
+/// identical under both orders; the kept ±0 encoding, the NaN tail order, `indices` (a flat
+/// position in the device default order), the NaN and complex inverse slots, the first-occurrence
+/// sequence of complex dtypes and of the non-ascending CPU fallbacks, and the memory arrangement
+/// of `inverse_indices` follow the device default order and may differ between the two orders. See
+/// [`order_semantics`](crate::order_semantics).
 ///
 /// # Parameters
 ///
-/// - `tensor`: [`&TensorAny<R, T, B, D>`](TensorAny): the input tensor.
+/// - `tensor`: any tensor view of the element type `T` (owned, borrowed, or a view); it is read
+///   through its layout and never modified.
 ///
 /// # Returns
 ///
 /// - [`UniqueAll<T, B>`][`UniqueAll`]: fields `values`, `indices`, `inverse_indices`, `counts`;
 ///   converts into a `(values, indices, inverse_indices, counts)` tuple and back through [`From`].
+///
+/// # Device support
+///
+/// The dtype sets and the CUDA/HIP synchronization contract are those of [`unique_values`]: one
+/// bounded count readback with a blocking host synchronization for a nonempty input, no readback,
+/// synchronization, or launch for an empty input, and a final emit that may still be in flight
+/// when the call returns, so synchronize or host-read the outputs before relying on them. The four
+/// outputs come from one device call; [`OpUniqueAPI`] owns the route, the scratch, and the
+/// direct-call contract.
+///
+/// # Panics
+///
+/// - Panics on any error returned by the device, for example an allocation failure.
+///
+/// For a fallible version, use [`unique_all_f`].
 ///
 /// # Examples
 ///
@@ -840,15 +906,62 @@ where
 /// # assert_eq!(format!("{}", counts), "[ 1 2]");
 /// ```
 ///
+/// ## Difference between [`RowMajor`] and [`ColMajor`]
+///
+/// For an orderable dtype the value sequence stays ascending, while `indices` holds flat positions
+/// in the device default order and therefore changes with the order:
+///
+/// ```rust
+/// # use rstsr::prelude::*;
+/// # let mut device = DeviceCpu::default();
+/// # device.set_default_order(RowMajor);
+/// let a = rt::tensor_from_nested!([[1, 2], [3, 1]], &device);
+/// let res = rt::unique_all(&a);
+/// println!("{}", res.values);
+/// // [ 1 2 3]
+/// println!("{}", res.indices);
+/// // [ 0 1 2]
+/// println!("{}", res.inverse_indices);
+/// // [[ 0 1]
+/// //  [ 2 0]]
+/// println!("{}", res.counts);
+/// // [ 2 1 1]
+/// # assert_eq!(format!("{}", res.values), "[ 1 2 3]");
+/// # assert_eq!(format!("{}", res.indices), "[ 0 1 2]");
+/// # assert_eq!(format!("{}", res.inverse_indices), "[[ 0 1]\n [ 2 0]]");
+/// # assert_eq!(format!("{}", res.counts), "[ 2 1 1]");
+/// #
+/// device.set_default_order(ColMajor);
+/// let a = rt::tensor_from_nested!([[1, 2], [3, 1]], &device);
+/// let res = rt::unique_all(&a);
+/// println!("{}", res.values);
+/// // [ 1 2 3]
+/// println!("{}", res.indices);
+/// // [ 0 2 1]
+/// println!("{}", res.inverse_indices);
+/// // [[ 0 1]
+/// //  [ 2 0]]
+/// println!("{}", res.counts);
+/// // [ 2 1 1]
+/// # assert_eq!(format!("{}", res.values), "[ 1 2 3]");
+/// # assert_eq!(format!("{}", res.indices), "[ 0 2 1]");
+/// # assert_eq!(format!("{}", res.inverse_indices), "[[ 0 1]\n [ 2 0]]");
+/// # assert_eq!(format!("{}", res.counts), "[ 2 1 1]");
+/// ```
+///
 /// # Notes of API accordance
 ///
 /// - Array-API: `unique_all(x, /)` returning a namedtuple with fields
 ///   `values`, `indices`, `inverse_indices`, `counts`
 ///   ([`unique_all`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.unique_all.html))
-/// - NumPy: `numpy.unique(x, return_index=True, return_inverse=True, return_counts=True)` — NumPy's
-///   `indices` refer to the *sorted* unique sequence; rstsr refers to the first-occurrence
-///   sequence.
+/// - NumPy: `numpy.unique(x, return_index=True, return_inverse=True, return_counts=True)` ([`numpy.unique`](https://numpy.org/doc/stable/reference/generated/numpy.unique.html));
+///   NumPy's `return_index` positions are the first occurrences in the flattened input, which is
+///   also what `indices` holds here.
 /// - RSTSR: `rt::unique_all(tensor)`
+///
+/// NumPy returns the auxiliary outputs only on request and adds `axis`, `equal_nan`, and `sorted`;
+/// rstsr always returns all four fields, has no `axis`, and places NaN entries after the finite
+/// values without an `equal_nan` option.
 ///
 /// # See also
 ///
@@ -894,14 +1007,16 @@ where
         + DeviceCreationAnyAPI<usize>
         + OpUniqueAPI<T, D>,
 {
-    /// Returns the unique values of a tensor with all auxiliary fields.
+    /// Returns the unique values, first-occurrence flat indices, the inverse mapping, and
+    /// multiplicities of the flattened tensor.
     ///
     /// See also [`unique_all`].
     pub fn unique_all_f(&self) -> Result<UniqueAll<T, B>> {
         unique_all_f(self)
     }
 
-    /// Returns the unique values of a tensor with all auxiliary fields.
+    /// Returns the unique values, first-occurrence flat indices, the inverse mapping, and
+    /// multiplicities of the flattened tensor.
     ///
     /// See also [`unique_all`].
     pub fn unique_all(&self) -> UniqueAll<T, B> {
@@ -912,7 +1027,7 @@ where
 
 /* #region isin */
 
-/// Element membership of `x1` in `x2`.
+/// Calculates the element-wise membership of `x1` in `x2`.
 ///
 /// See also [`isin`].
 pub fn isin_f<T, B, D1, D2>(
@@ -941,52 +1056,76 @@ where
     Tensor::new_f(storage, layout)
 }
 
-/// Calculates the element-wise membership of `x1` in `x2`: the output is
-/// `true` where an element of `x1` appears in `x2` (and inverted with
-/// `invert = true`). Output shape equals `x1`'s shape; `x2` may have any shape
-/// or rank, and the operands are never broadcast against each other. Membership
-/// is value equality, so a NaN (or NaN-bearing complex) element is never a
-/// member, even of a set containing NaN (NumPy parity).
+/// Calculates the element-wise membership of `x1` in `x2`.
 ///
-/// The result is a fresh `bool` tensor in the device default order with offset
-/// 0; it never inherits either input's layout. 0-D and empty `x1` shapes are
-/// preserved. CUDA/HIP direct device-trait calls accept huge-empty shapes without
-/// multiplying dimensions; CPU direct calls and tensor construction (including
-/// this API) require a representable checked size. Membership is
-/// order-independent: the logical output values are identical under both default
-/// orders.
+/// The output is `true` where an element of `x1` appears in `x2`, and the complement of that
+/// result with `invert = true`. The output shape equals the shape of `x1`; `x2` may have any shape
+/// or rank, and the operands are never broadcast against each other. Membership is value equality
+/// (not bitwise equality, and not equality in any sorted order):
 ///
-/// This function behaves identically under [`RowMajor`] and [`ColMajor`] device
-/// default orders. (Only the memory arrangement of the new tensor follows the
-/// device default order.)
+/// - `bool` and integer types compare with ordinary `==`; extreme values (`MIN`/`MAX`, unsigned
+///   `MAX`) are exact.
+/// - `f32` and `f64` compare with IEEE `==`: `+0.0` equals `-0.0`, `+inf` equals only `+inf`
+///   (`-inf` only `-inf`), finite values and subnormals compare by value, and any NaN is unequal to
+///   everything, including itself. A NaN element of `x1` is therefore never a member, even when
+///   `x2` contains NaN.
+/// - `f16` and `bf16` are promoted exactly to `f32` and compared there, with the same rules.
+///   Subnormal and NaN handling on CUDA/HIP follows the device kernels; no portable flush-to-zero
+///   guarantee is made.
+/// - `Complex<f32>` and `Complex<f64>` compare componentwise with IEEE `==`: components `±0` are
+///   equal, infinities compare only with the same-sign infinity per component, and a value is
+///   NaN-bearing when either component is NaN. A NaN-bearing value is never a member, even of an
+///   `x2` containing NaN-bearing values.
+///
+/// `x2` is treated as a set: duplicate values, duplicate NaNs, and unsorted order do not affect
+/// the result. `invert = true` complements the membership result once, including for NaN elements
+/// and for an empty `x2`; it does not define a different membership relation. Only the boolean
+/// output is defined: nothing is promised about NaN payloads, signaling behavior, or sign bits,
+/// there is no way to distinguish `+0.0` from `-0.0` in the result, and there is no `equal_nan`
+/// option.
+///
+/// Logical values are identical under [`RowMajor`] and [`ColMajor`]; the memory layout of a newly
+/// allocated result follows the device default order.
 ///
 /// # Parameters
 ///
 /// - `x1`: [`&TensorAny<R, T, B, D>`](TensorAny): the values to test, of any rank (including 0-D)
 ///   and any valid layout.
-/// - `x2`: [`&TensorAny<R, T, B, D>`](TensorAny): the membership set, of any shape and rank
+/// - `x2`: [`&TensorAny<R2, T, B, D2>`](TensorAny): the membership set, of any shape and rank
 ///   (including 0-D and empty). Its shape does not affect the output shape, it is not broadcast
 ///   against `x1`, and repeated or unsorted entries do not change the result.
 /// - `invert`: required positional `bool`; if `true`, returns the complement of the membership
-///   result (applied once to the final result). It has no default.
+///   result. It has no default.
 ///
-/// There are no `assume_unique`, `kind`, `equal_nan`, `out` or axes arguments,
-/// and no scalar or array-like coercion: wrap a scalar or array-like value as a
-/// tensor (for example with [`asarray`](asarray()) or a 0-D tensor).
+/// Both inputs are read-only and may have any valid layout: contiguous, transposed, negative or
+/// stepped strides, nonzero offset, stride-0 broadcast, 0-D, and empty shapes. `x1` and `x2` may
+/// alias each other. `x1` is read directly through its layout and is not copied; `x2` is gathered
+/// into a flat buffer for the sorted membership route.
 ///
 /// # Returns
 ///
-/// - [`Tensor<bool, B, IxD>`][`Tensor`]
+/// - [`Tensor<bool, B, IxD>`][`Tensor`]: a fresh `bool` tensor with the shape of `x1`, offset 0,
+///   and a contiguous layout in the device default order; it never aliases an input and never
+///   inherits input strides. A 0-D `x1` gives a 0-D output with one `bool`, an empty `x1` keeps its
+///   shape with a zero-length buffer, and a nonempty `x1` with an empty `x2` gives an `x1`-shaped
+///   output filled with the constant `invert`.
 ///
-///   - Shape equals `x1.shape()`. A 0-D `x1` gives a 0-D output with one `bool`; a nonempty `x1`
-///     with empty `x2` gives an `x1`-shaped output filled with the constant `invert`.
-///   - Fresh storage with offset 0 and default-order contiguous layout `x1.shape().new_contig(None,
-///     device.default_order())`: C-contiguous under [`RowMajor`], F-contiguous under [`ColMajor`].
-///     The output never aliases an input and never inherits input strides or offset.
-///   - An empty `x1` (any zero dimension) preserves its shape with zero strides and a zero-length
-///     buffer; CUDA/HIP direct calls accept huge-empty shapes such as `[usize::MAX, 2, 0]` without
-///     multiplying dimensions. CPU direct calls and tensor construction require a representable
-///     checked size.
+/// # Device support
+///
+/// Both operands must have the same element type and the same device; there is no mixed-dtype
+/// support, no type promotion, and no automatic device transfer. The output is always `bool`.
+///
+/// - The CPU devices accept any supported `Clone + PartialEq` element type, including complex,
+///   `f16`/`bf16`, `i128`/`u128`, and user-defined types.
+/// - CUDA and HIP accept 17 dtypes: `bool`, the ten signed and unsigned integer types through 64
+///   bits, `f32`/`f64`, `f16`/`bf16`, and `Complex<f32>`/`Complex<f64>`. `i128`/`u128` and
+///   user-defined types are compile-time absent there, with no runtime fallback.
+///
+/// The public wrappers validate only that `x1` and `x2` are on the same device. On CUDA/HIP the
+/// call performs no blocking host-device transfer, no host synchronization, and no host readback;
+/// the direct-call validation order, the route, and the stream contract are on [`OpIsinAPI`]. The
+/// CPU direct traits stay lenient, and safe layouts remain the caller's precondition on every
+/// backend.
 ///
 /// # Examples
 ///
@@ -1001,141 +1140,6 @@ where
 /// # assert_eq!(format!("{}", rt::isin(&a, &b, false)), "[ false true false true]");
 /// ```
 ///
-/// # Value semantics
-///
-/// Membership is value equality (not bitwise equality, and not equality in any
-/// sorted order):
-///
-/// - `bool` and integer types compare with ordinary `==`; extreme values (`MIN`/`MAX`, unsigned
-///   `MAX`) are exact.
-/// - `f32` and `f64` compare with IEEE `==`: `+0.0` equals `-0.0`, `+inf` equals only `+inf`
-///   (`-inf` only `-inf`), finite values and subnormals compare by value, and any NaN is unequal to
-///   everything, including itself. A NaN element of `x1` is therefore never a member, even when
-///   `x2` contains NaN.
-/// - `f16` and `bf16` are promoted exactly to `f32` and compared there, with the same rules (`±0`
-///   equal, same-sign infinities equal, subnormals by value, NaN never a member). Subnormal and NaN
-///   handling on CUDA/HIP is measured hardware behavior, not a portable flush-to-zero guarantee.
-/// - `Complex<f32>` and `Complex<f64>` compare componentwise with IEEE `==`: components `±0` are
-///   equal, infinities compare only with the same-sign infinity per component, and a value is
-///   NaN-bearing when either component is NaN. A NaN-bearing value is never a member, even of an
-///   `x2` containing NaN-bearing values.
-///
-/// `x2` is treated as a set: duplicate values, duplicate NaNs and unsorted order
-/// do not affect the result. `invert = true` returns the complement of the
-/// membership result, applied once to the final boolean (including for NaN
-/// elements and for empty `x2`); it does not define a different membership
-/// relation. Only the boolean output is defined: nothing is promised about NaN
-/// payloads or signaling behavior, sign bits, or distinguishing `+0.0` from
-/// `-0.0`, and there is no `equal_nan` option.
-///
-/// # Dtypes
-///
-/// Both operands must have the same element type `T` and the same backend; there
-/// is no mixed-dtype support or type promotion, and no automatic device transfer
-/// (the operands must already be on the same device). The output is always
-/// `bool`.
-///
-/// - CPU devices: any supported `Clone + PartialEq` element type, including complex, `f16`/`bf16`,
-///   `i128`/`u128` and user-defined types.
-/// - CUDA/HIP: the 17 `CudaSortCmp` types — `bool`, the ten signed and unsigned integer types
-///   through 64 bits (`i8`/`i16`/`i32`/`i64`/`isize`, `u8`/`u16`/`u32`/`u64`/`usize`), `f32`/`f64`,
-///   `f16`/`bf16`, and `Complex<f32>`/`Complex<f64>`. Complex and half/bfloat16 types are supported
-///   both through this API and directly through [`OpIsinAPI`].
-///
-/// `i128`/`u128` and user-defined types are **compile-time absent** on CUDA/HIP
-/// (there is no [`OpIsinAPI`] implementation for them, so a call does not
-/// satisfy the trait bound; it is not a runtime `UnImplemented` error) and have
-/// no host fallback. The CPU devices retain them.
-///
-/// # Layouts and aliasing
-///
-/// Both inputs are read-only and may have any valid layout: C-contiguous,
-/// F-contiguous, transposed/permuted, negative or stepped strides, nonzero
-/// offset, stride-0 broadcast, 0-D, and empty shapes; CUDA/HIP direct calls also
-/// accept huge-empty shapes such as `[usize::MAX, 2, 0]` without multiplying
-/// dimensions. `x1` and `x2` may
-/// alias each other or point into the same allocation; the output is always
-/// fresh and never aliases an input. `x1` is read directly through its layout and
-/// is not materialized or copied; `x2` is gathered into a flat buffer for the
-/// sorted membership route (an `O(m)` scratch for `m = x2.size()`, with a
-/// broadcast `x2` expanded to its logical size `m`).
-///
-/// Malformed layouts are not repaired by hidden copies. Tensor-level calls with
-/// safe views always satisfy the direct-call preconditions; direct [`OpIsinAPI`]
-/// calls validate the layout as described below.
-///
-/// # Validation and device behavior
-///
-/// The public wrappers validate only that `x1` and `x2` are on the same device
-/// (`DeviceMismatch` otherwise). They do not validate layouts or shapes; valid
-/// tensor views always satisfy the direct-call layout preconditions.
-///
-/// Direct [`OpIsinAPI`] calls on CUDA/HIP validate the host-side metadata before
-/// any allocation or launch, in this order (the full contract, including error
-/// messages, is on [`OpIsinAPI`]):
-///
-/// 1. Shape/stride structure of `x1`, then `x2`: a length mismatch is `InvalidLayout`. Any zero
-///    dimension makes the input empty without multiplying dimensions, so CUDA/HIP direct calls
-///    accept huge-empty shapes; otherwise the shape product must fit `isize::MAX`
-///    (`InvalidLayout`).
-/// 2. Input offsets of `x1`, then `x2`: `offset > buffer length` is `InvalidLayout`. `offset ==
-///    buffer length` is accepted at this step: it is accepted for an empty input, and rejected by
-///    the bounds check for a readable 0-D input.
-/// 3. If `x1` is empty (`n1 == 0`), the call returns a zero-length output immediately, skipping
-///    stride-overlap, address-extent and bounds checks for both operands and reading no data.
-/// 4. For nonempty `x1`, stride-overlap and checked address range/bounds of `x1` are validated even
-///    when `x2` is empty: overlapping nonzero strides are `InvalidLayout` (shared message),
-///    stride-0 broadcasts are accepted, and the checked address range rejects an extent overflow or
-///    range outside `isize` (`InvalidLayout`), a negative minimum address (`ValueOutOfRange`,
-///    shared unprefixed error), and addresses above `buffer.len()` (`InvalidLayout`).
-/// 5. When `x1` is nonempty, `x2`'s stride-overlap and address range/bounds are validated only if
-///    `x2` is nonempty (`n2 > 0`); an empty `x2` skips them and is not read.
-///
-/// CUDA/HIP direct calls return `Err` rather than panicking on malformed layouts.
-/// Backend-originated messages are prefixed with the backend and the operand
-/// label (`isin x1` or `isin x2`); the shared stride-overlap message and the
-/// shared negative-minimum `ValueOutOfRange` keep their unprefixed forms.
-/// Allocation, compilation or launch failures propagate as `MemoryError` or the
-/// backend's mapped error, not as `InvalidLayout`: checked buffer byte-size
-/// overflow and out-of-memory map to `MemoryError`, while other driver allocation
-/// failures may surface as `DeviceError`. A valid layout with an enormous logical
-/// size (for example a huge stride-0 broadcast `x2`) can still fail at allocation
-/// when its scratch cannot be allocated. Alias inputs are accepted. The CPU direct
-/// traits remain lenient: they do not perform these host checks, and safe layouts
-/// remain the caller's precondition.
-///
-/// # Route, costs and streams
-///
-/// On CUDA/HIP, for nonempty `x1` and `x2` (`m > 0`), `x2` is gathered in the
-/// device default order into a flat buffer; when `m > 1` the buffer is sorted by
-/// value, and each `x1` element is located by binary search using the same
-/// comparator, with a NaN key handled before the search and a comparator-equality
-/// test deciding membership. `x2` is not deduplicated. The route reuses the
-/// device sort path and the lower-bound search primitive of [`searchsorted`],
-/// with no hash table, CUB/Thrust, host fallback or host readback. Launch counts
-/// are 0 for an empty `x1`, 1 for nonempty `x1` with empty `x2` (writing the
-/// constant `invert`), 2 for nonempty `x1` with `m == 1`, and 3 for nonempty
-/// `x1` with `m > 1`.
-///
-/// Work is `O(m)` gather, `O(m log^2 m)` sort comparisons and `O(n1 log m)`
-/// membership comparisons. Scratch consists of the `O(m)` gathered and sorted
-/// `x2` buffers, the sort's own long-tier transient scratch (`2m` values and `2m`
-/// `u64` positions when that tier applies), and an asynchronous `x1`
-/// layout-metadata upload of `16 * (rank1 + 1)` bytes when both operands are
-/// nonempty and `x1` has rank greater than zero, plus any transient gather
-/// metadata. The output is one fresh buffer.
-///
-/// Allocations and launches are issued on the execution stream; output ownership
-/// is recorded, and foreign-stream inputs are ordered only when actually read:
-/// with `n1 = x1.size()` and `m = x2.size()`, `x2` is read iff `n1 > 0 && m > 0`,
-/// and `x1` is read iff `n1 > 0 && m > 0` (it is not read when `x2` is empty).
-/// Transients are released in stream order, and inputs remain caller-owned. The
-/// call performs no blocking host-device transfer, no host synchronization and no
-/// host readback; only small layout metadata is uploaded asynchronously.
-/// First-use kernel compilation and cache lookup are host-side work, not a
-/// device synchronization. This is a correctness-first route; no throughput or
-/// optimality is claimed.
-///
 /// # Notes of API accordance
 ///
 /// - Array-API: `isin(x1, x2, /, *, invert=False)` (2025.12) ([`isin`](https://data-apis.org/array-api/latest/API_specification/generated/array_api.isin.html))
@@ -1149,16 +1153,17 @@ where
 /// and NumPy preserve `x1`'s shape and neither broadcasts `element` against
 /// `test_elements`: NumPy ravels both operands internally, while RSTSR treats
 /// `x2` as a set of any shape or rank. The array-api standard also returns
-/// `x1`'s shape, accepts scalar or array-like operands, and has no
+/// `x1`'s shape, accepts `array | int` operands (at least one of them an array), and has no
 /// `assume_unique`/`kind` parameters; it recommends integer dtypes, while RSTSR
 /// accepts any supported dtype (like NumPy). There is no `equal_nan` option;
-/// NaN is never a member (matching NumPy's default and the array-api standard).
+/// NaN is never a member, as in NumPy and in the array-api standard.
 ///
 /// # Panics
 ///
-/// - Panics if `x1` and `x2` are on different devices (`DeviceMismatch`). Since `isin` unwraps the
-///   fallible result, it can also panic on any other error returned by the backend or an
-///   allocation.
+/// - Panics if `x1` and `x2` are on different devices (`DeviceMismatch`); two instances of one
+///   device type with different default orders also count as different devices. Since `isin`
+///   unwraps the fallible result, it can also panic on any other error returned by the backend or
+///   an allocation.
 ///
 /// For a fallible version, use [`isin_f`]: it returns the same-device
 /// `DeviceMismatch` as well as any backend or allocation error instead of
@@ -1216,7 +1221,7 @@ where
         + DeviceCreationAnyAPI<bool>
         + OpIsinAPI<T, D1>,
 {
-    /// Element membership of `x1` in `x2`.
+    /// Calculates the element-wise membership of `x1` in `x2`.
     ///
     /// See also [`isin`].
     pub fn isin_f<D2>(
@@ -1230,7 +1235,7 @@ where
         isin_f(self, x2, invert)
     }
 
-    /// Element membership of `x1` in `x2`.
+    /// Calculates the element-wise membership of `x1` in `x2`.
     ///
     /// See also [`isin`].
     pub fn isin<D2>(

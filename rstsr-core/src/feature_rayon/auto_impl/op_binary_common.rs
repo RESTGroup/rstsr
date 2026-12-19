@@ -1,3 +1,5 @@
+//! Unary common math device impls for [`DeviceRayonAutoImpl`],
+//! the rayon-backed device alias used by `DeviceFaer` and the CPU BLAS crates.
 use crate::prelude_dev::*;
 use num::complex::ComplexFloat;
 use rstsr_dtype_traits::{DTypeIntoFloatAPI, ExtComplexFloat, ExtNum, ExtReal};

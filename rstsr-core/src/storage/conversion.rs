@@ -1,3 +1,4 @@
+//! Device transfer trait [`DeviceChangeAPI`] for moving tensors between devices.
 use crate::prelude_dev::*;
 
 /// Moves a tensor from the implementing device to `BOut`.

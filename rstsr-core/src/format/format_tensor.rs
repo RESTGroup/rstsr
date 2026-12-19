@@ -1,8 +1,13 @@
+//! Tensor formatting impls (`Display`, `LowerExp`, `UpperExp`, `Debug`), print
+//! limits, and the debug-print helper.
 use crate::prelude_dev::*;
 use core::fmt::{Debug, Display, LowerExp, UpperExp};
 use core::sync::atomic::AtomicUsize;
 
+/// Number of entries shown at each end of a truncated axis.
 pub static MIN_PRINT: AtomicUsize = AtomicUsize::new(3);
+/// Axis length limit that controls when a wide axis is shortened to its leading and trailing
+/// [`MIN_PRINT`] entries.
 pub static MAX_PRINT: AtomicUsize = AtomicUsize::new(8);
 
 /* #region display/lowerexp/upperexp print */
@@ -29,6 +34,7 @@ where
 
 /* #region debug print */
 
+/// Formats a host slice through `layout` with `Debug` element formatting and explicit print limits.
 pub fn print_vec_with_layout_debug<T, D>(
     fmt: &mut core::fmt::Formatter<'_>,
     vec: &[T],

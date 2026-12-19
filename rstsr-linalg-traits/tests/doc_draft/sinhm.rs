@@ -200,11 +200,11 @@ mod doc_sinhm {
 
         // the same three per-slice matrices in both orders
         let expected_slices = ["[[ 0 1]\n [ 0 0]]", "[[ 0 0]\n [ 0 0]]", "[[ 0 2]\n [ 0 0]]"];
-        for k in 0..3 {
+        for (k, expected) in expected_slices.into_iter().enumerate() {
             let rs = row.i((k, .., ..));
             let cs = col.i((.., .., k));
-            assert_eq!(format!("{rs}"), expected_slices[k]);
-            assert_eq!(format!("{cs}"), expected_slices[k]);
+            assert_eq!(format!("{rs}"), expected);
+            assert_eq!(format!("{cs}"), expected);
             assert_eq!(format!("{:?}", rs.shape()), "[2, 2]");
             assert_eq!(format!("{:?}", cs.shape()), "[2, 2]");
         }

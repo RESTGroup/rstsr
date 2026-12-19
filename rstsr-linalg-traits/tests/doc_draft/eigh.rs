@@ -55,7 +55,7 @@ mod doc_eigh {
         // invariants: `A v = v diag(w)`, orthonormal columns, input untouched
         assert_eigen_residual!(&a, v, w);
         assert_orthonormal!(&device, v);
-        assert!(rt::allclose(&a, &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&a, rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
 
         // an owned Faer input is consumed and produces fresh outputs
         let owned = rt::linalg::eigh(a.to_owned());
@@ -160,8 +160,8 @@ mod doc_eigh {
         assert!(rt::allclose(&binv3, &eye, Some(1e-12)), "type 3 is not inv(B)-orthonormal:\n{binv3}");
 
         // both generalized inputs are read-only
-        assert!(rt::allclose(&a, &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
-        assert!(rt::allclose(&b, &rt::asarray((vec![4.0_f64, 0.0, 0.0, 4.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&a, rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&b, rt::asarray((vec![4.0_f64, 0.0, 0.0, 4.0], [2, 2].c(), &device)), None));
     }
 
     #[test]
@@ -263,7 +263,7 @@ mod doc_eigh {
         // an immutable `a` leaves the input untouched and returns a fresh buffer
         assert!(rt::allclose(
             &a,
-            &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>(),
+            rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)).into_dim::<Ix2>(),
             None
         ));
         let v = standard.eigenvectors.into_owned();
@@ -377,7 +377,7 @@ mod doc_eigh {
 
         // immutable input: copied into a fresh buffer, input untouched
         let immutable = rt::linalg::eigh(&a);
-        assert!(rt::allclose(&a, &rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
+        assert!(rt::allclose(&a, rt::asarray((vec![2.0_f64, 1.0, 1.0, 2.0], [2, 2].c(), &device)), None));
         assert_eigen_residual!(&a, &immutable.eigenvectors, &immutable.eigenvalues);
 
         // tuple conversion, both directions

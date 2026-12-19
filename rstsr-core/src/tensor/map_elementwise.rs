@@ -6,6 +6,10 @@
 //! Naming: `mapv` passes elements by value (cloned), `mapi`/`mapvi` modify the
 //! tensor in place, and `mapb`/`mapvb` map two tensors (broadcast against each
 //! other) into a new one.
+//!
+//! The anchors are [`TensorAny::map`] (a new tensor), [`TensorAny::mapi`] (in
+//! place), and [`TensorAny::mapb`] (two tensors); every other entry point is a
+//! variant of one of them.
 
 use crate::prelude_dev::*;
 use core::mem::transmute;
@@ -20,8 +24,9 @@ where
     D: DimAPI,
     B: DeviceAPI<T>,
 {
-    /// Call `f` by reference on each element and create a new tensor with the
-    /// new values.
+    /// Map a `FnMut` function over every element, producing a new tensor.
+    ///
+    /// See also [`TensorAny::map_fnmut`].
     pub fn map_fnmut_f<'f, TOut>(&self, mut f: impl FnMut(&T) -> TOut + 'f) -> Result<Tensor<TOut, B, D>>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -43,13 +48,10 @@ where
 
     /// Map a `FnMut` function over every element, producing a new tensor.
     ///
-    /// Non-`Send` (`FnMut`) counterpart of [`TensorAny::map`], for
-    /// closures that capture non-thread-safe state; single-threaded devices
-    /// only.
+    /// Non-`Send` counterpart of [`TensorAny::map`], for closures that capture non-thread-safe
+    /// state; it is compile-time absent on the parallel devices.
     ///
-    /// # See also
-    ///
-    /// [`TensorAny::map`].
+    /// See also [`TensorAny::map`].
     pub fn map_fnmut<'f, TOut>(&self, f: impl FnMut(&T) -> TOut + 'f) -> Tensor<TOut, B, D>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -58,8 +60,9 @@ where
         self.map_fnmut_f(f).rstsr_unwrap()
     }
 
-    /// Call `f` by value on each element and create a new tensor with the new
-    /// values.
+    /// Map a by-value `FnMut` function over every element.
+    ///
+    /// See also [`TensorAny::mapv_fnmut`].
     pub fn mapv_fnmut_f<'f, TOut>(&self, mut f: impl FnMut(T) -> TOut + 'f) -> Result<Tensor<TOut, B, D>>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -71,13 +74,10 @@ where
 
     /// Map a by-value `FnMut` function over every element.
     ///
-    /// Non-`Send` (`FnMut`) counterpart of [`TensorAny::mapv`], for
-    /// closures that capture non-thread-safe state; single-threaded devices
-    /// only.
+    /// Non-`Send` counterpart of [`TensorAny::mapv`], for closures that capture non-thread-safe
+    /// state; it is compile-time absent on the parallel devices.
     ///
-    /// # See also
-    ///
-    /// [`TensorAny::mapv`].
+    /// See also [`TensorAny::mapv`].
     pub fn mapv_fnmut<'f, TOut>(&self, mut f: impl FnMut(T) -> TOut + 'f) -> Tensor<TOut, B, D>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -87,8 +87,9 @@ where
         self.map_fnmut_f(move |x| f(x.clone())).rstsr_unwrap()
     }
 
-    /// Modify the tensor in place by calling `f` by mutable reference on each
-    /// element.
+    /// Modify the tensor in place with a `FnMut` function.
+    ///
+    /// See also [`TensorAny::mapi_fnmut`].
     pub fn mapi_fnmut_f<'f>(&mut self, mut f: impl FnMut(&mut T) + 'f) -> Result<()>
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -114,13 +115,10 @@ where
 
     /// Modify the tensor in place with a `FnMut` function.
     ///
-    /// Non-`Send` (`FnMut`) counterpart of [`TensorAny::mapi`], for
-    /// closures that capture non-thread-safe state; single-threaded devices
-    /// only.
+    /// Non-`Send` counterpart of [`TensorAny::mapi`], for closures that capture non-thread-safe
+    /// state; it is compile-time absent on the parallel devices.
     ///
-    /// # See also
-    ///
-    /// [`TensorAny::mapi`].
+    /// See also [`TensorAny::mapi`].
     pub fn mapi_fnmut<'f>(&mut self, f: impl FnMut(&mut T) + 'f)
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -129,8 +127,9 @@ where
         self.mapi_fnmut_f(f).rstsr_unwrap()
     }
 
-    /// Modify the tensor in place by calling `f` by value on each
-    /// element.
+    /// Modify the tensor in place with a by-value `FnMut` function.
+    ///
+    /// See also [`TensorAny::mapvi_fnmut`].
     pub fn mapvi_fnmut_f<'f>(&mut self, mut f: impl FnMut(T) -> T + 'f) -> Result<()>
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -142,13 +141,10 @@ where
 
     /// Modify the tensor in place with a by-value `FnMut` function.
     ///
-    /// Non-`Send` (`FnMut`) counterpart of [`TensorAny::mapvi`], for
-    /// closures that capture non-thread-safe state; single-threaded devices
-    /// only.
+    /// Non-`Send` counterpart of [`TensorAny::mapvi`], for closures that capture non-thread-safe
+    /// state; it is compile-time absent on the parallel devices.
     ///
-    /// # See also
-    ///
-    /// [`TensorAny::mapvi`].
+    /// See also [`TensorAny::mapvi`].
     pub fn mapvi_fnmut<'f>(&mut self, f: impl FnMut(T) -> T + 'f)
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -168,6 +164,9 @@ where
     B: DeviceAPI<T>,
     T: Clone,
 {
+    /// Map a two-argument `FnMut` function over two tensors.
+    ///
+    /// See also [`TensorAny::mapb_fnmut`].
     pub fn mapb_fnmut_f<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,
@@ -211,13 +210,10 @@ where
 
     /// Map a two-argument `FnMut` function over two tensors.
     ///
-    /// Non-`Send` (`FnMut`) counterpart of [`TensorAny::mapb`], for
-    /// closures that capture non-thread-safe state; single-threaded devices
-    /// only.
+    /// Non-`Send` counterpart of [`TensorAny::mapb`], for closures that capture non-thread-safe
+    /// state; it is compile-time absent on the parallel devices.
     ///
-    /// # See also
-    ///
-    /// [`TensorAny::mapb`].
+    /// See also [`TensorAny::mapb`].
     pub fn mapb_fnmut<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,
@@ -234,6 +230,9 @@ where
         self.mapb_fnmut_f(other, f).rstsr_unwrap()
     }
 
+    /// Map a by-value two-argument `FnMut` function over two tensors.
+    ///
+    /// See also [`TensorAny::mapvb_fnmut`].
     pub fn mapvb_fnmut_f<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,
@@ -254,13 +253,10 @@ where
 
     /// Map a by-value two-argument `FnMut` function over two tensors.
     ///
-    /// Non-`Send` (`FnMut`) counterpart of [`TensorAny::mapvb`], for
-    /// closures that capture non-thread-safe state; single-threaded devices
-    /// only.
+    /// Non-`Send` counterpart of [`TensorAny::mapvb`], for closures that capture non-thread-safe
+    /// state; it is compile-time absent on the parallel devices.
     ///
-    /// # See also
-    ///
-    /// [`TensorAny::mapvb`].
+    /// See also [`TensorAny::mapvb`].
     pub fn mapvb_fnmut<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,
@@ -292,8 +288,9 @@ where
     D: DimAPI,
     B: DeviceAPI<T>,
 {
-    /// Call `f` by reference on each element and create a new tensor with the
-    /// new values.
+    /// Map a function over every element, producing a new tensor.
+    ///
+    /// See also [`TensorAny::map`].
     pub fn map_f<'f, TOut>(&self, f: impl Fn(&T) -> TOut + Send + Sync + 'f) -> Result<Tensor<TOut, B, D>>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -324,11 +321,22 @@ where
     ///
     /// # Parameters
     ///
-    /// - `f`: the element-wise mapping function.
+    /// - `f`: the element-wise mapping function `Fn(&T) -> TOut + Send + Sync`. The element visit
+    ///   order is not part of the contract, so a closure with side effects must not depend on it.
     ///
     /// # Returns
     ///
-    /// - [`Tensor<TOut, B, D>`][`Tensor`]: the mapped tensor (same shape).
+    /// - [`Tensor<TOut, B, D>`][`Tensor`]: a new owned tensor with the shape of `self`, whose dtype
+    ///   is the return type of `f`; it never aliases `self`. Its layout is the copy layout of the
+    ///   process-wide [`TensorIterOrder::default`] order (initially `K`, which keeps the axis
+    ///   arrangement of `self`) and does not follow the device default order.
+    ///
+    /// # Device support
+    ///
+    /// Available on `DeviceCpuSerial`, on `DeviceFaer` (which the `DeviceCpu` alias names under the
+    /// default `faer_as_default` feature), and on the CPU BLAS device crates, which share the
+    /// rayon-backed implementation of the closure-carrying elementwise operator. The CUDA and HIP
+    /// device crates do not implement it, so the call is compile-time absent there.
     ///
     /// # Examples
     ///
@@ -342,6 +350,20 @@ where
     /// // [[ 0 2 4]
     /// //  [ 6 8 10]]
     /// # assert_eq!(format!("{b}"), "[[ 0 2 4]\n [ 6 8 10]]");
+    /// ```
+    ///
+    /// The output dtype follows the return type of the closure:
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::arange((6, &device)).into_shape([2, 3]);
+    /// let c = a.map(|x| *x as f64 / 2.0);
+    /// println!("{c}");
+    /// // [[ 0 0.5 1]
+    /// //  [ 1.5 2 2.5]]
+    /// # assert_eq!(format!("{c}"), "[[ 0 0.5 1]\n [ 1.5 2 2.5]]");
     /// ```
     ///
     /// # Panics
@@ -362,6 +384,8 @@ where
     /// ## Variants of this function
     ///
     /// - [`TensorAny::map_f`]: fallible version.
+    /// - [`TensorAny::mapv`] / [`TensorAny::mapv_f`]: elements passed by value.
+    /// - [`TensorAny::map_fnmut`] / [`TensorAny::map_fnmut_f`]: `FnMut` (non-`Send`) closures.
     pub fn map<'f, TOut>(&self, f: impl Fn(&T) -> TOut + Send + Sync + 'f) -> Tensor<TOut, B, D>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -370,8 +394,9 @@ where
         self.map_f(f).rstsr_unwrap()
     }
 
-    /// Call `f` by value on each element and create a new tensor with the new
-    /// values.
+    /// Map a function over every element by value, producing a new tensor.
+    ///
+    /// See also [`TensorAny::mapv`].
     pub fn mapv_f<'f, TOut>(&self, f: impl Fn(T) -> TOut + Send + Sync + 'f) -> Result<Tensor<TOut, B, D>>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -381,26 +406,12 @@ where
         self.map_f(move |x| f(x.clone()))
     }
 
-    /// Map a function over every element by value, producing a new tensor;
-    /// see [`TensorAny::map`].
+    /// Map a function over every element by value, producing a new tensor.
     ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// # use rstsr::prelude::*;
-    /// # let mut device = DeviceCpu::default();
-    /// # device.set_default_order(RowMajor);
-    /// let a = rt::arange((6, &device)).into_shape([2, 3]);
-    /// let c = a.mapv(|x| x as f64 / 2.0);
-    /// println!("{c}");
-    /// // [[ 0 0.5 1]
-    /// //  [ 1.5 2 2.5]]
-    /// # assert_eq!(format!("{c}"), "[[ 0 0.5 1]\n [ 1.5 2 2.5]]");
-    /// ```
-    ///
-    /// # See also
-    ///
+    /// The closure receives a clone of each element, so `T` must be [`Clone`]; otherwise this is
     /// [`TensorAny::map`].
+    ///
+    /// See also [`TensorAny::map`].
     pub fn mapv<'f, TOut>(&self, f: impl Fn(T) -> TOut + Send + Sync + 'f) -> Tensor<TOut, B, D>
     where
         B: DeviceAPI<TOut> + DeviceCreationAnyAPI<TOut>,
@@ -410,8 +421,9 @@ where
         self.map_f(move |x| f(x.clone())).rstsr_unwrap()
     }
 
-    /// Modify the tensor in place by calling `f` by mutable reference on each
-    /// element.
+    /// Modify the tensor in place by mapping a function over every element.
+    ///
+    /// See also [`TensorAny::mapi`].
     pub fn mapi_f<'f>(&mut self, f: impl Fn(&mut T) + Send + Sync + 'f) -> Result<()>
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -435,8 +447,35 @@ where
         device.op_muta_func(self_raw_mut, &la, &mut f_inner)
     }
 
-    /// Modify the tensor in place by mapping a function over every element;
-    /// see [`TensorAny::map`].
+    /// Modify the tensor in place by mapping a function over every element.
+    ///
+    /// The closure receives each element by mutable reference; `self` keeps its shape, dtype and
+    /// layout, and nothing is allocated.
+    ///
+    /// This function behaves identically under [`RowMajor`] and [`ColMajor`] device default orders.
+    ///
+    /// # Parameters
+    ///
+    /// - `f`: the in-place mapping function `Fn(&mut T) + Send + Sync`. The element visit order is
+    ///   not part of the contract.
+    ///
+    /// # Returns
+    ///
+    /// - `()`: the tensor is modified in place.
+    ///
+    /// # Device support
+    ///
+    /// Available on `DeviceCpuSerial`, on `DeviceFaer` (which the `DeviceCpu` alias names under the
+    /// default `faer_as_default` feature), and on the CPU BLAS device crates, which share the
+    /// rayon-backed implementation of the closure-carrying elementwise operator. The CUDA and HIP
+    /// device crates do not implement it, so the call is compile-time absent there.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if `self` has a broadcasted layout, because writing through it would alias
+    ///   elements.
+    ///
+    /// For a fallible version, use [`TensorAny::mapi_f`].
     ///
     /// # Examples
     ///
@@ -454,7 +493,15 @@ where
     ///
     /// # See also
     ///
-    /// [`TensorAny::map`].
+    /// ## Related functions in RSTSR
+    ///
+    /// - [`TensorAny::map`]: a new tensor instead of in-place modification.
+    ///
+    /// ## Variants of this function
+    ///
+    /// - [`TensorAny::mapi_f`]: fallible version.
+    /// - [`TensorAny::mapvi`] / [`TensorAny::mapvi_f`]: elements passed by value.
+    /// - [`TensorAny::mapi_fnmut`] / [`TensorAny::mapi_fnmut_f`]: `FnMut` (non-`Send`) closures.
     pub fn mapi<'f>(&mut self, f: impl Fn(&mut T) + Send + Sync + 'f)
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -463,8 +510,9 @@ where
         self.mapi_f(f).rstsr_unwrap()
     }
 
-    /// Modify the tensor in place by calling `f` by value on each
-    /// element.
+    /// Modify the tensor in place by mapping a by-value function over every element.
+    ///
+    /// See also [`TensorAny::mapvi`].
     pub fn mapvi_f<'f>(&mut self, f: impl Fn(T) -> T + Send + Sync + 'f) -> Result<()>
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -474,12 +522,12 @@ where
         self.mapi_f(move |x| *x = f(x.clone()))
     }
 
-    /// Modify the tensor in place by mapping a by-value function over every
-    /// element; see [`TensorAny::map`] and [`TensorAny::mapi`].
+    /// Modify the tensor in place by mapping a by-value function over every element.
     ///
-    /// # See also
+    /// The closure receives a clone of each element and its result replaces the element, so `T`
+    /// must be [`Clone`]; otherwise this is [`TensorAny::mapi`].
     ///
-    /// [`TensorAny::map`].
+    /// See also [`TensorAny::mapi`].
     pub fn mapvi<'f>(&mut self, f: impl Fn(T) -> T + Send + Sync + 'f)
     where
         R: DataMutAPI<Data = <B as DeviceRawAPI<T>>::Raw>,
@@ -499,6 +547,9 @@ where
     B: DeviceAPI<T>,
     T: Clone,
 {
+    /// Map a two-argument function over the elements of two tensors.
+    ///
+    /// See also [`TensorAny::mapb`].
     pub fn mapb_f<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,
@@ -540,13 +591,105 @@ where
         Tensor::new_f(storage_c, lc)
     }
 
-    /// Map a two-argument function over the elements of two tensors
-    /// (broadcast against each other), producing a new tensor; see
-    /// [`TensorAny::map`].
+    /// Map a two-argument function over the elements of two tensors, producing a new tensor.
+    ///
+    /// The two tensors are broadcast against each other before the closure is applied, and the
+    /// closure receives the element of `self` and the element of `other` by reference. The output
+    /// dtype follows the return type of the closure.
+    ///
+    /// <div class="warning">
+    ///
+    /// **Row/Column Major Notice**
+    ///
+    /// This function behaves differently on default orders ([`RowMajor`] and [`ColMajor`]) of
+    /// device.
+    ///
+    /// </div>
+    ///
+    /// The broadcast rule follows the device default order: shapes are aligned from the last axis
+    /// under [`RowMajor`] and from the first axis under [`ColMajor`], so the same pair of shapes
+    /// can map, fail, or give another result shape under the other order. See
+    /// [`order_semantics`](crate::order_semantics).
+    ///
+    /// # Parameters
+    ///
+    /// - `other`: [`&TensorAny<R2, T2, B, D2>`](TensorAny): the second tensor; it must be on the
+    ///   same device as `self`.
+    /// - `f`: the element-wise mapping function `Fn(&T, &T2) -> TOut + Send + Sync`. The element
+    ///   visit order is not part of the contract.
+    ///
+    /// # Returns
+    ///
+    /// - [`Tensor<TOut, B, DOut>`][`Tensor`]: a new owned tensor with the broadcast shape and the
+    ///   dtype of the closure's return type. Its layout follows the binary-operation rule: the
+    ///   contiguous axes of the operands are kept and the remaining axes take the device default
+    ///   order.
+    ///
+    /// # Device support
+    ///
+    /// Available on `DeviceCpuSerial`, on `DeviceFaer` (which the `DeviceCpu` alias names under the
+    /// default `faer_as_default` feature), and on the CPU BLAS device crates, which share the
+    /// rayon-backed implementation of the closure-carrying elementwise operator. The CUDA and HIP
+    /// device crates do not implement it, so the call is compile-time absent there.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the two tensors are on different devices or their shapes are not
+    ///   broadcast-compatible.
+    ///
+    /// For a fallible version, use [`TensorAny::mapb_f`].
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::arange((6, &device)).into_shape([2, 3]);
+    /// let e = rt::full(([2, 3], 10, &device));
+    /// let f = a.mapb(&e, |x, y| x + y);
+    /// println!("{f}");
+    /// // [[ 10 11 12]
+    /// //  [ 13 14 15]]
+    /// # assert_eq!(format!("{f}"), "[[ 10 11 12]\n [ 13 14 15]]");
+    /// ```
+    ///
+    /// ## Difference between [`RowMajor`] and [`ColMajor`]
+    ///
+    /// A one-dimensional operand aligns with the last axis under [`RowMajor`] and with the first
+    /// axis under [`ColMajor`], so the same pair of shapes is accepted under one order and refused
+    /// under the other:
+    ///
+    /// ```rust
+    /// # use rstsr::prelude::*;
+    /// # let mut device = DeviceCpu::default();
+    /// # device.set_default_order(RowMajor);
+    /// let a = rt::arange((6, &device)).into_shape([2, 3]);
+    /// let b = rt::arange((3, &device));
+    /// let c = a.mapb(&b, |x, y| x + y);
+    /// println!("{c}");
+    /// // [[ 0 2 4]
+    /// //  [ 3 5 7]]
+    /// # assert_eq!(format!("{c}"), "[[ 0 2 4]\n [ 3 5 7]]");
+    ///
+    /// device.set_default_order(ColMajor);
+    /// let a = rt::arange((6, &device)).into_shape([2, 3]);
+    /// let b = rt::arange((3, &device));
+    /// // the leading axes 2 and 3 disagree, so the fallible form returns an error
+    /// assert!(a.mapb_f(&b, |x, y| x + y).is_err());
+    /// ```
     ///
     /// # See also
     ///
-    /// [`TensorAny::map`].
+    /// ## Related functions in RSTSR
+    ///
+    /// - [`TensorAny::map`]: the single-tensor mapping.
+    ///
+    /// ## Variants of this function
+    ///
+    /// - [`TensorAny::mapb_f`]: fallible version.
+    /// - [`TensorAny::mapvb`] / [`TensorAny::mapvb_f`]: elements passed by value.
+    /// - [`TensorAny::mapb_fnmut`] / [`TensorAny::mapb_fnmut_f`]: `FnMut` (non-`Send`) closures.
     pub fn mapb<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,
@@ -563,6 +706,9 @@ where
         self.mapb_f(other, f).rstsr_unwrap()
     }
 
+    /// Map a by-value two-argument function over the elements of two tensors.
+    ///
+    /// See also [`TensorAny::mapvb`].
     pub fn mapvb_f<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,
@@ -581,12 +727,12 @@ where
         self.mapb_f(other, move |x, y| f(x.clone(), y.clone()))
     }
 
-    /// Map a by-value two-argument function over the elements of two tensors;
-    /// see [`TensorAny::map`] and [`TensorAny::mapb`].
+    /// Map a by-value two-argument function over the elements of two tensors.
     ///
-    /// # See also
+    /// The closure receives clones of both elements, so `T` and `T2` must be [`Clone`]; otherwise
+    /// this is [`TensorAny::mapb`].
     ///
-    /// [`TensorAny::map`].
+    /// See also [`TensorAny::mapb`].
     pub fn mapvb<'f, R2, T2, D2, DOut, TOut>(
         &self,
         other: &TensorAny<R2, T2, B, D2>,

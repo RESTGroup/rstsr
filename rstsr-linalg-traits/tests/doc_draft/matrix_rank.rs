@@ -108,7 +108,8 @@ mod doc_matrix_rank {
         let r_default = rt::linalg::matrix_rank(&a);
         println!("default rank:\n{r_default}");
         assert_eq!(format!("{r_default}"), "2");
-        assert!(2.0 * f64::EPSILON < 1e-8);
+        let default_tol = 2.0 * f64::EPSILON;
+        assert!(default_tol < 1e-8);
         let r_none = rt::linalg::matrix_rank((&a, MatrixRankRtol::<f64, DeviceFaer>::default()));
         println!("enum default rank:\n{r_none}");
         assert_eq!(format!("{r_none}"), "2");
@@ -212,7 +213,8 @@ mod doc_matrix_rank {
         let r_default = rt::linalg::matrix_rank(&a);
         println!("default rank:\n{r_default}");
         assert_eq!(format!("{r_default}"), "2");
-        assert!(2.0 * f64::EPSILON < 1e-8);
+        let default_tol = 2.0 * f64::EPSILON;
+        assert!(default_tol < 1e-8);
         let r_none = rt::linalg::matrix_rank((&a, MatrixRankRtol::<f64, DeviceOpenBLAS>::default()));
         println!("enum default rank:\n{r_none}");
         assert_eq!(format!("{r_none}"), "2");
@@ -316,7 +318,9 @@ mod doc_matrix_rank {
         assert_eq!(format!("{}", 5000.0 * f64::EPSILON), "0.0000000000011102230246251565");
         println!("scale 2*eps:\n{}", 2.0 * f64::EPSILON);
         assert_eq!(format!("{}", 2.0 * f64::EPSILON), "0.0000000000000004440892098500626");
-        assert!(2.0 * f64::EPSILON < 1e-12 && 1e-12 < 5000.0 * f64::EPSILON);
+        let eps_two = 2.0 * f64::EPSILON;
+        let eps_scaled = 5000.0 * f64::EPSILON;
+        assert!(eps_two < 1e-12 && 1e-12 < eps_scaled);
 
         let r_default = rt::linalg::matrix_rank(&a);
         println!("default rank:\n{r_default}");
@@ -344,7 +348,9 @@ mod doc_matrix_rank {
         assert_eq!(format!("{}", 5000.0 * f64::EPSILON), "0.0000000000011102230246251565");
         println!("scale 2*eps:\n{}", 2.0 * f64::EPSILON);
         assert_eq!(format!("{}", 2.0 * f64::EPSILON), "0.0000000000000004440892098500626");
-        assert!(2.0 * f64::EPSILON < 1e-12 && 1e-12 < 5000.0 * f64::EPSILON);
+        let eps_two = 2.0 * f64::EPSILON;
+        let eps_scaled = 5000.0 * f64::EPSILON;
+        assert!(eps_two < 1e-12 && 1e-12 < eps_scaled);
 
         let r_default = rt::linalg::matrix_rank(&a);
         println!("default rank:\n{r_default}");

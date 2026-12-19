@@ -1,3 +1,5 @@
+//! Index-select, mask-index, and index-put device impls for [`DeviceRayonAutoImpl`],
+//! the rayon-backed device alias used by `DeviceFaer` and the CPU BLAS crates.
 use crate::prelude_dev::*;
 
 impl<T, D> DeviceIndexSelectAPI<T, D> for DeviceRayonAutoImpl

@@ -1088,7 +1088,7 @@ mod doc_qr {
         println!("{text}");
         assert_eq!(text, "[2, 2] [2, 2]");
         // `A = Q R`, and `Q` has orthonormal columns
-        assert!(rt::allclose(&rt::matmul(result.q.view(), result.r.view()), &a, Some(1e-12)));
+        assert!(rt::allclose(rt::matmul(result.q.view(), result.r.view()), &a, Some(1e-12)));
         let eye = rt::asarray((vec![1.0_f64, 0.0, 0.0, 1.0], [2, 2].c(), &device));
         assert!(rt::allclose(&(&result.q.t() % &result.q), &eye, Some(1e-12)));
     }

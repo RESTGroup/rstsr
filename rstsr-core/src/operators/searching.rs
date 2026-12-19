@@ -1,4 +1,4 @@
-//! Searchsorted operator trait and argument types.
+//! Searchsorted and nonzero operator traits, with the searchsorted argument types.
 
 #![allow(clippy::type_complexity)]
 
@@ -30,10 +30,10 @@ impl From<SearchSide> for bool {
 
 /// Searchsorted arguments: side and optional sorter permutation.
 ///
-/// `()` / `None` gives the defaults (`side = Left`, no sorter); a
-/// [`SearchSide`], a string (`"left"` / `"right"`), a sorter sequence, or a
-/// `(side, sorter)` tuple overrides individual fields. An invalid side string
-/// is `InvalidValue`; the conversion does not inspect the sorter.
+/// The accepted spellings are enumerated on [`searchsorted`], which owns the
+/// call-form contract; this type owns the fields, their defaults, and the sorter
+/// semantics. An invalid side string is `InvalidValue`; the conversion does not
+/// inspect the sorter.
 ///
 /// `sorter` must be a permutation of `0..x1.size()` that sorts `x1` ascending
 /// under [`ExtSortCmp`]; returned positions then index the permuted sequence

@@ -116,70 +116,84 @@ where
         Self { storage, layout }
     }
 
+    /// Borrows the storage of the tensor.
     #[inline]
     pub fn storage(&self) -> &S {
         &self.storage
     }
 
+    /// Borrows the storage of the tensor mutably.
     #[inline]
     pub fn storage_mut(&mut self) -> &mut S {
         &mut self.storage
     }
 
+    /// Borrows the layout of the tensor.
     pub fn layout(&self) -> &Layout<D> {
         &self.layout
     }
 
+    /// Returns a reference to the shape of the tensor.
     #[inline]
     pub fn shape(&self) -> &D {
         self.layout().shape()
     }
 
+    /// Returns a reference to the stride of the tensor.
     #[inline]
     pub fn stride(&self) -> &D::Stride {
         self.layout().stride()
     }
 
+    /// Returns the starting offset of the tensor.
     #[inline]
     pub fn offset(&self) -> usize {
         self.layout().offset()
     }
 
+    /// Returns the number of dimensions of the tensor.
     #[inline]
     pub fn ndim(&self) -> usize {
         self.layout().ndim()
     }
 
+    /// Returns the total number of elements in the tensor.
     #[inline]
     pub fn size(&self) -> usize {
         self.layout().size()
     }
 
+    /// Consumes the tensor and returns its storage.
     #[inline]
     pub fn into_data(self) -> S {
         self.storage
     }
 
+    /// Consumes the tensor and returns its storage and layout.
     #[inline]
     pub fn into_raw_parts(self) -> (S, Layout<D>) {
         (self.storage, self.layout)
     }
 
+    /// Returns whether the tensor is row-major contiguous.
     #[inline]
     pub fn c_contig(&self) -> bool {
         self.layout().c_contig()
     }
 
+    /// Returns whether the tensor is column-major contiguous.
     #[inline]
     pub fn f_contig(&self) -> bool {
         self.layout().f_contig()
     }
 
+    /// Returns whether the tensor layout prefers the row-major order.
     #[inline]
     pub fn c_prefer(&self) -> bool {
         self.layout().c_prefer()
     }
 
+    /// Returns whether the tensor layout prefers the column-major order.
     #[inline]
     pub fn f_prefer(&self) -> bool {
         self.layout().f_prefer()
@@ -192,6 +206,7 @@ where
     D: DimAPI,
     B: DeviceAPI<T>,
 {
+    /// Creates a tensor from storage and layout, returning an error if the layout is invalid.
     pub fn new_f(storage: Storage<R, T, B>, layout: Layout<D>) -> Result<Self> {
         // check stride sanity
         layout.check_strides(true)?;
@@ -203,30 +218,37 @@ where
         return Ok(Self { storage, layout });
     }
 
+    /// Creates a tensor from storage and layout, panicking if the layout is invalid.
     pub fn new(storage: Storage<R, T, B>, layout: Layout<D>) -> Self {
         Self::new_f(storage, layout).rstsr_unwrap()
     }
 
+    /// Borrows the device that owns the tensor's data.
     pub fn device(&self) -> &B {
         self.storage().device()
     }
 
+    /// Borrows the device that owns the tensor's data mutably.
     pub fn device_mut(&mut self) -> &mut B {
         self.storage_mut().device_mut()
     }
 
+    /// Borrows the data wrapper of the tensor.
     pub fn data(&self) -> &R {
         self.storage().data()
     }
 
+    /// Borrows the data wrapper of the tensor mutably.
     pub fn data_mut(&mut self) -> &mut R {
         self.storage_mut().data_mut()
     }
 
+    /// Borrows the raw data buffer of the tensor.
     pub fn raw(&self) -> &B::Raw {
         self.storage().data().raw()
     }
 
+    /// Borrows the raw data buffer of the tensor mutably.
     pub fn raw_mut(&mut self) -> &mut B::Raw
     where
         R: DataMutAPI<Data = B::Raw>,
@@ -240,10 +262,12 @@ where
     B: DeviceAPI<T>,
     D: DimAPI,
 {
+    /// Returns whether the tensor owns its data rather than borrowing it.
     pub fn is_owned(&self) -> bool {
         self.data().is_owned()
     }
 
+    /// Returns whether the tensor holds its data by reference.
     pub fn is_ref(&self) -> bool {
         self.data().is_ref()
     }
@@ -256,10 +280,12 @@ where
     B: DeviceAPI<T>,
     D: DimAPI,
 {
+    /// Returns whether the tensor holds an immutable reference.
     pub fn is_ref(&self) -> bool {
         self.data().is_ref()
     }
 
+    /// Returns whether the tensor holds a mutable reference.
     pub fn is_mut(&self) -> bool {
         self.data().is_mut()
     }

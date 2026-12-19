@@ -1,3 +1,5 @@
+//! Device allocation and creation traits: empty/full buffers, zeros/ones,
+//! arange, linspace, and triangular fills.
 use crate::prelude_dev::*;
 
 pub trait DeviceCreationAnyAPI<T>: DeviceRawAPI<T> {

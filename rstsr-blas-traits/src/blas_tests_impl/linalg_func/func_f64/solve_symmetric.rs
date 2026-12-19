@@ -84,7 +84,7 @@ fn test_solve_symmetric_nd() {
         assert!(rt::allclose(b_inplace.i(k).into_dim::<Ix2>(), &slot_x, Some(1e-10)));
     }
 
-    // in-place a and b: a is destroyed, b holds the solution
+    // mutable a and b: a is not written, b holds the solution
     let mut a_inplace = a;
     let mut b_inplace2 = b.view().to_owned();
     rt::linalg::solve_symmetric((a_inplace.view_mut(), b_inplace2.view_mut()));

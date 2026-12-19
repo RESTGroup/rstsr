@@ -26,6 +26,9 @@ use num::{Num, One, Zero};
 
 /* #region arange */
 
+/// API trait backing the overloaded call forms of `arange`.
+///
+/// See also [`arange`].
 pub trait ArangeAPI<Inp> {
     type Out;
 
@@ -243,6 +246,9 @@ where
 
 /* #region empty */
 
+/// API trait backing the overloaded call forms of `empty`.
+///
+/// See also [`empty`].
 pub trait EmptyAPI<Inp> {
     type Out;
 
@@ -490,6 +496,9 @@ where
 
 /* #region empty_like */
 
+/// API trait backing the overloaded call forms of `empty_like`.
+///
+/// See also [`empty_like`].
 pub trait EmptyLikeAPI<Inp> {
     type Out;
 
@@ -694,6 +703,9 @@ where
 
 /* #region eye */
 
+/// API trait backing the overloaded call forms of `eye`.
+///
+/// See also [`eye`].
 pub trait EyeAPI<Inp> {
     type Out;
 
@@ -961,6 +973,9 @@ where
 
 /* #region full */
 
+/// API trait backing the overloaded call forms of `full`.
+///
+/// See also [`full`].
 pub trait FullAPI<Inp> {
     type Out;
 
@@ -1310,6 +1325,9 @@ where
 
 /* #region full_like */
 
+/// API trait backing the overloaded call forms of `full_like`.
+///
+/// See also [`full_like`].
 pub trait FullLikeAPI<Inp> {
     type Out;
 
@@ -1534,6 +1552,9 @@ where
 
 /* #region linspace */
 
+/// API trait backing the overloaded call forms of `linspace`.
+///
+/// See also [`linspace`].
 pub trait LinspaceAPI<Inp> {
     type Out;
 
@@ -1709,6 +1730,9 @@ where
 
 /* #region ones */
 
+/// API trait backing the overloaded call forms of `ones`.
+///
+/// See also [`ones`].
 pub trait OnesAPI<Inp> {
     type Out;
 
@@ -1936,6 +1960,9 @@ where
 
 /* #region ones_like */
 
+/// API trait backing the overloaded call forms of `ones_like`.
+///
+/// See also [`ones_like`].
 pub trait OnesLikeAPI<Inp> {
     type Out;
 
@@ -2158,6 +2185,9 @@ where
 
 /* #region uninit */
 
+/// API trait backing the overloaded call forms of `uninit`.
+///
+/// See also [`uninit`].
 pub trait UninitAPI<Inp> {
     type Out;
 
@@ -2429,6 +2459,9 @@ where
 
 /* #region zeros */
 
+/// API trait backing the overloaded call forms of `zeros`.
+///
+/// See also [`zeros`].
 pub trait ZerosAPI<Inp> {
     type Out;
 
@@ -2664,6 +2697,9 @@ where
 
 /* #region zeros_like */
 
+/// API trait backing the overloaded call forms of `zeros_like`.
+///
+/// See also [`zeros_like`].
 pub trait ZerosLikeAPI<Inp> {
     type Out;
 
@@ -2889,6 +2925,9 @@ where
 
 /* #region tril */
 
+/// API trait backing the overloaded call forms of `tril`.
+///
+/// See also [`tril`].
 pub trait TrilAPI<Inp> {
     type Out;
 
@@ -3192,6 +3231,9 @@ where
 
 /* #region triu */
 
+/// API trait backing the overloaded call forms of `triu`.
+///
+/// See also [`triu`].
 pub trait TriuAPI<Inp> {
     type Out;
 
@@ -3474,6 +3516,7 @@ where
 
 /// API trait backing the [`tensor_from_nested!`] macro.
 pub trait FromNestedArrayAPI<Arr, B> {
+    /// Creates a tensor from the nested array literal on `device`.
     fn from_nested_array(arr: Arr, device: &B) -> Self;
 }
 

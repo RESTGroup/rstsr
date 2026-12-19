@@ -1,3 +1,5 @@
+//! Output-writing arithmetic and bitwise device traits: `OpAddAPI`,
+//! `OpSubAPI`, `OpMulAPI`, `OpDivAPI`, `OpRemAPI`, and the bitwise families.
 use crate::prelude_dev::*;
 
 #[duplicate_item(

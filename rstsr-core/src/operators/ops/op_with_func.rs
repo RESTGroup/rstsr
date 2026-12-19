@@ -1,3 +1,5 @@
+//! Closure-driven device traits (`Op_MutC_RefA_RefB_API` and siblings) that
+//! apply a caller-supplied function element-wise into output buffers.
 use crate::prelude_dev::*;
 
 /* #region op_func */

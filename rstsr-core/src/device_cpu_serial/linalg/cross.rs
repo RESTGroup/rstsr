@@ -1,3 +1,4 @@
+//! Serial CPU device impl of [`DeviceCrossAPI`] for [`DeviceCpuSerial`].
 use crate::prelude_dev::*;
 use core::ops::{Mul, Sub};
 

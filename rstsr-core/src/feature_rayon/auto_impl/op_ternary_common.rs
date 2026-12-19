@@ -1,3 +1,5 @@
+//! Common binary operation device impls for [`DeviceRayonAutoImpl`],
+//! the rayon-backed device alias used by `DeviceFaer` and the CPU BLAS crates.
 use crate::prelude_dev::*;
 use core::sync::atomic::{AtomicBool, Ordering};
 use num::complex::ComplexFloat;

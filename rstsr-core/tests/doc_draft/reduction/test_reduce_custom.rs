@@ -21,4 +21,26 @@ mod doc_reduce_all {
         assert_eq!(p3, 2.571281590658235);
         assert_eq!(format!("{p3}"), "2.571281590658235");
     }
+
+    #[test]
+    fn test_doc_orders() {
+        crate::specify_test!("test_doc_orders");
+        let mut device = TESTCFG.device.clone();
+
+        // a non-associative fold: the result depends on the element order
+        device.set_default_order(RowMajor);
+        let a = rt::asarray((vec![1, 2, 3, 4, 5, 6], &device)).into_shape([2, 3]);
+        let r = rt::reduce_all(&a, || 0, |acc, x| acc * 10 + x, |x, y| x + y, |x| x);
+        println!("{r}");
+        // 123456
+        assert_eq!(format!("{r}"), "123456");
+
+        // the same logical matrix in column-major storage (the layout a ColMajor device creates)
+        device.set_default_order(ColMajor);
+        let a = rt::asarray((vec![1, 4, 2, 5, 3, 6], &device)).into_shape([2, 3]);
+        let r = rt::reduce_all(&a, || 0, |acc, x| acc * 10 + x, |x, y| x + y, |x| x);
+        println!("{r}");
+        assert_eq!(format!("{r}"), "142536");
+        println!("{:?}", a.layout());
+    }
 }
