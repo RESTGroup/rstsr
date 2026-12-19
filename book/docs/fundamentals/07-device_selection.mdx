@@ -1,0 +1,115 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# Choosing and Configuring a Device
+
+RSTSR separates two things that are easy to mix up: the device **type**, which decides which backend computes and stores your data, and the device **value**, which decides how that backend is configured. This page helps you choose a device and configure it. It does not list which function runs on which device; that contract belongs to the API documentation of each function.
+
+## Device types and device values {#device-types-and-values}
+
+A device type is a Rust type, and it appears as a type parameter of the tensor: a `Tensor<f64, DeviceFaer>` keeps its data on the Faer device. A device value is an instance of such a type that you construct and hand to the functions that create or move tensors.
+
+```rust file=device_selection anchor=device_type_and_value
+```
+
+Constructors that take no device, such as `rt::zeros([2, 3])`, use `DeviceCpu`. That alias resolves to `DeviceFaer` when the cargo feature `faer_as_default` is on (it is on by default) and to `DeviceCpuSerial` otherwise. Pass a device value when you want a specific backend or a specific configuration: most creation functions accept `&device` inside the argument tuple, as in `rt::arange((6.0, &device))` or `rt::zeros(([2, 3], &device))`.
+
+The device types that RSTSR ships are:
+
+| Device type | Crate | Feature of `rstsr` | What it is |
+| --- | --- | --- | --- |
+| `DeviceCpuSerial` | `rstsr-core` | always built | single-threaded CPU device |
+| `DeviceFaer` | `rstsr-core` | `faer` | CPU device with rayon threading and Faer matmul |
+| `DeviceOpenBLAS` | [`rstsr-openblas`](https://docs.rs/rstsr-openblas) | `openblas` | CPU device calling OpenBLAS |
+| `DeviceMKL` | [`rstsr-mkl`](https://docs.rs/rstsr-mkl) | `mkl` | CPU device calling oneAPI MKL |
+| `DeviceBLIS` | [`rstsr-blis`](https://docs.rs/rstsr-blis) | `blis` | CPU device calling BLIS/FLAME |
+| `DeviceAOCL` | [`rstsr-aocl`](https://docs.rs/rstsr-aocl) | `aocl` | CPU device calling AMD AOCL |
+| `DeviceKML` | [`rstsr-kml`](https://docs.rs/rstsr-kml) | `kml` | CPU device calling KML |
+| `DeviceAccelerate` | [`rstsr-accelerate`](https://docs.rs/rstsr-accelerate) | `accelerate` | CPU device calling Apple Accelerate |
+| `DeviceCuda` | [`rstsr-cuda`](https://docs.rs/rstsr-cuda) | `cuda` | CUDA GPU device, API under `rt::cuda` |
+| `DeviceHip` | [`rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip) | `hip` | HIP/ROCm GPU device, API under `rt::hip` |
+
+The [device table in the repository README](https://github.com/RESTGroup/rstsr#features) carries the same list. The device types of the enabled CPU BLAS backends are re-exported by `rstsr::prelude`, so `use rstsr::prelude::*;` is enough to name them.
+
+You construct a device value like this:
+
+- `DeviceCpuSerial::default()`. It takes no thread count; its default order is its only setting.
+- `DeviceFaer::new(num_threads)`, and `DeviceFaer::default()`, which is `new(0)`. Zero means the current rayon thread count.
+- `DeviceOpenBLAS::new(num_threads)` and the same constructor on the other CPU BLAS devices, with `default()` meaning `new(0)`.
+- `rt::cuda::DeviceCuda::new(ordinal)` or `rt::cuda::device_f(ordinal)` for a CUDA GPU. The HIP device `rt::hip::DeviceHip` has the same shape under `rt::hip`.
+
+`new(num_threads)` configures the rayon thread pool that the device value owns. It does not set the thread count of the BLAS library behind a CPU BLAS device. That is controlled separately through `BlasThreadAPI` on the device value (the trait is reachable as `rt::blas`), with the backend-specific scope documented in the `threading` module of the device crate, and by the environment variables of the library itself.
+
+An enabled CPU BLAS backend behaves the same way, and its device type is re-exported by the prelude:
+
+```rust file=device_selection anchor=blas_device_value
+```
+
+## Choosing a backend {#choosing-a-backend}
+
+Choose by dependencies, capability, and the libraries you already have. The points below are selection-level; they do not compare speed, and the book makes no performance promise for any backend.
+
+- **Serial CPU** (`DeviceCpuSerial`): always built, no external library, no threading. Choose it when you want the smallest dependency and build story, when you want single-threaded execution for debugging or reproducibility, or when you need a baseline that behaves the same everywhere. It implements none of the `rt::linalg` entries: for example, no form of `eigh` is available on `DeviceCpuSerial`. The Array API `linalg` functions of `rstsr-core`, such as `matmul` and `vecdot`, are available as naive serial implementations.
+- **Faer CPU** (`DeviceFaer`): pure Rust, rayon threading, and Faer-backed matmul. It is the default device under `faer_as_default`, so it is what you get when you write no device at all. Choose it when you want parallelism without linking a system library. Its linear-algebra coverage is narrower than that of the CPU BLAS devices, and some call forms have no implementation on it; for example, `eigh` has no mutable form and no builder form on Faer.
+- **CPU BLAS** (`DeviceOpenBLAS`, `DeviceMKL`, `DeviceBLIS`, `DeviceAOCL`, `DeviceKML`, `DeviceAccelerate`): the full linear-algebra families and BLAS-backed matmul, at the price of linking the corresponding system library and matching its build options. Choose one of these when your work is linear-algebra heavy, when you need a family that only these devices implement, or when you already ship a specific vendor library. The six crates differ in linking requirements and threading APIs, and each crate documents its own.
+- **CUDA GPU** (`DeviceCuda`): a GPU device that needs a CUDA driver and toolkit supported by `cudarc`, plus `nvcc` or an explicit `CUDARC_CUDA_VERSION`. You select a GPU by ordinal, and the API lives under `rt::cuda`. Coverage and numerics differ from the CPU devices in ways the [`rstsr-cuda` documentation](https://docs.rs/rstsr-cuda) states precisely, including families that are deliberately absent.
+- **HIP GPU** (`DeviceHip`): the AMD counterpart, which needs the HIP runtime libraries on the loader path and shares the CUDA implementation through `hiprc`. It requires Rust 1.88 while the rest of the workspace stays at 1.82. Its [support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md) lists what is refused rather than silently run on the host.
+
+The `cuda` and `hip` features can be enabled together; their device types live in separate namespaces, `rt::cuda` and `rt::hip`.
+
+:::info Not every function runs on every device
+
+Availability is stated per function in the API documentation, not in this page. When a device has no implementation of a call form, that form is not callable on the device, or it is refused at run time with a named error; it never falls back to another device.
+
+:::
+
+## Cargo features and build requirements {#features-and-requirements}
+
+Each device is switched on by a feature of the `rstsr` facade, as the table above shows. Three points matter when you pick features:
+
+- The default features of `rstsr` include `faer` and `faer_as_default`. They enable no BLAS device and no GPU device, so a BLAS or GPU backend is always an explicit choice.
+- The facade depends on the device crates with their own default features off. Enabling `openblas` gives you the device type, but the linear-algebra entries behind `rt::linalg` additionally need the `linalg` feature.
+- The features `ilp64` and `dynamic_loading` are forwarded to the CPU BLAS device crates, and a `cuda-XXXXX` feature pins the CUDA toolkit ABI that the bindings are built for.
+
+The linking and runtime requirements of the CPU backends (for example the OpenBLAS library and an OpenMP runtime) are described in [Installation and Prelude Import](./00-installation.mdx), and the per-backend detail, including the GPU requirements, lives in the device crate documentation linked in the table above. This page does not repeat them.
+
+## Device default order {#device-default-order}
+
+The default order is a property of the device value, not of the tensor. Every device reports it through `default_order()` and accepts a new one through `set_default_order()`. A freshly constructed device starts from `FlagOrder::default()`, which the cargo features `row_major` and `col_major` decide: row-major when neither or `row_major` is on, column-major when `col_major` is on, and an error when both are on.
+
+```rust file=device_selection anchor=default_order
+```
+
+The default order decides the memory arrangement of newly created results, the alignment rule of broadcasting, and the visit order of flattened sequences. [Row/Column Major Order Issues](../order-issue.mdx) works through the consequences, and the [`order_semantics` page of the API documentation](https://docs.rs/rstsr/latest/rstsr/order_semantics/index.html#what-the-default-order-controls) is the reference for what each function does under the two orders. An explicit order in a call wins over the device default order, as in `rt::zeros(([2, 3], RowMajor, &device))`.
+
+## same_device is an identity check {#same-device}
+
+`same_device` answers one question: are two device values interchangeable for an operation that combines tensors? It compares configuration, never data.
+
+- The serial device compares the default order.
+- Faer and the CPU BLAS devices compare the default order and the thread count.
+- The CUDA and HIP devices compare the GPU ordinal, the runtime flags as stored, and the default order. The execution stream is not compared.
+
+```rust file=device_selection anchor=same_device
+```
+
+Two distinct values with the same configuration are the same device, so you do not have to share one instance between tensors. Operations that assert device compatibility, such as binary operators, assignment, and matmul, report `DeviceMismatch` when the two device values are not the same device.
+
+`same_device` is not a copy predicate. Whether `to_device`, `into_device`, or `change_device` copies elements is decided by the device pair, not by this check:
+
+```rust file=device_selection anchor=same_device_not_copy
+```
+
+For the implemented host CPU device pairs (serial, Faer, and the enabled CPU BLAS device, each with itself and with the others) the buffer is re-homed and the layout is kept, whatever the two device values are. A transfer to another device family copies into a buffer owned by the target device, and `into_device` gathers the visible elements when the input layout does not cover the whole storage. The device-conversion contract itself is documented on `TensorDeviceChangeAPI` and summarized in the [NumPy-RSTSR Cheatsheet](../numpy-cheatsheet.mdx#ownership-views-and-device-conversion).
+
+## Where to look next {#next-steps}
+
+- [Installation and Prelude Import](./00-installation.mdx): dependency setup, prelude structure, and the linking requirements of the backends.
+- [Tensor Structure and Ownership](./02-structure_and_ownership.mdx): how storage, layout, and ownership decide what an operation returns.
+- The API documentation of a function states which devices implement it; for example, see [`eigh`](https://docs.rs/rstsr/latest/rstsr/prelude/linalg/fn.eigh.html).
+- The device crate documentation linked in the table above, for backend-specific routes, requirements, and numerical behavior.
+- [Reference](../reference/index.mdx): the map between this book and the API documentation.

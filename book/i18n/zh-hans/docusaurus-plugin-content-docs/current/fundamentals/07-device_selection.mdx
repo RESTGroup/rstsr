@@ -1,0 +1,115 @@
+---
+description: ""
+rstsr_meta:
+  date: 2026-12-19
+  rstsr_version: "0.11.0-alpha.1"
+---
+
+# 设备的选择与配置
+
+RSTSR 把两件容易混淆的事分开：设备**类型**决定由哪个后端来计算和存储数据，设备**值**决定这个后端如何配置。本页帮助您选择设备并完成配置。它不逐一列出哪个函数能在哪个设备上运行；这一约定属于各个函数自身的 API 文档。
+
+## 设备类型与设备值 {#device-types-and-values}
+
+设备类型是一个 Rust 类型，并作为张量的类型参数出现：`Tensor<f64, DeviceFaer>` 的数据保存在 Faer 设备上。设备值则是您构造出来、并交给创建或移动张量的函数使用的那个实例。
+
+```rust file=device_selection anchor=device_type_and_value
+```
+
+不带设备的构造函数 (例如 `rt::zeros([2, 3])`) 使用 `DeviceCpu`。当 cargo feature `faer_as_default` 开启时 (默认开启)，该别名指向 `DeviceFaer`；否则指向 `DeviceCpuSerial`。当您需要指定后端或指定配置时，请传入设备值：多数创建函数都在参数元组中接受 `&device`，例如 `rt::arange((6.0, &device))` 或 `rt::zeros(([2, 3], &device))`。
+
+RSTSR 提供的设备类型如下：
+
+| 设备类型 | 所在 crate | `rstsr` 的 feature | 说明 |
+| --- | --- | --- | --- |
+| `DeviceCpuSerial` | `rstsr-core` | 始终编译 | 单线程 CPU 设备 |
+| `DeviceFaer` | `rstsr-core` | `faer` | 带 rayon 并行与 Faer 矩阵乘法的 CPU 设备 |
+| `DeviceOpenBLAS` | [`rstsr-openblas`](https://docs.rs/rstsr-openblas) | `openblas` | 调用 OpenBLAS 的 CPU 设备 |
+| `DeviceMKL` | [`rstsr-mkl`](https://docs.rs/rstsr-mkl) | `mkl` | 调用 oneAPI MKL 的 CPU 设备 |
+| `DeviceBLIS` | [`rstsr-blis`](https://docs.rs/rstsr-blis) | `blis` | 调用 BLIS/FLAME 的 CPU 设备 |
+| `DeviceAOCL` | [`rstsr-aocl`](https://docs.rs/rstsr-aocl) | `aocl` | 调用 AMD AOCL 的 CPU 设备 |
+| `DeviceKML` | [`rstsr-kml`](https://docs.rs/rstsr-kml) | `kml` | 调用 KML 的 CPU 设备 |
+| `DeviceAccelerate` | [`rstsr-accelerate`](https://docs.rs/rstsr-accelerate) | `accelerate` | 调用 Apple Accelerate 的 CPU 设备 |
+| `DeviceCuda` | [`rstsr-cuda`](https://docs.rs/rstsr-cuda) | `cuda` | CUDA GPU 设备，API 位于 `rt::cuda` |
+| `DeviceHip` | [`rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip) | `hip` | HIP/ROCm GPU 设备，API 位于 `rt::hip` |
+
+[仓库 README 的设备表格](https://github.com/RESTGroup/rstsr#features) 给出了同样的列表。已启用的 CPU BLAS 后端，其设备类型会由 `rstsr::prelude` 重新导出，因此 `use rstsr::prelude::*;` 就足以使用这些名字。
+
+设备值的构造方式如下：
+
+- `DeviceCpuSerial::default()`。它没有线程数参数；默认顺序是它唯一的设置项。
+- `DeviceFaer::new(num_threads)`，以及等价于 `new(0)` 的 `DeviceFaer::default()`。0 表示当前的 rayon 线程数。
+- `DeviceOpenBLAS::new(num_threads)`，其余 CPU BLAS 设备同理，`default()` 等价于 `new(0)`。
+- CUDA GPU 使用 `rt::cuda::DeviceCuda::new(ordinal)` 或 `rt::cuda::device_f(ordinal)`；HIP 设备 `rt::hip::DeviceHip` 在 `rt::hip` 下具有相同的形式。
+
+`new(num_threads)` 配置的是该设备值自身持有的 rayon 线程池，它并不设置 CPU BLAS 设备背后那个 BLAS 库的线程数。后者需要单独通过设备值上的 `BlasThreadAPI` 控制 (该 trait 可通过 `rt::blas` 使用)，其后端相关的具体范围记录在设备 crate 的 `threading` 模块中，同时也会受到该库自身环境变量的影响。
+
+已启用的 CPU BLAS 后端也是同样的用法，其设备类型会由 prelude 重新导出：
+
+```rust file=device_selection anchor=blas_device_value
+```
+
+## 如何选择后端 {#choosing-a-backend}
+
+请依据依赖、能力以及您手头已有的库来选择。以下要点仅用于帮助选择后端：不比较速度，本书也不对任何后端作性能承诺。
+
+- **串行 CPU** (`DeviceCpuSerial`)：始终编译，不依赖外部库，不使用多线程。当您希望依赖与构建最简单、希望以单线程运行以便调试或复现结果，或者需要一个各处行为一致的基线时，可以选择它。它不实现任何 `rt::linalg` 入口：例如 `DeviceCpuSerial` 上没有 `eigh` 的任何调用形式。`rstsr-core` 提供的 Array API `linalg` 函数 (如 `matmul` 与 `vecdot`) 在它上面以朴素的串行实现提供。
+- **Faer CPU** (`DeviceFaer`)：纯 Rust 实现，带 rayon 并行与基于 Faer 的矩阵乘法。在 `faer_as_default` 下它是默认设备，也就是说当您完全不写设备时得到的就是它。当您希望在不链接系统库的前提下获得并行能力时，可以选择它。它的线性代数覆盖范围比 CPU BLAS 设备窄，并且部分调用形式在它上面没有实现；例如 `eigh` 在 Faer 上没有可变形式，也没有 builder 形式。
+- **CPU BLAS** (`DeviceOpenBLAS`、`DeviceMKL`、`DeviceBLIS`、`DeviceAOCL`、`DeviceKML`、`DeviceAccelerate`)：提供完整的线性代数函数族与基于 BLAS 的矩阵乘法，代价是需要链接相应的系统库，并匹配其编译选项。当您的工作以线性代数为主、需要只有这些设备才实现的函数族，或者已经在使用某个特定的厂商库时，可以选择其中之一。这六个 crate 的链接要求与线程控制 API 各不相同，细节见各自的 crate 文档。
+- **CUDA GPU** (`DeviceCuda`)：GPU 设备，需要 `cudarc` 所支持的 CUDA 驱动与工具链，以及 `nvcc` 或显式设置的 `CUDARC_CUDA_VERSION`。通过 ordinal 选择 GPU，API 位于 `rt::cuda`。它与 CPU 设备在覆盖范围与数值行为上的差异，[`rstsr-cuda` 的文档](https://docs.rs/rstsr-cuda) 都有准确说明，其中也包括有意不实现的函数族。
+- **HIP GPU** (`DeviceHip`)：AMD 的对应后端，需要 HIP 运行时库位于加载路径上，并通过 `hiprc` 复用 CUDA 的实现。它要求 Rust 1.88，而工作区其余部分仍为 1.82。它的[支持声明](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md) 列出了哪些情形会被拒绝，而不是悄悄回退到主机上执行。
+
+`cuda` 与 `hip` 两个 feature 可以同时开启；它们的设备类型位于各自独立的命名空间中，即 `rt::cuda` 与 `rt::hip`。
+
+:::info 并非每个函数都能在每个设备上运行
+
+可用性由各个函数的 API 文档给出，而不在本页中。当某个设备没有某个调用形式的实现时，该调用形式在该设备上不可调用，或者在运行时以具名错误拒绝；它绝不会回退到其他设备。
+
+:::
+
+## Cargo feature 与构建要求 {#features-and-requirements}
+
+每个设备都由 `rstsr` 门面库的一个 feature 开启，如上表所示。选择 feature 时有三点需要留意：
+
+- `rstsr` 的默认 feature 包含 `faer` 与 `faer_as_default`。它们不启用任何 BLAS 设备，也不启用任何 GPU 设备，因此 BLAS 或 GPU 后端始终是显式选择。
+- 门面库依赖各设备 crate 时关闭了它们自身的默认 feature。开启 `openblas` 会得到设备类型，但 `rt::linalg` 背后的线性代数入口还需要 `linalg` feature。
+- `ilp64` 与 `dynamic_loading` 会转发到各 CPU BLAS 设备 crate；`cuda-XXXXX` 系列的 feature 则指定绑定所针对的 CUDA 工具链 ABI。
+
+各 CPU 后端的链接与运行时要求 (例如 OpenBLAS 库与 OpenMP 运行时) 在[安装与库导入](./00-installation.mdx) 中说明；与具体后端相关的细节 (包括 GPU 的要求) 则在上表所链接的设备 crate 文档中。本页不再重复。
+
+## 设备默认顺序 {#device-default-order}
+
+默认顺序是设备值的属性，而不是张量的属性。每个设备都通过 `default_order()` 报告它，并通过 `set_default_order()` 接受新的取值。新构造的设备从 `FlagOrder::default()` 出发，该值由 cargo feature `row_major` 与 `col_major` 决定：两者都未开启或只开启 `row_major` 时为行优先，开启 `col_major` 时为列优先，两者同时开启则报错。
+
+```rust file=device_selection anchor=default_order
+```
+
+默认顺序决定新创建结果的内存排布、广播的对齐规则，以及展平序列的访问顺序。[行/列优先问题](../order-issue.mdx) 详细讨论了这些后果；[API 文档的 `order_semantics` 页面](https://docs.rs/rstsr/latest/rstsr/order_semantics/index.html#what-the-default-order-controls) 则是各个函数在两种顺序下行为约定的参考。调用中显式给出的顺序优先于设备默认顺序，例如 `rt::zeros(([2, 3], RowMajor, &device))`。
+
+## same_device 是身份检查 {#same-device}
+
+`same_device` 只回答一个问题：对于一个需要组合张量的运算，两个设备值是否可以互换？它比较的是配置，从不比较数据。
+
+- 串行设备比较默认顺序。
+- Faer 与各 CPU BLAS 设备比较默认顺序与线程数。
+- CUDA 与 HIP 设备比较 GPU ordinal、运行时标志的存储值，以及默认顺序。执行流 (stream) 不参与比较。
+
+```rust file=device_selection anchor=same_device
+```
+
+两个配置相同但相互独立的设备值是同一个设备，因此您不必在多个张量之间共用同一个实例。需要检查设备兼容性的运算 (例如二元算子、赋值与矩阵乘法) 在两个设备值不是同一个设备时，会报告 `DeviceMismatch`。
+
+`same_device` 不是判断是否复制的依据。`to_device`、`into_device` 或 `change_device` 是否复制元素，由设备对决定，而不由该检查决定：
+
+```rust file=device_selection anchor=same_device_not_copy
+```
+
+对于已实现的主机 CPU 设备对 (串行、Faer 与已启用的 CPU BLAS 设备，各自与自身以及彼此之间)，无论两个设备值是什么，缓冲区都会被重新归属到目标设备上，layout 保持不变。跨设备家族的传输则会把数据复制到目标设备自己拥有的缓冲区中；而当输入的 layout 没有覆盖整个存储时，`into_device` 会把可见元素收集到新的缓冲区里。设备转换本身的约定记录在 `TensorDeviceChangeAPI` 上，并在 [NumPy-RSTSR 速查表](../numpy-cheatsheet.mdx#ownership-views-and-device-conversion) 中有概要说明。
+
+## 下一步 {#next-steps}
+
+- [安装与库导入](./00-installation.mdx)：依赖设置、prelude 结构，以及各后端的链接要求。
+- [张量结构与所有权](./02-structure_and_ownership.mdx)：存储、layout 与所有权如何决定一个运算的返回结果。
+- 函数的 API 文档会写明哪些设备实现了它，例如参见 [`eigh`](https://docs.rs/rstsr/latest/rstsr/prelude/linalg/fn.eigh.html)。
+- 上表中链接的各设备 crate 文档，提供与具体后端相关的调用路径、要求与数值行为。
+- [参考](../reference/index.mdx)：本书与 API 文档之间的导航。
