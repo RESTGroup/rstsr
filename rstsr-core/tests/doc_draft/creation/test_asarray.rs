@@ -95,7 +95,7 @@ mod doc_asarray {
         // 1-Dim (dyn), contiguous: CcFf
         // shape: [6], stride: [1], offset: 0
         assert_eq!(format!("{:?}", a.layout()), "1-Dim (dyn), contiguous: CcFf\nshape: [6], stride: [1], offset: 0");
-        assert!(rt::allclose(&a, &rt::asarray(vec![1, 2, 3, 4, 5, 6]), None));
+        assert!(rt::allclose(&a, rt::asarray(vec![1, 2, 3, 4, 5, 6]), None));
     }
 
     #[test]
