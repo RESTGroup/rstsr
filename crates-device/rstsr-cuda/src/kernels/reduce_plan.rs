@@ -1,7 +1,7 @@
 //! Host-side plan selection for reduction and vecdot kernels.
 //!
-//! A GPU kernel must commit to a thread mapping *before* it launches, and the only input to that
-//! decision is shapes and strides. Two plans cover the two families:
+//! A GPU kernel must commit to a thread mapping *before* it launches, and the planner's inputs are
+//! shapes, strides and the device's cached tuning attributes. Two plans cover the two families:
 //!
 //! - [`classify_reduce_k`] plans a reduction into the fresh dense K-order output buffer. Its output
 //!   side is described by a [`KeepMap`] (arbitrary strides, broadcast, negative strides), its

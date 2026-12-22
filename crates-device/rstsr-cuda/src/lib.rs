@@ -250,10 +250,11 @@
 //! second is the one worth stating:
 //!
 //! - The difference is *bounded*, not random. No kernel here uses an atomic, and the plan
-//!   (`kernels::reduce_plan`) is a pure function of shape, strides and the device's default order —
-//!   its block targets are policy constants rather than device queries, so the tree does not change
-//!   with SM count, block count or occupancy. Two devices running the same plan produce **the same
-//!   bits**, which is a stronger promise than "reproducible on this machine".
+//!   (`kernels::reduce_plan`) is a deterministic function of shape, strides, the device's default
+//!   order and the per-ordinal tuning attributes (SM count, resident threads per SM and L2 size),
+//!   all cached once per ordinal. Two devices running the same plan produce **the same bits** — a
+//!   stronger promise than "reproducible on this machine". Devices in different wave classes may
+//!   choose different split targets, and hence different summation trees.
 //! - Bit-identity with the CPU is *not worth buying*. It would mean one lane per output and a
 //!   serial walk over the contraction: the kernel's entire reason to exist, surrendered for a
 //!   discrepancy at the level of ordinary summation error. The trade is deliberate. What a caller
