@@ -493,7 +493,7 @@ fn reduce_dtype_complex_split_covers_both_combine_templates() {
 }
 
 #[test]
-fn reduce_dtype_complex_layouts_and_gapped_refusal() {
+fn reduce_dtype_complex_layouts_and_gapped() {
     require_device!();
     let dev = DeviceCuda::new(0);
     let cpu = DeviceCpuSerial::default();
@@ -539,20 +539,42 @@ fn reduce_dtype_complex_layouts_and_gapped_refusal() {
     let padded = padded_cpu.to_device(&dev);
     check("padded offset", &padded.view(), &padded_cpu.view(), 0);
 
-    let gapped_cpu = rt::asarray((vec![c64::new(0.0, 0.0); 512], &cpu));
-    // SAFETY: the layout addresses exactly the 512-element allocation.
+    let gapped_vals: Vec<c64> =
+        (0..512).map(|i| c64::new((i % 5) as f64 - 2.0, ((i % 3) as f64 - 1.0) * 0.5)).collect();
+    let gapped_cpu = rt::asarray((gapped_vals.clone(), &cpu));
+    // SAFETY: the largest addressed offset is 3*128 + 7*16 + 7 = 503 < 512.
     let gapped_cpu = unsafe {
         Tensor::new_unchecked(gapped_cpu.into_data(), Layout::<IxD>::new(vec![4, 8, 8], vec![128, 16, 1], 0).unwrap())
     };
-    let gapped = gapped_cpu.to_device(&dev);
-    let plain = gapped.sum_axes_f([1, 2]).unwrap_err();
-    let dtype = gapped.sum_with_dtype_f::<num::Complex<f32>>([1, 2]).unwrap_err();
-    assert!(format!("{plain}").contains("contiguous block"), "{plain}");
-    assert!(format!("{dtype}").contains("contiguous block"), "{dtype}");
-    let plain = gapped.prod_axes_f([1, 2]).unwrap_err();
-    let dtype = gapped.prod_with_dtype_f::<num::Complex<f32>>([1, 2]).unwrap_err();
-    assert!(format!("{plain}").contains("contiguous block"), "{plain}");
-    assert!(format!("{dtype}").contains("contiguous block"), "{dtype}");
+    let gapped = rt::asarray((gapped_vals, &dev));
+    // SAFETY: same layout and allocation bound as the CPU fixture.
+    let gapped = unsafe {
+        Tensor::new_unchecked(gapped.into_data(), Layout::<IxD>::new(vec![4, 8, 8], vec![128, 16, 1], 0).unwrap())
+    };
+
+    // Gapped contracted block over axes (1, 2): the plan takes the unit j-run plus the strided
+    // i-outer map, so both the plain and dtype folds now compute instead of refusing.
+    for (label, got, want) in [
+        ("gapped sum", host_vec(&gapped.sum_axes([1, 2])), gapped_cpu.sum_axes([1, 2]).to_vec()),
+        ("gapped prod", host_vec(&gapped.prod_axes([1, 2])), gapped_cpu.prod_axes([1, 2]).to_vec()),
+    ] {
+        assert_eq!(got.len(), want.len(), "{label}: length");
+        for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+            close_c64(&format!("{label} [{i}]"), *g, *w);
+        }
+    }
+    let got = host_vec(&gapped.sum_with_dtype::<num::Complex<f32>>([1, 2]));
+    let want = gapped_cpu.sum_with_dtype::<num::Complex<f32>>([1, 2]).to_vec();
+    assert_eq!(got.len(), want.len(), "gapped dtype sum: length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("gapped dtype sum [{i}]"), *g, *w);
+    }
+    let got = host_vec(&gapped.prod_with_dtype::<num::Complex<f32>>([1, 2]));
+    let want = gapped_cpu.prod_with_dtype::<num::Complex<f32>>([1, 2]).to_vec();
+    assert_eq!(got.len(), want.len(), "gapped dtype prod: length");
+    for (i, (g, w)) in got.iter().zip(want.iter()).enumerate() {
+        close_c32(&format!("gapped dtype prod [{i}]"), *g, *w);
+    }
 }
 
 fn values_padded_c64() -> Vec<c64> {

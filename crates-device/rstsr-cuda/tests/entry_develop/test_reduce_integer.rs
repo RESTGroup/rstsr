@@ -467,21 +467,36 @@ integer_dtype_split_test!(reduce_dtype_i16_split, i64, i16, i16::MAX);
 integer_dtype_split_test!(reduce_dtype_u16_split, u32, u16, u16::MAX);
 
 #[test]
-fn reduce_dtype_integer_preserves_gapped_refusal() {
+fn reduce_dtype_integer_gapped_layout() {
     require_device!();
     let dev = DeviceCuda::new(0);
-    let a = rt::asarray((vec![1i64; 512], &dev));
-    // SAFETY: the layout addresses exactly the 512-element allocation.
+    let vals: Vec<i64> = (0..512).map(|i| (i % 5) as i64 - 2).collect();
+    let cpu_vals = vals.clone();
+    let a = rt::asarray((vals, &dev));
+    // SAFETY: the largest addressed offset is 3*128 + 7*16 + 7 = 503 < 512.
     let a = unsafe {
         Tensor::new_unchecked(a.into_data(), Layout::<IxD>::new(vec![4, 8, 8], vec![128, 16, 1], 0).unwrap())
     };
-    for message in [
-        a.sum_axes_f([1, 2]).unwrap_err(),
-        a.sum_with_dtype_f::<i32>([1, 2]).unwrap_err(),
-        a.prod_axes_f([1, 2]).unwrap_err(),
-        a.prod_with_dtype_f::<i32>([1, 2]).unwrap_err(),
-    ] {
-        assert!(format!("{message}").contains("contiguous block"), "{message}");
+    // Axes (1, 2) are a gapped block: the unit j-run plus the strided i-outer map.
+    let cpu = DeviceCpuSerial::default();
+    let a_cpu = rt::asarray((cpu_vals, &cpu));
+    let a_cpu = unsafe {
+        Tensor::new_unchecked(a_cpu.into_data(), Layout::<IxD>::new(vec![4, 8, 8], vec![128, 16, 1], 0).unwrap())
+    };
+    assert_eq!(a.sum_axes([1, 2]).to_vec(), a_cpu.sum_axes([1, 2]).to_vec(), "sum axes (1, 2)");
+    assert_eq!(a.prod_axes([1, 2]).to_vec(), a_cpu.prod_axes([1, 2]).to_vec(), "prod axes (1, 2)");
+    assert_eq!(
+        a.sum_with_dtype::<i32>([1, 2]).to_vec(),
+        a_cpu.sum_with_dtype::<i32>([1, 2]).to_vec(),
+        "dtype sum axes (1, 2)"
+    );
+    assert_eq!(
+        a.prod_with_dtype::<i32>([1, 2]).to_vec(),
+        a_cpu.prod_with_dtype::<i32>([1, 2]).to_vec(),
+        "dtype prod axes (1, 2)"
+    );
+    for out in [a.sum_axes([1, 2]).to_vec(), a.prod_axes([1, 2]).to_vec()] {
+        assert_eq!(out.len(), 4);
     }
 }
 

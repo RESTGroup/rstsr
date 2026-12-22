@@ -74,8 +74,8 @@ Device coverage: see [API docs](https://docs.rs/rstsr/latest/rstsr/api_specifica
 | --- | --- | --- |
 | `np.array(l)`, `np.asarray(l)` (owned) | `rt::asarray((l, &device))` | different: explicit `&device` |
 | `np.array(l)` (device optional) | `rt::asarray(vec)` | conditional: uses `DeviceCpu` |
-| `np.asarray(&l)` (view) | `rt::asarray((&l, &device))` | different: borrowed input gives a view |
-| `np.array(l)` (mutable) | `rt::asarray((&mut l, &device))` | different: mutable view |
+| `np.asarray(&l)` (view) | `rt::asarray((&l, &device))` | conditional: view on CPU; CUDA/HIP copies |
+| `np.array(l)` (mutable) | `rt::asarray((&mut l, &device))` | conditional: mutable view on CPU only |
 | `np.array(l).reshape(shape)` | `rt::asarray((l, [2, 3], &device))` | different: shape inside the tuple |
 | `np.array(3)` | `rt::from_scalar(3.0, &device)` | different: 0-d tensor built from scalar and device |
 | `np.frombuffer(buf, dtype)` | `rt::asarray((v, [n], &device))`, with `v: &[T]` | different: the caller views the buffer as `T` |

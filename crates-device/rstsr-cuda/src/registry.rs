@@ -2,6 +2,7 @@
 
 use crate::error::{map_driver_error, map_driver_result};
 use crate::flags;
+use crate::kernels::reduce_plan::DeviceTuning;
 use crate::matmul::drivers::cublas_lt::CublasLtHandle;
 use crate::prelude_dev::*;
 use cudarc::driver::CudaContext;
@@ -10,6 +11,11 @@ use cudarc::driver::CudaContext;
 use hiprc::import_as_cuda as cudarc;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+
+/// Conservative fallbacks for tuning when a driver attribute query fails.
+const DEFAULT_SM_COUNT: usize = 8;
+const DEFAULT_MAX_THREADS_PER_SM: usize = 2048;
+const DEFAULT_L2_CACHE_BYTES: usize = 8 * 1024 * 1024;
 
 /// Heavyweight per-GPU state, canonical per ordinal via the registry.
 ///
@@ -30,6 +36,8 @@ pub struct CudaOrdinalObj {
     pub(crate) planned_cache_slot: OnceLock<crate::kernel::PlannedCache>,
     /// Cached resolved target (one driver query per ordinal).
     pub(crate) arch_slot: OnceLock<core::result::Result<crate::kernel::KernelArch, rstsr_core::prelude_dev::Error>>,
+    /// Cached planning attributes (one set of driver queries per ordinal).
+    pub(crate) tuning_slot: OnceLock<DeviceTuning>,
     /// One-time arch warning/log for this ordinal.
     pub(crate) arch_notice_slot: OnceLock<()>,
     /// The cuBLASLt handle and heuristic cache, or a cached "not available".
@@ -46,7 +54,7 @@ impl CudaOrdinalObj {
     /// Create the object for `ordinal` on its primary context.
     pub(crate) fn new(ordinal: usize) -> Result<Self> {
         let ctx = CudaContext::new(ordinal).map_err(map_driver_error)?;
-        let default_stream = CudaStreamObj::new(&ctx)?;
+        let default_stream = CudaStreamObj::new_default(&ctx)?;
         Ok(Self {
             ordinal,
             ctx,
@@ -54,6 +62,7 @@ impl CudaOrdinalObj {
             kernel_cache_slot: OnceLock::new(),
             planned_cache_slot: OnceLock::new(),
             arch_slot: OnceLock::new(),
+            tuning_slot: OnceLock::new(),
             arch_notice_slot: OnceLock::new(),
             cublaslt_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
@@ -83,6 +92,27 @@ impl CudaOrdinalObj {
     /// Fallible form of [`CudaOrdinalObj::compute_capability`].
     pub fn compute_capability_f(&self) -> Result<(i32, i32)> {
         map_driver_result(self.ctx.compute_capability())
+    }
+
+    /// Planning attributes queried once for this ordinal (SM/CU count, resident threads per SM,
+    /// L2 capacity). Different ordinals keep independent values, so mixed-GPU processes tune each
+    /// device separately.
+    pub(crate) fn device_tuning(&self) -> DeviceTuning {
+        *self.tuning_slot.get_or_init(|| {
+            let attr = |attribute: cudarc::driver::sys::CUdevice_attribute| {
+                self.ctx.attribute(attribute).ok().and_then(|v| usize::try_from(v).ok()).filter(|&v| v > 0)
+            };
+            DeviceTuning {
+                sm_count: attr(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT)
+                    .unwrap_or(DEFAULT_SM_COUNT),
+                max_threads_per_sm: attr(
+                    cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_MAX_THREADS_PER_MULTIPROCESSOR,
+                )
+                .unwrap_or(DEFAULT_MAX_THREADS_PER_SM),
+                l2_cache_bytes: attr(cudarc::driver::sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE)
+                    .unwrap_or(DEFAULT_L2_CACHE_BYTES),
+            }
+        })
     }
 
     /// The cuBLASLt state of this ordinal (see [`CublasLtHandle`]), or `None` when `libcublasLt` is

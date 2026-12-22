@@ -19,14 +19,13 @@
 //!    reduced axes stays legal. This module therefore does not use `reduce_axes_setup`, whose whole
 //!    point is the fill-versus-allocate decision.
 //! 2. **The index is raveled over the *logical* C-order of the reduced axes**, which the plan's
-//!    stride-sorted traversal does not necessarily enumerate in. The kernel is refused unless
-//!    `contracted_is_logical` holds — see `kernels::reduce_arg` — and that check has no analogue in
-//!    the value-only reductions, where summation order is not observable. No axis sorting is
-//!    performed: a multi-axis caller order different from C-order is refused, not quietly
-//!    reordered, so ties and NaN handling keep the CPU's caller-order convention. A single reduced
-//!    axis is always in logical order, however strided. `to_contig` makes an operand row-major
-//!    C-order (helping full reductions), but it does not turn unsorted caller axes into C-order
-//!    ones; the hint text says only what `to_contig` can do.
+//!    stride-sorted traversal would not necessarily enumerate in. The planner therefore takes
+//!    [`crate::kernels::reduce_plan::ContractOrder::Logical`]: it folds the longest caller-order
+//!    arithmetic-progression suffix into the inner run and maps the prefix through an outer
+//!    [`crate::kernels::reduce_plan::KeepMap`], so `m` stays the caller-order C order even for
+//!    gapped or permuted axes. No axis sorting is performed, so ties and NaN handling keep the
+//!    CPU's caller-order convention. Value reductions use `ContractOrder::Free`, where summation
+//!    order is not observable.
 //! 3. **The NaN policies have an error contract**, so their output is read back and checked. That
 //!    is the price of parity with the CPU, and it is paid only by the two `nan` rows.
 //!
@@ -53,7 +52,7 @@ use core::mem::MaybeUninit;
 
 use crate::dtype::{CudaCmp, CudaDType};
 use crate::kernels::reduce_arg::{reduce_arg_coords_launch, reduce_arg_launch, ArgOp};
-use crate::kernels::reduce_plan::classify_reduce_k;
+use crate::kernels::reduce_plan::{classify_reduce_k_ordered, ContractOrder};
 use crate::prelude_dev::*;
 
 /// The shared half of all rows: split, layout, plan, launch, and (for the NaN rows) validate.
@@ -80,7 +79,14 @@ where
 
     let lo = layout_for_array_copy(&lm, TensorIterOrder::K)?;
     let n_out = lo.size();
-    let plan = classify_reduce_k(la, &lo, axes, core::mem::size_of::<TIn>())?;
+    let plan = classify_reduce_k_ordered(
+        la,
+        &lo,
+        axes,
+        core::mem::size_of::<TIn>(),
+        ContractOrder::Logical,
+        device.ordinal_obj().device_tuning(),
+    )?;
 
     // SAFETY: the kernel writes all `n_out` elements (or there are none), which is what
     // `empty_impl` asks the caller to guarantee before the buffer is read.

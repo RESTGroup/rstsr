@@ -61,7 +61,7 @@ use std::sync::Arc;
 
 use cudarc::driver::CudaFunction;
 
-use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
+use super::reduce_plan::{keep_map_struct, map_width, ReducePlanK, BLOCK};
 use super::reduce_unary::{combine_geometry, reduce_unary_function};
 use crate::dtype::CudaDType;
 use crate::kernels::reduce_unary::ReduceAcc;
@@ -162,7 +162,9 @@ extern "C" __global__ void @NAME@(
     const @TIN@* __restrict__ a,
     rstsr_usz n_out,
     rstsr_usz n_contract,
+    rstsr_usz con_run,
     rstsr_isz step,
+    rstsr_keep_map con_outer,
     rstsr_keep_map keep,
     rstsr_usz split,
     rstsr_usz chunk)
@@ -181,21 +183,50 @@ extern "C" __global__ void @NAME@(
     @TACC@ b0 = RSTSR_INIT2, b1 = RSTSR_INIT2, b2 = RSTSR_INIT2, b3 = RSTSR_INIT2;
     if (j < n_out && start < end) {
         const @TIN@* ap = a + base;
-        const rstsr_usz stride = @LANES@;
-        rstsr_usz m = start + lane;
-        for (; m + 3u * stride < end; m += 4u * stride) {
-            @TACC@ x0 = (@TACC@)ap[(rstsr_isz)m * step];
-            @TACC@ x1 = (@TACC@)ap[(rstsr_isz)(m + stride) * step];
-            @TACC@ x2 = (@TACC@)ap[(rstsr_isz)(m + 2u * stride) * step];
-            @TACC@ x3 = (@TACC@)ap[(rstsr_isz)(m + 3u * stride) * step];
-            a0 = RSTSR_FOLD1(a0, x0); b0 = RSTSR_FOLD2(b0, x0);
-            a1 = RSTSR_FOLD1(a1, x1); b1 = RSTSR_FOLD2(b1, x1);
-            a2 = RSTSR_FOLD1(a2, x2); b2 = RSTSR_FOLD2(b2, x2);
-            a3 = RSTSR_FOLD1(a3, x3); b3 = RSTSR_FOLD2(b3, x3);
+        if (con_run == n_contract) {
+            const rstsr_usz stride = @LANES@;
+            rstsr_usz m = start + lane;
+            for (; m + 3u * stride < end; m += 4u * stride) {
+                @TACC@ x0 = (@TACC@)ap[(rstsr_isz)m * step];
+                @TACC@ x1 = (@TACC@)ap[(rstsr_isz)(m + stride) * step];
+                @TACC@ x2 = (@TACC@)ap[(rstsr_isz)(m + 2u * stride) * step];
+                @TACC@ x3 = (@TACC@)ap[(rstsr_isz)(m + 3u * stride) * step];
+                a0 = RSTSR_FOLD1(a0, x0); b0 = RSTSR_FOLD2(b0, x0);
+                a1 = RSTSR_FOLD1(a1, x1); b1 = RSTSR_FOLD2(b1, x1);
+                a2 = RSTSR_FOLD1(a2, x2); b2 = RSTSR_FOLD2(b2, x2);
+                a3 = RSTSR_FOLD1(a3, x3); b3 = RSTSR_FOLD2(b3, x3);
+            }
+            if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a0 = RSTSR_FOLD1(a0, x); b0 = RSTSR_FOLD2(b0, x); m += stride; }
+            if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a1 = RSTSR_FOLD1(a1, x); b1 = RSTSR_FOLD2(b1, x); m += stride; }
+            if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a2 = RSTSR_FOLD1(a2, x); b2 = RSTSR_FOLD2(b2, x); }
+        } else if (con_run >= @LANES@) {
+            rstsr_usz m = start + lane;
+            if (m < end) {
+                rstsr_usz outer = m / con_run;
+                rstsr_usz inner = m - outer * con_run;
+                rstsr_isz oo = rstsr_keep_offset(outer, con_outer);
+                for (;;) {
+                    @TACC@ x = (@TACC@)ap[(rstsr_isz)inner * step + oo];
+                    a0 = RSTSR_FOLD1(a0, x); b0 = RSTSR_FOLD2(b0, x);
+                    m += @LANES@;
+                    if (m >= end) break;
+                    inner += @LANES@;
+                    while (inner >= con_run) {
+                        inner -= con_run;
+                        ++outer;
+                        oo = rstsr_keep_offset(outer, con_outer);
+                    }
+                }
+            }
+        } else {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                const rstsr_usz outer = m / con_run;
+                const rstsr_usz inner = m - outer * con_run;
+                const rstsr_isz off = (rstsr_isz)inner * step + rstsr_keep_offset(outer, con_outer);
+                @TACC@ x = (@TACC@)ap[off];
+                a0 = RSTSR_FOLD1(a0, x); b0 = RSTSR_FOLD2(b0, x);
+            }
         }
-        if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a0 = RSTSR_FOLD1(a0, x); b0 = RSTSR_FOLD2(b0, x); m += stride; }
-        if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a1 = RSTSR_FOLD1(a1, x); b1 = RSTSR_FOLD2(b1, x); m += stride; }
-        if (m < end) { @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step]; a2 = RSTSR_FOLD1(a2, x); b2 = RSTSR_FOLD2(b2, x); }
     }
     @TACC@ acc = RSTSR_COMB1(RSTSR_COMB1(a0, a1), RSTSR_COMB1(a2, a3));
     @TACC@ acc2 = RSTSR_COMB2(RSTSR_COMB2(b0, b1), RSTSR_COMB2(b2, b3));
@@ -204,10 +235,41 @@ extern "C" __global__ void @NAME@(
     @TACC@ acc2 = RSTSR_INIT2;
     if (j < n_out && start < end) {
         const @TIN@* ap = a + base;
-        for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
-            const @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step];
-            acc = RSTSR_FOLD1(acc, x);
-            acc2 = RSTSR_FOLD2(acc2, x);
+        if (con_run == n_contract) {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                const @TACC@ x = (@TACC@)ap[(rstsr_isz)m * step];
+                acc = RSTSR_FOLD1(acc, x);
+                acc2 = RSTSR_FOLD2(acc2, x);
+            }
+        } else if (con_run >= @LANES@) {
+            rstsr_usz m = start + lane;
+            if (m < end) {
+                rstsr_usz outer = m / con_run;
+                rstsr_usz inner = m - outer * con_run;
+                rstsr_isz oo = rstsr_keep_offset(outer, con_outer);
+                for (;;) {
+                    const @TACC@ x = (@TACC@)ap[(rstsr_isz)inner * step + oo];
+                    acc = RSTSR_FOLD1(acc, x);
+                    acc2 = RSTSR_FOLD2(acc2, x);
+                    m += @LANES@;
+                    if (m >= end) break;
+                    inner += @LANES@;
+                    while (inner >= con_run) {
+                        inner -= con_run;
+                        ++outer;
+                        oo = rstsr_keep_offset(outer, con_outer);
+                    }
+                }
+            }
+        } else {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                const rstsr_usz outer = m / con_run;
+                const rstsr_usz inner = m - outer * con_run;
+                const rstsr_isz off = (rstsr_isz)inner * step + rstsr_keep_offset(outer, con_outer);
+                const @TACC@ x = (@TACC@)ap[off];
+                acc = RSTSR_FOLD1(acc, x);
+                acc2 = RSTSR_FOLD2(acc2, x);
+            }
         }
     }
 #endif
@@ -337,7 +399,7 @@ where
     TAcc: CudaDType + ReduceAcc,
     TOut: CudaDType,
 {
-    let ReducePlanK { lanes, block, n_contract, con_step, n_out, keep, split, chunk, .. } = *plan;
+    let ReducePlanK { lanes, block, n_contract, con_run, con_step, con_outer, n_out, keep, split, chunk, .. } = *plan;
 
     if n_out == 0 || n_contract == 0 {
         return Ok(());
@@ -356,7 +418,9 @@ where
 
     let name = format!("rstsr_reduce_pair_{}", op.name());
     let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
-    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, TAcc::SPEC.cname, TOut::CNAME);
+    let map_w = map_width(&[&con_outer, &keep]);
+    let disc =
+        format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}|W{map_w}", TIn::CNAME, TAcc::SPEC.cname, TOut::CNAME);
 
     // A mixed-dtype instantiation may need every type's includes; the same-dtype case is a no-op.
     let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
@@ -373,9 +437,10 @@ where
     let maxw_s = MAX_WARPS_PER_BLOCK.to_string();
     let unroll_s = unroll.to_string();
 
+    let keep_map = keep_map_struct(map_w);
     let f: Arc<CudaFunction> = reduce_unary_function(device, &name, &disc, &includes, || {
         render(REDUCE_PAIR_ENTRY, &[
-            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
+            ("@KEEP_MAP@", &keep_map),
             ("@NAME@", name.as_str()),
             ("@FOLD@", op.fold()),
             ("@FOLD2@", op.fold2()),
@@ -414,8 +479,10 @@ where
         .arg_ptr(a, las.offset())
         .arg_usize(n_out)
         .arg_usize(n_contract)
+        .arg_usize(con_run)
         .arg_bytes(&con_step.to_ne_bytes())
-        .arg_bytes(keep.as_bytes())
+        .arg_bytes(&con_outer.packed(map_w))
+        .arg_bytes(&keep.packed(map_w))
         .arg_usize(split as usize)
         .arg_usize(chunk)
         .explicit_shape((grid_blocks as u32, split, 1), (block, 1, 1))
@@ -536,8 +603,9 @@ mod tests {
     #[test]
     fn every_token_is_substituted() {
         let acc = <f64 as crate::kernels::reduce_unary::ReduceAcc>::SPEC;
+        let keep_map = keep_map_struct(4);
         let src = render(REDUCE_PAIR_ENTRY, &[
-            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
+            ("@KEEP_MAP@", &keep_map),
             ("@NAME@", "k"),
             ("@FOLD@", PairOp::Var.fold()),
             ("@FOLD2@", PairOp::Var.fold2()),

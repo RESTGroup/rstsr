@@ -24,6 +24,9 @@
 //!
 //! # Divergences from the CPU reference devices
 //!
+//! - Host-slice `asarray` forms (`&[T]` and `&Vec<T>`, bare or with shape/layout) copy the caller's
+//!   buffer into an owned device tensor; the CPU devices return a zero-copy view, and mutable
+//!   host-slice forms are CPU-only.
 //! - `where`, `clip`, `pow`, `maximum`, `minimum`, `floor_divide`, and the real special functions
 //!   `atan2`/`copysign`/`hypot`/`nextafter` promote their operands through `DTypePromoteAPI`;
 //!   `clip` promotes the input and bounds left-associated. `clip`, `maximum`, `minimum`, and
@@ -107,25 +110,24 @@
 //!   ("mixed integer/float operands have no kernel"). A complex output accepts mixed complex widths
 //!   and real/integer operands through component/widening casts. The error precedes the empty
 //!   short-circuit, and an error leaves the output untouched.
-//! - `vecdot`/`vecdot_from` (same dtype) run on a planned reduction kernel that checks its layouts
-//!   up front. It refuses a destination that is not a dense row-major run in shape order
-//!   (`InvalidLayout`; rank 0 is accepted), a contracted part that is not one
-//!   arithmetic-progression block (axis order is free; a rank-0 part is one element and size-1 axes
-//!   are ignored), operands whose contracted axes enumerate in different memory orders (size-1 axes
-//!   impose no order), an operand output part that is not a row-major arithmetic-progression run in
-//!   shape order, and layouts with no unit-stride run on either the contracted or the output side
-//!   (`UnImplemented` for each of the last four). An empty contraction fills zero and an empty
-//!   output is a no-op; both bypass those layout checks. A launch grid above `u32` is refused with
-//!   `UnImplemented` as well.
+//! - `vecdot`/`vecdot_from` (same dtype) run on a planned contraction kernel that accepts arbitrary
+//!   valid operand and output layouts: the contracted axes become a common constant-step inner run
+//!   plus per-operand outer maps (so gapped blocks, mixed memory orders and broadcast inputs are
+//!   planned), and the output axes are mapped in the output buffer's storage order (dense `c[j]`
+//!   fast path, otherwise a write map). A broadcast destination (stride 0 on a shape>1 axis) is
+//!   refused with `InvalidLayout`; a layout whose contracted-outer or output axes exceed the
+//!   32-axis by-value map limit is refused with `UnImplemented`, as is a launch grid above `u32`.
+//!   An empty contraction fills zero and an empty output is a no-op.
 //! - Only same-dtype `vecdot`/`vecdot_from` are implemented; the dtype-promoting `ext_vecdot` is
 //!   not.
-//! - `argmin`/`argmax` (raveled and unraveled) keep the CPU's caller-order contract: a multi-axis
-//!   contraction whose axes are unsorted or gapped is refused (`UnImplemented`, "not contiguous in
-//!   C-order" / "not one contiguous block") rather than answered with a sorted traversal, and a
-//!   single reduced axis is accepted for any stride. `to_contig` makes an F-order *full* reduction
-//!   answerable, but it does not sort caller axes. Empty contractions raise `InvalidLayout` with
-//!   the CPU reason phrase ("empty sequence is not allowed for reduce_arg."); an empty output with
-//!   nonempty reduced axes is legal. See *Unraveled arg reductions* below.
+//! - `argmin`/`argmax` (raveled and unraveled) keep the CPU's caller-order logical contract: the
+//!   index is raveled over the caller-order C-order of the reduced axes. The planner takes the
+//!   logical decomposition for these rows, folding the longest caller-order arithmetic-progression
+//!   suffix into the inner run and mapping the remaining axes, so unsorted axes, gapped blocks,
+//!   transposed/F-order operands and negative strides all compute in caller order rather than being
+//!   refused or silently re-sorted. Empty contractions raise `InvalidLayout` with the CPU reason
+//!   phrase ("empty sequence is not allowed for reduce_arg."); an empty output with nonempty
+//!   reduced axes is legal. See *Unraveled arg reductions* below.
 //! - `cross`/`cross_f` accept operands of any rank and arbitrary layouts (including transposed,
 //!   offset, broadcast and negative-stride views) and allocate a fresh dense output. When an
 //!   operand's collapsed layout needs more than four planned walk levels (the fifth unsquashable
@@ -184,7 +186,7 @@
 //!
 //! | family | coverage |
 //! |---|---|
-//! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
+//! | storage / transfer | creation (host-slice `asarray` copies into owned storage), fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow`/`maximum`/`minimum`/`floor_divide` with family-specific dtype bounds (`maximum`/`minimum`/`floor_divide` have real outputs and exclude half/complex/bool-only), promoting `atan2`/`copysign`/`hypot`/`nextafter` with real float outputs and bool/integer tensor widening (same-dtype `logaddexp` unchanged), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
 //! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; explicit-dtype `sum`/`prod` accept CPU-compatible integer/float/complex output accumulators, while `mean`/`var`/`std` keep real-float outputs; `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), unraveled `unraveled_argmin`/`unraveled_argmax` (all + axes; one `usize` tensor per reduced caller axis), and plain plus explicit-dtype `cumsum`/`cumprod` |
@@ -248,10 +250,11 @@
 //! second is the one worth stating:
 //!
 //! - The difference is *bounded*, not random. No kernel here uses an atomic, and the plan
-//!   (`kernels::reduce_plan`) is a pure function of shape, strides and the device's default order —
-//!   `MIN_BLOCKS` is a policy constant rather than a device query, so the tree does not change with
-//!   SM count, block count or occupancy. Two devices running the same plan produce **the same
-//!   bits**, which is a stronger promise than "reproducible on this machine".
+//!   (`kernels::reduce_plan`) is a deterministic function of shape, strides, the device's default
+//!   order and the per-ordinal tuning attributes (SM count, resident threads per SM and L2 size),
+//!   all cached once per ordinal. Two devices running the same plan produce **the same bits** — a
+//!   stronger promise than "reproducible on this machine". Devices in different wave classes may
+//!   choose different split targets, and hence different summation trees.
 //! - Bit-identity with the CPU is *not worth buying*. It would mean one lane per output and a
 //!   serial walk over the contraction: the kernel's entire reason to exist, surrendered for a
 //!   discrepancy at the level of ordinary summation error. The trade is deliberate. What a caller
@@ -293,12 +296,12 @@
 //! wrapper). No axis sorting is performed, so ties and NaN handling stay in the CPU's caller-order
 //! convention.
 //!
-//! - **Accepted layouts.** The raveled caller-order gate applies unchanged: a single reduced axis
-//!   is accepted for any stride/offset, while several reduced axes must form one contiguous C-order
-//!   block in the caller's axis order. F-order `[2, 3]` with axes `[1, 0]` is accepted; sorted `[0,
-//!   1]`, `_all`, `_axes(None)` and gapped blocks are refused (`UnImplemented`). `to_contig`
-//!   produces a row-major C-order operand (making full reductions answerable) but never sorts
-//!   caller axes.
+//! - **Accepted layouts.** Any valid rank layout is accepted: one or several reduced axes, C/F
+//!   order, transposed, gapped, negative-stride, nonzero-offset and stride-0 broadcast. The planner
+//!   preserves the caller-order C-order ravel index by folding only an arithmetic-progression
+//!   suffix into the inner run and mapping the prefix, so `to_contig` is no longer required for
+//!   F-order full reductions or unsorted axes. A shape whose reduced-outer or kept axes exceed the
+//!   32-axis by-value map limit is refused (`UnImplemented`).
 //! - **Ties and NaN.** Ties resolve to the first occurrence in caller-order row-major traversal;
 //!   NaN handling is the plain policy (a leading NaN wins, a later NaN is ignored, all-NaN yields
 //!   0). There is no unraveled `nanargmin`/`nanargmax` row.
@@ -477,7 +480,7 @@
 //! are host closures. `--lib` has 15 sort unit tests (all 15 C names for sort/argsort rendering,
 //! assembled includes/complex/half sources, comparator/is_nan classes, static invariants, dtype
 //! aliases, 17-dtype trait instantiation, geometry thresholds and validation helpers) in the
-//! measured 447-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on
+//! measured 444-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on
 //! hardware; aliases render identical source and entry so they key identically);
 //! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/
 //! sNaN, signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride,
@@ -593,7 +596,7 @@
 //! sources and CNAME classes, aliases, assembled include splicing, fixed entry symbol, grid
 //! constants; search_ops shape/offset/bounds matrices, overlap, sorter, plan/grid, output layout,
 //! validation order/precedence, the 17-type × dimension trait matrix and static source invariants)
-//! in the measured 447-test
+//! in the measured 444-test
 //! lib run. `make_key` needs a `CudaOrdinalObj` GPU context; the renderer itself enforces the fixed
 //! entry symbol and the keyed load is exercised by every hardware call.
 //! `entry_develop::test_searching` (shared with HIP; 8 tests, 9 with `alloc_trace`) covers the
@@ -681,7 +684,7 @@
 //! under both defaults; and one associated-method cell). `--lib` has 15 `isin` unit tests (kernel
 //! rendering and assembled source, aliases, static no-fallback/readback invariants, planner
 //! launch counts and guards, output layout/empty handling, validation order/precedence, the
-//! 17-dtype × rank trait matrix and decision-model parity) in the measured 447-test lib run.
+//! 17-dtype × rank trait matrix and decision-model parity) in the measured 444-test lib run.
 //! `entry_develop::test_isin` (shared with HIP; 10 tests, 11 with `alloc_trace`) covers the public
 //! and associated forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
 //! special real values and half/bf16/complex membership, public and raw layouts with aliasing and
@@ -807,7 +810,7 @@
 //! first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty, direct
 //! validation/canaries/truncation, compaction and long-sort tier boundaries, roundtrip consistency,
 //! foreign/pending streams and alloc-trace witnesses. `--lib` adds 17 unique unit tests (11
-//! `unique_ops` + 6 kernel rendering/plan tests) in the measured 447-test lib run.
+//! `unique_ops` + 6 kernel rendering/plan tests) in the measured 444-test lib run.
 //! `test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
 //!
 //! # Linalg: failure reporting
@@ -925,6 +928,8 @@
 //! from a stale cache would otherwise look exactly like a successful one.
 
 #![allow(clippy::needless_return)]
+// Allow `a % b == 0` instead of `is_multiple_of`, which is only stabilized after rustc 1.89.
+#![allow(clippy::manual_is_multiple_of)]
 
 pub mod adv_index_ops;
 pub mod arg_ops;

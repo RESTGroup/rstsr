@@ -9,19 +9,7 @@ pub use rstsr::cuda::prelude::DeviceCuda as DeviceType;
 pub static TESTCFG: LazyLock<TestCfg<DeviceType>> = LazyLock::new(|| {
     let mut device = DeviceType::default();
     device.set_default_order(RowMajor);
-    // NaN argmax/argmin on a non-C-contiguous operand is not supported by the
-    // CUDA kernel (it asks the caller to `to_contig` first); skip these two.
-    // Gapped multi-axis reductions (axes [0, 2] of a C-contiguous 3-D tensor) are
-    // likewise outside the CUDA reduce planner's one-contiguous-block contract.
-    TestCfg::init(
-        device,
-        vec![
-            "reduction::custom_argmax_nan::test_nan_skipped",
-            "reduction::custom_argmin_nan::test_nan_skipped",
-            "reduction::custom_with_args::test_sum_keepdims_3d_gapped",
-        ],
-        None,
-    )
+    TestCfg::init(device, vec![], None)
 });
 
 #[test]
@@ -152,6 +140,9 @@ pub mod core_func {
 
         #[path = "test_vecdot.rs"]
         pub mod test_vecdot;
+
+        #[path = "test_vecdot_layout.rs"]
+        pub mod test_vecdot_layout;
     }
     pub mod manipulation {
         pub static CATEGORY: &str = "manipulation";
@@ -273,6 +264,9 @@ pub mod core_func {
         #[path = "test_reduce_dtype.rs"]
         pub mod test_reduce_dtype;
 
+        #[path = "test_reduce_stride0.rs"]
+        pub mod test_reduce_stride0;
+
         #[path = "test_std.rs"]
         pub mod test_std;
 
@@ -281,6 +275,9 @@ pub mod core_func {
 
         #[path = "test_unraveled_arg.rs"]
         pub mod test_unraveled_arg;
+
+        #[path = "test_unraveled_arg_cpu.rs"]
+        pub mod test_unraveled_arg_cpu;
 
         #[path = "test_var.rs"]
         pub mod test_var;

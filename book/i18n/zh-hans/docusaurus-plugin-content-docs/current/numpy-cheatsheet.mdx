@@ -74,8 +74,8 @@ rstsr_meta:
 | --- | --- | --- |
 | `np.array(l)`, `np.asarray(l)` (owned) | `rt::asarray((l, &device))` | 不同：显式传入 `&device` |
 | `np.array(l)` (device optional) | `rt::asarray(vec)` | 有条件：使用 `DeviceCpu` |
-| `np.asarray(&l)` (view) | `rt::asarray((&l, &device))` | 不同：借用输入得到视图 |
-| `np.array(l)` (mutable) | `rt::asarray((&mut l, &device))` | 不同：可变视图 |
+| `np.asarray(&l)` (view) | `rt::asarray((&l, &device))` | 有条件：CPU 上为视图；CUDA/HIP 复制 |
+| `np.array(l)` (mutable) | `rt::asarray((&mut l, &device))` | 有条件：仅 CPU 支持可变视图 |
 | `np.array(l).reshape(shape)` | `rt::asarray((l, [2, 3], &device))` | 不同：形状放在元组内 |
 | `np.array(3)` | `rt::from_scalar(3.0, &device)` | 不同：由标量和设备构建 0-D 张量 |
 | `np.frombuffer(buf, dtype)` | `rt::asarray((v, [n], &device))`, with `v: &[T]` | 不同：调用方将缓冲区视为 `T` |

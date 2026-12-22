@@ -74,7 +74,7 @@ use crate::prelude_dev::*;
 use hiprc::import_as_cuda as cudarc;
 use std::sync::Arc;
 
-use super::reduce_plan::{ReducePlanK, BLOCK, KEEP_MAP_STRUCT};
+use super::reduce_plan::{keep_map_struct, map_width, ReducePlanK, BLOCK};
 use crate::dtype::{is_int_cname, CudaDType};
 use crate::kernels_ops::cast_expr_c;
 use cudarc::driver::CudaFunction;
@@ -369,9 +369,17 @@ impl UnaryOp {
                 if is_int_cname(acc.cname) {
                     ""
                 } else {
+                    // Inline helpers, not macros: the NaN/propagation tests must not re-evaluate an
+                    // argument that is a global load (the macro form tripled the loads).
                     "\
-#define RSTSR_MIN(x, y) (((x) != (x)) ? (x) : (((y) != (y)) ? (y) : fmin((x), (y))))
-#define RSTSR_MAX(x, y) (((x) != (x)) ? (x) : (((y) != (y)) ? (y) : fmax((x), (y))))
+__device__ __forceinline__ @TACC@ rstsr_min_impl(@TACC@ x, @TACC@ y) {
+    return (x != x) ? x : ((y != y) ? y : fmin(x, y));
+}
+__device__ __forceinline__ @TACC@ rstsr_max_impl(@TACC@ x, @TACC@ y) {
+    return (x != x) ? x : ((y != y) ? y : fmax(x, y));
+}
+#define RSTSR_MIN(x, y) rstsr_min_impl((x), (y))
+#define RSTSR_MAX(x, y) rstsr_max_impl((x), (y))
 "
                 }
             },
@@ -410,10 +418,12 @@ extern "C" __global__ void @NAME@(
     const @TIN@* __restrict__ a,
     rstsr_usz n_out,
     rstsr_usz n_contract,
-    rstsr_isz step,        // element step per contracted index
-    rstsr_keep_map keep,   // K-order output map: shape, input stride, fastest axis first
-    rstsr_usz split,       // contracted slices across blockIdx.y
-    rstsr_usz chunk)       // contracted elements per slice (last slice is shorter)
+    rstsr_usz con_run,      // inner contracted run length
+    rstsr_isz step,         // element step per contracted index
+    rstsr_keep_map con_outer, // outer contracted map; empty when con_run == n_contract
+    rstsr_keep_map keep,    // K-order output map: shape, input stride, fastest axis first
+    rstsr_usz split,        // contracted slices across blockIdx.y
+    rstsr_usz chunk)        // contracted elements per slice (last slice is shorter)
 {
     const rstsr_usz lane = (rstsr_usz)threadIdx.x & (@LANES@ - 1u);
     const rstsr_usz j = (rstsr_usz)blockIdx.x * @OPB@ + ((rstsr_usz)threadIdx.x >> @LOG2_LANES@);
@@ -433,25 +443,96 @@ extern "C" __global__ void @NAME@(
     @TACC@ a3 = RSTSR_INIT;
     if (j < n_out && start < end) {
         const @TIN@* ap = a + base;
-        const rstsr_usz stride = @LANES@;
-        rstsr_usz m = start + lane;
-        for (; m + 3u * stride < end; m += 4u * stride) {
-            a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)m * step]));
-            a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(ap[(rstsr_isz)(m + stride) * step]));
-            a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(ap[(rstsr_isz)(m + 2u * stride) * step]));
-            a3 = RSTSR_FOLD(a3, RSTSR_ELEMENT(ap[(rstsr_isz)(m + 3u * stride) * step]));
+        if (con_run == n_contract) {
+            const rstsr_usz stride = @LANES@;
+            rstsr_usz m = start + lane;
+            for (; m + 3u * stride < end; m += 4u * stride) {
+                a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)m * step]));
+                a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(ap[(rstsr_isz)(m + stride) * step]));
+                a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(ap[(rstsr_isz)(m + 2u * stride) * step]));
+                a3 = RSTSR_FOLD(a3, RSTSR_ELEMENT(ap[(rstsr_isz)(m + 3u * stride) * step]));
+            }
+            if (m < end) { a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); m += stride; }
+            if (m < end) { a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); m += stride; }
+            if (m < end) { a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); }
+        } else if (con_run >= @LANES@) {
+            rstsr_usz m = start + lane;
+            if (m < end) {
+                rstsr_usz outer = m / con_run;
+                rstsr_usz inner = m - outer * con_run;
+                rstsr_isz oo = rstsr_keep_offset(outer, con_outer);
+                for (;;) {
+                    // Four chains while all four stay inside one contiguous run; a segment edge (or
+                    // the chunk tail) falls back to one element so the offset update stays cheap.
+                    if (m + 3u * @LANES@ < end && inner + 3u * @LANES@ < con_run) {
+                        a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)inner * step + oo]));
+                        a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(ap[(rstsr_isz)(inner + @LANES@) * step + oo]));
+                        a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(ap[(rstsr_isz)(inner + 2u * @LANES@) * step + oo]));
+                        a3 = RSTSR_FOLD(a3, RSTSR_ELEMENT(ap[(rstsr_isz)(inner + 3u * @LANES@) * step + oo]));
+                        m += 4u * @LANES@;
+                        inner += 4u * @LANES@;
+                        while (inner >= con_run) {
+                            inner -= con_run;
+                            ++outer;
+                            oo = rstsr_keep_offset(outer, con_outer);
+                        }
+                        if (m >= end) break;
+                        continue;
+                    }
+                    a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)inner * step + oo]));
+                    m += @LANES@;
+                    if (m >= end) break;
+                    inner += @LANES@;
+                    while (inner >= con_run) {
+                        inner -= con_run;
+                        ++outer;
+                        oo = rstsr_keep_offset(outer, con_outer);
+                    }
+                }
+            }
+        } else {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                const rstsr_usz outer = m / con_run;
+                const rstsr_usz inner = m - outer * con_run;
+                const rstsr_isz off = (rstsr_isz)inner * step + rstsr_keep_offset(outer, con_outer);
+                a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[off]));
+            }
         }
-        if (m < end) { a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); m += stride; }
-        if (m < end) { a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); m += stride; }
-        if (m < end) { a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(ap[(rstsr_isz)m * step])); }
     }
     @TACC@ acc = RSTSR_COMB(RSTSR_COMB(a0, a1), RSTSR_COMB(a2, a3));
 #else
     @TACC@ acc = RSTSR_INIT;
     if (j < n_out && start < end) {
         const @TIN@* ap = a + base;
-        for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
-            acc = RSTSR_FOLD(acc, RSTSR_ELEMENT(ap[(rstsr_isz)m * step]));
+        if (con_run == n_contract) {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                acc = RSTSR_FOLD(acc, RSTSR_ELEMENT(ap[(rstsr_isz)m * step]));
+            }
+        } else if (con_run >= @LANES@) {
+            rstsr_usz m = start + lane;
+            if (m < end) {
+                rstsr_usz outer = m / con_run;
+                rstsr_usz inner = m - outer * con_run;
+                rstsr_isz oo = rstsr_keep_offset(outer, con_outer);
+                for (;;) {
+                    acc = RSTSR_FOLD(acc, RSTSR_ELEMENT(ap[(rstsr_isz)inner * step + oo]));
+                    m += @LANES@;
+                    if (m >= end) break;
+                    inner += @LANES@;
+                    while (inner >= con_run) {
+                        inner -= con_run;
+                        ++outer;
+                        oo = rstsr_keep_offset(outer, con_outer);
+                    }
+                }
+            }
+        } else {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                const rstsr_usz outer = m / con_run;
+                const rstsr_usz inner = m - outer * con_run;
+                const rstsr_isz off = (rstsr_isz)inner * step + rstsr_keep_offset(outer, con_outer);
+                acc = RSTSR_FOLD(acc, RSTSR_ELEMENT(ap[off]));
+            }
         }
     }
 #endif
@@ -486,6 +567,235 @@ extern "C" __global__ void @NAME@(
     }
 
     if (lane == 0) { RSTSR_STORE(acc); }
+}
+"#;
+
+/// Which vectorized fast path a reduction launch uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum VecMode {
+    Scalar,
+    /// Four contiguous contracted elements per thread along a unit-step run.
+    Input,
+    /// Four adjacent outputs per thread along a unit-stride keep axis.
+    Output,
+}
+
+/// 16-byte load/store helpers for the vectorized paths. `float4`/`double2` are available to the
+/// HIPRTC/NVRTC source by default (the byte-copy kernel already relies on `double2`).
+pub(crate) fn vload_helpers(tin: &str, store: bool) -> String {
+    let mut s = String::new();
+    match tin {
+        "float" => {
+            s.push_str(
+                r#"
+struct alignas(16) rstsr_v4 { float v[4]; };
+__device__ __forceinline__ rstsr_v4 rstsr_load4(const float* p) {
+    rstsr_v4 r;
+    *reinterpret_cast<float4*>(r.v) = *reinterpret_cast<const float4*>(p);
+    return r;
+}
+"#,
+            );
+            if store {
+                s.push_str(
+                    r#"
+__device__ __forceinline__ void rstsr_store4(float* p, const float* v) {
+    float4 r;
+    r.x = v[0]; r.y = v[1]; r.z = v[2]; r.w = v[3];
+    *reinterpret_cast<float4*>(p) = r;
+}
+"#,
+                );
+            }
+        },
+        "double" => {
+            s.push_str(
+                r#"
+struct alignas(16) rstsr_v4 { double v[4]; };
+__device__ __forceinline__ rstsr_v4 rstsr_load4(const double* p) {
+    rstsr_v4 r;
+    double2 a = *reinterpret_cast<const double2*>(p);
+    double2 b = *reinterpret_cast<const double2*>(p + 2);
+    r.v[0] = a.x; r.v[1] = a.y; r.v[2] = b.x; r.v[3] = b.y;
+    return r;
+}
+"#,
+            );
+            if store {
+                s.push_str(
+                    r#"
+__device__ __forceinline__ void rstsr_store4(double* p, const double* v) {
+    double2 a; a.x = v[0]; a.y = v[1];
+    double2 b; b.x = v[2]; b.y = v[3];
+    *reinterpret_cast<double2*>(p) = a;
+    *reinterpret_cast<double2*>(p + 2) = b;
+}
+"#,
+                );
+            }
+        },
+        _ => unreachable!("vector helpers are only generated for float/double"),
+    }
+    s
+}
+
+/// Input-vectorized unary reduction: lanes cooperate on one output along a contiguous contracted
+/// run; each thread's 16-byte load covers four elements, folded into four chains.
+const REDUCE_UNARY_VEC_IN_ENTRY: &str = r#"
+@KEEP_MAP@
+@PREAMBLE@
+@VLOAD_HELPERS@
+#define RSTSR_SHFL_SCALAR(M, V, O) __shfl_down_sync((M), (V), (O))
+#define RSTSR_SHFL_COMPLEX(M, V, O) rstsr_cshfl_down((M), (V), (O))
+#define RSTSR_SHFL(M, V, O) (@SHFL@(M, V, O))
+#define RSTSR_INIT        (@INIT@)
+#define RSTSR_ELEMENT(X)  (@ELEMENT@)
+#define RSTSR_FOLD(A, X)  (@FOLD@)
+#define RSTSR_COMB(A, B)  (@COMB@)
+#define RSTSR_POST(V)     (@POST@)
+#define RSTSR_PARTIAL(V)  (@PARTIAL@)
+
+#define RSTSR_STORE(V) do { \
+    if (j < n_out) { \
+        if (split == 1) c[j] = (@TOUT@)RSTSR_POST(V); \
+        else partial[cta * n_out + j] = (@TOUT@)RSTSR_PARTIAL(V); \
+    } \
+} while (0)
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    @TOUT@* __restrict__ partial,
+    const @TIN@* __restrict__ a,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz con_run,
+    rstsr_isz step,
+    rstsr_keep_map con_outer,
+    rstsr_keep_map keep,
+    rstsr_usz split,
+    rstsr_usz chunk)
+{
+    const rstsr_usz lane = (rstsr_usz)threadIdx.x & (@LANES@ - 1u);
+    const rstsr_usz j = (rstsr_usz)blockIdx.x * @OPB@ + ((rstsr_usz)threadIdx.x >> @LOG2_LANES@);
+    const rstsr_usz cta = (rstsr_usz)blockIdx.y;
+
+    const rstsr_isz base = rstsr_keep_base(j, keep, @LANES@);
+    const rstsr_usz start = cta * chunk;
+    const rstsr_usz end = (start + chunk < n_contract) ? (start + chunk) : n_contract;
+
+    @TACC@ a0 = RSTSR_INIT;
+    @TACC@ a1 = RSTSR_INIT;
+    @TACC@ a2 = RSTSR_INIT;
+    @TACC@ a3 = RSTSR_INIT;
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        rstsr_usz m = start;
+        const rstsr_usz tile = (rstsr_usz)@LANES@ * 4u;
+        for (; m + tile <= end; m += tile) {
+            rstsr_v4 v = rstsr_load4(ap + m + lane * 4u);
+            a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(v.v[0]));
+            a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(v.v[1]));
+            a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(v.v[2]));
+            a3 = RSTSR_FOLD(a3, RSTSR_ELEMENT(v.v[3]));
+        }
+        for (rstsr_usz t = m + lane; t < end; t += @LANES@) {
+            a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(ap[t]));
+        }
+    }
+    @TACC@ acc = RSTSR_COMB(RSTSR_COMB(a0, a1), RSTSR_COMB(a2, a3));
+
+    __syncwarp();
+    const int ws = warpSize;
+    for (int off = (@LANES@ <= 32 ? (@LANES@ >> 1) : (ws >> 1)); off > 0; off >>= 1) {
+        @TACC@ other = RSTSR_SHFL(__activemask(), acc, off);
+        acc = (((rstsr_usz)off + lane < @LANES@) ? RSTSR_COMB(acc, other) : acc);
+    }
+
+    const int nw = @LANES@ / ws;
+    if (@LANES@ > 32 && nw > 1) {
+        __shared__ @TACC@ wpart[@MAXW@];
+        const int tl = (int)((unsigned)threadIdx.x & (unsigned)(ws - 1));
+        const int wid = (int)((unsigned)threadIdx.x / (unsigned)ws);
+        if (tl == 0) wpart[wid] = acc;
+        __syncthreads();
+
+        if (wid % nw == 0) {
+            @TACC@ v = (tl < nw) ? wpart[(wid / nw) * nw + tl] : RSTSR_INIT;
+            for (int off = nw >> 1; off > 0; off >>= 1) {
+                @TACC@ o = RSTSR_SHFL(__activemask(), v, off);
+                v = (((int)tl + off < nw) ? RSTSR_COMB(v, o) : v);
+            }
+            if (tl == 0) { RSTSR_STORE(v); }
+        }
+        return;
+    }
+
+    if (lane == 0) { RSTSR_STORE(acc); }
+}
+"#;
+
+/// Output-vectorized unary reduction: each thread owns four adjacent outputs (fastest keep axis
+/// unit stride) and reads one 16-byte vector per contracted element. Only the single-run fast path
+/// is handled; the scalar kernel keeps the general map walk.
+const REDUCE_UNARY_VEC_OUT_ENTRY: &str = r#"
+@KEEP_MAP@
+@PREAMBLE@
+@VLOAD_HELPERS@
+#define RSTSR_INIT        (@INIT@)
+#define RSTSR_ELEMENT(X)  (@ELEMENT@)
+#define RSTSR_FOLD(A, X)  (@FOLD@)
+#define RSTSR_POST(V)     (@POST@)
+#define RSTSR_PARTIAL(V)  (@PARTIAL@)
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    @TOUT@* __restrict__ partial,
+    const @TIN@* __restrict__ a,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz con_run,
+    rstsr_isz step,
+    rstsr_keep_map con_outer,
+    rstsr_keep_map keep,
+    rstsr_usz split,
+    rstsr_usz chunk)
+{
+    const rstsr_usz j0 = ((rstsr_usz)blockIdx.x * @OPB@ + (rstsr_usz)threadIdx.x) * 4u;
+    const rstsr_usz cta = (rstsr_usz)blockIdx.y;
+    if (j0 >= n_out) return;
+
+    const rstsr_isz base = rstsr_keep_base(j0, keep, 1u);
+    const rstsr_usz start = cta * chunk;
+    const rstsr_usz end = (start + chunk < n_contract) ? (start + chunk) : n_contract;
+    if (start >= end) return;
+
+    @TACC@ a0 = RSTSR_INIT;
+    @TACC@ a1 = RSTSR_INIT;
+    @TACC@ a2 = RSTSR_INIT;
+    @TACC@ a3 = RSTSR_INIT;
+    const @TIN@* ap = a + base;
+    for (rstsr_usz m = start; m < end; ++m) {
+        rstsr_v4 v = rstsr_load4(ap + (rstsr_isz)m * step);
+        a0 = RSTSR_FOLD(a0, RSTSR_ELEMENT(v.v[0]));
+        a1 = RSTSR_FOLD(a1, RSTSR_ELEMENT(v.v[1]));
+        a2 = RSTSR_FOLD(a2, RSTSR_ELEMENT(v.v[2]));
+        a3 = RSTSR_FOLD(a3, RSTSR_ELEMENT(v.v[3]));
+    }
+    @TOUT@ o[4];
+    o[0] = (@TOUT@)RSTSR_POST(a0);
+    o[1] = (@TOUT@)RSTSR_POST(a1);
+    o[2] = (@TOUT@)RSTSR_POST(a2);
+    o[3] = (@TOUT@)RSTSR_POST(a3);
+    if (split == 1) {
+        rstsr_store4(c + j0, o);
+    } else {
+        @TOUT@ p[4];
+        p[0] = (@TOUT@)RSTSR_PARTIAL(a0);
+        p[1] = (@TOUT@)RSTSR_PARTIAL(a1);
+        p[2] = (@TOUT@)RSTSR_PARTIAL(a2);
+        p[3] = (@TOUT@)RSTSR_PARTIAL(a3);
+        rstsr_store4(partial + cta * n_out + j0, p);
+    }
 }
 "#;
 
@@ -562,8 +872,10 @@ fn render_entry(
     lanes: u32,
     block: u32,
     unroll: usize,
+    map_w: usize,
     element: &str,
 ) -> String {
+    let keep_map = keep_map_struct(map_w);
     let init = op.init(acc);
     let opb = (block / lanes).to_string();
     let lanes_s = lanes.to_string();
@@ -572,7 +884,7 @@ fn render_entry(
     let unroll_s = unroll.to_string();
     render(REDUCE_UNARY_ENTRY, &[
         // Producers before consumers: fold/combine/post contain `@TACC@` references.
-        ("@KEEP_MAP@", KEEP_MAP_STRUCT),
+        ("@KEEP_MAP@", &keep_map),
         ("@PREAMBLE@", op.preamble(acc)),
         ("@NAME@", name),
         ("@ELEMENT@", element),
@@ -590,6 +902,112 @@ fn render_entry(
         ("@OPB@", opb.as_str()),
         ("@MAXW@", maxw_s.as_str()),
         ("@UNROLL@", unroll_s.as_str()),
+    ])
+}
+
+/// Whether the layout qualifies for a vectorized fast path. The planner's geometry is unchanged;
+/// only the launch template and (for output vectors) the block count adapt.
+pub(crate) fn unary_vec_mode(plan: &ReducePlanK, offset_a: usize, offset_c: usize, tin: &str, tout: &str) -> VecMode {
+    if tin != tout || (tin != "float" && tin != "double") {
+        return VecMode::Scalar;
+    }
+    if plan.n_contract < 4 || plan.con_run != plan.n_contract {
+        return VecMode::Scalar;
+    }
+    let keep = &plan.keep;
+    let ndim = keep.ndim as usize;
+    if offset_a % 4 != 0 || offset_c % 4 != 0 {
+        return VecMode::Scalar;
+    }
+    // Input vectors: unit-step run, block chunk aligned to the vector width, every keep stride a
+    // multiple of four so every output's base stays 16-byte aligned.
+    if plan.con_step == 1 && plan.chunk % 4 == 0 && (0..ndim).all(|i| keep.stride[i] % 4 == 0) {
+        return VecMode::Input;
+    }
+    // Output vectors: one output per thread, four adjacent outputs share a 16-byte load along a
+    // unit-stride keep axis. Only a stride-0 contraction wins for value reductions (the broadcast
+    // case); streaming contractions are already at the memory roof with scalar loads.
+    if plan.lanes == 1
+        && plan.n_out >= 2048
+        && ndim >= 1
+        && keep.shape[0] % 4 == 0
+        && keep.stride[0] == 1
+        && (1..ndim).all(|i| keep.stride[i] % 4 == 0)
+        && plan.con_step == 0
+    {
+        return VecMode::Output;
+    }
+    VecMode::Scalar
+}
+
+fn render_vec_in(
+    op: UnaryOp,
+    acc: &AccSpec,
+    name: &str,
+    tin: &str,
+    tout: &str,
+    lanes: u32,
+    block: u32,
+    map_w: usize,
+    element: &str,
+) -> String {
+    let keep_map = keep_map_struct(map_w);
+    let init = op.init(acc);
+    let opb = (block / lanes).to_string();
+    let lanes_s = lanes.to_string();
+    let log2_s = lanes.trailing_zeros().to_string();
+    let maxw_s = MAX_WARPS_PER_BLOCK.to_string();
+    let helpers = vload_helpers(tin, false);
+    render(REDUCE_UNARY_VEC_IN_ENTRY, &[
+        ("@KEEP_MAP@", &keep_map),
+        ("@PREAMBLE@", op.preamble(acc)),
+        ("@VLOAD_HELPERS@", &helpers),
+        ("@NAME@", name),
+        ("@ELEMENT@", element),
+        ("@FOLD@", &op.fold(tin, acc)),
+        ("@COMB@", &op.comb(acc)),
+        ("@POST@", op.post()),
+        ("@PARTIAL@", op.partial()),
+        ("@INIT@", init.as_str()),
+        ("@SHFL@", acc.shfl),
+        ("@TIN@", tin),
+        ("@TACC@", acc.cname),
+        ("@TOUT@", tout),
+        ("@LANES@", lanes_s.as_str()),
+        ("@LOG2_LANES@", log2_s.as_str()),
+        ("@OPB@", opb.as_str()),
+        ("@MAXW@", maxw_s.as_str()),
+    ])
+}
+
+fn render_vec_out(
+    op: UnaryOp,
+    acc: &AccSpec,
+    name: &str,
+    tin: &str,
+    tout: &str,
+    block: u32,
+    map_w: usize,
+    element: &str,
+) -> String {
+    let keep_map = keep_map_struct(map_w);
+    let init = op.init(acc);
+    let opb = block.to_string();
+    let helpers = vload_helpers(tin, true);
+    render(REDUCE_UNARY_VEC_OUT_ENTRY, &[
+        ("@KEEP_MAP@", &keep_map),
+        ("@PREAMBLE@", op.preamble(acc)),
+        ("@VLOAD_HELPERS@", &helpers),
+        ("@NAME@", name),
+        ("@ELEMENT@", element),
+        ("@FOLD@", &op.fold(tin, acc)),
+        ("@POST@", op.post()),
+        ("@PARTIAL@", op.partial()),
+        ("@INIT@", init.as_str()),
+        ("@TIN@", tin),
+        ("@TACC@", acc.cname),
+        ("@TOUT@", tout),
+        ("@OPB@", opb.as_str()),
     ])
 }
 
@@ -681,13 +1099,28 @@ where
     TIn: CudaDType,
     TOut: CudaDType,
 {
-    let ReducePlanK { lanes, block, n_contract, con_step, n_out, keep, split, chunk, .. } = *plan;
+    let ReducePlanK { lanes, block, n_contract, con_run, con_step, con_outer, n_out, keep, split, chunk, .. } = *plan;
 
     if n_out == 0 || n_contract == 0 {
         return Ok(());
     }
 
-    let grid_blocks = plan.grid_blocks();
+    let vec_mode = unary_vec_mode(plan, las.offset(), lc.offset(), TIn::CNAME, TOut::CNAME);
+    let vec_code = match vec_mode {
+        VecMode::Scalar => "0",
+        VecMode::Input => "I",
+        VecMode::Output => "O",
+    };
+    let grid_blocks = match vec_mode {
+        VecMode::Output => plan.grid_blocks().div_ceil(4),
+        _ => plan.grid_blocks(),
+    };
+    let (split, chunk) = if vec_mode == VecMode::Output && split > 1 {
+        let s = split * 2;
+        (s, n_contract.div_ceil(s as usize))
+    } else {
+        (split, chunk)
+    };
     if grid_blocks > u32::MAX as usize {
         rstsr_raise!(UnImplemented, "{backend} {}: grid exceeds u32", op.name())?;
     }
@@ -702,7 +1135,9 @@ where
 
     let name = format!("rstsr_reduce_{}", op.name());
     let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
-    let disc = format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}", TIn::CNAME, acc.cname, TOut::CNAME);
+    let map_w = map_width(&[&con_outer, &keep]);
+    let disc =
+        format!("{name}|{}|{}|{}|L{lanes}|B{block}|U{unroll}|W{map_w}|V{vec_code}", TIn::CNAME, acc.cname, TOut::CNAME);
     // A mixed-dtype instantiation may need both types' includes; the same-dtype case is a no-op.
     let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
     for inc in TOut::INCLUDES.iter().copied() {
@@ -711,8 +1146,12 @@ where
         }
     }
 
-    let f = reduce_unary_function(device, &name, &disc, &includes, || {
-        render_entry(op, &acc, &name, TIn::CNAME, TOut::CNAME, lanes, block, unroll, &element)
+    let f = reduce_unary_function(device, &name, &disc, &includes, || match vec_mode {
+        VecMode::Scalar => {
+            render_entry(op, &acc, &name, TIn::CNAME, TOut::CNAME, lanes, block, unroll, map_w, &element)
+        },
+        VecMode::Input => render_vec_in(op, &acc, &name, TIn::CNAME, TOut::CNAME, lanes, block, map_w, &element),
+        VecMode::Output => render_vec_out(op, &acc, &name, TIn::CNAME, TOut::CNAME, block, map_w, &element),
     })?;
 
     // SAFETY: `MaybeUninit<TOut>` and `TOut` are layout-identical; the kernel writes every visited
@@ -733,8 +1172,10 @@ where
         .arg_ptr(a, las.offset())
         .arg_usize(n_out)
         .arg_usize(n_contract)
+        .arg_usize(con_run)
         .arg_bytes(&con_step.to_ne_bytes())
-        .arg_bytes(keep.as_bytes())
+        .arg_bytes(&con_outer.packed(map_w))
+        .arg_bytes(&keep.packed(map_w))
         .arg_usize(split as usize)
         .arg_usize(chunk)
         .explicit_shape((grid_blocks as u32, split, 1), (block, 1, 1))
@@ -744,7 +1185,7 @@ where
         let (combine_blocks, combine_threads, warp_combine) = combine_geometry(op.name(), n_out, split)?;
         let name2 = format!("{}_combine", op.name());
         let disc2 = format!(
-            "{name2}|{}|{}|{}|B{block}|{}",
+            "{name2}|{}|{}|{}|B{block}|{}|V{vec_code}",
             TIn::CNAME,
             acc.cname,
             TOut::CNAME,
@@ -769,7 +1210,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::super::reduce_plan::{classify_reduce_k, MAX_LANES};
+    use super::super::reduce_plan::{classify_reduce_k, DeviceTuning, MAX_LANES};
     use super::*;
 
     /// A scalar accumulator for the checks that must hold for every row.
@@ -877,6 +1318,7 @@ mod tests {
             "@OPB@",
             "@MAXW@",
             "@UNROLL@",
+            "@VLOAD_HELPERS@",
         ];
 
         for op in ALL_OPS {
@@ -894,6 +1336,12 @@ mod tests {
         }
         for t in tokens(REDUCE_UNARY_ENTRY) {
             assert!(order.contains(&t), "template uses {t}, which is not substituted");
+        }
+        for t in tokens(REDUCE_UNARY_VEC_IN_ENTRY) {
+            assert!(order.contains(&t), "input-vector template uses {t}, which is not substituted");
+        }
+        for t in tokens(REDUCE_UNARY_VEC_OUT_ENTRY) {
+            assert!(order.contains(&t), "output-vector template uses {t}, which is not substituted");
         }
         for t in tokens(REDUCE_UNARY_COMBINE) {
             assert!(
@@ -950,7 +1398,7 @@ mod tests {
         let (_, lm) = la.dim_split_axes(&[1]).unwrap();
         let lc = layout_for_array_copy(&lm, TensorIterOrder::K).unwrap();
 
-        let plan = classify_reduce_k(&la, &lc, &[1], 8).unwrap();
+        let plan = classify_reduce_k(&la, &lc, &[1], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!(plan.con_step, 1);
         assert_eq!((plan.keep.ndim, plan.keep.shape[0], plan.keep.stride[0]), (1, n_p as u64, n_i as i64));
         assert!(plan.lanes.is_power_of_two() && plan.lanes <= MAX_LANES);
@@ -968,7 +1416,7 @@ mod tests {
             let lc = layout(&[], &[], 0);
             let axes: Vec<isize> = (0..shape.len() as isize).collect();
 
-            let plan = classify_reduce_k(&la, &lc, &axes, 8).unwrap();
+            let plan = classify_reduce_k(&la, &lc, &axes, 8, DeviceTuning::test_device()).unwrap();
             assert_eq!(plan.n_contract, n);
             assert_eq!(plan.n_out, 1);
             assert_eq!(plan.grid_blocks(), 1);
@@ -978,8 +1426,8 @@ mod tests {
 
         let la = layout(&[4096, 4096], &[4096, 1], 0);
         let lc = layout(&[], &[], 0);
-        let plan = classify_reduce_k(&la, &lc, &[0, 1], 8).unwrap();
-        assert_eq!((plan.n_contract, plan.lanes, plan.split, plan.chunk), (16_777_216, 256, 512, 32768));
+        let plan = classify_reduce_k(&la, &lc, &[0, 1], 8, DeviceTuning::test_device()).unwrap();
+        assert_eq!((plan.n_contract, plan.lanes, plan.split, plan.chunk), (16_777_216, 256, 128, 131072));
         assert_eq!(plan.grid_blocks(), 1);
     }
 
@@ -1040,11 +1488,32 @@ mod tests {
     }
 
     #[test]
+    fn rendered_vector_templates_are_complete() {
+        for (tin, guard) in [("float", true), ("double", true)] {
+            for op in [UnaryOp::Sum, UnaryOp::Min, UnaryOp::Max, UnaryOp::Mean, UnaryOp::Prod, UnaryOp::L2Norm] {
+                let acc = if tin == "float" { <f32 as ReduceAcc>::SPEC } else { SCALAR_ACC };
+                let element = element_cast(op, tin, &acc).unwrap();
+                let vin = render_vec_in(op, &acc, "entry_in", tin, tin, 64, 256, 1, &element);
+                let vout = render_vec_out(op, &acc, "entry_out", tin, tin, 256, 1, &element);
+                for src in [&vin, &vout] {
+                    assert!(!src.contains('@'), "{op:?} {tin}: unresolved token");
+                    assert!(src.contains("rstsr_load4"));
+                }
+                assert!(vin.contains("RSTSR_FOLD"));
+                assert!(vout.contains("rstsr_store4"));
+                assert!(vload_helpers(tin, false).contains("rstsr_load4"));
+                assert!(vload_helpers(tin, true).contains("rstsr_store4"));
+                assert!(guard);
+            }
+        }
+    }
+
+    #[test]
     fn rendered_integer_templates_are_complete() {
         for acc in INTEGER_ACCS {
             for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Min, UnaryOp::Max] {
                 let element = element_cast(op, acc.cname, &acc).unwrap();
-                let entry = render_entry(op, &acc, "entry", acc.cname, acc.cname, 32, 32, 1, &element);
+                let entry = render_entry(op, &acc, "entry", acc.cname, acc.cname, 32, 32, 1, 4, &element);
                 let warp = render_combine(op, &acc, "warp", acc.cname, true);
                 let thread = render_combine(op, &acc, "thread", acc.cname, false);
                 for src in [&entry, &warp, &thread] {
@@ -1085,11 +1554,13 @@ mod tests {
         for (tin, tout, acc) in pairs {
             for op in [UnaryOp::Sum, UnaryOp::Prod, UnaryOp::Mean] {
                 let cast = element_cast(op, tin, &acc).unwrap();
-                let src = render_entry(op, &acc, "entry", tin, tout, 32, 32, 1, &cast);
+                let src = render_entry(op, &acc, "entry", tin, tout, 32, 32, 1, 4, &cast);
                 assert!(!src.contains('@'), "{op:?} {tin} -> {tout}");
                 assert!(src.contains(&format!("#define RSTSR_ELEMENT(X)  ({cast})")), "{src}");
                 assert!(src.find("RSTSR_ELEMENT(X)").unwrap() < src.find("RSTSR_FOLD(A, X)").unwrap());
-                assert_eq!(src.matches("RSTSR_ELEMENT(ap[").count(), 8, "{op:?} {tin} -> {tout}");
+                // Fast arm: four unrolled chains plus the plain arm; general arm: four-chain
+                // incremental path plus its plain fallback and the small-run division fallback.
+                assert_eq!(src.matches("RSTSR_ELEMENT(ap[").count(), 16, "{op:?} {tin} -> {tout}");
                 if is_int_cname(tout) && !matches!(op, UnaryOp::Mean) {
                     let arith = unsigned_arith_cname(tout);
                     assert!(src.contains(&format!("({arith})(A)")), "{src}");

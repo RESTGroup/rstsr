@@ -21,6 +21,7 @@ pub mod test_std;
 pub mod test_sum;
 pub mod test_unraveled_arg;
 pub mod test_unraveled_arg_cpu;
+pub mod test_unraveled_arg_i128;
 pub mod test_var;
 
 pub static CATEGORY: &str = "reduction";

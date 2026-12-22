@@ -616,19 +616,22 @@ fn assert_close(got: &[f64], want: &[f64], ctx: &str) {
 /// first axis makes the output unit-stride. Row 5 is the interesting one for addressing: the
 /// contraction is *strided* and lanes > 1, which the old `ContigS` kernel never had to handle.
 ///
-/// The last three rows look transposed because they are: to reach 64/128/256 lanes the *output* has
-/// to be small (fewer than ~4000 elements) while the contraction is at least as long as the lane
-/// count, so the long dimension has to be the contracted one.
+/// Rows 2-6 put lanes on a unit-stride contraction (2/4/8/16/32 lanes); the tiny-output rows force
+/// 64/128/256 lanes so the multi-warp shared-memory stage runs; the output-coalesced rows exercise
+/// `lanes = 1` and a `blockIdx.y` split; the rest cover a strided contraction and a wide output.
 const VECDOT_CASES: &[(usize, usize, isize)] = &[
-    (2, 131_072, 0),  // lanes 1   — thread per output, no tree at all
-    (8, 100_000, 0),  // lanes 2   — 16 outputs per warp
-    (20_000, 3, 1),   // lanes 4   — 8 outputs per warp
-    (20_000, 8, 1),   // lanes 8   — 4 outputs per warp
-    (100, 10_024, 0), // lanes 16  — strided contraction, step_a = 10024
-    (20_000, 32, 1),  // lanes 32  — exactly one warp per output
-    (3_000, 64, 1),   // lanes 64  — 2 warps per output
-    (1_500, 128, 1),  // lanes 128 — 4 warps per output
-    (500, 1_024, 1),  // lanes 256 — 8 warps per output, whole block
+    (20_000, 1_024, 0), // lanes 1   — output-coalesced, 128-way split
+    (20_000, 2, 1),     // lanes 2
+    (20_000, 3, 1),     // lanes 4
+    (20_000, 8, 1),     // lanes 8
+    (20_000, 16, 1),    // lanes 16
+    (20_000, 32, 1),    // lanes 32  — one warp per output
+    (4, 1_024, 1),      // lanes 64  — 4 outputs in one block
+    (2, 1_024, 1),      // lanes 128 — 2 outputs
+    (1, 1_024, 1),      // lanes 256 — whole block, multi-warp stage
+    (100, 10_024, 0),   // lanes 1   — strided contraction, step 10024
+    (3_000, 64, 1),     // lanes 32  — wide output
+    (1_500, 128, 1),    // lanes 32  — wide output, longer contraction
 ];
 
 /// One case, built on the CPU device, copied to the GPU, and compared back.
@@ -707,30 +710,32 @@ fn vecdot_offset_view() {
     assert_eq!(got, want, "offset view (97 x 10024, axis 0): exact data must agree bitwise");
 }
 
-/// The shapes the backend refuses, each by name. All are reachable through the public API, and all
-/// must fail rather than fall back to the host or silently pick a different kernel.
+/// Contracted layouts the first classifier refused now compute through the common-run + outer-map
+/// plan: stepped on both axes, operands whose contracted blocks are enumerated in different orders,
+/// and a gapped contracted block. Exact integer-valued data keeps the comparison with the CPU
+/// bitwise despite the reordered folds.
 #[test]
-fn vecdot_refuses_unplannable_shapes() {
+fn vecdot_general_layouts_vs_cpu() {
     require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
-    // Stepped on both axes: neither the contracted nor the output part has a unit-stride run, so
-    // there is nothing to coalesce on. Packing is the eventual answer; until then, refuse.
+    // Stepped on both axes: shape [256, 256] with strides [1024, 2], contracted axis 0.
     let r = SliceI::new(None::<isize>, None::<isize>, Some(2isize));
     let a2: Tensor<f64, _, _> = rt::arange((0., 512. * 512., 1., &d)).into_shape([512, 512]);
     let b2: Tensor<f64, _, _> = rt::arange((1., (512. * 512.) + 1., 1., &d)).into_shape([512, 512]);
-    match rt::vecdot_f(a2.i((r, r)), b2.i((r, r)), 0) {
-        Ok(_) => panic!("stepped-on-both-axes should be refused, but it computed a result"),
-        Err(e) => {
-            let msg = format!("{e}");
-            assert!(msg.contains("no unit-stride run"), "expected the layout reason, got: {msg}");
-        },
-    }
+    let a2_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::arange((0., 512. * 512., 1., &dcpu)).into_shape([512, 512]);
+    let b2_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::arange((1., (512. * 512.) + 1., 1., &dcpu)).into_shape([512, 512]);
+    assert_eq!(a2.i((r, r)).layout().stride(), &[1024, 2], "fixture: stepped on both axes");
+    let got: Vec<f64> = host_vec1(&rt::vecdot(a2.i((r, r)), b2.i((r, r)), 0));
+    let want: Vec<f64> = host_vec1(&rt::vecdot(a2_cpu.i((r, r)), b2_cpu.i((r, r)), 0));
+    assert_eq!(got.len(), 256);
+    assert_eq!(got, want, "stepped on both axes");
 
-    // One `m` serves both operands, so a pair whose contracted blocks are enumerated in different
-    // axis orders would multiply elements that do not correspond — a wrong answer that looks like a
-    // number. The plan refuses; the fix is `to_contig` on one operand.
+    // Different contracted enumeration orders: a is C-ordered over (i, j), b's (i, j) block is
+    // F-ordered. The planner keeps a common inner run (j) and puts the mismatched outer axis (i)
+    // into per-operand maps, so pairing stays positional.
     let (p, i, j) = (2usize, 2usize, 3usize);
     let ac_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(p * i * j, 17), &dcpu)).into_shape([p, i, j]);
     let bj_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::asarray((exact_data(p * j * i, 18), &dcpu)).into_shape([p, j, i]);
@@ -740,26 +745,44 @@ fn vecdot_refuses_unplannable_shapes() {
     let bt = bt_cpu.to_device(&d);
 
     let axes = || (AxesIndex::Vec(vec![1isize, 2]), AxesIndex::Vec(vec![1isize, 2]));
-    match rt::vecdot_f(&ac, &bt, axes()) {
-        Ok(_) => panic!("operands that enumerate the contraction differently should be refused"),
-        Err(e) => {
-            let msg = format!("{e}");
-            assert!(msg.contains("different memory orders"), "expected the enumeration reason, got: {msg}");
-        },
-    }
-    // ... while two operands that agree still work, F-ordered or not: the check is about agreement,
-    // not about row-major order.
+    let got: Vec<f64> = host_vec1(&rt::vecdot(&ac, &bt, axes()));
+    let want: Vec<f64> = host_vec1(&rt::vecdot(&ac_cpu, &bt_cpu, axes()));
+    assert_eq!(got, want, "different contracted enumeration orders");
+    // Two operands whose orders match (even F-ordered) still work.
     let same: Vec<f64> = host_vec1(&rt::vecdot(&bt, &bt, axes()));
     let same_cpu: Vec<f64> = host_vec1(&rt::vecdot(&bt_cpu, &bt_cpu, axes()));
     assert_eq!(same, same_cpu, "(bt, bt): two equally-ordered blocks must agree with the CPU");
 
-    // The second case this test used to assert — a rank-3 contraction leaving a two-axis output —
-    // is no longer refused. `output_step` accepts any row-major run in shape order, not just a
-    // single axis, so it is now planned and computed; `vecdot_multi_axis_output_vs_cpu` checks the
-    // answer instead. The refusals that remain reachable through `rt::vecdot_f` are the stepped
-    // one, a gapped contracted block and this enumeration mismatch, and `reduce_plan::tests` pins
-    // all three on the host, so a classifier change fails in `cargo test --lib` rather than only on
-    // a machine with a GPU.
+    // Gapped contracted block: shape [4, 8, 8] over axes (1, 2) has strides (16, 1).
+    let base_a_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((exact_data(4 * 16 * 8, 31), &dcpu)).into_shape([4, 16, 8]);
+    let base_b_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((exact_data(4 * 16 * 8, 32), &dcpu)).into_shape([4, 16, 8]);
+    let a_g_cpu = base_a_cpu.i((.., slice!(0, None, 2), ..));
+    let b_g_cpu = base_b_cpu.i((.., slice!(0, None, 2), ..));
+    assert_eq!(a_g_cpu.layout().stride(), &[128, 16, 1], "fixture: gapped contracted block");
+    let a_g = a_g_cpu.to_device(&d);
+    let b_g = b_g_cpu.to_device(&d);
+    let got: Vec<f64> = host_vec1(&rt::vecdot(&a_g, &b_g, axes()));
+    let want: Vec<f64> = host_vec1(&rt::vecdot(&a_g_cpu, &b_g_cpu, axes()));
+    assert_eq!(got, want, "gapped contracted block");
+
+    // Multi-axis broadcast output (tpi, spi -> tsi) was also refused before the output maps.
+    let t = 2usize;
+    let s_b = 3usize;
+    let (pp, ii) = (4usize, 5usize);
+    let a_b_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((exact_data(t * pp * ii, 41), &dcpu)).into_shape([t, 1, pp, ii]);
+    let b_b_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((exact_data(s_b * pp * ii, 42), &dcpu)).into_shape([1, s_b, pp, ii]);
+    let a_b_cpu = rt::broadcast_to(&a_b_cpu, vec![t, s_b, pp, ii]);
+    let b_b_cpu = rt::broadcast_to(&b_b_cpu, vec![t, s_b, pp, ii]);
+    let a_b = a_b_cpu.to_device(&d);
+    let b_b = b_b_cpu.to_device(&d);
+    let got = host_nd(&rt::vecdot(&a_b, &b_b, (2, 2)));
+    let want = host_nd(&rt::vecdot(&a_b_cpu, &b_b_cpu, (2, 2)));
+    assert_eq!(got.len(), t * s_b * ii);
+    assert_eq!(got, want, "broadcast tpi,spi->tsi");
 }
 
 /// Contracting the last axis of a rank-3 tensor leaves a **two-axis** output part.
@@ -966,20 +989,23 @@ fn vecdot_nonempty_from_dense_foreign_stream() {
 
 /// The shapes the reduce kernels are exercised on, `(rows, cols, contracted axis)`.
 ///
-/// Deliberately the same nine as `VECDOT_CASES`: the plan comes from the same classifier, so these
-/// are the shapes that compile the 1/2/4/8/16/32/64/128/256-lane variants. Only `sum` walks all of
-/// them — the tree and the addressing are shared across ops, so a per-op fold is checked on small
-/// tensors instead of nine shapes each.
+/// Deliberately the same rows as `VECDOT_CASES`, adapted to the reduce lane rule: these are the
+/// shapes that compile the 1/2/4/8/16/32/64/128/256-lane variants and the output-coalesced split.
+/// Only `sum` walks all of them — the tree and addressing are shared across ops, so a per-op fold
+/// is checked on small tensors instead of every shape.
 const REDUCE_CASES: &[(usize, usize, isize)] = &[
-    (2, 131_072, 0),  // lanes 1   — thread per output, no tree at all
-    (8, 100_000, 0),  // lanes 2   — 16 outputs per warp
-    (20_000, 3, 1),   // lanes 4   — 8 outputs per warp
-    (20_000, 8, 1),   // lanes 8   — 4 outputs per warp
-    (100, 10_024, 0), // lanes 16  — strided contraction, step_a = 10024
-    (20_000, 32, 1),  // lanes 32  — exactly one warp per output
-    (3_000, 64, 1),   // lanes 64  — 2 warps per output, shared-memory stage
-    (1_500, 128, 1),  // lanes 128 — 4 warps per output
-    (500, 1_024, 1),  // lanes 256 — whole block on one output
+    (20_000, 1_024, 0), // lanes 1   — output-coalesced, split
+    (20_000, 2, 1),     // lanes 2
+    (20_000, 3, 1),     // lanes 4
+    (20_000, 8, 1),     // lanes 8
+    (20_000, 16, 1),    // lanes 16
+    (20_000, 32, 1),    // lanes 32  — one warp per output
+    (4, 1_024, 1),      // lanes 64  — 4 outputs in one block
+    (2, 1_024, 1),      // lanes 128 — 2 outputs
+    (1, 1_024, 1),      // lanes 256 — whole block, multi-warp stage
+    (100, 10_024, 0),   // lanes 1   — strided contraction, step 10024
+    (3_000, 64, 1),     // lanes 32  — wide output
+    (1_500, 128, 1),    // lanes 32  — wide output, longer contraction
 ];
 
 /// One `(rows, cols)` pair of tensors on both devices, integer-valued so summation order cannot
@@ -1078,17 +1104,13 @@ fn reduce_multi_axis_keepdims_and_whole() {
     assert_eq!(got, want, "sum over (1, 2)");
     assert_eq!(got.len(), 2, "shape [2, 3, 4] reduced over (1, 2) leaves 2 elements");
 
-    // (0, 2) contracted is NOT one block: the two runs of 4 sit 8 elements apart, because the
-    // middle axis belongs to the output. The kernel walks one arithmetic progression, so this is
-    // refused rather than mis-computed. Widening it needs a multi-run walk (or pack-then-reduce);
-    // the refusal is asserted so it cannot regress silently into a wrong answer.
-    match rt::sum_axes_f(&gpu, [0isize, 2]) {
-        Ok(_) => panic!("a non-contiguous contraction should be refused, not computed"),
-        Err(e) => {
-            let msg = format!("{e}");
-            assert!(msg.contains("not one contiguous block"), "got: {msg}");
-        },
-    }
+    // (0, 2) contracted is gapped: the two runs of 4 sit 8 elements apart, because the middle
+    // axis belongs to the output. The plan walks the unit j-run and carries the gap in an outer
+    // map, so this now computes (general coverage is in `reduce_general_layouts_vs_cpu`).
+    let got: Vec<f64> = host_vec1(&gpu.sum_axes([0isize, 2]));
+    let want: Vec<f64> = host_vec1(&cpu.sum_axes([0isize, 2]));
+    assert_eq!(got, want, "sum over (0, 2)");
+    assert_eq!(got.len(), 3, "shape [2, 3, 4] reduced over (0, 2) leaves 3 elements");
 
     // keepdims is a host-side layout rewrite: the values must be untouched, the shape must not be
     let k = gpu.sum_with_args((-1isize, true));
@@ -1102,6 +1124,128 @@ fn reduce_multi_axis_keepdims_and_whole() {
     let w_cpu = cpu.sum_with_args(());
     assert_eq!(w.shape(), &[] as &[usize], "axes = None gives a 0-D tensor");
     assert_eq!(w.to_scalar(), w_cpu.to_scalar(), "axes = None values");
+}
+
+/// General contracted layouts for value and arg reductions: gapped axes, gapped contracted
+/// blocks, transposed/F-order, step-2, broadcast (stride 0), negative strides and a permuted 3-D
+/// view. Integer-valued fixtures keep sum/min/max/arg* comparisons bitwise; mean/var use the
+/// tolerance because their folds reorder.
+#[test]
+fn reduce_general_layouts_vs_cpu() {
+    require_device!();
+    let d = DeviceCuda::new(0);
+    let dcpu = DeviceCpuSerial::default();
+
+    macro_rules! check {
+        ($lbl:expr, $gpu:expr, $cpu:expr, $axes:expr) => {{
+            let (gpu, cpu) = (&$gpu, &$cpu);
+            let axes = $axes;
+            assert_eq!(host_nd(&gpu.sum_axes(axes)), host_nd(&cpu.sum_axes(axes)), "{} sum {:?}", $lbl, axes);
+            assert_eq!(host_nd(&gpu.max_axes(axes)), host_nd(&cpu.max_axes(axes)), "{} max {:?}", $lbl, axes);
+            assert_eq!(host_nd(&gpu.min_axes(axes)), host_nd(&cpu.min_axes(axes)), "{} min {:?}", $lbl, axes);
+            assert_eq!(host_nd(&gpu.argmax_axes(axes)), host_nd(&cpu.argmax_axes(axes)), "{} argmax {:?}", $lbl, axes);
+            assert_eq!(host_nd(&gpu.argmin_axes(axes)), host_nd(&cpu.argmin_axes(axes)), "{} argmin {:?}", $lbl, axes);
+            assert_close(
+                &host_nd(&gpu.mean_axes(axes)),
+                &host_nd(&cpu.mean_axes(axes)),
+                &format!("{} mean {:?}", $lbl, axes),
+            );
+            assert_close(
+                &host_nd(&gpu.var_axes(axes)),
+                &host_nd(&cpu.var_axes(axes)),
+                &format!("{} var {:?}", $lbl, axes),
+            );
+        }};
+    }
+
+    let pair = |shape: &[usize], seed: u64| {
+        let n: usize = shape.iter().product();
+        let cpu: Tensor<f64, DeviceCpuSerial, IxD> =
+            rt::asarray((exact_data(n, seed), &dcpu)).into_shape(shape.to_vec());
+        let gpu = cpu.to_device(&d);
+        (gpu, cpu)
+    };
+
+    // C-contiguous [2, 3, 4], gapped reduced axes (0, 2), and a single middle axis.
+    let (gpu, cpu) = pair(&[2, 3, 4], 51);
+    check!("C [2,3,4]", gpu, cpu, 1isize);
+    check!("C [2,3,4]", gpu, cpu, [0isize, 2]);
+    check!("C [2,3,4]", gpu, cpu, [1isize, 2]);
+    check!("C [2,3,4]", gpu, cpu, [0isize, 1, 2]);
+    check!("C [2,3,4]", gpu, cpu, [2isize, 0]);
+
+    // Gapped contracted block: [4, 8, 8] with strides [128, 16, 1].
+    let (gpu, cpu) = pair(&[4, 16, 8], 52);
+    let (g, c) = (gpu.i((.., slice!(0, None, 2), ..)), cpu.i((.., slice!(0, None, 2), ..)));
+    assert_eq!(g.layout().stride(), &[128, 16, 1], "fixture: gapped block");
+    check!("gapped [4,8,8]", g, c, 1isize);
+    check!("gapped [4,8,8]", g, c, [1isize, 2]);
+    check!("gapped [4,8,8]", g, c, [0isize, 2]);
+    check!("gapped [4,8,8]", g, c, [0isize, 1, 2]);
+
+    // Transposed [12, 8] with strides [1, 12]: F-order full reduction and both axes.
+    let (gpu, cpu) = pair(&[8, 12], 53);
+    let (g, c) = (gpu.swapaxes(0, 1), cpu.swapaxes(0, 1));
+    assert_eq!(g.layout().stride(), &[1, 12], "fixture: transposed");
+    check!("transposed [12,8]", g, c, 0isize);
+    check!("transposed [12,8]", g, c, 1isize);
+    check!("transposed [12,8]", g, c, [0isize, 1]);
+
+    // Stepped on both axes: [4, 8] with strides [32, 2].
+    let (gpu, cpu) = pair(&[8, 16], 54);
+    let (g, c) =
+        (gpu.i((slice!(None, None, 2), slice!(None, None, 2))), cpu.i((slice!(None, None, 2), slice!(None, None, 2))));
+    assert_eq!(g.layout().stride(), &[32, 2], "fixture: step-2");
+    check!("step2 [4,8]", g, c, 0isize);
+    check!("step2 [4,8]", g, c, 1isize);
+    check!("step2 [4,8]", g, c, [0isize, 1]);
+
+    // Broadcast over both axes: strides [0, 1] from a [4, 1] base.
+    let (gpu, cpu) = pair(&[4, 1], 55);
+    let g = rt::broadcast_to(&gpu, vec![4usize, 3]);
+    let c = rt::broadcast_to(&cpu, vec![4usize, 3]);
+    check!("broadcast [4,3]", g, c, 0isize);
+    check!("broadcast [4,3]", g, c, 1isize);
+    check!("broadcast [4,3]", g, c, [0isize, 1]);
+
+    // Negative strides on both axes (flipped [4, 6]).
+    let (gpu, cpu) = pair(&[4, 6], 56);
+    let (g, c) = (
+        gpu.i((slice!(None, None, -1), slice!(None, None, -1))),
+        cpu.i((slice!(None, None, -1), slice!(None, None, -1))),
+    );
+    assert_eq!(g.layout().stride(), &[-6, -1], "fixture: negative strides");
+    check!("reversed [4,6]", g, c, 0isize);
+    check!("reversed [4,6]", g, c, 1isize);
+    check!("reversed [4,6]", g, c, [0isize, 1]);
+
+    // Permuted 3-D: shape [4, 3, 2], strides [1, 4, 12].
+    let (gpu, cpu) = pair(&[2, 3, 4], 57);
+    let (g, c) = (gpu.swapaxes(0, 2), cpu.swapaxes(0, 2));
+    assert_eq!(g.layout().stride(), &[1, 4, 12], "fixture: permuted 3-D");
+    check!("permuted [4,3,2]", g, c, 1isize);
+    check!("permuted [4,3,2]", g, c, [0isize, 2]);
+    check!("permuted [4,3,2]", g, c, [0isize, 1, 2]);
+
+    // Caller-order raveling for unsorted axes (the logical-order plan): minima at different cells,
+    // so sorting the axes would pick a different answer.
+    let a_cpu: Tensor<f64, DeviceCpuSerial, _> =
+        rt::asarray((vec![9.0f64, 5.0, 1.0, 1.0, 9.0, 9.0], &dcpu)).into_shape([2, 3]);
+    let a = a_cpu.to_device(&d);
+    for axes in [[0isize, 1], [1, 0]] {
+        assert_eq!(
+            host_nd(&rt::argmax_axes(&a, axes)),
+            host_nd(&rt::argmax_axes(&a_cpu, axes)),
+            "unsorted argmax {axes:?}"
+        );
+        assert_eq!(
+            host_nd(&rt::argmin_axes(&a, axes)),
+            host_nd(&rt::argmin_axes(&a_cpu, axes)),
+            "unsorted argmin {axes:?}"
+        );
+    }
+    assert_eq!(rt::argmax(&a), rt::argmax(&a_cpu), "raveled full argmax");
+    assert_eq!(rt::argmin(&a), rt::argmin(&a_cpu), "raveled full argmin");
 }
 
 /// A view with a non-zero `layout.offset()`: the launcher folds the split layout's offset into the
@@ -1910,20 +2054,12 @@ fn arg_reductions_vs_cpu() {
     assert_eq!(rt::argmin(&flat), 0, "argmin full reduction with all ties");
 }
 
-/// The index is raveled over the **logical** C-order of the contracted axes, so a contraction whose
-/// memory order is not its logical order is refused rather than answered wrongly.
-///
-/// The two halves are the point:
-///
-/// - a *single* axis is always in logical order, however strided it is — `argmax(t, 1)` on a
-///   transposed view has one contracted axis with stride 2, and must simply work;
-/// - a *multi-axis* contraction can be out of order. Over a transposed `[2, 3]` view (strides `[1,
-///   2]`), the flat enumeration runs axis 0 fastest while the logical index runs axis 1 fastest.
-///   The reduce plan merges it happily — it sorts by stride, and `1*2 == 2` is a clean arithmetic
-///   progression — so the step is 1 where the logical step is 2. Values would be right and every
-///   index wrong, which is why this is checked rather than assumed.
+/// The index is raveled over the caller-order C-order of the contracted axes. A transposed
+/// multi-axis contraction (memory order opposite to logical order) is no longer refused: the
+/// planner folds the logical suffix and maps the prefix through an outer map, so values and
+/// indices match the CPU, including on ties.
 #[test]
-fn arg_refuses_a_contraction_not_in_logical_order() {
+fn arg_transposed_multi_axis_matches_cpu() {
     require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
@@ -1933,25 +2069,47 @@ fn arg_refuses_a_contraction_not_in_logical_order() {
     let (t_cpu, t) = (base_cpu.swapaxes(0, 1), base.swapaxes(0, 1));
     assert_eq!(t.layout().stride()[0], 1, "fixture: axis 0 must be the fast axis");
 
-    // One contracted axis: strided, still logical. This is the case the first version of this test
-    // accidentally asserted (and so proved nothing about).
+    // One contracted axis: strided, still logical.
     assert_eq!(
         host_nd(&rt::argmax_axes(&t, 1)),
         host_nd(&rt::argmax_axes(&t_cpu, 1)),
         "a single contracted axis is in logical order whatever its stride"
     );
-
-    // Both axes: the enumeration order is the transpose of the logical order.
-    match rt::argmax_f(&t) {
-        Ok(v) => panic!("a transposed multi-axis contraction should be refused, got {v}"),
-        Err(e) => {
-            let msg = format!("{e}");
-            assert!(msg.contains("not contiguous in C-order"), "unexpected error: {msg}");
-        },
-    }
-    // ... and the documented way out works.
+    // Both axes: memory order is the transpose of the caller/logical order.
+    assert_eq!(rt::argmax(&t), rt::argmax(&t_cpu), "transposed multi-axis argmax");
+    assert_eq!(rt::argmin(&t), rt::argmin(&t_cpu), "transposed multi-axis argmin");
+    assert_eq!(
+        host_nd(&rt::argmax_axes(&t, [0isize, 1])),
+        host_nd(&rt::argmax_axes(&t_cpu, [0isize, 1])),
+        "sorted caller axes"
+    );
+    assert_eq!(
+        host_nd(&rt::argmax_axes(&t, [1isize, 0])),
+        host_nd(&rt::argmax_axes(&t_cpu, [1isize, 0])),
+        "unsorted caller axes"
+    );
+    // The old workaround still agrees.
     let contig = t.to_contig(RowMajor);
-    assert_eq!(rt::argmax(&contig), rt::argmax(&t_cpu), "to_contig should make it answerable");
+    assert_eq!(rt::argmax(&contig), rt::argmax(&t_cpu), "to_contig agrees");
+
+    // Ties: caller-order first wins, so axis order and transpose both matter.
+    let tie_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([[9.0, 5.0, 9.0], [5.0, 9.0, 9.0]], &dcpu);
+    let tie = tie_cpu.to_device(&d);
+    let (tt_cpu, tt) = (tie_cpu.swapaxes(0, 1), tie.swapaxes(0, 1));
+    for axes in [[0isize, 1], [1, 0]] {
+        assert_eq!(
+            host_nd(&rt::argmin_axes(&tt, axes)),
+            host_nd(&rt::argmin_axes(&tt_cpu, axes)),
+            "transposed tie argmin {axes:?}"
+        );
+        assert_eq!(
+            host_nd(&rt::argmax_axes(&tt, axes)),
+            host_nd(&rt::argmax_axes(&tt_cpu, axes)),
+            "transposed tie argmax {axes:?}"
+        );
+    }
+    assert_eq!(rt::argmin(&tt), rt::argmin(&tt_cpu), "tie full argmin");
+    assert_eq!(rt::argmax(&tt), rt::argmax(&tt_cpu), "tie full argmax");
 }
 
 /// Logical values of one CUDA coordinate tensor, including 0-D and empty outputs.
@@ -2252,26 +2410,16 @@ fn unraveled_arg_edges_and_layouts_vs_cpu() {
     assert_unraveled_pair!(&rev, &rev_cpu, 0, "negative stride axis 0");
 }
 
-/// CUDA/HIP refusals and error contract for the caller-order gate: unsorted C-order axes,
-/// F-order full reductions, gapped blocks, multi-axis negative strides; empty contraction becomes
-/// `InvalidLayout` with the CPU reason phrase; invalid axes stay structured.
+/// General unraveled-arg layouts now match the CPU: unsorted caller axes, F-order full reductions,
+/// gapped blocks and multi-axis negative strides. The remaining error contract stays: empty
+/// contraction raises `InvalidLayout` with the CPU reason phrase, invalid axes are structured, and
+/// duplicate axes are rejected before any kernel.
 #[test]
-fn unraveled_arg_refusals_and_errors() {
+fn unraveled_arg_general_layouts_and_errors() {
     require_device!();
     let d = DeviceCuda::new(0);
     let dcpu = DeviceCpuSerial::default();
 
-    macro_rules! assert_refused {
-        ($res:expr, $needle:expr, $lbl:expr) => {{
-            match $res {
-                Ok(_) => panic!("{}: expected refusal, got Ok", $lbl),
-                Err(e) => {
-                    let msg = format!("{e}");
-                    assert!(msg.contains($needle), "{}: expected {:?} in {msg}", $lbl, $needle);
-                },
-            }
-        }};
-    }
     macro_rules! assert_invalid_layout {
         ($res:expr, $lbl:expr) => {{
             match $res {
@@ -2290,72 +2438,54 @@ fn unraveled_arg_refusals_and_errors() {
         }};
     }
 
-    // C-contiguous [2, 3]: sorted axes accepted; unsorted [1, 0] refused, to_contig does not help.
+    // C-contiguous [2, 3]: sorted and unsorted caller axes both compute caller-order answers.
     let a_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::tensor_from_nested!([[9.0, 5.0, 9.0], [5.0, 9.0, 9.0]], &dcpu);
     let a = a_cpu.to_device(&d);
-    assert_unraveled_pair!(&a, &a_cpu, [0, 1], "C-contiguous sorted axes");
+    assert_unraveled_pair!(&a, &a_cpu, [0isize, 1], "C-contiguous sorted axes");
+    assert_unraveled_pair!(&a, &a_cpu, [1isize, 0], "C-contiguous unsorted axes");
     assert_eq!(rt::unraveled_argmin(&a), rt::unraveled_argmin(&a_cpu), "C-contiguous argmin all");
-    for (lbl, res) in [
-        ("unsorted argmin", rt::unraveled_argmin_axes_f(&a, [1, 0]).map(|_| ())),
-        ("unsorted argmax", rt::unraveled_argmax_axes_f(&a, [1, 0]).map(|_| ())),
-        ("unsorted with_args", rt::unraveled_argmin_with_args_f(&a, ([1, 0], false)).map(|_| ())),
-        ("unsorted after to_contig", rt::unraveled_argmin_axes_f(a.to_contig(RowMajor), [1, 0]).map(|_| ())),
-    ] {
-        assert_refused!(res, "not contiguous in C-order", lbl);
-    }
-    // The raveled row has the same caller-order gate.
-    assert_refused!(rt::argmax_f(a.t()), "not contiguous in C-order", "raveled F-order all");
+    assert_eq!(rt::unraveled_argmax(&a), rt::unraveled_argmax(&a_cpu), "C-contiguous argmax all");
+    let m = rt::unraveled_argmin_with_args(&a, ([1isize, 0], true));
+    let w = rt::unraveled_argmin_with_args(&a_cpu, ([1isize, 0], true));
+    assert_unraveled_matches_cpu(&m, &w, "unsorted argmin keepdims");
+    assert_eq!(m[0].shape(), &[1, 1]);
 
-    // F-order [2, 3]: caller axes [1, 0] accepted; sorted [0, 1], None and full _all refused.
+    // F-order [2, 3]: caller axes [1, 0], sorted [0, 1], None and the full _all all match the CPU.
     let base_cpu: Tensor<f64, DeviceCpuSerial, _> =
         rt::tensor_from_nested!([[3.0, 1.0], [4.0, 1.0], [5.0, 9.0]], &dcpu);
     let base = base_cpu.to_device(&d);
     let (f_cpu, f) = (base_cpu.t(), base.t());
-    assert_unraveled_pair!(&f, &f_cpu, [1, 0], "F-order caller axes [1, 0]");
-    for (lbl, res) in [
-        ("F-order full _all", rt::unraveled_argmin_all_f(&f).map(|_| ())),
-        ("F-order _axes(None)", rt::unraveled_argmin_axes_f(&f, None).map(|_| ())),
-        ("F-order sorted axes", rt::unraveled_argmax_axes_f(&f, [0, 1]).map(|_| ())),
-        ("F-order with_args None", rt::unraveled_argmin_with_args_f(&f, ()).map(|_| ())),
-    ] {
-        assert_refused!(res, "not contiguous in C-order", lbl);
-    }
+    assert_unraveled_pair!(&f, &f_cpu, [1isize, 0], "F-order caller axes [1, 0]");
+    assert_unraveled_pair!(&f, &f_cpu, [0isize, 1], "F-order sorted axes");
+    assert_unraveled_pair!(&f, &f_cpu, None, "F-order axes None");
+    assert_eq!(rt::unraveled_argmin(&f), rt::unraveled_argmin(&f_cpu), "F-order full argmin");
+    assert_eq!(rt::unraveled_argmax(&f), rt::unraveled_argmax(&f_cpu), "F-order full argmax");
     let f_contig = f.to_contig(RowMajor);
-    assert_eq!(
-        rt::unraveled_argmin(&f_contig),
-        rt::unraveled_argmin(&f_cpu),
-        "to_contig makes the F-order full reduction answerable"
-    );
-    assert_unraveled_pair!(&f_contig, &f_cpu, [0, 1], "to_contig sorted axes");
-    assert_refused!(
-        rt::unraveled_argmin_axes_f(&f_contig, [1, 0]).map(|_| ()),
-        "not contiguous in C-order",
-        "to_contig is row-major, so unsorted caller axes stay refused"
-    );
+    assert_eq!(rt::unraveled_argmin(&f_contig), rt::unraveled_argmin(&f_cpu), "to_contig agrees");
+    assert_unraveled_pair!(&f_contig, &f_cpu, [0isize, 1], "to_contig sorted axes");
 
-    // Gapped reduced axes [0, 2] on C-contiguous [2, 3, 4]: CPU answers, CUDA/HIP refuse.
+    // Gapped reduced axes [0, 2] on C-contiguous [2, 3, 4], in sorted and unsorted caller order.
     let g_cpu: Tensor<i64, DeviceCpuSerial, _> = rt::arange((24, &dcpu)).into_shape([2, 3, 4]);
     let g = g_cpu.to_device(&d);
-    assert_eq!(rt::unraveled_argmin_axes(&g_cpu, [0, 2]).len(), 2, "CPU accepts gapped axes");
-    for (lbl, res) in [
-        ("gapped argmin axes", rt::unraveled_argmin_axes_f(&g, [0, 2]).map(|_| ())),
-        ("gapped argmax axes", rt::unraveled_argmax_axes_f(&g, [0, 2]).map(|_| ())),
-        ("gapped keepdims", rt::unraveled_argmax_with_args_f(&g, ([0, 2], true)).map(|_| ())),
-    ] {
-        assert_refused!(res, "not one contiguous block", lbl);
-    }
-    assert_unraveled_pair!(&g, &g_cpu, [0, 1], "C-contiguous [2, 3, 4] axes [0, 1]");
-    assert_eq!(rt::unraveled_argmin(&g), rt::unraveled_argmin(&g_cpu), "gapped tensor full _all accepted");
+    assert_unraveled_pair!(&g, &g_cpu, [0isize, 2], "gapped axes [0, 2]");
+    assert_unraveled_pair!(&g, &g_cpu, [2isize, 0], "gapped unsorted axes [2, 0]");
+    assert_unraveled_pair!(&g, &g_cpu, [0isize, 1], "C-contiguous [2, 3, 4] axes [0, 1]");
+    assert_eq!(rt::unraveled_argmin(&g), rt::unraveled_argmin(&g_cpu), "gapped full argmin");
+    assert_eq!(rt::unraveled_argmax(&g), rt::unraveled_argmax(&g_cpu), "gapped full argmax");
+    let m = rt::unraveled_argmax_with_args(&g, ([0isize, 2], true));
+    let w = rt::unraveled_argmax_with_args(&g_cpu, ([0isize, 2], true));
+    assert_unraveled_matches_cpu(&m, &w, "gapped keepdims argmax");
+    assert_eq!(m[0].shape(), &[1, 3, 1]);
 
-    // Negative strides on both reduced axes: single axis accepted, multi-axis refused.
+    // Negative strides on both reduced axes: single axis, multi-axis and full reductions match CPU.
     let rev_base_cpu: Tensor<f64, DeviceCpuSerial, _> =
         rt::tensor_from_nested!([[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]], &dcpu);
     let rev_base = rev_base_cpu.to_device(&d);
     let (rev_cpu, rev) = (rev_base_cpu.i((.., slice!(None, None, -1))), rev_base.i((.., slice!(None, None, -1))));
-    assert_eq!(rt::unraveled_argmax(&rev_cpu), vec![1, 0], "CPU handles negative-stride full reduction");
-    assert_refused!(rt::unraveled_argmax_all_f(&rev), "contiguous", "negative-stride full reduction");
-    assert_refused!(rt::unraveled_argmax_axes_f(&rev, [1, 0]), "contiguous", "negative-stride multi-axis");
-    assert_unraveled_pair!(&rev, &rev_cpu, 1, "negative-stride single axis accepted");
+    assert_unraveled_pair!(&rev, &rev_cpu, [1isize, 0], "negative-stride multi-axis");
+    assert_unraveled_pair!(&rev, &rev_cpu, 1isize, "negative-stride single axis");
+    assert_eq!(rt::unraveled_argmax(&rev), rt::unraveled_argmax(&rev_cpu), "negative-stride full argmax");
+    assert_eq!(rt::unraveled_argmin(&rev), rt::unraveled_argmin(&rev_cpu), "negative-stride full argmin");
 
     // Empty contraction: InvalidLayout with the CPU reason phrase, for raveled and unraveled rows.
     let empty_cpu: Tensor<f64, DeviceCpuSerial, _> = rt::zeros(([0, 3], &dcpu));

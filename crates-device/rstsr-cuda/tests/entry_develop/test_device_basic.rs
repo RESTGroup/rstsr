@@ -169,11 +169,20 @@ fn asarray_host_slice() {
     let c = rt::asarray((&host[..], [2, 3], &device));
     assert_eq!(c.layout().stride(), &[3, 1], "shape input follows the device order");
 
+    // Shape input also follows a non-default device order.
+    let mut device_col = device.clone();
+    device_col.set_default_order(ColMajor);
+    let c_col = rt::asarray((&host[..], [2, 3], &device_col));
+    assert_eq!(c_col.layout().stride(), &[1, 2], "shape input follows the ColMajor device order");
+
     let d = rt::asarray((&host[..], Layout::new([2, 3], [1, 2], 0).unwrap(), &device));
     assert_eq!(d.layout().stride(), &[1, 2]);
 
     let f = rt::asarray((&host, [2, 3], &device));
     assert_eq!(f.layout().stride(), &[3, 1]);
+
+    let f_col = rt::asarray((&host, [2, 3], &device_col));
+    assert_eq!(f_col.layout().stride(), &[1, 2], "shape input follows the ColMajor device order");
 
     let g = rt::asarray((&host, Layout::new([2, 3], [1, 2], 0).unwrap(), &device));
     assert_eq!(g.layout().stride(), &[1, 2]);

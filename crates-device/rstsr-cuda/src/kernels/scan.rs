@@ -1,13 +1,13 @@
 //! `cumsum`/`cumprod`: the one reduction-shaped op whose every prefix is an output.
 //!
-//! # Why this is not a `ReducePlan` job
+//! # Why this is not a `ReducePlanK` job
 //!
 //! A reduction produces one value per output and can reorder freely — that freedom is what the
 //! butterfly and the `lanes` knob are for. A scan produces `n` values per line, so there is no
-//! reduction plan and no `classify_reduce`: the geometry is one block per line, and the arithmetic
-//! inside the block is a Hillis–Steele scan followed by a per-warp carry. That grouping remains
-//! part of the implementation, not a fixed left-to-right arithmetic contract: floating parity is
-//! tolerance-based, while integer arithmetic is exact modulo the output width.
+//! reduction plan and no `classify_reduce_k`: the geometry is one block per line, and the
+//! arithmetic inside the block is a Hillis–Steele scan followed by a per-warp carry. That grouping
+//! remains part of the implementation, not a fixed left-to-right arithmetic contract: floating
+//! parity is tolerance-based, while integer arithmetic is exact modulo the output width.
 //!
 //! ```text
 //! warp 0: [x0 x1 x2 ... x15]  -> inclusive scan within the warp
