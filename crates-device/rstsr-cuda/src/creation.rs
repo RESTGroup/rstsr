@@ -72,7 +72,7 @@ where
     }
 }
 
-impl<'a, 'b, T> AsArrayAPI<DeviceCuda> for (&'a [T], &'b DeviceCuda)
+impl<T> AsArrayAPI<DeviceCuda> for (&[T], &DeviceCuda)
 where
     T: Copy + Send + Sync + 'static,
 {
@@ -89,7 +89,7 @@ where
 /// device. Callers rely on type inference and do not need to name this type.
 pub struct CudaAsArraySlice<D>(core::marker::PhantomData<D>);
 
-impl<'a, 'b, T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&'a [T], Layout<D>, &'b DeviceCuda)
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&[T], Layout<D>, &DeviceCuda)
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
@@ -103,7 +103,7 @@ where
     }
 }
 
-impl<'a, 'b, T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&'a [T], D, &'b DeviceCuda)
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&[T], D, &DeviceCuda)
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
@@ -121,7 +121,7 @@ where
     }
 }
 
-impl<'a, 'b, T> AsArrayAPI<DeviceCuda> for (&'a Vec<T>, &'b DeviceCuda)
+impl<T> AsArrayAPI<DeviceCuda> for (&Vec<T>, &DeviceCuda)
 where
     T: Copy + Send + Sync + 'static,
 {
@@ -133,7 +133,7 @@ where
     }
 }
 
-impl<'a, 'b, T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&'a Vec<T>, Layout<D>, &'b DeviceCuda)
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&Vec<T>, Layout<D>, &DeviceCuda)
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
@@ -146,7 +146,7 @@ where
     }
 }
 
-impl<'a, 'b, T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&'a Vec<T>, D, &'b DeviceCuda)
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&Vec<T>, D, &DeviceCuda)
 where
     T: Copy + Send + Sync + 'static,
     D: DimAPI,
