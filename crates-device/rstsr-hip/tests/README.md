@@ -20,14 +20,15 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, `lstsq` policy coverage, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 561 tests, including the shared
+The enabled `entry_row_hip` subset is 580 tests, including the shared
 `test_assignment` row and `test_reduce_dtype` (5), `test_reduce_args` (9) and
 `test_unraveled_arg` (6) bodies, plus the shared
 indexing/searching files (`test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`,
 `test_nonzero`, `test_put_along_axis`, `test_searchsorted` and
-`test_take_along_axis`), the sorting files (`test_argsort`, `test_sort`) and
-`test_isin` (16 cells) and `test_unique` (27 cells).
+`test_take_along_axis` and `test_take_along_axis_sort`), the sorting files
+(`test_argsort`, `test_sort`), `test_diff` (9 cells), `test_isin` (16 cells)
+and `test_unique` (27 cells).
 The CPU-general `test_unraveled_arg_cpu` file stays
 CPU-only because its unsorted/gapped/transposed layouts are outside the shared
 caller-order gate; compile-time exclusions are described below.
@@ -191,9 +192,7 @@ C-contiguous 3-D tensor are outside the HIP reduce planner's one-contiguous-bloc
   refused with `UnImplemented` before any vendor call.
 - **Compile-time absences**: the host-closure `sort_custom`/`argsort_custom`
   overloads have no HIP trait implementation; their shared files are unselected
-  rather than rejected at runtime (the
-  sort-dependent take cases live in `test_take_along_axis_sort`, which stays
-  CPU/Faer-only because it uses host `mapv`; GPU enablement is deferred). Custom
+  rather than rejected at runtime. Custom
   `ExtZero` `nonzero` predicates and `i128`/`u128` are outside the HIP dtype
   set. `searchsorted`, `isin` and the unique family are implemented over the shared CUDA/HIP
   sources; see *Indexing and searching*, *Sorting*, *Searching* and *Set
@@ -344,9 +343,9 @@ both device orders, noncanonical indexer layouts, foreign streams, alloc-trace
 witnesses (with the `alloc_trace` feature), arbitrary injective direct layouts
 and exact-bit same-dtype copies.
 
-`test_take_along_axis_sort` is compile-time unselected because its tests use
-host `mapv`; GPU enablement is deferred even though `sort`/`argsort` are now
-implemented. `test_nonzero_custom` is unselected because custom `ExtZero`
+`test_take_along_axis_sort` is enabled now that `sort`/`argsort` are
+implemented; its inputs are assembled from host vectors and the argsort
+indices are cast through `i64` to `isize`. `test_nonzero_custom` is unselected because custom `ExtZero`
 predicates (and `i128`/`u128`) are outside the HIP dtype set; the host-closure
 custom sort overloads remain unimplemented and their files are unselected.
 `test_searchsorted` is enabled; see *Searching* below. `test_isin` and

@@ -72,6 +72,93 @@ where
     }
 }
 
+impl<T> AsArrayAPI<DeviceCuda> for (&[T], &DeviceCuda)
+where
+    T: Copy + Send + Sync + 'static,
+{
+    type Out = Tensor<T, DeviceCuda, IxD>;
+
+    fn asarray_f(self) -> Result<Self::Out> {
+        let (slice, device) = self;
+        let layout = vec![slice.len()].c();
+        asarray_f((slice, layout, device))
+    }
+}
+
+/// Inference marker for the layout and shape host-slice `asarray` overloads that copy to the
+/// device. Callers rely on type inference and do not need to name this type.
+pub struct CudaAsArraySlice<D>(core::marker::PhantomData<D>);
+
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&[T], Layout<D>, &DeviceCuda)
+where
+    T: Copy + Send + Sync + 'static,
+    D: DimAPI,
+{
+    type Out = Tensor<T, DeviceCuda, IxD>;
+
+    fn asarray_f(self) -> Result<Self::Out> {
+        let (slice, layout, device) = self;
+        let storage = device.from_cpu_vec(slice)?;
+        Tensor::new_f(storage, layout.into_dim()?)
+    }
+}
+
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&[T], D, &DeviceCuda)
+where
+    T: Copy + Send + Sync + 'static,
+    D: DimAPI,
+{
+    type Out = Tensor<T, DeviceCuda, IxD>;
+
+    fn asarray_f(self) -> Result<Self::Out> {
+        let (slice, shape, device) = self;
+        let default_order = device.default_order();
+        let layout = match default_order {
+            RowMajor => shape.c(),
+            ColMajor => shape.f(),
+        };
+        asarray_f((slice, layout, device))
+    }
+}
+
+impl<T> AsArrayAPI<DeviceCuda> for (&Vec<T>, &DeviceCuda)
+where
+    T: Copy + Send + Sync + 'static,
+{
+    type Out = Tensor<T, DeviceCuda, IxD>;
+
+    fn asarray_f(self) -> Result<Self::Out> {
+        let (input, device) = self;
+        asarray_f((input.as_slice(), device))
+    }
+}
+
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&Vec<T>, Layout<D>, &DeviceCuda)
+where
+    T: Copy + Send + Sync + 'static,
+    D: DimAPI,
+{
+    type Out = Tensor<T, DeviceCuda, IxD>;
+
+    fn asarray_f(self) -> Result<Self::Out> {
+        let (input, layout, device) = self;
+        asarray_f((input.as_slice(), layout, device))
+    }
+}
+
+impl<T, D> AsArrayAPI<CudaAsArraySlice<D>> for (&Vec<T>, D, &DeviceCuda)
+where
+    T: Copy + Send + Sync + 'static,
+    D: DimAPI,
+{
+    type Out = Tensor<T, DeviceCuda, IxD>;
+
+    fn asarray_f(self) -> Result<Self::Out> {
+        let (input, shape, device) = self;
+        asarray_f((input.as_slice(), shape, device))
+    }
+}
+
 impl<T> DeviceCreationNumAPI<T> for DeviceCuda
 where
     Self: DeviceRawAPI<T, Raw = CudaBuffer<T>>,
