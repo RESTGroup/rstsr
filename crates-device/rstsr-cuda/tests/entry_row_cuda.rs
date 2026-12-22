@@ -128,6 +128,9 @@ pub mod core_func {
 
         #[path = "test_take_along_axis.rs"]
         pub mod test_take_along_axis;
+
+        #[path = "test_take_along_axis_sort.rs"]
+        pub mod test_take_along_axis_sort;
     }
     pub mod linalg {
         pub static CATEGORY: &str = "linalg";
@@ -158,6 +161,9 @@ pub mod core_func {
 
         #[path = "test_broadcast_shapes.rs"]
         pub mod test_broadcast_shapes;
+
+        #[path = "test_diff.rs"]
+        pub mod test_diff;
 
         #[path = "test_expand_dims.rs"]
         pub mod test_expand_dims;

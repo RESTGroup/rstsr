@@ -472,14 +472,13 @@
 //! buffer (`24 * (r + 1)` bytes for `r` rest dimensions), and the long tier additionally holds the
 //! two scratch buffers.
 //!
-//! **Tests.** The shared row enables `test_sort` and `test_argsort` (28 cells; `test_sort_custom`
-//! stays CPU/Faer-only because custom comparators are host closures, and
-//! `test_take_along_axis_sort` stays CPU/Faer-only because it uses `mapv`, with GPU enablement
-//! deferred). `--lib` has 15 sort unit tests (all 15 C names for sort/argsort rendering, assembled
-//! includes/complex/half sources, comparator/is_nan classes, static invariants, dtype aliases,
-//! 17-dtype trait instantiation, geometry thresholds and validation helpers) in the measured
-//! 447-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on hardware;
-//! aliases render identical source and entry so they key identically);
+//! **Tests.** The shared row enables `test_sort`, `test_argsort` (28 cells) and
+//! `test_take_along_axis_sort`; `test_sort_custom` stays CPU/Faer-only because custom comparators
+//! are host closures. `--lib` has 15 sort unit tests (all 15 C names for sort/argsort rendering,
+//! assembled includes/complex/half sources, comparator/is_nan classes, static invariants, dtype
+//! aliases, 17-dtype trait instantiation, geometry thresholds and validation helpers) in the
+//! measured 447-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on
+//! hardware; aliases render identical source and entry so they key identically);
 //! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/
 //! sNaN, signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride,
 //! arbitrary raw layouts and empty shapes, host validation order/error kinds, direct complex

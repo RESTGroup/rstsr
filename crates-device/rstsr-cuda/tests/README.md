@@ -241,16 +241,16 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (569 tests)
+## Enabled subset (580 tests)
 
 | Category | Shared files |
 |---|---|
 | `creation` | `test_arange`, `test_eye`, `test_full`, `test_from_scalar`, `test_linspace`, `test_ones`, `test_tril_triu`, `test_zeros` |
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
-| `indexing` | `test_array_index`, `test_array_index_assign`, `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`, `test_put_along_axis`, `test_take_along_axis` |
+| `indexing` | `test_array_index`, `test_array_index_assign`, `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`, `test_put_along_axis`, `test_take_along_axis`, `test_take_along_axis_sort` |
 | `linalg` | `test_cross`, `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
-| `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
+| `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_diff`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_arithmetic`, `test_assignment`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
 | `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_args`, `test_reduce_dtype`, `test_std`, `test_sum`, `test_unraveled_arg`, `test_var` |
@@ -275,13 +275,11 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 
 | Category | Shared files | Reason |
 |---|---|---|
-| `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
 | `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
 | `reduction` | `test_reduce_stride0` | whole-array and mixed-axis contractions combining stride-1 and stride-0 axes are refused as not one contiguous block; the complete file is 2/4 on CUDA hardware |
 | `reduction` | `test_unraveled_arg_cpu` | CPU-general layouts (unsorted/gapped caller axes, transposed full reductions, multi-axis negative strides) are outside the CUDA caller-order gate; the enabled `test_unraveled_arg` file covers the common accepted matrix and the hardware suite covers refusals |
-| `indexing` | `test_take_along_axis_sort` | the sort-dependent take tests use host `mapv` and remain in this CPU/Faer-only file so the rest of `test_take_along_axis` is enabled; GPU enablement is deferred even though `sort`/`argsort` are now implemented |
 | `searching` | `test_nonzero_custom` | custom `ExtZero` predicates and `i128`/`u128` are outside the CUDA dtype set; `searchsorted` is implemented and enabled |
 | `set` | `test_set_custom` | custom tests cover CPU-only types (`i128`/`u128` and custom `PartialEq`); `test_unique` (27 unique cells) and `test_isin` (16 cells) are implemented and enabled |
 | `sorting` | `test_sort_custom` | custom-comparator overloads take a host closure; the custom sort tests stay CPU/Faer-only, while the built-in `sort`/`argsort` row files are enabled |
@@ -416,9 +414,10 @@ the caller to `to_contig` where that helps.
   `search_ops`: `test_array_index`, `test_array_index_assign`,
   `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`,
   `test_nonzero`, `test_put_along_axis`, `test_searchsorted` and
-  `test_take_along_axis` are enabled. `test_take_along_axis_sort` stays
-  CPU/Faer-only because its tests use host `mapv`; GPU enablement is deferred
-  even though `sort`/`argsort` are implemented; `test_nonzero_custom` is
+  `test_take_along_axis` are enabled. `test_take_along_axis_sort` is enabled as
+  well: its inputs are assembled from host vectors and the `argsort` indices
+  are cast through `i64` to `isize` because no direct `usize -> isize` cast
+  exists. `test_nonzero_custom` is
   excluded because custom `ExtZero` predicates (and `i128`/`u128`) are outside
   the CUDA dtype set; the host-closure custom sort overloads remain
   unimplemented, while `unique` uses `unique_ops` and `isin` uses `isin_ops`,

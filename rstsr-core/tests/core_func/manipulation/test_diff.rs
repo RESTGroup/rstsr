@@ -81,7 +81,8 @@ mod numpy_diff {
         let mut device = TESTCFG.device.clone();
         device.set_default_order(RowMajor);
 
-        let x = (rt::arange((120, &device)) * 7).mapv(|v| v % 11).into_shape([4, 5, 6]);
+        let data: Vec<i32> = (0..120).map(|v| (v * 7) % 11).collect();
+        let x = rt::asarray((data, &device)).into_shape([4, 5, 6]);
         let d1 = rt::diff(&x, -1, 1, None, None);
         let d2 = rt::diff(&x, -1, 2, None, None);
         assert_equal(rt::diff(&d1, -1, 1, None, None), &d2, None);

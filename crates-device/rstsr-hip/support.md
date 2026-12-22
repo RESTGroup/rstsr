@@ -362,8 +362,8 @@ names for both ops, assembled half/bf16/complex includes, distinct class
 sources, static invariants, 17-dtype trait instantiation over `Ix1`/`Ix2`/`IxD`);
 `make_key` needs a `CudaOrdinalObj` context and is not run GPU-free.
 `test_sort_custom` stays CPU/Faer-only because custom comparators are host
-closures; `test_take_along_axis_sort` stays CPU/Faer-only because it uses host
-`mapv` (GPU enablement deferred).
+closures; `test_take_along_axis_sort` is enabled with host-built inputs and an
+`i64`/`isize` index cast.
 
 ## Searching
 

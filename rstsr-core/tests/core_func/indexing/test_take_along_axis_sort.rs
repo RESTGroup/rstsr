@@ -1,7 +1,4 @@
-//! Sort-dependent `take_along_axis` tests: CPU/Faer-only.
-//!
-//! `argsort`/`sort` are not available on the CUDA/HIP rows, so these two
-//! NumPy-transferred tests live outside `test_take_along_axis.rs`.
+//! Sort-dependent `take_along_axis` tests.
 
 #[allow(unused_imports)]
 use crate::test_utils::*;
@@ -24,9 +21,13 @@ mod numpy_take_along_axis {
         let mut device = TESTCFG.device.clone();
         device.set_default_order(RowMajor);
 
-        let a = (rt::arange((60, &device)) * 7).mapv(|x| x % 13).into_shape([3, 4, 5]);
+        let data: Vec<i32> = (0..60).map(|x| (x * 7) % 13).collect();
+        let a = rt::asarray((data, &device)).into_shape([3, 4, 5]);
         for axis in 0..a.ndim() {
-            let idx = a.argsort(axis as isize).mapv(|v| v as isize);
+            // No direct usize -> isize cast; go through i64.
+            let order = a.argsort(axis as isize);
+            let order_i64 = order.astype::<i64>();
+            let idx = order_i64.astype::<isize>();
             let gathered = a.take_along_axis(&idx, axis as isize);
             assert_equal(gathered, rt::sort(&a, axis as isize), None);
         }
@@ -46,8 +47,12 @@ mod custom_take_along_axis {
         let mut device = TESTCFG.device.clone();
         device.set_default_order(RowMajor);
 
-        let a = (rt::arange((20, &device)) * 7).mapv(|x| x % 11).into_shape([4, 5]);
-        let idx = a.argsort(1).mapv(|v| v as isize);
+        let data: Vec<i32> = (0..20).map(|x| (x * 7) % 11).collect();
+        let a = rt::asarray((data, &device)).into_shape([4, 5]);
+        // No direct usize -> isize cast; go through i64.
+        let order = a.argsort(1);
+        let order_i64 = order.astype::<i64>();
+        let idx = order_i64.astype::<isize>();
         let gathered = a.take_along_axis(&idx, 1);
         let sorted = a.sort(1);
         assert_equal(gathered, &sorted, None);
