@@ -20,18 +20,18 @@ issue-regression entry:
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, `lstsq` policy coverage, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
 | `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
 
-The enabled `entry_row_hip` subset is 580 tests, including the shared
+The enabled `entry_row_hip` subset is 594 tests, including the shared
 `test_assignment` row and `test_reduce_dtype` (5), `test_reduce_args` (9) and
-`test_unraveled_arg` (6) bodies, plus the shared
+`test_unraveled_arg` (6) bodies, plus `test_vecdot_layout` (4),
+`test_reduce_stride0` (4), `test_unraveled_arg_cpu` (6), and the shared
 indexing/searching files (`test_array_index`, `test_array_index_assign`,
 `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`,
 `test_nonzero`, `test_put_along_axis`, `test_searchsorted` and
 `test_take_along_axis` and `test_take_along_axis_sort`), the sorting files
 (`test_argsort`, `test_sort`), `test_diff` (9 cells), `test_isin` (16 cells)
-and `test_unique` (27 cells).
-The CPU-general `test_unraveled_arg_cpu` file stays
-CPU-only because its unsorted/gapped/transposed layouts are outside the shared
-caller-order gate; compile-time exclusions are described below.
+and `test_unique` (27 cells). The CPU-only `i128` unraveled-arg case is split
+into `test_unraveled_arg_i128`, which is selected only by the core row;
+compile-time exclusions are described below.
 
 The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
 only compiled through the explicit selection in the entry; a missing trait implementation is a
@@ -139,11 +139,8 @@ The standard `eig`/`eigvals` shared conformance bodies and the shared
 `dynamic-linking` HIP build, though that configuration currently fails at final
 link for unrelated shared-symbol reasons (see `support.md`).
 
-`entry_row_hip` skips `reduction::custom_argmax_nan::test_nan_skipped` and
-`reduction::custom_argmin_nan::test_nan_skipped`: their strided arg-reduction layout is not
-supported by the generated kernel (same reason as the CUDA entry). It also skips
-`reduction::custom_with_args::test_sum_keepdims_3d_gapped`: gapped axes `[0, 2]` of a
-C-contiguous 3-D tensor are outside the HIP reduce planner's one-contiguous-block contract.
+`entry_row_hip` has no `TESTCFG` skips: the former strided-arg and gapped-sum
+skips now run through the common-run + outer-map plan.
 
 ## Expected HIP refusals
 
@@ -295,18 +292,15 @@ casts, and the half `count_nonzero` predicate. Complex and tiny-component
 `sum`/`prod` (including `trace`) and integer scans wrap modulo their output
 width on HIP, where the CPU reference devices panic in debug builds. The other
 shared reduction files remain unselected as on CUDA: host-closure custom
-reductions and `test_reduce_stride0` (whole-array and mixed-axis
-stride-1/stride-0 contractions are refused as not one contiguous block; CUDA
-hardware passes only 2/4 tests in that file). Unraveled-arg tuple output is
-selected through `test_unraveled_arg` / `test_reduce_args`; the CPU-general
-`test_unraveled_arg_cpu` file is not compiled into the device entries.
+reductions (`test_associated_methods`, `test_reduce_custom`). Unraveled-arg
+tuple output is selected through `test_unraveled_arg` / `test_reduce_args`, and
+the general layouts through `test_unraveled_arg_cpu` / `test_reduce_stride0`.
 
 `test_reduce_args` and `test_unraveled_arg` cover `ReduceArgs`/keepdims across
-the reduction families and the common accepted unraveled-arg matrix (caller-order
-layouts, k = 1 and k > 1, ties/plain NaN, dtype matrix, 0-D/k = 0/empty outputs,
-layout parity with the raveled rows). `entry_develop::test_kernels` adds the HIP
-hardware contract for unraveled argmin/argmax: caller-order refusals, F-order
-`[1, 0]` acceptance, gapped/transposed refusals, `to_contig` nuance,
+the reduction families and the common unraveled-arg matrix (k = 1 and k > 1,
+ties/plain NaN, dtype matrix, 0-D/k = 0/empty outputs, layout parity with the
+raveled rows). `entry_develop::test_kernels` adds the HIP hardware contract for
+unraveled argmin/argmax: unsorted/gapped/F-order/negative-stride layouts,
 empty-contraction `InvalidLayout` parity and the multi-axis
 coordinate-decomposition foreign-stream guard.
 

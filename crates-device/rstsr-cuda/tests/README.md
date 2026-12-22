@@ -89,7 +89,7 @@ nonzero.
 
 `test_reduce_complex` covers plain complex folds and explicit-dtype
 real/bool/integer-to-complex, `c64`/`c32` width changes, empty identities,
-mixed-size split combines, layout parity and gapped-planner refusals.
+mixed-size split combines, layout parity and gapped-block coverage.
 `test_kernels` adds explicit-dtype scan pair/layout/empty coverage, exact
 integer wrapping oracles, a condition-scaled floating cancellation fixture,
 foreign-stream pending-producer controls for a mixed reduction and scan, and
@@ -106,9 +106,8 @@ casts/exact bits and guard ordering; the HIP entry links the same source.
 `test_kernels` also covers the unraveled argmin/argmax hardware contract against
 the CPU authority: the common accepted matrix (`_all`, `_axes` k = 1 and k > 1,
 `_with_args`/keepdims, `None`), layout parity with the raveled `arg*_axes` rows,
-ties and plain NaN handling, the ordered dtype matrix, F-order `[1, 0]`
-acceptance, stepped/offset/negative-stride single-axis layouts, 0-D/k = 0/empty
-outputs, caller-order/gapped/transposed refusals, `to_contig` nuance,
+ties and plain NaN handling, the ordered dtype matrix, F-order/unsorted/gapped
+layouts, negative-stride and stepped views, 0-D/k = 0/empty outputs,
 empty-contraction `InvalidLayout` parity, structured axis errors, and the
 multi-axis coordinate-decomposition foreign-stream guard.
 
@@ -241,7 +240,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (580 tests)
+## Enabled subset (594 tests)
 
 | Category | Shared files |
 |---|---|
@@ -249,11 +248,11 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
 | `indexing` | `test_array_index`, `test_array_index_assign`, `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`, `test_put_along_axis`, `test_take_along_axis`, `test_take_along_axis_sort` |
-| `linalg` | `test_cross`, `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
+| `linalg` | `test_cross`, `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot`, `test_vecdot_layout` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_diff`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_arithmetic`, `test_assignment`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
-| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_args`, `test_reduce_dtype`, `test_std`, `test_sum`, `test_unraveled_arg`, `test_var` |
+| `reduction` | `test_all`, `test_any`, `test_argmax`, `test_argmin`, `test_count_nonzero`, `test_cumulative`, `test_cumulative_dtype`, `test_max`, `test_mean`, `test_min`, `test_nanargmax`, `test_nanargmin`, `test_prod`, `test_reduce_args`, `test_reduce_dtype`, `test_reduce_stride0`, `test_std`, `test_sum`, `test_unraveled_arg`, `test_unraveled_arg_cpu`, `test_var` |
 | `searching` | `test_nonzero`, `test_searchsorted` |
 | `set` | `test_isin`, `test_unique` |
 | `sorting` | `test_argsort`, `test_sort` |
@@ -276,10 +275,7 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | Category | Shared files | Reason |
 |---|---|---|
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
-| `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |
-| `reduction` | `test_reduce_stride0` | whole-array and mixed-axis contractions combining stride-1 and stride-0 axes are refused as not one contiguous block; the complete file is 2/4 on CUDA hardware |
-| `reduction` | `test_unraveled_arg_cpu` | CPU-general layouts (unsorted/gapped caller axes, transposed full reductions, multi-axis negative strides) are outside the CUDA caller-order gate; the enabled `test_unraveled_arg` file covers the common accepted matrix and the hardware suite covers refusals |
 | `searching` | `test_nonzero_custom` | custom `ExtZero` predicates and `i128`/`u128` are outside the CUDA dtype set; `searchsorted` is implemented and enabled |
 | `set` | `test_set_custom` | custom tests cover CPU-only types (`i128`/`u128` and custom `PartialEq`); `test_unique` (27 unique cells) and `test_isin` (16 cells) are implemented and enabled |
 | `sorting` | `test_sort_custom` | custom-comparator overloads take a host closure; the custom sort tests stay CPU/Faer-only, while the built-in `sort`/`argsort` row files are enabled |
@@ -287,17 +283,9 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 
 ## Runtime skips
 
-`TESTCFG` skips three tests whose *result* belongs to an implemented function but
-whose layout is not accepted by the CUDA reduce/arg-reduction planner:
-
-- `reduction::custom_argmax_nan::test_nan_skipped`
-- `reduction::custom_argmin_nan::test_nan_skipped`
-- `reduction::custom_with_args::test_sum_keepdims_3d_gapped`
-
-The two arg tests exercise a non-C-contiguous contracted operand, and the sum
-test reduces gapped axes `[0, 2]` of a C-contiguous 3-D tensor; the kernel
-requires one contiguous block (or caller-order C-order for arg rows) and asks
-the caller to `to_contig` where that helps.
+None. The former non-contiguous arg and gapped-axes skips now run through the
+common-run + outer-map plan; `test_vecdot_layout`, `test_reduce_stride0` and
+`test_unraveled_arg_cpu` are compiled into `entry_row_cuda`.
 
 ## Notes
 

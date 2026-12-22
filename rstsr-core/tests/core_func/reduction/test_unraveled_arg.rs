@@ -6,9 +6,9 @@ use rstsr::prelude::*;
 use super::CATEGORY;
 use crate::TESTCFG;
 
-/// Common accepted unraveled-arg cases: these run unchanged on every backend that implements the
-/// raveled arg family and the caller-order gate. CPU-general layouts and S3 refusal cases live in
-/// `test_unraveled_arg_cpu`.
+/// Common unraveled-arg cases: these run unchanged on every backend that implements the raveled
+/// arg family. General layouts live in `test_unraveled_arg_cpu`; the CPU-only `i128` case lives in
+/// `test_unraveled_arg_i128`.
 #[cfg(test)]
 mod custom_unraveled_arg {
     use super::*;

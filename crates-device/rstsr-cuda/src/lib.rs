@@ -107,25 +107,24 @@
 //!   ("mixed integer/float operands have no kernel"). A complex output accepts mixed complex widths
 //!   and real/integer operands through component/widening casts. The error precedes the empty
 //!   short-circuit, and an error leaves the output untouched.
-//! - `vecdot`/`vecdot_from` (same dtype) run on a planned reduction kernel that checks its layouts
-//!   up front. It refuses a destination that is not a dense row-major run in shape order
-//!   (`InvalidLayout`; rank 0 is accepted), a contracted part that is not one
-//!   arithmetic-progression block (axis order is free; a rank-0 part is one element and size-1 axes
-//!   are ignored), operands whose contracted axes enumerate in different memory orders (size-1 axes
-//!   impose no order), an operand output part that is not a row-major arithmetic-progression run in
-//!   shape order, and layouts with no unit-stride run on either the contracted or the output side
-//!   (`UnImplemented` for each of the last four). An empty contraction fills zero and an empty
-//!   output is a no-op; both bypass those layout checks. A launch grid above `u32` is refused with
-//!   `UnImplemented` as well.
+//! - `vecdot`/`vecdot_from` (same dtype) run on a planned contraction kernel that accepts arbitrary
+//!   valid operand and output layouts: the contracted axes become a common constant-step inner run
+//!   plus per-operand outer maps (so gapped blocks, mixed memory orders and broadcast inputs are
+//!   planned), and the output axes are mapped in the output buffer's storage order (dense `c[j]`
+//!   fast path, otherwise a write map). A broadcast destination (stride 0 on a shape>1 axis) is
+//!   refused with `InvalidLayout`; a layout whose contracted-outer or output axes exceed the
+//!   32-axis by-value map limit is refused with `UnImplemented`, as is a launch grid above `u32`.
+//!   An empty contraction fills zero and an empty output is a no-op.
 //! - Only same-dtype `vecdot`/`vecdot_from` are implemented; the dtype-promoting `ext_vecdot` is
 //!   not.
-//! - `argmin`/`argmax` (raveled and unraveled) keep the CPU's caller-order contract: a multi-axis
-//!   contraction whose axes are unsorted or gapped is refused (`UnImplemented`, "not contiguous in
-//!   C-order" / "not one contiguous block") rather than answered with a sorted traversal, and a
-//!   single reduced axis is accepted for any stride. `to_contig` makes an F-order *full* reduction
-//!   answerable, but it does not sort caller axes. Empty contractions raise `InvalidLayout` with
-//!   the CPU reason phrase ("empty sequence is not allowed for reduce_arg."); an empty output with
-//!   nonempty reduced axes is legal. See *Unraveled arg reductions* below.
+//! - `argmin`/`argmax` (raveled and unraveled) keep the CPU's caller-order logical contract: the
+//!   index is raveled over the caller-order C-order of the reduced axes. The planner takes the
+//!   logical decomposition for these rows, folding the longest caller-order arithmetic-progression
+//!   suffix into the inner run and mapping the remaining axes, so unsorted axes, gapped blocks,
+//!   transposed/F-order operands and negative strides all compute in caller order rather than being
+//!   refused or silently re-sorted. Empty contractions raise `InvalidLayout` with the CPU reason
+//!   phrase ("empty sequence is not allowed for reduce_arg."); an empty output with nonempty
+//!   reduced axes is legal. See *Unraveled arg reductions* below.
 //! - `cross`/`cross_f` accept operands of any rank and arbitrary layouts (including transposed,
 //!   offset, broadcast and negative-stride views) and allocate a fresh dense output. When an
 //!   operand's collapsed layout needs more than four planned walk levels (the fifth unsquashable
@@ -249,8 +248,8 @@
 //!
 //! - The difference is *bounded*, not random. No kernel here uses an atomic, and the plan
 //!   (`kernels::reduce_plan`) is a pure function of shape, strides and the device's default order —
-//!   `MIN_BLOCKS` is a policy constant rather than a device query, so the tree does not change with
-//!   SM count, block count or occupancy. Two devices running the same plan produce **the same
+//!   its block targets are policy constants rather than device queries, so the tree does not change
+//!   with SM count, block count or occupancy. Two devices running the same plan produce **the same
 //!   bits**, which is a stronger promise than "reproducible on this machine".
 //! - Bit-identity with the CPU is *not worth buying*. It would mean one lane per output and a
 //!   serial walk over the contraction: the kernel's entire reason to exist, surrendered for a
@@ -293,12 +292,12 @@
 //! wrapper). No axis sorting is performed, so ties and NaN handling stay in the CPU's caller-order
 //! convention.
 //!
-//! - **Accepted layouts.** The raveled caller-order gate applies unchanged: a single reduced axis
-//!   is accepted for any stride/offset, while several reduced axes must form one contiguous C-order
-//!   block in the caller's axis order. F-order `[2, 3]` with axes `[1, 0]` is accepted; sorted `[0,
-//!   1]`, `_all`, `_axes(None)` and gapped blocks are refused (`UnImplemented`). `to_contig`
-//!   produces a row-major C-order operand (making full reductions answerable) but never sorts
-//!   caller axes.
+//! - **Accepted layouts.** Any valid rank layout is accepted: one or several reduced axes, C/F
+//!   order, transposed, gapped, negative-stride, nonzero-offset and stride-0 broadcast. The planner
+//!   preserves the caller-order C-order ravel index by folding only an arithmetic- progression
+//!   suffix into the inner run and mapping the prefix, so `to_contig` is no longer required for
+//!   F-order full reductions or unsorted axes. A shape whose reduced-outer or kept axes exceed the
+//!   32-axis by-value map limit is refused (`UnImplemented`).
 //! - **Ties and NaN.** Ties resolve to the first occurrence in caller-order row-major traversal;
 //!   NaN handling is the plain policy (a leading NaN wins, a later NaN is ignored, all-NaN yields
 //!   0). There is no unraveled `nanargmin`/`nanargmax` row.

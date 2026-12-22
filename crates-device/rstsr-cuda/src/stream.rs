@@ -61,10 +61,41 @@ impl CudaStreamObj {
         Self::new(device.ordinal_obj().context())
     }
 
-    /// Create a new stream on `ctx`.
+    /// Create a new owned stream on `ctx`.
     pub(crate) fn new(ctx: &Arc<CudaContext>) -> Result<Self> {
         let stream = ctx.new_stream().map_err(map_driver_error)?;
-        Ok(Self {
+        Ok(Self::with_stream(ctx, stream))
+    }
+
+    /// Create the device's default execution stream: a non-blocking stream that does **not**
+    /// enter multi-stream mode.
+    ///
+    /// On HIP the context's null stream is not usable here: it is the legacy blocking stream,
+    /// which serializes with host callbacks and blocking copies on other streams. The stream is
+    /// therefore created directly and wrapped as borrowed. Because hiprc's `num_streams` stays at
+    /// zero, slice accesses skip per-access event records until an explicit [`Self::new`]
+    /// synchronizes the device and enables tracking.
+    ///
+    /// The raw handle is intentionally process-lifetime: buffers keep only an `Arc<HipStream>`
+    /// borrow, so destroying the handle with this wrapper would race their stream-ordered frees.
+    pub(crate) fn new_default(ctx: &Arc<CudaContext>) -> Result<Self> {
+        #[cfg(rstsr_hip)]
+        {
+            ctx.bind_to_thread().map_err(map_driver_error)?;
+            let raw = hiprc::hip::result::stream::create_with_flags(hiprc::hip::sys::hipStreamNonBlocking)
+                .map_err(map_driver_error)?;
+            let stream = unsafe { ctx.wrap_borrowed_stream(raw) };
+            Ok(Self::with_stream(ctx, stream))
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            let stream = ctx.new_stream().map_err(map_driver_error)?;
+            Ok(Self::with_stream(ctx, stream))
+        }
+    }
+
+    fn with_stream(ctx: &Arc<CudaContext>, stream: Arc<CudaStream>) -> Self {
+        Self {
             stream,
             ordinal: ctx.ordinal(),
             cublas_slot: OnceLock::new(),
@@ -74,7 +105,7 @@ impl CudaStreamObj {
             linalg_poison_slot: OnceLock::new(),
             #[cfg(cutensor_bindings)]
             cutensor_workspace_slot: Mutex::new(None),
-        })
+        }
     }
 
     /// The underlying stream handle (launches, copies, synchronization).

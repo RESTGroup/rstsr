@@ -46,7 +46,7 @@ impl CudaOrdinalObj {
     /// Create the object for `ordinal` on its primary context.
     pub(crate) fn new(ordinal: usize) -> Result<Self> {
         let ctx = CudaContext::new(ordinal).map_err(map_driver_error)?;
-        let default_stream = CudaStreamObj::new(&ctx)?;
+        let default_stream = CudaStreamObj::new_default(&ctx)?;
         Ok(Self {
             ordinal,
             ctx,

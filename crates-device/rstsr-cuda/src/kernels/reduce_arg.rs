@@ -51,14 +51,13 @@
 //! as `n_contract`, an out-of-range index, and the caller turns that into an error — see
 //! [`crate::arg_ops`].
 //!
-//! # Enumeration order is the logical index, and that is checked before launching
+//! # Enumeration order is the logical index
 //!
-//! The kernel walks the contracted part as `offset = base + m * step`, so `m` *is* the raveled
-//! logical index only when the contracted part is contiguous in C-order with the axes in their
-//! logical order. [`contracted_is_logical`] is that check, and the launcher refuses rather than
-//! returning indices that are raveled over the wrong order. The plan's own `step` is compared
-//! against the layout's innermost stride as a second, independent guard: two derivations of the
-//! same number, so a mismatch is a bug in one of them and not a silently wrong index.
+//! The kernel writes `t.i = m`, so `m` must be the caller-order C-order raveled index. The planner
+//! guarantees this by taking [`super::reduce_plan::ContractOrder::Logical`]: the longest
+//! arithmetic-progression suffix of the caller-order contracted axes becomes `m = inner` with
+//! `offset = inner * step + outer_map(outer)`, so `m` counts in caller order even when the
+//! contracted block is gapped, permuted, or has a size-1 axis in the middle.
 //!
 //! # Unraveled coordinates
 //!
@@ -68,9 +67,10 @@
 //! dtype-free and reads the same caller-order block the raveled kernel enumerated, so it adds no
 //! new acceptance and no output-sized host read-back.
 
-use super::reduce_plan::{ReducePlanK, KEEP_MAP_STRUCT};
+use super::reduce_plan::{keep_map_struct, map_width, ReducePlanK};
 use super::reduce_unary::{
-    combine_geometry, reduce_unary_function, render as render_for, MAX_WARPS_PER_BLOCK as MAX_WARPS,
+    combine_geometry, reduce_unary_function, render as render_for, vload_helpers, VecMode,
+    MAX_WARPS_PER_BLOCK as MAX_WARPS,
 };
 use crate::backend::BACKEND_LOWER as backend;
 use crate::dtype::CudaDType;
@@ -159,14 +159,23 @@ const REDUCE_ARG_ENTRY: &str = r#"
     } \
 } while (0)
 
-extern "C" __global__ void @NAME@(
+#define RSTSR_ARG_FOLD(ACC, OFF, IDX) do { \
+    rstsr_argacc _t; \
+    _t.v = ap[(OFF)]; \
+    _t.i = (IDX); \
+    (ACC) = rstsr_arg_comb((ACC), _t); \
+} while (0)
+
+extern "C" __launch_bounds__(@BLOCK@) __global__ void @NAME@(
     @TOUT@* __restrict__ c,
     @TIN@* __restrict__ pval,
     rstsr_usz* __restrict__ pidx,
     const @TIN@* __restrict__ a,
     rstsr_usz n_out,
     rstsr_usz n_contract,
+    rstsr_usz con_run,
     rstsr_isz step,
+    rstsr_keep_map con_outer,
     rstsr_keep_map keep,
     rstsr_usz split,
     rstsr_usz chunk)
@@ -182,19 +191,115 @@ extern "C" __global__ void @NAME@(
 
     // Out-of-range threads keep an empty accumulator and still reach the shuffles: the combine has
     // no identity, so "empty" has to be an explicit state rather than a value.
+#if @UNROLL@ == 4
+    rstsr_argacc acc0, acc1, acc2, acc3;
+    acc0.v = (@TIN@)0; acc1.v = (@TIN@)0; acc2.v = (@TIN@)0; acc3.v = (@TIN@)0;
+    acc0.i = RSTSR_ARG_NONE; acc1.i = RSTSR_ARG_NONE; acc2.i = RSTSR_ARG_NONE; acc3.i = RSTSR_ARG_NONE;
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        if (con_run == n_contract) {
+            // Four independent chains hide load latency on the read-heavy fast path.
+            const rstsr_usz stride = @LANES@;
+            rstsr_usz m = start + lane;
+            for (; m + 3u * stride < end; m += 4u * stride) {
+                RSTSR_ARG_FOLD(acc0, (rstsr_isz)m * step, m);
+                RSTSR_ARG_FOLD(acc1, (rstsr_isz)(m + stride) * step, m + stride);
+                RSTSR_ARG_FOLD(acc2, (rstsr_isz)(m + 2u * stride) * step, m + 2u * stride);
+                RSTSR_ARG_FOLD(acc3, (rstsr_isz)(m + 3u * stride) * step, m + 3u * stride);
+            }
+            if (m < end) { RSTSR_ARG_FOLD(acc0, (rstsr_isz)m * step, m); m += stride; }
+            if (m < end) { RSTSR_ARG_FOLD(acc1, (rstsr_isz)m * step, m); m += stride; }
+            if (m < end) { RSTSR_ARG_FOLD(acc2, (rstsr_isz)m * step, m); }
+        } else if (con_run >= @LANES@) {
+            rstsr_usz m = start + lane;
+            if (m < end) {
+                rstsr_usz outer = m / con_run;
+                rstsr_usz inner = m - outer * con_run;
+                rstsr_isz oo = rstsr_keep_offset(outer, con_outer);
+                for (;;) {
+                    if (m + 3u * @LANES@ < end && inner + 3u * @LANES@ < con_run) {
+                        RSTSR_ARG_FOLD(acc0, (rstsr_isz)inner * step + oo, m);
+                        RSTSR_ARG_FOLD(acc1, (rstsr_isz)(inner + @LANES@) * step + oo, m + @LANES@);
+                        RSTSR_ARG_FOLD(acc2, (rstsr_isz)(inner + 2u * @LANES@) * step + oo, m + 2u * @LANES@);
+                        RSTSR_ARG_FOLD(acc3, (rstsr_isz)(inner + 3u * @LANES@) * step + oo, m + 3u * @LANES@);
+                        m += 4u * @LANES@;
+                        inner += 4u * @LANES@;
+                        while (inner >= con_run) {
+                            inner -= con_run;
+                            ++outer;
+                            oo = rstsr_keep_offset(outer, con_outer);
+                        }
+                        if (m >= end) break;
+                        continue;
+                    }
+                    RSTSR_ARG_FOLD(acc0, (rstsr_isz)inner * step + oo, m);
+                    m += @LANES@;
+                    if (m >= end) break;
+                    inner += @LANES@;
+                    while (inner >= con_run) {
+                        inner -= con_run;
+                        ++outer;
+                        oo = rstsr_keep_offset(outer, con_outer);
+                    }
+                }
+            }
+        } else {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                const rstsr_usz outer = m / con_run;
+                const rstsr_usz inner = m - outer * con_run;
+                RSTSR_ARG_FOLD(acc0, (rstsr_isz)inner * step + rstsr_keep_offset(outer, con_outer), m);
+            }
+        }
+    }
+    rstsr_argacc acc = rstsr_arg_comb(rstsr_arg_comb(acc0, acc1), rstsr_arg_comb(acc2, acc3));
+#else
     rstsr_argacc acc;
     acc.v = (@TIN@)0;
     acc.i = RSTSR_ARG_NONE;
 
     if (j < n_out && start < end) {
         const @TIN@* ap = a + base;
-        for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
-            rstsr_argacc t;
-            t.v = ap[(rstsr_isz)m * step];
-            t.i = m;                       // the logical index: enumeration order is C-order
-            acc = rstsr_arg_comb(acc, t);
+        if (con_run == n_contract) {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                rstsr_argacc t;
+                t.v = ap[(rstsr_isz)m * step];
+                t.i = m;                   // the logical index: enumeration order is C-order
+                acc = rstsr_arg_comb(acc, t);
+            }
+        } else if (con_run >= @LANES@) {
+            rstsr_usz m = start + lane;
+            if (m < end) {
+                rstsr_usz outer = m / con_run;
+                rstsr_usz inner = m - outer * con_run;
+                rstsr_isz oo = rstsr_keep_offset(outer, con_outer);
+                for (;;) {
+                    rstsr_argacc t;
+                    t.v = ap[(rstsr_isz)inner * step + oo];
+                    t.i = m; // con_run + con_outer preserve caller-order C-order index
+                    acc = rstsr_arg_comb(acc, t);
+                    m += @LANES@;
+                    if (m >= end) break;
+                    inner += @LANES@;
+                    while (inner >= con_run) {
+                        inner -= con_run;
+                        ++outer;
+                        oo = rstsr_keep_offset(outer, con_outer);
+                    }
+                }
+            }
+        } else {
+            for (rstsr_usz m = start + lane; m < end; m += @LANES@) {
+                const rstsr_usz outer = m / con_run;
+                const rstsr_usz inner = m - outer * con_run;
+                const rstsr_isz off = (rstsr_isz)inner * step + rstsr_keep_offset(outer, con_outer);
+                rstsr_argacc t;
+                t.v = ap[off];
+                t.i = m;                   // con_run + con_outer preserve caller-order C-order index
+                acc = rstsr_arg_comb(acc, t);
+            }
         }
     }
+#endif
 
     __syncwarp();
     const int ws = warpSize;
@@ -233,6 +338,169 @@ extern "C" __global__ void @NAME@(
     }
 
     if (lane == 0) { RSTSR_STORE(acc); }
+}
+"#;
+
+/// Input-vectorized arg reduction for the single-run fast path: four contiguous elements per
+/// thread, four accumulator chains.
+const REDUCE_ARG_VEC_IN_ENTRY: &str = r#"
+@KEEP_MAP@
+@ARG_ACC@
+@VLOAD_HELPERS@
+#define RSTSR_ARG_FOLD(ACC, VAL, IDX) do { \
+    rstsr_argacc _t; \
+    _t.v = (VAL); \
+    _t.i = (IDX); \
+    (ACC) = rstsr_arg_comb((ACC), _t); \
+} while (0)
+
+#define RSTSR_STORE(V) do { \
+    if (j < n_out) { \
+        if (split == 1) c[j] = (@TOUT@)((V).i == RSTSR_ARG_NONE ? n_contract : (V).i); \
+        else { pval[cta * n_out + j] = (V).v; pidx[cta * n_out + j] = (V).i; } \
+    } \
+} while (0)
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    @TIN@* __restrict__ pval,
+    rstsr_usz* __restrict__ pidx,
+    const @TIN@* __restrict__ a,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz con_run,
+    rstsr_isz step,
+    rstsr_keep_map con_outer,
+    rstsr_keep_map keep,
+    rstsr_usz split,
+    rstsr_usz chunk)
+{
+    const rstsr_usz lane = (rstsr_usz)threadIdx.x & (@LANES@ - 1u);
+    const rstsr_usz j = (rstsr_usz)blockIdx.x * @OPB@ + ((rstsr_usz)threadIdx.x >> @LOG2_LANES@);
+    const rstsr_usz cta = (rstsr_usz)blockIdx.y;
+
+    const rstsr_isz base = rstsr_keep_base(j, keep, @LANES@);
+    const rstsr_usz start = cta * chunk;
+    const rstsr_usz end = (start + chunk < n_contract) ? (start + chunk) : n_contract;
+
+    rstsr_argacc acc0, acc1, acc2, acc3;
+    acc0.v = (@TIN@)0; acc1.v = (@TIN@)0; acc2.v = (@TIN@)0; acc3.v = (@TIN@)0;
+    acc0.i = RSTSR_ARG_NONE; acc1.i = RSTSR_ARG_NONE; acc2.i = RSTSR_ARG_NONE; acc3.i = RSTSR_ARG_NONE;
+    if (j < n_out && start < end) {
+        const @TIN@* ap = a + base;
+        rstsr_usz m = start;
+        const rstsr_usz tile = (rstsr_usz)@LANES@ * 4u;
+        for (; m + tile <= end; m += tile) {
+            const rstsr_usz idx = m + lane * 4u;
+            rstsr_v4 v = rstsr_load4(ap + idx);
+            RSTSR_ARG_FOLD(acc0, v.v[0], idx);
+            RSTSR_ARG_FOLD(acc1, v.v[1], idx + 1u);
+            RSTSR_ARG_FOLD(acc2, v.v[2], idx + 2u);
+            RSTSR_ARG_FOLD(acc3, v.v[3], idx + 3u);
+        }
+        for (rstsr_usz t = m + lane; t < end; t += @LANES@) {
+            RSTSR_ARG_FOLD(acc0, ap[t], t);
+        }
+    }
+    rstsr_argacc acc = rstsr_arg_comb(rstsr_arg_comb(acc0, acc1), rstsr_arg_comb(acc2, acc3));
+
+    __syncwarp();
+    const int ws = warpSize;
+    for (int off = (@LANES@ <= 32 ? (@LANES@ >> 1) : (ws >> 1)); off > 0; off >>= 1) {
+        rstsr_argacc other;
+        other.v = __shfl_down_sync(__activemask(), acc.v, off);
+        other.i = __shfl_down_sync(__activemask(), acc.i, off);
+        acc = ((((rstsr_usz)off + lane) < @LANES@) ? rstsr_arg_comb(acc, other) : acc);
+    }
+
+    const int nw = @LANES@ / ws;
+    if (@LANES@ > 32 && nw > 1) {
+        __shared__ rstsr_argacc wpart[@MAXW@];
+        const int tl = (int)((unsigned)threadIdx.x & (unsigned)(ws - 1));
+        const int wid = (int)((unsigned)threadIdx.x / (unsigned)ws);
+        if (tl == 0) wpart[wid] = acc;
+        __syncthreads();
+
+        if (wid % nw == 0) {
+            rstsr_argacc v;
+            if (tl < nw) {
+                v = wpart[(wid / nw) * nw + tl];
+            } else {
+                v.v = (@TIN@)0;
+                v.i = RSTSR_ARG_NONE;
+            }
+            for (int off = nw >> 1; off > 0; off >>= 1) {
+                rstsr_argacc o;
+                o.v = __shfl_down_sync(__activemask(), v.v, off);
+                o.i = __shfl_down_sync(__activemask(), v.i, off);
+                v = ((((int)tl + off) < nw) ? rstsr_arg_comb(v, o) : v);
+            }
+            if (tl == 0) { RSTSR_STORE(v); }
+        }
+        return;
+    }
+
+    if (lane == 0) { RSTSR_STORE(acc); }
+}
+"#;
+
+/// Output-vectorized arg reduction: four adjacent outputs per thread, one 16-byte load per
+/// contracted element (single-run fast path).
+const REDUCE_ARG_VEC_OUT_ENTRY: &str = r#"
+@KEEP_MAP@
+@ARG_ACC@
+@VLOAD_HELPERS@
+
+extern "C" __global__ void @NAME@(
+    @TOUT@* __restrict__ c,
+    @TIN@* __restrict__ pval,
+    rstsr_usz* __restrict__ pidx,
+    const @TIN@* __restrict__ a,
+    rstsr_usz n_out,
+    rstsr_usz n_contract,
+    rstsr_usz con_run,
+    rstsr_isz step,
+    rstsr_keep_map con_outer,
+    rstsr_keep_map keep,
+    rstsr_usz split,
+    rstsr_usz chunk)
+{
+    const rstsr_usz j0 = ((rstsr_usz)blockIdx.x * @OPB@ + (rstsr_usz)threadIdx.x) * 4u;
+    const rstsr_usz cta = (rstsr_usz)blockIdx.y;
+    if (j0 >= n_out) return;
+
+    const rstsr_isz base = rstsr_keep_base(j0, keep, 1u);
+    const rstsr_usz start = cta * chunk;
+    const rstsr_usz end = (start + chunk < n_contract) ? (start + chunk) : n_contract;
+
+    rstsr_argacc acc0, acc1, acc2, acc3;
+    acc0.v = (@TIN@)0; acc1.v = (@TIN@)0; acc2.v = (@TIN@)0; acc3.v = (@TIN@)0;
+    acc0.i = RSTSR_ARG_NONE; acc1.i = RSTSR_ARG_NONE; acc2.i = RSTSR_ARG_NONE; acc3.i = RSTSR_ARG_NONE;
+    if (start < end) {
+        const @TIN@* ap = a + base;
+        for (rstsr_usz m = start; m < end; ++m) {
+            rstsr_v4 v = rstsr_load4(ap + (rstsr_isz)m * step);
+            rstsr_argacc t0, t1, t2, t3;
+            t0.v = v.v[0]; t0.i = m;
+            t1.v = v.v[1]; t1.i = m;
+            t2.v = v.v[2]; t2.i = m;
+            t3.v = v.v[3]; t3.i = m;
+            acc0 = rstsr_arg_comb(acc0, t0);
+            acc1 = rstsr_arg_comb(acc1, t1);
+            acc2 = rstsr_arg_comb(acc2, t2);
+            acc3 = rstsr_arg_comb(acc3, t3);
+        }
+    }
+    if (split == 1) {
+        c[j0 + 0] = (@TOUT@)(acc0.i == RSTSR_ARG_NONE ? n_contract : acc0.i);
+        c[j0 + 1] = (@TOUT@)(acc1.i == RSTSR_ARG_NONE ? n_contract : acc1.i);
+        c[j0 + 2] = (@TOUT@)(acc2.i == RSTSR_ARG_NONE ? n_contract : acc2.i);
+        c[j0 + 3] = (@TOUT@)(acc3.i == RSTSR_ARG_NONE ? n_contract : acc3.i);
+    } else {
+        const rstsr_usz o = cta * n_out + j0;
+        pval[o + 0] = acc0.v; pval[o + 1] = acc1.v; pval[o + 2] = acc2.v; pval[o + 3] = acc3.v;
+        pidx[o + 0] = acc0.i; pidx[o + 1] = acc1.i; pidx[o + 2] = acc2.i; pidx[o + 3] = acc3.i;
+    }
 }
 "#;
 
@@ -316,28 +584,37 @@ extern "C" __global__ void rstsr_arg_coords(
 }
 "#;
 
-/// Is the contracted part contiguous in **logical** C-order, and therefore enumerable by one
-/// arithmetic step?
-///
-/// The condition is `stride[i] == stride[j] * shape[j]` for every adjacent pair of axes that are
-/// not of extent 1 (a size-1 axis imposes no order, so its stride is arbitrary). That is exactly
-/// "the C-order raveled index `m` maps to `base + m * stride[last]`", which is what makes `m` the
-/// number the CPU would return.
-///
-/// Returns the step when it holds, so the launcher can compare it with the plan's.
-pub(crate) fn contracted_is_logical(las: &Layout<IxD>) -> Option<isize> {
-    let (shape, stride) = (las.shape(), las.stride());
-    let live: Vec<usize> = (0..shape.len()).filter(|k| shape[*k] > 1).collect();
-    for w in live.windows(2) {
-        let (outer, inner) = (w[0], w[1]);
-        if stride[outer] != stride[inner] * shape[inner] as isize {
-            return None;
-        }
+/// Vector eligibility for arg reductions: the input dtype supplies the vector load; the output
+/// is an index, so only the input side needs to be float/double.
+fn arg_vec_mode(plan: &ReducePlanK, offset_a: usize, offset_c: usize, tin: &str) -> VecMode {
+    if tin != "float" && tin != "double" {
+        return VecMode::Scalar;
     }
-    live.last().map(|k| stride[*k])
+    if plan.n_contract < 4 || plan.con_run != plan.n_contract {
+        return VecMode::Scalar;
+    }
+    let keep = &plan.keep;
+    let ndim = keep.ndim as usize;
+    if offset_a % 4 != 0 || offset_c % 4 != 0 {
+        return VecMode::Scalar;
+    }
+    if plan.con_step == 1 && plan.chunk % 4 == 0 && (0..ndim).all(|i| keep.stride[i] % 4 == 0) {
+        return VecMode::Input;
+    }
+    if plan.lanes == 1
+        && plan.n_out >= 2048
+        && ndim >= 1
+        && keep.shape[0] % 4 == 0
+        && keep.stride[0] == 1
+        && (1..ndim).all(|i| keep.stride[i] % 4 == 0)
+        && plan.con_step % 4 == 0
+    {
+        return VecMode::Output;
+    }
+    VecMode::Scalar
 }
 
-/// Launch one arg policy for a plan from [`super::reduce_plan::classify_reduce_k`].
+/// Launch one arg policy for a plan from [`super::reduce_plan::classify_reduce_k_ordered`].
 pub(crate) fn reduce_arg_launch<TIn, TOut>(
     device: &DeviceCuda,
     op: ArgOp,
@@ -351,47 +628,33 @@ where
     TIn: CudaDType,
     TOut: CudaDType,
 {
-    let ReducePlanK { lanes, block, n_contract, con_step, n_out, keep, split, chunk, .. } = *plan;
+    let ReducePlanK { lanes, block, n_contract, con_run, con_step, con_outer, n_out, keep, split, chunk, .. } = *plan;
 
     if n_out == 0 || n_contract == 0 {
         return Ok(());
     }
 
-    // The index the kernel writes is `m`, so `m` has to be the logical index. Checked here rather
-    // than assumed: a layout that fails this is one whose reduced axes are not in C-order, and the
-    // answer would be a correct value with a wrong index — the one failure mode that would look
-    // plausible.
-    //
-    // A contraction of one element has no order to check (`contracted_is_logical` returns `None`
-    // when there is nothing to order), and its index is `0` regardless of how the strides fall.
-    let logical_step = if n_contract <= 1 {
-        con_step
-    } else {
-        match contracted_is_logical(las) {
-            Some(s) => s,
-            None => rstsr_raise!(
-                UnImplemented,
-                "{backend} {}: the contracted axes are not contiguous in C-order (shape {:?}, stride {:?}), \
-             so the element enumeration order is not the order the returned index is raveled in; \
-             call `to_contig` on the operand first",
-                op.name(),
-                las.shape(),
-                las.stride()
-            )?,
-        }
+    let vec_mode = arg_vec_mode(plan, las.offset(), lc.offset(), TIn::CNAME);
+    let vec_code = match vec_mode {
+        VecMode::Scalar => "0",
+        VecMode::Input => "I",
+        VecMode::Output => "O",
     };
-    if logical_step != con_step {
-        rstsr_raise!(
-            InvalidLayout,
-            "{backend} {}: plan step {} disagrees with the layout's innermost stride {}; the index would \
-             be raveled over the wrong order",
-            op.name(),
-            con_step,
-            logical_step
-        )?;
-    }
-
-    let grid_blocks = plan.grid_blocks();
+    let grid_blocks = match vec_mode {
+        VecMode::Output => plan.grid_blocks().div_ceil(4),
+        _ => plan.grid_blocks(),
+    };
+    // Output vectors quarter the output groups; on split launches, double the split to restore
+    // resident block count (probe: 8x16 beats 8x8 on the 16M-element cases).
+    let (split, chunk) = if vec_mode == VecMode::Output && split > 1 {
+        // Quartered output groups need a larger split to keep enough resident blocks on f32,
+        // where the split kernel is compute-bound; f64 is already memory-bound.
+        let factor = if TIn::CNAME == "float" { 2 } else { 1 };
+        let s = split * factor;
+        (s, n_contract.div_ceil(s as usize))
+    } else {
+        (split, chunk)
+    };
     if grid_blocks > u32::MAX as usize {
         rstsr_raise!(UnImplemented, "{backend} {}: grid exceeds u32", op.name())?;
     }
@@ -403,7 +666,9 @@ where
     let _ga = crate::kernel::order_input(a, exec)?;
 
     let name = format!("rstsr_{}", op.name());
-    let disc = format!("{name}|{}|{}|L{lanes}|B{block}", TIn::CNAME, TOut::CNAME);
+    let map_w = map_width(&[&con_outer, &keep]);
+    let unroll = if chunk >= 4 * lanes as usize { 4 } else { 1 };
+    let disc = format!("{name}|{}|{}|L{lanes}|B{block}|U{unroll}|W{map_w}|V{vec_code}", TIn::CNAME, TOut::CNAME);
 
     let mut includes: Vec<&'static str> = TIn::INCLUDES.to_vec();
     for inc in TOut::INCLUDES.iter().copied() {
@@ -416,11 +681,14 @@ where
     let lanes_s = lanes.to_string();
     let log2_s = lanes.trailing_zeros().to_string();
     let maxw_s = MAX_WARPS.to_string();
+    let unroll_s = unroll.to_string();
+    let block_s = block.to_string();
 
+    let keep_map = keep_map_struct(map_w);
     let f = reduce_unary_function(device, &name, &disc, &includes, || {
-        render_for(REDUCE_ARG_ENTRY, &[
+        let common: [(&str, &str); 13] = [
             ("@ARG_ACC@", ARG_ACC_PREAMBLE),
-            ("@KEEP_MAP@", KEEP_MAP_STRUCT),
+            ("@KEEP_MAP@", &keep_map),
             ("@NAN_GUARD@", op.nan_guard()),
             ("@NAME@", name.as_str()),
             ("@CMP@", op.cmp()),
@@ -429,8 +697,33 @@ where
             ("@LANES@", lanes_s.as_str()),
             ("@LOG2_LANES@", log2_s.as_str()),
             ("@OPB@", opb.as_str()),
+            ("@BLOCK@", block_s.as_str()),
             ("@MAXW@", maxw_s.as_str()),
-        ])
+            ("@UNROLL@", unroll_s.as_str()),
+        ];
+        match vec_mode {
+            VecMode::Scalar => render_for(REDUCE_ARG_ENTRY, &common),
+            VecMode::Input => {
+                let helpers = vload_helpers(TIn::CNAME, false);
+                let mut subs = common.to_vec();
+                subs.push(("@VLOAD_HELPERS@", helpers.as_str()));
+                render_for(REDUCE_ARG_VEC_IN_ENTRY, &subs)
+            },
+            VecMode::Output => {
+                let helpers = vload_helpers(TIn::CNAME, false);
+                render_for(REDUCE_ARG_VEC_OUT_ENTRY, &[
+                    ("@ARG_ACC@", ARG_ACC_PREAMBLE),
+                    ("@KEEP_MAP@", &keep_map),
+                    ("@NAN_GUARD@", op.nan_guard()),
+                    ("@NAME@", name.as_str()),
+                    ("@CMP@", op.cmp()),
+                    ("@TIN@", TIn::CNAME),
+                    ("@TOUT@", TOut::CNAME),
+                    ("@OPB@", opb.as_str()),
+                    ("@VLOAD_HELPERS@", &helpers),
+                ])
+            },
+        }
     })?;
 
     // SAFETY: `MaybeUninit<TOut>` and `TOut` are layout-identical; the kernel writes every visited
@@ -452,8 +745,10 @@ where
         .arg_ptr(a, las.offset())
         .arg_usize(n_out)
         .arg_usize(n_contract)
+        .arg_usize(con_run)
         .arg_bytes(&con_step.to_ne_bytes())
-        .arg_bytes(keep.as_bytes())
+        .arg_bytes(&con_outer.packed(map_w))
+        .arg_bytes(&keep.packed(map_w))
         .arg_usize(split as usize)
         .arg_usize(chunk)
         .explicit_shape((grid_blocks as u32, split, 1), (block, 1, 1))
@@ -462,7 +757,12 @@ where
     if let (Some(pv), Some(pi)) = (partial_v.as_ref(), partial_i.as_ref()) {
         let (combine_blocks, combine_threads, warp_combine) = combine_geometry(op.name(), n_out, split)?;
         let name2 = format!("{}_combine", op.name());
-        let disc2 = format!("{name2}|{}|{}|B{block}|{}", TIn::CNAME, TOut::CNAME, if warp_combine { "W" } else { "T" });
+        let disc2 = format!(
+            "{name2}|{}|{}|B{block}|{}|V{vec_code}",
+            TIn::CNAME,
+            TOut::CNAME,
+            if warp_combine { "W" } else { "T" }
+        );
         let f2 = reduce_unary_function(device, &name2, &disc2, &includes, || {
             let template = if warp_combine { REDUCE_ARG_COMBINE_WARP } else { REDUCE_ARG_COMBINE };
             render_for(template, &[
@@ -555,29 +855,6 @@ pub(crate) fn reduce_arg_coords_launch(
 mod tests {
     use super::*;
 
-    fn layout(shape: &[usize], stride: &[isize]) -> Layout<IxD> {
-        Layout::<IxD>::new(shape.to_vec(), stride.to_vec(), 0).unwrap()
-    }
-
-    /// The check must accept every C-contiguous arrangement and reject the transposed ones.
-    #[test]
-    fn logical_order_is_the_c_order() {
-        // (2,3,4) contiguous, whole block
-        assert_eq!(contracted_is_logical(&layout(&[2, 3, 4], &[12, 4, 1])), Some(1));
-        // a stepped block: still one arithmetic progression
-        assert_eq!(contracted_is_logical(&layout(&[2, 3], &[6, 2])), Some(2));
-        // size-1 axes impose no order: (1,4,1) over strides (99, 5, 3)
-        assert_eq!(contracted_is_logical(&layout(&[1, 4, 1], &[99, 5, 3])), Some(5));
-        // rank-0 and single-element blocks have no order to check; the launcher skips the check
-        // when the contraction holds one element, because its index is 0 however the strides fall.
-        assert_eq!(contracted_is_logical(&layout(&[], &[])), None);
-        assert_eq!(contracted_is_logical(&layout(&[1], &[7])), None);
-        // transposed: axis 0 is the fast one, so `m` would count in memory order, not logical order
-        assert_eq!(contracted_is_logical(&layout(&[3, 2], &[1, 3])), None);
-        // a gap between the contracted axes (the tensordot refusal case)
-        assert_eq!(contracted_is_logical(&layout(&[2, 4], &[12, 1])), None);
-    }
-
     /// The coordinate kernel is static source: it must name the entry and keep the caller-order
     /// decomposition loop, with no unsubstituted template tokens.
     #[test]
@@ -623,8 +900,26 @@ mod tests {
             "@LANES@",
             "@LOG2_LANES@",
             "@OPB@",
+            "@BLOCK@",
             "@MAXW@",
+            "@UNROLL@",
+            "@VLOAD_HELPERS@",
         ];
+        for template in [REDUCE_ARG_VEC_IN_ENTRY, REDUCE_ARG_VEC_OUT_ENTRY] {
+            let bytes = template.as_bytes();
+            let mut i = 0;
+            while i < bytes.len() {
+                if bytes[i] == b'@' {
+                    if let Some(j) = template[i + 1..].find('@') {
+                        let tok = &template[i..i + j + 2];
+                        assert!(subs.contains(&tok), "vector template uses {tok}, which is not substituted");
+                        i += j + 2;
+                        continue;
+                    }
+                }
+                i += 1;
+            }
+        }
         let bytes = REDUCE_ARG_ENTRY.as_bytes();
         let mut i = 0;
         while i < bytes.len() {
@@ -655,9 +950,10 @@ mod tests {
             (ArgOp::NanMax, ">", "if (b.v != b.v) { return a; }"),
             (ArgOp::NanMin, "<", "if (b.v != b.v) { return a; }"),
         ] {
+            let keep_map = keep_map_struct(4);
             let src = render_for(REDUCE_ARG_ENTRY, &[
                 ("@ARG_ACC@", ARG_ACC_PREAMBLE),
-                ("@KEEP_MAP@", KEEP_MAP_STRUCT),
+                ("@KEEP_MAP@", &keep_map),
                 ("@NAN_GUARD@", op.nan_guard()),
                 ("@NAME@", &format!("rstsr_{}", op.name())),
                 ("@CMP@", op.cmp()),
@@ -666,15 +962,16 @@ mod tests {
                 ("@LANES@", "256"),
                 ("@LOG2_LANES@", "8"),
                 ("@OPB@", "1"),
+                ("@BLOCK@", "256"),
                 ("@MAXW@", "8"),
+                ("@UNROLL@", "4"),
             ]);
             assert!(!src.contains('@'), "{}: unsubstituted token left in the source", op.name());
             assert_eq!(src.matches(guard).count(), 1, "{}: guard", op.name());
             assert_eq!(op.cmp(), cmp);
-            // One definition and three uses: the per-lane fold and the two butterfly stages. A
-            // fourth use (or a missing one) means a stage was added or lost, which is exactly the
-            // kind of edit that leaves a slot uncombined.
-            assert_eq!(src.matches("rstsr_arg_comb(").count(), 4, "{}: combine sites", op.name());
+            // One definition and one fold-macro definition, three chain-combine uses, three
+            // fallback-loop uses (source text keeps the `#else` arm), and two butterfly stages.
+            assert_eq!(src.matches("rstsr_arg_comb(").count(), 10, "{}: combine sites", op.name());
             // The empty state must be defined before its first use.
             let def = src.find("#define RSTSR_ARG_NONE").unwrap();
             let first_use = src.find("acc.i = RSTSR_ARG_NONE").unwrap();
@@ -692,6 +989,54 @@ mod tests {
                 assert!(!render_for(template, &subs).contains('@'), "{}: unsubstituted token in combine", op.name());
             }
             assert!(render_for(REDUCE_ARG_COMBINE, &subs).contains("cta < split"), "{}: combine loop", op.name());
+        }
+    }
+
+    #[test]
+    fn rendered_vector_sources_are_complete() {
+        for (op, cmp, guard) in [
+            (ArgOp::Max, ">", "if (0) { return a; }"),
+            (ArgOp::Min, "<", "if (0) { return a; }"),
+            (ArgOp::NanMax, ">", "if (b.v != b.v) { return a; }"),
+            (ArgOp::NanMin, "<", "if (b.v != b.v) { return a; }"),
+        ] {
+            for tin in ["float", "double"] {
+                let keep_map = keep_map_struct(2);
+                let helpers = vload_helpers(tin, false);
+                let vin = render_for(REDUCE_ARG_VEC_IN_ENTRY, &[
+                    ("@ARG_ACC@", ARG_ACC_PREAMBLE),
+                    ("@KEEP_MAP@", &keep_map),
+                    ("@NAN_GUARD@", op.nan_guard()),
+                    ("@NAME@", &format!("rstsr_{}", op.name())),
+                    ("@CMP@", op.cmp()),
+                    ("@TIN@", tin),
+                    ("@TOUT@", "unsigned long long"),
+                    ("@LANES@", "64"),
+                    ("@LOG2_LANES@", "6"),
+                    ("@OPB@", "4"),
+                    ("@MAXW@", "8"),
+                    ("@VLOAD_HELPERS@", &helpers),
+                ]);
+                assert!(!vin.contains('@'), "{} {tin}: unresolved token in input vector", op.name());
+                assert_eq!(vin.matches(guard).count(), 1, "{}: guard", op.name());
+                assert_eq!(op.cmp(), cmp);
+                assert!(vin.contains("rstsr_load4") && vin.contains("RSTSR_ARG_FOLD"));
+
+                let vout = render_for(REDUCE_ARG_VEC_OUT_ENTRY, &[
+                    ("@ARG_ACC@", ARG_ACC_PREAMBLE),
+                    ("@KEEP_MAP@", &keep_map),
+                    ("@NAN_GUARD@", op.nan_guard()),
+                    ("@NAME@", &format!("rstsr_{}", op.name())),
+                    ("@CMP@", op.cmp()),
+                    ("@TIN@", tin),
+                    ("@TOUT@", "unsigned long long"),
+                    ("@OPB@", "256"),
+                    ("@VLOAD_HELPERS@", &helpers),
+                ]);
+                assert!(!vout.contains('@'), "{} {tin}: unresolved token in output vector", op.name());
+                assert_eq!(vout.matches(guard).count(), 1, "{}: guard", op.name());
+                assert!(vout.contains("rstsr_load4"));
+            }
         }
     }
 }

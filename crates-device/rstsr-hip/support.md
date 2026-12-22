@@ -155,13 +155,13 @@ crates share one physical implementation; see ADR-0018):
   An empty reduced axis raises `InvalidValue` for `min`/`max` and
   `InvalidLayout` (with the CPU reason phrase) for the arg rows; an empty output
   with nonempty reduced axes returns an empty tensor.
-  The arg rows share the CUDA caller-order contract: a single reduced axis is
-  accepted for any stride, while a multi-axis contraction must be one
-  contiguous C-order block in the caller's axis order; unsorted or gapped
-  multi-axis contractions and F-order full reductions are refused
-  (`UnImplemented`) rather than sorted internally, and `to_contig` helps only
-  where the caller axes are already in C-order. Ties and plain NaN handling
-  follow the CPU caller-order convention; there is no unraveled `nanarg*` row.
+  The arg rows preserve the CPU caller-order contract on arbitrary valid
+  layouts: the planner folds the longest caller-order arithmetic-progression
+  suffix into the inner run and maps the remaining axes, so single-axis,
+  unsorted multi-axis, gapped, transposed/F-order and negative-stride operands
+  compute in caller order rather than being refused or sorted internally;
+  `to_contig` is optional. Ties and plain NaN handling follow the CPU
+  caller-order convention; there is no unraveled `nanarg*` row.
   `k = 0` returns an empty `Vec` before any device call, a 0-D `_all` returns
   the empty coordinate, and `keepdims` follows the raveled output layout.
   `_all` keeps one scalar read-back; `k = 1` reuses the raveled index buffer,
