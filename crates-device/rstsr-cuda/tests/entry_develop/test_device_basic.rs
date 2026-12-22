@@ -153,6 +153,42 @@ fn creation_roundtrips() {
 }
 
 #[test]
+fn asarray_host_slice() {
+    require_device!();
+    let device = DeviceCuda::new(0);
+    let host = vec![1i64, 2, 3, 4, 5, 6];
+
+    // Immutable host slices are copied into owned device tensors.
+    let a: Tensor<i64, _> = rt::asarray((&host[..], &device));
+    assert_eq!(a.shape(), &[6]);
+    assert_eq!(host_vec1(&a), host);
+
+    let b: Tensor<i64, _> = rt::asarray((&host, &device));
+    assert_eq!(host_vec1(&b), host);
+
+    let c = rt::asarray((&host[..], [2, 3], &device));
+    assert_eq!(c.layout().stride(), &[3, 1], "shape input follows the device order");
+
+    let d = rt::asarray((&host[..], Layout::new([2, 3], [1, 2], 0).unwrap(), &device));
+    assert_eq!(d.layout().stride(), &[1, 2]);
+
+    let f = rt::asarray((&host, [2, 3], &device));
+    assert_eq!(f.layout().stride(), &[3, 1]);
+
+    let g = rt::asarray((&host, Layout::new([2, 3], [1, 2], 0).unwrap(), &device));
+    assert_eq!(g.layout().stride(), &[1, 2]);
+
+    // The device copy is independent of the host buffer.
+    let mut host2 = host.clone();
+    let e = rt::asarray((&host2[..], &device));
+    host2[0] = 99;
+    assert_eq!(host_vec1(&e), host);
+
+    // The copied buffer still bounds-checks the requested layout.
+    assert!(rt::asarray_f((&host[..4], Layout::new([2, 3], [3, 1], 0).unwrap(), &device)).is_err());
+}
+
+#[test]
 fn scalar_access() {
     require_device!();
     let device = DeviceCuda::new(0);

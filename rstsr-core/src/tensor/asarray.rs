@@ -77,7 +77,7 @@ pub trait AsArrayAPI<Inp> {
 /// The forms without `order` use [`TensorIterOrder::default()`], which is not the device default
 /// order.
 ///
-/// ## Output tensor view [`TensorView`]
+/// ## Host slice input [`TensorView`]
 ///
 /// - `asarray((input: &[T], layout: Layout<D>, device: &B)) -> TensorView<'a, T, B, IxD>`
 /// - `asarray((input: &[T], shape: D, device: &B)) -> TensorView<'a, T, B, IxD>`
@@ -88,11 +88,22 @@ pub trait AsArrayAPI<Inp> {
 ///
 /// Also, overloads for `&Vec<T>` that behave the same as `&[T]`.
 ///
-/// ## Output mutable tensor view [`TensorMut`]
+/// The signatures above are the CPU-device results. On the CUDA and HIP devices the immutable
+/// forms copy the input and return an owned [`Tensor`]; see [Device support](#device-support).
+///
+/// ## Mutable host slice input [`TensorMut`]
 ///
 /// All overloads for `&[T]` and `&Vec<T>` above also have mutable versions for `&mut [T]` and `&mut
 /// Vec<T>`, which output [`TensorMut<'a, T, B, IxD>`] and [`TensorMut<'a, T, DeviceCpu, IxD>`],
-/// respectively.
+/// respectively. Mutable slice forms are available on CPU devices only.
+///
+/// # Device support
+///
+/// On the CPU devices (including the CPU BLAS devices, whose raw buffer is a host `Vec<T>`), the
+/// immutable host-slice forms return a view over the caller's buffer. On the CUDA and HIP devices,
+/// these forms copy the slice into an owned device tensor with the same values and requested
+/// layout; the result does not alias the host slice. Mutable host-slice forms (`&mut [T]` and `&mut
+/// Vec<T>`) are available on the CPU devices only.
 ///
 /// # Examples
 ///
@@ -182,9 +193,10 @@ pub trait AsArrayAPI<Inp> {
 ///
 /// ## `&[T]` or `&mut [T]` as input
 ///
-/// You can also convert a slice into a tensor view. Please note, `asarray` accepts `&[T]` and
-/// `&Vec<T>`, but does not accept other slice-like types such as `&[T; N]`. You may need to convert
-/// them by `.as_ref()` first.
+/// You can also convert a slice into a tensor. On CPU devices the result is a view over the input
+/// buffer; on the CUDA and HIP devices the immutable forms copy the slice into an owned device
+/// tensor. Please note, `asarray` accepts `&[T]` and `&Vec<T>`, but does not accept other
+/// slice-like types such as `&[T; N]`. You may need to convert them by `.as_ref()` first.
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -200,8 +212,8 @@ pub trait AsArrayAPI<Inp> {
 /// # assert!(rt::allclose(&a, &expected, None));
 /// ```
 ///
-/// Also, mutable slices `&mut [T]` and `&mut Vec<T>` are supported. You can modify the original
-/// data via the output tensor mutable view.
+/// On CPU devices, mutable slices `&mut [T]` and `&mut Vec<T>` are also supported. You can modify
+/// the original data via the output tensor mutable view.
 ///
 /// ```rust
 /// # use rstsr::prelude::*;
@@ -334,8 +346,9 @@ pub trait AsArrayAPI<Inp> {
 ///   cover the integer, floating-point, and complex types listed above.
 /// - Raw-data inputs return a dynamic-dimensional ([`IxD`]) tensor, while tensor inputs keep their
 ///   dimensionality type.
-/// - A `&[T]` or `&mut [T]` input returns a view or a mutable view over the caller's buffer, which
-///   NumPy's `asarray` does not offer for host slices.
+/// - A `&[T]` or `&mut [T]` input returns a view or a mutable view over the caller's buffer on CPU
+///   devices, which NumPy's `asarray` does not offer for host slices. On the CUDA and HIP devices
+///   the immutable slice forms copy the input into an owned device tensor.
 /// - The tensor-input forms take a [`TensorIterOrder`] (`K`, `C`, or `F`) instead of NumPy's
 ///   `order` and `copy` keywords; a borrowed tensor input always allocates, and an owned input with
 ///   an explicit order moves its storage when it already has the requested layout.

@@ -241,7 +241,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
   NaN fill, `f32`/`c32`, empty systems) are in
   `entry_develop::test_linalg_entries`.
 
-## Enabled subset (561 tests)
+## Enabled subset (569 tests)
 
 | Category | Shared files |
 |---|---|
@@ -249,7 +249,7 @@ end-to-end through a failing Xgeev call. The driver seam's invalid
 | `creation_from_tensor` | `test_atleast`, `test_concat`, `test_diag`, `test_hstack`, `test_meshgrid`, `test_stack`, `test_unstack`, `test_vstack` |
 | `dtype` | `test_astype` |
 | `indexing` | `test_array_index`, `test_array_index_assign`, `test_indexing`, `test_index_put_mask_assign`, `test_mask_select`, `test_put_along_axis`, `test_take_along_axis` |
-| `linalg` | `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
+| `linalg` | `test_cross`, `test_matmul`, `test_matrix_transpose`, `test_outer`, `test_trace`, `test_vecdot` |
 | `manipulation` | `test_broadcast`, `test_broadcast_shapes`, `test_expand_dims`, `test_flip`, `test_moveaxis`, `test_repeat`, `test_reshape`, `test_roll`, `test_squeeze`, `test_tile`, `test_to_contig`, `test_to_layout`, `test_transpose` |
 | `math` | `test_unary_math` |
 | `operators` | `test_arithmetic`, `test_assignment`, `test_clip`, `test_comparison`, `test_tri`, `test_where` |
@@ -276,7 +276,6 @@ by declaring it in `entry_row_cuda.rs` once the missing support lands.
 | Category | Shared files | Reason |
 |---|---|---|
 | `manipulation` | `test_diff` | integer `diff` assignment path is not implemented |
-| `linalg` | `test_cross` | borrowed-slice `asarray` input is not implemented |
 | `linalg` | `test_tensordot` | integer tensordot is not implemented |
 | `linalg` | `test_vecdot_layout` | its vecdot fixtures include partial-broadcast output parts and a stepped view with no unit-stride run (both refused by the planner) |
 | `reduction` | `test_associated_methods`, `test_reduce_custom` | host-closure custom reductions are not implementable on CUDA |

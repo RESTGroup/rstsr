@@ -132,6 +132,9 @@ pub mod core_func {
     pub mod linalg {
         pub static CATEGORY: &str = "linalg";
 
+        #[path = "test_cross.rs"]
+        pub mod test_cross;
+
         #[path = "test_matmul.rs"]
         pub mod test_matmul;
 
