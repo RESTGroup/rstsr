@@ -47,9 +47,10 @@
 //!
 //! # Reproducibility
 //!
-//! `lanes` and `outputs_per_block` are derived from shapes only — never from the driver, the device
-//! or an occupancy query. This module is **host-only**: every decision here is testable on a
-//! machine with no GPU.
+//! `lanes` and `outputs_per_block` are derived from shapes only. Split targets and the
+//! broadcast-reuse cache budget also use the caller-supplied [`DeviceTuning`], which is cached
+//! per device ordinal from driver attributes (never an L3/Infinity-Cache assumption). This module
+//! is **host-only**: every decision here is testable on a machine with no GPU.
 
 use crate::backend::BACKEND_LOWER as backend;
 use crate::prelude_dev::*;
@@ -87,6 +88,39 @@ pub(crate) enum ContractOrder {
 /// keep the struct at 520 bytes. A higher-rank reduction is refused rather than silently mapped
 /// with a truncated descriptor.
 pub(crate) const MAX_KEEP_AXES: usize = 32;
+
+/// Device attributes that drive planning, cached once per GPU ordinal.
+///
+/// Every field comes from a driver attribute (or is derived from one); two ordinals with different
+/// hardware therefore plan different split targets and cache budgets from the same shapes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DeviceTuning {
+    /// `MULTIPROCESSOR_COUNT` (SMs on CUDA, CUs/workgroups on HIP).
+    pub(crate) sm_count: usize,
+    /// `MAX_THREADS_PER_MULTIPROCESSOR`; divided by [`BLOCK`] to estimate blocks per SM.
+    pub(crate) max_threads_per_sm: usize,
+    /// `L2_CACHE_SIZE` in bytes.
+    pub(crate) l2_cache_bytes: usize,
+}
+
+impl DeviceTuning {
+    /// Resident blocks per SM estimate for a 256-thread, low-resource reduction kernel.
+    pub(crate) fn blocks_per_sm(&self) -> usize {
+        (self.max_threads_per_sm / BLOCK).max(1)
+    }
+
+    /// Resident blocks in one full grid wave.
+    pub(crate) fn blocks_per_wave(&self) -> usize {
+        self.sm_count.max(1).saturating_mul(self.blocks_per_sm())
+    }
+
+    /// Synthetic 256-block-wave device: keeps host-side geometry tests aligned with the old fixed
+    /// targets (64/128/256/512) while production targets come from real device attributes.
+    #[cfg(test)]
+    pub(crate) fn test_device() -> Self {
+        Self { sm_count: 32, max_threads_per_sm: 2048, l2_cache_bytes: 8 * 1024 * 1024 }
+    }
+}
 
 /// K-order output map, passed to the reduction kernels **by value**.
 ///
@@ -339,6 +373,71 @@ fn sector_waste(step: isize, itemsize: usize) -> isize {
     step.unsigned_abs().min(sector_elems(itemsize) as usize) as isize
 }
 
+/// Minimum per-split budget for reused broadcast operands.
+///
+/// Splitting a small broadcast footprint further costs more in partial-buffer/combine overhead
+/// than it saves in cache misses; this floor also keeps the cap within the smallest common L2.
+const CACHE_MIN_CAP: usize = 8 * 1024 * 1024;
+
+/// Per-split budget for reused broadcast operands, derived from the device's L2 size.
+///
+/// For large L2, use half of it and leave the other half for streaming traffic/output. For small
+/// L2 (≤ 8 MiB), use the whole L2 rather than splitting into slices that are too small to amortize
+/// the combine; the result never exceeds L2.
+fn vecdot_cache_cap(l2_cache_bytes: usize) -> usize {
+    let l2 = if l2_cache_bytes == 0 { CACHE_MIN_CAP } else { l2_cache_bytes };
+    (l2 / 2).max(l2.min(CACHE_MIN_CAP))
+}
+
+/// Split targets as fractions of one device wave (blocks per wave), by workload class.
+#[derive(Clone, Copy, Debug)]
+struct SplitWaves {
+    full_small: (usize, usize),
+    full: (usize, usize),
+    strided_full: (usize, usize),
+    small: (usize, usize),
+    logical: (usize, usize),
+    value: (usize, usize),
+    vec_full: (usize, usize),
+    vec_short: (usize, usize),
+    vec: (usize, usize),
+    gapped: (usize, usize),
+}
+
+impl SplitWaves {
+    const DEFAULT: Self = Self {
+        full_small: (1, 4),
+        full: (1, 2),
+        strided_full: (2, 1),
+        small: (1, 4),
+        logical: (1, 1),
+        value: (1, 2),
+        vec_full: (1, 1),
+        vec_short: (1, 2),
+        vec: (1, 1),
+        gapped: (7, 8),
+    };
+}
+
+/// Ceil a fraction of one wave to at least one block.
+fn wave_target(blocks_per_wave: usize, waves: (usize, usize)) -> usize {
+    waves.0.saturating_mul(blocks_per_wave).div_ceil(waves.1.max(1)).max(1)
+}
+
+/// Align a split chunk to the vector tile, or to whole contracted runs when a strided/gapped
+/// contraction needs sector-aligned segment boundaries.
+fn align_chunk(n_contract: usize, split: usize, lanes: u32, con_run: usize) -> (usize, usize) {
+    let chunk = n_contract.div_ceil(split.max(1));
+    let vec_tile = (lanes as usize * 4).max(4);
+    // `con_run` can be far larger than the desired chunk (a broadcast contraction can fold almost
+    // the whole tensor into one run); only align to it when it is close to the split chunk.
+    let con_run_tile =
+        con_run > 1 && con_run < n_contract && con_run >= vec_tile && con_run <= 2 * chunk && con_run % vec_tile == 0;
+    let tile = if con_run_tile { con_run } else { vec_tile };
+    let chunk = chunk.div_ceil(tile).saturating_mul(tile);
+    (n_contract.div_ceil(chunk).max(1), chunk)
+}
+
 /// Lanes on the contracted side: a warp normally, more only when the output is too short to fill
 /// a block (`n_out = 1` uses all 256 threads of one output).
 fn contracted_lanes(n_contract: usize, n_out: usize) -> u32 {
@@ -396,17 +495,20 @@ fn choose_lanes(
 
 /// Split the contracted run when the output grid is short enough to leave the GPU idle.
 ///
-/// The targets are block counts, not per-output splits: a DRAM-sized reduction wants about 256
-/// blocks (the second wave hides launch/tail), a full reduction about 128, and an L3-resident one
-/// about 64. Splitting past the target only adds partial traffic, a combine launch, and a larger
-/// partial allocation.
+/// Targets are block counts, not per-output splits. The legacy counts below were tuned around a
+/// ~224-block wave; they act as floors on devices with a smaller wave. Larger devices scale the
+/// target with [`DeviceTuning::blocks_per_wave`]; gapped multi-output contractions use 7/8 of a
+/// wave rounded down to whole output groups. Wave-scaled targets also align chunks to the vector
+/// tile (see [`align_chunk`]); unscaled targets keep the legacy geometry exactly.
 fn choose_split(
     n_contract: usize,
     n_out: usize,
     lanes: u32,
     groups: usize,
+    con_run: usize,
     strided_full: bool,
     logical: bool,
+    tuning: DeviceTuning,
 ) -> (u32, usize) {
     const MIN_SPLIT_WORK: usize = 1 << 20;
 
@@ -415,11 +517,7 @@ fn choose_split(
         return (1, n_contract);
     }
     let small = work <= 4 * MIN_SPLIT_WORK;
-    let target_blocks = if n_out == 1 {
-        // A full reduction whose contracted axes do not form one contiguous run (for example an
-        // F-order `argmax`, whose logical index order keeps the caller's last axis as the run)
-        // walks memory at a large stride; it needs many more resident threads than a contiguous
-        // full reduction to hide that latency.
+    let legacy_target = if n_out == 1 {
         if strided_full {
             512
         } else if small {
@@ -430,20 +528,52 @@ fn choose_split(
     } else if small {
         64
     } else if logical {
-        // Arg reductions are compute-bound enough that a wider split still pays; value
-        // reductions already saturate at about 128 blocks, and extra partials only add traffic.
         256
     } else {
         128
     };
+    let wave = tuning.blocks_per_wave();
+    let waves = SplitWaves::DEFAULT;
+    // A full reduction whose contracted axes do not form one contiguous run (for example an
+    // F-order `argmax`, whose logical index order keeps the caller's last axis as the run) walks
+    // memory at a large stride; it needs more resident threads than a contiguous full reduction
+    // to hide that latency.
+    let target_blocks = if n_out == 1 {
+        if strided_full {
+            legacy_target.max(wave_target(wave, waves.strided_full))
+        } else if small {
+            legacy_target.max(wave_target(wave, waves.full_small))
+        } else {
+            legacy_target.max(wave_target(wave, waves.full))
+        }
+    } else if !small && con_run < n_contract {
+        // Gapped value/argmax contractions with several outputs: fill at most one wave, in whole
+        // output groups, so no sparse tail wave is left behind.
+        let target = wave_target(wave, waves.gapped);
+        (target / groups.max(1)).max(1) * groups.max(1)
+    } else if small {
+        legacy_target.max(wave_target(wave, waves.small))
+    } else if logical {
+        legacy_target.max(wave_target(wave, waves.logical))
+    } else {
+        legacy_target.max(wave_target(wave, waves.value))
+    };
+    let wave_scaled = target_blocks != legacy_target;
     if groups >= target_blocks {
         return (1, n_contract);
     }
     let target = target_blocks.div_ceil(groups).max(1);
-    let max_split = (n_contract / (lanes as usize * 4)).clamp(1, 512);
+    let max_split = (n_contract / (lanes as usize * 4)).clamp(1, 512.max(target_blocks));
     let split = target.min(max_split).max(1);
-    let chunk = n_contract.div_ceil(split);
-    let split = n_contract.div_ceil(chunk).max(1);
+    let (split, mut chunk) = if wave_scaled {
+        align_chunk(n_contract, split, lanes, con_run)
+    } else {
+        let chunk = n_contract.div_ceil(split);
+        (n_contract.div_ceil(chunk).max(1), chunk)
+    };
+    if split == 1 {
+        chunk = n_contract;
+    }
     (split as u32, chunk)
 }
 
@@ -548,8 +678,9 @@ pub(crate) fn classify_reduce_k(
     lc: &Layout<IxD>,
     axes: &[isize],
     itemsize: usize,
+    tuning: DeviceTuning,
 ) -> Result<ReducePlanK> {
-    classify_reduce_k_ordered(la, lc, axes, itemsize, ContractOrder::Free)
+    classify_reduce_k_ordered(la, lc, axes, itemsize, ContractOrder::Free, tuning)
 }
 
 /// [`classify_reduce_k`] with an explicit contracted enumeration-order policy.
@@ -562,6 +693,7 @@ pub(crate) fn classify_reduce_k_ordered(
     axes: &[isize],
     itemsize: usize,
     order: ContractOrder,
+    tuning: DeviceTuning,
 ) -> Result<ReducePlanK> {
     let (las, lm) = la.dim_split_axes(axes)?;
     let lo = layout_for_array_copy(&lm, TensorIterOrder::K)?;
@@ -595,7 +727,7 @@ pub(crate) fn classify_reduce_k_ordered(
     let lanes = choose_lanes(n_contract, n_out, con_step, keep.fastest_stride(), itemsize, logical);
     let outputs_per_block = BLOCK as u32 / lanes;
     let groups = n_out.div_ceil(outputs_per_block as usize);
-    let (split, chunk) = choose_split(n_contract, n_out, lanes, groups, con_run < n_contract, logical);
+    let (split, chunk) = choose_split(n_contract, n_out, lanes, groups, con_run, con_run < n_contract, logical, tuning);
 
     Ok(ReducePlanK {
         lanes,
@@ -680,6 +812,8 @@ fn common_run(las: &Layout<IxD>, lbs: &Layout<IxD>, live: &[usize], p: &[usize])
 /// Both operands' output parts are aligned to `lc` and mapped through `lc`'s storage order; the
 /// contracted parts share a common inner run and carry per-operand outer maps. `order` is the
 /// device's default order, which decides how lower-rank output parts broadcast against `lc`.
+/// `tuning` is the per-device plan tuning; its L2 size bounds how much broadcast-reuse data one
+/// contracted split may keep resident and its blocks-per-wave sets the split target.
 pub(crate) fn classify_vecdot(
     la: &Layout<IxD>,
     lb: &Layout<IxD>,
@@ -688,6 +822,7 @@ pub(crate) fn classify_vecdot(
     axes_b: &[isize],
     itemsize: usize,
     order: FlagOrder,
+    tuning: DeviceTuning,
 ) -> Result<VecDotPlan> {
     let (las, lam) = la.dim_split_axes(axes_a)?;
     let (lbs, lbm) = lb.dim_split_axes(axes_b)?;
@@ -839,8 +974,8 @@ pub(crate) fn classify_vecdot(
     let groups = n_out.div_ceil(outputs_per_block as usize);
 
     // Splits serve two independent purposes: fill the GPU when the output grid is short, and keep
-    // a broadcast operand's reused slice small enough to survive in L3 between its output copies.
-    let target = if n_out == 1 {
+    // broadcast operands' reused footprint inside L2 between output copies.
+    let floor_target = if n_out == 1 {
         256
     } else if lanes <= 16 && n_out <= 2048 {
         // Short, narrow-output contractions are already latency-bound; a partial/combine round
@@ -851,7 +986,21 @@ pub(crate) fn classify_vecdot(
     } else {
         256
     };
-    let max_split = (n_contract / (lanes as usize * 4).max(1)).clamp(1, 512);
+    let target = if floor_target == 0 {
+        0
+    } else {
+        let wave = tuning.blocks_per_wave();
+        let waves = SplitWaves::DEFAULT;
+        let scaled = if n_out == 1 {
+            wave_target(wave, waves.vec_full)
+        } else if lanes <= 16 {
+            wave_target(wave, waves.vec_short)
+        } else {
+            wave_target(wave, waves.vec)
+        };
+        floor_target.max(scaled)
+    };
+    let max_split = (n_contract / (lanes as usize * 4).max(1)).clamp(1, 512.max(target));
     let mut split = 1usize;
     if target > 0 && groups < target && n_contract > 0 {
         split = target.div_ceil(groups).min(max_split).max(1);
@@ -864,10 +1013,10 @@ pub(crate) fn classify_vecdot(
             reuse_bytes = reuse_bytes.saturating_add(prod.saturating_mul(n_contract).saturating_mul(itemsize));
         }
     }
-    // ~L3/3: two reused operands plus the streamed one must still fit; empirical optimum on this
-    // GPU is a 12-25 MiB slice per reused operand.
-    const CACHE_CAP: usize = 24 * 1024 * 1024;
-    let cache_split = if reuse_bytes > CACHE_CAP { reuse_bytes.div_ceil(CACHE_CAP) } else { 1 };
+    // Budget the total reused footprint from the device's L2 (half of large L2; see
+    // `vecdot_cache_cap`). No L3/Infinity-Cache assumption: L2 exists on every CUDA/HIP GPU.
+    let cache_cap = vecdot_cache_cap(tuning.l2_cache_bytes);
+    let cache_split = if reuse_bytes > cache_cap { reuse_bytes.div_ceil(cache_cap) } else { 1 };
     split = split.max(cache_split).min(max_split).max(1);
     let chunk = n_contract.div_ceil(split);
     let split = n_contract.div_ceil(chunk).max(1) as u32;
@@ -912,7 +1061,64 @@ mod tests {
     }
 
     fn plan(la: &Layout<IxD>, lb: &Layout<IxD>, lc: &Layout<IxD>, axes_a: &[isize], axes_b: &[isize]) -> VecDotPlan {
-        classify_vecdot(la, lb, lc, axes_a, axes_b, 8, RowMajor).unwrap()
+        classify_vecdot(la, lb, lc, axes_a, axes_b, 8, RowMajor, DeviceTuning::test_device()).unwrap()
+    }
+
+    #[test]
+    fn cache_cap_fits_l2_and_avoids_tiny_slices() {
+        let mib = 1024 * 1024;
+        assert_eq!(vecdot_cache_cap(0), 8 * mib);
+        assert_eq!(vecdot_cache_cap(4 * mib), 4 * mib);
+        assert_eq!(vecdot_cache_cap(8 * mib), 8 * mib);
+        assert_eq!(vecdot_cache_cap(12 * mib), 8 * mib);
+        assert_eq!(vecdot_cache_cap(32 * mib), 16 * mib);
+        assert_eq!(vecdot_cache_cap(50 * mib), 25 * mib);
+        assert_eq!(vecdot_cache_cap(96 * mib), 48 * mib);
+    }
+
+    /// Plans follow the ordinal's attributes: the same shapes on a 28-SM / 8 MiB-L2 device, a
+    /// 36-SM / 6-blocks-per-SM laptop, and a 132-SM / 50 MiB-L2 part must not share tuned values.
+    #[test]
+    fn device_attributes_drive_split_targets_and_cache_cap() {
+        let mib = 1024 * 1024;
+        let rx = DeviceTuning { sm_count: 28, max_threads_per_sm: 2048, l2_cache_bytes: 8 * mib };
+        let rev = DeviceTuning { sm_count: 36, max_threads_per_sm: 1536, l2_cache_bytes: 32 * mib };
+        let h100 = DeviceTuning { sm_count: 132, max_threads_per_sm: 2048, l2_cache_bytes: 50 * mib };
+        assert_eq!((rx.blocks_per_wave(), rev.blocks_per_wave(), h100.blocks_per_wave()), (224, 216, 1056));
+
+        // 16M-element full reduction: the tuned 128-block floor holds on both ~220-block waves;
+        // the 132-SM part scales to half a wave, which chunk alignment lands on 512 blocks.
+        let la = c_layout(&[4096, 4096]);
+        let lc = layout(&[], &[], 0);
+        let split = |tuning| classify_reduce_k(&la, &lc, &[0, 1], 8, tuning).unwrap().split;
+        assert_eq!((split(rx), split(rev), split(h100)), (128, 128, 512));
+
+        // Gapped multi-output contraction: 7/8 wave in whole 32-group units, then chunk alignment.
+        // RX gets 192 blocks (6 splits), rev 128 blocks (4 splits after con_run tiling), H100 512.
+        let lga = layout(&[16, 128, 8192], &[(128 * 8192) as isize, 8192, 1], 0);
+        let lgc = c_layout(&[128]);
+        let gapped = |tuning, order| classify_reduce_k_ordered(&lga, &lgc, &[0, 2], 8, order, tuning).unwrap().split;
+        assert_eq!(
+            (gapped(rx, ContractOrder::Free), gapped(rev, ContractOrder::Free), gapped(h100, ContractOrder::Free)),
+            (6, 4, 16)
+        );
+        assert_eq!(
+            (
+                gapped(rx, ContractOrder::Logical),
+                gapped(rev, ContractOrder::Logical),
+                gapped(h100, ContractOrder::Logical)
+            ),
+            (6, 4, 16)
+        );
+
+        // Same broadcast vecdot: cache cap scales with L2 and the split target with the wave.
+        let (t, s, p, i) = (6usize, 6usize, 2048usize, 512usize);
+        let a = layout(&[t, s, p, i], &[(p * i) as isize, 0, i as isize, 1], 0);
+        let b = layout(&[t, s, p, i], &[0, (p * i) as isize, i as isize, 1], 0);
+        let c = c_layout(&[t, s, i]);
+        let split = |tuning| classify_vecdot(&a, &b, &c, &[2], &[2], 8, RowMajor, tuning).unwrap().split;
+        // 96 MiB reused: 12 x 8 MiB on RX, 6 x 16 MiB on rev, 8 x 25 MiB on the larger target/wave.
+        assert_eq!((split(rx), split(rev), split(h100)), (12, 6, 8));
     }
 
     fn geometry(p: &VecDotPlan) -> (u32, u32, usize, u32, usize) {
@@ -1051,8 +1257,8 @@ mod tests {
         // Sorted output order: i (stride 1), then s (stride i), then t (stride s*i).
         assert_eq!((stride(&pl.keep_a, 0), stride(&pl.keep_a, 1), stride(&pl.keep_a, 2)), (1, 0, (p * i) as isize));
         assert_eq!((stride(&pl.keep_b, 0), stride(&pl.keep_b, 1), stride(&pl.keep_b, 2)), (1, (p * i) as isize, 0));
-        // Both operands broadcast: a ~100 MiB reuse footprint splits into ~24 MiB slices.
-        assert_eq!(geometry(&pl), (1, 256, 72, 4, 512));
+        // Both operands broadcast: a ~100 MiB reuse footprint splits into ~8 MiB (one L2) slices.
+        assert_eq!(geometry(&pl), (1, 256, 72, 12, 171));
 
         // Same reuse footprint, wider output: the occupancy target is already met, so only the
         // cache split remains.
@@ -1060,7 +1266,7 @@ mod tests {
         let a = layout(&[t, s, p, i], &[(p * i) as isize, 0, i as isize, 1], 0);
         let b = layout(&[t, s, p, i], &[0, (p * i) as isize, i as isize, 1], 0);
         let pl = plan(&a, &b, &c_layout(&[t, s, i]), &[2], &[2]);
-        assert_eq!(geometry(&pl), (1, 256, 288, 4, 128));
+        assert_eq!(geometry(&pl), (1, 256, 288, 12, 43));
     }
 
     /// Two contracted axes with opposite memory orders: the permutation search keeps a common run
@@ -1097,8 +1303,9 @@ mod tests {
         assert_eq!((logical.run_len, logical.step), (8, 16));
         assert_eq!((logical.outer.ndim, logical.outer.shape[0], stride(&logical.outer, 0)), (1, 8, 1));
 
-        let pf = classify_reduce_k(&la, &lc, &[1, 2], 8).unwrap();
-        let pl = classify_reduce_k_ordered(&la, &lc, &[1, 2], 8, ContractOrder::Logical).unwrap();
+        let pf = classify_reduce_k(&la, &lc, &[1, 2], 8, DeviceTuning::test_device()).unwrap();
+        let pl = classify_reduce_k_ordered(&la, &lc, &[1, 2], 8, ContractOrder::Logical, DeviceTuning::test_device())
+            .unwrap();
         assert_eq!(pf.n_contract, pl.n_contract);
         assert_eq!((pf.con_run, pf.con_step), (8, 1));
         assert_eq!((pl.con_run, pl.con_step), (8, 16));
@@ -1111,7 +1318,7 @@ mod tests {
         let la = layout(&[4, 8, 8], &[128, 16, 1], 0);
         let (las, lm) = la.dim_split_axes(&[1, 2]).unwrap();
         let lc = layout_for_array_copy(&lm, TensorIterOrder::K).unwrap();
-        let p = classify_reduce_k(&la, &lc, &[1, 2], 8).unwrap();
+        let p = classify_reduce_k(&la, &lc, &[1, 2], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!(p.n_contract, 64);
         assert_eq!((p.con_run, p.con_step), (8, 1));
         assert_eq!((p.con_outer.ndim, p.con_outer.shape[0], stride(&p.con_outer, 0)), (1, 8, 16));
@@ -1212,7 +1419,7 @@ mod tests {
         let a = c_layout(&[2, 3, 4]);
         let b = c_layout(&[2, 3, 4]);
         let c = layout(&[2, 3], &[0, 1], 0);
-        let e = classify_vecdot(&a, &b, &c, &[2], &[2], 8, RowMajor).unwrap_err();
+        let e = classify_vecdot(&a, &b, &c, &[2], &[2], 8, RowMajor, DeviceTuning::test_device()).unwrap_err();
         assert!(format!("{e}").contains("must not be broadcast"), "{e}");
     }
 
@@ -1255,7 +1462,7 @@ mod tests_k {
         let la = layout(shape, stride);
         let (_, lm) = la.dim_split_axes(&[axis]).unwrap();
         let lc = out_k(&lm);
-        classify_reduce_k(&la, &lc, &[axis], itemsize).unwrap()
+        classify_reduce_k(&la, &lc, &[axis], itemsize, DeviceTuning::test_device()).unwrap()
     }
 
     fn geometry(p: &ReducePlanK) -> (u32, u32, usize, u32, usize) {
@@ -1308,7 +1515,7 @@ mod tests_k {
     fn full_reduction_fills_one_block_per_contracted_slice() {
         let la = layout(&[4096, 4096], &[4096, 1]);
         let lc = layout(&[], &[]);
-        let p = classify_reduce_k(&la, &lc, &[0, 1], 8).unwrap();
+        let p = classify_reduce_k(&la, &lc, &[0, 1], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!((p.n_contract, p.n_out), (16_777_216, 1));
         assert_eq!(p.keep.ndim, 0);
         assert_eq!(geometry(&p), (256, 1, 1, 128, 131072));
@@ -1328,9 +1535,11 @@ mod tests_k {
         // f32 argmax over a stepped run widens the lane group; f64 stays at 32.
         let la = layout(&[1024, 8192], &[16384, 2]);
         let lc = layout(&[1024], &[1]);
-        let f32_arg = classify_reduce_k_ordered(&la, &lc, &[1], 4, ContractOrder::Logical).unwrap();
+        let f32_arg =
+            classify_reduce_k_ordered(&la, &lc, &[1], 4, ContractOrder::Logical, DeviceTuning::test_device()).unwrap();
         assert_eq!(f32_arg.lanes, 128);
-        let f64_arg = classify_reduce_k_ordered(&la, &lc, &[1], 8, ContractOrder::Logical).unwrap();
+        let f64_arg =
+            classify_reduce_k_ordered(&la, &lc, &[1], 8, ContractOrder::Logical, DeviceTuning::test_device()).unwrap();
         assert_eq!(f64_arg.lanes, 32);
     }
 
@@ -1338,7 +1547,7 @@ mod tests_k {
     fn broadcast_keep_contributes_zero_and_is_still_enumerated() {
         let la = layout(&[2, 3], &[0, 1]);
         let lc = layout(&[2], &[1]);
-        let p = classify_reduce_k(&la, &lc, &[1], 8).unwrap();
+        let p = classify_reduce_k(&la, &lc, &[1], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!((p.keep.ndim, p.keep.shape[0], p.keep.stride[0]), (1, 2, 0));
         assert_eq!(p.n_out, 2);
         assert_eq!(p.lanes, 4);
@@ -1348,12 +1557,12 @@ mod tests_k {
     fn empty_sides_are_single_block() {
         let la = layout(&[3, 0], &[0, 1]);
         let lc = layout(&[3], &[1]);
-        let p = classify_reduce_k(&la, &lc, &[1], 8).unwrap();
+        let p = classify_reduce_k(&la, &lc, &[1], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!((p.n_contract, p.n_out, p.split), (0, 3, 1));
 
         let la = layout(&[0, 3], &[3, 1]);
         let lc = layout(&[3], &[1]);
-        let p = classify_reduce_k(&la, &lc, &[0], 8).unwrap();
+        let p = classify_reduce_k(&la, &lc, &[0], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!((p.n_contract, p.n_out, p.split), (0, 3, 1));
     }
 
@@ -1361,7 +1570,7 @@ mod tests_k {
     fn k_order_is_required() {
         let la = layout(&[4, 8, 8], &[64, 1, 8]);
         let wrong = layout(&[4], &[2]);
-        let e = classify_reduce_k(&la, &wrong, &[1, 2], 8).unwrap_err();
+        let e = classify_reduce_k(&la, &wrong, &[1, 2], 8, DeviceTuning::test_device()).unwrap_err();
         assert!(format!("{e}").contains("not K-order"), "{e}");
     }
 
@@ -1373,7 +1582,8 @@ mod tests_k {
             let shape = [n_contract, n_out];
             let la = layout(&shape, &[n_out as isize, 1]);
             let lc = layout(&[n_out], &[1]);
-            let p = classify_reduce_k(&la, &lc, &[0], 8).unwrap_or_else(|e| panic!("({n_contract},{n_out}): {e}"));
+            let p = classify_reduce_k(&la, &lc, &[0], 8, DeviceTuning::test_device())
+                .unwrap_or_else(|e| panic!("({n_contract},{n_out}): {e}"));
             assert!(p.lanes.is_power_of_two() && p.lanes <= MAX_LANES);
             assert_eq!(p.lanes * p.outputs_per_block, p.block);
             assert!(p.split >= 1);

@@ -1136,7 +1136,8 @@ where
         let lb_d = lb.to_dim::<IxD>()?;
         let lc_d = lc.to_dim::<IxD>()?;
 
-        let plan = classify_vecdot(&la_d, &lb_d, &lc_d, axes_a, axes_b, core::mem::size_of::<T>(), order)?;
+        let tuning = self.ordinal_obj().device_tuning();
+        let plan = classify_vecdot(&la_d, &lb_d, &lc_d, axes_a, axes_b, core::mem::size_of::<T>(), order, tuning)?;
 
         // The plan already carries the strides, so the launcher needs the split layouts only for
         // their base offsets. No broadcast-alignment here: the classifier aligns its own copy and

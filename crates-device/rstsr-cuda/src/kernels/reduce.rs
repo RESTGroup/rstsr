@@ -499,7 +499,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::super::reduce_plan::{classify_vecdot, KeepMap, VecDotPlan, MAX_LANES};
+    use super::super::reduce_plan::{classify_vecdot, DeviceTuning, KeepMap, VecDotPlan, MAX_LANES};
     use super::*;
 
     fn layout(shape: &[usize], stride: &[isize], offset: usize) -> Layout<IxD> {
@@ -507,7 +507,7 @@ mod tests {
     }
 
     fn plan(la: &Layout<IxD>, lb: &Layout<IxD>, lc: &Layout<IxD>, axes_a: &[isize], axes_b: &[isize]) -> VecDotPlan {
-        classify_vecdot(la, lb, lc, axes_a, axes_b, 8, RowMajor).unwrap()
+        classify_vecdot(la, lb, lc, axes_a, axes_b, 8, RowMajor, DeviceTuning::test_device()).unwrap()
     }
 
     /// Mirror of the kernel's `lane` / `j` split, in host arithmetic.

@@ -220,7 +220,7 @@ where
     let lo = layout_for_array_copy(&lm, TensorIterOrder::K)?;
     let n_out = lo.size();
 
-    let plan = classify_reduce_k(la, &lo, axes, core::mem::size_of::<TIn>())?;
+    let plan = classify_reduce_k(la, &lo, axes, core::mem::size_of::<TIn>(), device.ordinal_obj().device_tuning())?;
 
     let mut st: Storage<DataOwned<CudaBuffer<TOut>>, TOut, DeviceCuda> = if plan.n_contract == 0 || n_out == 0 {
         device.full_impl(n_out, empty_fill)?

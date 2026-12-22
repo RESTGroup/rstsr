@@ -1210,7 +1210,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::super::reduce_plan::{classify_reduce_k, MAX_LANES};
+    use super::super::reduce_plan::{classify_reduce_k, DeviceTuning, MAX_LANES};
     use super::*;
 
     /// A scalar accumulator for the checks that must hold for every row.
@@ -1398,7 +1398,7 @@ mod tests {
         let (_, lm) = la.dim_split_axes(&[1]).unwrap();
         let lc = layout_for_array_copy(&lm, TensorIterOrder::K).unwrap();
 
-        let plan = classify_reduce_k(&la, &lc, &[1], 8).unwrap();
+        let plan = classify_reduce_k(&la, &lc, &[1], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!(plan.con_step, 1);
         assert_eq!((plan.keep.ndim, plan.keep.shape[0], plan.keep.stride[0]), (1, n_p as u64, n_i as i64));
         assert!(plan.lanes.is_power_of_two() && plan.lanes <= MAX_LANES);
@@ -1416,7 +1416,7 @@ mod tests {
             let lc = layout(&[], &[], 0);
             let axes: Vec<isize> = (0..shape.len() as isize).collect();
 
-            let plan = classify_reduce_k(&la, &lc, &axes, 8).unwrap();
+            let plan = classify_reduce_k(&la, &lc, &axes, 8, DeviceTuning::test_device()).unwrap();
             assert_eq!(plan.n_contract, n);
             assert_eq!(plan.n_out, 1);
             assert_eq!(plan.grid_blocks(), 1);
@@ -1426,7 +1426,7 @@ mod tests {
 
         let la = layout(&[4096, 4096], &[4096, 1], 0);
         let lc = layout(&[], &[], 0);
-        let plan = classify_reduce_k(&la, &lc, &[0, 1], 8).unwrap();
+        let plan = classify_reduce_k(&la, &lc, &[0, 1], 8, DeviceTuning::test_device()).unwrap();
         assert_eq!((plan.n_contract, plan.lanes, plan.split, plan.chunk), (16_777_216, 256, 128, 131072));
         assert_eq!(plan.grid_blocks(), 1);
     }

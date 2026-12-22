@@ -79,7 +79,14 @@ where
 
     let lo = layout_for_array_copy(&lm, TensorIterOrder::K)?;
     let n_out = lo.size();
-    let plan = classify_reduce_k_ordered(la, &lo, axes, core::mem::size_of::<TIn>(), ContractOrder::Logical)?;
+    let plan = classify_reduce_k_ordered(
+        la,
+        &lo,
+        axes,
+        core::mem::size_of::<TIn>(),
+        ContractOrder::Logical,
+        device.ordinal_obj().device_tuning(),
+    )?;
 
     // SAFETY: the kernel writes all `n_out` elements (or there are none), which is what
     // `empty_impl` asks the caller to guarantee before the buffer is read.
