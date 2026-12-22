@@ -728,8 +728,8 @@ fn vecdot_general_layouts_vs_cpu() {
     let b2_cpu: Tensor<f64, DeviceCpuSerial, _> =
         rt::arange((1., (512. * 512.) + 1., 1., &dcpu)).into_shape([512, 512]);
     assert_eq!(a2.i((r, r)).layout().stride(), &[1024, 2], "fixture: stepped on both axes");
-    let got: Vec<f64> = host_vec1(&rt::vecdot(&a2.i((r, r)), &b2.i((r, r)), 0));
-    let want: Vec<f64> = host_vec1(&rt::vecdot(&a2_cpu.i((r, r)), &b2_cpu.i((r, r)), 0));
+    let got: Vec<f64> = host_vec1(&rt::vecdot(a2.i((r, r)), b2.i((r, r)), 0));
+    let want: Vec<f64> = host_vec1(&rt::vecdot(a2_cpu.i((r, r)), b2_cpu.i((r, r)), 0));
     assert_eq!(got.len(), 256);
     assert_eq!(got, want, "stepped on both axes");
 

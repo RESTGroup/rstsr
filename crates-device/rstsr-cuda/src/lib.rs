@@ -24,6 +24,9 @@
 //!
 //! # Divergences from the CPU reference devices
 //!
+//! - Host-slice `asarray` forms (`&[T]` and `&Vec<T>`, bare or with shape/layout) copy the caller's
+//!   buffer into an owned device tensor; the CPU devices return a zero-copy view, and mutable
+//!   host-slice forms are CPU-only.
 //! - `where`, `clip`, `pow`, `maximum`, `minimum`, `floor_divide`, and the real special functions
 //!   `atan2`/`copysign`/`hypot`/`nextafter` promote their operands through `DTypePromoteAPI`;
 //!   `clip` promotes the input and bounds left-associated. `clip`, `maximum`, `minimum`, and
@@ -183,7 +186,7 @@
 //!
 //! | family | coverage |
 //! |---|---|
-//! | storage / transfer | creation, fill, strided copy with cast, `to_device` both ways, streams |
+//! | storage / transfer | creation (host-slice `asarray` copies into owned storage), fill, strided copy with cast, `to_device` both ways, streams |
 //! | pinned host memory | `PinnedBuffer<T>` on `DeviceCudaPinned` (alloc/zeros/full/from_vec), non-blocking `to_device` both ways against `DeviceCuda`, copies against the CPU devices, zero-copy `host_view`/`host_view_mut`, one ordering event per buffer |
 //! | elementwise | arithmetic, comparison, transcendentals, unary float families, arithmetic negation, promoting `where`/`clip`/`pow`/`maximum`/`minimum`/`floor_divide` with family-specific dtype bounds (`maximum`/`minimum`/`floor_divide` have real outputs and exclude half/complex/bool-only), promoting `atan2`/`copysign`/`hypot`/`nextafter` with real float outputs and bool/integer tensor widening (same-dtype `logaddexp` unchanged), `ext_add`/`ext_sub`/`ext_mul`/`ext_div` and promoting `ext_bit*`/`ext_shl`/`ext_shr` following the CPU promotion and shift rules; consuming (`rt::rem` owned forms, scalar `%`) and right-consuming (`&a << owned`, `1 << a`) binaries |
 //! | reductions | `sum`/`prod`/`min`/`max`/`trace` for ten integer dtypes through 64 bits and `f32`/`f64`; `sum`/`prod`/`mean`/`l2_norm`/`var`/`std` take a complex operand; `count_nonzero` takes real, integer, half and complex operands; explicit-dtype `sum`/`prod` accept CPU-compatible integer/float/complex output accumulators, while `mean`/`var`/`std` keep real-float outputs; `all`/`any`, `argmin`/`argmax`/`nanarg*` (raveled, all + axes), unraveled `unraveled_argmin`/`unraveled_argmax` (all + axes; one `usize` tensor per reduced caller axis), and plain plus explicit-dtype `cumsum`/`cumprod` |
@@ -294,7 +297,7 @@
 //!
 //! - **Accepted layouts.** Any valid rank layout is accepted: one or several reduced axes, C/F
 //!   order, transposed, gapped, negative-stride, nonzero-offset and stride-0 broadcast. The planner
-//!   preserves the caller-order C-order ravel index by folding only an arithmetic- progression
+//!   preserves the caller-order C-order ravel index by folding only an arithmetic-progression
 //!   suffix into the inner run and mapping the prefix, so `to_contig` is no longer required for
 //!   F-order full reductions or unsorted axes. A shape whose reduced-outer or kept axes exceed the
 //!   32-axis by-value map limit is refused (`UnImplemented`).
@@ -476,7 +479,7 @@
 //! are host closures. `--lib` has 15 sort unit tests (all 15 C names for sort/argsort rendering,
 //! assembled includes/complex/half sources, comparator/is_nan classes, static invariants, dtype
 //! aliases, 17-dtype trait instantiation, geometry thresholds and validation helpers) in the
-//! measured 447-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on
+//! measured 444-test lib run (`make_key` takes a `CudaOrdinalObj` GPU context and is covered on
 //! hardware; aliases render identical source and entry so they key identically);
 //! `entry_develop::test_sorting` covers the 17-dtype matrix, NaN payloads/signs/
 //! sNaN, signed zeros, infinities, subnormals, integer extremes, both tiers and grid-stride,
@@ -592,7 +595,7 @@
 //! sources and CNAME classes, aliases, assembled include splicing, fixed entry symbol, grid
 //! constants; search_ops shape/offset/bounds matrices, overlap, sorter, plan/grid, output layout,
 //! validation order/precedence, the 17-type × dimension trait matrix and static source invariants)
-//! in the measured 447-test
+//! in the measured 444-test
 //! lib run. `make_key` needs a `CudaOrdinalObj` GPU context; the renderer itself enforces the fixed
 //! entry symbol and the keyed load is exercised by every hardware call.
 //! `entry_develop::test_searching` (shared with HIP; 8 tests, 9 with `alloc_trace`) covers the
@@ -680,7 +683,7 @@
 //! under both defaults; and one associated-method cell). `--lib` has 15 `isin` unit tests (kernel
 //! rendering and assembled source, aliases, static no-fallback/readback invariants, planner
 //! launch counts and guards, output layout/empty handling, validation order/precedence, the
-//! 17-dtype × rank trait matrix and decision-model parity) in the measured 447-test lib run.
+//! 17-dtype × rank trait matrix and decision-model parity) in the measured 444-test lib run.
 //! `entry_develop::test_isin` (shared with HIP; 10 tests, 11 with `alloc_trace`) covers the public
 //! and associated forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
 //! special real values and half/bf16/complex membership, public and raw layouts with aliasing and
@@ -806,7 +809,7 @@
 //! first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty, direct
 //! validation/canaries/truncation, compaction and long-sort tier boundaries, roundtrip consistency,
 //! foreign/pending streams and alloc-trace witnesses. `--lib` adds 17 unique unit tests (11
-//! `unique_ops` + 6 kernel rendering/plan tests) in the measured 447-test lib run.
+//! `unique_ops` + 6 kernel rendering/plan tests) in the measured 444-test lib run.
 //! `test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
 //!
 //! # Linalg: failure reporting
@@ -924,6 +927,8 @@
 //! from a stale cache would otherwise look exactly like a successful one.
 
 #![allow(clippy::needless_return)]
+// Allow `a % b == 0` instead of `is_multiple_of`, which is only stabilized after rustc 1.89.
+#![allow(clippy::manual_is_multiple_of)]
 
 pub mod adv_index_ops;
 pub mod arg_ops;

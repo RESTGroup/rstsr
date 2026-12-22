@@ -27,6 +27,8 @@
 
 #![doc = include_str!("../support.md")]
 #![allow(clippy::needless_return)]
+// Allow `a % b == 0` instead of `is_multiple_of`, which is only stabilized after rustc 1.89.
+#![allow(clippy::manual_is_multiple_of)]
 
 pub mod adv_index_ops;
 pub mod arg_ops;

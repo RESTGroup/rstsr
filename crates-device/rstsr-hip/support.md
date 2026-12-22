@@ -93,9 +93,10 @@ devices a hard failure. It is not a runtime knob.
 The HIP backend ports the current CUDA-supported surface one-to-one (the two
 crates share one physical implementation; see ADR-0018):
 
-- **Core**: device tensors on HIP buffers, creation/conversion/indexing,
-  asynchronous transfers, host↔device and pinned host memory, streams and
-  events; elementwise/accumulation/advanced-indexing kernels compiled at
+- **Core**: device tensors on HIP buffers, creation/conversion/indexing
+  (immutable host-slice `asarray` copies into owned device storage; mutable
+  host-slice forms remain CPU-only), asynchronous transfers, host↔device and
+  pinned host memory, streams and events; elementwise/accumulation/advanced-indexing kernels compiled at
   runtime through hipRTC into `gfx<N>` `.hsaco` code objects (never PTX; CUDA
   architecture spellings are rejected). `maximum`, `minimum`, `floor_divide`, and
   the real special functions `atan2`/`copysign`/`hypot`/`nextafter` follow CPU
@@ -615,7 +616,7 @@ complex first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty,
 direct validation/canaries/truncation, compaction and long-sort tier boundaries,
 roundtrip consistency, foreign/pending streams and alloc-trace witnesses. The
 GPU-free `--lib` suite shares the 17 unique unit tests with CUDA (11 `unique_ops` +
-6 kernel rendering/plan tests) in the measured 437-test HIP `--lib` run;
+6 kernel rendering/plan tests) in the measured 434-test HIP `--lib` run;
 `test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
 `cargo package` dereferences the shared source and test symlinks: the published crate
 carries regular files for `unique_ops.rs`, `kernels/unique.rs`, `test_unique` and the
@@ -718,7 +719,7 @@ with aliasing and both orders, size routes and sort-tier boundaries, direct
 validation order/errors/canaries, 0-D/huge-empty/huge-broadcast allocation
 errors, foreign streams with pending producers and alloc-trace witnesses. The
 GPU-free `--lib` suite shares the 15 `isin` unit tests with CUDA in the
-measured 437-test HIP `--lib` run.
+measured 434-test HIP `--lib` run.
 
 ## Compute policies on HIP
 
@@ -905,12 +906,12 @@ output. All of this is covered by the hardware test suite on the two-GPU host
 
 ## Test surface
 
-Real entries: `entry_row_hip` (561 tests, including the shared `test_assignment`
+Real entries: `entry_row_hip` (594 tests, including the shared `test_assignment`
 row, the shared sorting files' 28 cells, the shared indexing files, `test_isin`
 (16 cells), `test_unique` (27 cells), and the searching files' 20
 `test_searchsorted` cells, plus plain and
 explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (434 tests; 448 with `alloc_trace`; HIP contracts:
+standard `eig`/`eigvals`), `entry_develop` (436 tests; 450 with `alloc_trace`; HIP contracts:
 expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware

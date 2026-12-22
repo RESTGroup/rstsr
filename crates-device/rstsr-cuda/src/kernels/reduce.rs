@@ -656,7 +656,8 @@ mod tests {
     /// Every plan the classifier emits must be structurally launchable.
     #[test]
     fn every_plan_the_classifier_emits_is_launchable() {
-        let cases: Vec<(Layout<IxD>, Layout<IxD>, Layout<IxD>, Vec<isize>, Vec<isize>)> = vec![
+        type Case = (Layout<IxD>, Layout<IxD>, Layout<IxD>, Vec<isize>, Vec<isize>);
+        let cases: Vec<Case> = vec![
             // pi,pi->p
             (layout(&[5, 8], &[8, 1], 0), layout(&[5, 8], &[8, 1], 0), layout(&[5], &[1], 0), vec![1], vec![1]),
             // ip,ip->p
