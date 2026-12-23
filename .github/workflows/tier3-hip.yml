@@ -11,7 +11,7 @@
 #      the build never calls toolkit detection — this runner has no ROCm;
 #   4. checks that the `cfg`s `build.rs` derives for HIP are exactly the pin's
 #      facts (math mode on, no fixed-point/emulation/X-symbols), and that the
-#      hiprc dependency resolves to exactly `0.2.1` (`=0.2.1` pin);
+#      hiprc dependency resolves to exactly `0.3.0` (`=0.3.0` pin);
 #   5. compiles and runs the facade (`rstsr`) with `hip`, and with `cuda+hip`
 #      together, so `rt::hip` wiring and CUDA/HIP coexistence cannot rot;
 #   6. re-runs the unit tests under `--features alloc_trace`;
@@ -83,8 +83,8 @@ jobs:
           for absent in cublas_fixedpoint_math cusolver_x_symbols cusolver_xsygvd cusolver_xgeev cusolver_emulation_math cusolver_fixedpoint_mantissa; do
             ! grep -q "$absent" <<<"$cfgs"
           done
-      - name: the hiprc dependency resolves to exactly 0.2.1
-        run: cargo tree -p rstsr-hip --features docs -i hiprc | grep -qx 'hiprc v0.2.1'
+      - name: the hiprc dependency resolves to exactly 0.3.0
+        run: cargo tree -p rstsr-hip --features docs -i hiprc | grep -qx 'hiprc v0.3.0'
 
   package-verify:
     runs-on: ubuntu-latest
@@ -183,7 +183,7 @@ jobs:
 
   msrv:
     runs-on: ubuntu-latest
-    # hiprc 0.2.1 requires Rust 1.88; the workspace itself stays at 1.82, so
+    # hiprc 0.3.0 requires Rust 1.88; the workspace itself stays at 1.82, so
     # this explicit check is the only gate proving the HIP crate's MSRV claim.
     steps:
       - uses: actions/checkout@v4
