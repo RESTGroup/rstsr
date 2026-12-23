@@ -7,8 +7,9 @@
 #   1. runs the host-side tests (`--lib`) and doctests, which need no GPU;
 #   2. compiles the hardware test suite (`--all-targets`) so a signature break
 #      fails here rather than on the AMD GPU host;
-#   3. pins the hiprc ABI deterministically (`docs` -> `hiprc/rocm-07140`) so
-#      the build never calls toolkit detection — this runner has no ROCm;
+#   3. pins the hiprc ABI deterministically (`docs` -> `hiprc/rocm-07140`) and
+#      separately compiles each DTK ABI node with its named feature, so the
+#      build needs no ROCm/DTK toolkit on this runner;
 #   4. checks that the `cfg`s `build.rs` derives for HIP are exactly the pin's
 #      facts (math mode on, no fixed-point/emulation/X-symbols), and that the
 #      hiprc dependency resolves to exactly `0.3.0` (`=0.3.0` pin);
@@ -68,6 +69,12 @@ jobs:
         run: cargo test -p rstsr-hip --doc --release --features "docs,hiptensor" -- --test-threads=1
       - name: compile the hardware test suite (not run — no device on this runner)
         run: cargo test -p rstsr-hip --all-targets --no-run --release --features "docs,hiptensor"
+      - name: compile the DTK ABI nodes (no toolkit; lib and tests)
+        run: |
+          for node in dtk-25040 dtk-26040 dtk-26100; do
+            cargo check -p rstsr-hip --lib --tests --features "$node"
+            cargo check -p rstsr --no-default-features --features "$node backtrace row_major" --lib
+          done
       - name: facade hip feature (rt::hip prelude wiring; test skips without a device)
         run: cargo test -p rstsr --no-default-features --features "hip backtrace row_major" --lib -- --test-threads=1
       - name: facade cuda+hip coexistence (CUDA 13.0 ABI pin; no toolkit on this runner)

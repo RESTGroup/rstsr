@@ -272,11 +272,12 @@ rstsr = { version = "0.11.0", features = ["cuda", "linalg"] }
 rstsr = { version = "0.11.0", features = ["hip", "linalg"] }
 ```
 
-- **Rust 版本。** 该构建需要 Rust 1.88，因为 `hiprc 0.2.1` 要求这一版本；工作区其余部分仍为 1.82。
-- **feature。** `hip` 启用 `rt::hip` 下的设备。`hiptensor` 是可选项，默认关闭，且蕴含 `hip`。
-- **加载模式。** 默认模式在运行期打开 HIP 的各个库。构建不需要 HIP 工具链：ABI 节点由环境变量或已安装的工具链解析；若都未检测到，则会给出警告并选择最新的节点。**下游不需要编写 `build.rs`**。运行期需要 HIP 运行时库位于加载路径上，通常是 `/opt/rocm/lib`。
+- **Rust 版本。** 该构建需要 Rust 1.88，因为 `hiprc 0.3.0` 要求这一版本；工作区其余部分仍为 1.82。
+- **feature。** `hip` 启用 `rt::hip` 下的设备。`hiptensor` 是可选项，默认关闭，且蕴含 `hip`；它在 DTK ABI 节点下不可用。
+- **ABI 固定。** `rstsr` 与 `rstsr-hip` 暴露相同的转发 feature，每个 hiprc ABI 节点对应一个：`rocm-06040` 至 `rocm-10020`，以及 `dtk-25040`、`dtk-26040`、`dtk-26100`。整个构建图最多启用一个。若均未启用，则由 hiprc 检测工具链；不存在只按家族选择的 feature，也不能使用 `--all-features`。节点选择的是编译期绑定，而非运行期库，因此由于 ROCm 与 DTK 共用 soname，DTK 构建仍必须在 DTK 环境或 `HIPRC_DTK_LIB_PATH` 下运行。
+- **加载模式。** 默认模式在运行期打开 HIP 的各个库。构建不需要 HIP 工具链：ABI 节点来自显式固定；若未固定，则由环境变量或已安装的工具链解析；若都未检测到，则会给出警告并选择最新的节点。**下游不需要编写 `build.rs`**。运行期需要 HIP 运行时库位于加载路径上；ROCm 通常是 `/opt/rocm/lib`，DTK 则是其库目录。
 - **链接期模式。** `rstsr-hip` 的 `dynamic-linking` feature 目前不可用：其支持说明中记录了 HIP 上最终链接会失败。请使用默认的运行期加载构建。
-- **无工具链的构建。** 设备库提供 `docs` feature，用于在没有 ROCm 的机器上固定 ABI 节点、得到确定的构建结果。整合库没有暴露该 feature，需要通过直接依赖 `rstsr-hip` 来开启。
+- **无工具链的构建。** 设备库提供 `docs` feature，用于在没有 ROCm 的机器上固定 ROCm `rocm-07140`、得到确定的构建结果；显式的 `rocm-*` 或 `dtk-*` 节点也能达到同样效果。整合库直接暴露节点 feature；`docs` 仍属于设备库。
 
 HIP 后端支持什么、拒绝什么的权威说明，是它的[支持文档](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md)。
 

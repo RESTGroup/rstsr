@@ -1,6 +1,6 @@
 //! Fused `allclose` kernel: one planned pass evaluates the promoted
 //! `isclose` predicate over arbitrary operand strides (broadcast,
-//! transposed, stepped, flipped), AND-reduces within each single-warp
+//! transposed, stepped, flipped), AND-reduces within each fixed 32-lane
 //! block, and writes one partial per block; the host folds the partials.
 //! Tolerances ride as kernel arguments, so distinct tolerance values share
 //! one compiled program. The rank-generic scratch kernel is the
@@ -16,22 +16,20 @@ use crate::kernel::{assemble_source, make_key, order_input, FlatLaunch};
 use crate::kernels_ops::{FlatLayout, LayoutPack};
 use crate::prelude_dev::*;
 
-/// Threads per block: exactly one warp, so the block reduction is a single
-/// butterfly shuffle and every block writes one partial. The kernel's tree
-/// assumes `blockDim.x == warpSize`; keep them paired.
+/// Threads per block: a fixed 32-lane block. The reduction tree does not depend
+/// on the hardware warp size (32 on CUDA, 64 on wave64 HIP).
 const BLOCK: u32 = 32;
 /// Grid cap; the grid-stride loop covers anything larger.
 const MAX_BLOCKS: usize = 1024;
 
-/// Block tail shared by both kernels: full-mask warp AND-reduction of `acc`
-/// into lane 0 (the block is exactly one warp) and the partial store; every
-/// block writes its partial, including after an early exit.
+/// Block tail shared by both kernels: 32-lane AND-reduction of `acc` into lane
+/// 0 and the partial store; every block writes its partial.
 const WARP_AND_STORE: &str = r#"
     __syncwarp();
-    const int lane = (int)((unsigned)threadIdx.x & (unsigned)(warpSize - 1));
-    for (int off = warpSize >> 1; off > 0; off >>= 1) {
+    const int lane = (int)((unsigned)threadIdx.x & 31u);
+    for (int off = 16; off > 0; off >>= 1) {
         int other = __shfl_down_sync(RSTSR_WARP_MASK, acc, off);
-        acc = ((lane + off < warpSize) ? (acc & other) : acc);
+        acc = ((lane + off < 32) ? (acc & other) : acc);
     }
     if (lane == 0) { parts[blockIdx.x] = acc; }
 "#;

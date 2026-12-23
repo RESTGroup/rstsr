@@ -31,9 +31,29 @@ claims are made on any hardware.
 
 ## ABI selection and builds without a toolkit
 
-`hiprc` resolves the HIP ABI from the environment (`HIPRC_ROCM_VERSION` /
-`HIP_VERSION` / `ROCM_VERSION`, `HIPRC_DTK_ROOT`, or `hipconfig`). The `docs`
-feature pins the ABI node deterministically:
+No ABI node is selected by default. With none, `hiprc` resolves the HIP ABI
+from the environment (`HIPRC_ROCM_VERSION` / `HIP_VERSION` /
+`ROCM_VERSION`, `HIPRC_DTK_VERSION` / `HIPRC_DTK_ROOT`, or `hipconfig`).
+This crate exposes one forwarding feature per hiprc ABI node, and the `rstsr`
+facade exposes the same names, each implying `hip`:
+
+| ABI family | Node features |
+|---|---|
+| ROCm | `rocm-06040`, `rocm-07000`, `rocm-07020`, `rocm-07140`, `rocm-10000`, `rocm-10010`, `rocm-10020` |
+| DTK | `dtk-25040`, `dtk-26040`, `dtk-26100` |
+
+Enable at most one node across the build graph. Cargo unifies features
+globally, so a transitive dependency can make the choice; two nodes make
+`hiprc` fail at build time, and `--all-features` is invalid. There is no
+family-only feature: the selected node determines the generated bindings.
+The node is compile-time, and a binary cannot switch families at runtime.
+
+The node selects the bindings, not the libraries the loader opens. ROCm and DTK
+share HIP sonames, so a DTK build must run with the DTK toolkit's environment
+or `HIPRC_DTK_LIB_PATH`; otherwise the bare-soname fallback can load the other
+family's libraries. Source the toolkit's `env.sh` before running a DTK build.
+
+The `docs` feature pins a ROCm node deterministically:
 
 ```toml
 [features]
@@ -41,22 +61,25 @@ docs = ["hiprc/rocm-07140"]   # docs.rs builds; no HIP toolkit on the machine
 ```
 
 Use `--features docs` for compilation-only work (CI, docs.rs, packaging
-checks) on machines without ROCm. All ABI version features are mutually
-exclusive — like `rstsr-cuda`'s CUDA version pins, they cannot be combined.
+checks) on machines without ROCm. `hiptensor` is unavailable on DTK and cannot
+be combined with a DTK node. `docs` is itself a node pin, so it cannot be
+combined with another node feature.
 
 ## Cargo features of `rstsr-hip`
 
 | Feature | Default | Effect |
 |---|---|---|
 | (none) | — | fallback (dlopen) loading of the HIP libraries at runtime |
+| `rocm-*`, `dtk-*` | off | pin one hiprc ABI node; see *ABI selection* |
 | `docs` | off | pins the hiprc ABI node (`rocm-07140`); deterministic no-toolkit build |
-| `hiptensor` | **off** | optional hipTensor contraction entries (cuTENSOR-shaped API) |
+| `hiptensor` | **off** | optional hipTensor contraction entries (cuTENSOR-shaped API); unavailable on DTK |
 | `faer` | off | `DeviceFaer` ↔ `DeviceHip` transfers (`rstsr-core/faer`) |
 | `alloc_trace` | off | live-buffer witness (`AllocationTraceAPI`) |
 | `launch_trace` | off | eprintln the planned entry/plan choice per launch (debug only) |
 | `dynamic-linking` | off | link against the installed toolkit instead of dlopen |
 
-Facade (`rstsr`) features: `hip` (the device, `rt::hip`), `hiptensor`
+Facade (`rstsr`) features: `hip` (the device, `rt::hip`), `rocm-*` / `dtk-*`
+(the same ABI-node pins as this crate; each implies `hip`), `hiptensor`
 (forwards to `rstsr-hip/hiptensor`; implies `hip`), and `faer` (forwards
 DeviceFaer interop). The other device-local features remain on `rstsr-hip`.
 `hip` and `cuda` may be enabled **together**: the device types are distinct
@@ -74,7 +97,7 @@ runtime-loading build.
 | Variable | Effect |
 |---|---|
 | `RSTSR_HIP_ARCH` | generated-kernel target `auto` or `gfxNNNN`; CUDA architecture spellings are rejected |
-| `RSTSR_HIP_INCLUDE=<path>` | additional hipRTC header search root |
+| `RSTSR_HIP_INCLUDE=<path>` | hipRTC header search root tried before detected roots |
 | `RSTSR_HIP_STRICT_FP=1` | disable floating-point contraction in generated kernels |
 | `RSTSR_HIP_LOG=1` | per-launch log lines to stderr |
 | `RSTSR_HIP_GATE` | pin a solver route (`auto`/`legacy`/`generic`); a forced generic never silently substitutes a legacy route |
@@ -82,11 +105,18 @@ runtime-loading build.
 | `RSTSR_HIP_CACHE_DIR=<path>` | override the cache directory |
 | `HIP_VISIBLE_DEVICES` | respected: the HIP-visible devices become logical ordinals 0..n |
 
+If no configured or detected include root contains the half/bf16 headers,
+runtime kernel compilation makes one last-resort query to
+`hipcc -x hip -E -v /dev/null`. Set `RSTSR_HIP_INCLUDE` or source the active
+toolkit environment to avoid that subprocess; the query must resolve the active
+toolkit's `hipcc`.
+
 The compiled-kernel cache lives under `<XDG cache>/rstsr/hip/` (default
-`~/.cache/rstsr/hip/`), keyed by HIP target, kernel options and the hipRTC
-version, so entries cannot collide with a CUDA cache. `RSTSR_HIP_REQUIRE_TWO_GPUS=1`
-exists **for the hardware test suite only**: it makes fewer than two visible
-devices a hard failure. It is not a runtime knob.
+`~/.cache/rstsr/hip/`), keyed by the ABI node, HIP target, kernel options and
+the hipRTC version, so entries cannot collide with a CUDA cache or with the
+other ABI family. `RSTSR_HIP_REQUIRE_TWO_GPUS=1` exists **for the hardware test
+suite only**: it makes fewer than two visible devices a hard failure. It is not
+a runtime knob.
 
 ## Supported surface
 

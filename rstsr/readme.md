@@ -73,7 +73,10 @@ CUDA and HIP/ROCm are available as optional GPU backends:
   pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
   shares the `rstsr-cuda` implementation through `hiprc 0.3.0` and requires
   Rust 1.88 (the rest of the workspace stays at 1.82); running needs the HIP
-  runtime libraries on the loader path. The tested configuration is two AMD
+  runtime libraries on the loader path. Both `rstsr` and `rstsr-hip` expose one
+  `rocm-*` / `dtk-*` ABI pin feature per hiprc node; enable at most one, or let
+  hiprc detect it. A DTK build still needs the DTK loader environment, and
+  `hiptensor` is unavailable on DTK. The tested configuration is two AMD
   Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP 7.17. See
   [`crates-device/rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)
   and its

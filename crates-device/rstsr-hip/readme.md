@@ -15,6 +15,10 @@ documented capability refusals.
   ABI. The HIP ABI must map onto one of its supported ROCm/DTK nodes; building needs no HIP
   toolkit at all (see below), running needs the HIP runtime
   libraries on the loader path (typically `/opt/rocm/lib`).
+- The crate and the facade expose one forwarding feature per hiprc ABI node (`rocm-*` /
+  `dtk-*`). Enable at most one across the build graph; with none, hiprc detects the installed
+  toolkit. The node selects the bindings, not the runtime libraries, so a DTK build still needs
+  the DTK loader environment (or `HIPRC_DTK_LIB_PATH`).
 - The generated-kernel target is the device's native `gfx<N>` code object (hipRTC emits `.hsaco`,
   never PTX); the cache lives under `<XDG cache>/rstsr/hip/`.
 
@@ -42,18 +46,21 @@ rt::hip::synchronize(&device);
 # Ok::<(), rstsr::Error>(())
 ```
 
-For the facade, enable the `hip` feature (and optionally `hiptensor`) on `rstsr`. `hip` and
-`cuda` may be enabled together: the device types are distinct nominal types in distinct
-namespaces (`rt::hip::*` vs `rt::cuda::*`). The runtime environment uses the HIP-native
-`RSTSR_HIP_*` names (`RSTSR_HIP_LOG`, `RSTSR_HIP_GATE`, `RSTSR_HIP_CACHE*`).
+For the facade, enable the `hip` feature (and optionally `hiptensor`) on `rstsr`. Pin one
+`rocm-*` / `dtk-*` ABI node for a deterministic build; a DTK node and `hiptensor` cannot be
+combined. `hip` and `cuda` may be enabled together: the device types are distinct nominal
+types in distinct namespaces (`rt::hip::*` vs `rt::cuda::*`). The runtime environment uses the
+HIP-native `RSTSR_HIP_*` names (`RSTSR_HIP_LOG`, `RSTSR_HIP_GATE`, `RSTSR_HIP_CACHE*`).
 
 ## Building without a HIP toolkit
 
 Compilation does not need ROCm installed: the `docs` feature pins the hiprc ABI node
-(`rocm-07140`) so the build is deterministic on toolkit-less machines (CI, docs.rs):
+(`rocm-07140`) so the build is deterministic on toolkit-less machines (CI, docs.rs).
+An explicit `rocm-*` / `dtk-*` node feature works the same way:
 
 ```bash
 cargo check -p rstsr-hip --features docs
+cargo check -p rstsr-hip --features dtk-26040
 ```
 
 ## Compute policies

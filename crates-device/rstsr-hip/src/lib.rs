@@ -17,8 +17,11 @@
 //! hipSOLVER machine layers, hipTensor where the hardware serves).
 //!
 //! HIP-specific facts: the MSRV is 1.88 (hiprc 0.3.0) and the facade `hip`
-//! feature raises the build's MSRV accordingly; the environment and cache use
-//! the HIP-native `RSTSR_HIP_*` / `rstsr/hip` names; the default compute
+//! feature raises the build's MSRV accordingly; an ABI node is pinned with one
+//! `rocm-*` / `dtk-*` feature on this crate or the facade, and with none hiprc
+//! detects it. A node selects the bindings, not the runtime libraries, so a DTK
+//! build still needs its loader environment; the environment and cache use the
+//! HIP-native `RSTSR_HIP_*` / `rstsr/hip` names; the default compute
 //! policy is `Effective`, with `Emulated`/`Reduced` (and hipSOLVER
 //! `Pedantic`/`Performant`) refused rather than silently substituted; complex
 //! eigh runs after a HIP-only Hermitian-diagonal canonicalization. The

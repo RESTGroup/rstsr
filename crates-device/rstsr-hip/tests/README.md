@@ -51,6 +51,13 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test tests_issues -- --t
 LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop -- --test-threads=1
 ```
 
+hipTensor coverage (`test_hiptensor` and the shared `test_kernels` tensordot cells) is compiled
+only with the optional feature:
+
+```bash
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop --features hiptensor -- --test-threads=1
+```
+
 Host-side `--lib` and doctest runs need the same flag:
 
 ```bash
@@ -71,10 +78,10 @@ their own crate only through the seams each entry's `main.rs` provides
 (`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
 `crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
 `crate::F64_SYSV_SOLVE_SUPPORTED`, see the refusals section). The three
-`test_kernels` tensordot cells genuinely need hipTensor on
-this base (there is no view-GEMM or pack tier): under `rstsr_hip` they skip behind the real
-baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201` the probe fails, those
-cells skip, and they are not counted as executed.
+`test_kernels` tensordot cells genuinely need hipTensor on this base (there is no view-GEMM or
+pack tier): they are compiled only with `--features hiptensor`. When compiled, under `rstsr_hip`
+they skip behind the real baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201`
+the probe fails, those cells skip, and they are not counted as executed.
 
 The shared `test_ops_wave` module covers CPU-compatible mixed promotion for
 `maximum`, `minimum`, and `floor_divide`: tensor/tensor and both scalar roles,
