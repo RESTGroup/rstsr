@@ -1125,11 +1125,13 @@ fn ownership_and_inplace_routes() {
 /// toolkit reports nonzero info), with `linalg_check_info` raising a `Lapack
 /// GESVD` message naming the slice; the `info = 0` invalid-`S` guard and the
 /// GESVD info path are both accepted, and the path is consistent between the
-/// default and checked calls. The measured path split is pinned by
-/// `crate::DEVICE_LABEL`: measured CUDA toolkits route the eight 2x2 matrix and
-/// vector cases through the invalid-`S` guard (`guard=8`, `info=12`), while
-/// measured HIP sends all 20 cases through GESVD `info > 0` (`guard=0`,
-/// `info=20`); the per-path output, poison and error assertions stay strict.
+/// default and checked calls. The measured path split is pinned by the device
+/// label and ABI family: measured CUDA toolkits route the eight 2x2 matrix and
+/// vector cases through the invalid-`S` guard (`guard=8`, `info=12`), measured
+/// ROCm HIP sends all 20 cases through GESVD `info > 0` (`guard=0`, `info=20`),
+/// and measured DTK hipSOLVER routes all 20 through the invalid-`S` guard
+/// (`guard=20`, `info=0`); the per-path output, poison and error assertions
+/// stay strict.
 #[test]
 fn nonfinite_a_default_and_checked_paths() {
     require_device!();
@@ -1252,10 +1254,11 @@ fn nonfinite_a_default_and_checked_paths() {
         }
     }
     eprintln!("nonfinite A paths on this run: guard={guard_cases} gesvd-info={info_cases}");
-    let expected_split = match crate::DEVICE_LABEL {
-        "cuda" => (8usize, 12usize),
-        "hip" => (0usize, 20usize),
-        other => panic!("nonfinite-A path split is unmeasured for device label {other:?}"),
+    let expected_split = match (crate::DEVICE_LABEL, crate::ABI_FAMILY) {
+        ("cuda", _) => (8usize, 12usize),
+        ("hip", "dtk") => (20usize, 0usize),
+        ("hip", _) => (0usize, 20usize),
+        (label, family) => panic!("nonfinite-A path split is unmeasured for device {label:?} ABI {family:?}"),
     };
     assert_eq!(
         (guard_cases, info_cases),

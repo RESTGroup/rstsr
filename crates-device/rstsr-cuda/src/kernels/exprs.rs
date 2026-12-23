@@ -154,10 +154,34 @@ pub(crate) fn neg(tc: &str, x: &str) -> String {
 /// are that same type; wider outputs use C integer promotion.
 /// Direct mixed-output signed narrowing remains C++17 implementation-defined;
 /// unsigned destinations use modulo and float destinations use floating conversion rules.
+fn use_dtk_div_promote() -> bool {
+    #[cfg(rstsr_hip)]
+    {
+        crate::hiprc::ABI_FAMILY == "dtk"
+    }
+    #[cfg(not(rstsr_hip))]
+    {
+        false
+    }
+}
+
 pub(crate) fn arith_bin(op: char, tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
     if op == '/' && is_int_cname(tx) && is_int_cname(ty) {
+        // C promotes small integer operands to int. Spell the promotion out so
+        // hipRTC cannot narrow the division before the wider result cast.
+        let small_int = |t: &str| matches!(t, "signed char" | "unsigned char" | "short" | "unsigned short");
+        let (x_div, y_div) = if small_int(tx) && small_int(ty) {
+            (format!("((int)({x}))"), format!("((int)({y}))"))
+        } else {
+            (format!("({x})"), format!("({y})"))
+        };
+        let div_inner = if small_int(tx) && small_int(ty) && use_dtk_div_promote() {
+            format!("rstsr_div_promote({x}, {y})")
+        } else {
+            format!("{x_div} / {y_div}")
+        };
         if tc != "float" && tc != "double" && !is_int_cname(tc) {
-            return format!("(({x}) {op} ({y}))");
+            return format!("({div_inner})");
         }
         let min = if is_signed_int_cname(tx) && is_signed_int_cname(ty) {
             if tx == "long long" || ty == "long long" {
@@ -176,10 +200,10 @@ pub(crate) fn arith_bin(op: char, tx: &str, ty: &str, tc: &str, x: &str, y: &str
         };
         if let Some(min) = min {
             return format!(
-                "(({y}) == 0 ? ({tc})0 : ((({x}) == {min} && ({y}) == -1) ? (({tc})({x})) : (({tc})(({x}) / ({y})))))"
+                "(({y}) == 0 ? ({tc})0 : ((({x}) == {min} && ({y}) == -1) ? (({tc})({x})) : (({tc})({div_inner}))))"
             );
         }
-        return format!("(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))))");
+        return format!("(({y}) == 0 ? ({tc})0 : (({tc})({div_inner})))");
     }
     if op == '/' && is_int_cname(tc) {
         return format!("(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))))");
@@ -542,7 +566,15 @@ mod nonzero_tests {
 
 #[cfg(test)]
 mod arithmetic_tests {
-    use super::{arith_bin, rem};
+    use super::{arith_bin, rem, use_dtk_div_promote};
+
+    fn promoted_div(x: &str, y: &str) -> String {
+        if use_dtk_div_promote() {
+            format!("rstsr_div_promote({x}, {y})")
+        } else {
+            format!("((int)({x})) / ((int)({y}))")
+        }
+    }
 
     fn zero_only(tc: &str, x: &str, y: &str) -> String {
         format!("(({y}) == 0 ? ({tc})0 : (({tc})(({x}) / ({y}))))")
@@ -550,6 +582,18 @@ mod arithmetic_tests {
 
     fn min_guard(tc: &str, min: &str, x: &str, y: &str) -> String {
         format!("(({y}) == 0 ? ({tc})0 : ((({x}) == {min} && ({y}) == -1) ? (({tc})({x})) : (({tc})(({x}) / ({y})))))")
+    }
+
+    fn zero_only_promoted(tc: &str, x: &str, y: &str) -> String {
+        format!("(({y}) == 0 ? ({tc})0 : (({tc})(((int)({x})) / ((int)({y})))))")
+            .replace(&format!("((int)({x})) / ((int)({y}))"), &promoted_div(x, y))
+    }
+
+    fn min_guard_promoted(tc: &str, min: &str, x: &str, y: &str) -> String {
+        format!(
+            "(({y}) == 0 ? ({tc})0 : ((({x}) == {min} && ({y}) == -1) ? (({tc})({x})) : (({tc})(((int)({x})) / ((int)({y}))))))"
+        )
+        .replace(&format!("((int)({x})) / ((int)({y}))"), &promoted_div(x, y))
     }
 
     #[test]
@@ -574,8 +618,14 @@ mod arithmetic_tests {
             ("short", "int", "int", "(-2147483647 - 1)"),
         ] {
             let expr = arith_bin('/', tx, ty, tc, "x", "y");
-            assert_eq!(expr, min_guard(tc, min, "x", "y"), "{tx}/{ty}->{tc}");
-            assert_eq!(expr.matches(" / ").count(), 1, "{expr}");
+            let expected = if tx == ty && matches!(tx, "signed char" | "short") {
+                min_guard_promoted(tc, min, "x", "y")
+            } else {
+                min_guard(tc, min, "x", "y")
+            };
+            assert_eq!(expr, expected, "{tx}/{ty}->{tc}");
+            let divisions = expr.matches(" / ").count() + expr.matches("rstsr_div_promote(").count();
+            assert_eq!(divisions, 1, "{expr}");
         }
     }
 
@@ -590,7 +640,7 @@ mod arithmetic_tests {
             ("short", "short", "int"),
             ("short", "short", "double"),
         ] {
-            assert_eq!(arith_bin('/', tx, ty, tc, "x", "y"), zero_only(tc, "x", "y"), "{tx}/{ty}->{tc}");
+            assert_eq!(arith_bin('/', tx, ty, tc, "x", "y"), zero_only_promoted(tc, "x", "y"), "{tx}/{ty}->{tc}");
         }
         assert_eq!(
             arith_bin('/', "signed char", "int", "int", "x", "y"),
@@ -608,7 +658,10 @@ mod arithmetic_tests {
             arith_bin('/', "long long", "int", "double", "v", "t[it]"),
             min_guard("double", "(-9223372036854775807LL - 1)", "v", "t[it]")
         );
-        assert_eq!(arith_bin('/', "signed char", "signed char", "double", "x", "y"), zero_only("double", "x", "y"));
+        assert_eq!(
+            arith_bin('/', "signed char", "signed char", "double", "x", "y"),
+            zero_only_promoted("double", "x", "y")
+        );
         assert_eq!(
             arith_bin('/', "int", "int", "long long", "x", "y"),
             min_guard("long long", "(-2147483647 - 1)", "x", "y")
@@ -627,7 +680,12 @@ mod arithmetic_tests {
             ("unsigned long long", "long long", "double"),
         ] {
             let expr = arith_bin('/', tx, ty, tc, "x", "y");
-            assert_eq!(expr, zero_only(tc, "x", "y"), "{tx}/{ty}->{tc}");
+            let expected = if tx == "unsigned char" && ty == "unsigned char" {
+                zero_only_promoted(tc, "x", "y")
+            } else {
+                zero_only(tc, "x", "y")
+            };
+            assert_eq!(expr, expected, "{tx}/{ty}->{tc}");
             assert!(!expr.contains("== -1"), "{expr}");
         }
     }
@@ -637,6 +695,10 @@ mod arithmetic_tests {
         for tc in ["rstsr_c32", "rstsr_c64", "__half", "__nv_bfloat16", "bool"] {
             assert_eq!(arith_bin('/', "int", "int", tc, "x", "y"), "((x) / (y))", "{tc}");
         }
+        assert_eq!(
+            arith_bin('/', "signed char", "signed char", "rstsr_c64", "x", "y"),
+            format!("({})", promoted_div("x", "y"))
+        );
     }
 
     #[test]

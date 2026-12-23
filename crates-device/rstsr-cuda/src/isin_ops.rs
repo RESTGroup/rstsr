@@ -378,6 +378,14 @@ where
 
     let sorted_ref: Option<&CudaBuffer<T>> = sorted_storage.as_ref().map(|st| st.raw()).or(gather.as_ref());
     isin_launch(device, out.raw_mut(), x1, l1, sorted_ref, &plan, invert)?;
+    let g_slice = gather.map(|buf| buf.into_deferred_slice());
+    let s_slice = sorted_storage.map(|st| {
+        let (data, _device) = st.into_raw_parts();
+        data.into_raw().into_deferred_slice()
+    });
+    if g_slice.is_some() || s_slice.is_some() {
+        exec.defer_drop((g_slice, s_slice))?;
+    }
     // SAFETY: the membership kernel wrote every output element exactly once (the `m == 0` and
     // NaN branches write `invert`; the normal branch writes `found ^ invert`).
     let st = unsafe { <DeviceCuda as DeviceCreationAnyAPI<bool>>::assume_init_impl(out)? };

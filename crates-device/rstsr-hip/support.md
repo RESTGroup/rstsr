@@ -20,12 +20,17 @@ right — please report the mismatch.
 | `hiprc` | **`=0.3.0`** exactly (exact pin; its `import_as_cuda` compatibility layer targets the cudarc **0.19.10** ABI, which is what the shared sources compile against). |
 | ROCm/HIP runtime | A ROCm release mapping onto an ABI node supported by hiprc `0.3.0` (ROCm 6.4 and newer, or its supported DTK nodes). The build never requires the toolkit to be present (see *ABI selection* below), but running needs the HIP runtime libraries on the loader path (typically `/opt/rocm/lib`). Only the tested configuration below is validated. |
 
-**Tested environment.** The validated hardware run for this backend used two
+**Tested environment.** The validated ROCm hardware run for this backend used two
 AMD Radeon RX 9070 GPUs (`gfx1201`, HIP ordinals 0 and 1) on ROCm core 10.2 /
-HIP 7.17.26434. This is the *tested* configuration, not a capability boundary:
-other GPUs and ROCm releases are covered only by hiprc's ABI compatibility, and
-the **Datacenter Toolkit (DTK) variants are unvalidated**. No performance
-claims are made on any hardware.
+HIP 7.17.26434. A separate validation used one Hygon DCU (HCU `gfx936`, BW1000)
+with DTK 26.04-rc4. All three DTK ABI node features compile through both
+`rstsr-hip` and the `rstsr` facade; the DTK 25.04 and 26.10 nodes and two-device
+operation on DTK remain hardware-unvalidated. This is the *tested* configuration,
+not a capability boundary: other GPUs and releases are covered only by hiprc's
+ABI compatibility. No performance claims are made on any hardware.
+
+On the single BW1000 DCU (HCU `gfx936`), the default `--lib`, `tests_issues`,
+`entry_develop`, `entry_row_hip` and `entry_linalg_hip` suites passed.
 
 **Windows/other OS:** not validated; Linux is the tested platform.
 
@@ -98,6 +103,8 @@ runtime-loading build.
 |---|---|
 | `RSTSR_HIP_ARCH` | generated-kernel target `auto` or `gfxNNNN`; CUDA architecture spellings are rejected |
 | `RSTSR_HIP_INCLUDE=<path>` | hipRTC header search root tried before detected roots |
+| `HIPRC_ROCM_ROOT` / `HIPRC_DTK_ROOT` | active ABI family's toolkit root; its `include/` directory participates in the hipRTC header search |
+| `HIP_PATH` / `ROCM_PATH` | toolkit-root fallback for the same hipRTC header search |
 | `RSTSR_HIP_STRICT_FP=1` | disable floating-point contraction in generated kernels |
 | `RSTSR_HIP_LOG=1` | per-launch log lines to stderr |
 | `RSTSR_HIP_GATE` | pin a solver route (`auto`/`legacy`/`generic`); a forced generic never silently substitutes a legacy route |
@@ -105,11 +112,14 @@ runtime-loading build.
 | `RSTSR_HIP_CACHE_DIR=<path>` | override the cache directory |
 | `HIP_VISIBLE_DEVICES` | respected: the HIP-visible devices become logical ordinals 0..n |
 
-If no configured or detected include root contains the half/bf16 headers,
-runtime kernel compilation makes one last-resort query to
-`hipcc -x hip -E -v /dev/null`. Set `RSTSR_HIP_INCLUDE` or source the active
-toolkit environment to avoid that subprocess; the query must resolve the active
-toolkit's `hipcc`.
+For HIP, the include candidates are `RSTSR_HIP_INCLUDE`, the active family's
+`HIPRC_ROCM_ROOT` or `HIPRC_DTK_ROOT`, hiprc's build-time detected root
+(`hiprc::DETECTED_ROOT`), `HIP_PATH`/`ROCM_PATH`, the family default
+(`/opt/rocm/include` or `/opt/dtk/include`), and `/usr/include`. Every candidate
+that contains `hip/hip_fp16.h` is passed to hipRTC; if none does, runtime kernel
+compilation makes one last-resort query to `hipcc -x hip -E -v /dev/null`. Set
+`RSTSR_HIP_INCLUDE` or source the active toolkit environment to avoid that
+subprocess; the query must resolve the active toolkit's `hipcc`.
 
 The compiled-kernel cache lives under `<XDG cache>/rstsr/hip/` (default
 `~/.cache/rstsr/hip/`), keyed by the ABI node, HIP target, kernel options and
@@ -122,6 +132,10 @@ a runtime knob.
 
 The HIP backend ports the current CUDA-supported surface one-to-one (the two
 crates share one physical implementation; see ADR-0018):
+
+DTK's hipRTC omits the preview `__shfl_*_sync`/`__activemask` builtins; on DTK
+the generated kernels use the non-sync wave intrinsics and the compile-time warp
+mask for those spellings.
 
 - **Core**: device tensors on HIP buffers, creation/conversion/indexing
   (immutable host-slice `asarray` copies into owned device storage; mutable
@@ -160,6 +174,9 @@ crates share one physical implementation; see ADR-0018):
   division uses the operands' common C computation width; signed narrowing
   output casts are C++17 implementation-defined, not portable output-`MIN`
   sentinels. Unsigned destinations use modulo and float destinations use floating conversion rules.
+  On the `dtk` ABI, hipRTC miscompiles narrow integer division even with explicit casts;
+  two small-integer operands route through a non-inlined `long long` helper in the DTK
+  kernel prelude. Other ABIs use explicit `(int)` promotion.
   Consuming and in-place float remainder keeps the device's sign-of-divisor rule;
   integer consuming/in-place remainder agrees with CPU only for ordinary finite
   values.
@@ -304,7 +321,9 @@ guards or launches. The along-axis tensor readback runs on the index storage's
 allocation stream and synchronizes it; the original index buffer is not ordered
 to the execution stream, so a raw foreign-stream producer must order it before
 the call, while direct kernels order their supplied buffers and record outputs
-themselves. The shared `test_indexing` hardware suite exercises both
+themselves. Generated-kernel metadata uploads are staged through reusable pinned
+host memory on HIP, so they do not block the host behind a pending foreign-stream
+dependency. The shared `test_indexing` hardware suite exercises both
 foreign-stream directions on each ordinal, and its alloc-trace witnesses (with
 the `alloc_trace` feature) cover device-allocation ownership of the tensor-level
 entries, including take/put along-axis (whole-buffer readback, transient resolved
@@ -646,7 +665,8 @@ complex first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty,
 direct validation/canaries/truncation, compaction and long-sort tier boundaries,
 roundtrip consistency, foreign/pending streams and alloc-trace witnesses. The
 GPU-free `--lib` suite shares the 17 unique unit tests with CUDA (11 `unique_ops` +
-6 kernel rendering/plan tests) in the measured 434-test HIP `--lib` run;
+6 kernel rendering/plan tests) in the measured 394-test default HIP `--lib` run
+(437 with `hiptensor`);
 `test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
 `cargo package` dereferences the shared source and test symlinks: the published crate
 carries regular files for `unique_ops.rs`, `kernels/unique.rs`, `test_unique` and the
@@ -731,10 +751,13 @@ to `MemoryError`, while other driver allocation failures may surface as
 `x2` is ordered on the execution stream before the gather,
 and nonempty `x1` before the membership launch; unread operands (`m == 0` or
 `n1 == 0`) are not guarded. The `x1` metadata upload precedes the `x1` guard;
-gather, sorted storage, metadata and guard events stay alive through their
-enqueue and are released stream-ordered before return. With `alloc_trace`, the
-live-buffer delta is 1 after a successful or empty call returns and 0 after a
-validation error.
+gather and sorted storage stay alive through their enqueue and are retired to
+the stream's deferred-free queue on HIP; they are reclaimed once the stream is
+idle, because DTK's `hipFreeAsync` blocks when the execution stream is gated
+behind a pending producer. Metadata scratch and guard events stay alive through
+their enqueue and are released stream-ordered before return. With `alloc_trace`,
+the live-buffer delta is 1 after a successful or empty call returns and 0 after
+a validation error.
 
 **Tests.** The shared row enables `test_isin` (16 cells: four NumPy-derived
 basic/invert/boolean/errors cells, nine custom cells covering basic/invert,
@@ -749,7 +772,7 @@ with aliasing and both orders, size routes and sort-tier boundaries, direct
 validation order/errors/canaries, 0-D/huge-empty/huge-broadcast allocation
 errors, foreign streams with pending producers and alloc-trace witnesses. The
 GPU-free `--lib` suite shares the 15 `isin` unit tests with CUDA in the
-measured 434-test HIP `--lib` run.
+measured 394-test default HIP `--lib` run (437 with `hiptensor`).
 
 ## Compute policies on HIP
 
@@ -846,6 +869,11 @@ entry (`slice = 0`, nonzero `info`), and every `linalg_check_info` call raises
 the info-style `InvalidValue`; exact per-case HIP `info` values are
 toolkit-dependent and not pinned.
 
+Measured DTK nonfinite-`A` behavior on the tested DTK 26.04-rc4 / HCU `gfx936`
+configuration: all 20 cases took the guard path (`guard=20`, `info=0`), with the
+same default poison and `linalg_check_info` error semantics. The shared test
+selects the expected split from `crate::ABI_FAMILY`.
+
 The CUDA-only `test_linalg_lstsq_cuda` large-`m` cell and `test_linalg_policy`
 deterministic no-rollback/policy allocation witnesses are not HIP measurements.
 The CUDA 13.4 measurements documented there are not a HIP accuracy or
@@ -941,7 +969,8 @@ row, the shared sorting files' 28 cells, the shared indexing files, `test_isin`
 (16 cells), `test_unique` (27 cells), and the searching files' 20
 `test_searchsorted` cells, plus plain and
 explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (436 tests; 450 with `alloc_trace`; HIP contracts:
+standard `eig`/`eigvals`), `entry_develop` (432 tests by default, 436 with `hiptensor`,
+446 with `alloc_trace`, 450 with both; HIP contracts:
 expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware

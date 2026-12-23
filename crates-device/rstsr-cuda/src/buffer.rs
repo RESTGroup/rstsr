@@ -54,6 +54,8 @@ impl<T> CudaBuffer<T> {
 
     /// Fallible allocation of an uninitialized buffer.
     pub fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
+        #[cfg(rstsr_hip)]
+        stream.flush_deferred_drops();
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
             .ok_or_else(|| rstsr_error!(MemoryError, "{BACKEND} buffer length overflow: {len} elements"))?;
@@ -178,6 +180,20 @@ impl<T> CudaBuffer<T> {
         unsafe {
             core::ptr::read(&this.slice).leak()
         }
+    }
+
+    /// Move the allocation into the stream's deferred-free queue on HIP.
+    ///
+    /// Consume the buffer into its raw slice without running `Drop`.
+    /// The caller becomes responsible for retiring the allocation.
+    pub(crate) fn into_deferred_slice(self) -> CudaSlice<u8> {
+        let this = core::mem::ManuallyDrop::new(self);
+        #[cfg(feature = "alloc_trace")]
+        {
+            ALLOC_TRACE.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        }
+        // SAFETY: `this` is never dropped, and its slice is moved out once.
+        unsafe { core::ptr::read(&this.slice) }
     }
 
     /// Borrow as a raw byte slice (for memcpy sources).

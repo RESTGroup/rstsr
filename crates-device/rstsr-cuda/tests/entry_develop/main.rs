@@ -15,6 +15,9 @@ pub(crate) use rstsr::prelude::cuda as rt_backend;
 /// The device label this backend prints in `Display` (`cuda:<ordinal>`).
 pub(crate) const DEVICE_LABEL: &str = "cuda";
 
+/// The toolkit ABI family used to pin measured toolkit behavior in shared tests.
+pub(crate) const ABI_FAMILY: &str = "cuda";
+
 /// Whether `solve_symmetric` (f64 SYSV) accepts a right-hand side on this backend.
 pub(crate) const F64_SYSV_SOLVE_SUPPORTED: bool = true;
 

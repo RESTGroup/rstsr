@@ -131,6 +131,17 @@ fingerprint(np.sort(w))
 assert np.isclose(fingerprint(np.abs(v[:, order])), 4.93240163375621)
 fingerprint(np.abs(v[:, order]))
 
+# ### eig (90-degree rotation docstring example)
+
+a = np.array([[0.0, -1.0], [1.0, 0.0]], dtype=np.complex128)
+w, v = np.linalg.eig(a)
+# the eigenvector phase is arbitrary; v[1] / v[0] = ∓i is phase-invariant
+assert np.allclose(np.sort(w.real), [0.0, 0.0])
+assert np.allclose(np.sort(w.imag), [-1.0, 1.0])
+for w_j, ratio in zip(w, v[1, :] / v[0, :]):
+    assert np.isclose(ratio, -1j * np.sign(w_j.imag))
+w, v[1, :] / v[0, :]
+
 # ### eigvals
 
 a = a_raw.copy().reshape(1024, 1024)
@@ -279,10 +290,12 @@ det
 
 a = a_raw[:1024*512].copy().reshape(1024, 512)
 (u, s, vt) = scipy.linalg.svd(a)
-assert np.isclose(fingerprint(np.abs(u)), -15.44133470545584)
+# Columns beyond K of a full U are an arbitrary orthonormal completion;
+# fingerprint only the K columns determined by the matrix.
+assert np.isclose(fingerprint(np.abs(u[:, :s.shape[0]])), -1.9516528722381659)
 assert np.isclose(fingerprint(s), 46.60343405921802)
 assert np.isclose(fingerprint(np.abs(vt)), 2.1605324161714172)
-fingerprint(np.abs(u)), fingerprint(s), fingerprint(np.abs(vt))
+fingerprint(np.abs(u[:, :s.shape[0]])), fingerprint(s), fingerprint(np.abs(vt))
 
 a = a_raw[:1024*512].copy().reshape(1024, 512)
 (u, s, vt) = scipy.linalg.svd(a, full_matrices=False)

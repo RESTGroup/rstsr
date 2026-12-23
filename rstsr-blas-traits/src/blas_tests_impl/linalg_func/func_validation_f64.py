@@ -217,10 +217,12 @@ np.linalg.slogdet(a)
 
 a = a_raw[:1024*512].copy().reshape(1024, 512)
 (u, s, vt) = scipy.linalg.svd(a)
-assert np.isclose(fingerprint(np.abs(u)), -1.9368850983570982)
+# Columns beyond K of a full U are an arbitrary orthonormal completion;
+# fingerprint only the K columns determined by the matrix.
+assert np.isclose(fingerprint(np.abs(u[:, :s.shape[0]])), -9.144981428076894)
 assert np.isclose(fingerprint(s), 33.969339071043095)
 assert np.isclose(fingerprint(np.abs(vt)), 13.465522484136157)
-fingerprint(np.abs(u)), fingerprint(s), fingerprint(np.abs(vt))
+fingerprint(np.abs(u[:, :s.shape[0]])), fingerprint(s), fingerprint(np.abs(vt))
 
 a = a_raw[:1024*512].copy().reshape(1024, 512)
 (u, s, vt) = scipy.linalg.svd(a, full_matrices=False)

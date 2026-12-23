@@ -9,7 +9,10 @@ fn test_svd() {
     // default
     let (u, s, vt) = rt::linalg::svd(a.view()).into();
     assert!((fingerprint(&s) - 46.60343405921802).abs() < 1e-8);
-    assert!((fingerprint(&u.abs()) - -15.44133470545584).abs() < 1e-8);
+    // Columns beyond K of a full U are an arbitrary orthonormal completion;
+    // fingerprint only the K columns determined by the matrix.
+    let k = s.shape()[0];
+    assert!((fingerprint(&u.i((.., ..k)).abs()) - -1.9516528722381659).abs() < 1e-8);
     assert!((fingerprint(&vt.abs()) - 2.1605324161714172).abs() < 1e-8);
 
     // full_matrices = false

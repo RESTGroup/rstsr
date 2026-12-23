@@ -1,1 +1,2 @@
-../../../rstsr-cuda/tests/issues/mod.rs
+mod issue_189;
+mod issue_wave64_isclose;

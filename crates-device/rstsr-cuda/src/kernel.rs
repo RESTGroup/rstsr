@@ -78,6 +78,16 @@ mod compile;
 
 /// Shared CUDA C prelude: fixed-width names, complex pairs, IEEE helpers.
 pub(crate) const CUDA_PRELUDE: &str = r#"
+#ifdef RSTSR_DTK_WARP_SYNC_COMPAT
+// DTK hipRTC omits the preview sync builtins; use the wave intrinsics directly.
+#define __shfl_sync(mask, var, lane) __shfl((var), (lane))
+#define __shfl_down_sync(mask, var, delta) __shfl_down((var), (delta))
+#define __shfl_up_sync(mask, var, delta) __shfl_up((var), (delta))
+#define __activemask() RSTSR_WARP_MASK
+// DTK hipRTC miscompiles narrow integer division even through explicit casts;
+// this non-inlined wide helper keeps the promoted computation.
+__device__ __noinline__ long long rstsr_div_promote(long long x, long long y) { return x / y; }
+#endif
 typedef signed char rstsr_i8; typedef short rstsr_i16; typedef int rstsr_i32;
 typedef long long rstsr_i64; typedef long long rstsr_isz;
 typedef unsigned char rstsr_u8; typedef unsigned short rstsr_u16; typedef unsigned int rstsr_u32;
@@ -454,6 +464,10 @@ fn compile_options_with(extra: &[&str], includes: &[String], strict: bool) -> Ve
     let mut opts: Vec<String> = vec!["-std=c++17".into()];
     opts.extend(includes.iter().map(|d| format!("-I{d}")));
     opts.extend(extra.iter().map(|s| s.to_string()));
+    #[cfg(rstsr_hip)]
+    if crate::hiprc::ABI_FAMILY == "dtk" {
+        opts.push("-DRSTSR_DTK_WARP_SYNC_COMPAT".into());
+    }
     opts.push(if strict { "-ffp-contract=off".into() } else { "-ffp-contract=fast".into() });
     opts
 }
@@ -1475,6 +1489,14 @@ mod tests {
         assert_eq!(parse_arch_override("compute_86"), Some(ArchRequest::Compute(86)));
         assert_eq!(parse_arch_override("ptx"), Some(ArchRequest::Ptx));
         assert_eq!(expected_arch_spellings(), "auto, cubin, ptx, sm_XY, or compute_XY");
+    }
+
+    #[test]
+    #[cfg(rstsr_hip)]
+    fn hip_dtk_enables_warp_sync_compat() {
+        let opts = compile_options_with(&[], &[], false);
+        let has_macro = opts.iter().any(|opt| opt == "-DRSTSR_DTK_WARP_SYNC_COMPAT");
+        assert_eq!(has_macro, crate::hiprc::ABI_FAMILY == "dtk", "{opts:?}");
     }
 
     #[test]

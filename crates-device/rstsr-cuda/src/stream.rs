@@ -7,6 +7,8 @@ use crate::cusolver_wrap::{handle::new_handle, CusolverHandle};
 use crate::device::DeviceCuda;
 use crate::error::{map_driver_error, map_driver_result};
 use crate::linalg::poison::PoisonSlot;
+#[cfg(rstsr_hip)]
+use crate::pinned::PinnedBuffer;
 use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
 use cudarc::driver::CudaContext;
@@ -20,6 +22,20 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 /// documented "emulation not used" value `-1` was never observed to be written, so an untouched
 /// slot is how "the emulation did not run" is recognised.
 pub(crate) const MANTISSA_SENTINEL: i32 = -12345;
+
+/// A device allocation whose free must wait for the retirement event.
+#[cfg(rstsr_hip)]
+struct DeferredDrop {
+    event: CudaEvent,
+    _payload: Box<dyn core::any::Any + Send>,
+}
+
+#[cfg(rstsr_hip)]
+impl core::fmt::Debug for DeferredDrop {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DeferredDrop").field("event", &self.event).finish_non_exhaustive()
+    }
+}
 
 /// A CUDA stream of one ordinal. Identity is (handle, context); the device
 /// value's stream participates in `same_device` strictly.
@@ -38,6 +54,14 @@ pub struct CudaStreamObj {
     /// The GEMM workspace of this stream: scratch memory of the cuBLASLt and classic/`cublasGemmEx`
     /// kernels, grow-only and resettable. Two streams never share one.
     gemm_workspace_slot: Mutex<Option<Arc<CudaBuffer<u8>>>>,
+    /// Reusable page-locked staging for metadata uploads. On HIP, a pageable HtoD
+    /// blocks until prior work on its stream finishes; pinned staging avoids that.
+    #[cfg(rstsr_hip)]
+    pinned_uploads: Mutex<Vec<PinnedBuffer<u8>>>,
+    /// Allocations retired on this stream, freed once their event completes and
+    /// the stream is idle.
+    #[cfg(rstsr_hip)]
+    deferred_drops: Mutex<Vec<DeferredDrop>>,
     /// The one-element device slot a verified emulated product writes its retained mantissa bit
     /// count into (4 bytes, allocated on first verification only).
     mantissa_readback_slot: Mutex<Option<CudaBuffer<i32>>>,
@@ -100,6 +124,10 @@ impl CudaStreamObj {
             ordinal: ctx.ordinal(),
             cublas_slot: OnceLock::new(),
             gemm_workspace_slot: Mutex::new(None),
+            #[cfg(rstsr_hip)]
+            pinned_uploads: Mutex::new(Vec::new()),
+            #[cfg(rstsr_hip)]
+            deferred_drops: Mutex::new(Vec::new()),
             mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
@@ -113,6 +141,106 @@ impl CudaStreamObj {
         &self.stream
     }
 
+    /// Retire an allocation after the work enqueued on this stream so far.
+    ///
+    /// On HIP the allocation is freed only after its retirement event completes
+    /// and the stream is idle, avoiding a host-blocking `hipFreeAsync` while a
+    /// producer wait gates the stream. Other backends drop it immediately.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn defer_drop<T: Send + 'static>(&self, value: T) -> Result<()> {
+        let event = self
+            .stream
+            .context()
+            .new_event(Some(crate::event::new_event_flags(cudarc::driver::sys::CUevent_flags::CU_EVENT_DISABLE_TIMING)))
+            .map_err(map_driver_error)?;
+        let event = CudaEvent::new(event);
+        event.record_f(self)?;
+        self.deferred_drops
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(DeferredDrop { event, _payload: Box::new(value) });
+        Ok(())
+    }
+
+    /// On non-HIP backends, retire immediately.
+    #[cfg(not(rstsr_hip))]
+    pub(crate) fn defer_drop<T: Send + 'static>(&self, value: T) -> Result<()> {
+        drop(value);
+        Ok(())
+    }
+
+    /// Drop retired allocations whose event completed while the stream is idle.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn flush_deferred_drops(&self) {
+        if self.stream.query().is_err() {
+            return;
+        }
+        let completed = {
+            let mut pending = self.deferred_drops.lock().unwrap_or_else(|e| e.into_inner());
+            let mut keep = Vec::with_capacity(pending.len());
+            let mut done = Vec::new();
+            for item in pending.drain(..) {
+                if item.event.is_complete_f().unwrap_or(false) {
+                    done.push(item);
+                } else {
+                    keep.push(item);
+                }
+            }
+            *pending = keep;
+            done
+        };
+        drop(completed);
+    }
+
+    /// Upload bytes to device memory on this stream.
+    ///
+    /// On HIP, pageable host memory makes the runtime wait for prior stream work,
+    /// which can stall behind a foreign-stream dependency. Metadata uploads use a
+    /// reusable pinned slot so the host can continue enqueueing.
+    /// On CUDA this is the plain pageable asynchronous copy.
+    pub(crate) fn upload_bytes_async(&self, dst: u64, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        #[cfg(rstsr_hip)]
+        {
+            self.flush_deferred_drops();
+            let reused = {
+                let mut pool = self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner());
+                let index = pool
+                    .iter()
+                    .position(|slot| slot.len() >= bytes.len() && slot.event().is_complete_f().unwrap_or(false));
+                index.map(|index| pool.swap_remove(index))
+            };
+            let slot = match reused {
+                Some(slot) => slot,
+                // SAFETY: the prefix copied below is initialized before the DMA reads it.
+                None => unsafe { PinnedBuffer::<u8>::new_f(self.stream.context(), bytes.len())? },
+            };
+            let ptr = slot.ptr();
+            // SAFETY: `slot` holds at least `bytes.len()` bytes, and the copy initializes them.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+            // SAFETY: the source is the initialized pinned prefix and is live during the call.
+            let src = unsafe { core::slice::from_raw_parts(ptr as *const u8, bytes.len()) };
+            unsafe {
+                map_driver_result(cudarc::driver::result::memcpy_htod_async(dst, src, self.stream.cu_stream()))?;
+            }
+            if let Err(err) = slot.record_f(self.stream.as_ref()) {
+                // The copy may already be in flight; do not free its pinned source.
+                core::mem::forget(slot);
+                return Err(err);
+            }
+            self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+            Ok(())
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            // SAFETY: the host slice stays valid for the copy; same-stream ordering is
+            // caller-owned.
+            unsafe { map_driver_result(cudarc::driver::result::memcpy_htod_async(dst, bytes, self.stream.cu_stream())) }
+        }
+    }
+
     /// Wrap an existing cudarc stream of the given ordinal (test/interop
     /// helper; production code goes through `CudaOrdinalObj::new`).
     pub fn wrap(ordinal: usize, stream: Arc<CudaStream>) -> Self {
@@ -121,6 +249,10 @@ impl CudaStreamObj {
             ordinal,
             cublas_slot: OnceLock::new(),
             gemm_workspace_slot: Mutex::new(None),
+            #[cfg(rstsr_hip)]
+            pinned_uploads: Mutex::new(Vec::new()),
+            #[cfg(rstsr_hip)]
+            deferred_drops: Mutex::new(Vec::new()),
             mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
@@ -365,7 +497,10 @@ impl CudaStreamObj {
 
     /// Fallible form of [`CudaStreamObj::synchronize`].
     pub fn synchronize_f(&self) -> Result<()> {
-        map_driver_result(self.stream.synchronize())
+        let result = map_driver_result(self.stream.synchronize());
+        #[cfg(rstsr_hip)]
+        self.flush_deferred_drops();
+        result
     }
 }
 
