@@ -24,7 +24,7 @@ use rstsr::prelude::*;
 use rstsr::hip::prelude::*;
 
 if !std::panic::catch_unwind(hip::is_available).unwrap_or(false) { return; }
-if !hip::cutensor_wrap::handle::is_available() { return; }
+if !cutensor_wrap::handle::is_available() { return; }
 let device = DeviceHip::new(0);
 let a = rt::tensor_from_nested!([[1.0f32, 2.0], [3.0, 4.0]], &device);
 let b = rt::tensor_from_nested!([[1.0f32, 0.0], [1.0, 1.0]], &device);
