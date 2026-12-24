@@ -1783,6 +1783,7 @@ fn matmul_from_several_threads_on_one_device() {
 /// skips behind the HIP-only baseline-probe gate and fails hard on CUDA without
 /// `libcutensor`.
 #[test]
+#[cfg(cutensor_bindings)]
 fn tensordot_planner_cases_vs_cpu() {
     require_device!();
     // HIP: the baseline probe is the real hipTensor availability gate. CUDA keeps its
@@ -1861,6 +1862,7 @@ fn tensordot_planner_cases_vs_cpu() {
 /// them. A transposed answer is the failure mode, so the fixture is rectangular in every axis.
 /// Runs on the tensor-contraction engine; gated as in [`tensordot_planner_cases_vs_cpu`].
 #[test]
+#[cfg(cutensor_bindings)]
 fn tensordot_col_major_vs_cpu() {
     require_device!();
     if !crate::backend::cutensor_wrap::handle::is_available() {
@@ -1892,6 +1894,7 @@ fn tensordot_col_major_vs_cpu() {
 /// tensor-contraction engine computes it against the CPU oracle; gated as in
 /// [`tensordot_planner_cases_vs_cpu`].
 #[test]
+#[cfg(cutensor_bindings)]
 fn tensordot_computes_a_contraction_with_a_holed_k() {
     require_device!();
     if !crate::backend::cutensor_wrap::handle::is_available() {

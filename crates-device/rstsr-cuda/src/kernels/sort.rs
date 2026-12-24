@@ -47,6 +47,7 @@
 //! shared surface and remain crate-private.
 
 use crate::backend::BACKEND_LOWER as backend;
+use crate::buffer::TempBuffer;
 use crate::dtype::{is_complex_cname, is_half_cname, CudaDType};
 use crate::prelude_dev::*;
 
@@ -514,8 +515,8 @@ where
     // Long tier: two scratch buffers (keys and positions), each `2 * n_total` elements. The
     // short tier passes null pointers through `.arg_u64(0)`.
     let (scratch_keys, scratch_pos) = if plan.long {
-        let keys = CudaBuffer::<TIn>::new_f(exec, plan.scratch_len)?;
-        let pos = CudaBuffer::<u64>::new_f(exec, plan.scratch_len)?;
+        let keys = TempBuffer::<TIn>::new_f(exec, plan.scratch_len)?;
+        let pos = TempBuffer::<u64>::new_f(exec, plan.scratch_len)?;
         (Some(keys), Some(pos))
     } else {
         (None, None)

@@ -1,7 +1,7 @@
 //! Raw device buffer.
 
 use crate::backend::BACKEND;
-use crate::error::{map_driver_error, map_driver_result_alloc};
+use crate::error::map_driver_error;
 use crate::prelude_dev::*;
 use core::marker::PhantomData;
 use cudarc::driver::{CudaSlice, DevicePtr, DevicePtrMut, SyncOnDrop};
@@ -53,6 +53,9 @@ impl<T> CudaBuffer<T> {
     }
 
     /// Fallible allocation of an uninitialized buffer.
+    ///
+    /// On HIP, a failed allocation synchronizes the stream, reclaims cached
+    /// temporaries, and retries once; that exceptional path may block.
     pub fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
@@ -60,8 +63,7 @@ impl<T> CudaBuffer<T> {
         let slice = if byte_len == 0 {
             stream.inner().null().map_err(map_driver_error)?
         } else {
-            let res = unsafe { stream.inner().alloc::<u8>(byte_len) };
-            map_driver_result_alloc(res, byte_len)?
+            stream.alloc_bytes_f(byte_len)?
         };
         // counted once the buffer exists: a failed allocation leaves no live buffer
         #[cfg(feature = "alloc_trace")]
@@ -69,6 +71,19 @@ impl<T> CudaBuffer<T> {
             ALLOC_TRACE.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
         }
         Ok(Self { slice, len, _m: PhantomData })
+    }
+
+    /// Wrap an existing raw slice as a logical buffer.
+    ///
+    /// The caller must have checked the byte length. This is used when a
+    /// stream-local temporary cache hands a previously allocated block back.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn from_raw_slice(slice: CudaSlice<u8>, len: usize) -> Self {
+        #[cfg(feature = "alloc_trace")]
+        {
+            ALLOC_TRACE.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
+        }
+        Self { slice, len, _m: PhantomData }
     }
 
     /// Logical element count.
@@ -180,6 +195,20 @@ impl<T> CudaBuffer<T> {
         }
     }
 
+    /// Consume the buffer into its raw slice without running `Drop`.
+    ///
+    /// The caller becomes responsible for recycling or freeing the allocation.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn into_raw_slice(self) -> CudaSlice<u8> {
+        let this = core::mem::ManuallyDrop::new(self);
+        #[cfg(feature = "alloc_trace")]
+        {
+            ALLOC_TRACE.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
+        }
+        // SAFETY: `this` is never dropped, and its slice is moved out once.
+        unsafe { core::ptr::read(&this.slice) }
+    }
+
     /// Borrow as a raw byte slice (for memcpy sources).
     pub(crate) fn as_bytes(&self) -> &CudaSlice<u8> {
         &self.slice
@@ -188,6 +217,72 @@ impl<T> CudaBuffer<T> {
     /// Borrow as a mutable raw byte slice (for memcpy destinations).
     pub(crate) fn as_mut_bytes(&mut self) -> &mut CudaSlice<u8> {
         &mut self.slice
+    }
+}
+
+/// A stream-local temporary device buffer.
+///
+/// On HIP the buffer is returned to its allocation stream's temporary cache
+/// instead of being freed to the driver. Reuse is only valid on that same
+/// stream: the next kernel is stream-ordered after the temporary's previous
+/// consumer, so no completion event is needed. On other backends the buffer
+/// simply drops as an ordinary [`CudaBuffer`].
+///
+/// Every access must be enqueued on the allocation stream before this value is
+/// dropped; it must never be accessed from another stream.
+pub(crate) struct TempBuffer<T> {
+    buf: Option<CudaBuffer<T>>,
+    #[cfg(rstsr_hip)]
+    stream: Arc<CudaStreamObj>,
+}
+
+impl<T> TempBuffer<T> {
+    /// Allocate a temporary on `stream`, reusing a cached block when possible.
+    pub(crate) fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
+        #[cfg(rstsr_hip)]
+        if let Some(buf) = stream.take_temp::<T>(len) {
+            return Ok(Self::from_buffer(stream, buf));
+        }
+        let buf = CudaBuffer::new_f(stream, len)?;
+        Ok(Self::from_buffer(stream, buf))
+    }
+
+    /// Wrap an already allocated buffer that belongs to this stream.
+    pub(crate) fn from_buffer(stream: &Arc<CudaStreamObj>, buf: CudaBuffer<T>) -> Self {
+        assert_eq!(buf.as_bytes().stream(), stream.inner(), "temporary must belong to its stream");
+        Self {
+            buf: Some(buf),
+            #[cfg(rstsr_hip)]
+            stream: stream.clone(),
+        }
+    }
+}
+
+impl<T> core::ops::Deref for TempBuffer<T> {
+    type Target = CudaBuffer<T>;
+
+    fn deref(&self) -> &Self::Target {
+        self.buf.as_ref().expect("temporary buffer is live outside its destructor")
+    }
+}
+
+impl<T> core::ops::DerefMut for TempBuffer<T> {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.buf.as_mut().expect("temporary buffer is live outside its destructor")
+    }
+}
+
+impl<T> Drop for TempBuffer<T> {
+    fn drop(&mut self) {
+        if let Some(buf) = self.buf.take() {
+            #[cfg(rstsr_hip)]
+            {
+                let slice = buf.into_raw_slice();
+                self.stream.recycle_temp(slice);
+            }
+            #[cfg(not(rstsr_hip))]
+            drop(buf);
+        }
     }
 }
 

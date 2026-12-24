@@ -99,7 +99,7 @@ CUDA and HIP/ROCm are available as optional GPU backends:
   `DeviceHip` and the `rt::hip` API: hipBLAS/hipBLASLt matmul, hipRTC
   elementwise, reduction and cumulative-scan kernels, HIP streams/events,
   pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
-  shares the `rstsr-cuda` implementation through `hiprc 0.2.1` and requires
+  shares the `rstsr-cuda` implementation through `hiprc 0.3.0` and requires
   Rust 1.88 (the rest of the workspace stays at 1.82); running needs the HIP
   runtime libraries on the loader path. The tested configuration is two AMD
   Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP 7.17. See

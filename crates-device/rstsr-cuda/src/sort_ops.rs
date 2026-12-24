@@ -25,8 +25,8 @@
 //! For `alloc_trace` accounting, a call that returns normally leaves exactly one live logical
 //! buffer (the output). While the launch is in flight, the short tier holds the output plus one
 //! transient packed-metadata argument buffer, and the long tier additionally holds the two scratch
-//! buffers; all transient buffers are released before the call returns. A validation error
-//! allocates nothing.
+//! buffers; their logical lifetime ends after enqueue, while physical release is backend-defined.
+//! A validation error allocates nothing.
 //!
 //! Empty inputs (`shape` contains a zero dimension) allocate exactly one zero-length output buffer
 //! on the execution stream and launch nothing: no scratch, no guards, no kernel. Direct-call

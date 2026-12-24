@@ -17,6 +17,9 @@ pub(crate) use rstsr::prelude::hip as rt_backend;
 /// The device label this backend prints in `Display` (`hip:<ordinal>`).
 pub(crate) const DEVICE_LABEL: &str = "hip";
 
+/// The toolkit ABI family used to pin measured toolkit behavior in shared tests.
+pub(crate) const ABI_FAMILY: &str = ::rstsr_hip::hiprc::ABI_FAMILY;
+
 /// Whether `solve_symmetric` (f64 SYSV) accepts a right-hand side on this backend
 /// (hipSOLVER's `Xsytrs` returns NaN, so HIP refuses it; see `tests/README.md`).
 pub(crate) const F64_SYSV_SOLVE_SUPPORTED: bool = false;

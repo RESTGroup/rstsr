@@ -276,11 +276,12 @@ rstsr = { version = "0.11.0", features = ["cuda", "linalg"] }
 rstsr = { version = "0.11.0", features = ["hip", "linalg"] }
 ```
 
-- **Rust version.** This build needs Rust 1.88, because `hiprc 0.2.1` requires it; the rest of the workspace stays at 1.82.
-- **Features.** `hip` enables the device under `rt::hip`. `hiptensor` is optional, off by default, and implies `hip`.
-- **Loading mode.** The default mode opens the HIP libraries at run time. Building needs no HIP toolkit: the ABI node is resolved from the environment or from an installed toolkit, and the newest node is selected with a warning when nothing is detected. **No downstream `build.rs` is required.** Running needs the HIP runtime libraries on the loader path, typically `/opt/rocm/lib`.
+- **Rust version.** This build needs Rust 1.88, because `hiprc 0.3.0` requires it; the rest of the workspace stays at 1.82.
+- **Features.** `hip` enables the device under `rt::hip`. `hiptensor` is optional, off by default, implies `hip`, and is unavailable with a DTK ABI node.
+- **ABI pins.** `rstsr` and `rstsr-hip` expose the same forwarding features, one per hiprc ABI node: `rocm-06040` through `rocm-10020`, and `dtk-25040`, `dtk-26040`, `dtk-26100`. Enable at most one across the build graph. With none, hiprc detects the toolkit; there is no family-only feature, and `--all-features` is invalid. A node selects the compiled bindings, not the runtime libraries, so a DTK build must still run with the DTK environment or `HIPRC_DTK_LIB_PATH` because ROCm and DTK share sonames.
+- **Loading mode.** The default mode opens the HIP libraries at run time. Building needs no HIP toolkit: the ABI node comes from an explicit pin or, with none, from the environment or an installed toolkit; the newest node is selected with a warning when nothing is detected. **No downstream `build.rs` is required.** Running needs the HIP runtime libraries on the loader path, typically `/opt/rocm/lib` for ROCm and the DTK library directory for DTK.
 - **Link-time mode.** The `dynamic-linking` feature of `rstsr-hip` is not usable today: its support statement records that the final link fails on HIP. Use the default runtime-loading build.
-- **Toolkit-less builds.** The device crate has a `docs` feature that pins the ABI node for a deterministic build on a machine without ROCm. The facade does not expose it, so enable it through a direct `rstsr-hip` dependency.
+- **Toolkit-less builds.** The device crate has a `docs` feature that pins ROCm `rocm-07140` for a deterministic build on a machine without ROCm; an explicit `rocm-*` or `dtk-*` node works the same way. The facade exposes the node pins directly; `docs` remains device-local.
 
 The authoritative statement of what the HIP backend supports and refuses is its [support document](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).
 

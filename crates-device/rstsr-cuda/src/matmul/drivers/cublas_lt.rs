@@ -1403,10 +1403,18 @@ mod tests {
         let handle = unsafe { handle.assume_init() };
         let a = arguments(&[4, 1], &[5, 1], 3);
         use cb::cudaDataType_t as D;
-        let st = CublasGemmTypes { a: D::CUDA_R_64F, b: D::CUDA_R_64F, c: D::CUDA_R_64F };
+        // DTK hipBLASLt rejects this fp64 batched probe; use its f32 path for the same
+        // layout attributes. The f64 runtime chain falls back to hipBLAS.
+        #[cfg(rstsr_hip)]
+        let hip_dtk = crate::hiprc::ABI_FAMILY == "dtk";
+        #[cfg(not(rstsr_hip))]
+        let hip_dtk = false;
+        let data = if hip_dtk { D::CUDA_R_32F } else { D::CUDA_R_64F };
+        let compute = if hip_dtk { symbols::CUBLAS_COMPUTE_32F } else { symbols::CUBLAS_COMPUTE_64F };
+        let st = CublasGemmTypes { a: data, b: data, c: data };
         // SAFETY: a fresh handle used by this test alone; `build` enqueues nothing.
-        let controls = plain(symbols::CUBLAS_COMPUTE_64F);
-        let scale: lt::cudaDataType_t = unsafe { retyped(cb::cudaDataType_t::CUDA_R_64F) };
+        let controls = plain(compute);
+        let scale: lt::cudaDataType_t = unsafe { retyped(data) };
         let entry =
             unsafe { build(handle, &a, st, scale, &controls, auto(), ComputeMode::effective().policy) }.unwrap();
         // the strides cuBLASLt must see, by its slots: A holds `geom.b`, B `geom.a`, D mirrors C

@@ -10,7 +10,10 @@ fn test_svd() {
     // default
     let (u, s, vt) = rt::linalg::svd(a.view()).into();
     assert!((fingerprint(&s) - 33.969339071043095).abs() < 1e-8);
-    assert!((fingerprint(&u.abs()) - -1.9368850983570982).abs() < 1e-8);
+    // Columns beyond K of a full U are an arbitrary orthonormal completion;
+    // fingerprint only the K columns determined by the matrix.
+    let k = s.shape()[0];
+    assert!((fingerprint(&u.i((.., ..k)).abs()) - -9.144981428076894).abs() < 1e-8);
     assert!((fingerprint(&vt.abs()) - 13.465522484136157).abs() < 1e-8);
 
     // full_matrices = false
@@ -47,6 +50,7 @@ fn test_svd_nd() {
     assert_eq!(s.shape(), &[3, m]);
     assert_eq!(vt.shape(), &[3, m, n]);
     let eye4: Tensor<f64, DeviceBLAS, IxD> = rt::eye((m, &device));
+    let eye5: Tensor<f64, DeviceBLAS, IxD> = rt::eye((n, &device));
     for k in 0..3 {
         let slot = rt::asarray((slot_data(k), [m, n].c(), &device));
         let slot_svd = rt::linalg::svd((&slot, false));
@@ -65,6 +69,12 @@ fn test_svd_nd() {
     for k in 0..3 {
         let slot = rt::asarray((slot_data(k), [m, n].c(), &device));
         let slot_svd = rt::linalg::svd((&slot, true));
-        assert!(rt::allclose(result.u.i(k).into_dim::<Ix2>(), &slot_svd.u, None));
+        let u_full = result.u.i(k).into_dim::<Ix2>();
+        assert!(rt::allclose(&u_full, &slot_svd.u, None));
+        let uuh = &u_full.t() % &u_full;
+        assert!(rt::allclose(&uuh, &eye4, Some(1e-10)), "full U is orthonormal");
+        let vt_full = result.vt.i(k).into_dim::<Ix2>();
+        let vvh = &vt_full % vt_full.t();
+        assert!(rt::allclose(&vvh, &eye5, Some(1e-10)), "full Vt is orthonormal");
     }
 }

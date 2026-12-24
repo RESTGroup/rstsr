@@ -20,7 +20,7 @@
 //! Execution model: every op is issued on the device value's stream and
 //! returns immediately; host reads (`to_vec`, `to_scalar`, `Display`, ...)
 //! synchronize explicitly. Buffer frees are stream-ordered on the buffer's
-//! allocation stream.
+//! allocation stream; transient scratch may be retained in a stream-local cache.
 //!
 //! # Divergences from the CPU reference devices
 //!
@@ -468,8 +468,8 @@
 //! rest-layout metadata — shape, strides and offsets — is uploaded as kernel arguments).
 //! Output/scratch allocations and the launch are issued on the execution stream; a foreign-stream
 //! input is ordered through the shared input guard and the output is recorded. Scratch and the
-//! packed metadata argument buffer live through enqueue and are released before the call returns
-//! (scratch stream-ordered, metadata as a transient logical buffer). With `alloc_trace`, the
+//! packed metadata argument buffer live through enqueue; their logical lifetime ends after the
+//! launch, while physical release is backend-defined. With `alloc_trace`, the
 //! live-buffer delta is 1 after a short, long or empty call returns and 0 after a validation error;
 //! while the launch is in flight, the short tier holds the output plus the packed metadata argument
 //! buffer (`24 * (r + 1)` bytes for `r` rest dimensions), and the long tier additionally holds the
@@ -579,14 +579,14 @@
 //! exists. The kernel reads `x1` through a scalar offset/stride and `x2` through an uploaded
 //! `LayoutPack`; for nonempty `x2` with `rank > 0` the pack is `16 * (rank + 1)` bytes uploaded
 //! asynchronously on the execution stream (rank-0 `x2` needs no metadata), and a nonempty host
-//! `sorter` is uploaded (blocking sync on that stream) when present; both are transient and
-//! released before return. One fresh output
+//! `sorter` is uploaded (blocking sync on that stream) when present; both are transient and no
+//! longer held after enqueue, while physical release is backend-defined. One fresh output
 //! buffer (`n2` elements) is allocated on the execution stream. Foreign-stream inputs are ordered
 //! before the launch and output ownership is recorded; the call returns after enqueue with no host
 //! readback, and the sorter upload/guards do not wait for foreign producers. No performance claim
 //! is made. With `alloc_trace`, the live-buffer delta is 1 after a successful or empty call
-//! returns and 0 after a validation error; sorter and metadata transients are released before
-//! return.
+//! returns and 0 after a validation error; sorter and metadata transients are no longer held
+//! after enqueue.
 //!
 //! **Tests.** The shared row enables `test_searchsorted` (20 cells: the six NumPy-derived cells —
 //! basic, floats/NaN, sorter, return type, n_elements and resetting — plus 14 custom cells
@@ -673,9 +673,9 @@
 //! the execution stream, a nonempty `x2` is ordered
 //! before the gather, and nonempty `x1` is ordered before the membership launch; unread operands
 //! (`m == 0` or `n1 == 0`) are not guarded. Transient gather, sorted storage, metadata and guard
-//! events stay alive through their enqueue and are released stream-ordered before return;
-//! `alloc_trace` reports one live output buffer after a returned call (zero after validation
-//! errors).
+//! events stay alive through their enqueue; their logical lifetime ends when the call returns,
+//! while physical release is backend-defined. `alloc_trace` reports one live output buffer after
+//! a returned call (zero after validation errors).
 //!
 //! **Tests.** The shared row enables `test_isin` (16 cells: the four NumPy-derived basic, invert,
 //! boolean and errors cells; nine custom cells covering basic/invert, `x1` shape, NaN membership,
@@ -685,7 +685,7 @@
 //! rendering and assembled source, aliases, static no-fallback/readback invariants, planner
 //! launch counts and guards, output layout/empty handling, validation order/precedence, the
 //! 17-dtype × rank trait matrix and decision-model parity) in the measured 444-test lib run.
-//! `entry_develop::test_isin` (shared with HIP; 10 tests, 11 with `alloc_trace`) covers the public
+//! `entry_develop::test_isin` (shared with HIP; 11 tests, 12 with `alloc_trace`) covers the public
 //! and associated forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
 //! special real values and half/bf16/complex membership, public and raw layouts with aliasing and
 //! both orders, size routes and tier boundaries (`m = 0, 1, 2, 511, 512, 513, 1024, 1025, 4097`;
@@ -796,8 +796,9 @@
 //! an input stream delays the count readback; a pending producer on a foreign output stream never
 //! blocks the call and only delays that output stream when the caller later reads or synchronizes
 //! it. Wrapper outputs and scratch are allocated on the execution stream; direct outputs are
-//! caller-owned and may live on another stream; scratch is released in stream order, with the
-//! pre-guard-allocated final-source scratch released only after the final emit is enqueued. With
+//! caller-owned and may live on another stream; the call no longer holds scratch after enqueue,
+//! and physical release is backend-defined, with the pre-guard-allocated final-source scratch
+//! released only after the final emit is enqueued. With
 //! `alloc_trace`, a returned wrapper call
 //! keeps 1/2/2/4 output buffers live for
 //! `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` (including empty inputs), and an

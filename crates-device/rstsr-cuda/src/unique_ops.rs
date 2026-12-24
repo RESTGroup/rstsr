@@ -97,9 +97,10 @@
 //! readback; a pending producer on a foreign output stream never blocks the call and only
 //! delays that output stream when the caller later reads or synchronizes it. Wrapper outputs
 //! and unique scratch are allocated on the execution stream; direct outputs are caller-owned
-//! and may live on another stream. Scratch is released stream-ordered on the execution stream;
-//! the pre-guard-allocated final-source scratch is released only after the final emit is
-//! enqueued. The final direct-emit tail may still be in flight on return; synchronize the
+//! and may live on another stream. The call no longer holds scratch after enqueue; physical
+//! release is backend-defined (a stream-local temporary cache may retain shared scratch and
+//! metadata). The pre-guard-allocated final-source scratch is released only after the final
+//! emit is enqueued. The final direct-emit tail may still be in flight on return; synchronize the
 //! output's allocation stream (or the execution stream) before reading it.
 
 #![allow(clippy::type_complexity)]

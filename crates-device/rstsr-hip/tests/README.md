@@ -18,7 +18,7 @@ issue-regression entry:
 | `entry_row_hip` | `core_func/` + `test_utils/` (whole-directory symlinks from `rstsr-core/tests/`) | row-major `TESTCFG`; the selected shared files are declared in `entry_row_hip.rs`, including `test_assignment`, `test_cumulative`, `test_tri`, the indexing files, `test_isin`, `test_unique` and `test_searchsorted` |
 | `entry_linalg_hip` | `linalg_func/` (per-file symlinks from `rstsr-blas-traits/src/blas_tests_impl/linalg_func/`) | the shared `rt::linalg` body for the entries HIP implements |
 | `entry_develop` | `entry_develop/` (HIP-owned files + a shared backend-neutral subset symlinked from `rstsr-cuda/tests/entry_develop/`) | HIP-specific expected refusals, the non-finite SYTRF/SYSV/LDL guard, the c32 manifest complex-eigh regression, standard-eig, integer-reduction and complex-scan hardware contracts, `lstsq` policy coverage, GEMM workspace selection, the hipTensor baseline-plan probe, the two-GPU ordinal/copy tests, and the shared development modules |
-| `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) |
+| `tests_issues` | `issues/` | backend regressions; currently `issue_189` (native generated-kernel artifacts, using `RSTSR_HIP_*`) and `issue_wave64_isclose` (the fixed 32-lane allclose reduction) |
 
 The enabled `entry_row_hip` subset is 594 tests, including the shared
 `test_assignment` row and `test_reduce_dtype` (5), `test_reduce_args` (9) and
@@ -33,9 +33,11 @@ and `test_unique` (27 cells). The CPU-only `i128` unraveled-arg case is split
 into `test_unraveled_arg_i128`, which is selected only by the core row;
 compile-time exclusions are described below.
 
-The HIP entries mirror the `rstsr-cuda` topology. Shared `core_func` and `test_issues` bodies are
-only compiled through the explicit selection in the entry; a missing trait implementation is a
-compile error and runtime `TESTCFG` skips cannot hide it.
+The HIP entries mirror the `rstsr-cuda` topology, except that `tests/issues/mod.rs` is a HIP-owned
+file (the dedicated-file exception) so it can declare the HIP-only `issue_wave64_isclose`; CUDA's
+module lists only `issue_189`. Shared `core_func` and `test_issues` bodies are only compiled
+through the explicit selection in the entry; a missing trait implementation is a compile error and
+runtime `TESTCFG` skips cannot hide it.
 
 **Run every entry with `--test-threads=1`** and the ROCm loader path:
 
@@ -49,6 +51,13 @@ LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test tests_issues -- --t
 
 ```bash
 LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop -- --test-threads=1
+```
+
+hipTensor coverage (`test_hiptensor` and the shared `test_kernels` tensordot cells) is compiled
+only with the optional feature:
+
+```bash
+LD_LIBRARY_PATH=/opt/rocm/lib cargo test -p rstsr-hip --test entry_develop --features hiptensor -- --test-threads=1
 ```
 
 Host-side `--lib` and doctest runs need the same flag:
@@ -69,12 +78,13 @@ from `rstsr-cuda/tests/entry_develop/` (ADR-0012's per-file rule): `test_allclos
 `test_reduce_integer`, `test_searching`, `test_sorting`, `test_tri` and `test_unique`. They reference
 their own crate only through the seams each entry's `main.rs` provides
 (`crate::backend`, `crate::rt_backend`, `require_device!`, `require_geev!`,
-`crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`, and
-`crate::F64_SYSV_SOLVE_SUPPORTED`, see the refusals section). The three
-`test_kernels` tensordot cells genuinely need hipTensor on
-this base (there is no view-GEMM or pack tier): under `rstsr_hip` they skip behind the real
-baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201` the probe fails, those
-cells skip, and they are not counted as executed.
+`crate::DEVICE_LABEL`, `crate::host_nd`, `crate::witness_live`,
+`crate::ABI_FAMILY`, and `crate::F64_SYSV_SOLVE_SUPPORTED`, see the refusals
+section). The three
+`test_kernels` tensordot cells genuinely need hipTensor on this base (there is no view-GEMM or
+pack tier): they are compiled only with `--features hiptensor`. When compiled, under `rstsr_hip`
+they skip behind the real baseline probe (`cutensor_wrap::handle::is_available()`); on `gfx1201`
+the probe fails, those cells skip, and they are not counted as executed.
 
 The shared `test_ops_wave` module covers CPU-compatible mixed promotion for
 `maximum`, `minimum`, and `floor_divide`: tensor/tensor and both scalar roles,
@@ -88,6 +98,8 @@ and mixed-to-float IEEE cases, direct mixed computation-width cases, and the
 existing integer remainder zero/`MIN % -1` guard. Signed narrowing outputs are
 measured CUDA and HIP values, not portable C++17 sentinels; unsigned
 destinations use modulo and float destinations use floating conversion rules.
+On DTK, two small-integer division operands use a non-inlined wide helper in
+the kernel prelude because hipRTC miscompiles the narrowed form.
 Half, complex, and bool-only outputs remain excluded where the promoted families
 exclude them; float/complex division is unchanged.
 
@@ -228,9 +240,10 @@ on f32/f64, GESVD rule-gate refusals for `Reduced(Tf32)`, `Emulated`,
 `Performant` and `Pedantic`, `Effective` rescue of each refused head, f32
 `Emulated` and `verify_compute` first-family refusals, with ownership/padding
 and no-poison assertions. Refusals are named `UnImplemented` errors before any
-vendor call. At this head `entry_develop` lists 436 tests (450 with
-`alloc_trace`), covering the shared cells and the HIP-owned policy test; `--lib`
-lists 434 tests and `--doc` runs 14 doctests.
+vendor call. At this head `entry_develop` lists 433 tests by default (437 with
+`hiptensor`, 447 with `alloc_trace`, 451 with both), covering the shared cells
+and the HIP-owned policy test; `--lib` lists 397 tests by default (440 with
+`hiptensor`) and `--doc` runs 14 doctests.
 
 Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
 configuration: all 20 cases of the shared nonfinite-`A` cell take the GESVD
@@ -240,6 +253,12 @@ vector cases that measured CUDA toolkits route through the invalid-`S` guard
 `linalg_check_info` raises the info-style error for all 20. Exact per-case HIP
 `info` values are toolkit-dependent and not pinned; nonfinite-`B` behavior is
 unchanged.
+
+Measured DTK nonfinite-`A` behavior on the tested DTK 26.04-rc4 / HCU `gfx936`
+configuration: all 20 cases took the guard path (`guard=20`, `info=0`). Default
+calls record no poison, and `linalg_check_info` raises the guard-style
+`InvalidValue` (`info = 0`), not the GESVD info-style error. The shared cell
+selects the expected split from `crate::ABI_FAMILY`.
 
 `test_linalg_lstsq_cuda` (the `2^23 + 1`-row default-clamp cell) and
 `test_linalg_policy` (the deterministic second-family no-rollback partial
@@ -421,8 +440,9 @@ comparisons and `O(n)` moves; with `ceil(log2(axis_size / 512))` passes both
 tiers total `O(axis_size log^2 axis_size)` comparisons per line (short bitonic,
 long chunk plus merge). There are no atomics, CUB/Thrust, PTX or host fallback,
 and no throughput claim. The transient packed rest-layout metadata argument
-buffer is part of the launch and is released before return; `alloc_trace` sees
-one live output buffer after a returned call. The shared GPU-free `--lib` suite
+buffer and long-tier scratch are returned to the execution stream's temporary
+cache after enqueue; `alloc_trace` sees one logical output buffer after a
+returned call. The shared GPU-free `--lib` suite
 renders all 15 C names for both ops, assembles half/bf16/complex includes, and
 instantiates the trait bounds for all 17 dtypes over `Ix1`/`Ix2`/`IxD`
 (`make_key` requires a `CudaOrdinalObj` GPU context and is covered on hardware,
@@ -436,8 +456,7 @@ producer, repeated pending-drop cycles with `alloc_trace` live-buffer checks,
 alloc-trace witnesses and the public wrapper surface. Stream ordering uses the
 shared guards: foreign-stream inputs are ordered before launch, output ownership
 is recorded, and long-tier scratch plus the packed metadata argument buffer are
-released before return (scratch stream-ordered, metadata as a transient logical
-buffer).
+returned to the execution stream's temporary cache after enqueue.
 
 ## Searching
 
@@ -553,13 +572,14 @@ returned outputs. Input ordering delays the count readback; foreign output strea
 do not block the call. With `alloc_trace`, returned calls keep 1/2/2/4 output buffers live
 for `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` and errors leave
 the baseline count. The GPU-free suite shares the 17 unique unit tests with CUDA
-(11 `unique_ops` + 6 kernel rendering/plan tests) in the measured 434-test HIP
-`--lib` run; `test_set_custom` remains CPU-only (`i128`/`u128` and custom
+(11 `unique_ops` + 6 kernel rendering/plan tests) in the measured 397-test
+default HIP `--lib` run (440 with `hiptensor`); `test_set_custom` remains
+CPU-only (`i128`/`u128` and custom
 `PartialEq`).
 
 `entry_row_hip` enables the shared `test_isin` file (16 cells: four
 NumPy-derived, nine custom, two device-order and one associated-method cell),
-and `entry_develop::test_isin` is the same shared source as CUDA (10 tests, 11
+and `entry_develop::test_isin` is the same shared source as CUDA (11 tests, 12
 with `alloc_trace`). `isin` uses the shared CUDA/HIP implementation
 (`kernels/isin.rs` through the symlinked `kernels` directory and `isin_ops.rs`
 through a file symlink from `rstsr-cuda`), so values, layouts, validation,
@@ -595,9 +615,13 @@ covers the public/associated forms, the 17-dtype sweep against the CPU serial
 oracle, special real and half/bf16/complex values, public and raw layouts with
 aliasing and both default orders, size routes and sort-tier boundaries,
 validation order/errors/canaries, huge-empty/huge-broadcast allocation errors,
-foreign streams with pending producers and alloc-trace witnesses. The GPU-free
-suite shares the 15 `isin` unit tests with CUDA in the measured 434-test HIP
-`--lib` run.
+foreign streams with pending producers (including the long sort tier) and
+alloc-trace witnesses. The GPU-free suite shares the 15 `isin` unit tests with
+CUDA in the measured 397-test default HIP `--lib` run (440 with `hiptensor`).
+The DTK host-blocking regression is kept in the shared
+`entry_develop::test_isin` G-family rather than `tests_issues` because it
+asserts the cross-backend pending-producer contract; it passes on ROCm/CUDA and
+fails on DTK before the temporary cache.
 
 ## GEMM workspace selection
 
@@ -606,6 +630,8 @@ On HIP, the classic typed GEMM and `cublasGemmEx` routes request and use zero us
 `GemmEx` result (the last K term is dropped after an earlier 1D call), so the driver resolution
 reports the zero workspace for classic/`GemmEx`. `entry_develop` checks the reported requirement
 and the original `cho_factor` / fingerprint / upper-residual sequence.
+On DTK, hipBLASLt rejects the f64 batched probe; the runtime f64 route falls
+back to hipBLAS, and the shared layout-attribute test uses its f32 path.
 
 ## Two-GPU tests
 

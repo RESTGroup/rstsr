@@ -62,10 +62,6 @@ accelerate = ["dep:rstsr-accelerate", "use_blas_traits"]
 # only when this device is on; an explicit `cuda-XXXXX` still wins, and
 # `--no-default-features` leaves the choice entirely to the user.
 cuda = ["dep:rstsr-cuda"]
-# the HIP device backend (`rstsr-hip`)
-hip = ["dep:rstsr-hip"]
-# the optional hipTensor wrapper (off by default; cuTENSOR-shaped API)
-hiptensor = ["hip", "rstsr-hip/hiptensor"]
 # the cuTENSOR wrapper (requires a CUDA >= 12.0 toolchain; CUDA 11.4-11.8 pins
 # compile cudarc's cutensor module out)
 cutensor = ["cuda", "rstsr-cuda/cutensor"]
@@ -92,6 +88,22 @@ cuda-13010 = ["cuda", "rstsr-cuda/cuda-13010"]
 cuda-13020 = ["cuda", "rstsr-cuda/cuda-13020"]
 cuda-13030 = ["cuda", "rstsr-cuda/cuda-13030"]
 cuda-13040 = ["cuda", "rstsr-cuda/cuda-13040"]
+# the HIP device backend (`rstsr-hip`)
+hip = ["dep:rstsr-hip"]
+# the optional hipTensor wrapper (off by default; cuTENSOR-shaped API)
+hiptensor = ["hip", "rstsr-hip/hiptensor"]
+# HIP ABI nodes, mirrored from rstsr-hip/hiprc. Each implies the HIP device.
+# Enable at most one; `--all-features` is invalid.
+rocm-06040 = ["hip", "rstsr-hip/rocm-06040"]
+rocm-07000 = ["hip", "rstsr-hip/rocm-07000"]
+rocm-07020 = ["hip", "rstsr-hip/rocm-07020"]
+rocm-07140 = ["hip", "rstsr-hip/rocm-07140"]
+rocm-10000 = ["hip", "rstsr-hip/rocm-10000"]
+rocm-10010 = ["hip", "rstsr-hip/rocm-10010"]
+rocm-10020 = ["hip", "rstsr-hip/rocm-10020"]
+dtk-25040 = ["hip", "rstsr-hip/dtk-25040"]
+dtk-26040 = ["hip", "rstsr-hip/dtk-26040"]
+dtk-26100 = ["hip", "rstsr-hip/dtk-26100"]
 
 # dependencies specification
 linalg = [

@@ -2,7 +2,7 @@
 name = "rstsr-hip"
 version.workspace = true
 edition.workspace = true
-# hiprc 0.2.1 requires Rust 1.88; the rest of the workspace stays at 1.82.
+# hiprc 0.3.0 requires Rust 1.88; the rest of the workspace stays at 1.82.
 rust-version = "1.88"
 description = "HIP (ROCm) backend for RSTSR"
 repository.workspace = true
@@ -26,7 +26,7 @@ half = { workspace = true }
 opt-einsum-path = { workspace = true }
 # The HIP twin of cudarc. The `import-as-cuda` feature serves the shared
 # sources their `use cudarc::…` spellings through a per-module alias.
-hiprc = { version = "=0.2.1", default-features = false, features = [
+hiprc = { version = "=0.3.0", default-features = false, features = [
     "hip",
     "hiprtc",
     "hipblas",
@@ -40,18 +40,34 @@ hiprc = { version = "=0.2.1", default-features = false, features = [
 # the facade with our own feature: circular dev-dependency (rstsr optionally
 # depends back on this crate), so tests and doctests exercise the user surface
 # (`use rstsr::prelude::*` + `hip::...`) the way downstream writes it
-rstsr = { path = "../../rstsr", default-features = false, features = ["hip", "hiptensor", "linalg"] }
+# `hiptensor` is intentionally not forced here: it is unavailable on DTK, and
+# the hiptensor-dependent tests compile only with the crate feature.
+rstsr = { path = "../../rstsr", default-features = false, features = ["hip", "linalg"] }
 # golden data of the shared linalg conformance body
 rstsr-test-manifest = { workspace = true }
 
 [features]
 default = []
 alloc_trace = []
+# One ABI node per build, mirrored from hiprc; no default keeps hiprc's
+# environment/installation detection. `--all-features` is invalid.
+rocm-06040 = ["hiprc/rocm-06040"]
+rocm-07000 = ["hiprc/rocm-07000"]
+rocm-07020 = ["hiprc/rocm-07020"]
+rocm-07140 = ["hiprc/rocm-07140"]
+rocm-10000 = ["hiprc/rocm-10000"]
+rocm-10010 = ["hiprc/rocm-10010"]
+rocm-10020 = ["hiprc/rocm-10020"]
+dtk-25040 = ["hiprc/dtk-25040"]
+dtk-26040 = ["hiprc/dtk-26040"]
+dtk-26100 = ["hiprc/dtk-26100"]
 # docs.rs has no HIP/ROCm toolkit; pin the hiprc ABI node so its build script
 # does not call the toolkit detection.
 docs = ["hiprc/rocm-07140"]
 # hipTensor is optional and off by default; the cuTENSOR-shaped wrapper serves it.
-hiptensor = ["hiprc/hiptensor"]
+# The facade feature keeps the doctest on the user-facing wrapper without
+# forcing hiptensor for DTK builds.
+hiptensor = ["hiprc/hiptensor", "rstsr/hiptensor"]
 # eprintln the planned entry/plan choice per launch (hot-path debug only)
 launch_trace = []
 # CPU reference device interop (DeviceFaer <-> DeviceHip conversions).

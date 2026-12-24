@@ -52,8 +52,8 @@
 //! `BLOCK = 256`, `MAX_SEARCH_BLOCKS = 4096`, grid-stride; worst-case cost is
 //! `O(n2 * log2(n1 + 1))` comparisons in one launch, correctness-first with no throughput claim.
 //! With `alloc_trace`, a returned success or empty call leaves one live buffer (the output) and a
-//! validation error leaves zero; the optional sorter and metadata are transient and released
-//! after enqueue.
+//! validation error leaves zero; the optional sorter and metadata are transient and their logical
+//! lifetime ends after enqueue, while physical release is backend-defined.
 
 use core::mem::MaybeUninit;
 

@@ -119,6 +119,38 @@ pub(crate) const WARP_MASK_DEF: &str = "typedef unsigned int RSTSR_WARP_MASK_T;\
 pub(crate) const WARP_MASK_DEF: &str =
     "typedef unsigned long long RSTSR_WARP_MASK_T;\n#define RSTSR_WARP_MASK 0xffffffffffffffffull\n";
 
+/// DTK hipRTC compatibility shims that must follow the toolkit headers.
+pub(crate) const DTK_COMPAT_SHIM: &str = r#"
+#ifdef RSTSR_DTK_WARP_SYNC_COMPAT
+// DTK hipRTC omits the preview sync builtins; use the wave intrinsics directly.
+#define __shfl_sync(mask, var, lane) __shfl((var), (lane))
+#define __shfl_down_sync(mask, var, delta) __shfl_down((var), (delta))
+#define __shfl_up_sync(mask, var, delta) __shfl_up((var), (delta))
+#define __activemask() RSTSR_WARP_MASK
+// DTK hipRTC miscompiles narrow integer division even through explicit casts;
+// this non-inlined wide helper keeps the promoted computation.
+__device__ __noinline__ long long rstsr_div_promote(long long x, long long y) { return x / y; }
+#endif
+"#;
+
+/// Platform include section shared by all kernel assemblers: warp mask, toolkit
+/// headers, DTK compatibility shims, then the complex header that consumes them.
+pub(crate) fn include_section(includes: &[&str]) -> String {
+    let mut s = String::from(WARP_MASK_DEF);
+    let (mut toolkit_includes, mut complex_includes): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    for include in includes {
+        if include.contains("@RSTSR_COMPLEX_HEADER@") {
+            complex_includes.push(*include);
+        } else {
+            toolkit_includes.push(*include);
+        }
+    }
+    s.push_str(&crate::kernels::splice_includes(&toolkit_includes));
+    s.push_str(DTK_COMPAT_SHIM);
+    s.push_str(&crate::kernels::splice_includes(&complex_includes));
+    s
+}
+
 const FORMAT_VERSION: u32 = 6;
 
 /// Math helpers shared by elementwise kernels: NumPy-parity remainder
@@ -219,20 +251,31 @@ pub struct KernelKey {
 
 impl KernelKey {
     fn disk_hash(&self) -> u64 {
-        self.disk_hash_with(compile::nvrtc_version())
+        self.disk_hash_with(compile::nvrtc_version(), abi_namespace())
     }
 
-    /// Version seam: production hashes the process NVRTC version, tests
-    /// inject a tag to prove the version participates.
-    fn disk_hash_with(&self, nvrtc: &str) -> u64 {
+    /// Version seam: production hashes the process RTC version and the ABI
+    /// namespace; tests inject both to prove they participate.
+    fn disk_hash_with(&self, nvrtc: &str, abi: &str) -> u64 {
         let mut h = DefaultHasher::new();
         FORMAT_VERSION.hash(&mut h);
+        abi.hash(&mut h);
         nvrtc.hash(&mut h);
         self.source.hash(&mut h);
         self.arch.hash(&mut h);
         self.options.hash(&mut h);
         h.finish()
     }
+}
+
+#[cfg(not(rstsr_hip))]
+fn abi_namespace() -> &'static str {
+    ""
+}
+
+#[cfg(rstsr_hip)]
+fn abi_namespace() -> &'static str {
+    crate::hiprc::ABI_NODE
 }
 
 /// One cached compilation result: PTX text or CUBIN bytes (CUDA), or one
@@ -265,42 +308,80 @@ impl KernelImage {
     }
 }
 
+/// One process-wide resolution of the RTC include path.
+struct RtcIncludeState {
+    dirs: Vec<String>,
+    searched: Vec<String>,
+    hipcc_attempted: bool,
+}
+
+fn push_include_candidate(candidates: &mut Vec<PathBuf>, path: PathBuf) {
+    if !candidates.contains(&path) {
+        candidates.push(path);
+    }
+}
+
 /// RTC search path for the headers our dtype includes need (`cuda_fp16.h` /
 /// `cuda_bf16.h` on CUDA, `hip/hip_fp16.h` / `hip/hip_bf16.h` on HIP; the RTC
 /// front ends have no builtin copy). Resolved once: the paths enter the cache
 /// key, so the lookup must also be cheap.
 fn nvrtc_include_dirs() -> &'static [String] {
-    static DIRS: OnceLock<Vec<String>> = OnceLock::new();
-    DIRS.get_or_init(|| {
+    &rtc_include_state().dirs
+}
+
+fn rtc_include_state() -> &'static RtcIncludeState {
+    static STATE: OnceLock<RtcIncludeState> = OnceLock::new();
+    STATE.get_or_init(|| {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if let Some(p) = std::env::var_os(crate::backend::env_name("INCLUDE")) {
-            candidates.push(PathBuf::from(p));
+            push_include_candidate(&mut candidates, PathBuf::from(p));
         }
         #[cfg(not(rstsr_hip))]
         for key in ["CUDA_HOME", "CUDA_PATH", "CUDA_ROOT", "CUDA_TOOLKIT_ROOT_DIR"] {
             if let Some(p) = std::env::var_os(key) {
-                candidates.push(PathBuf::from(p).join("include"));
+                push_include_candidate(&mut candidates, PathBuf::from(p).join("include"));
             }
         }
-        // [HIP] last resort `/usr/include`: a distro ROCm install may shadow
-        // the toolkit's headers, so the toolkit's own directory comes first
         #[cfg(rstsr_hip)]
         {
+            let family = crate::hiprc::ABI_FAMILY;
+            let root_var = if family == "dtk" { "HIPRC_DTK_ROOT" } else { "HIPRC_ROCM_ROOT" };
+            if let Some(p) = std::env::var_os(root_var) {
+                push_include_candidate(&mut candidates, PathBuf::from(p).join("include"));
+            }
+            if let Some(root) = crate::hiprc::DETECTED_ROOT {
+                push_include_candidate(&mut candidates, PathBuf::from(root).join("include"));
+            }
             for key in ["HIP_PATH", "ROCM_PATH"] {
                 if let Some(p) = std::env::var_os(key) {
-                    candidates.push(PathBuf::from(p).join("include"));
+                    push_include_candidate(&mut candidates, PathBuf::from(p).join("include"));
                 }
             }
-            candidates.push(PathBuf::from("/opt/rocm/include"));
+            let default = if family == "dtk" { "/opt/dtk/include" } else { "/opt/rocm/include" };
+            push_include_candidate(&mut candidates, PathBuf::from(default));
         }
         #[cfg(not(rstsr_hip))]
-        candidates.push(PathBuf::from("/usr/local/cuda/include"));
-        candidates.push(PathBuf::from("/usr/include"));
-        candidates
-            .into_iter()
-            .filter(|d| probe_header(d).is_some_and(|p| p.is_file()))
-            .map(|d| d.to_string_lossy().into_owned())
-            .collect()
+        push_include_candidate(&mut candidates, PathBuf::from("/usr/local/cuda/include"));
+        push_include_candidate(&mut candidates, PathBuf::from("/usr/include"));
+
+        let searched = candidates.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        let search_dirs: Vec<PathBuf> =
+            candidates.into_iter().filter(|d| probe_header(d).is_some_and(|p| p.is_file())).collect();
+        #[cfg(rstsr_hip)]
+        let (dirs, hipcc_attempted) = if search_dirs.is_empty() {
+            let found =
+                hipcc_include_dirs().into_iter().filter(|d| probe_header(d).is_some_and(|p| p.is_file())).collect();
+            (found, true)
+        } else {
+            (search_dirs, false)
+        };
+        #[cfg(not(rstsr_hip))]
+        let (dirs, hipcc_attempted) = (search_dirs, false);
+        RtcIncludeState {
+            dirs: dirs.into_iter().map(|d| d.to_string_lossy().into_owned()).collect(),
+            searched,
+            hipcc_attempted,
+        }
     })
 }
 
@@ -313,6 +394,72 @@ fn probe_header(d: &Path) -> Option<PathBuf> {
 #[cfg(rstsr_hip)]
 fn probe_header(d: &Path) -> Option<PathBuf> {
     Some(d.join("hip").join("hip_fp16.h"))
+}
+
+#[cfg(rstsr_hip)]
+fn parse_hipcc_include_dirs(stderr: &str) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut in_list = false;
+    for line in stderr.lines() {
+        let line = line.trim();
+        if line.contains("#include <...> search starts here:") {
+            in_list = true;
+        } else if in_list {
+            if line == "End of search list." {
+                break;
+            }
+            if !line.is_empty() {
+                dirs.push(PathBuf::from(line));
+            }
+        }
+    }
+    dirs
+}
+
+#[cfg(rstsr_hip)]
+fn hipcc_include_dirs() -> Vec<PathBuf> {
+    let output = match std::process::Command::new("hipcc").args(["-x", "hip", "-E", "-v", "/dev/null"]).output() {
+        Ok(output) if output.status.success() => output,
+        _ => return Vec::new(),
+    };
+    parse_hipcc_include_dirs(&String::from_utf8_lossy(&output.stderr))
+}
+
+#[cfg(not(rstsr_hip))]
+fn rtc_header_names() -> &'static [&'static str] {
+    &["cuda_fp16.h", "cuda_bf16.h"]
+}
+
+#[cfg(rstsr_hip)]
+fn rtc_header_names() -> &'static [&'static str] {
+    &["hip/hip_fp16.h", "hip/hip_bf16.h"]
+}
+
+/// Diagnose a missing dtype header from the already-resolved include state.
+fn header_missing_hint(source: &str) -> Option<String> {
+    let state = rtc_include_state();
+    let missing: Vec<&str> = rtc_header_names()
+        .iter()
+        .copied()
+        .filter(|h| source.contains(&format!("#include <{h}>")))
+        .filter(|h| !state.dirs.iter().any(|d| Path::new(d).join(h).is_file()))
+        .collect();
+    if missing.is_empty() {
+        return None;
+    }
+    let searched = if state.dirs.is_empty() { &state.searched } else { &state.dirs };
+    let fallback = if state.hipcc_attempted {
+        "; a last-resort `hipcc -x hip -E -v /dev/null` include query also found no matching header"
+    } else {
+        ""
+    };
+    Some(format!(
+        "missing RTC header {}; set {} to the toolkit include directory or source the toolkit environment; searched: {}{}",
+        missing.iter().map(|h| format!("`{h}`")).collect::<Vec<_>>().join(", "),
+        crate::backend::env_name("INCLUDE"),
+        searched.join(", "),
+        fallback,
+    ))
 }
 
 /// `RSTSR_CUDA_STRICT_FP=1`: forbid FMA contraction (`-fmad=true` is NVRTC's **default**).
@@ -339,6 +486,10 @@ fn compile_options_with(extra: &[&str], includes: &[String], strict: bool) -> Ve
     let mut opts: Vec<String> = vec!["-std=c++17".into()];
     opts.extend(includes.iter().map(|d| format!("-I{d}")));
     opts.extend(extra.iter().map(|s| s.to_string()));
+    #[cfg(rstsr_hip)]
+    if crate::hiprc::ABI_FAMILY == "dtk" {
+        opts.push("-DRSTSR_DTK_WARP_SYNC_COMPAT".into());
+    }
     opts.push(if strict { "-ffp-contract=off".into() } else { "-ffp-contract=fast".into() });
     opts
 }
@@ -709,18 +860,25 @@ impl CudaOrdinalObj {
     fn compile_now(&self, key: &KernelKey) -> Result<KernelImage> {
         let options: Vec<String> = key.options.split('\u{1}').map(|s| s.to_string()).collect();
         let arch = key.arch.as_str();
+        let header_hint = header_missing_hint(&key.source).map(|hint| format!("; {hint}")).unwrap_or_default();
         #[cfg(not(rstsr_hip))]
         {
             if matches!(key.arch, KernelArch::Cubin(_)) {
                 let cubin = compile::compile_cubin(&key.source, &arch, &options).map_err(|e| {
-                    rstsr_error!(DeviceError, "NVRTC CUBIN compile failed for kernel `{}` ({}): {e}", key.name, arch)
+                    rstsr_error!(
+                        DeviceError,
+                        "NVRTC CUBIN compile failed for kernel `{}` ({}): {e}{header_hint}",
+                        key.name,
+                        arch
+                    )
                 })?;
                 return Ok(KernelImage::Cubin(cubin));
             }
             let arch = arch_static(&arch);
             let opts = CompileOptions { arch: Some(arch), options, ..Default::default() };
-            let ptx = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts)
-                .map_err(|e| rstsr_error!(DeviceError, "NVRTC compile failed for kernel `{}`: {e:?}", key.name))?;
+            let ptx = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts).map_err(|e| {
+                rstsr_error!(DeviceError, "NVRTC compile failed for kernel `{}`: {e:?}{header_hint}", key.name)
+            })?;
             Ok(KernelImage::Ptx(ptx.to_src()))
         }
         // [HIP] hipRTC: one structured-options path; the target arch rides in
@@ -729,8 +887,9 @@ impl CudaOrdinalObj {
         #[cfg(rstsr_hip)]
         {
             let opts = hip_compile_options(options, &arch);
-            let code = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts)
-                .map_err(|e| rstsr_error!(DeviceError, "hipRTC compile failed for kernel `{}`: {e}", key.name))?;
+            let code = cudarc::nvrtc::compile_ptx_with_opts(&key.source, opts).map_err(|e| {
+                rstsr_error!(DeviceError, "hipRTC compile failed for kernel `{}`: {e}{header_hint}", key.name)
+            })?;
             let bytes = match code {
                 Ptx::Bytes(bytes) => bytes,
                 _ => return Err(rstsr_error!(DeviceError, "hipRTC returned a non-binary code object")),
@@ -1271,8 +1430,7 @@ __device__ rstsr_usz rstsr_iter_offset(rstsr_usz lin, int rank,
 /// kernel body.
 pub(crate) fn assemble_source(includes: &[&str], body: &str) -> String {
     let mut s = String::from(CUDA_PRELUDE);
-    s.push_str(WARP_MASK_DEF);
-    s.push_str(&crate::kernels::splice_includes(includes));
+    s.push_str(&include_section(includes));
     let _ = write!(s, "\n{INDEX_HELPER}");
     let _ = write!(s, "\n{MATH_HELPER}");
     let _ = write!(s, "\n{body}");
@@ -1356,6 +1514,30 @@ mod tests {
 
     #[test]
     #[cfg(rstsr_hip)]
+    fn hip_dtk_enables_warp_sync_compat() {
+        let opts = compile_options_with(&[], &[], false);
+        let has_macro = opts.iter().any(|opt| opt == "-DRSTSR_DTK_WARP_SYNC_COMPAT");
+        assert_eq!(has_macro, crate::hiprc::ABI_FAMILY == "dtk", "{opts:?}");
+    }
+
+    #[test]
+    fn dtk_compat_shim_ordering() {
+        for includes in [["#include <hip/hip_fp16.h>", "//@RSTSR_COMPLEX_HEADER@//"], [
+            "//@RSTSR_COMPLEX_HEADER@//",
+            "#include <hip/hip_fp16.h>",
+        ]] {
+            let src = assemble_source(&includes, "int x;");
+            let include = src.find("#include <hip/hip_fp16.h>").expect("include present");
+            let shim = src.find("#ifdef RSTSR_DTK_WARP_SYNC_COMPAT").expect("shim present");
+            let complex = src.find("rstsr_cshfl_down").expect("complex header present");
+            assert!(include < shim, "DTK shim must follow toolkit headers:\n{src}");
+            assert!(shim < complex, "DTK shim must precede the complex header:\n{src}");
+            assert!(src.contains("__shfl_sync"), "sync shim present");
+        }
+    }
+
+    #[test]
+    #[cfg(rstsr_hip)]
     fn hip_options_key_strict_fp_and_include_paths() {
         let includes = vec!["/opt/rocm/include".to_string()];
         let fast = compile_options_with(&[], &includes, false);
@@ -1377,8 +1559,8 @@ mod tests {
             arch: KernelArch::Gfx(1201),
             options: options.join("\u{1}"),
         };
-        assert_ne!(key(&fast).disk_hash_with("1"), key(&strict).disk_hash_with("1"));
-        assert_ne!(key(&fast).disk_hash_with("1"), key(&other_include).disk_hash_with("1"));
+        assert_ne!(key(&fast).disk_hash_with("1", "test"), key(&strict).disk_hash_with("1", "test"));
+        assert_ne!(key(&fast).disk_hash_with("1", "test"), key(&other_include).disk_hash_with("1", "test"));
     }
 
     #[test]
@@ -1464,11 +1646,28 @@ mod tests {
             arch: KernelArch::Cubin(86),
             options: String::new(),
         };
-        assert_ne!(key.disk_hash_with("12.6"), key.disk_hash_with("12.8"));
-        assert_eq!(key.disk_hash_with("12.6"), key.disk_hash_with("12.6"));
+        assert_ne!(key.disk_hash_with("12.6", "test"), key.disk_hash_with("12.8", "test"));
+        assert_eq!(key.disk_hash_with("12.6", "test"), key.disk_hash_with("12.6", "test"));
         let mut other = key.clone();
         other.arch = KernelArch::Ptx(86);
-        assert_ne!(key.disk_hash_with("12.6"), other.disk_hash_with("12.6"));
+        assert_ne!(key.disk_hash_with("12.6", "test"), other.disk_hash_with("12.6", "test"));
+        assert_ne!(key.disk_hash_with("12.6", "rocm-07140"), key.disk_hash_with("12.6", "dtk-26040"));
+    }
+
+    #[test]
+    #[cfg(rstsr_hip)]
+    fn hipcc_include_list_is_parsed() {
+        let stderr = "AMD clang version\n#include <...> search starts here:\n /opt/dtk/include\n /usr/include\nEnd of search list.\n";
+        assert_eq!(parse_hipcc_include_dirs(stderr), vec![
+            PathBuf::from("/opt/dtk/include"),
+            PathBuf::from("/usr/include")
+        ]);
+    }
+
+    #[test]
+    #[cfg(rstsr_hip)]
+    fn cache_namespace_is_the_abi_node() {
+        assert_eq!(abi_namespace(), crate::hiprc::ABI_NODE);
     }
 
     #[test]

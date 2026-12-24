@@ -68,7 +68,8 @@ special real values and half/bf16/complex membership, arbitrary public and raw
 layouts with aliasing and both default orders, size routes and sort-tier
 boundaries, grid-stride and broadcast expansion, direct validation errors and
 precedence with canaries, 0-D/huge-empty/huge-broadcast allocation errors,
-foreign streams with pending producers and alloc-trace witnesses. It is shared
+foreign streams with pending producers (including the long sort tier) and
+alloc-trace witnesses. It is shared
 with the HIP entry.
 
 `test_unique` covers the 17-dtype unique sweep against the CPU serial oracle,
@@ -198,8 +199,8 @@ nonfinite-`A` cell pins the measured path split by device label: measured CUDA
 toolkits route the eight 2x2 matrix and vector cases through the invalid-`S`
 guard (`guard=8`, `info=12`), while measured HIP sends all 20 cases through
 GESVD `info > 0` (`guard=0`, `info=20`); per-case output, poison and error
-assertions stay strict. At the integrated head `entry_develop` lists 524 tests
-(538 with `alloc_trace`), `entry_linalg_cuda` lists 256, `--lib` lists 444 and
+assertions stay strict. At the integrated head `entry_develop` lists 525 tests
+(539 with `alloc_trace`), `entry_linalg_cuda` lists 257, `--lib` lists 445 and
 `--doc` runs 27 doctests.
 
 The symmetric eigensolver files carry no device hook: their cells
@@ -584,7 +585,7 @@ common-run + outer-map plan; `test_vecdot_layout`, `test_reduce_stride0` and
   direct validation/canaries/truncation, compaction and long-sort tiers, roundtrip consistency,
   foreign/pending streams (including complex values/all for both visit orders) and alloc-trace
   witnesses; `--lib` adds 17 `unique` unit tests (11
-  `unique_ops` + 6 kernel rendering/plan tests) in the 444-test run.
+  `unique_ops` + 6 kernel rendering/plan tests) in the 445-test run.
 - `isin` returns a fresh `bool` tensor with `x1`'s shape (offset 0, contiguous in
   the device default order) and treats `x2` as a flat set: `x2`'s shape is
   ignored and there is no broadcasting. It supports the 17 `CudaSortCmp` dtypes
@@ -606,9 +607,9 @@ common-run + outer-map plan; `test_vecdot_layout`, `test_reduce_stride0` and
   before membership; metadata (`16 * (rank + 1)` bytes) is uploaded
   asynchronously and unread operands are not guarded. No host fallback, readback,
   atomics, shared memory, CUB/Thrust or PTX is used. The shared row enables
-  `test_isin` (16 cells); `entry_develop::test_isin` (10 tests, 11 with
+  `test_isin` (16 cells); `entry_develop::test_isin` (11 tests, 12 with
   `alloc_trace`) covers the dtype/layout/route/validation/stream matrix;
-  `--lib` adds 15 `isin` unit tests in the 444-test run.
+  `--lib` adds 15 `isin` unit tests in the 445-test run.
 - Plain `cumulative_sum`/`cumulative_prod` support integer, `f32`/`f64`, and
   `c32`/`c64` inputs, including `include_initial`. Complex parity is claimed for
   ordinary finite, in-range values with explicit component tolerances for

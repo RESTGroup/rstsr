@@ -5,21 +5,102 @@ use crate::compute_mode::is_oom;
 use crate::cublas_wrap::CublasHandle;
 use crate::cusolver_wrap::{handle::new_handle, CusolverHandle};
 use crate::device::DeviceCuda;
-use crate::error::{map_driver_error, map_driver_result};
+use crate::error::{map_driver_error, map_driver_result, map_driver_result_alloc};
 use crate::linalg::poison::PoisonSlot;
+#[cfg(rstsr_hip)]
+use crate::pinned::PinnedBuffer;
 use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
-use cudarc::driver::CudaContext;
-use cudarc::driver::CudaStream;
+use cudarc::driver::{CudaContext, CudaSlice, CudaStream};
 #[cfg(rstsr_hip)]
 #[allow(unused_imports)]
 use hiprc::import_as_cuda as cudarc;
+#[cfg(rstsr_hip)]
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Value the mantissa readback slot is primed with before a verified emulated product. The
 /// documented "emulation not used" value `-1` was never observed to be written, so an untouched
 /// slot is how "the emulation did not run" is recognised.
 pub(crate) const MANTISSA_SENTINEL: i32 = -12345;
+
+/// Maximum bytes of temporary scratch retained per HIP stream.
+#[cfg(rstsr_hip)]
+const TEMP_CACHE_LIMIT_BYTES: usize = 64 << 20;
+/// Soft per-stream budget for reusable pinned metadata upload slots.
+#[cfg(rstsr_hip)]
+const PINNED_UPLOAD_LIMIT_BYTES: usize = 1 << 20;
+
+/// One cached temporary and the generation at which it was returned.
+#[cfg(rstsr_hip)]
+struct CachedTemp {
+    slice: CudaSlice<u8>,
+    generation: u64,
+}
+
+/// Stream-local temporary blocks available for same-stream reuse.
+#[cfg(rstsr_hip)]
+#[derive(Default)]
+struct TempPool {
+    free: BTreeMap<usize, Vec<CachedTemp>>,
+    bytes: usize,
+    generation: u64,
+}
+
+#[cfg(rstsr_hip)]
+impl core::fmt::Debug for TempPool {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("TempPool")
+            .field("cached_bytes", &self.bytes)
+            .field("cached_buffers", &self.free.values().map(Vec::len).sum::<usize>())
+            .finish()
+    }
+}
+
+#[cfg(rstsr_hip)]
+impl TempPool {
+    fn take(&mut self, bytes: usize) -> Option<CudaSlice<u8>> {
+        let size = *self.free.range(bytes..).next().map(|(size, _)| size)?;
+        let slice = self.free.get_mut(&size)?.pop()?.slice;
+        self.bytes -= size;
+        if self.free.get(&size).is_some_and(Vec::is_empty) {
+            self.free.remove(&size);
+        }
+        Some(slice)
+    }
+
+    fn put(&mut self, slice: CudaSlice<u8>) {
+        let bytes = slice.len();
+        self.bytes += bytes;
+        self.generation = self.generation.wrapping_add(1);
+        self.free.entry(bytes).or_default().push(CachedTemp { slice, generation: self.generation });
+    }
+
+    /// Remove cached blocks whose last release is at or before `generation`.
+    ///
+    /// Blocks released after the snapshot are retained: the caller only knows
+    /// that work enqueued before the snapshot has completed.
+    fn drain_through(&mut self, generation: u64) -> Vec<CudaSlice<u8>> {
+        let mut freed = Vec::new();
+        let mut kept = BTreeMap::new();
+        for (bytes, entries) in core::mem::take(&mut self.free) {
+            let mut remaining = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if entry.generation <= generation {
+                    self.bytes -= bytes;
+                    freed.push(entry.slice);
+                } else {
+                    remaining.push(entry);
+                }
+            }
+            if !remaining.is_empty() {
+                kept.insert(bytes, remaining);
+            }
+        }
+        self.free = kept;
+        freed
+    }
+}
 
 /// A CUDA stream of one ordinal. Identity is (handle, context); the device
 /// value's stream participates in `same_device` strictly.
@@ -38,6 +119,13 @@ pub struct CudaStreamObj {
     /// The GEMM workspace of this stream: scratch memory of the cuBLASLt and classic/`cublasGemmEx`
     /// kernels, grow-only and resettable. Two streams never share one.
     gemm_workspace_slot: Mutex<Option<Arc<CudaBuffer<u8>>>>,
+    /// Reusable page-locked staging for DTK metadata uploads. On DTK, a pageable
+    /// HtoD blocks until prior work on its stream finishes; pinned staging avoids that.
+    #[cfg(rstsr_hip)]
+    pinned_uploads: Mutex<Vec<PinnedBuffer<u8>>>,
+    /// Temporary blocks retained for same-stream reuse.
+    #[cfg(rstsr_hip)]
+    temp_pool: Mutex<TempPool>,
     /// The one-element device slot a verified emulated product writes its retained mantissa bit
     /// count into (4 bytes, allocated on first verification only).
     mantissa_readback_slot: Mutex<Option<CudaBuffer<i32>>>,
@@ -100,6 +188,10 @@ impl CudaStreamObj {
             ordinal: ctx.ordinal(),
             cublas_slot: OnceLock::new(),
             gemm_workspace_slot: Mutex::new(None),
+            #[cfg(rstsr_hip)]
+            pinned_uploads: Mutex::new(Vec::new()),
+            #[cfg(rstsr_hip)]
+            temp_pool: Mutex::new(TempPool::default()),
             mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
@@ -113,6 +205,175 @@ impl CudaStreamObj {
         &self.stream
     }
 
+    /// Take the best-fit cached temporary of at least `len` elements.
+    ///
+    /// Same-stream reuse is ordered by HIP: the new kernel is enqueued after
+    /// the previous consumer, so no event is needed.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn take_temp<T>(&self, len: usize) -> Option<CudaBuffer<T>> {
+        let bytes = len.checked_mul(core::mem::size_of::<T>())?;
+        if bytes == 0 {
+            return None;
+        }
+        let slice = self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).take(bytes)?;
+        Some(CudaBuffer::from_raw_slice(slice, len))
+    }
+
+    /// Allocate raw bytes on this stream.
+    ///
+    /// On HIP, an allocation failure synchronizes the stream, reclaims cached
+    /// temporaries, and retries once. The idle-stream cap check is non-blocking.
+    pub(crate) fn alloc_bytes_f(&self, byte_len: usize) -> Result<CudaSlice<u8>> {
+        #[cfg(rstsr_hip)]
+        {
+            self.trim_temp_cache_if_over_limit(TEMP_CACHE_LIMIT_BYTES);
+            let res = unsafe { self.stream.alloc::<u8>(byte_len) };
+            match map_driver_result_alloc(res, byte_len) {
+                Ok(slice) => Ok(slice),
+                Err(err) if is_oom(&err) => {
+                    let generation = self.temp_generation();
+                    map_driver_result(self.stream.synchronize())?;
+                    self.trim_temp_cache_through(generation);
+                    let retry = unsafe { self.stream.alloc::<u8>(byte_len) };
+                    map_driver_result_alloc(retry, byte_len)
+                },
+                Err(err) => Err(err),
+            }
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            let res = unsafe { self.stream.alloc::<u8>(byte_len) };
+            map_driver_result_alloc(res, byte_len)
+        }
+    }
+
+    /// Return a temporary allocation to this stream's cache.
+    #[cfg(rstsr_hip)]
+    pub(crate) fn recycle_temp(&self, slice: CudaSlice<u8>) {
+        if slice.is_empty() {
+            return;
+        }
+        self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).put(slice);
+    }
+
+    /// Snapshot the current cache generation.
+    #[cfg(rstsr_hip)]
+    fn temp_generation(&self) -> u64 {
+        self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// Free cached blocks when the cache is above `limit` and the owner stream is idle.
+    ///
+    /// A busy or gated stream is left untouched; its cache is reclaimed on a
+    /// later idle allocation or the OOM path.
+    #[cfg(rstsr_hip)]
+    fn trim_temp_cache_if_over_limit(&self, limit: usize) {
+        let (generation, bytes) = {
+            let pool = self.temp_pool.lock().unwrap_or_else(|e| e.into_inner());
+            (pool.generation, pool.bytes)
+        };
+        if bytes <= limit || self.stream.query().is_err() {
+            return;
+        }
+        self.trim_temp_cache_through(generation);
+    }
+
+    /// Free cached temporaries released no later than `generation`.
+    #[cfg(rstsr_hip)]
+    fn trim_temp_cache_through(&self, generation: u64) {
+        let cached = self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).drain_through(generation);
+        // Drop outside the lock: slice destruction may issue a HIP free.
+        drop(cached);
+    }
+
+    /// Upload bytes to device memory on this stream.
+    ///
+    /// On DTK, pageable host memory makes the runtime wait for prior stream work,
+    /// which can stall behind a foreign-stream dependency; metadata uploads use a
+    /// reusable pinned slot so the host can continue enqueueing. A failed pinned
+    /// allocation falls back to the pageable copy. Other HIP ABIs and CUDA use
+    /// the plain pageable asynchronous copy. Retained pinned slots are trimmed
+    /// to a soft per-stream budget.
+    pub(crate) fn upload_bytes_async(&self, dst: u64, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        #[cfg(rstsr_hip)]
+        {
+            if crate::hiprc::ABI_FAMILY != "dtk" {
+                return self.upload_bytes_pageable(dst, bytes);
+            }
+            let reused = {
+                let mut pool = self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner());
+                let index = pool
+                    .iter()
+                    .position(|slot| slot.len() >= bytes.len() && slot.event().is_complete_f().unwrap_or(false));
+                index.map(|index| pool.swap_remove(index))
+            };
+            let slot = match reused {
+                Some(slot) => slot,
+                // SAFETY: the prefix copied below is initialized before the DMA reads it.
+                None => match unsafe { PinnedBuffer::<u8>::new_f(self.stream.context(), bytes.len()) } {
+                    Ok(slot) => slot,
+                    Err(_) => return self.upload_bytes_pageable(dst, bytes),
+                },
+            };
+            let ptr = slot.ptr();
+            // SAFETY: `slot` holds at least `bytes.len()` bytes, and the copy initializes them.
+            unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr, bytes.len()) };
+            // SAFETY: the source is the initialized pinned prefix and is live during the call.
+            let src = unsafe { core::slice::from_raw_parts(ptr as *const u8, bytes.len()) };
+            unsafe {
+                map_driver_result(cudarc::driver::result::memcpy_htod_async(dst, src, self.stream.cu_stream()))?;
+            }
+            if let Err(err) = slot.record_f(self.stream.as_ref()) {
+                // The copy may already be in flight; do not free its pinned source.
+                core::mem::forget(slot);
+                return Err(err);
+            }
+            self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+            self.trim_pinned_uploads(PINNED_UPLOAD_LIMIT_BYTES);
+            Ok(())
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            self.upload_bytes_pageable(dst, bytes)
+        }
+    }
+
+    /// Pageable host-to-device copy on this stream.
+    fn upload_bytes_pageable(&self, dst: u64, bytes: &[u8]) -> Result<()> {
+        // SAFETY: the host slice stays valid for the copy; same-stream ordering is
+        // caller-owned.
+        unsafe { map_driver_result(cudarc::driver::result::memcpy_htod_async(dst, bytes, self.stream.cu_stream())) }
+    }
+
+    /// Drop completed pinned slots while the retained bytes exceed `limit`.
+    #[cfg(rstsr_hip)]
+    fn trim_pinned_uploads(&self, limit: usize) {
+        let dropped = {
+            let mut pool = self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner());
+            let mut total: usize = pool.iter().map(|slot| slot.byte_len()).sum();
+            if total <= limit {
+                return;
+            }
+            pool.sort_by_key(|slot| slot.byte_len());
+            let mut keep = Vec::with_capacity(pool.len());
+            let mut dropped = Vec::new();
+            for slot in pool.drain(..) {
+                if total > limit && slot.event().is_complete_f().unwrap_or(false) {
+                    total -= slot.byte_len();
+                    dropped.push(slot);
+                } else {
+                    keep.push(slot);
+                }
+            }
+            *pool = keep;
+            dropped
+        };
+        drop(dropped);
+    }
+
     /// Wrap an existing cudarc stream of the given ordinal (test/interop
     /// helper; production code goes through `CudaOrdinalObj::new`).
     pub fn wrap(ordinal: usize, stream: Arc<CudaStream>) -> Self {
@@ -121,6 +382,10 @@ impl CudaStreamObj {
             ordinal,
             cublas_slot: OnceLock::new(),
             gemm_workspace_slot: Mutex::new(None),
+            #[cfg(rstsr_hip)]
+            pinned_uploads: Mutex::new(Vec::new()),
+            #[cfg(rstsr_hip)]
+            temp_pool: Mutex::new(TempPool::default()),
             mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
@@ -427,5 +692,76 @@ mod tests {
         assert_ne!(h1.cu(), s2.cusolver().unwrap().cu());
         s1.synchronize();
         s2.synchronize();
+    }
+
+    /// Same-stream temporaries are best-fit cached. Synchronization retains
+    /// them, a generation trim keeps post-snapshot releases, and an idle
+    /// over-limit trim reclaims the rest.
+    #[cfg(rstsr_hip)]
+    #[test]
+    fn temp_buffer_is_recycled_per_stream() {
+        if !crate::registry::is_available() {
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
+            return;
+        }
+        let dev = DeviceCuda::default();
+        let stream = Arc::new(CudaStreamObj::new_f(&dev).unwrap());
+
+        let first_ptr = {
+            let buf = crate::buffer::TempBuffer::<u64>::new_f(&stream, 8).unwrap();
+            let ptr = buf.device_ptr() as usize;
+            drop(buf);
+            ptr
+        };
+        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 8 * core::mem::size_of::<u64>());
+        stream.synchronize();
+        assert_eq!(
+            stream.temp_pool.lock().unwrap().bytes,
+            8 * core::mem::size_of::<u64>(),
+            "synchronize must retain cached temporaries"
+        );
+
+        let reused = crate::buffer::TempBuffer::<u64>::new_f(&stream, 4).unwrap();
+        assert_eq!(reused.device_ptr() as usize, first_ptr, "a larger cached block should serve a smaller request");
+        assert_eq!(reused.len(), 4);
+        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0);
+
+        drop(reused);
+        let snapshot = stream.temp_generation();
+        let newer = crate::buffer::TempBuffer::<u64>::new_f(&stream, 16).unwrap();
+        drop(newer);
+        stream.trim_temp_cache_through(snapshot);
+        assert_eq!(
+            stream.temp_pool.lock().unwrap().bytes,
+            16 * core::mem::size_of::<u64>(),
+            "a trim must retain temporaries released after its snapshot"
+        );
+        stream.synchronize();
+        stream.trim_temp_cache_if_over_limit(0);
+        assert_eq!(
+            stream.temp_pool.lock().unwrap().bytes,
+            0,
+            "an idle over-limit trim should reclaim cached temporaries"
+        );
+        stream.synchronize();
+        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0, "synchronize must keep an empty cache empty");
+    }
+
+    #[cfg(rstsr_hip)]
+    #[test]
+    fn pinned_upload_pool_tracks_dtk_and_trims_when_idle() {
+        if !crate::registry::is_available() {
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
+            return;
+        }
+        let dev = DeviceCuda::default();
+        let stream = Arc::new(CudaStreamObj::new_f(&dev).unwrap());
+        let dst = crate::buffer::CudaBuffer::<u8>::new_f(&stream, 16).unwrap();
+        stream.upload_bytes_async(dst.device_ptr() as u64, &[3u8; 16]).unwrap();
+        let expected = usize::from(crate::hiprc::ABI_FAMILY == "dtk");
+        assert_eq!(stream.pinned_uploads.lock().unwrap().len(), expected, "pinned staging is DTK-only");
+        stream.synchronize();
+        stream.trim_pinned_uploads(0);
+        assert!(stream.pinned_uploads.lock().unwrap().is_empty(), "idle pinned slots should trim");
     }
 }

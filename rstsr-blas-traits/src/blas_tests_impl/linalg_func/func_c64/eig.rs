@@ -512,12 +512,14 @@ fn test_eig_docstring() {
     .into_dim::<Ix2>();
     let r = rt::linalg::eig(a.view());
     assert_same_spectrum(host(&r.eigenvalues).raw(), &[c64::new(0.0, 1.0), c64::new(0.0, -1.0)], "rotation");
-    // v(0) = (1, -i) / sqrt(2) or (1, +i) / sqrt(2) for w = ∓i
+    // The vendor solvers may choose any nonzero phase and scale, so only the
+    // phase-invariant ratio v1 / v0 = ∓i is checked (w = ±i).
     for j in 0..2 {
         let (v0, v1) =
             (host_row_major(r.right.as_ref().unwrap())[[0, j]], host_row_major(r.right.as_ref().unwrap())[[1, j]]);
-        assert!((v0.norm() - 2.0f64.sqrt() / 2.0).abs() < 1e-12 && v0.im == 0.0);
-        assert!((v1 - c64::new(0.0, -host_row_major(&r.eigenvalues)[[j]].im) * v0.norm()).norm() < 1e-12);
+        let w = host_row_major(&r.eigenvalues)[[j]];
+        assert!(v0.norm() > 0.0);
+        assert!((v1 / v0 - c64::new(0.0, -w.im.signum())).norm() < 1e-12);
     }
 }
 

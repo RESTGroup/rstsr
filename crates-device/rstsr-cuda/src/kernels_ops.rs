@@ -3,11 +3,8 @@
 //! arrays in element units); copy/gather kernels work in bytes and are
 //! dtype-free, typed kernels generate from `CudaDType::CNAME`.
 
-use crate::buffer::CudaBuffer;
+use crate::buffer::{CudaBuffer, TempBuffer};
 use crate::dtype::{is_int_cname, CudaDType};
-#[cfg(rstsr_hip)]
-#[allow(unused_imports)]
-use hiprc::import_as_cuda as cudarc;
 
 /// `&mut CudaBuffer<TA> -> &mut CudaBuffer<TC>` after a TypeId equality check.
 ///
@@ -16,7 +13,6 @@ use hiprc::import_as_cuda as cudarc;
 unsafe fn transmute_ref_cross_mut<TA, TC>(b: &mut CudaBuffer<TA>) -> &mut CudaBuffer<TC> {
     &mut *(b as *mut CudaBuffer<TA> as *mut CudaBuffer<TC>)
 }
-use crate::error::map_driver_result;
 use crate::kernel::{assemble_source, make_key, order_input, order_output, FlatLaunch, BLOCK};
 use crate::prelude_dev::*;
 use std::sync::{Arc, OnceLock};
@@ -632,12 +628,8 @@ pub(crate) fn gather_to_host<T: Copy>(device: &DeviceCuda, raw: &CudaBuffer<T>, 
     // staging: upload the index list, run the gather, download the values
     let idx_bytes: Vec<u8> = indices.iter().flat_map(|i| (*i as u64).to_ne_bytes()).collect();
     let mut scratch = CudaBuffer::<u8>::new_f(exec, idx_bytes.len())?;
-    // SAFETY: upload of `idx_bytes` (host slice, len matches) into the
-    // freshly allocated scratch on the launch stream
-    unsafe {
-        let ptr = scratch.device_ptr_mut() as u64;
-        map_driver_result(cudarc::driver::result::memcpy_htod_async(ptr, &idx_bytes, exec.inner().cu_stream()))?;
-    }
+    // Upload the index list into the freshly allocated scratch.
+    exec.upload_bytes_async(scratch.device_ptr_mut() as u64, &idx_bytes)?;
     let out_len = indices.len() * esz;
     let out_buf = CudaBuffer::<u8>::new_f(exec, out_len)?;
     let launch = FlatLaunch::new(exec, &f, indices.len())
@@ -665,24 +657,18 @@ pub(crate) fn gather_to_host<T: Copy>(device: &DeviceCuda, raw: &CudaBuffer<T>, 
 // /* #region elementwise math kernels */
 /// Device scratch holding the shape/stride arrays of one launch (tiny,
 /// one async upload on the launch stream). Allocated on that stream so the
-/// stream-ordered free lands after the kernel; keep it alive until the
-/// launch is enqueued.
+/// release follows the kernel; on HIP the release returns it to the stream's
+/// temporary cache. Keep it alive until the launch is enqueued.
 pub(crate) struct KernelScratch {
-    buf: CudaBuffer<u8>,
+    buf: TempBuffer<u8>,
 }
 
 impl KernelScratch {
     pub(crate) fn new(exec: &Arc<CudaStreamObj>, bytes: &[u8]) -> Result<Self> {
-        let mut buf = CudaBuffer::<u8>::new_f(exec, bytes.len().max(1))?;
+        let mut buf = TempBuffer::<u8>::new_f(exec, bytes.len().max(1))?;
         if !bytes.is_empty() {
-            let stream = buf.as_bytes().stream().clone();
-            let ptr = buf.device_ptr_mut() as u64;
-            // SAFETY: plain byte upload into the fresh scratch allocation
-            // async upload on the launch stream (same-stream ordering with
-            // the subsequent kernel launch is guaranteed)
-            unsafe {
-                map_driver_result(cudarc::driver::result::memcpy_htod_async(ptr, bytes, stream.cu_stream()))?;
-            }
+            // Upload the layout bytes into the fresh scratch allocation.
+            exec.upload_bytes_async(buf.device_ptr_mut() as u64, bytes)?;
         }
         Ok(Self { buf })
     }

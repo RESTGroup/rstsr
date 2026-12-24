@@ -69,9 +69,12 @@ CUDA and HIP/ROCm are available as optional GPU backends:
   `DeviceHip` and the `rt::hip` API: hipBLAS/hipBLASLt matmul, hipRTC
   elementwise, reduction and cumulative-scan kernels, HIP streams/events,
   pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
-  shares the `rstsr-cuda` implementation through `hiprc 0.2.1` and requires
+  shares the `rstsr-cuda` implementation through `hiprc 0.3.0` and requires
   Rust 1.88 (the rest of the workspace stays at 1.82); running needs the HIP
-  runtime libraries on the loader path. See
+  runtime libraries on the loader path. Both `rstsr` and `rstsr-hip` expose one
+  `rocm-*` / `dtk-*` ABI pin feature per hiprc node; enable at most one, or let
+  hiprc detect it. A DTK build still needs the DTK loader environment, and
+  `hiptensor` is unavailable on DTK. See
   [`crates-device/rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)
   and its
   [support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).

@@ -263,8 +263,10 @@ impl From<bool> for SearchSide {
 /// calls allocate one zero-length-or-`n2` output buffer on the execution
 /// stream, a transient host-sorter upload when a nonempty `sorter` is
 /// supplied, and a transient `16 * (rank + 1)`-byte `LayoutPack` metadata upload only for
-/// nonempty `x2` of rank > 0; both transients are released before return.
-/// `alloc_trace` sees a net live-buffer delta of 1 after a returned success or
+/// nonempty `x2` of rank > 0; neither is held by the call after enqueue. On HIP, the
+/// metadata may remain in the execution stream's temporary cache, while the sorter
+/// upload is released stream-ordered. `alloc_trace` sees a net live-buffer delta of 1
+/// after a returned success or
 /// empty call (the output) and 0 after a validation error. Foreign-stream
 /// inputs are ordered before the launch, and output ownership is recorded on
 /// the execution stream; with a host sorter the upload synchronizes the
