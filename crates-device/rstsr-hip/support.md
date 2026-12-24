@@ -249,6 +249,8 @@ mask for those spellings.
   once per `rstsr-hip` per process; other backends linked in the same process
   carry their own gates, and it is independent of `RSTSR_HIP_LOG` and
   `RSTSR_HIP_GATE`); resolution queries, empty outputs and errors stay silent.
+  On DTK, hipBLASLt rejects the f64 batched probe; the runtime f64 route falls
+  back to hipBLAS, and the shared layout-attribute test uses the f32 path.
 - **Indexing and searching**: `index_select`, `index_put` (duplicate
   destinations keep the last occurrence in the host `indices` list),
   `take_along_axis`, `put_along_axis`, `array_index` (integer and boolean-mask
@@ -344,9 +346,12 @@ guards or launches. The along-axis tensor readback runs on the index storage's
 allocation stream and synchronizes it; the original index buffer is not ordered
 to the execution stream, so a raw foreign-stream producer must order it before
 the call, while direct kernels order their supplied buffers and record outputs
-themselves. Generated-kernel metadata uploads are staged through reusable pinned
-host memory on HIP, so they do not block the host behind a pending foreign-stream
-dependency. The shared `test_indexing` hardware suite exercises both
+themselves. On DTK, generated-kernel metadata uploads are staged through
+reusable pinned host memory so they do not block the host behind a pending
+foreign-stream dependency; other HIP ABIs use the pageable upload path. If a
+pinned allocation fails on DTK, the upload falls back to pageable memory, which
+can block behind a gated stream. Completed pinned slots are trimmed to a soft
+1 MiB per-stream budget. The shared `test_indexing` hardware suite exercises both
 foreign-stream directions on each ordinal, and its alloc-trace witnesses (with
 the `alloc_trace` feature) cover device-allocation ownership of the tensor-level
 entries, including take/put along-axis (whole-buffer readback, transient resolved
@@ -693,8 +698,8 @@ complex first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty,
 direct validation/canaries/truncation, compaction and long-sort tier boundaries,
 roundtrip consistency, foreign/pending streams and alloc-trace witnesses. The
 GPU-free `--lib` suite shares the 17 unique unit tests with CUDA (11 `unique_ops` +
-6 kernel rendering/plan tests) in the measured 395-test default HIP `--lib` run
-(438 with `hiptensor`);
+6 kernel rendering/plan tests) in the measured 397-test default HIP `--lib` run
+(440 with `hiptensor`);
 `test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
 `cargo package` dereferences the shared source and test symlinks: the published crate
 carries regular files for `unique_ops.rs`, `kernels/unique.rs`, `test_unique` and the
@@ -780,11 +785,10 @@ to `MemoryError`, while other driver allocation failures may surface as
 and nonempty `x1` before the membership launch; unread operands (`m == 0` or
 `n1 == 0`) are not guarded. The `x1` metadata upload precedes the `x1` guard;
 gather, sorted storage and metadata scratch stay alive through their enqueue
-gather, sorted storage and metadata scratch stay alive through their enqueue
 and are returned to the execution stream's temporary cache on HIP (see
 *Temporary device scratch cache* for reuse, budget and reclamation). Same-stream
 reuse is ordered by HIP, so no per-temporary `hipFreeAsync` or retirement event
-is issued.
+is issued for those converted buffers.
 Guard events stay alive through their enqueue and are released when dropped.
 With `alloc_trace`, the live-buffer delta is 1 after a successful or empty call
 returns and 0 after a validation error.
@@ -802,7 +806,7 @@ with aliasing and both orders, size routes and sort-tier boundaries, direct
 validation order/errors/canaries, 0-D/huge-empty/huge-broadcast allocation
 errors, foreign streams with pending producers (including the long sort tier)
 and alloc-trace witnesses. The GPU-free `--lib` suite shares the 15 `isin` unit
-tests with CUDA in the measured 395-test default HIP `--lib` run (438 with
+tests with CUDA in the measured 397-test default HIP `--lib` run (440 with
 `hiptensor`).
 
 ## Compute policies on HIP
@@ -901,8 +905,9 @@ the info-style `InvalidValue`; exact per-case HIP `info` values are
 toolkit-dependent and not pinned.
 
 Measured DTK nonfinite-`A` behavior on the tested DTK 26.04-rc4 / HCU `gfx936`
-configuration: all 20 cases took the guard path (`guard=20`, `info=0`), with the
-same default poison and `linalg_check_info` error semantics. The shared test
+configuration: all 20 cases took the guard path (`guard=20`, `info=0`).
+Default calls record no poison, and `linalg_check_info` raises the guard-style
+`InvalidValue` (`info = 0`), not the GESVD info-style error. The shared test
 selects the expected split from `crate::ABI_FAMILY`.
 
 The CUDA-only `test_linalg_lstsq_cuda` large-`m` cell and `test_linalg_policy`

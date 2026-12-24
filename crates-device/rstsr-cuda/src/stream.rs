@@ -27,6 +27,9 @@ pub(crate) const MANTISSA_SENTINEL: i32 = -12345;
 /// Maximum bytes of temporary scratch retained per HIP stream.
 #[cfg(rstsr_hip)]
 const TEMP_CACHE_LIMIT_BYTES: usize = 64 << 20;
+/// Soft per-stream budget for reusable pinned metadata upload slots.
+#[cfg(rstsr_hip)]
+const PINNED_UPLOAD_LIMIT_BYTES: usize = 1 << 20;
 
 /// One cached temporary and the generation at which it was returned.
 #[cfg(rstsr_hip)]
@@ -116,8 +119,8 @@ pub struct CudaStreamObj {
     /// The GEMM workspace of this stream: scratch memory of the cuBLASLt and classic/`cublasGemmEx`
     /// kernels, grow-only and resettable. Two streams never share one.
     gemm_workspace_slot: Mutex<Option<Arc<CudaBuffer<u8>>>>,
-    /// Reusable page-locked staging for metadata uploads. On HIP, a pageable HtoD
-    /// blocks until prior work on its stream finishes; pinned staging avoids that.
+    /// Reusable page-locked staging for DTK metadata uploads. On DTK, a pageable
+    /// HtoD blocks until prior work on its stream finishes; pinned staging avoids that.
     #[cfg(rstsr_hip)]
     pinned_uploads: Mutex<Vec<PinnedBuffer<u8>>>,
     /// Temporary blocks retained for same-stream reuse.
@@ -285,16 +288,21 @@ impl CudaStreamObj {
 
     /// Upload bytes to device memory on this stream.
     ///
-    /// On HIP, pageable host memory makes the runtime wait for prior stream work,
-    /// which can stall behind a foreign-stream dependency. Metadata uploads use a
-    /// reusable pinned slot so the host can continue enqueueing.
-    /// On CUDA this is the plain pageable asynchronous copy.
+    /// On DTK, pageable host memory makes the runtime wait for prior stream work,
+    /// which can stall behind a foreign-stream dependency; metadata uploads use a
+    /// reusable pinned slot so the host can continue enqueueing. A failed pinned
+    /// allocation falls back to the pageable copy. Other HIP ABIs and CUDA use
+    /// the plain pageable asynchronous copy. Retained pinned slots are trimmed
+    /// to a soft per-stream budget.
     pub(crate) fn upload_bytes_async(&self, dst: u64, bytes: &[u8]) -> Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
         #[cfg(rstsr_hip)]
         {
+            if crate::hiprc::ABI_FAMILY != "dtk" {
+                return self.upload_bytes_pageable(dst, bytes);
+            }
             let reused = {
                 let mut pool = self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner());
                 let index = pool
@@ -305,7 +313,10 @@ impl CudaStreamObj {
             let slot = match reused {
                 Some(slot) => slot,
                 // SAFETY: the prefix copied below is initialized before the DMA reads it.
-                None => unsafe { PinnedBuffer::<u8>::new_f(self.stream.context(), bytes.len())? },
+                None => match unsafe { PinnedBuffer::<u8>::new_f(self.stream.context(), bytes.len()) } {
+                    Ok(slot) => slot,
+                    Err(_) => return self.upload_bytes_pageable(dst, bytes),
+                },
             };
             let ptr = slot.ptr();
             // SAFETY: `slot` holds at least `bytes.len()` bytes, and the copy initializes them.
@@ -321,14 +332,46 @@ impl CudaStreamObj {
                 return Err(err);
             }
             self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner()).push(slot);
+            self.trim_pinned_uploads(PINNED_UPLOAD_LIMIT_BYTES);
             Ok(())
         }
         #[cfg(not(rstsr_hip))]
         {
-            // SAFETY: the host slice stays valid for the copy; same-stream ordering is
-            // caller-owned.
-            unsafe { map_driver_result(cudarc::driver::result::memcpy_htod_async(dst, bytes, self.stream.cu_stream())) }
+            self.upload_bytes_pageable(dst, bytes)
         }
+    }
+
+    /// Pageable host-to-device copy on this stream.
+    fn upload_bytes_pageable(&self, dst: u64, bytes: &[u8]) -> Result<()> {
+        // SAFETY: the host slice stays valid for the copy; same-stream ordering is
+        // caller-owned.
+        unsafe { map_driver_result(cudarc::driver::result::memcpy_htod_async(dst, bytes, self.stream.cu_stream())) }
+    }
+
+    /// Drop completed pinned slots while the retained bytes exceed `limit`.
+    #[cfg(rstsr_hip)]
+    fn trim_pinned_uploads(&self, limit: usize) {
+        let dropped = {
+            let mut pool = self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner());
+            let mut total: usize = pool.iter().map(|slot| slot.byte_len()).sum();
+            if total <= limit {
+                return;
+            }
+            pool.sort_by_key(|slot| slot.byte_len());
+            let mut keep = Vec::with_capacity(pool.len());
+            let mut dropped = Vec::new();
+            for slot in pool.drain(..) {
+                if total > limit && slot.event().is_complete_f().unwrap_or(false) {
+                    total -= slot.byte_len();
+                    dropped.push(slot);
+                } else {
+                    keep.push(slot);
+                }
+            }
+            *pool = keep;
+            dropped
+        };
+        drop(dropped);
     }
 
     /// Wrap an existing cudarc stream of the given ordinal (test/interop
@@ -702,5 +745,23 @@ mod tests {
         );
         stream.synchronize();
         assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0, "synchronize must keep an empty cache empty");
+    }
+
+    #[cfg(rstsr_hip)]
+    #[test]
+    fn pinned_upload_pool_tracks_dtk_and_trims_when_idle() {
+        if !crate::registry::is_available() {
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
+            return;
+        }
+        let dev = DeviceCuda::default();
+        let stream = Arc::new(CudaStreamObj::new_f(&dev).unwrap());
+        let dst = crate::buffer::CudaBuffer::<u8>::new_f(&stream, 16).unwrap();
+        stream.upload_bytes_async(dst.device_ptr() as u64, &[3u8; 16]).unwrap();
+        let expected = usize::from(crate::hiprc::ABI_FAMILY == "dtk");
+        assert_eq!(stream.pinned_uploads.lock().unwrap().len(), expected, "pinned staging is DTK-only");
+        stream.synchronize();
+        stream.trim_pinned_uploads(0);
+        assert!(stream.pinned_uploads.lock().unwrap().is_empty(), "idle pinned slots should trim");
     }
 }

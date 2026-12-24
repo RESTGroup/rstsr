@@ -242,7 +242,7 @@ on f32/f64, GESVD rule-gate refusals for `Reduced(Tf32)`, `Emulated`,
 and no-poison assertions. Refusals are named `UnImplemented` errors before any
 vendor call. At this head `entry_develop` lists 433 tests by default (437 with
 `hiptensor`, 447 with `alloc_trace`, 451 with both), covering the shared cells
-and the HIP-owned policy test; `--lib` lists 395 tests by default (438 with
+and the HIP-owned policy test; `--lib` lists 397 tests by default (440 with
 `hiptensor`) and `--doc` runs 14 doctests.
 
 Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
@@ -255,9 +255,10 @@ vector cases that measured CUDA toolkits route through the invalid-`S` guard
 unchanged.
 
 Measured DTK nonfinite-`A` behavior on the tested DTK 26.04-rc4 / HCU `gfx936`
-configuration: all 20 cases took the guard path (`guard=20`, `info=0`), with the
-same default poison and info-style error semantics. The shared cell selects the
-expected split from `crate::ABI_FAMILY`.
+configuration: all 20 cases took the guard path (`guard=20`, `info=0`). Default
+calls record no poison, and `linalg_check_info` raises the guard-style
+`InvalidValue` (`info = 0`), not the GESVD info-style error. The shared cell
+selects the expected split from `crate::ABI_FAMILY`.
 
 `test_linalg_lstsq_cuda` (the `2^23 + 1`-row default-clamp cell) and
 `test_linalg_policy` (the deterministic second-family no-rollback partial
@@ -571,8 +572,8 @@ returned outputs. Input ordering delays the count readback; foreign output strea
 do not block the call. With `alloc_trace`, returned calls keep 1/2/2/4 output buffers live
 for `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` and errors leave
 the baseline count. The GPU-free suite shares the 17 unique unit tests with CUDA
-(11 `unique_ops` + 6 kernel rendering/plan tests) in the measured 395-test
-default HIP `--lib` run (438 with `hiptensor`); `test_set_custom` remains
+(11 `unique_ops` + 6 kernel rendering/plan tests) in the measured 397-test
+default HIP `--lib` run (440 with `hiptensor`); `test_set_custom` remains
 CPU-only (`i128`/`u128` and custom
 `PartialEq`).
 
@@ -616,7 +617,7 @@ aliasing and both default orders, size routes and sort-tier boundaries,
 validation order/errors/canaries, huge-empty/huge-broadcast allocation errors,
 foreign streams with pending producers (including the long sort tier) and
 alloc-trace witnesses. The GPU-free suite shares the 15 `isin` unit tests with
-CUDA in the measured 395-test default HIP `--lib` run (438 with `hiptensor`).
+CUDA in the measured 397-test default HIP `--lib` run (440 with `hiptensor`).
 The DTK host-blocking regression is kept in the shared
 `entry_develop::test_isin` G-family rather than `tests_issues` because it
 asserts the cross-backend pending-producer contract; it passes on ROCm/CUDA and
@@ -629,6 +630,8 @@ On HIP, the classic typed GEMM and `cublasGemmEx` routes request and use zero us
 `GemmEx` result (the last K term is dropped after an earlier 1D call), so the driver resolution
 reports the zero workspace for classic/`GemmEx`. `entry_develop` checks the reported requirement
 and the original `cho_factor` / fingerprint / upper-residual sequence.
+On DTK, hipBLASLt rejects the f64 batched probe; the runtime f64 route falls
+back to hipBLAS, and the shared layout-attribute test uses its f32 path.
 
 ## Two-GPU tests
 

@@ -78,16 +78,6 @@ mod compile;
 
 /// Shared CUDA C prelude: fixed-width names, complex pairs, IEEE helpers.
 pub(crate) const CUDA_PRELUDE: &str = r#"
-#ifdef RSTSR_DTK_WARP_SYNC_COMPAT
-// DTK hipRTC omits the preview sync builtins; use the wave intrinsics directly.
-#define __shfl_sync(mask, var, lane) __shfl((var), (lane))
-#define __shfl_down_sync(mask, var, delta) __shfl_down((var), (delta))
-#define __shfl_up_sync(mask, var, delta) __shfl_up((var), (delta))
-#define __activemask() RSTSR_WARP_MASK
-// DTK hipRTC miscompiles narrow integer division even through explicit casts;
-// this non-inlined wide helper keeps the promoted computation.
-__device__ __noinline__ long long rstsr_div_promote(long long x, long long y) { return x / y; }
-#endif
 typedef signed char rstsr_i8; typedef short rstsr_i16; typedef int rstsr_i32;
 typedef long long rstsr_i64; typedef long long rstsr_isz;
 typedef unsigned char rstsr_u8; typedef unsigned short rstsr_u16; typedef unsigned int rstsr_u32;
@@ -128,6 +118,38 @@ pub(crate) const WARP_MASK_DEF: &str = "typedef unsigned int RSTSR_WARP_MASK_T;\
 #[cfg(rstsr_hip)]
 pub(crate) const WARP_MASK_DEF: &str =
     "typedef unsigned long long RSTSR_WARP_MASK_T;\n#define RSTSR_WARP_MASK 0xffffffffffffffffull\n";
+
+/// DTK hipRTC compatibility shims that must follow the toolkit headers.
+pub(crate) const DTK_COMPAT_SHIM: &str = r#"
+#ifdef RSTSR_DTK_WARP_SYNC_COMPAT
+// DTK hipRTC omits the preview sync builtins; use the wave intrinsics directly.
+#define __shfl_sync(mask, var, lane) __shfl((var), (lane))
+#define __shfl_down_sync(mask, var, delta) __shfl_down((var), (delta))
+#define __shfl_up_sync(mask, var, delta) __shfl_up((var), (delta))
+#define __activemask() RSTSR_WARP_MASK
+// DTK hipRTC miscompiles narrow integer division even through explicit casts;
+// this non-inlined wide helper keeps the promoted computation.
+__device__ __noinline__ long long rstsr_div_promote(long long x, long long y) { return x / y; }
+#endif
+"#;
+
+/// Platform include section shared by all kernel assemblers: warp mask, toolkit
+/// headers, DTK compatibility shims, then the complex header that consumes them.
+pub(crate) fn include_section(includes: &[&str]) -> String {
+    let mut s = String::from(WARP_MASK_DEF);
+    let (mut toolkit_includes, mut complex_includes): (Vec<&str>, Vec<&str>) = (Vec::new(), Vec::new());
+    for include in includes {
+        if include.contains("@RSTSR_COMPLEX_HEADER@") {
+            complex_includes.push(*include);
+        } else {
+            toolkit_includes.push(*include);
+        }
+    }
+    s.push_str(&crate::kernels::splice_includes(&toolkit_includes));
+    s.push_str(DTK_COMPAT_SHIM);
+    s.push_str(&crate::kernels::splice_includes(&complex_includes));
+    s
+}
 
 const FORMAT_VERSION: u32 = 6;
 
@@ -1408,8 +1430,7 @@ __device__ rstsr_usz rstsr_iter_offset(rstsr_usz lin, int rank,
 /// kernel body.
 pub(crate) fn assemble_source(includes: &[&str], body: &str) -> String {
     let mut s = String::from(CUDA_PRELUDE);
-    s.push_str(WARP_MASK_DEF);
-    s.push_str(&crate::kernels::splice_includes(includes));
+    s.push_str(&include_section(includes));
     let _ = write!(s, "\n{INDEX_HELPER}");
     let _ = write!(s, "\n{MATH_HELPER}");
     let _ = write!(s, "\n{body}");
@@ -1497,6 +1518,22 @@ mod tests {
         let opts = compile_options_with(&[], &[], false);
         let has_macro = opts.iter().any(|opt| opt == "-DRSTSR_DTK_WARP_SYNC_COMPAT");
         assert_eq!(has_macro, crate::hiprc::ABI_FAMILY == "dtk", "{opts:?}");
+    }
+
+    #[test]
+    fn dtk_compat_shim_ordering() {
+        for includes in [["#include <hip/hip_fp16.h>", "//@RSTSR_COMPLEX_HEADER@//"], [
+            "//@RSTSR_COMPLEX_HEADER@//",
+            "#include <hip/hip_fp16.h>",
+        ]] {
+            let src = assemble_source(&includes, "int x;");
+            let include = src.find("#include <hip/hip_fp16.h>").expect("include present");
+            let shim = src.find("#ifdef RSTSR_DTK_WARP_SYNC_COMPAT").expect("shim present");
+            let complex = src.find("rstsr_cshfl_down").expect("complex header present");
+            assert!(include < shim, "DTK shim must follow toolkit headers:\n{src}");
+            assert!(shim < complex, "DTK shim must precede the complex header:\n{src}");
+            assert!(src.contains("__shfl_sync"), "sync shim present");
+        }
     }
 
     #[test]

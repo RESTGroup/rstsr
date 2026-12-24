@@ -1036,8 +1036,7 @@ fn render_combine(op: UnaryOp, acc: &AccSpec, name: &str, tout: &str, warp: bool
 
 fn assemble(includes: &[&str], body: &str) -> String {
     let mut s = String::from(crate::kernel::CUDA_PRELUDE);
-    s.push_str(crate::kernel::WARP_MASK_DEF);
-    s.push_str(&super::splice_includes(includes));
+    s.push_str(&crate::kernel::include_section(includes));
     let _ = write!(s, "\n{body}");
     s
 }

@@ -1255,9 +1255,9 @@ fn nonfinite_a_default_and_checked_paths() {
     }
     eprintln!("nonfinite A paths on this run: guard={guard_cases} gesvd-info={info_cases}");
     let expected_split = match (crate::DEVICE_LABEL, crate::ABI_FAMILY) {
-        ("cuda", _) => (8usize, 12usize),
+        ("cuda", "cuda") => (8usize, 12usize),
         ("hip", "dtk") => (20usize, 0usize),
-        ("hip", _) => (0usize, 20usize),
+        ("hip", "rocm") => (0usize, 20usize),
         (label, family) => panic!("nonfinite-A path split is unmeasured for device {label:?} ABI {family:?}"),
     };
     assert_eq!(

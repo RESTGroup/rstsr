@@ -73,8 +73,7 @@ __device__ rstsr_isz rstsr_plan_offset_n(int lin, rstsr_plan_n p) {
 /// keeps one source shape per family).
 fn assemble_planned(includes: &[&str], entries: &str) -> String {
     let mut s = String::from(crate::kernel::CUDA_PRELUDE);
-    s.push_str(crate::kernel::WARP_MASK_DEF);
-    s.push_str(&super::splice_includes(includes));
+    s.push_str(&crate::kernel::include_section(includes));
     let _ = write!(s, "\n{PLAN_HELPER}\n{PLAN_HELPER_N}\n{}\n{entries}", crate::kernel::MATH_HELPER);
     s
 }

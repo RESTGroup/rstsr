@@ -145,15 +145,7 @@ pub(crate) fn neg(tc: &str, x: &str) -> String {
     format!("(-{x})")
 }
 
-/// Binary arithmetic expression for `x op y` computed from `tx`/`ty` and stored as `tc`.
-///
-/// Integer division by zero yields 0 (NumPy; the CPU reference device panics
-/// on Rust's `/`). Signed division guards the computation-width minimum before
-/// `MIN / -1`; the minimum arm converts the dividend to the output type.
-/// Signed-char/short minimum arms apply only when both operands and the output
-/// are that same type; wider outputs use C integer promotion.
-/// Direct mixed-output signed narrowing remains C++17 implementation-defined;
-/// unsigned destinations use modulo and float destinations use floating conversion rules.
+/// Whether DTK hipRTC needs the wide division helper.
 fn use_dtk_div_promote() -> bool {
     #[cfg(rstsr_hip)]
     {
@@ -165,6 +157,15 @@ fn use_dtk_div_promote() -> bool {
     }
 }
 
+/// Binary arithmetic expression for `x op y` computed from `tx`/`ty` and stored as `tc`.
+///
+/// Integer division by zero yields 0 (NumPy; the CPU reference device panics
+/// on Rust's `/`). Signed division guards the computation-width minimum before
+/// `MIN / -1`; the minimum arm converts the dividend to the output type.
+/// Signed-char/short minimum arms apply only when both operands and the output
+/// are that same type; wider outputs use C integer promotion.
+/// Direct mixed-output signed narrowing remains C++17 implementation-defined;
+/// unsigned destinations use modulo and float destinations use floating conversion rules.
 pub(crate) fn arith_bin(op: char, tx: &str, ty: &str, tc: &str, x: &str, y: &str) -> String {
     if op == '/' && is_int_cname(tx) && is_int_cname(ty) {
         // C promotes small integer operands to int. Spell the promotion out so

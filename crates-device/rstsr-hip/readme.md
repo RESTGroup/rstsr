@@ -22,10 +22,11 @@ documented capability refusals.
 - The generated-kernel target is the device's native `gfx<N>` code object (hipRTC emits `.hsaco`,
   never PTX); the cache lives under `<XDG cache>/rstsr/hip/`.
 
-The tested configuration is two AMD Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP
-7.17; other hardware and ROCm releases are covered only by hiprc's ABI compatibility and are not
-validated. The authoritative support statement — versions, features, environment variables,
-policies, and every current refusal — is [`support.md`](support.md).
+The tested configurations are two AMD Radeon RX 9070 GPUs (`gfx1201`) on ROCm core 10.2 / HIP
+7.17 and a Hygon DCU (`gfx936`) on DTK 26.04-rc4; other hardware and toolkit releases are covered
+only by hiprc's ABI compatibility and are not validated. The authoritative support statement —
+versions, features, environment variables, policies, and every current refusal — is
+[`support.md`](support.md).
 
 **Run every HIP test with `--test-threads=1`, on every host** — all device-crate tests, CPU
 BLAS included, are single-threaded. Pass the flag to `--lib`, `--doc`, filtered tests, release
