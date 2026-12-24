@@ -1509,6 +1509,83 @@ fn test_isin_pending_producers_and_g3() {
     }
 }
 
+/// The long sort tier allocates keys and positions scratch before the membership
+/// launch. Those temporaries must not reintroduce a host-blocking driver free
+/// while the execution stream is gated by a pending foreign producer.
+#[test]
+fn test_isin_long_sort_pending_producer() {
+    require_device!();
+    let d1 = DeviceCuda::new(0);
+    let d2 = d1.new_stream_f().unwrap();
+
+    // Warm the long-tier sort and membership kernels outside the watchdog.
+    {
+        let warm_x1 = rt::asarray((vec![10i32, 20, 30, 513], &d1));
+        let warm_x2 = rt::arange((513i32, &d1));
+        let warm =
+            direct_isin_raw(&d2, warm_x1.raw(), warm_x1.layout(), warm_x2.raw(), warm_x2.layout(), false).unwrap().0;
+        d1.synchronize();
+        d2.synchronize();
+        assert_eq!(host_logical(&warm), vec![true, true, true, false]);
+    }
+
+    let x1: Tensor<i32, _> = rt::zeros(([4usize], &d1));
+    let fresh_x1 = rt::asarray((vec![10i32, 20, 30, 513], &d1));
+    let x2: Tensor<i32, _> = rt::zeros(([513usize], &d1));
+    let fresh_x2 = rt::arange((513i32, &d1));
+    let x1_ptr = x1.storage().raw().device_ptr() as u64;
+    let x2_ptr = x2.storage().raw().device_ptr() as u64;
+    let fresh_x1_ptr = fresh_x1.storage().raw().device_ptr() as u64;
+    let fresh_x2_ptr = fresh_x2.storage().raw().device_ptr() as u64;
+    d1.synchronize();
+
+    let flag = Arc::new(AtomicBool::new(false));
+    let release = hold_isin_stream_until_release(&d1, flag.clone());
+    unsafe {
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(
+            x1_ptr,
+            fresh_x1_ptr,
+            4 * std::mem::size_of::<i32>(),
+            d1.stream().inner().cu_stream(),
+        )
+        .unwrap();
+        crate::backend::cudarc::driver::result::memcpy_dtod_async(
+            x2_ptr,
+            fresh_x2_ptr,
+            513 * std::mem::size_of::<i32>(),
+            d1.stream().inner().cu_stream(),
+        )
+        .unwrap();
+    }
+
+    let returned = Arc::new(AtomicBool::new(false));
+    let (timed_out, watchdog) = spawn_isin_watchdog(flag.clone(), returned.clone());
+    let l1 = x1.layout().clone();
+    let l2 = x2.layout().clone();
+    let (result, _) = direct_isin_raw(&d2, x1.raw(), &l1, x2.raw(), &l2, false).unwrap();
+    returned.store(true, Ordering::SeqCst);
+    watchdog.join().unwrap();
+    assert!(!timed_out.load(Ordering::SeqCst), "long-sort isin blocked on a pending producer");
+    assert!(Arc::ptr_eq(result.device().stream(), d2.stream()), "long-sort output not on d2");
+
+    let probe = d2.ordinal_obj().context().new_event(None).unwrap();
+    probe.record(d2.stream().inner()).unwrap();
+    let deadline = Instant::now() + Duration::from_millis(50);
+    while !probe.try_is_complete().unwrap() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let ran_before_release = probe.try_is_complete().unwrap();
+    drop(release);
+    d1.synchronize();
+    d2.synchronize();
+    drop(x1);
+    drop(x2);
+    drop(fresh_x1);
+    drop(fresh_x2);
+    assert!(!ran_before_release, "long-sort isin ran before pending producers released");
+    assert_eq!(host_logical(&result), vec![true, true, true, false]);
+}
+
 #[cfg(feature = "alloc_trace")]
 #[test]
 fn test_isin_churn_and_alloc() {

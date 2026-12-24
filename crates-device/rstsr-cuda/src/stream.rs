@@ -11,11 +11,14 @@ use crate::linalg::poison::PoisonSlot;
 use crate::pinned::PinnedBuffer;
 use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
-use cudarc::driver::CudaContext;
-use cudarc::driver::CudaStream;
+#[cfg(rstsr_hip)]
+use cudarc::driver::CudaSlice;
+use cudarc::driver::{CudaContext, CudaStream};
 #[cfg(rstsr_hip)]
 #[allow(unused_imports)]
 use hiprc::import_as_cuda as cudarc;
+#[cfg(rstsr_hip)]
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Value the mantissa readback slot is primed with before a verified emulated product. The
@@ -23,17 +26,74 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 /// slot is how "the emulation did not run" is recognised.
 pub(crate) const MANTISSA_SENTINEL: i32 = -12345;
 
-/// A device allocation whose free must wait for the retirement event.
+/// One cached temporary and the generation at which it was returned.
 #[cfg(rstsr_hip)]
-struct DeferredDrop {
-    event: CudaEvent,
-    _payload: Box<dyn core::any::Any + Send>,
+struct CachedTemp {
+    slice: CudaSlice<u8>,
+    generation: u64,
+}
+
+/// Stream-local temporary blocks available for same-stream reuse.
+#[cfg(rstsr_hip)]
+#[derive(Default)]
+struct TempPool {
+    free: HashMap<usize, Vec<CachedTemp>>,
+    bytes: usize,
+    generation: u64,
 }
 
 #[cfg(rstsr_hip)]
-impl core::fmt::Debug for DeferredDrop {
+impl core::fmt::Debug for TempPool {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("DeferredDrop").field("event", &self.event).finish_non_exhaustive()
+        f.debug_struct("TempPool")
+            .field("cached_bytes", &self.bytes)
+            .field("cached_buffers", &self.free.values().map(Vec::len).sum::<usize>())
+            .finish()
+    }
+}
+
+#[cfg(rstsr_hip)]
+impl TempPool {
+    fn take(&mut self, bytes: usize) -> Option<CudaSlice<u8>> {
+        let slice = self.free.get_mut(&bytes)?.pop()?.slice;
+        self.bytes -= bytes;
+        if self.free.get(&bytes).is_some_and(Vec::is_empty) {
+            self.free.remove(&bytes);
+        }
+        Some(slice)
+    }
+
+    fn put(&mut self, slice: CudaSlice<u8>) {
+        let bytes = slice.len();
+        self.bytes += bytes;
+        self.generation = self.generation.wrapping_add(1);
+        self.free.entry(bytes).or_default().push(CachedTemp { slice, generation: self.generation });
+    }
+
+    /// Remove cached blocks whose last release is at or before `generation`.
+    ///
+    /// Blocks released after the snapshot may still have queued work that was
+    /// enqueued after `synchronize` started; retaining them avoids a concurrent
+    /// trim freeing memory used by a later launch.
+    fn drain_through(&mut self, generation: u64) -> Vec<CudaSlice<u8>> {
+        let mut freed = Vec::new();
+        let mut kept = HashMap::new();
+        for (bytes, entries) in core::mem::take(&mut self.free) {
+            let mut remaining = Vec::with_capacity(entries.len());
+            for entry in entries {
+                if entry.generation <= generation {
+                    self.bytes -= bytes;
+                    freed.push(entry.slice);
+                } else {
+                    remaining.push(entry);
+                }
+            }
+            if !remaining.is_empty() {
+                kept.insert(bytes, remaining);
+            }
+        }
+        self.free = kept;
+        freed
     }
 }
 
@@ -58,10 +118,9 @@ pub struct CudaStreamObj {
     /// blocks until prior work on its stream finishes; pinned staging avoids that.
     #[cfg(rstsr_hip)]
     pinned_uploads: Mutex<Vec<PinnedBuffer<u8>>>,
-    /// Allocations retired on this stream, freed once their event completes and
-    /// the stream is idle.
+    /// Temporary blocks retained for same-stream reuse.
     #[cfg(rstsr_hip)]
-    deferred_drops: Mutex<Vec<DeferredDrop>>,
+    temp_pool: Mutex<TempPool>,
     /// The one-element device slot a verified emulated product writes its retained mantissa bit
     /// count into (4 bytes, allocated on first verification only).
     mantissa_readback_slot: Mutex<Option<CudaBuffer<i32>>>,
@@ -127,7 +186,7 @@ impl CudaStreamObj {
             #[cfg(rstsr_hip)]
             pinned_uploads: Mutex::new(Vec::new()),
             #[cfg(rstsr_hip)]
-            deferred_drops: Mutex::new(Vec::new()),
+            temp_pool: Mutex::new(TempPool::default()),
             mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
@@ -141,55 +200,40 @@ impl CudaStreamObj {
         &self.stream
     }
 
-    /// Retire an allocation after the work enqueued on this stream so far.
+    /// Take a cached temporary of exactly `len` elements from this stream.
     ///
-    /// On HIP the allocation is freed only after its retirement event completes
-    /// and the stream is idle, avoiding a host-blocking `hipFreeAsync` while a
-    /// producer wait gates the stream. Other backends drop it immediately.
+    /// Same-stream reuse is ordered by HIP: the new kernel is enqueued after
+    /// the previous consumer, so no event is needed.
     #[cfg(rstsr_hip)]
-    pub(crate) fn defer_drop<T: Send + 'static>(&self, value: T) -> Result<()> {
-        let event = self
-            .stream
-            .context()
-            .new_event(Some(crate::event::new_event_flags(cudarc::driver::sys::CUevent_flags::CU_EVENT_DISABLE_TIMING)))
-            .map_err(map_driver_error)?;
-        let event = CudaEvent::new(event);
-        event.record_f(self)?;
-        self.deferred_drops
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(DeferredDrop { event, _payload: Box::new(value) });
-        Ok(())
+    pub(crate) fn take_temp<T>(&self, len: usize) -> Option<CudaBuffer<T>> {
+        let bytes = len.checked_mul(core::mem::size_of::<T>())?;
+        if bytes == 0 {
+            return None;
+        }
+        let slice = self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).take(bytes)?;
+        Some(CudaBuffer::from_raw_slice(slice, len))
     }
 
-    /// On non-HIP backends, retire immediately.
-    #[cfg(not(rstsr_hip))]
-    pub(crate) fn defer_drop<T: Send + 'static>(&self, value: T) -> Result<()> {
-        drop(value);
-        Ok(())
-    }
-
-    /// Drop retired allocations whose event completed while the stream is idle.
+    /// Return a temporary allocation to this stream's cache.
     #[cfg(rstsr_hip)]
-    pub(crate) fn flush_deferred_drops(&self) {
-        if self.stream.query().is_err() {
+    pub(crate) fn recycle_temp(&self, slice: CudaSlice<u8>) {
+        if slice.is_empty() {
             return;
         }
-        let completed = {
-            let mut pending = self.deferred_drops.lock().unwrap_or_else(|e| e.into_inner());
-            let mut keep = Vec::with_capacity(pending.len());
-            let mut done = Vec::new();
-            for item in pending.drain(..) {
-                if item.event.is_complete_f().unwrap_or(false) {
-                    done.push(item);
-                } else {
-                    keep.push(item);
-                }
-            }
-            *pending = keep;
-            done
-        };
-        drop(completed);
+        self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).put(slice);
+    }
+
+    /// Snapshot the current cache generation before a stream synchronization.
+    #[cfg(rstsr_hip)]
+    fn temp_generation(&self) -> u64 {
+        self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// Free cached temporaries released no later than `generation`.
+    #[cfg(rstsr_hip)]
+    fn trim_temp_cache_through(&self, generation: u64) {
+        let cached = self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).drain_through(generation);
+        drop(cached);
     }
 
     /// Upload bytes to device memory on this stream.
@@ -204,7 +248,6 @@ impl CudaStreamObj {
         }
         #[cfg(rstsr_hip)]
         {
-            self.flush_deferred_drops();
             let reused = {
                 let mut pool = self.pinned_uploads.lock().unwrap_or_else(|e| e.into_inner());
                 let index = pool
@@ -252,7 +295,7 @@ impl CudaStreamObj {
             #[cfg(rstsr_hip)]
             pinned_uploads: Mutex::new(Vec::new()),
             #[cfg(rstsr_hip)]
-            deferred_drops: Mutex::new(Vec::new()),
+            temp_pool: Mutex::new(TempPool::default()),
             mantissa_readback_slot: Mutex::new(None),
             cusolver_slot: OnceLock::new(),
             linalg_poison_slot: OnceLock::new(),
@@ -497,9 +540,13 @@ impl CudaStreamObj {
 
     /// Fallible form of [`CudaStreamObj::synchronize`].
     pub fn synchronize_f(&self) -> Result<()> {
+        #[cfg(rstsr_hip)]
+        let generation = self.temp_generation();
         let result = map_driver_result(self.stream.synchronize());
         #[cfg(rstsr_hip)]
-        self.flush_deferred_drops();
+        if result.is_ok() {
+            self.trim_temp_cache_through(generation);
+        }
         result
     }
 }
@@ -562,5 +609,43 @@ mod tests {
         assert_ne!(h1.cu(), s2.cusolver().unwrap().cu());
         s1.synchronize();
         s2.synchronize();
+    }
+
+    /// Same-stream temporaries are cached and reused, a trim keeps entries
+    /// released after its snapshot, and synchronization trims the rest.
+    #[cfg(rstsr_hip)]
+    #[test]
+    fn temp_buffer_is_recycled_per_stream() {
+        if !crate::registry::is_available() {
+            eprintln!("skipping: no {} device visible", crate::backend::BACKEND);
+            return;
+        }
+        let dev = DeviceCuda::default();
+        let stream = Arc::new(CudaStreamObj::new_f(&dev).unwrap());
+
+        let first_ptr = {
+            let buf = crate::buffer::TempBuffer::<u64>::new_f(&stream, 8).unwrap();
+            let ptr = buf.device_ptr() as usize;
+            drop(buf);
+            ptr
+        };
+        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 8 * core::mem::size_of::<u64>());
+
+        let reused = crate::buffer::TempBuffer::<u64>::new_f(&stream, 8).unwrap();
+        assert_eq!(reused.device_ptr() as usize, first_ptr, "same stream should reuse the temporary");
+        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0);
+
+        drop(reused);
+        let snapshot = stream.temp_generation();
+        let newer = crate::buffer::TempBuffer::<u64>::new_f(&stream, 16).unwrap();
+        drop(newer);
+        stream.trim_temp_cache_through(snapshot);
+        assert_eq!(
+            stream.temp_pool.lock().unwrap().bytes,
+            16 * core::mem::size_of::<u64>(),
+            "a trim must retain temporaries released after its snapshot"
+        );
+        stream.synchronize();
+        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0, "synchronize should trim cached temporaries");
     }
 }

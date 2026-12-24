@@ -240,9 +240,9 @@ on f32/f64, GESVD rule-gate refusals for `Reduced(Tf32)`, `Emulated`,
 `Performant` and `Pedantic`, `Effective` rescue of each refused head, f32
 `Emulated` and `verify_compute` first-family refusals, with ownership/padding
 and no-poison assertions. Refusals are named `UnImplemented` errors before any
-vendor call. At this head `entry_develop` lists 432 tests by default (436 with
-`hiptensor`, 446 with `alloc_trace`, 450 with both), covering the shared cells
-and the HIP-owned policy test; `--lib` lists 394 tests by default (437 with
+vendor call. At this head `entry_develop` lists 433 tests by default (437 with
+`hiptensor`, 447 with `alloc_trace`, 451 with both), covering the shared cells
+and the HIP-owned policy test; `--lib` lists 395 tests by default (438 with
 `hiptensor`) and `--doc` runs 14 doctests.
 
 Measured HIP nonfinite-`A` behavior on the tested gfx1201 / HIP 7.17.26434
@@ -571,14 +571,14 @@ returned outputs. Input ordering delays the count readback; foreign output strea
 do not block the call. With `alloc_trace`, returned calls keep 1/2/2/4 output buffers live
 for `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` and errors leave
 the baseline count. The GPU-free suite shares the 17 unique unit tests with CUDA
-(11 `unique_ops` + 6 kernel rendering/plan tests) in the measured 394-test
-default HIP `--lib` run (437 with `hiptensor`); `test_set_custom` remains
+(11 `unique_ops` + 6 kernel rendering/plan tests) in the measured 395-test
+default HIP `--lib` run (438 with `hiptensor`); `test_set_custom` remains
 CPU-only (`i128`/`u128` and custom
 `PartialEq`).
 
 `entry_row_hip` enables the shared `test_isin` file (16 cells: four
 NumPy-derived, nine custom, two device-order and one associated-method cell),
-and `entry_develop::test_isin` is the same shared source as CUDA (10 tests, 11
+and `entry_develop::test_isin` is the same shared source as CUDA (11 tests, 12
 with `alloc_trace`). `isin` uses the shared CUDA/HIP implementation
 (`kernels/isin.rs` through the symlinked `kernels` directory and `isin_ops.rs`
 through a file symlink from `rstsr-cuda`), so values, layouts, validation,
@@ -614,9 +614,9 @@ covers the public/associated forms, the 17-dtype sweep against the CPU serial
 oracle, special real and half/bf16/complex values, public and raw layouts with
 aliasing and both default orders, size routes and sort-tier boundaries,
 validation order/errors/canaries, huge-empty/huge-broadcast allocation errors,
-foreign streams with pending producers and alloc-trace witnesses. The GPU-free
-suite shares the 15 `isin` unit tests with CUDA in the measured 394-test default
-HIP `--lib` run (437 with `hiptensor`).
+foreign streams with pending producers (including the long sort tier) and
+alloc-trace witnesses. The GPU-free suite shares the 15 `isin` unit tests with
+CUDA in the measured 395-test default HIP `--lib` run (438 with `hiptensor`).
 
 ## GEMM workspace selection
 

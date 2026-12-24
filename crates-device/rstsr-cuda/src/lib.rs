@@ -673,7 +673,8 @@
 //! the execution stream, a nonempty `x2` is ordered
 //! before the gather, and nonempty `x1` is ordered before the membership launch; unread operands
 //! (`m == 0` or `n1 == 0`) are not guarded. Transient gather, sorted storage, metadata and guard
-//! events stay alive through their enqueue and are released stream-ordered before return;
+//! events stay alive through their enqueue. On HIP, transient device scratch is returned to the
+//! execution stream's temporary cache; on CUDA it is released stream-ordered before return;
 //! `alloc_trace` reports one live output buffer after a returned call (zero after validation
 //! errors).
 //!
@@ -685,7 +686,7 @@
 //! rendering and assembled source, aliases, static no-fallback/readback invariants, planner
 //! launch counts and guards, output layout/empty handling, validation order/precedence, the
 //! 17-dtype × rank trait matrix and decision-model parity) in the measured 444-test lib run.
-//! `entry_develop::test_isin` (shared with HIP; 10 tests, 11 with `alloc_trace`) covers the public
+//! `entry_develop::test_isin` (shared with HIP; 11 tests, 12 with `alloc_trace`) covers the public
 //! and associated forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
 //! special real values and half/bf16/complex membership, public and raw layouts with aliasing and
 //! both orders, size routes and tier boundaries (`m = 0, 1, 2, 511, 512, 513, 1024, 1025, 4097`;

@@ -3,7 +3,7 @@
 //! arrays in element units); copy/gather kernels work in bytes and are
 //! dtype-free, typed kernels generate from `CudaDType::CNAME`.
 
-use crate::buffer::CudaBuffer;
+use crate::buffer::{CudaBuffer, TempBuffer};
 use crate::dtype::{is_int_cname, CudaDType};
 
 /// `&mut CudaBuffer<TA> -> &mut CudaBuffer<TC>` after a TypeId equality check.
@@ -657,15 +657,15 @@ pub(crate) fn gather_to_host<T: Copy>(device: &DeviceCuda, raw: &CudaBuffer<T>, 
 // /* #region elementwise math kernels */
 /// Device scratch holding the shape/stride arrays of one launch (tiny,
 /// one async upload on the launch stream). Allocated on that stream so the
-/// stream-ordered free lands after the kernel; keep it alive until the
-/// launch is enqueued.
+/// release follows the kernel; on HIP the release returns it to the stream's
+/// temporary cache. Keep it alive until the launch is enqueued.
 pub(crate) struct KernelScratch {
-    buf: CudaBuffer<u8>,
+    buf: TempBuffer<u8>,
 }
 
 impl KernelScratch {
     pub(crate) fn new(exec: &Arc<CudaStreamObj>, bytes: &[u8]) -> Result<Self> {
-        let mut buf = CudaBuffer::<u8>::new_f(exec, bytes.len().max(1))?;
+        let mut buf = TempBuffer::<u8>::new_f(exec, bytes.len().max(1))?;
         if !bytes.is_empty() {
             // Upload the layout bytes into the fresh scratch allocation.
             exec.upload_bytes_async(buf.device_ptr_mut() as u64, bytes)?;

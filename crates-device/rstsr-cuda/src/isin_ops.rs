@@ -96,9 +96,10 @@
 //! `n1 == 0`) the unread input is not guarded: a pending foreign producer on the unread operand
 //! cannot block result readiness. The `x1` metadata upload precedes the `x1` guard; metadata is
 //! host→device data and is asynchronous. All transient buffers, metadata packs and guard events
-//! stay alive through their enqueue and are released stream-ordered before return. There is no
-//! blocking H2D/D2H, no host synchronization, no host readback and no host fallback. The kernel
-//! reads `x2` values only through the gather and never reads a host copy.
+//! stay alive through their enqueue. On HIP, transient device scratch is returned to the execution
+//! stream's temporary cache for same-stream reuse; on CUDA it is dropped stream-ordered before
+//! return. There is no blocking H2D/D2H, no host synchronization, no host readback and no host
+//! fallback. The kernel reads `x2` values only through the gather and never reads a host copy.
 //!
 //! # Accepted costs
 //!
@@ -119,6 +120,7 @@
 use core::mem::MaybeUninit;
 
 use crate::backend::BACKEND_LOWER as backend;
+use crate::buffer::TempBuffer;
 use crate::dtype::CudaSortCmp;
 use crate::kernel::{make_key, order_input, order_output, FlatLaunch};
 use crate::kernels::isin::{isin_grid_blocks, render_isin, ISIN_BLOCK, ISIN_ENTRY};
@@ -364,28 +366,23 @@ where
         None
     };
 
-    let mut gather: Option<CudaBuffer<T>> = None;
-    let mut sorted_storage: Option<Storage<DataOwned<CudaBuffer<T>>, T, DeviceCuda>> = None;
+    let mut gather: Option<TempBuffer<T>> = None;
+    let mut sorted_temp: Option<TempBuffer<T>> = None;
     if let Some(flat_m) = flat_m.as_ref() {
-        let mut g = CudaBuffer::<T>::new_f(exec, plan.m)?;
+        let mut g = TempBuffer::<T>::new_f(exec, plan.m)?;
         copy_same_dtype(device, &mut g, flat_m, x2, l2)?;
         if plan.sort {
-            let (sorted, _) = device.sort_axes(&g, flat_m, 0, false, true)?;
-            sorted_storage = Some(sorted);
+            let g_ref: &CudaBuffer<T> = &g;
+            let (sorted, _): (Storage<DataOwned<CudaBuffer<T>>, T, DeviceCuda>, _) =
+                device.sort_axes(g_ref, flat_m, 0, false, true)?;
+            let (data, _device) = sorted.into_raw_parts();
+            sorted_temp = Some(TempBuffer::from_buffer(exec, data.into_raw()));
         }
         gather = Some(g);
     }
 
-    let sorted_ref: Option<&CudaBuffer<T>> = sorted_storage.as_ref().map(|st| st.raw()).or(gather.as_ref());
+    let sorted_ref = sorted_temp.as_deref().or(gather.as_deref());
     isin_launch(device, out.raw_mut(), x1, l1, sorted_ref, &plan, invert)?;
-    let g_slice = gather.map(|buf| buf.into_deferred_slice());
-    let s_slice = sorted_storage.map(|st| {
-        let (data, _device) = st.into_raw_parts();
-        data.into_raw().into_deferred_slice()
-    });
-    if g_slice.is_some() || s_slice.is_some() {
-        exec.defer_drop((g_slice, s_slice))?;
-    }
     // SAFETY: the membership kernel wrote every output element exactly once (the `m == 0` and
     // NaN branches write `invert`; the normal branch writes `found ^ invert`).
     let st = unsafe { <DeviceCuda as DeviceCreationAnyAPI<bool>>::assume_init_impl(out)? };

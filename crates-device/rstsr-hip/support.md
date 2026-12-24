@@ -665,8 +665,8 @@ complex first-occurrence and specials, arbitrary layouts, 0-D/empty/huge-empty,
 direct validation/canaries/truncation, compaction and long-sort tier boundaries,
 roundtrip consistency, foreign/pending streams and alloc-trace witnesses. The
 GPU-free `--lib` suite shares the 17 unique unit tests with CUDA (11 `unique_ops` +
-6 kernel rendering/plan tests) in the measured 394-test default HIP `--lib` run
-(437 with `hiptensor`);
+6 kernel rendering/plan tests) in the measured 395-test default HIP `--lib` run
+(438 with `hiptensor`);
 `test_set_custom` remains CPU-only (`i128`/`u128` and custom `PartialEq`).
 `cargo package` dereferences the shared source and test symlinks: the published crate
 carries regular files for `unique_ops.rs`, `kernels/unique.rs`, `test_unique` and the
@@ -751,13 +751,16 @@ to `MemoryError`, while other driver allocation failures may surface as
 `x2` is ordered on the execution stream before the gather,
 and nonempty `x1` before the membership launch; unread operands (`m == 0` or
 `n1 == 0`) are not guarded. The `x1` metadata upload precedes the `x1` guard;
-gather and sorted storage stay alive through their enqueue and are retired to
-the stream's deferred-free queue on HIP; they are reclaimed once the stream is
-idle, because DTK's `hipFreeAsync` blocks when the execution stream is gated
-behind a pending producer. Metadata scratch and guard events stay alive through
-their enqueue and are released stream-ordered before return. With `alloc_trace`,
-the live-buffer delta is 1 after a successful or empty call returns and 0 after
-a validation error.
+gather, sorted storage and metadata scratch stay alive through their enqueue
+and are returned to the execution stream's temporary cache on HIP. Same-stream
+reuse is ordered by HIP, so no per-temporary `hipFreeAsync` or retirement event
+is issued; `CudaStreamObj::synchronize_f` trims the cache on success (direct
+raw-stream synchronizations do not invoke that trim). The cache is keyed by
+exact byte length and has no hard byte cap; blocks for distinct sizes remain
+until that trim.
+Guard events stay alive through their enqueue and are released when dropped.
+With `alloc_trace`, the live-buffer delta is 1 after a successful or empty call
+returns and 0 after a validation error.
 
 **Tests.** The shared row enables `test_isin` (16 cells: four NumPy-derived
 basic/invert/boolean/errors cells, nine custom cells covering basic/invert,
@@ -765,14 +768,15 @@ basic/invert/boolean/errors cells, nine custom cells covering basic/invert,
 membership, layouts and feasible empties, and the dtype sweep; two device-order
 cells covering default-order arrangement and output layout; and one
 associated-method cell). `entry_develop::test_isin` is the same shared source as
-CUDA (10 tests, 11 with `alloc_trace`) and covers the public and associated
+CUDA (11 tests, 12 with `alloc_trace`) and covers the public and associated
 forms in both default orders, the 17-dtype sweep against the CPU serial oracle,
 special real values and half/bf16/complex membership, public and raw layouts
 with aliasing and both orders, size routes and sort-tier boundaries, direct
 validation order/errors/canaries, 0-D/huge-empty/huge-broadcast allocation
-errors, foreign streams with pending producers and alloc-trace witnesses. The
-GPU-free `--lib` suite shares the 15 `isin` unit tests with CUDA in the
-measured 394-test default HIP `--lib` run (437 with `hiptensor`).
+errors, foreign streams with pending producers (including the long sort tier)
+and alloc-trace witnesses. The GPU-free `--lib` suite shares the 15 `isin` unit
+tests with CUDA in the measured 395-test default HIP `--lib` run (438 with
+`hiptensor`).
 
 ## Compute policies on HIP
 
@@ -969,15 +973,15 @@ row, the shared sorting files' 28 cells, the shared indexing files, `test_isin`
 (16 cells), `test_unique` (27 cells), and the searching files' 20
 `test_searchsorted` cells, plus plain and
 explicit-dtype cumulative scans and dtype reductions), `entry_linalg_hip` (shared linalg conformance, including
-standard `eig`/`eigvals`), `entry_develop` (432 tests by default, 436 with `hiptensor`,
-446 with `alloc_trace`, 450 with both; HIP contracts:
+standard `eig`/`eigvals`), `entry_develop` (433 tests by default, 437 with `hiptensor`,
+447 with `alloc_trace`, 451 with both; HIP contracts:
 expected refusals
 including the non-finite factorization-operand guard, complex-eigh manifest
 regression, standard-eig, integer/complex dtype-reduction and scan hardware
 contracts, direct indexing/searching and sorting hardware coverage
 (`entry_develop::test_sorting`, 13 shared tests; 14 with `alloc_trace`;
 `entry_develop::test_searching`, 8 shared tests; 9 with `alloc_trace`;
-`entry_develop::test_isin`, 10 shared tests; 11 with `alloc_trace`;
+`entry_develop::test_isin`, 11 shared tests; 12 with `alloc_trace`;
 `entry_develop::test_unique`, 18 shared tests; 19 with `alloc_trace`), GEMM workspace
 selection,
 the shared `lstsq` development cells and HIP-owned `lstsq` policy coverage,
