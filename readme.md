@@ -27,7 +27,9 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 - Simple syntex (looks like NumPy, and some core concepts from rust crate [ndarray](https://github.com/rust-ndarray/ndarray/)).
 - % (remainder) as matrix multiplication (you can `&a % &b` to perform `a.matmul(&b)`).
 - Allow different devices in framework.
-    - CUDA (`rstsr/cuda`) and HIP/ROCm (`rstsr/hip`) GPU backends are available; see [GPU backends](#gpu-backends).
+    - CUDA (`rstsr/cuda`) and HIP (`rstsr/hip`) GPU backends are available;
+      CUDA supports NVIDIA GPUs, and HIP supports AMD GPUs and Hygon DCUs. See
+      [GPU backends](#gpu-backends).
 - Support for n-dimensional tensors, broadcasting, basic slicing, reshape, and fancy (advanced) indexing; see the [Array API implementation-status page](https://docs.rs/rstsr/latest/rstsr/array_api_standard/index.html) for detailed indexing constraints.
 - Fast on multi-threading CPU.
     - Matmul and linalg operations are provided by backends (such as [faer](https://github.com/sarah-quinones/faer-rs/) or [OpenBLAS](https://github.com/OpenMathLib/OpenBLAS/)).
@@ -46,8 +48,8 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 | AOCL | `DeviceAOCL` | rstsr-aocl | `rstsr/aocl` |
 | KML | `DeviceKML` | rstsr-kml | `rstsr/kml` |
 | Apple Accelerate | `DeviceAccelerate` | rstsr-accelerate | `rstsr/accelerate` |
-| CUDA GPU | `DeviceCuda` | rstsr-cuda | `rstsr/cuda` |
-| HIP/ROCm GPU | `DeviceHip` | rstsr-hip | `rstsr/hip` |
+| CUDA (NVIDIA GPU) | `DeviceCuda` | rstsr-cuda | `rstsr/cuda` |
+| HIP (AMD GPU / Hygon DCU) | `DeviceHip` | rstsr-hip | `rstsr/hip` |
 
 > The CUDA toolkit version follows `nvcc` when the default features are on; pin
 > it with `rstsr/cuda-XXXXX` (for example `rstsr/cuda-12060`) or
@@ -56,25 +58,26 @@ For users coming from NumPy, the [NumPy-RSTSR Cheatsheet](https://docs.rs/rstsr/
 
 ## GPU backends
 
-CUDA and HIP/ROCm are available as optional GPU backends:
+CUDA and HIP are available as optional GPU backends:
 
-- **CUDA** (`rstsr/cuda`, optional `rstsr/cutensor`): `rstsr-cuda` provides
-  `DeviceCuda` and the `rt::cuda` API: cuBLAS/cuBLASLt matmul, NVRTC
-  elementwise kernels, CUDA streams/events, pinned host memory, cuSOLVER
-  linalg and optional cuTENSOR contractions. It needs a CUDA driver/toolkit
-  supported by `cudarc` (CUDA 12.x or 13.x) and `nvcc`, or
+- **CUDA** (`rstsr/cuda`, optional `rstsr/cutensor`): `rstsr-cuda` supports
+  NVIDIA GPUs and provides `DeviceCuda` and the `rt::cuda` API: cuBLAS/cuBLASLt
+  matmul, NVRTC elementwise kernels, CUDA streams/events, pinned host memory,
+  cuSOLVER linalg and optional cuTENSOR contractions. It needs a CUDA
+  driver/toolkit supported by `cudarc` (CUDA 12.x or 13.x) and `nvcc`, or
   `CUDARC_CUDA_VERSION` set to the target ABI. See
   [`crates-device/rstsr-cuda`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-cuda).
-- **HIP/ROCm** (`rstsr/hip`, optional `rstsr/hiptensor`): `rstsr-hip` provides
-  `DeviceHip` and the `rt::hip` API: hipBLAS/hipBLASLt matmul, hipRTC
-  elementwise, reduction and cumulative-scan kernels, HIP streams/events,
-  pinned host memory, hipSOLVER linalg and optional hipTensor contractions. It
-  shares the `rstsr-cuda` implementation through `hiprc 0.3.0` and requires
-  Rust 1.88 (the rest of the workspace stays at 1.82); running needs the HIP
-  runtime libraries on the loader path. Both `rstsr` and `rstsr-hip` expose one
-  `rocm-*` / `dtk-*` ABI pin feature per hiprc node; enable at most one, or let
-  hiprc detect it. A DTK build still needs the DTK loader environment, and
-  `hiptensor` is unavailable on DTK. See
+- **HIP** (`rstsr/hip`, optional `rstsr/hiptensor`): `rstsr-hip` supports AMD
+  GPUs through ROCm and Hygon DCUs through DTK, and provides `DeviceHip` and the
+  `rt::hip` API: hipBLAS/hipBLASLt matmul, hipRTC elementwise, reduction and
+  cumulative-scan kernels, HIP streams/events, pinned host memory, hipSOLVER
+  linalg and optional hipTensor contractions. It shares the `rstsr-cuda`
+  implementation through `hiprc 0.3.0` and requires Rust 1.88 (the rest of the
+  workspace stays at 1.82); running needs the HIP runtime libraries on the
+  loader path. Both `rstsr` and `rstsr-hip` expose one `rocm-*` / `dtk-*` ABI
+  pin feature per hiprc node; enable at most one, or let hiprc detect it. A DTK
+  build still needs the DTK loader environment, and `hiptensor` is unavailable
+  on DTK. See
   [`crates-device/rstsr-hip`](https://github.com/RESTGroup/rstsr/tree/main/crates-device/rstsr-hip)
   and its
   [support statement](https://github.com/RESTGroup/rstsr/blob/main/crates-device/rstsr-hip/support.md).
@@ -183,7 +186,7 @@ Additionally, RSTSR is also funded by
 ## Miscellaneous
 
 Current MSRV (minimal supported rust version) is
-- 1.88.0: with HIP/ROCm backend (`rstsr/hip`, `rstsr/hiptensor`) or with `rstsr-cpu-dlpack`;
+- 1.88.0: with the HIP backend (`rstsr/hip`, `rstsr/hiptensor`) or with `rstsr-cpu-dlpack`;
 - 1.84.1: with crate faer built;
 - 1.82.0: other cases (due to crate `half` and rust language usage of `unsafe extern "C"`).
 
