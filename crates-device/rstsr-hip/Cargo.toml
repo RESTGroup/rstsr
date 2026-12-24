@@ -65,7 +65,9 @@ dtk-26100 = ["hiprc/dtk-26100"]
 # does not call the toolkit detection.
 docs = ["hiprc/rocm-07140"]
 # hipTensor is optional and off by default; the cuTENSOR-shaped wrapper serves it.
-hiptensor = ["hiprc/hiptensor"]
+# The facade feature keeps the doctest on the user-facing wrapper without
+# forcing hiptensor for DTK builds.
+hiptensor = ["hiprc/hiptensor", "rstsr/hiptensor"]
 # eprintln the planned entry/plan choice per launch (hot-path debug only)
 launch_trace = []
 # CPU reference device interop (DeviceFaer <-> DeviceHip conversions).
