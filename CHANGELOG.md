@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.11.2 -- 2026-12-24
+
+The patch adds Hygon DTK support and broadens CUDA/HIP coverage.
+
+New features
+
+- `rstsr-hip`: Hygon DTK support through `hiprc` 0.3.0. (RESTGroup/rstsr#229)
+- CUDA/HIP: immutable host-slice inputs for `rt::asarray`.
+  (RESTGroup/rstsr#227)
+- CUDA/HIP: arbitrary-layout reduction, arg-reduction and `vecdot` support.
+  (RESTGroup/rstsr#228)
+
+Enhancement
+
+- CUDA/HIP: tuned reduction and `vecdot` plans. (RESTGroup/rstsr#228)
+- HIP: transient allocation reuse. (RESTGroup/rstsr#229)
+
+Behavior change
+
+- CUDA/HIP: reduction rounding may differ across device classes; results remain
+  deterministic per device. (RESTGroup/rstsr#228)
+
+Bug Fix
+
+- HIP: default-stream ordering and wave64 `isclose` fixes.
+  (RESTGroup/rstsr#228, #229)
+
+Dev infrastructure
+
+- HIP CI covers DTK ABI nodes. (RESTGroup/rstsr#229)
+
 ## v0.11.1 -- 2026-12-20
 
 The patch release stabilizes the documentation-test CI only; there are no
