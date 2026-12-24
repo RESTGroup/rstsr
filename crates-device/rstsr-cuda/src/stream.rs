@@ -5,26 +5,28 @@ use crate::compute_mode::is_oom;
 use crate::cublas_wrap::CublasHandle;
 use crate::cusolver_wrap::{handle::new_handle, CusolverHandle};
 use crate::device::DeviceCuda;
-use crate::error::{map_driver_error, map_driver_result};
+use crate::error::{map_driver_error, map_driver_result, map_driver_result_alloc};
 use crate::linalg::poison::PoisonSlot;
 #[cfg(rstsr_hip)]
 use crate::pinned::PinnedBuffer;
 use crate::prelude_dev::*;
 use cudarc::cublas::CudaBlas;
-#[cfg(rstsr_hip)]
-use cudarc::driver::CudaSlice;
-use cudarc::driver::{CudaContext, CudaStream};
+use cudarc::driver::{CudaContext, CudaSlice, CudaStream};
 #[cfg(rstsr_hip)]
 #[allow(unused_imports)]
 use hiprc::import_as_cuda as cudarc;
 #[cfg(rstsr_hip)]
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// Value the mantissa readback slot is primed with before a verified emulated product. The
 /// documented "emulation not used" value `-1` was never observed to be written, so an untouched
 /// slot is how "the emulation did not run" is recognised.
 pub(crate) const MANTISSA_SENTINEL: i32 = -12345;
+
+/// Maximum bytes of temporary scratch retained per HIP stream.
+#[cfg(rstsr_hip)]
+const TEMP_CACHE_LIMIT_BYTES: usize = 64 << 20;
 
 /// One cached temporary and the generation at which it was returned.
 #[cfg(rstsr_hip)]
@@ -37,7 +39,7 @@ struct CachedTemp {
 #[cfg(rstsr_hip)]
 #[derive(Default)]
 struct TempPool {
-    free: HashMap<usize, Vec<CachedTemp>>,
+    free: BTreeMap<usize, Vec<CachedTemp>>,
     bytes: usize,
     generation: u64,
 }
@@ -55,10 +57,11 @@ impl core::fmt::Debug for TempPool {
 #[cfg(rstsr_hip)]
 impl TempPool {
     fn take(&mut self, bytes: usize) -> Option<CudaSlice<u8>> {
-        let slice = self.free.get_mut(&bytes)?.pop()?.slice;
-        self.bytes -= bytes;
-        if self.free.get(&bytes).is_some_and(Vec::is_empty) {
-            self.free.remove(&bytes);
+        let size = *self.free.range(bytes..).next().map(|(size, _)| size)?;
+        let slice = self.free.get_mut(&size)?.pop()?.slice;
+        self.bytes -= size;
+        if self.free.get(&size).is_some_and(Vec::is_empty) {
+            self.free.remove(&size);
         }
         Some(slice)
     }
@@ -72,12 +75,11 @@ impl TempPool {
 
     /// Remove cached blocks whose last release is at or before `generation`.
     ///
-    /// Blocks released after the snapshot may still have queued work that was
-    /// enqueued after `synchronize` started; retaining them avoids a concurrent
-    /// trim freeing memory used by a later launch.
+    /// Blocks released after the snapshot are retained: the caller only knows
+    /// that work enqueued before the snapshot has completed.
     fn drain_through(&mut self, generation: u64) -> Vec<CudaSlice<u8>> {
         let mut freed = Vec::new();
-        let mut kept = HashMap::new();
+        let mut kept = BTreeMap::new();
         for (bytes, entries) in core::mem::take(&mut self.free) {
             let mut remaining = Vec::with_capacity(entries.len());
             for entry in entries {
@@ -200,7 +202,7 @@ impl CudaStreamObj {
         &self.stream
     }
 
-    /// Take a cached temporary of exactly `len` elements from this stream.
+    /// Take the best-fit cached temporary of at least `len` elements.
     ///
     /// Same-stream reuse is ordered by HIP: the new kernel is enqueued after
     /// the previous consumer, so no event is needed.
@@ -214,6 +216,34 @@ impl CudaStreamObj {
         Some(CudaBuffer::from_raw_slice(slice, len))
     }
 
+    /// Allocate raw bytes on this stream.
+    ///
+    /// On HIP, an allocation failure synchronizes the stream, reclaims cached
+    /// temporaries, and retries once. The idle-stream cap check is non-blocking.
+    pub(crate) fn alloc_bytes_f(&self, byte_len: usize) -> Result<CudaSlice<u8>> {
+        #[cfg(rstsr_hip)]
+        {
+            self.trim_temp_cache_if_over_limit(TEMP_CACHE_LIMIT_BYTES);
+            let res = unsafe { self.stream.alloc::<u8>(byte_len) };
+            match map_driver_result_alloc(res, byte_len) {
+                Ok(slice) => Ok(slice),
+                Err(err) if is_oom(&err) => {
+                    let generation = self.temp_generation();
+                    map_driver_result(self.stream.synchronize())?;
+                    self.trim_temp_cache_through(generation);
+                    let retry = unsafe { self.stream.alloc::<u8>(byte_len) };
+                    map_driver_result_alloc(retry, byte_len)
+                },
+                Err(err) => Err(err),
+            }
+        }
+        #[cfg(not(rstsr_hip))]
+        {
+            let res = unsafe { self.stream.alloc::<u8>(byte_len) };
+            map_driver_result_alloc(res, byte_len)
+        }
+    }
+
     /// Return a temporary allocation to this stream's cache.
     #[cfg(rstsr_hip)]
     pub(crate) fn recycle_temp(&self, slice: CudaSlice<u8>) {
@@ -223,16 +253,33 @@ impl CudaStreamObj {
         self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).put(slice);
     }
 
-    /// Snapshot the current cache generation before a stream synchronization.
+    /// Snapshot the current cache generation.
     #[cfg(rstsr_hip)]
     fn temp_generation(&self) -> u64 {
         self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).generation
+    }
+
+    /// Free cached blocks when the cache is above `limit` and the owner stream is idle.
+    ///
+    /// A busy or gated stream is left untouched; its cache is reclaimed on a
+    /// later idle allocation or the OOM path.
+    #[cfg(rstsr_hip)]
+    fn trim_temp_cache_if_over_limit(&self, limit: usize) {
+        let (generation, bytes) = {
+            let pool = self.temp_pool.lock().unwrap_or_else(|e| e.into_inner());
+            (pool.generation, pool.bytes)
+        };
+        if bytes <= limit || self.stream.query().is_err() {
+            return;
+        }
+        self.trim_temp_cache_through(generation);
     }
 
     /// Free cached temporaries released no later than `generation`.
     #[cfg(rstsr_hip)]
     fn trim_temp_cache_through(&self, generation: u64) {
         let cached = self.temp_pool.lock().unwrap_or_else(|e| e.into_inner()).drain_through(generation);
+        // Drop outside the lock: slice destruction may issue a HIP free.
         drop(cached);
     }
 
@@ -540,14 +587,7 @@ impl CudaStreamObj {
 
     /// Fallible form of [`CudaStreamObj::synchronize`].
     pub fn synchronize_f(&self) -> Result<()> {
-        #[cfg(rstsr_hip)]
-        let generation = self.temp_generation();
-        let result = map_driver_result(self.stream.synchronize());
-        #[cfg(rstsr_hip)]
-        if result.is_ok() {
-            self.trim_temp_cache_through(generation);
-        }
-        result
+        map_driver_result(self.stream.synchronize())
     }
 }
 
@@ -611,8 +651,9 @@ mod tests {
         s2.synchronize();
     }
 
-    /// Same-stream temporaries are cached and reused, a trim keeps entries
-    /// released after its snapshot, and synchronization trims the rest.
+    /// Same-stream temporaries are best-fit cached. Synchronization retains
+    /// them, a generation trim keeps post-snapshot releases, and an idle
+    /// over-limit trim reclaims the rest.
     #[cfg(rstsr_hip)]
     #[test]
     fn temp_buffer_is_recycled_per_stream() {
@@ -630,9 +671,16 @@ mod tests {
             ptr
         };
         assert_eq!(stream.temp_pool.lock().unwrap().bytes, 8 * core::mem::size_of::<u64>());
+        stream.synchronize();
+        assert_eq!(
+            stream.temp_pool.lock().unwrap().bytes,
+            8 * core::mem::size_of::<u64>(),
+            "synchronize must retain cached temporaries"
+        );
 
-        let reused = crate::buffer::TempBuffer::<u64>::new_f(&stream, 8).unwrap();
-        assert_eq!(reused.device_ptr() as usize, first_ptr, "same stream should reuse the temporary");
+        let reused = crate::buffer::TempBuffer::<u64>::new_f(&stream, 4).unwrap();
+        assert_eq!(reused.device_ptr() as usize, first_ptr, "a larger cached block should serve a smaller request");
+        assert_eq!(reused.len(), 4);
         assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0);
 
         drop(reused);
@@ -646,6 +694,13 @@ mod tests {
             "a trim must retain temporaries released after its snapshot"
         );
         stream.synchronize();
-        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0, "synchronize should trim cached temporaries");
+        stream.trim_temp_cache_if_over_limit(0);
+        assert_eq!(
+            stream.temp_pool.lock().unwrap().bytes,
+            0,
+            "an idle over-limit trim should reclaim cached temporaries"
+        );
+        stream.synchronize();
+        assert_eq!(stream.temp_pool.lock().unwrap().bytes, 0, "synchronize must keep an empty cache empty");
     }
 }

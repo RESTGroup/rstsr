@@ -1,7 +1,7 @@
 //! Raw device buffer.
 
 use crate::backend::BACKEND;
-use crate::error::{map_driver_error, map_driver_result_alloc};
+use crate::error::map_driver_error;
 use crate::prelude_dev::*;
 use core::marker::PhantomData;
 use cudarc::driver::{CudaSlice, DevicePtr, DevicePtrMut, SyncOnDrop};
@@ -53,6 +53,9 @@ impl<T> CudaBuffer<T> {
     }
 
     /// Fallible allocation of an uninitialized buffer.
+    ///
+    /// On HIP, a failed allocation synchronizes the stream, reclaims cached
+    /// temporaries, and retries once; that exceptional path may block.
     pub fn new_f(stream: &Arc<CudaStreamObj>, len: usize) -> Result<Self> {
         let byte_len = len
             .checked_mul(core::mem::size_of::<T>())
@@ -60,8 +63,7 @@ impl<T> CudaBuffer<T> {
         let slice = if byte_len == 0 {
             stream.inner().null().map_err(map_driver_error)?
         } else {
-            let res = unsafe { stream.inner().alloc::<u8>(byte_len) };
-            map_driver_result_alloc(res, byte_len)?
+            stream.alloc_bytes_f(byte_len)?
         };
         // counted once the buffer exists: a failed allocation leaves no live buffer
         #[cfg(feature = "alloc_trace")]
@@ -193,9 +195,8 @@ impl<T> CudaBuffer<T> {
         }
     }
 
-    /// Move the allocation into the stream's temporary cache on HIP.
-    ///
     /// Consume the buffer into its raw slice without running `Drop`.
+    ///
     /// The caller becomes responsible for recycling or freeing the allocation.
     #[cfg(rstsr_hip)]
     pub(crate) fn into_raw_slice(self) -> CudaSlice<u8> {
@@ -226,6 +227,9 @@ impl<T> CudaBuffer<T> {
 /// stream: the next kernel is stream-ordered after the temporary's previous
 /// consumer, so no completion event is needed. On other backends the buffer
 /// simply drops as an ordinary [`CudaBuffer`].
+///
+/// Every access must be enqueued on the allocation stream before this value is
+/// dropped; it must never be accessed from another stream.
 pub(crate) struct TempBuffer<T> {
     buf: Option<CudaBuffer<T>>,
     #[cfg(rstsr_hip)]

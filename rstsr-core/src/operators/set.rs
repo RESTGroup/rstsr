@@ -189,9 +189,10 @@ use crate::prelude_dev::*;
 /// producer on a foreign output stream does not block the call and only delays that
 /// output stream when the caller later reads or synchronizes it. Wrapper outputs and
 /// scratch are allocated on the execution stream; direct outputs are caller-owned and
-/// may live on another stream; scratch is released in stream order, with the
-/// pre-guard-allocated final-source scratch released only after the final emit is
-/// enqueued. With `alloc_trace`, a returned wrapper call leaves
+/// may live on another stream. Scratch is no longer held by the call after enqueue;
+/// on HIP, shared argsort scratch and metadata may remain in the execution stream's
+/// temporary cache, while the pre-guard-allocated final-source scratch is released only
+/// after the final emit is enqueued. With `alloc_trace`, a returned wrapper call leaves
 /// only its output buffers live (1 for `unique_values`, 2 for `unique_counts` /
 /// `unique_inverse`, 4 for `unique_all`, including empty inputs) and an error leaves
 /// the baseline live count.
@@ -268,9 +269,11 @@ where
 /// logical output values are identical under both default orders. On CUDA/HIP,
 /// output ownership is recorded on the execution stream, and the transient
 /// gather/sort buffers, layout metadata and guard events stay alive through
-/// enqueue; transient buffers are released in stream order before the call
-/// returns. With `alloc_trace`, a returned call (including an empty output)
-/// leaves one live buffer (the output), and an error leaves zero.
+/// enqueue. Their logical lifetime ends when the call returns; on HIP, transient
+/// scratch (including the gather/sorted buffers, long-sort scratch and metadata)
+/// may remain in the execution stream's temporary cache. With `alloc_trace`, a
+/// returned call (including an empty output) leaves one live buffer (the output),
+/// and an error leaves zero.
 ///
 /// # Direct-call validation and errors (CUDA/HIP)
 ///
@@ -339,9 +342,10 @@ where
 /// readback: only small layout metadata is uploaded asynchronously (the `x1`
 /// layout pack of `16 * (rank1 + 1)` bytes when both operands are nonempty and
 /// `x1` has rank greater than zero, plus any transient gather metadata).
-/// Transient buffers stay alive through enqueue and are released in stream
-/// order; inputs remain caller-owned. First-use kernel compilation and cache
-/// lookup are host-side work, not a device synchronization.
+/// Transient buffers stay alive through enqueue; on HIP, transient scratch may
+/// remain in the execution stream's temporary cache after return. Inputs remain
+/// caller-owned. First-use kernel compilation and cache lookup are host-side
+/// work, not a device synchronization.
 ///
 /// # Route and accepted costs (CUDA/HIP)
 ///
@@ -363,8 +367,9 @@ where
 /// buffers, plus the sort's own long-tier transient scratch (`2m` values and `2m`
 /// `u64` positions when that tier applies), plus the asynchronous `x1` layout
 /// pack and transient gather metadata; the output is one fresh buffer. No dedupe
-/// buffer, persistent cache or host staging is used. This is a correctness-first
-/// route with no throughput, speedup or optimality claim.
+/// buffer or host staging is used; HIP may retain the transient scratch in the
+/// execution stream's temporary cache. This is a correctness-first route with no
+/// throughput, speedup or optimality claim.
 ///
 /// # Dtypes
 ///

@@ -469,8 +469,8 @@ fn unique_alloc_trace_witnesses() {
     witness!(2, "empty unique_inverse keeps two zero-length buffers", rt::unique_inverse(&empty));
     witness!(4, "empty unique_all keeps four zero-length buffers", rt::unique_all(&empty));
 
-    // Direct calls: caller owns the outputs, so only transient scratch remains; it must be
-    // released before return (delta 0) for both routes and for empty inputs.
+    // Direct calls: caller owns the outputs, so only transient scratch remains; the call must
+    // hold no logical scratch after return (witness delta 0) for both routes and for empty inputs.
     let la = Layout::<IxD>::new(vec![2, 4], vec![4, 1], 0).unwrap();
     {
         let mut v = canary_i32(&dev, 8, -777);

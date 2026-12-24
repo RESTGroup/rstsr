@@ -79,7 +79,7 @@ combined with another node feature.
 | `docs` | off | pins the hiprc ABI node (`rocm-07140`); deterministic no-toolkit build |
 | `hiptensor` | **off** | optional hipTensor contraction entries (cuTENSOR-shaped API); unavailable on DTK |
 | `faer` | off | `DeviceFaer` ↔ `DeviceHip` transfers (`rstsr-core/faer`) |
-| `alloc_trace` | off | live-buffer witness (`AllocationTraceAPI`) |
+| `alloc_trace` | off | logical live-buffer witness (`AllocationTraceAPI`) |
 | `launch_trace` | off | eprintln the planned entry/plan choice per launch (debug only) |
 | `dynamic-linking` | off | link against the installed toolkit instead of dlopen |
 
@@ -127,6 +127,29 @@ the hipRTC version, so entries cannot collide with a CUDA cache or with the
 other ABI family. `RSTSR_HIP_REQUIRE_TWO_GPUS=1` exists **for the hardware test
 suite only**: it makes fewer than two visible devices a hard failure. It is not
 a runtime knob.
+
+## Temporary device scratch cache
+
+Internal HIP temporaries in the converted sites (ISIN gather/sorted storage,
+long-tier sort scratch, and `KernelScratch` layout metadata) are returned to
+their execution stream's cache instead of issuing `hipFreeAsync` in the hot
+path. Reuse is best-fit by physical byte size on that same stream and preserves
+the logical buffer length. The cache has a 64 MiB soft budget per stream: when
+an allocation observes cached bytes above the budget, the cache is drained
+through a pre-check generation snapshot only if a nonblocking stream query
+reports the stream idle. A busy or gated stream is left untouched, so the cache
+may temporarily exceed the budget until a later allocation while idle. On an
+allocation failure, the stream is synchronized, cached temporaries are drained,
+and the allocation is retried once; this exceptional path may block.
+`synchronize`/`synchronize_f` and direct raw-stream readbacks do not trim this
+cache.
+
+Not every internal HIP temporary is pooled: for example, unique's own key/flag/
+compaction buffers, nonzero compaction buffers, split-reduction partials,
+transpose/gather scratch and linalg/cuSOLVER workspaces still use the
+stream-ordered immediate-free path. With `alloc_trace`, the live-buffer witness
+counts the logical buffers; cached physical blocks are outside it until they are
+reclaimed.
 
 ## Supported surface
 
@@ -393,11 +416,12 @@ throughput claim. No kernel uses atomics, CUB/Thrust, dynamic shared memory,
 PTX or a host fallback; no operand data is copied and no host synchronization
 is issued (only packed rest-layout metadata is uploaded as kernel arguments).
 Allocations and the launch are issued on the execution stream; foreign-stream
-inputs are ordered through the shared guard, outputs are recorded, and scratch
-plus the packed metadata argument buffer are released before return (scratch
-stream-ordered, metadata as a transient logical buffer). With `alloc_trace`,
-the live-buffer delta is 1 after a short, long or empty call returns and 0 after
-a validation error; while the launch is in flight, a short call holds output
+inputs are ordered through the shared guard and outputs are recorded. Scratch
+and the packed metadata argument buffer are returned to the execution stream's
+temporary cache after enqueue (see *Temporary device scratch cache*). With
+`alloc_trace`, the live-buffer delta is 1 after a short, long or empty call
+returns and 0 after a validation error; while the launch is in flight, a short
+call holds output
 plus metadata and a long call additionally holds the two scratch buffers. The
 shared `test_sorting` hardware probe preserves qNaN and sNaN payload/sign bits
 on the tested CUDA 13.4 and gfx1201 / HIP 7.17 hosts; that is measured evidence,
@@ -502,8 +526,10 @@ reads `x1` through a scalar offset/stride and `x2` through a `LayoutPack`; for
 nonempty `x2` with `rank > 0` the pack is `16 * (rank + 1)` bytes uploaded
 asynchronously on the execution stream (rank-0 `x2` needs no metadata), and a
 nonempty host sorter is uploaded (blocking sync on that stream) when present;
-both are transient and released before return. One fresh output buffer (`n2` elements) is allocated on the execution
-stream. Foreign-stream inputs are ordered before the launch and output ownership
+the sorter upload is released stream-ordered, while the metadata pack is
+returned to the execution stream's temporary cache after enqueue. One fresh
+output buffer (`n2` elements) is allocated on the execution stream. Foreign-stream
+inputs are ordered before the launch and output ownership
 is recorded; the call returns after enqueue with no host readback, and the
 sorter upload/guards do not wait for foreign producers. No performance claim is
 made. With `alloc_trace`, the live-buffer delta is 1 after a successful or empty
@@ -648,8 +674,10 @@ write. A pending producer on an input stream delays the count readback; a pendin
 producer on a foreign output stream never blocks the call and only delays that
 output stream when the caller later reads or synchronizes it. Wrapper outputs and
 scratch are allocated on the execution stream; direct outputs are caller-owned and
-may live on another stream; scratch is released in stream order, with the
-pre-guard-allocated final-source scratch released only after the final emit is
+may live on another stream. Unique's own scratch is released stream-ordered, while
+shared argsort long-tier scratch and metadata invoked by the sort route are
+returned to the execution stream's temporary cache after enqueue; the
+pre-guard-allocated final-source scratch is released only after the final emit is
 enqueued. With `alloc_trace`, a returned
 wrapper call keeps 1/2/2/4 output buffers live for
 `unique_values`/`unique_counts`/`unique_inverse`/`unique_all` (including empty
@@ -752,12 +780,11 @@ to `MemoryError`, while other driver allocation failures may surface as
 and nonempty `x1` before the membership launch; unread operands (`m == 0` or
 `n1 == 0`) are not guarded. The `x1` metadata upload precedes the `x1` guard;
 gather, sorted storage and metadata scratch stay alive through their enqueue
-and are returned to the execution stream's temporary cache on HIP. Same-stream
+gather, sorted storage and metadata scratch stay alive through their enqueue
+and are returned to the execution stream's temporary cache on HIP (see
+*Temporary device scratch cache* for reuse, budget and reclamation). Same-stream
 reuse is ordered by HIP, so no per-temporary `hipFreeAsync` or retirement event
-is issued; `CudaStreamObj::synchronize_f` trims the cache on success (direct
-raw-stream synchronizations do not invoke that trim). The cache is keyed by
-exact byte length and has no hard byte cap; blocks for distinct sizes remain
-until that trim.
+is issued.
 Guard events stay alive through their enqueue and are released when dropped.
 With `alloc_trace`, the live-buffer delta is 1 after a successful or empty call
 returns and 0 after a validation error.

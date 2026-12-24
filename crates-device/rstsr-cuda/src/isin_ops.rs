@@ -96,10 +96,10 @@
 //! `n1 == 0`) the unread input is not guarded: a pending foreign producer on the unread operand
 //! cannot block result readiness. The `x1` metadata upload precedes the `x1` guard; metadata is
 //! host→device data and is asynchronous. All transient buffers, metadata packs and guard events
-//! stay alive through their enqueue. On HIP, transient device scratch is returned to the execution
-//! stream's temporary cache for same-stream reuse; on CUDA it is dropped stream-ordered before
-//! return. There is no blocking H2D/D2H, no host synchronization, no host readback and no host
-//! fallback. The kernel reads `x2` values only through the gather and never reads a host copy.
+//! stay alive through their enqueue; their logical lifetime ends when the call returns, while
+//! physical release is backend-defined (a stream-local temporary cache may retain the scratch).
+//! There is no blocking H2D/D2H, no host synchronization, no host readback and no host fallback.
+//! The kernel reads `x2` values only through the gather and never reads a host copy.
 //!
 //! # Accepted costs
 //!

@@ -439,8 +439,9 @@ comparisons and `O(n)` moves; with `ceil(log2(axis_size / 512))` passes both
 tiers total `O(axis_size log^2 axis_size)` comparisons per line (short bitonic,
 long chunk plus merge). There are no atomics, CUB/Thrust, PTX or host fallback,
 and no throughput claim. The transient packed rest-layout metadata argument
-buffer is part of the launch and is released before return; `alloc_trace` sees
-one live output buffer after a returned call. The shared GPU-free `--lib` suite
+buffer and long-tier scratch are returned to the execution stream's temporary
+cache after enqueue; `alloc_trace` sees one logical output buffer after a
+returned call. The shared GPU-free `--lib` suite
 renders all 15 C names for both ops, assembles half/bf16/complex includes, and
 instantiates the trait bounds for all 17 dtypes over `Ix1`/`Ix2`/`IxD`
 (`make_key` requires a `CudaOrdinalObj` GPU context and is covered on hardware,
@@ -454,8 +455,7 @@ producer, repeated pending-drop cycles with `alloc_trace` live-buffer checks,
 alloc-trace witnesses and the public wrapper surface. Stream ordering uses the
 shared guards: foreign-stream inputs are ordered before launch, output ownership
 is recorded, and long-tier scratch plus the packed metadata argument buffer are
-released before return (scratch stream-ordered, metadata as a transient logical
-buffer).
+returned to the execution stream's temporary cache after enqueue.
 
 ## Searching
 
@@ -617,6 +617,10 @@ validation order/errors/canaries, huge-empty/huge-broadcast allocation errors,
 foreign streams with pending producers (including the long sort tier) and
 alloc-trace witnesses. The GPU-free suite shares the 15 `isin` unit tests with
 CUDA in the measured 395-test default HIP `--lib` run (438 with `hiptensor`).
+The DTK host-blocking regression is kept in the shared
+`entry_develop::test_isin` G-family rather than `tests_issues` because it
+asserts the cross-backend pending-producer contract; it passes on ROCm/CUDA and
+fails on DTK before the temporary cache.
 
 ## GEMM workspace selection
 
