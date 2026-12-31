@@ -111,8 +111,8 @@ impl StackLayout {
 /// Reject a mutable batch layout with a zero-stride (broadcast) batch axis:
 /// slices of such a view would alias one physical buffer in place.
 pub fn check_mutable_batch_stack(stack: &StackLayout) -> Result<()> {
-    if stack.inner.shape().iter().product::<usize>() == 0 {
-        return Ok(()); // zero-size matrices hold no elements to alias
+    if stack.is_empty() || stack.inner.shape().iter().product::<usize>() == 0 {
+        return Ok(()); // empty batches and zero-size matrices hold no elements to alias
     }
     for (&d, &s) in stack.batch.shape().iter().zip(stack.batch.stride().iter()) {
         if d > 1 && s == 0 {
@@ -626,6 +626,20 @@ mod tests {
 
         let err = check_mutable_batch_stack(&stack).unwrap_err();
         assert!(format!("{err}").contains("zero-stride"), "unexpected error: {err}");
+
+        // empty batch axis (extent 0) and zero-size inner matrices both hold 0 elements and pass
+        let empty_batch: Tensor<f64, _, IxD> = rt::zeros(([2usize, 0, 3, 3], &dev));
+        let est_b = StackLayout::new(empty_batch.view().layout(), 2, RowMajor).unwrap();
+        assert_eq!(est_b.batch_shape(), &[2, 0]);
+        assert_eq!(est_b.len(), 0);
+        assert!(est_b.batch.stride().contains(&0));
+        check_mutable_batch_stack(&est_b).unwrap();
+
+        let zero_inner: Tensor<f64, _, IxD> = rt::zeros(([2usize, 0, 0], &dev));
+        let est_z = StackLayout::new(zero_inner.view().layout(), 2, RowMajor).unwrap();
+        assert_eq!(est_z.len(), 2);
+        assert!(est_z.batch.stride().contains(&0));
+        check_mutable_batch_stack(&est_z).unwrap();
 
         let a_sq: Tensor<f64, _, IxD> =
             rt::asarray(((0..18).map(|i| (i + 1) as f64).collect::<Vec<_>>(), [2, 3, 3].c(), &dev)).into_dim::<IxD>();
