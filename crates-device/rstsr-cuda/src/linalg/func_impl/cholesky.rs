@@ -11,7 +11,7 @@ use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{check_mutable_batch_stack, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::CholeskyAPI;
 
 /* #region full-args */
@@ -47,6 +47,7 @@ where
     let mut converted =
         if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    check_mutable_batch_stack(&converted_stack)?;
 
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();

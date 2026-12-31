@@ -179,3 +179,112 @@ fn test_solve_triangular_off_order_mutable_rhs() {
     assert!(rt::allclose(&got_r, host_row_major(&x_row_ref), Some(1e-10)));
     assert!(rt::allclose(&(&host_row_major(&l) % &got_r), host_row_major(&b_row0), Some(1e-10)));
 }
+
+#[test]
+fn test_solve_triangular_batched_off_order_mutable_rhs() {
+    let (batch, n, k) = (4usize, 24usize, 32usize);
+    for order in [RowMajor, ColMajor] {
+        let mut device = DeviceBLAS::default();
+        device.set_default_order(order);
+        // build lower-triangular `a` with explicit layout (matrix axes last under RowMajor, first
+        // under ColMajor)
+        let a_layout = match order {
+            RowMajor => Layout::new([batch, n, n], [(n * n) as isize, n as isize, 1], 0).unwrap(),
+            ColMajor => Layout::new([n, n, batch], [1, n as isize, (n * n) as isize], 0).unwrap(),
+        };
+        let a_data: Vec<f64> = (0..batch * n * n)
+            .map(|idx| {
+                let rem = idx % (n * n);
+                let (i, j) = if order == RowMajor { (rem / n, rem % n) } else { (rem % n, rem / n) };
+                if i == j {
+                    4.0 + (i % 3) as f64
+                } else if i > j {
+                    0.25
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let a = rt::asarray((a_data, a_layout, &device));
+        // b with off-order 2-D slices relative to device order
+        let b_layout = match order {
+            RowMajor => Layout::new([batch, n, k], [(n * k) as isize, 1, n as isize], 0).unwrap(),
+            ColMajor => Layout::new([n, k, batch], [k as isize, 1, (n * k) as isize], 0).unwrap(),
+        };
+        let b_data: Vec<f64> = (0..batch * n * k).map(|i| ((i * 13) % 29) as f64 * 0.1 - 1.4).collect();
+        let mut b = rt::asarray((b_data, b_layout, &device));
+        let b_ref = rt::linalg::solve_triangular((a.view(), b.view(), Lower));
+        rt::linalg::solve_triangular((a.view(), b.view_mut(), Lower));
+        assert!(rt::allclose(b.view(), &b_ref, Some(1e-9)), "batched off-order mutable b mismatch, {order:?}");
+    }
+}
+
+#[test]
+fn test_solve_triangular_stride_zero_batch_mut_rhs_rejected() {
+    let n = 12usize;
+    for order in [RowMajor, ColMajor] {
+        let mut device = DeviceBLAS::default();
+        device.set_default_order(order);
+        let a_data: Vec<f64> = (0..n * n)
+            .map(|idx| {
+                let (i, j) = (idx / n, idx % n);
+                if i == j {
+                    3.0 + (i % 3) as f64
+                } else if i > j {
+                    0.2
+                } else {
+                    0.0
+                }
+            })
+            .collect();
+        let a: Tensor<f64, _, Ix3> = match order {
+            RowMajor => {
+                let a2 = rt::asarray((a_data.clone(), [n, n].c(), &device)).into_dim::<Ix2>();
+                let mut v = Vec::new();
+                for _ in 0..2 {
+                    v.extend_from_slice(a2.raw());
+                }
+                rt::asarray((v, [2, n, n].c(), &device)).into_dim::<Ix3>()
+            },
+            ColMajor => {
+                let mut v = vec![0.0f64; 2 * n * n];
+                for b in 0..2 {
+                    for i in 0..n {
+                        for j in 0..n {
+                            v[b * n * n + i + j * n] = if i == j {
+                                3.0 + (i % 3) as f64
+                            } else if i > j {
+                                0.2
+                            } else {
+                                0.0
+                            };
+                        }
+                    }
+                }
+                rt::asarray((v, [n, n, 2].f(), &device)).into_dim::<Ix3>()
+            },
+        };
+        let mut b_bcast: Tensor<f64, _, Ix3> = match order {
+            RowMajor => {
+                let b_one = rt::zeros(([1usize, n, 4], &device)).into_dim::<Ix3>();
+                b_one.into_broadcast([2, n, 4])
+            },
+            ColMajor => {
+                let b_one = rt::zeros(([n, 4, 1], &device)).into_dim::<Ix3>();
+                b_one.into_broadcast([n, 4, 2])
+            },
+        };
+        assert!(b_bcast.view().stride().contains(&0), "test view must have stride-0 batch, {order:?}");
+
+        let mut b_mut = b_bcast.view_mut().into_dim::<Ix3>();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            rt::linalg::solve_triangular((a.view(), b_mut.view_mut(), Lower));
+        }));
+        assert!(res.is_err(), "mutable stride-0 batch b must be rejected, {order:?}");
+
+        // read-only broadcast b still solves normally
+        let x_bcast = rt::linalg::solve_triangular((a.view(), b_bcast.view(), Lower));
+        let x_mat = rt::linalg::solve_triangular((a.view(), b_bcast.view().into_owned(), Lower));
+        assert!(rt::allclose(&x_bcast, &x_mat, Some(1e-10)), "read-only broadcast b mismatch, {order:?}");
+    }
+}

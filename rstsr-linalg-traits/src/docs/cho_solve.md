@@ -48,10 +48,11 @@ There is no form without a triangle; pass the flag explicitly or use the
     freshly allocated with the broadcast batch shape.
   - Mutable view or owned `Tensor`: the solution is written into `b` and `b` is
     returned. Its batch shape must already equal the broadcast batch shape. A
-    matrix slice contiguous in either storage order (row- or column-major) is
-    solved in place even when its order differs from the device default;
-    non-contiguous slices run in a contiguous work buffer (per slice on BLAS
-    devices) that is written back into it.
+    matrix slice in `c_prefer` or `f_prefer` (`ld` gaps allowed) is solved in
+    place even when its order differs from the device default; slices matching
+    neither preference run in a work buffer (per slice on BLAS devices) written
+    back into it. A mutable `b` with a zero-stride (broadcast) batch axis is
+    `InvalidLayout`.
 
   A right-hand side of rank two next to a stacked (rank three) factor is a batch
   of vectors, one per stack element. To share one matrix across a stack, give it

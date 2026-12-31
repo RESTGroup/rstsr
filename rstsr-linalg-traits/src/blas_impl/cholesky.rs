@@ -37,6 +37,7 @@ where
     let mut converted =
         if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    check_mutable_batch_stack(&converted_stack)?;
 
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();

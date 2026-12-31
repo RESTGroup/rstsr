@@ -108,6 +108,23 @@ impl StackLayout {
     }
 }
 
+/// Reject a mutable batch layout with a zero-stride (broadcast) batch axis:
+/// slices of such a view would alias one physical buffer in place.
+pub fn check_mutable_batch_stack(stack: &StackLayout) -> Result<()> {
+    if stack.inner.shape().iter().product::<usize>() == 0 {
+        return Ok(()); // zero-size matrices hold no elements to alias
+    }
+    for (&d, &s) in stack.batch.shape().iter().zip(stack.batch.stride().iter()) {
+        if d > 1 && s == 0 {
+            return Err(rstsr_error!(
+                InvalidLayout,
+                "mutable stack input cannot have a zero-stride (broadcast) batch axis of extent {d}; pass a read-only view"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Read-only view of the matrix slice of batch element `i` of `a`.
 ///
 /// `stack` must be `StackLayout::new(a.layout(), ..)`. The slice's storage is
@@ -158,6 +175,7 @@ where
             f(i, slice.into())?;
         }
     } else {
+        check_mutable_batch_stack(stack)?;
         let mut a_mut = TensorMut::from(a);
         for i in 0..stack.len() {
             let slice = stack_slice_at_mut(a_mut.view_mut(), stack, i)?.into_dim::<Ix2>();
@@ -314,9 +332,11 @@ pub fn lstsq_plan(a: &[usize], b: &[usize], order: FlagOrder, op: &str) -> Resul
 ///
 /// An immutable `b` gets a freshly allocated solution; a mutable `b` is solved
 /// in place when its batch fits the broadcast batch (the in-place solve cannot
-/// grow) and each matrix slice is contiguous in either storage order, with a
-/// per-slice work buffer written back only for non-contiguous slices. The
-/// vector form `(M,)` is solved as one `(M, 1)` column per slice.
+/// grow) and each matrix slice is `c_prefer` or `f_prefer` (`ld` gaps allowed),
+/// with a per-slice work buffer written back only for slices matching neither
+/// preference. A mutable `b` with a zero-stride (broadcast) batch axis is an
+/// `InvalidLayout` error. The vector form `(M,)` is solved as one `(M, 1)`
+/// column per slice.
 pub fn solve_stack_f<'b, T, B, F>(
     a: TensorView<'_, T, B, IxD>,
     b: TensorReference<'b, T, B, IxD>,
@@ -389,6 +409,7 @@ where
             "solve: in-place solve cannot grow b's batch to the broadcast shape; pass an immutable b"
         )?;
         let b_stack = StackLayout::new(b.layout(), b_inner, order)?;
+        check_mutable_batch_stack(&b_stack)?;
         let mut b_mut = TensorMut::from(b);
         for i in 0..a_stack.len() {
             let a_slice = stack_slice_at(a_full.view(), &a_stack, i)?.into_dim::<Ix2>();
@@ -591,5 +612,30 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn mutable_stack_rejects_zero_stride_batch_axis() {
+        let dev = device(RowMajor);
+        let base: Tensor<f64, _, IxD> =
+            rt::asarray(((0..12).map(|i| i as f64).collect::<Vec<_>>(), [1, 3, 4].c(), &dev)).into_dim::<IxD>();
+        let mut b_bcast = base.clone().into_dim::<Ix3>().into_broadcast([2, 3, 4]).into_dim::<IxD>();
+        let stack = StackLayout::new(b_bcast.view().layout(), 2, RowMajor).unwrap();
+        // read-only slices of the same layout are allowed
+        assert_eq!(stack_slice_at(b_bcast.view(), &stack, 1).unwrap()[[0, 0]], 0.0);
+
+        let err = check_mutable_batch_stack(&stack).unwrap_err();
+        assert!(format!("{err}").contains("zero-stride"), "unexpected error: {err}");
+
+        let a_sq: Tensor<f64, _, IxD> =
+            rt::asarray(((0..18).map(|i| (i + 1) as f64).collect::<Vec<_>>(), [2, 3, 3].c(), &dev)).into_dim::<IxD>();
+        let plan = solve_plan(a_sq.shape(), b_bcast.shape(), RowMajor, "solve").unwrap();
+        let b_for_solve: TensorReference<'_, f64, DeviceCpuSerial, IxD> = TensorReference::from(b_bcast.view_mut());
+        let res = solve_stack_enumerated_f(a_sq.view(), b_for_solve, &plan, RowMajor, |_i, _a, _b| Ok(()));
+        assert!(res.is_err());
+
+        let b_for_each: TensorReference<'_, f64, DeviceCpuSerial, IxD> = TensorReference::from(b_bcast.view_mut());
+        let err2 = stack_for_each_ref(b_for_each, &stack, |_i, _s| Ok(()));
+        assert!(err2.is_err());
     }
 }

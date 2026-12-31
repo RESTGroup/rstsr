@@ -37,10 +37,11 @@ See [`order_semantics`](rstsr_core::order_semantics) for the general rule.
     freshly allocated with the broadcast batch shape.
   - Mutable view or owned `Tensor`: the solution is written into `b` and `b` is
     returned. Its shape must already equal the solution shape. A matrix slice
-    contiguous in either storage order (row- or column-major) is solved in
-    place even when its order differs from the device default; non-contiguous
-    slices run in a contiguous work buffer (per slice on BLAS devices) that is
-    written back into it.
+    in `c_prefer` or `f_prefer` (leading-dimension gaps allowed) is solved in
+    place even when its order differs from the device default; slices matching
+    neither preference run in a work buffer (per slice on BLAS devices) that is
+    written back into it. A mutable `b` with a zero-stride (broadcast) batch
+    axis is `InvalidLayout`.
 
   Forms that mean the same thing on every device are a 2-D `a` with a 1-D or
   2-D `b`, matched batch stacks, and a matrix right-hand side with a size-one

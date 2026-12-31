@@ -2,6 +2,7 @@
 
 use rstsr::prelude::*;
 use rstsr_blas_traits::prelude::*;
+use rstsr_blas_traits::threading::get_blas_thread_pin;
 use rstsr_linalg_traits::ref_impl_blas::ref_blas_num_threads;
 
 #[test]

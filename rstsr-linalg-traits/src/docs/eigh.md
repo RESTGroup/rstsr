@@ -56,10 +56,11 @@ tuple conversions; the builder form takes its fields from [`EighArgs_`].
   square matrix axes.
   - Read-only `a` (`&TensorAny` or a view): left untouched.
   - Mutable view of the standard problem on CPU BLAS devices and CUDA/HIP:
-    receives the eigenvectors on a successful call. A matrix slice contiguous
-    in either storage order (row- or column-major) receives them in place even
-    when its order differs from the device default; only a non-contiguous
-    slice uses a per-slice work buffer written back into it.
+    receives the eigenvectors on a successful call. A matrix slice in
+    `c_prefer` or `f_prefer` (`ld` gaps allowed) receives them in place even
+    when its order differs from the device default; only a slice matching
+    neither preference uses a per-slice work buffer written back into it. A
+    zero-stride (broadcast) batch axis is rejected with `InvalidLayout`.
   - Owned `Tensor` of the standard problem: consumed. Faer returns freshly
     allocated outputs; CPU BLAS devices and CUDA/HIP return that tensor as
     `eigenvectors`.

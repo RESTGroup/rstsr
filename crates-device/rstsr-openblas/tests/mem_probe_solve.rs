@@ -386,6 +386,49 @@ fn probe_rss_solve_triangular_off_order_rhs() {
 }
 
 #[test]
+fn mutable_stride_zero_batch_group_bc_a_rejected_read_only_ok() {
+    let device = DeviceOpenBLAS::default(); // RowMajor
+    let m = 16usize;
+    let base: Tensor<f64, _, IxD> = rt::asarray((
+        (0..m * m)
+            .map(|idx| {
+                let (i, j) = (idx / m, idx % m);
+                if i == j {
+                    3.0
+                } else if i > j {
+                    0.1
+                } else {
+                    0.0
+                }
+            })
+            .collect::<Vec<_>>(),
+        [1usize, m, m].c(),
+        &device,
+    ))
+    .into_dim::<IxD>();
+    let mut a_bcast = base.clone().into_dim::<Ix3>().into_broadcast([4, m, m]);
+    assert!(a_bcast.view().stride()[0] == 0);
+
+    // Group C (stack_for_each_ref) and Group B (converted_stack) mutable paths reject stride-0
+    // batch
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = rt::linalg::det(a_bcast.view_mut());
+    }))
+    .is_err());
+    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = rt::linalg::inv(a_bcast.view_mut());
+    }))
+    .is_err());
+
+    // read-only slices of the same layout still solve correctly
+    let dets = rt::linalg::det(a_bcast.view());
+    let d0 = rt::linalg::det(base.i((0, .., ..)));
+    for b in 0..4 {
+        assert!((dets.i(b).to_scalar() - d0.to_scalar()).abs() < 1e-12);
+    }
+}
+
+#[test]
 #[ignore = "RSS measurement probe (manual): run with --ignored --nocapture --test-threads=1"]
 fn probe_rss_group_c_det_off_order_stack() {
     if !cfg!(target_os = "linux") {

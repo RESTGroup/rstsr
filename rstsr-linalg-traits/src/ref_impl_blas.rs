@@ -12,6 +12,7 @@ use crate::traits_def::{EigSide, EighArgs_, MatrixFunctionResult, PinvResult, Qr
 use num::{Complex, Float, FromPrimitive, One, Zero};
 use rstsr_blas_traits::lapack_solve::GESV;
 use rstsr_blas_traits::prelude::*;
+use rstsr_blas_traits::threading::get_blas_thread_pin;
 use rstsr_blas_traits::util::util_layout::get_output_order;
 use rstsr_core::prelude::rt;
 use rstsr_core::prelude_dev::*;
@@ -2211,7 +2212,8 @@ where
     }
 }
 
-/// One triangular solve in place on the contiguous `y`: `tri` is taken as it
+/// One triangular solve in place on `y` (`c_prefer` or `f_prefer` after
+/// conversion): `tri` is taken as it
 /// is (one triangle is read), the system selected by `uplo`, `transa` and
 /// `diag`. The call order follows `y`, as the `TRSM` builder computes it. An
 /// off-order `tri` with the `ConjTrans` step runs as the conjugated `Trans`
@@ -2259,7 +2261,7 @@ where
 }
 
 /// The row swaps and the two triangular solves of one `lu_solve`, in the
-/// storage of the contiguous `y` (in the device order).
+/// storage of the contiguous-per-slice `y` (in `y`'s own storage order).
 fn lu_solve_in_place<T, B>(
     l: TensorView<'_, T, B, Ix2>,
     u: TensorView<'_, T, B, Ix2>,
@@ -2488,6 +2490,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rstsr_blas_traits::threading::with_blas_thread_pin;
 
     #[test]
     fn lu_pivot_helpers_are_inverse() {

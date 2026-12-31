@@ -368,7 +368,8 @@ where
 
 /* #endregion */
 
-/// One triangular solve in place on the contiguous `y`: `tri` is taken as it
+/// One triangular solve in place on `y` (converted to its preference): `tri`
+/// is taken as it
 /// is (one triangle is read), the system selected by `uplo`, `transa` and
 /// `diag`. The call order follows `y`, as the `TRSM` builder computes it. An
 /// off-order `tri` with the `ConjTrans` step runs as the conjugated `Trans`

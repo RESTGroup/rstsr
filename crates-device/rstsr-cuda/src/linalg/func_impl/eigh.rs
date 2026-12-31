@@ -13,7 +13,9 @@ use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{
+    check_mutable_batch_stack, stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout,
+};
 use rstsr_linalg_traits::traits_def::{EighAPI, EighArgs, EighArgs_, EighResult};
 
 /// n-dim `eigh` (standard form): the eigenvalues and eigenvectors of every
@@ -49,6 +51,7 @@ where
     let mut converted =
         if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    check_mutable_batch_stack(&converted_stack)?;
     let mut w: Tensor<T::Real, DeviceCuda, IxD> =
         zeros_f((stack_shape(stack.batch_shape(), &[inner_shape[0]], order), &device))?;
     let w_stack = StackLayout::new(w.layout(), 1, order)?;

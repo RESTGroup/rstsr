@@ -32,7 +32,7 @@ use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{check_mutable_batch_stack, stack_shape, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{LuFactorAPI, LuFactorResult};
 
 /// Device-facing entry of the n-dim `lu_factor`; see the module
@@ -57,6 +57,7 @@ where
     let mut converted =
         if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    check_mutable_batch_stack(&converted_stack)?;
 
     let mut task = || -> Result<()> {
         for i in 0..stack.len() {

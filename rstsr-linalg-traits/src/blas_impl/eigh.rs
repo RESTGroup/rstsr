@@ -37,6 +37,7 @@ where
     let mut converted =
         if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    check_mutable_batch_stack(&converted_stack)?;
     let mut w: Tensor<T::Real, DeviceBLAS, IxD> =
         zeros_f((stack_shape(stack.batch_shape(), &[inner_shape[0]], order), &device))?;
     let w_stack = StackLayout::new(w.layout(), 1, order)?;
