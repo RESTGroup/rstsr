@@ -76,6 +76,15 @@ own (skill `api-cheatsheet-conventions`, tier 1).
    release/CI commands. Parallel test threads oversubscribe and race a CPU BLAS
    thread pool, and CUDA/HIP device initialization can deadlock; a GPU-less
    parallel run can appear green and hide the race.
+8. **RSS / wall-time probes are manual, never CI-gated**: peak-RSS (`VmRSS` /
+   `VmHWM`) threshold probes and timing probes carry `#[ignore]` and run
+   explicitly with `--ignored --nocapture --test-threads=1` (as in
+   `mem_probe_solve.rs`). `VmHWM` is a process high-water mark: earlier tests
+   in the same process can pre-fault arenas so a later run sees zero growth,
+   and allocator or host differences can shift it past a bound. CI memory
+   checks use deterministic witnesses instead: buffer pointers and
+   `TensorMutable` ownership kinds, or the device `alloc_trace` net-live
+   allocation witnesses.
 
 ## CI tiers
 

@@ -125,6 +125,10 @@ written back. A stack is converted once by the ownership rule, every
 slice is derived from its own layout, and a per-call buffer (workspace,
 info slot, pack) is one slice, never a whole stack.
 
+*The stack-conversion sentence above is narrowed by the 2026-12-31
+amendment below: where the entry policy allows, stack inputs are sliced and
+converted per slice rather than materialized whole.*
+
 **The full-matrix-output row.** A routine whose result is the whole matrix
 — `syevd`'s eigenvectors in `A`, the generalized `sygvd`'s write-back of
 `B` — is where the zero-copy claim stops: a row-major operand is packed
@@ -469,3 +473,61 @@ and has no f64 `Emulated` trigger; no HIP no-rollback claim is made. Together
 with the parity ratchets, the remaining CUDA 13.4 measurements above are not a
 HIP accuracy or performance claim; the measured HIP nonfinite-`A` path is
 recorded above.
+
+## Amendment - 2026-12-31
+
+**Stack inputs are sliced and converted per slice where the entry's
+ownership policy permits, instead of materializing the whole stack in the
+device order.** Converting an off-order stack whole and then running a
+per-matrix driver on it allocated a second full copy of the stack even when
+the driver never returned that buffer and only ever overwrote one slice at
+a time. The shared `stack.rs` walker and the CUDA/HIP `func_impl` twins keep
+their per-slice loops; only the input scratch placement changes.
+
+Three input policies now apply on CPU BLAS and (where implemented) CUDA/HIP:
+
+1. **In-place-result mutable entries** (`solve_triangular`, `solve_general`,
+   `solve_symmetric`, `cho_solve`, `lu_solve`, and mutable `inv`,
+   `cholesky`, `cho_factor`, `lu_factor`, `eigh`): `b` (or `a`) is sliced
+   directly in its own layout and converted per slice with preference-aware
+   `overwritable_convert`, then written back per slice (`clone_to_mut`).
+   Off-order `c_prefer` slices on a column-major device (and vice versa) run
+   in place with no per-slice or whole-stack copy. Immutable inputs on these
+   entries, and `matrix_power` (which returns its `TensorMutable` in the
+   input's storage), still materialize once in the device order.
+2. **Scratch-only entries whose mutable input may be consumed** (`det`,
+   `eigvalsh`, `lu`, `ldl`, `qr`, and `lstsq` for `a` when its batch needs no
+   broadcast, plus CPU-only `schur`): each slice is taken with its original
+   mutable-or-immutable reference kind (`stack_for_each_ref`) and converted
+   with `overwritable_convert_with_order(slice, order)` without calling
+   `clone_to_mut` on the entry's handle. An in-order mutable slice yields
+   `Mut` and is factored in place (destroyed, as documented); an off-order
+   mutable slice, a broadcast `a`, and an immutable `a` yield one-slice work
+   buffers that are discarded, leaving the caller's tensor untouched.
+   Peak entry input scratch is at most one slice rather than the whole
+   stack.
+3. **Entries that never write `a`** (`svd`, `svdvals`, `pinv`, and
+   `matrix_rank` through `svdvals`) pass read-only slices of `a` to the
+   per-slice reference impl, whose per-matrix builder already allocates its
+   own one-slice copy. The entry allocates no input buffer at all.
+
+Also on CPU BLAS, `ref_impl` team sizing derives the BLAS width from an
+explicit `with_blas_num_threads` pin active on the calling thread when one
+is set, and otherwise from pool width outside rayon workers and `1` inside
+rayon workers. High-level matmul is unchanged: it sizes its BLAS teams from
+the pool width. Inside rayon tasks, an explicit pin larger than `1` can
+oversubscribe concurrent workers and is not recommended; `1` per task (or
+no pin) keeps one BLAS thread per worker.
+
+`VmHWM` threshold assertions are manual probes (`#[ignore]`), not CI gates,
+per `rules/testing.md` process rule 8.
+
+**Measured verification.** On f64 OpenBLAS `solve_triangular` with a
+0.78 GiB f-layout `b` on a column-major device, `origin/main` took 0.380 s
+wall and grew `VmHWM` by 1081.8 MiB; the per-slice branch takes 0.112 s and
+grows `VmHWM` by 63.4 MiB (driver workspace only). A 256 MiB off-order
+stack of 512×512 slices under `det` grew `VmHWM` by 269.7 MiB on
+`origin/main` versus 13.2 MiB after amendment, with matching determinant
+values. OpenBLAS's full test suite passes; on HIP (`gfx1201`),
+`entry_linalg_hip` passes 243/243 and `entry_develop` under `alloc_trace`
+passes 447/447 with `--test-threads=1`.
