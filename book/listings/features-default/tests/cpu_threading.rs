@@ -116,9 +116,9 @@ fn example_blas_thread_api() {
     device.set_blas_num_threads(initial);
     assert_eq!(device.get_blas_num_threads(), initial);
 
-    // An inner per-call setting replaces an outer wrapper while it runs, then
-    // the outer value is restored; RSTSR's matmul and linalg wrappers act as
-    // the inner call.
+    // An inner wrapper replaces an outer wrapper while it runs, then the
+    // outer value is restored. RSTSR's matmul wrapper acts as an inner call;
+    // BLAS linalg ref_impls honor an active outer pin instead.
     let (nested_inside, nested_after) = device.with_blas_num_threads(1, || {
         let nested_inside = device.with_blas_num_threads(2, || device.get_blas_num_threads());
         (nested_inside, device.get_blas_num_threads())
@@ -144,7 +144,7 @@ fn example_parallel_iter() {
     // ANCHOR: thread_parallel_iter_01
     use rayon::prelude::*;
 
-    // RSTSR's matmul and linalg paths size each BLAS call with this expression.
+    // Unpinned matmul and linalg paths size each BLAS call with this expression.
     fn call_threads(device: &DeviceOpenBLAS) -> usize {
         device.get_current_pool().map_or(1, |pool| pool.current_num_threads())
     }

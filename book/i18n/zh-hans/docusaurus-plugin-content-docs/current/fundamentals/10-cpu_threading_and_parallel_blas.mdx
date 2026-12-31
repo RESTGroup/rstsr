@@ -34,16 +34,16 @@ BLAS 线程 API 是另一个 trait，可以通过 `rt::blas` 使用，由各 CPU
 
 ## 在并行迭代中发起的 BLAS 调用 {#parallel-iteration}
 
-在任何 rayon 工作线程内部，RSTSR 都不会安装设备线程池：线程池查询返回 `None`，此时内核使用父线程池或串行执行。同一条规则也决定高层矩阵乘法或 linalg 调用的 BLAS 宽度：当前线程池的宽度，没有线程池时为 1。
+在任何 rayon 工作线程内部，RSTSR 都不会安装设备线程池：线程池查询返回 `None`，此时内核使用父线程池或串行执行。当调用线程上没有外层 `with_blas_num_threads` pin 时，同一条规则决定高层矩阵乘法或 linalg 调用的 BLAS 宽度：当前线程池的宽度，没有线程池时为 1。对 BLAS 设备上的 linalg 调用，生效中的外层 pin 优先于线程池宽度；矩阵乘法则始终遵循线程池规则。
 
 ```rust file=cpu_threading anchor=thread_parallel_iter_01
 ```
 
 该示例中打印的宽度是 RSTSR 为每次调用传给库的值，而不是在调用内部读回的值。
 
-有一个后果很容易弄错。高层矩阵乘法或 linalg 调用会在 BLAS 调用外自己执行一次设置与恢复，因此用户在外面再包一层并不能限制它：写 `device.with_blas_num_threads(1, || &a % &b)` 时，该调用仍然会为自己的 BLAS 调用请求线程池宽度，而你设置的值会在之后被恢复。
+在矩阵乘法上有一个后果很容易弄错。高层矩阵乘法会在 BLAS 调用外自己执行一次设置与恢复，因此用户在外面再包一层并不能限制它：写 `device.with_blas_num_threads(1, || &a % &b)` 时，该调用仍然会为自己的 BLAS 调用请求线程池宽度，而你设置的值会在之后被恢复。BLAS 设备上的 linalg 调用则会遵循外层 pin：`device.with_blas_num_threads(1, || rt::linalg::solve_triangular((&a, &b, Lower)))` 会为其驱动调用请求 1 个 BLAS 线程。pin 是线程本地的，因此在闭包内派生的 rayon 并行任务默认不带 pin，除非对每个任务体再单独包装。
 
-要限制顶层高层调用的宽度，请使用线程池较窄的设备值，例如 `DeviceOpenBLAS::new(1)`。诸如 `GEMM` 这样的原始驱动调用没有被包装，因此用户的包装对它们有效。
+要限制顶层矩阵乘法的宽度，请使用线程池较窄的设备值，例如 `DeviceOpenBLAS::new(1)`；对 BLAS 设备上的 linalg 调用，较窄的线程池或外层 `with_blas_num_threads` 包装都可以。诸如 `GEMM` 这样的原始驱动调用没有被包装，因此用户的包装对它们有效。
 
 ## 过度订阅，以及外层并行与内层并行 {#oversubscription}
 

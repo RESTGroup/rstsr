@@ -33,22 +33,24 @@ multi means "the library decides" (its width varies per call and saturates far b
 count — see the table below), never "zero threads" nor the machine's core count. The model
 round-trips exactly through a save/restore, which is what `with_num_threads` needs.
 
-To confine one region: `device.with_blas_num_threads(1, || ...)` or
+To confine one region (matmul excepted; see below): `device.with_blas_num_threads(1, || ...)` or
 `threading::with_num_threads(1, || ...)`. To confine a whole thread permanently, call
 `threading::set_parallel(false)` on it once.
 
 ## How rstsr drives the switch
 
-rstsr's internal parallel code passes a **pool width** — the rayon pool's thread count — into
-these APIs, so the model follows the device's rayon configuration automatically:
+By default rstsr's internal parallel code passes a **pool width** — the rayon pool's thread count — into
+these APIs, so the model follows the device's rayon configuration automatically (an explicit outer
+`with_blas_num_threads` pin overrides this for linalg `ref_impl` calls, not for matmul):
 
 | context | width passed | Accelerate model |
 |---|---|---|
-| top-level matmul / gemv / linalg on `DeviceAccelerate::new(0)` or `new(n >= 2)` | pool width (`>= 2`) | multi |
+| top-level matmul / gemv / unpinned linalg on `DeviceAccelerate::new(0)` or `new(n >= 2)` | pool width (`>= 2`) | multi |
 | top-level calls on `DeviceAccelerate::new(1)` | `1` | single |
-| inside any rayon region (parallel iterators, nested pools) | `1` | single |
+| inside a rayon region without a pin (parallel iterators, nested pools) | `1` | single |
 | each slice of the batched "parallel outer, sequential matmul" path | `1` | single |
-| user-level `with_blas_num_threads(1, ‖ expr)` at top level | overridden by the inner wrapper (it sets the pool width first) | **multi** — pre-existing on every backend |
+| user-level `with_blas_num_threads(1, ‖ expr)` around top-level matmul / gemv / raw drivers | overridden by the inner wrapper (it sets the pool width first) | **multi** — pre-existing on every backend |
+| user-level `with_blas_num_threads(1, ‖ expr)` around BLAS linalg `ref_impl` calls | `1` (the pin wins over pool width) | single |
 
 The practical consequences:
 
@@ -60,10 +62,11 @@ The practical consequences:
   workers each confining its own BLAS calls lands at ~368 % CPU process-wide, against 823 %
   with 12 hot BLAS threads when uncontrolled, and the main thread keeps its own model
   afterwards.
-- A user-level `with_blas_num_threads(1, ..)` wrapped around a top-level matmul or linalg call
-  does **not** confine it: the internal wrapper runs first and sets the pool width. This is
+- A user-level `with_blas_num_threads(1, ..)` wrapped around a top-level matmul call
+  does **not** confine it: the internal matmul wrapper runs first and sets the pool width. This is
   pre-existing behaviour on every rstsr BLAS backend, not specific to Accelerate; use
-  `new(1)` (or a narrow pool) for top-level confinement.
+  `new(1)` (or a narrow pool) for top-level matmul confinement. BLAS linalg `ref_impl` calls,
+  like raw drivers, do honor that wrapper.
 
 ## Observed widths
 
