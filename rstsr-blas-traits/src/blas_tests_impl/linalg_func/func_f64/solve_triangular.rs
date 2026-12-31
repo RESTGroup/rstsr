@@ -225,9 +225,17 @@ fn test_solve_triangular_stride_zero_batch_mut_rhs_rejected() {
     for order in [RowMajor, ColMajor] {
         let mut device = DeviceBLAS::default();
         device.set_default_order(order);
-        let a_data: Vec<f64> = (0..n * n)
+        let a_layout = match order {
+            RowMajor => Layout::new([2, n, n], [(n * n) as isize, n as isize, 1], 0).unwrap(),
+            ColMajor => Layout::new([n, n, 2], [1, n as isize, (n * n) as isize], 0).unwrap(),
+        };
+        let a_vals: Vec<f64> = (0..2 * n * n)
             .map(|idx| {
-                let (i, j) = (idx / n, idx % n);
+                let rem = idx % (n * n);
+                let (i, j) = match order {
+                    RowMajor => (rem / n, rem % n),
+                    ColMajor => (rem % n, rem / n),
+                };
                 if i == j {
                     3.0 + (i % 3) as f64
                 } else if i > j {
@@ -237,33 +245,7 @@ fn test_solve_triangular_stride_zero_batch_mut_rhs_rejected() {
                 }
             })
             .collect();
-        let a: Tensor<f64, _, Ix3> = match order {
-            RowMajor => {
-                let a2 = rt::asarray((a_data.clone(), [n, n].c(), &device)).into_dim::<Ix2>();
-                let mut v = Vec::new();
-                for _ in 0..2 {
-                    v.extend_from_slice(a2.raw());
-                }
-                rt::asarray((v, [2, n, n].c(), &device)).into_dim::<Ix3>()
-            },
-            ColMajor => {
-                let mut v = vec![0.0f64; 2 * n * n];
-                for b in 0..2 {
-                    for i in 0..n {
-                        for j in 0..n {
-                            v[b * n * n + i + j * n] = if i == j {
-                                3.0 + (i % 3) as f64
-                            } else if i > j {
-                                0.2
-                            } else {
-                                0.0
-                            };
-                        }
-                    }
-                }
-                rt::asarray((v, [n, n, 2].f(), &device)).into_dim::<Ix3>()
-            },
-        };
+        let a = rt::asarray((a_vals, a_layout, &device));
         let mut b_bcast: Tensor<f64, _, Ix3> = match order {
             RowMajor => {
                 let b_one = rt::zeros(([1usize, n, 4], &device)).into_dim::<Ix3>();
