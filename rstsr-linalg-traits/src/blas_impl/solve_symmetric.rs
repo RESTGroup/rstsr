@@ -9,14 +9,15 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// row-major device, the first two under a column-major one); the batch dims
 /// of `a` and `b` broadcast against each other.
 ///
-/// `a` is never written through: an immutable `a` is materialized into a
-/// freshly allocated broadcast buffer; a mutable `a` is factored from a
-/// per-slice copy and must already fit the broadcast batch (it cannot grow).
-/// `b` follows the shared
-/// solve ownership rule: an immutable `b` is solved into a freshly allocated
-/// broadcast solution; a mutable `b` is solved in place when its batch fits
-/// the broadcast batch and each slice is c- or f-prefer, with a per-slice work
-/// buffer written back only for non-contiguous slices.
+/// `a` is never written through: each matrix slice reaches the driver as a
+/// read-only view of `a`, and the driver factors its own per-slice copy. A
+/// mutable or owned `a` must still already fit the broadcast batch (it cannot
+/// grow).
+/// `b` follows the shared solve ownership rule: an immutable `b` is solved into
+/// a freshly allocated broadcast solution; a mutable `b` is solved in place
+/// when its batch fits the broadcast batch and each slice is `c_prefer` or
+/// `f_prefer` (`ld` gaps allowed), with a per-slice work buffer written back
+/// only for slices matching neither preference.
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_solve_symmetric_f<'b, T>(
     a: TensorReference<'b, T, DeviceBLAS, IxD>,
@@ -31,25 +32,16 @@ where
     let order = a.device().default_order();
     let plan = solve_plan(a.shape(), b.shape(), order, "solve_symmetric")?;
 
-    let a_buffer: Option<Tensor<T, DeviceBLAS, IxD>>;
-    let a_converted: Option<TensorMutable<'b, T, DeviceBLAS, IxD>>;
-    let a_view = if a.is_ref() {
-        let mut full: Tensor<T, DeviceBLAS, IxD> = zeros_f((plan.a_shape(order), a.device()))?;
-        full.assign_f(a.broadcast_to(plan.a_shape(order)))?;
-        a_buffer = Some(full);
-        a_buffer.as_ref().unwrap().view()
-    } else {
-        let converted = overwritable_convert_with_order(a, order)?;
-        let (batch_a, _) = stack_split_shape(converted.view().shape(), 2, order)?;
+    if !a.is_ref() {
+        let (batch_a, _) = stack_split_shape(a.shape(), 2, order)?;
         rstsr_assert_eq!(
             batch_a.as_slice(),
             plan.batch_out.as_slice(),
             InvalidLayout,
             "solve_symmetric: mutable a cannot grow to the broadcast batch; pass an immutable a"
         )?;
-        a_converted = Some(converted);
-        a_converted.as_ref().unwrap().view()
-    };
+    }
+    let a_view = a.view();
 
     solve_stack_f(a_view, b, &plan, order, |a_slice, b_slice| {
         let result = ref_impl_solve_symmetric_f(a_slice.into(), b_slice.into(), hermi, uplo)?;
