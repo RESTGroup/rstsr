@@ -14,7 +14,7 @@ use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{SVDArgs, SVDArgs_, SVDvalsAPI};
 
 /// Device-facing entry of the n-dim `svdvals`; see the CPU twin for the shapes
@@ -31,14 +31,12 @@ where
     let m = inner_shape[0];
     let n = inner_shape[1];
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut out: Tensor<T::Real, DeviceCuda, IxD> =
         zeros_f((stack_shape(stack.batch_shape(), &[Ord::min(m, n)], order), &device))?;
     let out_stack = StackLayout::new(out.layout(), 1, order)?;
 
     for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
+        let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
         let svd_args = SVDArgs::default().a(TensorReference::from(slice)).full_matrices(None).build()?;
         let (_, s, _) = with_slice_index(i, || ref_impl_svd_simple_f(svd_args))?;
         let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?.into_dim::<Ix1>();

@@ -50,21 +50,20 @@ where
     let [n, m] = [inner_shape[0], inner_shape[1]];
     rstsr_assert_eq!(n, m, InvalidLayout, "schur: the matrix must be square, got {n}x{m}")?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut t: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
     let mut z: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device))?;
     let t_stack = StackLayout::new(t.layout(), 2, order)?;
     let z_stack = StackLayout::new(z.layout(), 2, order)?;
 
-    for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let (t_i, z_i) = ref_impl_schur_simple_f(TensorReference::from(slice))?;
+    stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+        let mut conv = overwritable_convert_with_order(a_slice, order)?;
+        let (t_i, z_i) = ref_impl_schur_simple_f(TensorReference::from(conv.view_mut()))?;
         let mut t_slice = stack_slice_at_mut(t.view_mut(), &t_stack, i)?.into_dim::<Ix2>();
         t_slice.assign_f(t_i)?;
         let mut z_slice = stack_slice_at_mut(z.view_mut(), &z_stack, i)?.into_dim::<Ix2>();
         z_slice.assign_f(z_i)?;
-    }
+        Ok(())
+    })?;
     Ok((t, z))
 }
 

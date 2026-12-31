@@ -337,7 +337,8 @@ fn group_ab_blas_impl_off_order_mut_returns_mut_view() {
 }
 
 #[test]
-fn probe_rss_solve_triangular_off_order_rhs_ci() {
+#[ignore = "RSS measurement probe (manual): run with --ignored --nocapture --test-threads=1"]
+fn probe_rss_solve_triangular_off_order_rhs() {
     if !std::path::Path::new("/proc/self/status").exists() {
         return; // Linux-only VmRSS/VmHWM probe
     }
@@ -382,6 +383,47 @@ fn probe_rss_solve_triangular_off_order_rhs_ci() {
 
     let got_rows = b.view().i((0..8, ..)).into_dim::<Ix2>().into_owned();
     assert!(rt::allclose(&(&got_rows % &u), &b_rows0, Some(1e-10)), "first rows of b failed X U = B");
+}
+
+#[test]
+#[ignore = "RSS measurement probe (manual): run with --ignored --nocapture --test-threads=1"]
+fn probe_rss_group_c_det_off_order_stack() {
+    if !cfg!(target_os = "linux") {
+        return; // Linux-only VmRSS/VmHWM probe
+    }
+    let device = DeviceOpenBLAS::default(); // RowMajor default order
+    let (n, batch) = (512usize, 128usize); // a = 256 MiB, 2-D slices f_prefer (off-order)
+    let layout = Layout::new([batch, n, n], [(n * n) as isize, 1, n as isize], 0).unwrap();
+    let mut data = vec![0.0f64; batch * n * n];
+    for b in 0..batch {
+        for j in 0..n {
+            for i in 0..n {
+                let off = b * n * n + j * n + i;
+                data[off] =
+                    if i == j { 1.0 + (i % 5) as f64 * 0.01 } else { ((b * 7 + i * 13 + j * 31) % 97) as f64 * 0.0002 };
+            }
+        }
+    }
+    let a = rt::asarray((data, layout, &device));
+    let slice0 = a.view().i((0, .., ..)).into_dim::<Ix2>().into_owned();
+    assert!(slice0.f_contig() && !slice0.c_contig(), "probe slices must be off-order on a RowMajor device");
+
+    let baseline_hwm = status_kib("VmHWM");
+    let dets = rt::linalg::det(a.view());
+    let hwm_growth = status_kib("VmHWM") - baseline_hwm;
+    println!("group C off-order stack det (a = 256 MiB): peak HWM growth = {:.1} MiB", hwm_growth as f64 / 1024.0);
+    assert!(
+        hwm_growth < 64 * 1024,
+        "peak RSS grew by {:.1} MiB (whole-stack copy suspected)",
+        hwm_growth as f64 / 1024.0
+    );
+
+    for b in [0usize, 37, 127] {
+        let m = a.view().i((b, .., ..)).into_dim::<Ix2>().into_owned();
+        let d_ref: f64 = rt::linalg::det(m.view()).to_scalar();
+        let d_got: f64 = dets.i(b).to_scalar();
+        assert!((d_got - d_ref).abs() <= d_ref.abs().max(1.0) * 1e-12, "det mismatch at slice {b}: {d_got} vs {d_ref}");
+    }
 }
 
 #[test]

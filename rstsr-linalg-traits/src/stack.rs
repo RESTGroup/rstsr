@@ -145,6 +145,28 @@ where
     Ok(unsafe { TensorMut::new_unchecked(storage, layout) })
 }
 
+/// Call `f(i, slice)` on each matrix slice of `a` in order, preserving whether
+/// `a` holds an immutable or mutable reference without materializing the stack.
+pub fn stack_for_each_ref<T, B, F>(a: TensorReference<'_, T, B, IxD>, stack: &StackLayout, mut f: F) -> Result<()>
+where
+    B: DeviceAPI<T>,
+    F: for<'r> FnMut(usize, TensorReference<'r, T, B, Ix2>) -> Result<()>,
+{
+    if a.is_ref() {
+        for i in 0..stack.len() {
+            let slice = stack_slice_at(a.view(), stack, i)?.into_dim::<Ix2>();
+            f(i, slice.into())?;
+        }
+    } else {
+        let mut a_mut = TensorMut::from(a);
+        for i in 0..stack.len() {
+            let slice = stack_slice_at_mut(a_mut.view_mut(), stack, i)?.into_dim::<Ix2>();
+            f(i, slice.into())?;
+        }
+    }
+    Ok(())
+}
+
 /// Split the right-hand side of a batched solve: `b` is `(batch_b, M, K)` or
 /// the vector form `(batch_b, M)`, relative to `a`'s rank. Returns the batch
 /// shape, the number of right-hand sides (1 for the vector form) and whether
@@ -530,5 +552,44 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn stack_for_each_ref_preserves_mutability_and_writes_through() {
+        let dev = device(RowMajor);
+        let a: Tensor<f64, _, IxD> =
+            rt::asarray(((0..24).map(|i| i as f64).collect::<Vec<_>>(), [2, 3, 4].c(), &dev)).into_dim::<IxD>();
+        let stack = StackLayout::new(a.layout(), 2, RowMajor).unwrap();
+
+        // immutable source: slices are read-only references, values seen in order
+        let mut seen = Vec::new();
+        stack_for_each_ref(a.view().into(), &stack, |i, slice| {
+            assert!(slice.is_ref());
+            seen.push(slice.view()[[0, 0]]);
+            assert_eq!(slice.shape(), &[3, 4]);
+            assert_eq!(i, seen.len() - 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, vec![0.0, 12.0]);
+
+        // mutable source: slices are mutable references and writes land in `a`
+        let mut a_mut = a.clone().into_dim::<IxD>();
+        let mut a_mut_ref = TensorMut::from(a_mut.view_mut());
+        stack_for_each_ref(TensorReference::from(a_mut_ref.view_mut()), &stack, |i, slice| {
+            assert!(!slice.is_ref());
+            let mut conv = overwritable_convert_with_order(slice, RowMajor).unwrap();
+            conv.view_mut().fill(100.0 + i as f64);
+            Ok(())
+        })
+        .unwrap();
+        drop(a_mut_ref);
+        for i in 0..2 {
+            for r in 0..3 {
+                for c in 0..4 {
+                    assert_eq!(a_mut[[i, r, c]], 100.0 + i as f64);
+                }
+            }
+        }
     }
 }

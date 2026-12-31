@@ -8,10 +8,10 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// row-major device, the first two under a column-major one; the rest is the
 /// batch), with the batch shape.
 ///
-/// The whole stack goes through `overwritable_convert` once: an immutable
-/// input is factored from a fresh contiguous buffer; a mutable input whose
-/// layout matches the device order is used as scratch and must be treated as
-/// destroyed (LAPACK may leave it untouched when only eigenvalues are
+/// Each slice is converted to the device order as scratch: an immutable or
+/// off-order input is factored from a per-slice buffer; a mutable input slice
+/// whose layout matches the device order is used as scratch and must be treated
+/// as destroyed (the driver may leave it untouched when only eigenvalues are
 /// requested).
 pub fn blas_impl_eigvalsh_f<T>(
     a: TensorReference<'_, T, DeviceBLAS, IxD>,
@@ -34,19 +34,19 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut out: Tensor<T::Real, DeviceBLAS, IxD> =
         zeros_f((stack_shape(stack.batch_shape(), &[inner_shape[0]], order), &device))?;
     let out_stack = StackLayout::new(out.layout(), 1, order)?;
 
-    for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let eigh_args = EighArgs::default().a(TensorReference::from(slice)).uplo(uplo).eigvals_only(true).build()?;
+    stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+        let mut conv = overwritable_convert_with_order(a_slice, order)?;
+        let eigh_args =
+            EighArgs::default().a(TensorReference::from(conv.view_mut())).uplo(uplo).eigvals_only(true).build()?;
         let (vals, _) = ref_impl_eigh_simple_f(eigh_args)?;
         let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?.into_dim::<Ix1>();
         out_slice.assign_f(vals)?;
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 

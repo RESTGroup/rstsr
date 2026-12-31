@@ -647,11 +647,10 @@ const PAIRS: &[Pair] = &[
             },
             Exception {
                 cpu: &[
-                    "let lstsq_args =",
-                    "GELSD::default().a(TensorReference::from(a_i)).b(TensorReference::from(b_i)).rcond(rcond).build()?;",
+                    "let lstsq_args = GELSD::default().a(a_i).b(TensorReference::from(b_i)).rcond(rcond).build()?;",
                 ],
                 dev: &[
-                    "let lstsq_args = GELSD_ { a: TensorReference::from(a_i), b: TensorReference::from(b_i), rcond };",
+                    "let lstsq_args = GELSD_ { a: a_i, b: TensorReference::from(b_i), rcond };",
                 ],
                 reason: "there is no device GELSD builder or driver: the shared `GELSD_` argument container is passed \
                     directly to the thin-GESVD reference impl",
@@ -688,12 +687,9 @@ const PAIRS: &[Pair] = &[
         dev: "src/linalg/func_impl/lu.rs",
         exceptions: &[
             Exception {
-                cpu: &[
-                    "let nthreads = ref_blas_num_threads(&device);",
-                    "let task = || -> Result<()> {",
-                ],
-                dev: &["let mut task = || -> Result<()> {"],
-                reason: "the device has no thread pool; calling the loop in place needs a mutable binding",
+                cpu: &["let nthreads = ref_blas_num_threads(&device);"],
+                dev: &[],
+                reason: "the device has no thread pool, so it derives no thread count before the task closure",
             },
             Exception {
                 cpu: &["device.with_blas_num_threads(nthreads, task)?;"],
@@ -743,29 +739,18 @@ const PAIRS: &[Pair] = &[
         dev: "src/linalg/func_impl/det.rs",
         exceptions: &[
             Exception {
-                cpu: &[],
-                dev: &["let n = stack.len();"],
-                reason: "row M: the loop count is hoisted for the batch-shaped output",
+                cpu: &["let mut out_offsets = IterLayout::new(out.layout(), TensorIterOrder::C)?;"],
+                dev: &["let out_stack = StackLayout::new(out.view().layout(), 0, order)?;"],
+                reason: "row M: the CPU writes each determinant at a host offset table entry; the device writes \
+                    each slice into the batch-shaped output, so the result is correct under either device order",
             },
             Exception {
                 cpu: &[
-                    "let mut out_offsets = IterLayout::new(out.layout(), TensorIterOrder::C)?;",
-                    "for i in 0..stack.len() {",
-                ],
-                dev: &[
-                    "let out_stack = StackLayout::new(out.view().layout(), 0, order)?;",
-                    "for i in 0..n {",
-                ],
-                reason: "row M: the CPU walks a host offset table; the device writes each slice into the \
-                    batch-shaped output, so the result is correct under either device order",
-            },
-            Exception {
-                cpu: &[
-                    "let (sign, logabsdet) = ref_impl_slogdet_f(slice.into())?;",
+                    "let (sign, logabsdet) = ref_impl_slogdet_f(conv.view_mut().into())?;",
                     "out.raw_mut()[out_offsets.next().unwrap_or(i)] = sign * logabsdet.exp();",
                 ],
                 dev: &[
-                    "let value = ref_impl_det_f(slice.into())?;",
+                    "let value = ref_impl_det_f(conv.view_mut().into())?;",
                     "let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?;",
                     "out_slice.assign_f(value.view())?;",
                 ],
@@ -799,21 +784,18 @@ const PAIRS: &[Pair] = &[
         dev: "src/linalg/func_impl/ldl.rs",
         exceptions: &[
             Exception {
-                cpu: &["ref_impl_ldl_into_f(a_slice.into(), hermitian, uplo, lu_slice, d_slice, perm_slice)?;"],
+                cpu: &["ref_impl_ldl_into_f(conv.view_mut().into(), hermitian, uplo, lu_slice, d_slice, perm_slice)?;"],
                 dev: &[
                     "with_slice_index(i, || {",
-                    "ref_impl_ldl_into_f(a_slice.into(), hermitian, uplo, lu_slice, d_slice, perm_slice)",
+                    "ref_impl_ldl_into_f(conv.view_mut().into(), hermitian, uplo, lu_slice, d_slice, perm_slice)",
                     "})?;",
                 ],
                 reason: "the device carries the slice index to the poison record; the CPU raises from the slice",
             },
             Exception {
-                cpu: &[
-                    "let nthreads = ref_blas_num_threads(&device);",
-                    "let task = || -> Result<()> {",
-                ],
-                dev: &["let mut task = || -> Result<()> {"],
-                reason: "the device has no thread pool; calling the loop in place needs a mutable binding",
+                cpu: &["let nthreads = ref_blas_num_threads(&device);"],
+                dev: &[],
+                reason: "the device has no thread pool, so it derives no thread count before the task closure",
             },
             Exception {
                 cpu: &["device.with_blas_num_threads(nthreads, task)?;"],

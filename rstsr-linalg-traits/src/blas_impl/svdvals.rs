@@ -8,11 +8,9 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// the first two under a column-major one; the rest is the batch), with the
 /// batch shape; slices may be rectangular `(M, N)`.
 ///
-/// The input is never written: the whole stack goes through
-/// `overwritable_convert` once and every slice reaches the driver as a
-/// read-only view, so the driver factors its own copy in the device order
-/// and a mutable reference handed to this function directly keeps its
-/// values.
+/// The input is never written: every slice reaches the driver as a read-only
+/// view of `a`, so the driver factors its own per-slice copy and a mutable
+/// reference handed to this function directly keeps its values.
 pub fn blas_impl_svdvals_f<T>(a: TensorReference<'_, T, DeviceBLAS, IxD>) -> Result<Tensor<T::Real, DeviceBLAS, IxD>>
 where
     T: BlasFloat,
@@ -25,14 +23,12 @@ where
     let m = inner_shape[0];
     let n = inner_shape[1];
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut out: Tensor<T::Real, DeviceBLAS, IxD> =
         zeros_f((stack_shape(stack.batch_shape(), &[Ord::min(m, n)], order), &device))?;
     let out_stack = StackLayout::new(out.layout(), 1, order)?;
 
     for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
+        let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
         let svd_args = SVDArgs::default().a(TensorReference::from(slice)).full_matrices(None).build()?;
         let (_, s, _) = ref_impl_svd_simple_f(svd_args)?;
         let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?.into_dim::<Ix1>();

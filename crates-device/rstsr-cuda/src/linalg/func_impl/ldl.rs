@@ -45,7 +45,7 @@ use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{stack_for_each_ref, stack_shape, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{LdlAPI, LdlResult};
 
 /// Device-facing entry of the n-dim `ldl`; see the module documentation for
@@ -82,20 +82,17 @@ where
     let d_stack = StackLayout::new(d.layout(), 2, order)?;
     let perm_stack = StackLayout::new(perm.layout(), 1, order)?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
-
-    let mut task = || -> Result<()> {
-        for i in 0..stack.len() {
-            let a_slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
+    let task = || -> Result<()> {
+        stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+            let mut conv = overwritable_convert_with_order(a_slice, order)?;
             let lu_slice = stack_slice_at_mut(lu.view_mut(), &lu_stack, i)?.into_dim::<Ix2>();
             let d_slice = stack_slice_at_mut(d.view_mut(), &d_stack, i)?.into_dim::<Ix2>();
             let perm_slice = stack_slice_at_mut(perm.view_mut(), &perm_stack, i)?.into_dim::<Ix1>();
             with_slice_index(i, || {
-                ref_impl_ldl_into_f(a_slice.into(), hermitian, uplo, lu_slice, d_slice, perm_slice)
+                ref_impl_ldl_into_f(conv.view_mut().into(), hermitian, uplo, lu_slice, d_slice, perm_slice)
             })?;
-        }
-        Ok(())
+            Ok(())
+        })
     };
     task()?;
     Ok((lu, d, perm))
