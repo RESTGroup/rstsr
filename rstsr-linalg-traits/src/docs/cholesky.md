@@ -45,9 +45,10 @@ A stack of `N`-by-`N` matrices therefore has shape `[..., N, N]` under
   - Read-only `a` (`&TensorAny` or a view): left untouched, and the factor is
     freshly allocated.
   - Mutable view or owned `Tensor` on CPU BLAS devices and CUDA/HIP: factored in
-    place and returned as the result. When its layout does not match the device
-    order, the factorization runs in a contiguous work buffer that is written
-    back into it.
+    place and returned as the result. A matrix slice contiguous in either
+    storage order (row- or column-major) is factored in place even when its
+    order differs from the device default; only a non-contiguous slice runs in
+    a per-slice work buffer written back into it.
   - Owned `Tensor` on Faer: consumed, and the factor is freshly allocated.
 - `uplo`: [`Lower`](rstsr_common::flags::Lower) or [`Upper`](rstsr_common::flags::Upper), the triangle that is
   read. When omitted it follows the device default order, as stated in the

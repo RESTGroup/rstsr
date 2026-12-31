@@ -715,8 +715,8 @@ const PAIRS: &[Pair] = &[
                 reason: "the device has no thread pool; calling the loop in place needs a mutable binding",
             },
             Exception {
-                cpu: &["let (result, ipiv, _info) = ref_impl_lu_factor_f(slice.into())?;"],
-                dev: &["let (result, ipiv) = ref_impl_lu_factor_f(slice.into())?;"],
+                cpu: &["let (result, ipiv, _info) = ref_impl_lu_factor_f(conv.view_mut().into())?;"],
+                dev: &["let (result, ipiv) = ref_impl_lu_factor_f(conv.view_mut().into())?;"],
                 reason: "the device ref impl reads no `info` back (a singular slice is the builder's rule), so \
                     its tuple carries the pivots alone",
             },

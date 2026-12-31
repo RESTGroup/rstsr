@@ -18,9 +18,9 @@
 //! default), and keeps the input's values when an owned or mutable input was
 //! factored in place. The input policy follows `lu_factor`: an immutable `a`
 //! is factored into a fresh buffer, an owned or mutable `a` whose layout is
-//! the device order is factored in place and destroyed (strided is fine, the
-//! leading dimension covers the gap), and an off-order mutable `a` is
-//! factored from a contiguous work buffer that is written back into `a`.
+//! c- or f-prefer (either storage order) is factored in place and destroyed,
+//! and a non-contiguous mutable `a` slice is factored from a per-slice work
+//! buffer that is written back into `a`.
 //!
 //! A slice that is not positive definite raises the `POTRF` error
 //! (`info = i`). Zero-size slices are synthesized without a driver call (the
@@ -66,15 +66,18 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
+    let mut converted =
+        if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
 
     let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
     let task = || -> Result<()> {
         for i in 0..stack.len() {
             let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-            let result = ref_impl_cho_factor_f(slice.into(), uplo, clean)?;
+            let mut conv = overwritable_convert(slice.into())?;
+            let result = ref_impl_cho_factor_f(conv.view_mut().into(), uplo, clean)?;
             result.clone_to_mut();
+            conv.clone_to_mut();
         }
         Ok(())
     };

@@ -10,9 +10,9 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// `b` broadcast against each other.
 ///
 /// An immutable `b` is solved into a freshly allocated broadcast solution; a
-/// mutable `b` is solved in place when its batch fits the broadcast batch
-/// (the in-place solve cannot grow), or in a contiguous work buffer written
-/// back by `clone_to_mut` at the call site.
+/// mutable `b` is solved in place when its batch fits the broadcast batch (the
+/// in-place solve cannot grow) and each slice is c- or f-prefer, with a
+/// per-slice work buffer written back only for non-contiguous slices.
 pub fn blas_impl_solve_triangular_f<'b, T>(
     a: TensorView<'_, T, DeviceBLAS, IxD>,
     b: TensorReference<'b, T, DeviceBLAS, IxD>,

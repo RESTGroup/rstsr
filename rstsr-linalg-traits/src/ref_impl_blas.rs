@@ -75,7 +75,8 @@ where
 /// Solve from the Cholesky factors of one slice: the `uplo` triangle of `c`
 /// holds the factor (one triangle is read, the rest may hold anything), `b`
 /// the `(N, K)` right-hand side — overwritten in place when mutable and in
-/// the device order, or in a contiguous work buffer written back into `b`.
+/// either storage order (c- or f-prefer), or in a contiguous work buffer
+/// written back into `b` when strided.
 /// Two triangular solves per slice: `Lower` reads `L z = b`, `Lᴴ x = z`;
 /// `Upper` reads `Uᴴ z = b`, `U x = z`.
 pub fn ref_impl_cho_solve_f<'b, T, B>(
@@ -96,8 +97,7 @@ where
     if b.view().shape()[0] == 0 || b.view().shape()[1] == 0 {
         return overwritable_convert(b);
     }
-    let order = device.default_order();
-    let mut y = overwritable_convert_with_order(b, order)?;
+    let mut y = overwritable_convert(b)?;
     match uplo {
         Lower => {
             trsm_in_place(c.view(), Lower, NoTrans, NonUnit, y.view_mut())?;
@@ -2284,9 +2284,9 @@ where
 /// Solve from the LU factors of one slice: `l` unit lower triangular and `u`
 /// upper triangular (`(N, N)` each, or the two triangles of one packed factor
 /// buffer), `ipiv` the 0-based `?GETRF` pivots, `b` the `(N, K)` right-hand
-/// side — overwritten in place when mutable and in the device order, or in a
-/// contiguous work buffer written back into `b`. `trans` selects `A x = b`,
-/// `Aᵀ x = b` or `Aᴴ x = b`; a singular `U` gives `inf` / `NaN`.
+/// side — overwritten in place when mutable and c- or f-prefer, or in a
+/// contiguous work buffer written back into `b` when strided. `trans` selects
+/// `A x = b`, `Aᵀ x = b` or `Aᴴ x = b`; a singular `U` gives `inf` / `NaN`.
 pub fn ref_impl_lu_solve_f<'b, T, B>(
     l: TensorView<'_, T, B, Ix2>,
     u: TensorView<'_, T, B, Ix2>,
@@ -2312,8 +2312,7 @@ where
     if b.view().shape()[0] == 0 || b.view().shape()[1] == 0 {
         return overwritable_convert(b);
     }
-    let order = device.default_order();
-    let mut y = overwritable_convert_with_order(b, order)?;
+    let mut y = overwritable_convert(b)?;
     lu_solve_in_place(l, u, ipiv, trans, swaps_first, y.view_mut())?;
     // a mutable off-order b gets the solution written back
     Ok(y.clone_to_mut())

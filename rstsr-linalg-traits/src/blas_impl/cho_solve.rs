@@ -36,8 +36,8 @@
 //! - A factor in either storage order is solved without copying it; an off-order factor with the
 //!   conjugated step runs as the conjugated transposed solve.
 //! - An immutable `b` is solved into a freshly allocated broadcast solution; an owned or mutable
-//!   `b` is solved in place when its batch is the broadcast batch (the in-place solve cannot grow),
-//!   or in a contiguous work buffer written back into `b`.
+//!   `b` is solved in place when its batch is the broadcast batch (the in-place solve cannot grow)
+//!   and each slice is c- or f-prefer, or in a per-slice work buffer written back when strided.
 //! - Zero-size (`N == 0` or `K == 0`) is empty without a driver call. Devices that differ are a
 //!   `DeviceMismatch` error; a non-square factor or a `b` breaking the shape or batch rules is an
 //!   `InvalidLayout` error.

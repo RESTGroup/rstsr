@@ -15,8 +15,8 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// `b` follows the shared
 /// solve ownership rule: an immutable `b` is solved into a freshly allocated
 /// broadcast solution; a mutable `b` is solved in place when its batch fits
-/// the broadcast batch, or in a contiguous work buffer written back by
-/// `clone_to_mut` at the call site.
+/// the broadcast batch and each slice is c- or f-prefer, with a per-slice work
+/// buffer written back only for non-contiguous slices.
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_solve_symmetric_f<'b, T>(
     a: TensorReference<'b, T, DeviceBLAS, IxD>,

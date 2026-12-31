@@ -9,12 +9,10 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// axes are the last two shape axes under a row-major device, the first two
 /// under a column-major one; the rest is the batch).
 ///
-/// The whole stack goes through `overwritable_convert` once: an immutable
-/// input is factored into a fresh contiguous buffer; a mutable input whose
-/// layout matches the device order is factored in place, even when strided
-/// (the leading dimension covers the gap); a mutable input whose layout
-/// disagrees with the device order is factored in a contiguous work buffer,
-/// written back by `clone_to_mut` at the call site.
+/// An immutable input is factored into a fresh contiguous buffer. A mutable
+/// input is converted per matrix slice in the slice's own preference: a
+/// c-/f-prefer slice is factored in place, and a non-contiguous slice is
+/// factored in a per-slice work buffer written back.
 pub fn blas_impl_cholesky_f<T>(
     a: TensorReference<'_, T, DeviceBLAS, IxD>,
     uplo: Option<FlagUpLo>,
@@ -36,13 +34,16 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
+    let mut converted =
+        if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
 
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let result = ref_impl_cholesky_f(slice.into(), uplo)?;
+        let mut conv = overwritable_convert(slice.into())?;
+        let result = ref_impl_cholesky_f(conv.view_mut().into(), uplo)?;
         result.clone_to_mut();
+        conv.clone_to_mut();
     }
     Ok(converted)
 }

@@ -14,10 +14,9 @@
 //! they are the packed factor form that [`lu_solve`](super::lu_solve) takes.
 //!
 //! The input is consumed as scratch: an immutable `a` is factored into a
-//! fresh buffer; an owned or mutable `a` whose layout is the device order is
-//! factored in place and destroyed (strided is fine, the leading dimension
-//! covers the gap); an off-order mutable `a` is factored from a work buffer
-//! that is written back into `a`.
+//! fresh buffer; an owned or mutable `a` is factored per slice in the slice's
+//! own preference: a c-/f-prefer slice is factored in place and destroyed,
+//! and a non-contiguous slice uses a per-slice work buffer written back.
 //!
 //! A singular slice is not an error: its factors are returned, with the
 //! exactly-zero pivot on the diagonal of `lu`. Zero-size slices are
@@ -55,14 +54,17 @@ where
     let mut piv: Tensor<usize, DeviceCuda, IxD> = zeros_f((stack_shape(&batch_shape, &[k], order), &device))?;
     let piv_stack = StackLayout::new(piv.layout(), 1, order)?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
+    let mut converted =
+        if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
 
     let mut task = || -> Result<()> {
         for i in 0..stack.len() {
             let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-            let (result, ipiv) = with_slice_index(i, || ref_impl_lu_factor_f(slice.into()))?;
+            let mut conv = overwritable_convert(slice.into())?;
+            let (result, ipiv) = with_slice_index(i, || ref_impl_lu_factor_f(conv.view_mut().into()))?;
             result.clone_to_mut();
+            conv.clone_to_mut();
             let mut piv_slice = stack_slice_at_mut(piv.view_mut(), &piv_stack, i)?.into_dim::<Ix1>();
             // the pivots stay on the device: one strided copy into the output
             piv_slice.assign_f(ipiv.view())?;

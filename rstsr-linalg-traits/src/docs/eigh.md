@@ -56,9 +56,10 @@ tuple conversions; the builder form takes its fields from [`EighArgs_`].
   square matrix axes.
   - Read-only `a` (`&TensorAny` or a view): left untouched.
   - Mutable view of the standard problem on CPU BLAS devices and CUDA/HIP:
-    receives the eigenvectors on a successful call. In the tuple forms, when
-    its layout does not match the device order, the solve runs in a contiguous
-    work buffer that is written back into it.
+    receives the eigenvectors on a successful call. A matrix slice contiguous
+    in either storage order (row- or column-major) receives them in place even
+    when its order differs from the device default; only a non-contiguous
+    slice uses a per-slice work buffer written back into it.
   - Owned `Tensor` of the standard problem: consumed. Faer returns freshly
     allocated outputs; CPU BLAS devices and CUDA/HIP return that tensor as
     `eigenvectors`.
@@ -255,8 +256,8 @@ Differences a caller porting code should know:
   copies when the input is not a writeable 2-D F-contiguous LAPACK array. RSTSR
   has no such flag: mutation is selected by the Rust ownership of the argument,
   and a mutable or owned standard-form `a` receives the eigenvectors on a
-  successful call, including through a work buffer for an off-order mutable
-  view. The analogy stops there; an owned `a` on Faer is consumed but returns
+  successful call, including through a per-slice work buffer for a non-contiguous
+  mutable view. The analogy stops there; an owned `a` on Faer is consumed but returns
   freshly allocated outputs, with no output aliasing.
 - Stacking: NumPy and Array API use innermost matrix axes with shape
   `(..., M, M)`, and SciPy is batch capable since 1.16.0. In RSTSR the position

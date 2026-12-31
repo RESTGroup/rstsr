@@ -48,9 +48,11 @@ The third positional argument is the structure flag, not the triangle.
   - Read-only `b` (`&TensorAny` or a view): left untouched, and the solution is
     freshly allocated with the broadcast batch shape.
   - Mutable view or owned `Tensor`: the solution is written into `b` and `b` is
-    returned. Its batch shape must already equal the broadcast batch shape, and
-    when its layout does not match the device order the solve runs in a
-    contiguous work buffer that is written back into it.
+    returned. Its batch shape must already equal the broadcast batch shape. A
+    matrix slice contiguous in either storage order (row- or column-major) is
+    solved in place even when its order differs from the device default;
+    non-contiguous slices run in a contiguous work buffer (per slice on BLAS
+    devices) that is written back into it.
 
   A right-hand side of rank two next to a stacked (rank three) `a` is a batch of
   vectors, one per stack element. To share one matrix across a stack, give it a

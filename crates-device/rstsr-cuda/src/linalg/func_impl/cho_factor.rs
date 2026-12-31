@@ -19,10 +19,10 @@
 //! The other triangle of `c` is zero for an immutable input (the SciPy
 //! default), and keeps the input's values when an owned or mutable input was
 //! factored in place. The input policy follows `lu_factor`: an immutable `a`
-//! is factored into a fresh buffer, an owned or mutable `a` whose layout is
-//! the device order is factored in place and destroyed (strided is fine, the
-//! leading dimension covers the gap), and an off-order mutable `a` is
-//! factored from a contiguous work buffer that is written back into `a`.
+//! is factored into a fresh buffer, and an owned or mutable `a` is factored
+//! per slice in its own preference: a c- or f-prefer slice is factored in
+//! place and destroyed, and a non-contiguous slice uses a per-slice work
+//! buffer written back into `a`.
 //!
 //! A slice that is not positive definite is NaN-filled and recorded
 //! ([`crate::linalg::poisoned`]); under the `linalg_check_info` flag the call
@@ -71,14 +71,17 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
+    let mut converted =
+        if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
 
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
         // a failed slice is reported by its stack index
-        let result = with_slice_index(i, || ref_impl_cho_factor_f(slice.into(), uplo, clean))?;
+        let mut conv = overwritable_convert(slice.into())?;
+        let result = with_slice_index(i, || ref_impl_cho_factor_f(conv.view_mut().into(), uplo, clean))?;
         result.clone_to_mut();
+        conv.clone_to_mut();
     }
     Ok((converted, uplo))
 }

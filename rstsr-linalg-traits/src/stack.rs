@@ -290,11 +290,11 @@ pub fn lstsq_plan(a: &[usize], b: &[usize], order: FlagOrder, op: &str) -> Resul
 /// Solve every system of the planned stack: run `kernel` on the matrix slice
 /// of `a` (broadcast to the plan) and the matching solution buffer.
 ///
-/// The whole `b` goes through `overwritable_convert_with_order` once: an
-/// immutable input gets a freshly allocated solution; a mutable input is
-/// solved in place when its batch fits the broadcast batch (the in-place
-/// solve cannot grow), or in a contiguous work buffer otherwise. The vector
-/// form `(M,)` is solved as one `(M, 1)` column per slice.
+/// An immutable `b` gets a freshly allocated solution; a mutable `b` is solved
+/// in place when its batch fits the broadcast batch (the in-place solve cannot
+/// grow) and each matrix slice is contiguous in either storage order, with a
+/// per-slice work buffer written back only for non-contiguous slices. The
+/// vector form `(M,)` is solved as one `(M, 1)` column per slice.
 pub fn solve_stack_f<'b, T, B, F>(
     a: TensorView<'_, T, B, IxD>,
     b: TensorReference<'b, T, B, IxD>,
@@ -357,27 +357,30 @@ where
         }
         Ok(TensorMutable::Owned(out))
     } else {
-        let mut converted_b = overwritable_convert_with_order(b, order)?;
-        // in place (or work buffer with write-back): b's batch must fit
+        // in place (or per-slice work buffer with write-back): b's batch must fit
         let b_inner = if plan.is_vec { 1 } else { 2 };
-        let (batch_b, _) = stack_split_shape(converted_b.view().shape(), b_inner, order)?;
+        let (batch_b, _) = stack_split_shape(b.shape(), b_inner, order)?;
         rstsr_assert_eq!(
             batch_b.as_slice(),
             plan.batch_out.as_slice(),
             InvalidLayout,
             "solve: in-place solve cannot grow b's batch to the broadcast shape; pass an immutable b"
         )?;
-        let b_stack = StackLayout::new(converted_b.view().layout(), b_inner, order)?;
+        let b_stack = StackLayout::new(b.layout(), b_inner, order)?;
+        let mut b_mut = TensorMut::from(b);
         for i in 0..a_stack.len() {
             let a_slice = stack_slice_at(a_full.view(), &a_stack, i)?.into_dim::<Ix2>();
-            let mut b_slice = stack_slice_at_mut(converted_b.view_mut(), &b_stack, i)?;
+            // Convert per slice in b's own preference: a c-/f-prefer slice stays in
+            // place for a preference-aware kernel; only strided slices need scratch.
+            let mut converted_b = overwritable_convert(stack_slice_at_mut(b_mut.view_mut(), &b_stack, i)?.into())?;
             if plan.is_vec {
-                kernel(i, a_slice, b_slice.i_mut((.., None)).into_dim::<Ix2>())?;
+                kernel(i, a_slice, converted_b.view_mut().i_mut((.., None)).into_dim::<Ix2>())?;
             } else {
-                kernel(i, a_slice, b_slice.into_dim::<Ix2>())?;
+                kernel(i, a_slice, converted_b.view_mut().into_dim::<Ix2>())?;
             }
+            converted_b.clone_to_mut();
         }
-        Ok(converted_b)
+        Ok(TensorMutable::Mut(b_mut))
     }
 }
 
@@ -465,5 +468,67 @@ mod tests {
         }
         let want: Vec<f64> = (0..12).map(|i| (i / 4) as f64).collect();
         assert_eq!(a.raw().to_vec(), want);
+    }
+
+    // fill logical positions of a 2-D slice without touching padding or other views
+    fn fill_slice_2d(b: &mut TensorMut<'_, f64, DeviceCpuSerial, Ix2>, value: f64) -> Result<()> {
+        let offsets: Vec<usize> = IterLayout::new(b.layout(), TensorIterOrder::C)?.collect();
+        for off in offsets {
+            b.raw_mut()[off] = value;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn solve_stack_mutable_b_keeps_own_preference_in_place() -> Result<()> {
+        let device = device(ColMajor);
+        // 2-D a [3, 3] and b [3, 4] stored row-major: c_prefer on a ColMajor-order walk
+        let a: Tensor<f64, _, IxD> = rt::asarray(((0..9).map(|i| i as f64).collect::<Vec<_>>(), [3, 3].f(), &device));
+        let mut b: Tensor<f64, _, IxD> =
+            rt::asarray(((0..12).map(|i| i as f64).collect::<Vec<_>>(), [3, 4].c(), &device));
+        let plan = solve_plan(a.shape(), b.shape(), ColMajor, "solve")?;
+        let base_ptr = b.view().as_ptr() as usize;
+
+        let mut seen = Vec::new();
+        let out = solve_stack_enumerated_f(a.view(), b.view_mut().into(), &plan, ColMajor, |_, _, b_slice| {
+            seen.push((b_slice.as_ptr() as usize, b_slice.c_prefer(), b_slice.f_prefer()));
+            let mut b2 = b_slice.into_dim::<Ix2>();
+            fill_slice_2d(&mut b2, 7.0)
+        })?;
+        assert!(matches!(out, TensorMutable::Mut(_)));
+        drop(out);
+        assert_eq!(seen, vec![(base_ptr, true, false)]);
+        assert_eq!(b.raw().to_vec(), vec![7.0; 12]);
+        Ok(())
+    }
+
+    #[test]
+    fn solve_stack_strided_mutable_b_uses_slice_scratch_and_writes_back() -> Result<()> {
+        let device = device(ColMajor);
+        let a: Tensor<f64, _, IxD> = rt::asarray(((0..9).map(|i| i as f64).collect::<Vec<_>>(), [3, 3].f(), &device));
+        // b is columns 0, 2, 4 of a [3, 6] row-major buffer: strides [6, 2], non-contiguous
+        let mut big = rt::asarray(((0..18).map(|i| i as f64).collect::<Vec<_>>(), [3, 6].c(), &device));
+        let plan = solve_plan(a.shape(), &[3, 3], ColMajor, "solve")?;
+
+        let mut big_view = big.view_mut();
+        let b_view = big_view.i_mut((.., SliceI::new(None, None, 2)));
+        let out =
+            solve_stack_enumerated_f(a.view(), TensorReference::from(b_view), &plan, ColMajor, |_, _, b_slice| {
+                // scratch handed to the kernel is compact in b's chosen preference
+                assert!(b_slice.c_prefer() || b_slice.f_prefer());
+                let mut b2 = b_slice.into_dim::<Ix2>();
+                fill_slice_2d(&mut b2, -1.0)
+            })?;
+        assert!(matches!(out, TensorMutable::Mut(_)));
+        drop(out);
+
+        let got = big.raw().to_vec();
+        for i in 0..3 {
+            for j in 0..6 {
+                let want = if j % 2 == 0 { -1.0 } else { (i * 6 + j) as f64 };
+                assert_eq!(got[i * 6 + j], want, "element ({i}, {j})");
+            }
+        }
+        Ok(())
     }
 }

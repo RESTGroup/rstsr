@@ -98,3 +98,84 @@ fn test_solve_triangular_nd_col_major() {
         assert!(rt::allclose(&ax, b.i((.., .., k)).into_dim::<Ix2>(), Some(1e-8)));
     }
 }
+
+#[test]
+fn test_solve_triangular_off_order_mutable_rhs() {
+    // Right-side system X U = B through transposed views U^T X^T = B^T on a
+    // ColMajor device: b is f_prefer [nrow, naux], b^T is c_prefer [naux, nrow].
+    let mut device = DeviceBLAS::default();
+    device.set_default_order(ColMajor);
+    let (nrow, naux) = (7, 4);
+    let u_data: Vec<f64> = (0..naux)
+        .flat_map(|i| {
+            (0..naux).map(move |j| {
+                if j > i {
+                    0.5 + (i + j) as f64
+                } else if i == j {
+                    3.0 + i as f64
+                } else {
+                    0.0
+                }
+            })
+        })
+        .collect();
+    let u: Tensor<f64, _, Ix2> = rt::asarray((u_data.clone(), [naux, naux].c(), &device)).into_dim::<Ix2>();
+    let b: Tensor<f64, _, Ix2> = rt::asarray((
+        (0..nrow * naux).map(|i| (i % 11) as f64 * 0.25 + 1.0).collect::<Vec<_>>(),
+        [nrow, naux].f(),
+        &device,
+    ))
+    .into_dim::<Ix2>();
+    let b0 = b.clone();
+
+    // reference from read-only b: freshly allocated X^T in [naux, nrow]
+    let u_t = u.t();
+    let x_ref = rt::linalg::solve_triangular((u_t.view(), b.view().into_reverse_axes(), Lower));
+
+    // mutable b^T view: solved into b's own storage
+    let mut b_mut = b;
+    {
+        let b_t_mut = b_mut.view_mut().into_reverse_axes();
+        rt::linalg::solve_triangular((u_t.view(), b_t_mut, Lower));
+    }
+    let got_t = host_row_major(&b_mut.view().into_reverse_axes());
+    assert_eq!(got_t.shape(), &[naux, nrow]);
+    assert!(rt::allclose(&got_t, host_row_major(&x_ref), Some(1e-10)), "off-order mutable RHS mismatch");
+
+    // right-side residual: X @ U = B in b's original [nrow, naux] orientation
+    let x_h = host_row_major(&b_mut);
+    let u_h = host_row_major(&u);
+    let b0_h = host_row_major(&b0);
+    assert!(rt::allclose(&(&x_h % &u_h), &b0_h, Some(1e-10)), "X U != B");
+
+    // mirror case: f_prefer mutable b on a RowMajor device default
+    let mut row_dev = device.clone();
+    row_dev.set_default_order(RowMajor);
+    let l_data: Vec<f64> = (0..naux)
+        .flat_map(|i| {
+            (0..naux).map(move |j| {
+                if j < i {
+                    0.5 + (i + j) as f64
+                } else if i == j {
+                    3.0 + i as f64
+                } else {
+                    0.0
+                }
+            })
+        })
+        .collect();
+    let l: Tensor<f64, _, Ix2> = rt::asarray((l_data, [naux, naux].c(), &row_dev)).into_dim::<Ix2>();
+    let b_row: Tensor<f64, _, Ix2> = rt::asarray((
+        (0..naux * nrow).map(|i| (i % 7) as f64 * 0.5 + 2.0).collect::<Vec<_>>(),
+        [naux, nrow].f(),
+        &row_dev,
+    ))
+    .into_dim::<Ix2>();
+    let b_row0 = b_row.clone();
+    let x_row_ref = rt::linalg::solve_triangular((l.view(), b_row.view(), Lower));
+    let mut b_row_mut = b_row;
+    rt::linalg::solve_triangular((l.view(), b_row_mut.view_mut(), Lower));
+    let got_r = host_row_major(&b_row_mut);
+    assert!(rt::allclose(&got_r, host_row_major(&x_row_ref), Some(1e-10)));
+    assert!(rt::allclose(&(&host_row_major(&l) % &got_r), host_row_major(&b_row0), Some(1e-10)));
+}

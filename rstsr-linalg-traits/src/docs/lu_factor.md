@@ -30,11 +30,13 @@ See [`order_semantics`](rstsr_core::order_semantics) for the general rule.
   independently; batch axes are not broadcast.
   - Read-only `a` (`&TensorAny` or a view): left untouched, and `lu` is freshly
     allocated.
-  - Owned `Tensor` or a mutable view whose layout matches the device order:
-    factored in place and returned as `lu`, so the input and the result share
-    their storage.
-  - A mutable view whose layout does not match the device order: factored in a
-    contiguous work buffer that is written back into it, and returned as `lu`.
+  - Owned `Tensor` or a mutable view whose matrix slices are contiguous in
+    either storage order (row- or column-major): factored in place and returned
+    as `lu`, so the input and the result share their storage — also when the
+    slice order differs from the device default order on BLAS devices.
+  - A mutable view with non-contiguous matrix slices: factored per slice in a
+    contiguous work buffer on BLAS devices (one buffer on other devices) that is
+    written back into it, and returned as `lu`.
 
 # Returns
 
