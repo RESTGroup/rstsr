@@ -11,11 +11,10 @@ use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
 use crate::dtype::CudaDType;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::check_mutable_batch_stack;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{
-    check_mutable_batch_stack, stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout,
-};
+use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{EighAPI, EighArgs, EighArgs_, EighResult};
 
 /// n-dim `eigh` (standard form): the eigenvalues and eigenvectors of every

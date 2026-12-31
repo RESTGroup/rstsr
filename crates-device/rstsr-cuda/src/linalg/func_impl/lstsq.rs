@@ -13,11 +13,12 @@ use crate::kernels::reduce_unary::ReduceAcc;
 use crate::linalg::lapack_svd::gesvd::CusolverGesvdDriverAPI;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::stack_for_each_ref;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
 use num::{Float, FromPrimitive};
 use rstsr_blas_traits::lapack_lstsq::GELSD_;
-use rstsr_linalg_traits::stack::{lstsq_plan, stack_for_each_ref, stack_slice_at, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{lstsq_plan, stack_slice_at, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{LstsqAPI, LstsqResult};
 
 /// Device entry for n-dim `lstsq`: the least-squares solution of every matrix

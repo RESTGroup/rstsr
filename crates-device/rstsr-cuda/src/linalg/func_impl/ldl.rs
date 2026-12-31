@@ -43,9 +43,10 @@ use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::solve::sytrf::CusolverSytrfScalar;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::stack_for_each_ref;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
-use rstsr_linalg_traits::stack::{stack_for_each_ref, stack_shape, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{LdlAPI, LdlResult};
 
 /// Device-facing entry of the n-dim `ldl`; see the module documentation for
