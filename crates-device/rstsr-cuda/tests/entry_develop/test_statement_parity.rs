@@ -226,7 +226,7 @@ const PAIRS: &[Pair] = &[
         exceptions: &[
             Exception {
                 cpu: &[
-                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let nthreads = ref_blas_num_threads(&device);",
                     "let task = || -> Result<()> {",
                 ],
                 dev: &[],
@@ -689,7 +689,7 @@ const PAIRS: &[Pair] = &[
         exceptions: &[
             Exception {
                 cpu: &[
-                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let nthreads = ref_blas_num_threads(&device);",
                     "let task = || -> Result<()> {",
                 ],
                 dev: &["let mut task = || -> Result<()> {"],
@@ -708,7 +708,7 @@ const PAIRS: &[Pair] = &[
         exceptions: &[
             Exception {
                 cpu: &[
-                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let nthreads = ref_blas_num_threads(&device);",
                     "let task = || -> Result<()> {",
                 ],
                 dev: &["let mut task = || -> Result<()> {"],
@@ -781,7 +781,7 @@ const PAIRS: &[Pair] = &[
         exceptions: &[
             Exception {
                 cpu: &[
-                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let nthreads = ref_blas_num_threads(&device);",
                     "let task = || -> Result<()> {",
                 ],
                 dev: &["let mut task = || -> Result<()> {"],
@@ -809,7 +809,7 @@ const PAIRS: &[Pair] = &[
             },
             Exception {
                 cpu: &[
-                    "let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());",
+                    "let nthreads = ref_blas_num_threads(&device);",
                     "let task = || -> Result<()> {",
                 ],
                 dev: &["let mut task = || -> Result<()> {"],

@@ -33,7 +33,7 @@ where
         if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
 
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || -> Result<()> {
         for i in 0..stack.len() {
             let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();

@@ -229,11 +229,13 @@ pub fn with_num_threads<F, R>(nthreads: usize, f: F) -> R
 where
     F: FnOnce() -> R,
 {
-    let n = get_num_threads();
-    set_num_threads(nthreads);
-    let r = f();
-    set_num_threads(n);
-    return r;
+    rstsr_blas_traits::threading::with_blas_thread_pin(nthreads, || {
+        let n = get_num_threads();
+        set_num_threads(nthreads);
+        let r = f();
+        set_num_threads(n);
+        r
+    })
 }
 
 /* #endregion */

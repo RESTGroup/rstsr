@@ -16,6 +16,13 @@ use rstsr_blas_traits::util::util_layout::get_output_order;
 use rstsr_core::prelude::rt;
 use rstsr_core::prelude_dev::*;
 
+/// BLAS team size for a reference-impl task: an explicit outer
+/// `with_blas_num_threads` pin on the calling thread wins; otherwise the device
+/// rayon pool width outside workers and `1` inside a rayon worker (so parallel
+/// rayon loops do not multiply BLAS teams across workers).
+pub fn ref_blas_num_threads(device: &impl DeviceRayonAPI) -> usize {
+    get_blas_thread_pin().unwrap_or_else(|| device.get_current_pool().map_or(1, |pool| pool.current_num_threads()))
+}
 /* #region cholesky */
 
 pub fn ref_impl_cholesky_f<T, B>(
@@ -27,7 +34,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let uplo = uplo.unwrap_or_else(|| match device.default_order() {
         RowMajor => Lower,
         ColMajor => Upper,
@@ -60,7 +67,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || POTRF::default().a(a).uplo(uplo).build()?.run();
     let mut result = device.with_blas_num_threads(nthreads, task)?;
     if clean {
@@ -131,7 +138,7 @@ where
         "eigh: `subset_by_index` and `subset_by_value` are not implemented"
     )?;
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
 
     let jobz = if eigvals_only { 'N' } else { 'V' };
     if b.is_some() {
@@ -192,7 +199,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     device.with_blas_num_threads(nthreads, || GEEV::default().a(a).left(left).right(right).build()?.run())
 }
 
@@ -239,7 +246,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let (alpha, beta, vl, vr) =
         device.with_blas_num_threads(nthreads, || GGEV::default().a(a).b(b).left(left).right(right).build()?.run())?;
     let vl = vl.map(normalize_eigvec_columns);
@@ -564,7 +571,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     device.with_blas_num_threads(nthreads, || {
         let [m, n] = *a.shape();
         let k = Ord::min(m, n);
@@ -627,7 +634,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     device.with_blas_num_threads(nthreads, || -> Result<(Tensor<T, B, Ix2>, Tensor<T, B, Ix2>)> {
         let (t_buf, _w, vs) = GEES::default().a(a).build()?.run()?;
         let z: Tensor<T, B, Ix2> = match vs {
@@ -1318,7 +1325,7 @@ where
         }
     }
 
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || -> Result<(Option<Tensor<T, B, IxD>>, Option<Tensor<Complex<T::Real>, B, IxD>>)> {
         // one conversion of the whole stack to the device order (the
         // matrix slices become contiguous for the `?GEES` bridges); an
@@ -1523,7 +1530,7 @@ where
         return zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device));
     }
 
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || -> Result<Tensor<T, B, IxD>> {
         // one conversion of the whole stack to the device order (the slices
         // become contiguous); an in-order owned input is reused as the
@@ -1695,7 +1702,7 @@ where
         return zeros_f((stack_shape(stack.batch_shape(), &[n, n], order), &device));
     }
 
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || -> Result<Tensor<T, B, IxD>> {
         // one conversion of the whole stack to the device order (the slices
         // become contiguous); an in-order owned input is reused as the
@@ -1824,7 +1831,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || {
         let (mut a, ipiv) = GETRF::default().a(a).build()?.run()?;
         GETRI::default().a(a.view_mut()).ipiv(ipiv.view()).build()?.run()?;
@@ -1848,7 +1855,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || {
         // compute rcond value
         let atol = atol.unwrap_or(T::Real::zero());
@@ -1893,7 +1900,7 @@ where
 {
     let device = a.device().clone();
     rstsr_assert!(device.same_device(b.device()), DeviceMismatch)?;
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || GESV::default().a(a).b(b).build()?.run();
     let result = device.with_blas_num_threads(nthreads, task)?;
     let (_lu, _piv, x) = result;
@@ -1916,7 +1923,7 @@ where
 {
     let device = a.device().clone();
     rstsr_assert!(device.same_device(b.device()), DeviceMismatch)?;
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let uplo = uplo.unwrap_or_else(|| match device.default_order() {
         RowMajor => Lower,
         ColMajor => Upper,
@@ -1945,7 +1952,7 @@ where
 {
     let device = a.device().clone();
     rstsr_assert!(device.same_device(b.device()), DeviceMismatch)?;
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || TRSM::default().a(a.view()).b(b).uplo(uplo).build()?.run();
     let result = device.with_blas_num_threads(nthreads, task)?;
     Ok(result.clone_to_mut())
@@ -1961,7 +1968,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || {
         let (a, piv) = GETRF::default().a(a).build()?.run()?;
         // pivot indices that may cause sign change
@@ -2033,7 +2040,7 @@ where
 {
     let SVDArgs_ { a, full_matrices, driver } = svd_args;
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let (full_matrices, compute_uv) = match full_matrices {
         Some(true) => (true, true),
         Some(false) => (false, true),
@@ -2073,7 +2080,7 @@ where
 {
     let GELSD_ { a, b, rcond } = lstsq_args;
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     device.with_blas_num_threads(nthreads, || GELSD::default().a(a).b(b).rcond(rcond).build()?.run())
 }
 
@@ -2124,7 +2131,7 @@ where
     B: LapackDriverAPI<T>,
 {
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || GETRF::default().a(a).build()?.run_with_info();
     let (lu, ipiv, info) = device.with_blas_num_threads(nthreads, task)?;
     let ipiv = ipiv.raw().iter().map(|&v| v as usize).collect();
@@ -2225,7 +2232,7 @@ where
         unsafe { *x.assume_init_mut() = x.assume_init().conj() };
     }
     let device = y.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     // the TRSM builder picks the call order from b's preference
     let order = get_output_order(&[None, Some((y.c_prefer(), y.f_prefer()))], &[], device.default_order());
     let tri_in_order = match order {
@@ -2401,7 +2408,7 @@ where
 {
     let n = a.shape()[0];
     let device = a.device().clone();
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || match hermitian {
         // `a` is handed over as-is so an in-order mutable slice is factored
         // in place (a view here would copy and leave the caller's input)
@@ -2538,5 +2545,19 @@ mod tests {
         for bad in [vec![1, -2, 3], vec![1, 2, 0], vec![1, 0, 2], vec![4, 2, 3], vec![-4, -4]] {
             assert!(ldl_sanitize_ipiv(&bad, true).is_err(), "invalid ipiv {bad:?}");
         }
+    }
+    #[test]
+    fn ref_blas_num_threads_honors_pin_without_oversubscribing_rayon() {
+        let dev = DeviceCpuRayon::new(4);
+        let pool_width = dev.get_pool().current_num_threads();
+        assert_eq!(ref_blas_num_threads(&dev), pool_width);
+        with_blas_thread_pin(1, || {
+            assert_eq!(ref_blas_num_threads(&dev), 1);
+            assert_eq!(dev.get_pool().install(|| ref_blas_num_threads(&dev)), 1);
+        });
+        with_blas_thread_pin(2, || assert_eq!(ref_blas_num_threads(&dev), 2));
+        // unpinned inside a rayon worker stays at 1 (no oversubscription)
+        assert_eq!(dev.get_pool().install(|| ref_blas_num_threads(&dev)), 1);
+        assert_eq!(ref_blas_num_threads(&dev), pool_width);
     }
 }
