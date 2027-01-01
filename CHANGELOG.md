@@ -1,5 +1,24 @@
 # Changelog
 
+## v0.11.3 -- 2027-01-01
+
+The patch reduces stack linalg copies and honors outer BLAS thread pins.
+
+Enhancement
+
+- CPU BLAS and CUDA/HIP: per-slice input scratch in stacked linalg instead of
+  whole-stack copies. (RESTGroup/rstsr#230)
+
+Behavior change
+
+- Mutable zero-stride broadcast batch views in stack linalg are rejected with
+  `InvalidLayout`. (RESTGroup/rstsr#230)
+
+Bug Fix
+
+- Reference-impl linalg honors outer `with_blas_num_threads` pins on the
+  calling thread. (RESTGroup/rstsr#230)
+
 ## v0.11.2 -- 2026-12-24
 
 The patch adds Hygon DTK support and broadens CUDA/HIP coverage.
