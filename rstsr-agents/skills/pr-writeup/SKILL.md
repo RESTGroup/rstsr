@@ -17,7 +17,8 @@ description: Write RSTSR pull-request titles and bodies in the house style - a c
 2. Read the branch as a whole — `git log --oneline <base>..HEAD` and
    `git diff --stat <base>...HEAD` — and write from the diff, not from memory.
 3. Draft the title and the two body parts below. Do not edit `CHANGELOG.md`: it
-   is assembled only at release time, from this body.
+   is condensed from the merged PR bodies only at release time (skill
+   `crate-publish`).
 4. Create or edit the PR against the upstream repository, naming the fork as
    the head when it differs from the base repo:
    `gh pr create --repo <upstream-owner>/<repo> --head <fork-owner>:<branch>
@@ -47,10 +48,12 @@ Two parts, in this order.
 
 ### Part 1 — Changes (changelog-ready)
 
-The release note for this PR: written so the section can be pasted into
-`CHANGELOG.md` as-is at release time (the *paste test*); do not edit the file in
-the PR. The release manager appends the repository PR reference when assembling
-a release, so never write `(RESTGroup/rstsr#NN)` yourself; keep internal
+Source material for the release note: at release time the release manager
+condenses and rephrases each PR's `# Changes` into minimal `CHANGELOG.md` bullets
+(see skill `crate-publish`) with `(RESTGroup/rstsr#NN)` references appended — it
+is not pasted into `CHANGELOG.md` as-is. Put the concrete detail here and in
+`# Details` so the release entry can stay short while readers follow the PR link
+for the detail. Never write `(RESTGroup/rstsr#NN)` yourself; keep internal
 references out of the body entirely — tracking codes and local filesystem
 locations (absolute or `~` paths, workspace directories) alike — and state the
 capability, not the ticket.
@@ -64,7 +67,7 @@ implementors or rare paths can hit.
 
 This list is the common set, not a closed one — when a change genuinely fits no
 category, add a heading in the same style and keep the same name when the
-section is pasted into `CHANGELOG.md`.
+category carries into `CHANGELOG.md`.
 
 Category fit:
 

@@ -73,17 +73,26 @@ commit titles carry no semver signal); the human decides the final version.
 
 ## Release commit (manual bump)
 
-1. Workspace `Cargo.toml`: bump `[workspace.package] version` and the 14 `rstsr*`
-   entries under `[workspace.dependencies]` (replace the exact old version string;
-   **do not touch** cross-repo ffi/tblis reqs like `0.5`/`0.2`).
+1. Workspace `Cargo.toml`: bump `[workspace.package] version` and the `version =
+   "<old>"` workspace `rstsr*` entries under `[workspace.dependencies]` (replace
+   the exact old version string; **do not touch** cross-repo ffi/tblis reqs like
+   `0.5`/`0.2` or non-workspace versions like `rstsr-cblas-base`).
 2. Root `CHANGELOG.md` (the crate-level `rstsr/CHANGELOG.md` is a symlink to it -
-   verify with `ls -l`): new `## vX.Y.Z -- YYYY-MM-DD` section. **Entries must be
-   rephrased, never copied from PR titles**; gather material with `gh pr list -R
-   RESTGroup/rstsr --state merged --limit N`. Style: freeform category lines
-   (`Bug Fix`, `Enhancement`, `Behavior change`,
-   `API breaking changes (user should not feel that)`), `- ` items, PR link as
-   `(RESTGroup/rstsr#NN)`, indented prose for elaboration. No entries for
-   test-only or meta commits.
+   verify with `ls -l`): new `## vX.Y.Z -- YYYY-MM-DD` section with a one-sentence
+   summary and plain text category lines (no `##` headings, same order as
+   `pr-writeup`: `API breaking changes` (plus the user-should-not-feel qualifier),
+   `New features`, `Enhancement`, `Documentation`, `Behavior change`, `Bug Fix`,
+   `Dev infrastructure`), dropping empty ones. Gather material with `gh pr list -R
+   RESTGroup/rstsr --state merged --limit N` and the merged PR bodies (`# Changes`).
+   **Entries are minimal and rephrased** to match existing sections: one short
+   bullet per category (a few when a release has several independent items),
+   e.g. `- BLAS: per-slice stack input scratch. (RESTGroup/rstsr#230)` — short
+   area prefix and one phrase ending in `(RESTGroup/rstsr#NN)` (or
+   `(RESTGroup/rstsr#228, #229)` when combining PRs). Details belong to the PR:
+   symbol lists, benchmarks, rationale, and extra prose paragraphs stay in the
+   linked PR body and commits. Keep only a brief migration clause on an
+   `API breaking changes` item. No entries for test-only or meta commits, and
+   never copy PR titles or paste PR bodies verbatim.
 3. Commit subject `Update to vX.Y.Z` (historical shape: exactly `Cargo.toml` +
    `CHANGELOG.md`; no `Cargo.lock`); push to `main` (gated).
 4. Cross-check: a `release-plz-pr.yml` dispatch log prints `next version is X.Y.Z`
