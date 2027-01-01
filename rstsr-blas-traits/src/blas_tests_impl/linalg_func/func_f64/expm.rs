@@ -13,7 +13,7 @@ use rstsr_core::prelude_dev::RSTSRError;
 /// The fingerprint of a row-major ravel of the result (the validator's
 /// formula; the device tensors are built in the device order).
 fn fp_expm(x: &Tensor<f64, DeviceBLAS, Ix2>) -> f64 {
-    fingerprint(&x.to_contig_f(RowMajor).unwrap().into_owned())
+    fingerprint(x)
 }
 
 /// A dense symmetric 5x5 with eigenvalues near +-60 (the degree-arm and

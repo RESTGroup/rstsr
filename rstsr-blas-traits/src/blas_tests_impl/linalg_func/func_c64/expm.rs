@@ -11,7 +11,7 @@ use rstsr_core::prelude_dev::RSTSRError;
 
 /// The fingerprint of a row-major ravel of the result.
 fn fp_expm(x: &Tensor<c64, DeviceBLAS, Ix2>) -> c64 {
-    fingerprint(&x.to_contig_f(RowMajor).unwrap().into_owned())
+    fingerprint(x)
 }
 
 #[test]

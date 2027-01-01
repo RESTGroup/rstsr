@@ -14,10 +14,7 @@ fn fp_real(result: MatFunResultF64) -> f64 {
         MatrixFunctionResult::Complex(_) => panic!("expected the real branch"),
         _ => panic!("non-exhaustive"),
     };
-    // the fingerprint formula ravels row-major; the kernel results are
-    // column-major tensors, so make the order explicit
-    let x_row = x.to_contig_f(RowMajor).unwrap().into_owned();
-    fingerprint(&x_row)
+    fingerprint(&x)
 }
 
 #[test]
