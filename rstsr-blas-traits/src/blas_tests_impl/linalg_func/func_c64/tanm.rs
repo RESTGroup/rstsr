@@ -7,7 +7,7 @@ use super::*;
 
 /// The fingerprint of a row-major ravel of the result.
 fn fp_tanm(x: &Tensor<c64, DeviceBLAS, Ix2>) -> c64 {
-    fingerprint(&x.to_contig_f(RowMajor).unwrap().into_owned())
+    fingerprint(x)
 }
 
 /// The general 5x5 fixture (the manifest `a` entries) and the identity.

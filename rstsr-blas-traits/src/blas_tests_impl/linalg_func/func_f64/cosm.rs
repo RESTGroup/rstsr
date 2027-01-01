@@ -8,7 +8,7 @@ use rstsr_core::prelude_dev::RSTSRError;
 /// The fingerprint of a row-major ravel of the result (the validator's
 /// formula; the device tensors are built in the device order).
 fn fp_cosm(x: &Tensor<f64, DeviceBLAS, Ix2>) -> f64 {
-    fingerprint(&x.to_contig_f(RowMajor).unwrap().into_owned())
+    fingerprint(x)
 }
 
 /// The general 5x5 fixture (the manifest `a` entries) and the identity.

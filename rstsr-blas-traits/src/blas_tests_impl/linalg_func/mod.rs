@@ -32,7 +32,11 @@ where
     DeviceBLAS: DeviceStorageAPI<T> + DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>,
     <DeviceBLAS as DeviceChangeAPI<'a, DeviceCpuSerial, R, T, D>>::ReprTo: DataIntoCowAPI<'a>,
 {
-    host(t).into_contig(RowMajor)
+    // read back directly in `RowMajor`: `host()` would contiguify in the device
+    // order first, a second host copy on a column-major device
+    let cpu = DeviceCpuSerial::default();
+    let host = DeviceChangeAPI::to_device(t, &cpu).rstsr_unwrap();
+    host.into_contig(RowMajor)
 }
 
 /// The whole backend buffer of a tensor as a host `Vec<T>`: on a host device

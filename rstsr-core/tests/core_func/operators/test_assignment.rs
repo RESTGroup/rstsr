@@ -23,25 +23,6 @@ fn dev(order: FlagOrder) -> DeviceType {
     device
 }
 
-/// Logical row-major values of a dynamic tensor, independent of its memory layout.
-fn logical<T: Clone + Copy>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
-    let shape = tensor.shape().clone();
-    let n: usize = shape.iter().product();
-    let mut out = Vec::with_capacity(n);
-    let mut idx = vec![0_usize; shape.len()];
-    for _ in 0..n {
-        out.push(tensor.i(idx.clone()).to_scalar());
-        for d in (0..shape.len()).rev() {
-            idx[d] += 1;
-            if idx[d] < shape[d] {
-                break;
-            }
-            idx[d] = 0;
-        }
-    }
-    out
-}
-
 /// Assert that `a.assign_f(b)` is accepted, leaves the stored destination
 /// layout/storage unchanged, and writes the expected logical values.
 fn check_accepted(a: &mut Tensor<i32, DeviceType, IxD>, b: &Tensor<i32, DeviceType, IxD>, expected: &[i32]) {
@@ -50,13 +31,13 @@ fn check_accepted(a: &mut Tensor<i32, DeviceType, IxD>, b: &Tensor<i32, DeviceTy
     a.assign_f(b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
     assert_eq!(a.layout(), &before_layout, "accepted assignment changed the destination layout");
     assert_eq!(a.raw().len(), before_len, "accepted assignment changed the destination storage length");
-    assert_eq!(logical(a), expected, "unexpected assigned values");
+    assert_eq!(row_flatten(a), expected, "unexpected assigned values");
 }
 
 /// Assert that `a.assign_f(b)` is rejected with `InvalidLayout`, the error
 /// message contains `message_part`, and neither values nor layout/storage change.
 fn check_rejected(a: &mut Tensor<i32, DeviceType, IxD>, b: &Tensor<i32, DeviceType, IxD>, message_part: &str) {
-    let before = logical(a);
+    let before = row_flatten(a);
     let before_layout = a.layout().clone();
     let before_len = a.raw().len();
     let err = a.assign_f(b).expect_err("assignment should be rejected");
@@ -65,7 +46,7 @@ fn check_rejected(a: &mut Tensor<i32, DeviceType, IxD>, b: &Tensor<i32, DeviceTy
     assert!(message.contains(message_part), "error message {message:?} should contain {message_part:?}");
     assert_eq!(a.layout(), &before_layout, "rejected assignment changed the destination layout");
     assert_eq!(a.raw().len(), before_len, "rejected assignment changed the destination storage length");
-    assert_eq!(logical(a), before, "rejected assignment wrote into the destination");
+    assert_eq!(row_flatten(a), before, "rejected assignment wrote into the destination");
 }
 
 #[cfg(test)]
@@ -75,7 +56,7 @@ fn check_static_ix2_rejected(
     b: &Tensor<i32, DeviceType, IxD>,
     message_part: &str,
 ) {
-    let before = logical(&a.to_dyn().to_owned());
+    let before = row_flatten(&a.to_dyn().to_owned());
     let before_layout = a.layout().clone();
     let before_len = a.raw().len();
     let err = a.assign_f(b).expect_err("assignment should be rejected");
@@ -84,7 +65,7 @@ fn check_static_ix2_rejected(
     assert!(message.contains(message_part), "error message {message:?} should contain {message_part:?}");
     assert_eq!(a.layout(), &before_layout);
     assert_eq!(a.raw().len(), before_len);
-    assert_eq!(logical(&a.to_dyn().to_owned()), before);
+    assert_eq!(row_flatten(&a.to_dyn().to_owned()), before);
 }
 
 fn check_static_ix1_rejected(
@@ -92,7 +73,7 @@ fn check_static_ix1_rejected(
     b: &Tensor<i32, DeviceType, IxD>,
     message_part: &str,
 ) {
-    let before = logical(&a.to_dyn().to_owned());
+    let before = row_flatten(&a.to_dyn().to_owned());
     let before_layout = a.layout().clone();
     let before_len = a.raw().len();
     let err = a.assign_f(b).expect_err("assignment should be rejected");
@@ -101,7 +82,7 @@ fn check_static_ix1_rejected(
     assert!(message.contains(message_part), "error message {message:?} should contain {message_part:?}");
     assert_eq!(a.layout(), &before_layout);
     assert_eq!(a.raw().len(), before_len);
-    assert_eq!(logical(&a.to_dyn().to_owned()), before);
+    assert_eq!(row_flatten(&a.to_dyn().to_owned()), before);
 }
 
 fn check_static_ix0_rejected(
@@ -463,17 +444,17 @@ mod custom_assignment {
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
         assert_eq!(a.layout(), &before_layout);
         assert_eq!(a.raw().len(), before_len);
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
 
         let mut a: Tensor<i32, _, Ix2> = rt::zeros(([2, 3], &device)).into_dim::<Ix2>();
         let b = rt::tensor_from_nested!([[[[10, 20, 30], [40, 50, 60]]]], &device);
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
 
         let mut a: Tensor<i32, _, Ix1> = rt::zeros(([3], &device)).into_dim::<Ix1>();
         let b = rt::tensor_from_nested!([[10, 20, 30]], &device);
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20, 30]);
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20, 30]);
 
         let mut a: Tensor<i32, _, Ix<0>> = rt::asarray((0i32, &device)).into_dim::<Ix<0>>();
         let b = rt::tensor_from_nested!([7], &device);
@@ -489,22 +470,22 @@ mod custom_assignment {
         let mut a: Tensor<i32, _, Ix2> = rt::zeros(([2, 3], &device)).into_dim::<Ix2>();
         let b = rt::tensor_from_nested!([[[10], [20], [30]], [[40], [50], [60]]], &device);
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
 
         let mut a: Tensor<i32, _, Ix2> = rt::zeros(([2, 3], &device)).into_dim::<Ix2>();
         let b = rt::tensor_from_nested!([[[[10]], [[20]], [[30]]], [[[40]], [[50]], [[60]]]], &device);
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
 
         let mut a: Tensor<i32, _, Ix2> = rt::zeros(([3, 2], &device)).into_dim::<Ix2>();
         let b = rt::tensor_from_nested!([[[[10]], [[20]]], [[[30]], [[40]]], [[[50]], [[60]]]], &device);
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20, 30, 40, 50, 60]);
 
         let mut a: Tensor<i32, _, Ix1> = rt::zeros(([3], &device)).into_dim::<Ix1>();
         let b = rt::tensor_from_nested!([[10], [20], [30]], &device);
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20, 30]);
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20, 30]);
 
         // Invalid static destinations: old code either aliased (Ix2 [2,1] <- [2,2])
         // or failed with an empty conversion error; the fix returns a descriptive
@@ -564,7 +545,7 @@ mod custom_assignment {
         a.assign_f(&b).unwrap_or_else(|err| panic!("assignment should be accepted: {err}"));
         assert_eq!(a.layout(), &before_layout);
         assert_eq!(a.raw().len(), before_len);
-        assert_eq!(logical(&a.to_dyn().to_owned()), vec![10, 20]); // [2,1] <- [2] Col
+        assert_eq!(row_flatten(&a.to_dyn().to_owned()), vec![10, 20]); // [2,1] <- [2] Col
 
         // Incompatible static broadcasts keep the existing broadcast error.
         for order in [RowMajor, ColMajor] {
@@ -601,7 +582,7 @@ mod custom_assignment {
             assert_eq!(view.layout(), &view_layout);
         }
         assert_eq!(base.layout(), &base_layout);
-        assert_eq!(logical(&base), vec![
+        assert_eq!(row_flatten(&base), vec![
             0, 1, 2, 3, 4, 5, 6, 7, 10, 20, 30, 11, 12, 13, 10, 20, 30, 17, 18, 19, 20, 21, 22, 23
         ]);
 
@@ -615,7 +596,7 @@ mod custom_assignment {
             view.assign_f(&b).unwrap();
             assert_eq!(view.layout(), &view_layout);
         }
-        assert_eq!(logical(&base), vec![50, 60, 30, 40, 10, 20]);
+        assert_eq!(row_flatten(&base), vec![50, 60, 30, 40, 10, 20]);
 
         // Source view with offset and negative stride is read in place.
         let base = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5], [6, 7, 8]], &device);
@@ -626,7 +607,7 @@ mod custom_assignment {
         let dst_layout = dst.layout().clone();
         dst.assign_f(&src).unwrap();
         assert_eq!(dst.layout(), &dst_layout);
-        assert_eq!(logical(&dst), vec![7, 8, 4, 5, 1, 2]);
+        assert_eq!(row_flatten(&dst), vec![7, 8, 4, 5, 1, 2]);
 
         // Transposed owned destination: shape [3,2], source [2] broadcasts per column.
         let base = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
@@ -635,7 +616,7 @@ mod custom_assignment {
         let b = rt::tensor_from_nested!([10, 20], &device);
         transposed.assign_f(&b).unwrap();
         assert_eq!(transposed.layout(), &transposed_layout);
-        assert_eq!(logical(&transposed), vec![10, 20, 10, 20, 10, 20]);
+        assert_eq!(row_flatten(&transposed), vec![10, 20, 10, 20, 10, 20]);
 
         // NewAxis destination view: shape [1,2,3] with a rank-adding unit source.
         let mut base: Tensor<i32, _> = rt::zeros(([2, 3], &device));
@@ -645,7 +626,7 @@ mod custom_assignment {
             let b = rt::tensor_from_nested!([[[[10, 20, 30], [40, 50, 60]]]], &device);
             view.assign_f(&b).unwrap();
         }
-        assert_eq!(logical(&base), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&base), vec![10, 20, 30, 40, 50, 60]);
 
         // NewAxis destination view under ColMajor: trailing unit source axes.
         let device_col = dev(ColMajor);
@@ -656,7 +637,7 @@ mod custom_assignment {
             let b = rt::tensor_from_nested!([[[[10], [20], [30]], [[40], [50], [60]]]], &device_col);
             view.assign_f(&b).unwrap();
         }
-        assert_eq!(logical(&base), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&base), vec![10, 20, 30, 40, 50, 60]);
 
         // Broadcast source views with rank-adding unit axes, passed directly.
         let base = rt::tensor_from_nested!([[10, 20, 30]], &device);
@@ -664,7 +645,7 @@ mod custom_assignment {
         assert_eq!(src.shape(), &[1, 1, 3]);
         let mut dst: Tensor<i32, _> = rt::zeros(([2, 3], &device));
         dst.assign_f(&src).unwrap();
-        assert_eq!(logical(&dst), vec![10, 20, 30, 10, 20, 30]);
+        assert_eq!(row_flatten(&dst), vec![10, 20, 30, 10, 20, 30]);
 
         // Genuine repeated stride-0 source: [1,3] broadcast to [1,2,3] has
         // strides [0,0,1]; stripping the leading unit leaves a [2,3] stride-0 row source.
@@ -673,14 +654,14 @@ mod custom_assignment {
         assert_eq!(src.stride(), &[0, 0, 1]);
         let mut dst: Tensor<i32, _> = rt::zeros(([2, 3], &device));
         dst.assign_f(&src).unwrap();
-        assert_eq!(logical(&dst), vec![10, 20, 30, 10, 20, 30]);
+        assert_eq!(row_flatten(&dst), vec![10, 20, 30, 10, 20, 30]);
 
         let base = rt::tensor_from_nested!([[10, 20, 30], [40, 50, 60]], &device_col);
         let src = rt::broadcast_to(&base, vec![2, 3, 1]);
         assert_eq!(src.shape(), &[2, 3, 1]);
         let mut dst: Tensor<i32, _> = rt::zeros(([2, 3], &device_col));
         dst.assign_f(&src).unwrap();
-        assert_eq!(logical(&dst), vec![10, 20, 30, 40, 50, 60]);
+        assert_eq!(row_flatten(&dst), vec![10, 20, 30, 40, 50, 60]);
 
         // Genuine repeated stride-0 source under ColMajor: [2,1] broadcast to
         // [2,3,1] repeats columns (stride 0 on axis 1) and has a trailing unit axis.
@@ -690,12 +671,12 @@ mod custom_assignment {
         assert_eq!(src.stride(), &[1, 0, 0]);
         let mut dst: Tensor<i32, _> = rt::zeros(([2, 3], &device_col));
         dst.assign_f(&src).unwrap();
-        assert_eq!(logical(&dst), vec![10, 10, 10, 20, 20, 20]);
+        assert_eq!(row_flatten(&dst), vec![10, 10, 10, 20, 20, 20]);
 
         // Rejected destination view leaves the parent untouched.
         let device = dev(RowMajor);
         let mut base = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
-        let before = logical(&base);
+        let before = row_flatten(&base);
         {
             let mut view = base.i_mut((.., slice!(0, 1)));
             let b = rt::tensor_from_nested!([[10, 20], [30, 40]], &device);
@@ -703,13 +684,13 @@ mod custom_assignment {
             assert!(is_layout_error(&err));
             assert!(format!("{err}").contains("cannot assign source shape"));
         }
-        assert_eq!(logical(&base), before);
+        assert_eq!(row_flatten(&base), before);
 
         // Dtype cast with frontier normalization: i32 [1,2,1] into f64 [2,3].
         let mut a: Tensor<f64, _> = rt::zeros(([2, 3], &device));
         let b = rt::tensor_from_nested!([[[10], [20]]], &device);
         a.assign_f(&b).unwrap();
-        assert_eq!(logical(&a), vec![10.0, 10.0, 10.0, 20.0, 20.0, 20.0]);
+        assert_eq!(row_flatten(&a), vec![10.0, 10.0, 10.0, 20.0, 20.0, 20.0]);
     }
 
     #[test]
