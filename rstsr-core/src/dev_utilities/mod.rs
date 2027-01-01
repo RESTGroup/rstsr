@@ -41,6 +41,10 @@ where
 
 /// Get a somehow unique fingerprint of a tensor.
 ///
+/// This function originates from PySCF `pyscf.lib.misc.fingerprint`. It is only intended for
+/// printing a tensor fingerprint value, not for production use, so its memory use and efficiency
+/// are not optimal.
+///
 /// # See also
 ///
 /// PySCF `pyscf.lib.misc.fingerprint`
@@ -57,11 +61,14 @@ where
         + OpAssignAPI<T, IxD>
         + OpAssignArbitaryAPI<T, IxD, D>
         + OpAssignArbitaryAPI<T, D, D>
-        + DeviceMatMulAPI<T, T, T, IxD, IxD, IxD>,
+        + OpMulAPI<T, T, T, IxD>
+        + OpLConsumeMulAPI<T, T, IxD>
+        + OpRConsumeMulAPI<T, T, IxD>
+        + OpSumAPI<T, IxD, TOut = T>,
     R: DataAPI<Data = <B as DeviceRawAPI<T>>::Raw> + DataIntoCowAPI<'a>,
     <B as DeviceRawAPI<T>>::Raw: Clone,
 {
     let range = linspace((T::zero(), T::from(a.size()).unwrap(), a.size(), false, a.device()));
-    let val = a.to_contig(RowMajor).reshape(-1) % range.cos();
-    val.to_scalar()
+    let val = a.to_contig(RowMajor).reshape(-1) * range.cos();
+    val.sum_all()
 }
