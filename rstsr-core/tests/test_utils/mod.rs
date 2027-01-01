@@ -11,7 +11,7 @@ pub use equality::*;
 pub use crate::*;
 
 /// Logical row-major values of a tensor, independent of its memory layout.
-pub fn logical<T, R>(tensor: &TensorAny<R, T, DeviceType, IxD>) -> Vec<T>
+pub fn row_flatten<T, R>(tensor: &TensorAny<R, T, DeviceType, IxD>) -> Vec<T>
 where
     T: Clone,
     R: DataAPI<Data = <DeviceType as DeviceRawAPI<T>>::Raw>,

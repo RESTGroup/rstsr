@@ -53,14 +53,14 @@ mod custom_mask_select {
         let out = rt::mask_select(&a, &mask);
         assert_eq!(out.shape(), &vec![2, 2]);
         assert_eq!(out.stride(), &vec![2, 1]);
-        assert_eq!(logical(&out), vec![0, 1, 4, 5]);
+        assert_eq!(row_flatten(&out), vec![0, 1, 4, 5]);
 
         // prefix mask on a rank-2 tensor preserves the trailing shape
         let a3 = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5], [6, 7, 8]], &device);
         let m3 = rt::tensor_from_nested!([true, false, true], &device);
         let out3 = rt::mask_select(&a3, &m3);
         assert_eq!(out3.shape(), &vec![2, 3]);
-        assert_eq!(logical(&out3), vec![0, 1, 2, 6, 7, 8]);
+        assert_eq!(row_flatten(&out3), vec![0, 1, 2, 6, 7, 8]);
 
         // full-rank mask: the trues in row-major visit order
         let a2 = rt::tensor_from_nested!([[10, 11], [12, 13]], &device);
@@ -75,10 +75,10 @@ mod custom_mask_select {
         let mf = rt::full(([], false, &device));
         let out_t = rt::mask_select(&a0, &mt);
         assert_eq!(out_t.shape(), &vec![1, 2]);
-        assert_eq!(logical(&out_t), vec![1, 2]);
+        assert_eq!(row_flatten(&out_t), vec![1, 2]);
         let out_f = rt::mask_select(&a0, &mf);
         assert_eq!(out_f.shape(), &vec![0, 2]);
-        assert!(logical(&out_f).is_empty());
+        assert!(row_flatten(&out_f).is_empty());
 
         // 0-d tensor with a 0-d mask
         let s0: Tensor<i32, _> = rt::full(([], 7, &device));
@@ -101,13 +101,13 @@ mod custom_mask_select {
         let a = base.i((slice!(1, 4), ..));
         let out = rt::mask_select(&a, &mask);
         assert_eq!(out.shape(), &vec![2, 3]);
-        assert_eq!(logical(&out), vec![3, 4, 5, 9, 10, 11]);
+        assert_eq!(row_flatten(&out), vec![3, 4, 5, 9, 10, 11]);
 
         // reversed trailing axis of the source
         let rev = base.i((slice!(0, 2), slice!(None, None, -1)));
         let mask2 = rt::tensor_from_nested!([true, true], &device);
         let out_rev = rt::mask_select(&rev, &mask2);
-        assert_eq!(logical(&out_rev), vec![2, 1, 0, 5, 4, 3]);
+        assert_eq!(row_flatten(&out_rev), vec![2, 1, 0, 5, 4, 3]);
 
         // reversed mask view: [true, false, false, false] read backwards
         // selects row 3
@@ -115,7 +115,7 @@ mod custom_mask_select {
         let mask_rev = mask_base.i(slice!(None, None, -1));
         let out_m = rt::mask_select(&base, &mask_rev);
         assert_eq!(out_m.shape(), &vec![1, 3]);
-        assert_eq!(logical(&out_m), vec![9, 10, 11]);
+        assert_eq!(row_flatten(&out_m), vec![9, 10, 11]);
 
         // a broadcasted mask is allowed
         let a3 = base.i((0..3, ..));
@@ -124,7 +124,7 @@ mod custom_mask_select {
         assert!(mask_bc.layout().is_broadcasted());
         let out_bc = rt::mask_select(a3, &mask_bc);
         assert_eq!(out_bc.shape(), &vec![3, 3]);
-        assert_eq!(logical(&out_bc), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(row_flatten(&out_bc), vec![0, 1, 2, 3, 4, 5, 6, 7, 8]);
 
         // a broadcasted source is allowed (read-only)
         let a_owner = rt::tensor_from_nested!([1, 2, 3], &device);
@@ -132,7 +132,7 @@ mod custom_mask_select {
         let mask_one = rt::tensor_from_nested!([true, false], &device);
         let out_ab = rt::mask_select(&a_bc, &mask_one);
         assert_eq!(out_ab.shape(), &vec![1, 3]);
-        assert_eq!(logical(&out_ab), vec![1, 2, 3]);
+        assert_eq!(row_flatten(&out_ab), vec![1, 2, 3]);
     }
 
     #[test]
@@ -145,21 +145,21 @@ mod custom_mask_select {
         let m0: Tensor<bool, _> = rt::full(([0, 2], false, &device));
         let out = rt::mask_select(&a, &m0);
         assert_eq!(out.shape(), &vec![0, 4]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
 
         // zero-size trailing block: the count axis is still present
         let a_empty: Tensor<i32, _> = rt::zeros(([3, 0], &device));
         let m = rt::tensor_from_nested!([true, false, true], &device);
         let out = rt::mask_select(&a_empty, &m);
         assert_eq!(out.shape(), &vec![2, 0]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
 
         // empty tensor with an empty mask
         let ae: Tensor<i32, _> = rt::zeros(([0, 2], &device));
         let me: Tensor<bool, _> = rt::full(([0], false, &device));
         let out = rt::mask_select(&ae, &me);
         assert_eq!(out.shape(), &vec![0, 2]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
     }
 
     #[test]
@@ -179,8 +179,8 @@ mod custom_mask_select {
         assert!(is_index_error(&err), "expected an IndexError, got {err}");
 
         // the source and mask are untouched by a failed gather
-        assert_eq!(logical(&a), vec![0, 1, 2, 3, 4, 5]);
-        assert_eq!(logical(&bad_shape), vec![true, false, false, true]);
+        assert_eq!(row_flatten(&a), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(row_flatten(&bad_shape), vec![true, false, false, true]);
     }
 
     #[test]
@@ -191,21 +191,21 @@ mod custom_mask_select {
         let mut a: Tensor<i32, _> = rt::zeros(([3, 2], &device));
         let mask = rt::tensor_from_nested!([true, false, true], &device);
         rt::mask_fill(&mut a, &mask, 7);
-        assert_eq!(logical(&a), vec![7, 7, 0, 0, 7, 7]);
+        assert_eq!(row_flatten(&a), vec![7, 7, 0, 0, 7, 7]);
 
         // 0-d mask: true fills everything, false leaves the tensor unchanged
         let mt = rt::full(([], true, &device));
         let mf = rt::full(([], false, &device));
         rt::mask_fill(&mut a, &mt, 9);
-        assert_eq!(logical(&a), vec![9, 9, 9, 9, 9, 9]);
+        assert_eq!(row_flatten(&a), vec![9, 9, 9, 9, 9, 9]);
         rt::mask_fill(&mut a, &mf, 1);
-        assert_eq!(logical(&a), vec![9, 9, 9, 9, 9, 9]);
+        assert_eq!(row_flatten(&a), vec![9, 9, 9, 9, 9, 9]);
 
         // full-rank mask on a rank-2 tensor
         let mut b = rt::arange((6, &device)).into_shape([2, 3]);
         let m2 = rt::tensor_from_nested!([[true, false, false], [false, true, true]], &device);
         rt::mask_fill(&mut b, &m2, -1);
-        assert_eq!(logical(&b), vec![-1, 1, 2, 3, -1, -1]);
+        assert_eq!(row_flatten(&b), vec![-1, 1, 2, 3, -1, -1]);
 
         // negative-stride mutable view: the view's row 0 is the base's row 1
         let mut base = rt::arange((6, &device)).into_shape([2, 3]);
@@ -214,14 +214,14 @@ mod custom_mask_select {
             let mut view = base.i_mut((slice!(None, None, -1), ..));
             rt::mask_fill(&mut view, &row_mask, 5);
         }
-        assert_eq!(logical(&base), vec![0, 1, 2, 5, 5, 5]);
+        assert_eq!(row_flatten(&base), vec![0, 1, 2, 5, 5, 5]);
 
         // 0-d tensor with a 0-d mask
         let mut s: Tensor<i32, _> = rt::full(([], 3, &device));
         rt::mask_fill(&mut s, &mf, 4);
-        assert_eq!(logical(&s), vec![3]);
+        assert_eq!(row_flatten(&s), vec![3]);
         rt::mask_fill(&mut s, &mt, 4);
-        assert_eq!(logical(&s), vec![4]);
+        assert_eq!(row_flatten(&s), vec![4]);
     }
 
     #[test]
@@ -231,11 +231,11 @@ mod custom_mask_select {
 
         let mut b = rt::full(([3], 0i32, &device)).into_broadcast(vec![2, 3]);
         assert!(b.layout().is_broadcasted());
-        let before = logical(&b);
+        let before = row_flatten(&b);
         let mask = rt::tensor_from_nested!([true, false], &device);
         let err = rt::mask_fill_f(&mut b, &mask, 7).unwrap_err();
         assert!(is_layout_error(&err), "a broadcasted target is an InvalidLayout error: {err}");
-        assert_eq!(logical(&b), before);
+        assert_eq!(row_flatten(&b), before);
     }
 
     #[test]
@@ -250,7 +250,7 @@ mod custom_mask_select {
             let mask_bc = mask_owner.broadcast_to(vec![2, 3]);
             assert!(mask_bc.layout().is_broadcasted());
             rt::mask_fill(&mut a, &mask_bc, 7);
-            assert_eq!(logical(&a), vec![7, 1, 7, 7, 4, 7]);
+            assert_eq!(row_flatten(&a), vec![7, 1, 7, 7, 4, 7]);
 
             // an offset, strided mask view on a mutable target view
             let mut base = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]], &device);
@@ -260,30 +260,30 @@ mod custom_mask_select {
                 let mut view = base.i_mut((slice!(0, 2), ..));
                 rt::mask_fill(&mut view, &mask, 9);
             }
-            assert_eq!(logical(&base), vec![9, 9, 9, 9, 9, 9, 6, 7, 8, 9, 10, 11]);
+            assert_eq!(row_flatten(&base), vec![9, 9, 9, 9, 9, 9, 6, 7, 8, 9, 10, 11]);
 
             // structural errors: rank too large, axis mismatch, and wrong length
             let mut target = rt::tensor_from_nested!([[0, 1, 2], [3, 4, 5]], &device);
-            let before = logical(&target);
+            let before = row_flatten(&target);
             let bad_rank = rt::tensor_from_nested!([[[true], [false], [true]], [[false], [true], [false]]], &device);
             let err = rt::mask_fill_f(&mut target, &bad_rank, 9).unwrap_err();
             assert!(is_index_error(&err), "rank: expected an IndexError, got {err}");
-            assert_eq!(logical(&target), before);
+            assert_eq!(row_flatten(&target), before);
 
             let bad_shape = rt::tensor_from_nested!([[true, false], [false, true]], &device);
             let err = rt::mask_fill_f(&mut target, &bad_shape, 9).unwrap_err();
             assert!(is_index_error(&err), "shape: expected an IndexError, got {err}");
-            assert_eq!(logical(&target), before);
+            assert_eq!(row_flatten(&target), before);
 
             let bad_len = rt::tensor_from_nested!([true, false, true], &device);
             let err = rt::mask_fill_f(&mut target, &bad_len, 9).unwrap_err();
             assert!(is_index_error(&err), "axis mismatch: expected an IndexError, got {err}");
-            assert_eq!(logical(&target), before);
+            assert_eq!(row_flatten(&target), before);
 
             // a zero-size mask axis selects nothing
             let empty_mask: Tensor<bool, _> = rt::full(([0], false, &device));
             rt::mask_fill(&mut target, &empty_mask, 9);
-            assert_eq!(logical(&target), before);
+            assert_eq!(row_flatten(&target), before);
         }
     }
 }
@@ -305,7 +305,7 @@ mod device_order {
         assert_eq!(out.shape(), &vec![2, 2]);
         assert_eq!(out.stride(), &vec![1, 2]);
         // logical [[0, 1], [4, 5]] in F-contiguous storage [0, 4, 1, 5]
-        assert_eq!(logical(&out), vec![0, 1, 4, 5]);
+        assert_eq!(row_flatten(&out), vec![0, 1, 4, 5]);
         assert_eq!(out.into_shape([-1]).to_vec(), vec![0, 4, 1, 5]);
     }
 
@@ -322,7 +322,7 @@ mod device_order {
         assert_eq!(out.shape(), &vec![2, 3]);
         assert_eq!(out.stride(), &vec![1, 2]);
         // column-major mask visit hits (1, 0) first: blocks [6, 7, 8], [3, 4, 5]
-        assert_eq!(logical(&out), vec![6, 7, 8, 3, 4, 5]);
+        assert_eq!(row_flatten(&out), vec![6, 7, 8, 3, 4, 5]);
         assert_eq!(out.into_shape([-1]).to_vec(), vec![6, 3, 7, 4, 8, 5]);
     }
 
@@ -355,7 +355,7 @@ mod device_order {
 
         let mut expected_logical = (0..cols as i32).collect::<Vec<_>>();
         expected_logical.extend((2 * cols as i32)..(3 * cols as i32));
-        assert_eq!(logical(&out), expected_logical);
+        assert_eq!(row_flatten(&out), expected_logical);
 
         let storage = out.into_shape([-1]).to_vec();
         for t in 0..cols {
@@ -372,7 +372,7 @@ mod device_order {
         let mask = rt::tensor_from_nested!([[true, false, true], [false, true, false]], &device);
         rt::mask_fill(&mut a, &mask, 9);
         // the logical filled tensor is order-independent
-        assert_eq!(logical(&a), vec![9, 1, 9, 3, 9, 5]);
+        assert_eq!(row_flatten(&a), vec![9, 1, 9, 3, 9, 5]);
     }
 
     #[test]
@@ -389,7 +389,7 @@ mod device_order {
         let out_row = rt::mask_select(&a_row, &rt::tensor_from_nested!([true, false, true, false], &dev_row()));
         assert_eq!(out_row.shape(), &vec![2, 2, 3]);
         assert_eq!(out_row.stride(), &vec![6, 3, 1]);
-        assert_eq!(logical(&out_row), expected);
+        assert_eq!(row_flatten(&out_row), expected);
         assert_eq!(out_row.into_shape([-1]).to_vec(), expected);
 
         let a_col = rt::tensor_from_nested!(
@@ -401,7 +401,7 @@ mod device_order {
         let out_col = rt::mask_select(&a_col, &rt::tensor_from_nested!([true, false, true, false], &dev_col()));
         assert_eq!(out_col.shape(), &vec![2, 2, 3]);
         assert_eq!(out_col.stride(), &vec![1, 2, 4]);
-        assert_eq!(logical(&out_col), expected);
+        assert_eq!(row_flatten(&out_col), expected);
         // F-order storage: block j of trailing vector t sits at j + count * t
         assert_eq!(out_col.into_shape([-1]).to_vec(), vec![0, 12, 3, 15, 1, 13, 4, 16, 2, 14, 5, 17]);
     }
@@ -422,11 +422,11 @@ mod device_order {
         let out = rt::mask_select(&src, &mask);
         assert_eq!(out.shape(), &vec![2, 2]);
         assert_eq!(out.stride(), &vec![1, 2]);
-        assert_eq!(logical(&out), vec![8, 6, 11, 9]);
+        assert_eq!(row_flatten(&out), vec![8, 6, 11, 9]);
         assert_eq!(out.into_shape([-1]).to_vec(), vec![8, 11, 6, 9]);
 
-        assert_eq!(logical(&src.to_contig(RowMajor)), vec![5, 3, 8, 6, 11, 9], "source untouched");
-        assert_eq!(logical(&mask.to_contig(RowMajor)), vec![false, true, true], "mask untouched");
+        assert_eq!(row_flatten(&src.to_contig(RowMajor)), vec![5, 3, 8, 6, 11, 9], "source untouched");
+        assert_eq!(row_flatten(&mask.to_contig(RowMajor)), vec![false, true, true], "mask untouched");
     }
 
     #[test]
@@ -437,7 +437,7 @@ mod device_order {
             let mask = rt::tensor_from_nested!([false, false, false], &device);
             let out = rt::mask_select(&a, &mask);
             assert_eq!(out.shape(), &vec![0, 0]);
-            assert!(logical(&out).is_empty());
+            assert!(row_flatten(&out).is_empty());
         }
     }
 
@@ -454,11 +454,11 @@ mod device_order {
         let out_t = rt::mask_select(&a, &mt);
         assert_eq!(out_t.shape(), &vec![1, 2, 3]);
         assert_eq!(out_t.stride(), &vec![1, 1, 2]);
-        assert_eq!(logical(&out_t), vec![0, 1, 2, 3, 4, 5]);
+        assert_eq!(row_flatten(&out_t), vec![0, 1, 2, 3, 4, 5]);
         assert_eq!(out_t.into_shape([-1]).to_vec(), vec![0, 3, 1, 4, 2, 5]);
         let out_f = rt::mask_select(&a, &mf);
         assert_eq!(out_f.shape(), &vec![0, 2, 3]);
-        assert!(logical(&out_f).is_empty());
+        assert!(row_flatten(&out_f).is_empty());
 
         // 0-d tensor with a 0-d mask
         let s: Tensor<i32, _> = rt::full(([], 7, &device));
@@ -477,7 +477,7 @@ mod device_order {
         let out_bc = rt::mask_select(&src, &mask_bc);
         assert_eq!(out_bc.shape(), &vec![4, 2]);
         assert_eq!(out_bc.stride(), &vec![1, 4]);
-        assert_eq!(logical(&out_bc), vec![0, 1, 6, 7, 4, 5, 10, 11]);
+        assert_eq!(row_flatten(&out_bc), vec![0, 1, 6, 7, 4, 5, 10, 11]);
         assert_eq!(out_bc.into_shape([-1]).to_vec(), vec![0, 6, 4, 10, 1, 7, 5, 11]);
 
         // zero-size trailing block (B = 0): the count axis is still present and
@@ -487,28 +487,28 @@ mod device_order {
         let m_false = rt::tensor_from_nested!([false, false, false], &device);
         let out = rt::mask_select(&a_empty, &m_true);
         assert_eq!(out.shape(), &vec![2, 0]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
         let out = rt::mask_select(&a_empty, &m_false);
         assert_eq!(out.shape(), &vec![0, 0]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
         let out = rt::mask_select(&a_empty, &mt);
         assert_eq!(out.shape(), &vec![1, 3, 0]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
 
         // zero-size mask axis, empty tensor, and all-false full-rank mask
         let a3 = rt::arange((24, &device)).into_shape([3, 2, 4]);
         let m0: Tensor<bool, _> = rt::full(([0, 2], false, &device));
         let out = rt::mask_select(&a3, &m0);
         assert_eq!(out.shape(), &vec![0, 4]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
         let ae: Tensor<i32, _> = rt::zeros(([0, 2], &device));
         let me: Tensor<bool, _> = rt::full(([0], false, &device));
         let out = rt::mask_select(&ae, &me);
         assert_eq!(out.shape(), &vec![0, 2]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
         let m2 = rt::tensor_from_nested!([[false, false, false], [false, false, false]], &device);
         let out = rt::mask_select(&a, &m2);
         assert_eq!(out.shape(), &vec![0]);
-        assert!(logical(&out).is_empty());
+        assert!(row_flatten(&out).is_empty());
     }
 }

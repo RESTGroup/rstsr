@@ -660,7 +660,7 @@ mod custom_array_index {
             let size = shape.iter().product::<usize>();
             let a = logical_isize(&device, (0..size as isize).collect(), shape);
             let out = a.array_index(parse_indexers(&device, spec));
-            let got = logical(&out);
+            let got = row_flatten(&out);
             let (displaced, bulk_ndim) = advanced_layout_of_spec(spec);
             if !displaced || bulk_ndim == 0 {
                 assert_eq!(&out.shape()[..], out_shape.as_slice(), "shape mismatch for col-major case: {case}");

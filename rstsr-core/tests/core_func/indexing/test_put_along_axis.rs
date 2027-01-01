@@ -81,7 +81,7 @@ mod custom_scatter {
         let device = dev();
 
         let mut a: Tensor<i32, _> = rt::zeros(([2, 4], &device));
-        let before = logical(&a);
+        let before = row_flatten(&a);
         let idx = rt::tensor_from_nested!([[1_isize], [2]], &device);
 
         // (2, 2) would broadcast with (2, 1) to (2, 2), and the kernel would
@@ -89,26 +89,26 @@ mod custom_scatter {
         let oversized = rt::full(([2, 2], 1i32, &device));
         let err = a.put_along_axis_f(&idx, &oversized, 1).unwrap_err();
         assert!(is_layout_error(&err), "oversized values shape: expected InvalidLayout, got {err}");
-        assert_eq!(logical(&a), before);
+        assert_eq!(row_flatten(&a), before);
 
         // (2, 0) broadcasts to (2, 0), but the indices/selection have one axis
         // column per row; previously this indexed an empty values buffer.
         let empty_vals: Tensor<i32, _> = rt::zeros(([2, 0], &device));
         let err = a.put_along_axis_f(&idx, &empty_vals, 1).unwrap_err();
         assert!(is_layout_error(&err), "empty mismatched values: expected InvalidLayout, got {err}");
-        assert_eq!(logical(&a), before);
+        assert_eq!(row_flatten(&a), before);
 
         // Exact (2, 1), a length-1 row broadcast and a scalar all remain valid.
         a.put_along_axis(&idx, &rt::tensor_from_nested!([[10], [20]], &device), 1);
-        assert_eq!(logical(&a), vec![0, 10, 0, 0, 0, 0, 20, 0]);
+        assert_eq!(row_flatten(&a), vec![0, 10, 0, 0, 0, 0, 20, 0]);
 
         let mut b: Tensor<i32, _> = rt::zeros(([2, 4], &device));
         b.put_along_axis(&idx, &rt::tensor_from_nested!([7], &device), 1);
-        assert_eq!(logical(&b), vec![0, 7, 0, 0, 0, 0, 7, 0]);
+        assert_eq!(row_flatten(&b), vec![0, 7, 0, 0, 0, 0, 7, 0]);
 
         let mut c: Tensor<i32, _> = rt::zeros(([2, 4], &device));
         c.put_along_axis(&idx, rt::full(([], 9i32, &device)), 1);
-        assert_eq!(logical(&c), vec![0, 9, 0, 0, 0, 0, 9, 0]);
+        assert_eq!(row_flatten(&c), vec![0, 9, 0, 0, 0, 0, 9, 0]);
     }
 
     #[test]
@@ -120,12 +120,12 @@ mod custom_scatter {
         let device = dev();
 
         let mut a: Tensor<i32, _> = rt::zeros(([2, 4], &device));
-        let before = logical(&a);
+        let before = row_flatten(&a);
         let idx = rt::tensor_from_nested!([[1_isize], [2]], &device);
         let empty_vals: Tensor<i32, _> = rt::zeros(([2, 0], &device));
         let err = a.put_along_axis_f(&idx, &empty_vals, 1).unwrap_err();
         assert!(is_layout_error(&err), "empty mismatched values: expected InvalidLayout, got {err}");
-        assert_eq!(logical(&a), before);
+        assert_eq!(row_flatten(&a), before);
     }
 
     #[test]
@@ -143,32 +143,32 @@ mod custom_scatter {
         a_row.put_along_axis(&idx_row, &eq_row, 1);
         a_col.put_along_axis(&idx_col, &eq_col, 1);
         let expected_eq = vec![10, 20, 30, 0, 0, 40, 50, 60];
-        assert_eq!(logical(&a_row), expected_eq, "equal-shape values under RowMajor");
-        assert_eq!(logical(&a_col), expected_eq, "equal-shape values under ColMajor");
+        assert_eq!(row_flatten(&a_row), expected_eq, "equal-shape values under RowMajor");
+        assert_eq!(row_flatten(&a_col), expected_eq, "equal-shape values under ColMajor");
 
         // Lower-rank values align from the last axis under RowMajor and from
         // the first axis under ColMajor.
         let vals_row = rt::tensor_from_nested!([10, 20, 30], &dev_order(RowMajor));
         let mut a_row: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(RowMajor)));
         a_row.put_along_axis(&idx_row, &vals_row, 1);
-        assert_eq!(logical(&a_row), vec![10, 20, 30, 0, 0, 10, 20, 30]);
+        assert_eq!(row_flatten(&a_row), vec![10, 20, 30, 0, 0, 10, 20, 30]);
 
         let mut before_col: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(ColMajor)));
         let vals_row_col = rt::tensor_from_nested!([10, 20, 30], &dev_order(ColMajor));
         let err = before_col.put_along_axis_f(&idx_col, &vals_row_col, 1).unwrap_err();
         assert!(is_layout_error(&err), "value [3] under ColMajor: expected InvalidLayout, got {err}");
-        assert_eq!(logical(&before_col), vec![0; 8]);
+        assert_eq!(row_flatten(&before_col), vec![0; 8]);
 
         let vals_col = rt::tensor_from_nested!([10, 20], &dev_order(ColMajor));
         let mut a_col: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(ColMajor)));
         a_col.put_along_axis(&idx_col, &vals_col, 1);
-        assert_eq!(logical(&a_col), vec![10, 10, 10, 0, 0, 20, 20, 20]);
+        assert_eq!(row_flatten(&a_col), vec![10, 10, 10, 0, 0, 20, 20, 20]);
 
         let mut a_row: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(RowMajor)));
         let vals_col_row = rt::tensor_from_nested!([10, 20], &dev_order(RowMajor));
         let err = a_row.put_along_axis_f(&idx_row, &vals_col_row, 1).unwrap_err();
         assert!(is_layout_error(&err), "value [2] under RowMajor: expected InvalidLayout, got {err}");
-        assert_eq!(logical(&a_row), vec![0; 8]);
+        assert_eq!(row_flatten(&a_row), vec![0; 8]);
 
         // Size-1 and scalar values broadcast to the indices shape under both
         // orders.
@@ -178,8 +178,8 @@ mod custom_scatter {
         let mut a_col: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(ColMajor)));
         a_row.put_along_axis(&idx_row, &one_row, 1);
         a_col.put_along_axis(&idx_col, &one_col, 1);
-        assert_eq!(logical(&a_row), vec![7, 7, 7, 0, 0, 7, 7, 7]);
-        assert_eq!(logical(&a_col), vec![7, 7, 7, 0, 0, 7, 7, 7]);
+        assert_eq!(row_flatten(&a_row), vec![7, 7, 7, 0, 0, 7, 7, 7]);
+        assert_eq!(row_flatten(&a_col), vec![7, 7, 7, 0, 0, 7, 7, 7]);
 
         // An oversized value shape is rejected under both orders, without writes.
         let oversized_row = rt::full(([2, 4], 1i32, &dev_order(RowMajor)));
@@ -188,8 +188,8 @@ mod custom_scatter {
         let mut a_col: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(ColMajor)));
         assert!(is_layout_error(&a_row.put_along_axis_f(&idx_row, &oversized_row, 1).unwrap_err()));
         assert!(is_layout_error(&a_col.put_along_axis_f(&idx_col, &oversized_col, 1).unwrap_err()));
-        assert_eq!(logical(&a_row), vec![0; 8]);
-        assert_eq!(logical(&a_col), vec![0; 8]);
+        assert_eq!(row_flatten(&a_row), vec![0; 8]);
+        assert_eq!(row_flatten(&a_col), vec![0; 8]);
     }
 
     #[test]
@@ -202,13 +202,13 @@ mod custom_scatter {
         let vals_row = rt::tensor_from_nested!([[10, 20, 30], [40, 50, 60]], &dev_order(RowMajor));
         let mut a_row: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(RowMajor)));
         a_row.put_along_axis(&idx_row, &vals_row, 1);
-        assert_eq!(logical(&a_row), vec![20, 0, 30, 0, 0, 60, 0, 0]);
+        assert_eq!(row_flatten(&a_row), vec![20, 0, 30, 0, 0, 60, 0, 0]);
 
         let idx_col = rt::tensor_from_nested!([[2_isize, 0, 2], [1, 1, 1]], &dev_order(ColMajor));
         let vals_col = rt::tensor_from_nested!([[10, 20, 30], [40, 50, 60]], &dev_order(ColMajor));
         let mut a_col: Tensor<i32, _> = rt::zeros(([2, 4], &dev_order(ColMajor)));
         a_col.put_along_axis(&idx_col, &vals_col, 1);
-        assert_eq!(logical(&a_col), vec![20, 0, 30, 0, 0, 60, 0, 0]);
+        assert_eq!(row_flatten(&a_col), vec![20, 0, 30, 0, 0, 60, 0, 0]);
     }
 
     #[test]
@@ -218,7 +218,7 @@ mod custom_scatter {
         for order in [RowMajor, ColMajor] {
             let device = dev_order(order);
             let mut a: Tensor<i32, _> = rt::zeros(([2, 4], &device));
-            let before = logical(&a);
+            let before = row_flatten(&a);
             let idx: Tensor<isize, _> = rt::zeros(([2, 0], &device));
 
             // Broadcastable/equal selectors are accepted and write nothing.
@@ -228,17 +228,17 @@ mod custom_scatter {
             let vals1: Tensor<i32, _> = rt::zeros(([1], &device));
             for vals in [&vals20, &vals21, &vals10, &vals1] {
                 a.put_along_axis(&idx, vals, 1);
-                assert_eq!(logical(&a), before, "empty selection with values shape {:?} ({order:?})", vals.shape());
+                assert_eq!(row_flatten(&a), before, "empty selection with values shape {:?} ({order:?})", vals.shape());
             }
 
             // Values incompatible under this order are rejected, still without writes.
             let bad34: Tensor<i32, _> = rt::zeros(([3, 4], &device));
             let err = a.put_along_axis_f(&idx, &bad34, 1).unwrap_err();
             assert!(is_layout_error(&err), "empty selection incompatible values ({order:?}): {err}");
-            assert_eq!(logical(&a), before);
+            assert_eq!(row_flatten(&a), before);
             let bad3: Tensor<i32, _> = rt::zeros(([3], &device));
             assert!(is_layout_error(&a.put_along_axis_f(&idx, &bad3, 1).unwrap_err()));
-            assert_eq!(logical(&a), before);
+            assert_eq!(row_flatten(&a), before);
 
             // Length-2 alignment is order-specific: under ColMajor it aligns
             // to the leading rest axis (2) and broadcasts to (2, 0); under
@@ -249,11 +249,11 @@ mod custom_scatter {
             match order {
                 RowMajor => {
                     assert!(is_layout_error(&res.unwrap_err()));
-                    assert_eq!(logical(&a), before);
+                    assert_eq!(row_flatten(&a), before);
                 },
                 ColMajor => {
                     res.unwrap();
-                    assert_eq!(logical(&a), before);
+                    assert_eq!(row_flatten(&a), before);
                 },
             }
         }
