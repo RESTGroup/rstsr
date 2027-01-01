@@ -14,10 +14,10 @@ pub(super) fn sort_in_place(ws: &mut [c64]) {
 pub(super) fn canonical_order<R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<c64>>::Raw>>(
     w: &TensorAny<R, c64, DeviceBLAS, Ix1>,
 ) -> Vec<usize> {
-    let mut order: Vec<usize> = (0..w.shape()[0]).collect();
-    let at = |i: usize| w.i(i).to_scalar();
+    let ws: Vec<c64> = w.to_vec();
+    let mut order: Vec<usize> = (0..ws.len()).collect();
     order.sort_by(|&i, &j| {
-        let (wi, wj) = (at(i), at(j));
+        let (wi, wj) = (ws[i], ws[j]);
         wi.re.partial_cmp(&wj.re).unwrap().then(wi.im.partial_cmp(&wj.im).unwrap())
     });
     order
@@ -26,7 +26,7 @@ pub(super) fn canonical_order<R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<c64>
 pub(super) fn sorted_spectrum<R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<c64>>::Raw>>(
     w: &TensorAny<R, c64, DeviceBLAS, Ix1>,
 ) -> Vec<c64> {
-    let mut ws: Vec<c64> = (0..w.shape()[0]).map(|i| w.i(i).to_scalar()).collect();
+    let mut ws: Vec<c64> = w.to_vec();
     sort_in_place(&mut ws);
     ws
 }
@@ -34,20 +34,22 @@ pub(super) fn sorted_spectrum<R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<c64>
 /// Fingerprint of `|v|` with the columns reordered by `order` (phase- and
 /// sign-invariant, as the eigenvector order is backend-dependent).
 ///
-/// Summed directly instead of through `fingerprint`, which builds its tensor on
-/// the device and would therefore follow the device default order.
+/// Computed on the device as `|v| · W`, with `W[i, j] = cos(i * n + pos[j])`
+/// for the inverse permutation `pos` of `order`.
 pub(super) fn fingerprint_abs_reordered<R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<c64>>::Raw>>(
     v: &TensorAny<R, c64, DeviceBLAS, Ix2>,
     order: &[usize],
 ) -> f64 {
     let n = v.ncol();
-    let mut acc = 0.0;
-    for i in 0..v.nrow() {
-        for (k, &j) in order.iter().enumerate() {
-            acc += v.i((i, j)).to_scalar().norm() * ((i * n + k) as f64).cos();
-        }
+    let m = v.nrow();
+    let mut pos = vec![0.0f64; n];
+    for (k, &j) in order.iter().enumerate() {
+        pos[j] = k as f64;
     }
-    acc
+    let rows = rt::arange((0.0f64, m as f64, v.device())).into_shape([m, 1]).into_dim::<Ix2>();
+    let cols = rt::asarray((pos, [1, n].c(), v.device())).into_dim::<Ix2>();
+    let weights = (&rows * n as f64 + &cols).cos();
+    (&v.abs() * &weights).sum_all()
 }
 
 /// Order-invariant spectrum fingerprints: the independently sorted real and
@@ -67,13 +69,9 @@ pub(super) fn fingerprint_spectrum(ws: &[c64]) -> (f64, f64) {
 pub(super) fn fingerprint_abs_columns<R: DataAPI<Data = <DeviceBLAS as DeviceRawAPI<c64>>::Raw>>(
     v: &TensorAny<R, c64, DeviceBLAS, Ix2>,
 ) -> f64 {
-    let (m, n) = (v.nrow(), v.ncol());
-    let mut fps: Vec<f64> = (0..n)
-        .map(|j| {
-            let col: Vec<f64> = (0..m).map(|i| v.i((i, j)).to_scalar().norm()).collect();
-            fingerprint(&rt::asarray((col, v.device())))
-        })
-        .collect();
+    let m = v.nrow();
+    let weights = rt::arange((0.0f64, m as f64, v.device())).cos().into_shape([m, 1]).into_dim::<Ix2>();
+    let mut fps: Vec<f64> = (&v.abs() * &weights).sum_axes(0).to_vec();
     fps.sort_by(|x, y| x.partial_cmp(y).unwrap());
     fingerprint(&rt::asarray((fps, v.device())))
 }
