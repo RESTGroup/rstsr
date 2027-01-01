@@ -25,7 +25,12 @@
     "unist-util-visit": "^5.1.0",
     "remark-math": "^6.0.0",
     "rehype-katex": "^7.0.1",
-    "@easyops-cn/docusaurus-search-local": "^0.55.3"
+    "@easyops-cn/docusaurus-search-local": "^0.55.3",
+    "domhandler": "^6.0.0",
+    "domutils": "file:./vendor/domutils-compat",
+    "domutils-upstream": "npm:domutils@4.1.2",
+    "html-minifier": "5.8.7",
+    "html-minifier-terser": "file:./vendor/html-minifier-terser-compat"
   },
   "devDependencies": {
     "@docusaurus/module-type-aliases": "3.10.2",
@@ -33,6 +38,8 @@
   },
   "overrides": {
     "css-what": "8.1.0",
+    "domutils": "$domutils",
+    "html-minifier-terser": "$html-minifier-terser",
     "katex": "0.19.8",
     "parse5": "8.1.1",
     "parse5-htmlparser2-tree-adapter": "8.0.2",
@@ -55,6 +62,6 @@
     ]
   },
   "engines": {
-    "node": ">=22.0"
+    "node": ">=22.13"
   }
 }
