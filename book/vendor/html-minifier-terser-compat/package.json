@@ -1,0 +1,9 @@
+{
+  "name": "html-minifier-terser",
+  "version": "8.0.1",
+  "private": true,
+  "main": "./index.cjs",
+  "dependencies": {
+    "html-minifier": "5.8.7"
+  }
+}

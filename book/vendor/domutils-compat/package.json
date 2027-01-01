@@ -1,0 +1,12 @@
+{
+  "name": "domutils",
+  "version": "4.1.2",
+  "private": true,
+  "type": "module",
+  "main": "./index.js",
+  "exports": "./index.js",
+  "dependencies": {
+    "domhandler": "^6.0.0",
+    "domutils-upstream": "npm:domutils@4.1.2"
+  }
+}
