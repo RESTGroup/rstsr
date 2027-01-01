@@ -8,10 +8,10 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// first two under a column-major one; the rest is the batch); slices may be
 /// rectangular `(M, N)`.
 ///
-/// The whole stack goes through `overwritable_convert_with_order` once: an
-/// immutable or owned input and an off-order mutable input are factored from a
-/// fresh contiguous buffer and left unmodified; an in-order mutable input is
-/// destroyed by the per-slice factorization (QR never writes a result back).
+/// Each slice is converted to the device order as scratch: an immutable or
+/// off-order input is factored from a per-slice buffer and left unmodified; an
+/// in-order mutable input is destroyed by the per-slice factorization (QR never
+/// writes a result back).
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_qr_f<T>(
     a: TensorReference<'_, T, DeviceBLAS, IxD>,
@@ -33,21 +33,20 @@ where
         _ => rstsr_invalid!(mode)?,
     };
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut q: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack_shape(stack.batch_shape(), &q_inner, order), &device))?;
     let mut r: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack_shape(stack.batch_shape(), &r_inner, order), &device))?;
     let q_stack = StackLayout::new(q.layout(), 2, order)?;
     let r_stack = StackLayout::new(r.layout(), 2, order)?;
 
-    for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let (q_i, r_i) = ref_impl_qr_simple_f(TensorReference::from(slice), mode)?;
+    stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+        let mut conv = overwritable_convert_with_order(a_slice, order)?;
+        let (q_i, r_i) = ref_impl_qr_simple_f(TensorReference::from(conv.view_mut()), mode)?;
         let mut q_slice = stack_slice_at_mut(q.view_mut(), &q_stack, i)?.into_dim::<Ix2>();
         q_slice.assign_f(q_i)?;
         let mut r_slice = stack_slice_at_mut(r.view_mut(), &r_stack, i)?.into_dim::<Ix2>();
         r_slice.assign_f(r_i)?;
-    }
+        Ok(())
+    })?;
     Ok((q, r))
 }
 

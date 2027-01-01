@@ -1,6 +1,6 @@
 pub use crate::blas_int;
 pub use crate::blas_scalar::BlasFloat;
-pub use crate::threading::*;
+pub use crate::threading::BlasThreadAPI;
 
 pub use crate::blas2::*;
 pub use crate::blas3::*;

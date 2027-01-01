@@ -7,9 +7,10 @@
 //! row-major device and the first two under a column-major one; the rest is
 //! the batch. An input that is not square is an `InvalidLayout` error.
 //!
-//! The whole stack goes through `overwritable_convert` once: an immutable
-//! input is factored from a fresh contiguous buffer; a mutable input is
-//! destroyed by the per-slice LU factorization. A singular slice follows the
+//! Each slice is converted to the device order as scratch: an immutable or
+//! off-order mutable input is factored from a per-slice buffer and left
+//! unmodified; an in-order mutable input is destroyed by the per-slice LU
+//! factorization. A singular slice follows the
 //! tier's failure policy: by default the failed slice is NaN-filled and the
 //! first failure is recorded in the stream's poison slot
 //! (through the facade, `rt::cuda::linalg::poisoned_f` under the `cuda`
@@ -28,6 +29,7 @@ use crate::device::DeviceCuda;
 use crate::dtype::CudaDType;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::stack_for_each_ref;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
 use rstsr_linalg_traits::stack::{stack_slice_at_mut, StackLayout};
@@ -52,20 +54,18 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
-    let n = stack.len();
     // the output is batch-shaped from the start, so each slice lands in its
     // batch slot under either device order
     let mut out: Tensor<T, DeviceCuda, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;
     let out_stack = StackLayout::new(out.view().layout(), 0, order)?;
 
-    for i in 0..n {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let value = with_slice_index(i, || ref_impl_det_f(slice.into()))?;
+    stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+        let mut conv = overwritable_convert_with_order(a_slice, order)?;
+        let value = with_slice_index(i, || ref_impl_det_f(conv.view_mut().into()))?;
         let mut out_slice = stack_slice_at_mut(out.view_mut(), &out_stack, i)?;
         out_slice.assign_f(value.view())?;
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 

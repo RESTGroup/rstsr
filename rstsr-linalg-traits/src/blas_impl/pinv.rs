@@ -10,9 +10,8 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// slices may be rectangular `(M, N)`. The `rank` scalar reports the largest
 /// per-matrix rank in the stack.
 ///
-/// The input is never written through: the whole stack goes through
-/// `overwritable_convert` once, and each slice is factored from a fresh
-/// contiguous buffer.
+/// The input is never written through: each slice is passed as a read-only
+/// view of `a`, and each slice is factored from a fresh per-slice buffer.
 pub fn blas_impl_pinv_f<T>(
     a: TensorReference<'_, T, DeviceBLAS, IxD>,
     atol: Option<T::Real>,
@@ -38,13 +37,11 @@ where
         return Ok(PinvResult { pinv, rank });
     }
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut pinv: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack_shape(stack.batch_shape(), &[n, m], order), &device))?;
     let pinv_stack = StackLayout::new(pinv.layout(), 2, order)?;
 
     for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
+        let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
         let result = ref_impl_pinv_f(slice.view(), atol, rtol)?;
         rank = Ord::max(rank, result.rank);
         let mut pinv_slice = stack_slice_at_mut(pinv.view_mut(), &pinv_stack, i)?.into_dim::<Ix2>();

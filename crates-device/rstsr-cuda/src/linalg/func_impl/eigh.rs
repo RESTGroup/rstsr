@@ -11,6 +11,7 @@ use crate::driver_impl::cusolver::eigh::sygvd::CusolverSygvdScalar;
 use crate::dtype::CudaDType;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::check_mutable_batch_stack;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
 use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
@@ -21,12 +22,10 @@ use rstsr_linalg_traits::traits_def::{EighAPI, EighArgs, EighArgs_, EighResult};
 /// last two shape axes under a row-major device, the first two under a
 /// column-major one; the rest is the batch).
 ///
-/// The whole stack goes through `overwritable_convert` once: an immutable
-/// input is factored into a fresh contiguous buffer (which becomes the
-/// eigenvectors); a mutable input whose layout matches the device order is
-/// overwritten with the eigenvectors in place; a disagreeing mutable layout
-/// uses a contiguous work buffer written back by `clone_to_mut` at the call
-/// site.
+/// An immutable input is factored into a fresh contiguous buffer (which
+/// becomes the eigenvectors). A mutable input is converted per slice in the
+/// slice's own preference: a c-/f-prefer slice receives the eigenvectors in
+/// place, and a non-contiguous slice uses a per-slice work buffer written back.
 #[allow(clippy::type_complexity)]
 pub fn blas_impl_eigh_f<T>(
     a: TensorReference<'_, T, DeviceCuda, IxD>,
@@ -48,20 +47,24 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
+    let mut converted =
+        if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    check_mutable_batch_stack(&converted_stack)?;
     let mut w: Tensor<T::Real, DeviceCuda, IxD> =
         zeros_f((stack_shape(stack.batch_shape(), &[inner_shape[0]], order), &device))?;
     let w_stack = StackLayout::new(w.layout(), 1, order)?;
 
     for i in 0..stack.len() {
         let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let eigh_args = EighArgs::default().a(TensorReference::from(slice)).uplo(uplo).build()?;
+        let mut conv = overwritable_convert(slice.into())?;
+        let eigh_args = EighArgs::default().a(TensorReference::from(conv.view_mut())).uplo(uplo).build()?;
         // a failed slice is reported by its stack index
         let (w_i, v_i) = with_slice_index(i, || ref_impl_eigh_simple_f(eigh_args))?;
         let mut w_slice = stack_slice_at_mut(w.view_mut(), &w_stack, i)?.into_dim::<Ix1>();
         w_slice.assign_f(w_i)?;
         v_i.unwrap().clone_to_mut();
+        conv.clone_to_mut();
     }
     Ok((w, converted))
 }

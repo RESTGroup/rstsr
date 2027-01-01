@@ -108,6 +108,23 @@ impl StackLayout {
     }
 }
 
+/// Reject a mutable batch layout with a zero-stride (broadcast) batch axis:
+/// slices of such a view would alias one physical buffer in place.
+pub fn check_mutable_batch_stack(stack: &StackLayout) -> Result<()> {
+    if stack.is_empty() || stack.inner.shape().iter().product::<usize>() == 0 {
+        return Ok(()); // empty batches and zero-size matrices hold no elements to alias
+    }
+    for (&d, &s) in stack.batch.shape().iter().zip(stack.batch.stride().iter()) {
+        if d > 1 && s == 0 {
+            return Err(rstsr_error!(
+                InvalidLayout,
+                "mutable stack input cannot have a zero-stride (broadcast) batch axis of extent {d}; pass a read-only view"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Read-only view of the matrix slice of batch element `i` of `a`.
 ///
 /// `stack` must be `StackLayout::new(a.layout(), ..)`. The slice's storage is
@@ -143,6 +160,29 @@ where
     let (storage, _) = a.into_raw_parts();
     // SAFETY: `slice_layout` only advances the offset within the parent buffer.
     Ok(unsafe { TensorMut::new_unchecked(storage, layout) })
+}
+
+/// Call `f(i, slice)` on each matrix slice of `a` in order, preserving whether
+/// `a` holds an immutable or mutable reference without materializing the stack.
+pub fn stack_for_each_ref<T, B, F>(a: TensorReference<'_, T, B, IxD>, stack: &StackLayout, mut f: F) -> Result<()>
+where
+    B: DeviceAPI<T>,
+    F: for<'r> FnMut(usize, TensorReference<'r, T, B, Ix2>) -> Result<()>,
+{
+    if a.is_ref() {
+        for i in 0..stack.len() {
+            let slice = stack_slice_at(a.view(), stack, i)?.into_dim::<Ix2>();
+            f(i, slice.into())?;
+        }
+    } else {
+        check_mutable_batch_stack(stack)?;
+        let mut a_mut = TensorMut::from(a);
+        for i in 0..stack.len() {
+            let slice = stack_slice_at_mut(a_mut.view_mut(), stack, i)?.into_dim::<Ix2>();
+            f(i, slice.into())?;
+        }
+    }
+    Ok(())
 }
 
 /// Split the right-hand side of a batched solve: `b` is `(batch_b, M, K)` or
@@ -290,11 +330,13 @@ pub fn lstsq_plan(a: &[usize], b: &[usize], order: FlagOrder, op: &str) -> Resul
 /// Solve every system of the planned stack: run `kernel` on the matrix slice
 /// of `a` (broadcast to the plan) and the matching solution buffer.
 ///
-/// The whole `b` goes through `overwritable_convert_with_order` once: an
-/// immutable input gets a freshly allocated solution; a mutable input is
-/// solved in place when its batch fits the broadcast batch (the in-place
-/// solve cannot grow), or in a contiguous work buffer otherwise. The vector
-/// form `(M,)` is solved as one `(M, 1)` column per slice.
+/// An immutable `b` gets a freshly allocated solution; a mutable `b` is solved
+/// in place when its batch fits the broadcast batch (the in-place solve cannot
+/// grow) and each matrix slice is `c_prefer` or `f_prefer` (`ld` gaps allowed),
+/// with a per-slice work buffer written back only for slices matching neither
+/// preference. A mutable `b` with a zero-stride (broadcast) batch axis is an
+/// `InvalidLayout` error. The vector form `(M,)` is solved as one `(M, 1)`
+/// column per slice.
 pub fn solve_stack_f<'b, T, B, F>(
     a: TensorView<'_, T, B, IxD>,
     b: TensorReference<'b, T, B, IxD>,
@@ -357,27 +399,31 @@ where
         }
         Ok(TensorMutable::Owned(out))
     } else {
-        let mut converted_b = overwritable_convert_with_order(b, order)?;
-        // in place (or work buffer with write-back): b's batch must fit
+        // in place (or per-slice work buffer with write-back): b's batch must fit
         let b_inner = if plan.is_vec { 1 } else { 2 };
-        let (batch_b, _) = stack_split_shape(converted_b.view().shape(), b_inner, order)?;
+        let (batch_b, _) = stack_split_shape(b.shape(), b_inner, order)?;
         rstsr_assert_eq!(
             batch_b.as_slice(),
             plan.batch_out.as_slice(),
             InvalidLayout,
             "solve: in-place solve cannot grow b's batch to the broadcast shape; pass an immutable b"
         )?;
-        let b_stack = StackLayout::new(converted_b.view().layout(), b_inner, order)?;
+        let b_stack = StackLayout::new(b.layout(), b_inner, order)?;
+        check_mutable_batch_stack(&b_stack)?;
+        let mut b_mut = TensorMut::from(b);
         for i in 0..a_stack.len() {
             let a_slice = stack_slice_at(a_full.view(), &a_stack, i)?.into_dim::<Ix2>();
-            let mut b_slice = stack_slice_at_mut(converted_b.view_mut(), &b_stack, i)?;
+            // Convert per slice in b's own preference: a c-/f-prefer slice stays in
+            // place for a preference-aware kernel; only strided slices need scratch.
+            let mut converted_b = overwritable_convert(stack_slice_at_mut(b_mut.view_mut(), &b_stack, i)?.into())?;
             if plan.is_vec {
-                kernel(i, a_slice, b_slice.i_mut((.., None)).into_dim::<Ix2>())?;
+                kernel(i, a_slice, converted_b.view_mut().i_mut((.., None)).into_dim::<Ix2>())?;
             } else {
-                kernel(i, a_slice, b_slice.into_dim::<Ix2>())?;
+                kernel(i, a_slice, converted_b.view_mut().into_dim::<Ix2>())?;
             }
+            converted_b.clone_to_mut();
         }
-        Ok(converted_b)
+        Ok(TensorMutable::Mut(b_mut))
     }
 }
 
@@ -465,5 +511,145 @@ mod tests {
         }
         let want: Vec<f64> = (0..12).map(|i| (i / 4) as f64).collect();
         assert_eq!(a.raw().to_vec(), want);
+    }
+
+    // fill logical positions of a 2-D slice without touching padding or other views
+    fn fill_slice_2d(b: &mut TensorMut<'_, f64, DeviceCpuSerial, Ix2>, value: f64) -> Result<()> {
+        let offsets: Vec<usize> = IterLayout::new(b.layout(), TensorIterOrder::C)?.collect();
+        for off in offsets {
+            b.raw_mut()[off] = value;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn solve_stack_mutable_b_keeps_own_preference_in_place() -> Result<()> {
+        let device = device(ColMajor);
+        // 2-D a [3, 3] and b [3, 4] stored row-major: c_prefer on a ColMajor-order walk
+        let a: Tensor<f64, _, IxD> = rt::asarray(((0..9).map(|i| i as f64).collect::<Vec<_>>(), [3, 3].f(), &device));
+        let mut b: Tensor<f64, _, IxD> =
+            rt::asarray(((0..12).map(|i| i as f64).collect::<Vec<_>>(), [3, 4].c(), &device));
+        let plan = solve_plan(a.shape(), b.shape(), ColMajor, "solve")?;
+        let base_ptr = b.view().as_ptr() as usize;
+
+        let mut seen = Vec::new();
+        let out = solve_stack_enumerated_f(a.view(), b.view_mut().into(), &plan, ColMajor, |_, _, b_slice| {
+            seen.push((b_slice.as_ptr() as usize, b_slice.c_prefer(), b_slice.f_prefer()));
+            let mut b2 = b_slice.into_dim::<Ix2>();
+            fill_slice_2d(&mut b2, 7.0)
+        })?;
+        assert!(matches!(out, TensorMutable::Mut(_)));
+        drop(out);
+        assert_eq!(seen, vec![(base_ptr, true, false)]);
+        assert_eq!(b.raw().to_vec(), vec![7.0; 12]);
+        Ok(())
+    }
+
+    #[test]
+    fn solve_stack_strided_mutable_b_uses_slice_scratch_and_writes_back() -> Result<()> {
+        let device = device(ColMajor);
+        let a: Tensor<f64, _, IxD> = rt::asarray(((0..9).map(|i| i as f64).collect::<Vec<_>>(), [3, 3].f(), &device));
+        // b is columns 0, 2, 4 of a [3, 6] row-major buffer: strides [6, 2], non-contiguous
+        let mut big = rt::asarray(((0..18).map(|i| i as f64).collect::<Vec<_>>(), [3, 6].c(), &device));
+        let plan = solve_plan(a.shape(), &[3, 3], ColMajor, "solve")?;
+
+        let mut big_view = big.view_mut();
+        let b_view = big_view.i_mut((.., SliceI::new(None, None, 2)));
+        let out =
+            solve_stack_enumerated_f(a.view(), TensorReference::from(b_view), &plan, ColMajor, |_, _, b_slice| {
+                // scratch handed to the kernel is compact in b's chosen preference
+                assert!(b_slice.c_prefer() || b_slice.f_prefer());
+                let mut b2 = b_slice.into_dim::<Ix2>();
+                fill_slice_2d(&mut b2, -1.0)
+            })?;
+        assert!(matches!(out, TensorMutable::Mut(_)));
+        drop(out);
+
+        let got = big.raw().to_vec();
+        for i in 0..3 {
+            for j in 0..6 {
+                let want = if j % 2 == 0 { -1.0 } else { (i * 6 + j) as f64 };
+                assert_eq!(got[i * 6 + j], want, "element ({i}, {j})");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn stack_for_each_ref_preserves_mutability_and_writes_through() {
+        let dev = device(RowMajor);
+        let a: Tensor<f64, _, IxD> =
+            rt::asarray(((0..24).map(|i| i as f64).collect::<Vec<_>>(), [2, 3, 4].c(), &dev)).into_dim::<IxD>();
+        let stack = StackLayout::new(a.layout(), 2, RowMajor).unwrap();
+
+        // immutable source: slices are read-only references, values seen in order
+        let mut seen = Vec::new();
+        stack_for_each_ref(a.view().into(), &stack, |i, slice| {
+            assert!(slice.is_ref());
+            seen.push(slice.view()[[0, 0]]);
+            assert_eq!(slice.shape(), &[3, 4]);
+            assert_eq!(i, seen.len() - 1);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(seen, vec![0.0, 12.0]);
+
+        // mutable source: slices are mutable references and writes land in `a`
+        let mut a_mut = a.clone().into_dim::<IxD>();
+        let mut a_mut_ref = TensorMut::from(a_mut.view_mut());
+        stack_for_each_ref(TensorReference::from(a_mut_ref.view_mut()), &stack, |i, slice| {
+            assert!(!slice.is_ref());
+            let mut conv = overwritable_convert_with_order(slice, RowMajor).unwrap();
+            conv.view_mut().fill(100.0 + i as f64);
+            Ok(())
+        })
+        .unwrap();
+        drop(a_mut_ref);
+        for i in 0..2 {
+            for r in 0..3 {
+                for c in 0..4 {
+                    assert_eq!(a_mut[[i, r, c]], 100.0 + i as f64);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mutable_stack_rejects_zero_stride_batch_axis() {
+        let dev = device(RowMajor);
+        let base: Tensor<f64, _, IxD> =
+            rt::asarray(((0..12).map(|i| i as f64).collect::<Vec<_>>(), [1, 3, 4].c(), &dev)).into_dim::<IxD>();
+        let mut b_bcast = base.clone().into_dim::<Ix3>().into_broadcast([2, 3, 4]).into_dim::<IxD>();
+        let stack = StackLayout::new(b_bcast.view().layout(), 2, RowMajor).unwrap();
+        // read-only slices of the same layout are allowed
+        assert_eq!(stack_slice_at(b_bcast.view(), &stack, 1).unwrap()[[0, 0]], 0.0);
+
+        let err = check_mutable_batch_stack(&stack).unwrap_err();
+        assert!(format!("{err}").contains("zero-stride"), "unexpected error: {err}");
+
+        // empty batch axis (extent 0) and zero-size inner matrices both hold 0 elements and pass
+        let empty_batch: Tensor<f64, _, IxD> = rt::zeros(([2usize, 0, 3, 3], &dev));
+        let est_b = StackLayout::new(empty_batch.view().layout(), 2, RowMajor).unwrap();
+        assert_eq!(est_b.batch_shape(), &[2, 0]);
+        assert_eq!(est_b.len(), 0);
+        assert!(est_b.batch.stride().contains(&0));
+        check_mutable_batch_stack(&est_b).unwrap();
+
+        let zero_inner: Tensor<f64, _, IxD> = rt::zeros(([2usize, 0, 0], &dev));
+        let est_z = StackLayout::new(zero_inner.view().layout(), 2, RowMajor).unwrap();
+        assert_eq!(est_z.len(), 2);
+        assert!(est_z.batch.stride().contains(&0));
+        check_mutable_batch_stack(&est_z).unwrap();
+
+        let a_sq: Tensor<f64, _, IxD> =
+            rt::asarray(((0..18).map(|i| (i + 1) as f64).collect::<Vec<_>>(), [2, 3, 3].c(), &dev)).into_dim::<IxD>();
+        let plan = solve_plan(a_sq.shape(), b_bcast.shape(), RowMajor, "solve").unwrap();
+        let b_for_solve: TensorReference<'_, f64, DeviceCpuSerial, IxD> = TensorReference::from(b_bcast.view_mut());
+        let res = solve_stack_enumerated_f(a_sq.view(), b_for_solve, &plan, RowMajor, |_i, _a, _b| Ok(()));
+        assert!(res.is_err());
+
+        let b_for_each: TensorReference<'_, f64, DeviceCpuSerial, IxD> = TensorReference::from(b_bcast.view_mut());
+        let err2 = stack_for_each_ref(b_for_each, &stack, |_i, _s| Ok(()));
+        assert!(err2.is_err());
     }
 }

@@ -213,10 +213,20 @@ is not this rule.
 Rules inherited unchanged: `ld` floors at one (`testify_ld`); offsets fold
 into the pointer; a zero size returns before the library (the converted
 input, `n == 0`); 1-D arguments are made contiguous; a dimension over
-`i32` is refused by `i32::try_from`, never clamped. A stack is converted
-**once** by the entry (`overwritable_convert_with_order` over the whole
-stack) and every slice is derived from its own layout; the builder is per
-matrix, so a pack buffer would be one slice, never a whole-stack pack.
+`i32` is refused by `i32::try_from`, never clamped. Stack inputs are sliced
+per matrix instead of converted whole by default (ADR-0013's 2026-12-31
+amendment): mutable solve right-hand sides are sliced directly and converted
+per slice in their own preference (`overwritable_convert`) with per-slice
+write-back; mutable `a` on preference-aware stack entries (`inv`,
+`cholesky`, `cho_factor`, `lu_factor`, `eigh`) converts per slice in the
+slice's own preference; scratch-only entries (`det`, `eigvalsh`, `lu`,
+`ldl`, `qr`, `lstsq`) convert per slice in the device order and omit
+`clone_to_mut`, so in-order mutable slices are consumed in place and
+off-order mutable ones stay untouched; `svd`, `svdvals` and `pinv` pass
+read-only slices and let the per-matrix builder allocate its own one-slice
+copy. Immutable `a` on an in-place-result entry, and `matrix_power` itself,
+still materialize once in the device order. The builder is per matrix, so a
+pack buffer is one slice, never a whole-stack pack.
 
 ## 5. The info contract (`linalg/info.rs`, `linalg/poison.rs`)
 

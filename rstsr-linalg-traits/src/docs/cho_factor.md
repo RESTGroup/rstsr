@@ -39,9 +39,11 @@ See [`order_semantics`](rstsr_core::order_semantics) for the general rule.
   - Read-only `a` (`&TensorAny` or a view): left untouched. `c` is freshly
     allocated and its other triangle is zero.
   - Mutable view or owned `Tensor`: factored in place and returned as `c`; the
-    other triangle keeps the input's values. When the layout does not match the
-    device order, the factorization runs in a contiguous work buffer that is
-    written back into the input.
+    other triangle keeps the input's values. On BLAS devices a matrix slice in
+    `c_prefer` or `f_prefer` (`ld` gaps allowed) is factored in place even when
+    its order differs from the device default; only a slice matching neither
+    preference runs in a per-slice work buffer written back into the input. A
+    zero-stride (broadcast) batch axis is rejected with `InvalidLayout`.
 - `uplo`: [`Lower`](rstsr_common::flags::Lower) or [`Upper`](rstsr_common::flags::Upper), the triangle that is
   read. When omitted it follows the device default order, as stated in the
   notice above.

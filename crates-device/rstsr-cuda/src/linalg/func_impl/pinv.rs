@@ -20,7 +20,7 @@ use crate::linalg::ref_impl_blas::*;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
 use num::FromPrimitive;
-use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
+use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at, stack_slice_at_mut, StackLayout};
 use rstsr_linalg_traits::traits_def::{PinvAPI, PinvResult};
 
 /// Device-facing entry of the n-dim `pinv`; see the CPU twin for the shapes
@@ -50,13 +50,11 @@ where
         return Ok(PinvResult { pinv, rank });
     }
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut pinv: Tensor<T, DeviceCuda, IxD> = zeros_f((stack_shape(stack.batch_shape(), &[n, m], order), &device))?;
     let pinv_stack = StackLayout::new(pinv.layout(), 2, order)?;
 
     for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
+        let slice = stack_slice_at(a.view(), &stack, i)?.into_dim::<Ix2>();
         let result = with_slice_index(i, || ref_impl_pinv_f(slice.view(), atol, rtol))?;
         rank = Ord::max(rank, result.rank);
         let mut pinv_slice = stack_slice_at_mut(pinv.view_mut(), &pinv_stack, i)?.into_dim::<Ix2>();

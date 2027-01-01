@@ -72,19 +72,16 @@ where
     let d_stack = StackLayout::new(d.layout(), 2, order)?;
     let perm_stack = StackLayout::new(perm.layout(), 1, order)?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
-
-    let nthreads = device.get_current_pool().map_or(1, |pool| pool.current_num_threads());
+    let nthreads = ref_blas_num_threads(&device);
     let task = || -> Result<()> {
-        for i in 0..stack.len() {
-            let a_slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
+        stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+            let mut conv = overwritable_convert_with_order(a_slice, order)?;
             let lu_slice = stack_slice_at_mut(lu.view_mut(), &lu_stack, i)?.into_dim::<Ix2>();
             let d_slice = stack_slice_at_mut(d.view_mut(), &d_stack, i)?.into_dim::<Ix2>();
             let perm_slice = stack_slice_at_mut(perm.view_mut(), &perm_stack, i)?.into_dim::<Ix1>();
-            ref_impl_ldl_into_f(a_slice.into(), hermitian, uplo, lu_slice, d_slice, perm_slice)?;
-        }
-        Ok(())
+            ref_impl_ldl_into_f(conv.view_mut().into(), hermitian, uplo, lu_slice, d_slice, perm_slice)?;
+            Ok(())
+        })
     };
     device.with_blas_num_threads(nthreads, task)?;
     Ok((lu, d, perm))

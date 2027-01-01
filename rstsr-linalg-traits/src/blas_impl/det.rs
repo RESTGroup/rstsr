@@ -9,10 +9,9 @@ use rstsr_linalg_traits::prelude_dev::*;
 /// first two under a column-major one; the rest is the batch), with the batch
 /// shape; a 2-D input yields a 0-d tensor.
 ///
-/// The whole stack goes through `overwritable_convert_with_order` once: an
-/// immutable or off-order input is factored from a fresh contiguous buffer and
-/// left unmodified; an in-order owned or mutable input is destroyed by the
-/// per-slice LU factorization.
+/// Each slice is converted to the device order as scratch: an immutable or
+/// off-order input is factored from a per-slice buffer and left unmodified; an
+/// in-order mutable input is destroyed by the per-slice LU factorization.
 pub fn blas_impl_det_f<T>(a: TensorReference<'_, T, DeviceBLAS, IxD>) -> Result<Tensor<T, DeviceBLAS, IxD>>
 where
     T: BlasFloat,
@@ -31,16 +30,15 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut out: Tensor<T, DeviceBLAS, IxD> = zeros_f((stack.batch_shape().to_vec(), &device))?;
     let mut out_offsets = IterLayout::new(out.layout(), TensorIterOrder::C)?;
 
-    for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let (sign, logabsdet) = ref_impl_slogdet_f(slice.into())?;
+    stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+        let mut conv = overwritable_convert_with_order(a_slice, order)?;
+        let (sign, logabsdet) = ref_impl_slogdet_f(conv.view_mut().into())?;
         out.raw_mut()[out_offsets.next().unwrap_or(i)] = sign * logabsdet.exp();
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 

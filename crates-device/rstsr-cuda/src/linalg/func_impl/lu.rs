@@ -35,6 +35,7 @@ use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::stack_for_each_ref;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
 use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
@@ -65,18 +66,15 @@ where
     let l_stack = StackLayout::new(l.layout(), 2, order)?;
     let u_stack = StackLayout::new(u.layout(), 2, order)?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
-
-    let mut task = || -> Result<()> {
-        for i in 0..stack.len() {
-            let a_slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
+    let task = || -> Result<()> {
+        stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+            let mut conv = overwritable_convert_with_order(a_slice, order)?;
             let p_slice = stack_slice_at_mut(p.view_mut(), &p_stack, i)?.into_dim::<Ix1>();
             let l_slice = stack_slice_at_mut(l.view_mut(), &l_stack, i)?.into_dim::<Ix2>();
             let u_slice = stack_slice_at_mut(u.view_mut(), &u_stack, i)?.into_dim::<Ix2>();
-            with_slice_index(i, || ref_impl_lu_into_f(a_slice.into(), p_slice, l_slice, u_slice, permute_l))?;
-        }
-        Ok(())
+            with_slice_index(i, || ref_impl_lu_into_f(conv.view_mut().into(), p_slice, l_slice, u_slice, permute_l))?;
+            Ok(())
+        })
     };
     task()?;
 

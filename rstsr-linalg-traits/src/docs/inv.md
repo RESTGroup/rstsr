@@ -29,9 +29,11 @@ non-square matrix under the other. See
   - Read-only `a` (`&TensorAny` or a view): left untouched, and the inverse is
     freshly allocated.
   - Mutable view or owned `Tensor` on CPU BLAS devices and CUDA/HIP: inverted in
-    place and returned as the result. When its layout does not match the device
-    order, the inversion runs in a contiguous work buffer that is written back
-    into it.
+    place and returned as the result. A matrix slice in `c_prefer` or `f_prefer`
+    (`ld` gaps allowed) is inverted in place even when its order differs from
+    the device default; only a slice matching neither preference runs in a
+    per-slice work buffer written back into it. A zero-stride (broadcast) batch
+    axis is rejected with `InvalidLayout`.
   - Owned `Tensor` on Faer: consumed, and the inverse is freshly allocated.
 
 # Returns

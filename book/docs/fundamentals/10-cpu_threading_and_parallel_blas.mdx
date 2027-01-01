@@ -34,16 +34,16 @@ A nested wrapper restores the outer value when it returns, so the inner value wi
 
 ## BLAS calls made from parallel iteration {#parallel-iteration}
 
-Inside any rayon worker, RSTSR does not install the device pool: the pool lookup returns `None`, and the kernels use the parent pool or run serially. The same rule decides the BLAS width of a high-level matmul or linalg call: the width of the current pool, or 1 when there is none.
+Inside any rayon worker, RSTSR does not install the device pool: the pool lookup returns `None`, and the kernels use the parent pool or run serially. Without an outer `with_blas_num_threads` pin on the calling thread, the same rule decides the BLAS width of a high-level matmul or linalg call: the width of the current pool, or 1 when there is none. An active outer pin takes precedence over pool width for linalg calls on a BLAS device, but matmul always follows the pool rule.
 
 ```rust file=cpu_threading anchor=thread_parallel_iter_01
 ```
 
 The printed widths in that listing are the values RSTSR passes to the library for each call, not a read-back taken inside the call.
 
-One consequence is easy to get wrong. A high-level matmul or linalg call performs its own set-and-restore around the BLAS call, so a user wrapper around it does not confine it: writing `device.with_blas_num_threads(1, || &a % &b)` still lets the call request the pool width for its own BLAS call, and the value you set is restored afterwards.
+One consequence is easy to get wrong for matmul. A high-level matmul performs its own set-and-restore around the BLAS call, so a user wrapper around it does not confine it: writing `device.with_blas_num_threads(1, || &a % &b)` still lets the call request the pool width for its own BLAS call, and the value you set is restored afterwards. BLAS-device linalg calls do honor an outer pin: `device.with_blas_num_threads(1, || rt::linalg::solve_triangular((&a, &b, Lower)))` requests one BLAS thread for its driver calls. The pin is thread-local, so parallel rayon tasks spawned inside the closure start unpinned unless you wrap each task body.
 
-To keep a top-level high-level call narrow, use a device value with a narrow pool, for example `DeviceOpenBLAS::new(1)`. Raw driver calls such as `GEMM` are not wrapped, so a user wrapper does apply to them.
+To keep a top-level matmul narrow, use a device value with a narrow pool, for example `DeviceOpenBLAS::new(1)`; for linalg on a BLAS device, either a narrow pool or an outer `with_blas_num_threads` wrapper works. Raw driver calls such as `GEMM` are not wrapped, so a user wrapper does apply to them.
 
 ## Oversubscription, and outer versus inner parallelism {#oversubscription}
 

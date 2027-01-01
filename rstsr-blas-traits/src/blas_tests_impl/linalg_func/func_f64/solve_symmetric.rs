@@ -133,3 +133,60 @@ fn test_solve_symmetric_nd_col_major() {
         assert!(rt::allclose(&ax, &sb, Some(1e-8)));
     }
 }
+
+#[test]
+fn test_solve_symmetric_a_off_order_and_mutable_batch_rule() {
+    let n = 6usize;
+    for order in [RowMajor, ColMajor] {
+        let mut device = DeviceBLAS::default();
+        device.set_default_order(order);
+        let raw: Vec<f64> = (0..n * n).map(|j| ((j * 7 + 3) % 11) as f64 * 0.2).collect();
+        let sym: Vec<f64> = (0..n * n)
+            .map(|idx| {
+                let (i, j) = (idx / n, idx % n);
+                let v = raw[i * n + j] + raw[j * n + i];
+                if i == j {
+                    v + (n + 2) as f64
+                } else {
+                    v
+                }
+            })
+            .collect();
+        let a_c = rt::asarray((sym.clone(), [n, n].c(), &device)).into_dim::<Ix2>();
+        let other = match order {
+            RowMajor => ColMajor,
+            ColMajor => RowMajor,
+        };
+        let mut a_mut = a_c.to_contig_f(other).unwrap().into_owned().into_dim::<Ix2>();
+        let b: Tensor<f64, _, Ix2> = rt::asarray((raw[..n * 4].to_vec(), [n, 4].c(), &device)).into_dim::<Ix2>();
+        let a_snap = a_mut.clone();
+        let x_ref = rt::linalg::solve_symmetric((a_c.view(), b.view()));
+        let x = rt::linalg::solve_symmetric((a_mut.view_mut(), b.view()));
+        assert!(rt::allclose(&x, &x_ref, Some(1e-10)), "off-order mutable a result mismatch, {order:?}");
+        assert!(rt::allclose(&a_mut, &a_snap, None), "mutable a must not be written, {order:?}");
+
+        // documented rule: mutable/owned `a` cannot grow its batch to the broadcast batch;
+        // read-only `a` can
+        let mut a_one: Tensor<f64, _, Ix3> = match order {
+            RowMajor => rt::asarray((sym.clone(), [1, n, n].c(), &device)).into_dim::<Ix3>(),
+            ColMajor => {
+                let mut phys = vec![0.0f64; n * n];
+                for i in 0..n {
+                    for j in 0..n {
+                        phys[i + j * n] = sym[i * n + j];
+                    }
+                }
+                rt::asarray((phys, [n, n, 1].f(), &device)).into_dim::<Ix3>()
+            },
+        };
+        let b_stack: Tensor<f64, _, Ix3> = match order {
+            RowMajor => rt::zeros(([3, n, 4], &device)).into_dim::<Ix3>(),
+            ColMajor => rt::zeros(([n, 4, 3], &device)).into_dim::<Ix3>(),
+        };
+        assert_eq!(rt::linalg::solve_symmetric((a_one.view(), b_stack.view())).shape(), b_stack.shape());
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = rt::linalg::solve_symmetric((a_one.view_mut(), b_stack.view()));
+        }));
+        assert!(res.is_err(), "mutable `a` batch growth must stay rejected, {order:?}");
+    }
+}

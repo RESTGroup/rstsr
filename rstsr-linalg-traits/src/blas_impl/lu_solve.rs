@@ -37,7 +37,8 @@
 //! - `trans` selects the system (`FlagTrans::N`, `T` or `C`; the bare forms solve `A x = b`).
 //! - An immutable `b` is solved into a freshly allocated solution of the broadcast shape; an owned
 //!   or mutable `b` is solved in place when its batch is the broadcast batch (the in-place solve
-//!   cannot grow), or in a contiguous work buffer written back into `b`.
+//!   cannot grow) and each slice is c- or f-prefer, or in a per-slice work buffer written back when
+//!   strided.
 //! - The factors are only read; `lu` and `piv` must share their batch, and `piv` must hold exactly
 //!   `N` pivots per slice.
 //! - A singular `U` gives `inf` / `NaN` entries (no error). Zero-size slices are empty without a

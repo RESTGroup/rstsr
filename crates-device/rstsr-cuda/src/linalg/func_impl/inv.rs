@@ -7,12 +7,10 @@
 //! row-major device and the first two under a column-major one; the rest is
 //! the batch. An input that is not square is an `InvalidLayout` error.
 //!
-//! The whole stack goes through `overwritable_convert` once: an immutable
-//! input is inverted into a fresh contiguous buffer; a mutable input whose
-//! layout matches the device order is inverted in place, even when strided
-//! (the leading dimension covers the gap); a mutable input whose layout
-//! disagrees with the device order is inverted in a contiguous work buffer,
-//! written back by `clone_to_mut` at the call site.
+//! An immutable input is inverted into a fresh contiguous buffer. A mutable
+//! input is converted per matrix slice in the slice's own preference: a
+//! c-/f-prefer slice is inverted in place, and a non-contiguous slice is
+//! inverted in a per-slice work buffer written back.
 //!
 //! See also [`det`](super::det) and [`slogdet`](super::slogdet).
 
@@ -20,6 +18,7 @@ use crate::cusolver_wrap::CusolverScalar;
 use crate::device::DeviceCuda;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::check_mutable_batch_stack;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
 use rstsr_linalg_traits::stack::{stack_slice_at_mut, StackLayout};
@@ -44,14 +43,18 @@ where
         inner_shape[1]
     )?;
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
+    let mut converted =
+        if a.is_ref() { overwritable_convert_with_order(a, order)? } else { TensorMutable::Mut(TensorMut::from(a)) };
     let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
+    check_mutable_batch_stack(&converted_stack)?;
 
     let mut task = || -> Result<()> {
         for i in 0..stack.len() {
             let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-            let result = with_slice_index(i, || ref_impl_inv_f(slice.into()))?;
+            let mut conv = overwritable_convert(slice.into())?;
+            let result = with_slice_index(i, || ref_impl_inv_f(conv.view_mut().into()))?;
             result.clone_to_mut();
+            conv.clone_to_mut();
         }
         Ok(())
     };

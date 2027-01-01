@@ -8,9 +8,10 @@
 //! row-major device and the first two under a column-major one; the rest is
 //! the batch; slices may be rectangular `(M, N)`.
 //!
-//! The whole stack goes through `overwritable_convert` once: an immutable
-//! input is factored from a fresh contiguous buffer; a mutable input is
-//! destroyed by the per-slice factorization (QR never writes a result back).
+//! Each slice is converted to the device order as scratch: an immutable or
+//! off-order input is factored from a per-slice buffer and left unmodified; an
+//! in-order mutable input is destroyed by the per-slice factorization (QR never
+//! writes a result back).
 //!
 //! See also [`svd`](super::svd), the other `?GEQRF`-family consumer.
 
@@ -19,6 +20,7 @@ use crate::device::DeviceCuda;
 use crate::driver_impl::cusolver::qr::orgqr::CusolverOrgqrScalar;
 use crate::linalg::poison::with_slice_index;
 use crate::linalg::ref_impl_blas::*;
+use crate::linalg::util::stack_for_each_ref;
 use crate::prelude_dev::*;
 use duplicate::duplicate_item;
 use rstsr_linalg_traits::stack::{stack_shape, stack_slice_at_mut, StackLayout};
@@ -46,21 +48,20 @@ where
         _ => rstsr_invalid!(mode)?,
     };
 
-    let mut converted = overwritable_convert_with_order(a, order)?;
-    let converted_stack = StackLayout::new(converted.view().layout(), 2, order)?;
     let mut q: Tensor<T, DeviceCuda, IxD> = zeros_f((stack_shape(stack.batch_shape(), &q_inner, order), &device))?;
     let mut r: Tensor<T, DeviceCuda, IxD> = zeros_f((stack_shape(stack.batch_shape(), &r_inner, order), &device))?;
     let q_stack = StackLayout::new(q.layout(), 2, order)?;
     let r_stack = StackLayout::new(r.layout(), 2, order)?;
 
-    for i in 0..stack.len() {
-        let slice = stack_slice_at_mut(converted.view_mut(), &converted_stack, i)?.into_dim::<Ix2>();
-        let (q_i, r_i) = with_slice_index(i, || ref_impl_qr_simple_f(TensorReference::from(slice), mode))?;
+    stack_for_each_ref(a, &stack, |i, a_slice| -> Result<()> {
+        let mut conv = overwritable_convert_with_order(a_slice, order)?;
+        let (q_i, r_i) = with_slice_index(i, || ref_impl_qr_simple_f(TensorReference::from(conv.view_mut()), mode))?;
         let mut q_slice = stack_slice_at_mut(q.view_mut(), &q_stack, i)?.into_dim::<Ix2>();
         q_slice.assign_f(q_i)?;
         let mut r_slice = stack_slice_at_mut(r.view_mut(), &r_stack, i)?.into_dim::<Ix2>();
         r_slice.assign_f(r_i)?;
-    }
+        Ok(())
+    })?;
     Ok((q, r))
 }
 

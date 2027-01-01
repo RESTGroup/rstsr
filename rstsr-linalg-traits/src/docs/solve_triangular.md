@@ -45,9 +45,12 @@ See [`order_semantics`](rstsr_core::order_semantics) for the general rule.
   - Read-only `b` (`&TensorAny` or a view): left untouched, and the solution is
     freshly allocated with the broadcast batch shape.
   - Mutable view or owned `Tensor`: the solution is written into `b` and `b` is
-    returned. Its shape must already equal the solution shape, and when its
-    layout does not match the device order the solve runs in a contiguous work
-    buffer that is written back into it.
+    returned. Its shape must already equal the solution shape. A matrix slice
+    in `c_prefer` or `f_prefer` (row- or column-major preference, `ld` gaps
+    allowed) is solved in place even when its order differs from the device
+    default; slices matching neither preference run in a work buffer (per
+    slice on BLAS devices) written back into it. A mutable `b` with a zero-stride
+    (broadcast) batch axis is `InvalidLayout`.
 
   Forms that mean the same thing on every device are a 2-D `a` with a 1-D or
   2-D `b`, matched batch stacks, and a matrix right-hand side with a size-one
