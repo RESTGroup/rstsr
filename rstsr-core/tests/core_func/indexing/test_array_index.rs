@@ -17,25 +17,6 @@ fn logical_isize(device: &DeviceType, values: Vec<isize>, shape: Vec<usize>) -> 
     rt::asarray((values, shape.c(), device))
 }
 
-/// Logical row-major values of a tensor, independent of its memory arrangement.
-fn logical_flat<T: Clone + Copy>(tensor: &TensorCow<'_, T, DeviceType, IxD>) -> Vec<T> {
-    let shape = tensor.shape().clone();
-    let n: usize = shape.iter().product();
-    let mut out = Vec::with_capacity(n);
-    let mut idx = vec![0_usize; shape.len()];
-    for _ in 0..n {
-        out.push(tensor.i(idx.clone()).to_scalar());
-        for d in (0..shape.len()).rev() {
-            idx[d] += 1;
-            if idx[d] < shape[d] {
-                break;
-            }
-            idx[d] = 0;
-        }
-    }
-    out
-}
-
 /// Parse the index spec of a generated case: tokens separated by `|`, each of
 /// `I<n>` (integer), `S<a>:<b>:<c>` (slice), `A<d0>x..:<v..>` (index array),
 /// `N` (new axis) or `E` (ellipsis).
@@ -679,7 +660,7 @@ mod custom_array_index {
             let size = shape.iter().product::<usize>();
             let a = logical_isize(&device, (0..size as isize).collect(), shape);
             let out = a.array_index(parse_indexers(&device, spec));
-            let got = logical_flat(&out);
+            let got = logical(&out);
             let (displaced, bulk_ndim) = advanced_layout_of_spec(spec);
             if !displaced || bulk_ndim == 0 {
                 assert_eq!(&out.shape()[..], out_shape.as_slice(), "shape mismatch for col-major case: {case}");

@@ -37,29 +37,6 @@ fn is_layout_error(err: &rt::Error) -> bool {
     matches!(err.inner, rstsr_core::prelude_dev::RSTSRError::InvalidLayout(_))
 }
 
-/// Logical row-major values of a tensor, independent of its memory layout.
-fn logical<T, R>(tensor: &TensorAny<R, T, DeviceType, IxD>) -> Vec<T>
-where
-    T: Clone + Copy,
-    R: DataAPI<Data = <DeviceType as DeviceRawAPI<T>>::Raw>,
-{
-    let shape = tensor.shape().clone();
-    let n: usize = shape.iter().product();
-    let mut out = Vec::with_capacity(n);
-    let mut idx = vec![0_usize; shape.len()];
-    for _ in 0..n {
-        out.push(tensor.i(idx.clone()).to_scalar());
-        for d in (0..shape.len()).rev() {
-            idx[d] += 1;
-            if idx[d] < shape[d] {
-                break;
-            }
-            idx[d] = 0;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod custom_mask_select {
     use super::*;

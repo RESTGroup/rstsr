@@ -23,25 +23,6 @@ fn dev(order: FlagOrder) -> DeviceType {
     device
 }
 
-/// Logical row-major values of a dynamic tensor, independent of its memory layout.
-fn logical<T: Clone + Copy>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
-    let shape = tensor.shape().clone();
-    let n: usize = shape.iter().product();
-    let mut out = Vec::with_capacity(n);
-    let mut idx = vec![0_usize; shape.len()];
-    for _ in 0..n {
-        out.push(tensor.i(idx.clone()).to_scalar());
-        for d in (0..shape.len()).rev() {
-            idx[d] += 1;
-            if idx[d] < shape[d] {
-                break;
-            }
-            idx[d] = 0;
-        }
-    }
-    out
-}
-
 /// Assert that `a.assign_f(b)` is accepted, leaves the stored destination
 /// layout/storage unchanged, and writes the expected logical values.
 fn check_accepted(a: &mut Tensor<i32, DeviceType, IxD>, b: &Tensor<i32, DeviceType, IxD>, expected: &[i32]) {

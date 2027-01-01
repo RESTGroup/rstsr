@@ -16,25 +16,6 @@ fn dev() -> DeviceType {
     device
 }
 
-/// Logical row-major values of a tensor, independent of its memory layout.
-fn logical<T: Clone + Copy>(tensor: &Tensor<T, DeviceType, IxD>) -> Vec<T> {
-    let shape = tensor.shape().clone();
-    let n: usize = shape.iter().product();
-    let mut out = Vec::with_capacity(n);
-    let mut idx = vec![0_usize; shape.len()];
-    for _ in 0..n {
-        out.push(tensor.i(idx.clone()).to_scalar());
-        for d in (0..shape.len()).rev() {
-            idx[d] += 1;
-            if idx[d] < shape[d] {
-                break;
-            }
-            idx[d] = 0;
-        }
-    }
-    out
-}
-
 /// `true` when the error is an `IndexError` — the kind NumPy raises for a bad
 /// index (and the kind the rstsr-faer-py shim maps to Python's `IndexError`).
 fn is_index_error(err: &rt::Error) -> bool {

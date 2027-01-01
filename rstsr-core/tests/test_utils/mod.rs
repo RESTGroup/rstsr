@@ -1,10 +1,30 @@
 //! Utilities of tests.
 
+use std::mem::MaybeUninit;
+
+use rstsr_core::prelude_dev::{DeviceCreationAnyAPI, OpAssignAPI, OpAssignArbitaryAPI};
+
 pub mod equality;
 
 pub use equality::*;
 
 pub use crate::*;
+
+/// Logical row-major values of a tensor, independent of its memory layout.
+pub fn logical<T, R>(tensor: &TensorAny<R, T, DeviceType, IxD>) -> Vec<T>
+where
+    T: Clone,
+    R: DataAPI<Data = <DeviceType as DeviceRawAPI<T>>::Raw>,
+    DeviceType: DeviceAPI<T>
+        + DeviceRawAPI<MaybeUninit<T>>
+        + DeviceCreationAnyAPI<T>
+        + DeviceToCpuAPI<T>
+        + OpAssignArbitaryAPI<T, IxD, IxD>
+        + OpAssignAPI<T, Ix1>,
+{
+    let contig = rt::to_contig(tensor, RowMajor);
+    rt::change_shape_with_args(contig, [-1], RowMajor).to_vec()
+}
 
 /// Test configuration.
 pub struct TestCfg<B> {
